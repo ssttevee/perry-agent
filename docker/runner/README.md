@@ -27,17 +27,35 @@ The container needs `--privileged` for the inner `dockerd`. It needs two volumes
 
 ```sh
 docker run -d --privileged --name perry-ws-dev \
+  -e PERRY_RUNNER_TOKEN=change-me \
   -v perry-ws-dev-data:/ws \
   -v perry-ws-dev-docker:/var/lib/docker \
   perry-runner:dev
 docker exec perry-ws-dev docker run --rm hello-world
 docker exec perry-ws-dev pi --version
+docker exec perry-ws-dev perry-runner hello-probe
 ```
+
+Runner environment variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PERRY_RUNNER_TOKEN` | required | Token that the server sends in `hello`. Without it the runner exits, and so does the container. |
+| `PERRY_RUNNER_LISTEN` | `0.0.0.0:7070` | Listen address. |
+| `PERRY_WORKSPACE_ID` | none | Workspace ID, for logs. |
+| `PERRY_WS_ROOT` | `/ws` | Workspace root. |
+| `PERRY_PI_BIN` | `pi` | Pi executable. |
+| `PERRY_IDLE_TIMEOUT_SECS` | `1800` | Stop a pi process that is idle for this long. |
+| `PERRY_HARD_IDLE_TIMEOUT_SECS` | `7200` | Stop a pi process that sent no event for this long. `0` turns it off. |
+| `PERRY_BUFFER_CAPACITY` | `10000` | Events kept for each session. |
+| `RUST_LOG` | `info` | Log filter. |
+
+`perry-runner hello-probe` connects to the daemon on `PERRY_PROBE_URL` (default `ws://127.0.0.1:7070`) with `PERRY_RUNNER_TOKEN`. It does the handshake and a ping, and exits with 0 on success.
 
 - `/ws` holds repositories, worktrees, sessions and the agent dir.
 - `/var/lib/docker` holds the inner Docker state. Use a volume. Do not use an overlay path of the container.
 - `PI_CODING_AGENT_DIR` is `/ws/.agent`.
-- Port 7070 is for the runner protocol (WI-012).
+- Port 7070 is for the runner protocol (WebSocket, `GET /healthz` for a plain HTTP check).
 
 Arguments after the image name go to `dockerd`.
 
@@ -48,10 +66,10 @@ Arguments after the image name go to `dockerd`.
 1. Move all processes to a child cgroup (cgroup v2), and enable the controllers.
 2. Remove stale pid and socket files of `dockerd` and `containerd` (a killed container leaves them). The state in `/var/lib/docker` stays.
 3. Start `dockerd` in the background. Wait until `docker info` works. The timeout is `PERRY_DOCKERD_TIMEOUT` seconds (default 60).
-4. Run `perry-runner`. When `PERRY_RUNNER_STUB=1`, run `sleep infinity` instead.
+4. Run `perry-runner`. When `PERRY_RUNNER_STUB=1`, run `sleep infinity` instead (debug only).
 5. On SIGTERM or SIGINT, stop the runner and then `dockerd`, and exit 0. If a child exits, stop the other one and exit with an error.
 
-`PERRY_RUNNER_STUB=1` is the default in the image, because `perry-runner` is a stub until WI-012. Set `PERRY_RUNNER_STUB=0` to run the binary.
+The image does not set `PERRY_RUNNER_STUB`. The runner daemon runs by default.
 
 ## Smoke test
 
@@ -59,7 +77,7 @@ Arguments after the image name go to `dockerd`.
 docker/runner/smoke-test.sh
 ```
 
-The script builds the image (skip with `PERRY_SKIP_BUILD=1`), starts it with two new volumes, and runs `docker run hello-world` and `pi --version` inside it. It then kills and starts the container to test stale file cleanup, and repeats the checks. It stops the container, checks the exit code, and removes the container and volumes. It needs network access.
+The script builds the image (skip with `PERRY_SKIP_BUILD=1`), starts it with two new volumes, and runs `docker run hello-world` and `pi --version` inside it. It also checks that the runner daemon answers `GET /healthz` and a WebSocket `hello` (`perry-runner hello-probe`), and that a wrong token fails. It then kills and starts the container to test stale file cleanup, and repeats the checks. It stops the container, checks the exit code, and removes the container and volumes. It needs network access.
 
 ## Multi-arch (arm64 and amd64)
 
