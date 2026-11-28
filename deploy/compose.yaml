@@ -1,0 +1,92 @@
+# Perry stack: perry-server, Authelia and Caddy.
+# Run deploy/setup.sh first. It makes the keys and the config in deploy/.generated.
+# Then:  docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env up -d
+#
+# Perry creates the runner containers itself (with the Docker socket). They join
+# the network below. Compose does not know them. See deploy/README.md for the clean-up.
+name: ${PERRY_PROJECT:-perry}
+
+services:
+  perry-server:
+    image: ${PERRY_SERVER_IMAGE:-perry-server:dev}
+    build:
+      context: ..
+      dockerfile: docker/server/Dockerfile
+      args:
+        SERVER_NATIVE_ROOTS: ${PERRY_SERVER_NATIVE_ROOTS:-0}
+    restart: unless-stopped
+    # Root is needed to use the Docker socket. The socket gives full control of
+    # the Docker host to this container. See the security notes in the README.
+    user: "0:0"
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      # The CA file that signed the Authelia certificate (local CA stack only).
+      SSL_CERT_FILE: ${PERRY_SERVER_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}
+    volumes:
+      - perry-data:/data
+      - ${PERRY_GEN_DIR:-./.generated}/perry-server.toml:/etc/perry/perry-server.toml:ro
+      - ${PERRY_GEN_DIR:-./.generated}/tls/ca.crt:/etc/perry/ca.crt:ro
+      - ${PERRY_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+    secrets:
+      - perry_secrets_key
+      - perry_oidc_secret
+    networks:
+      - perry-net
+    depends_on:
+      authelia:
+        condition: service_healthy
+      caddy:
+        condition: service_started
+
+  authelia:
+    image: ${AUTHELIA_IMAGE:-authelia/authelia:4.39.28}
+    restart: unless-stopped
+    volumes:
+      - ${PERRY_GEN_DIR:-./.generated}/authelia:/config
+      - authelia-data:/data
+    healthcheck:
+      test: ["CMD", "authelia", "healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    networks:
+      - perry-net
+
+  caddy:
+    image: ${CADDY_IMAGE:-caddy:2.11}
+    restart: unless-stopped
+    environment:
+      PERRY_HOST: ${PERRY_HOST}
+      PERRY_AUTH_HOST: ${PERRY_AUTH_HOST}
+      PERRY_APPS_DOMAIN: ${PERRY_APPS_DOMAIN}
+      PERRY_HTTPS_PORT: ${PERRY_HTTPS_PORT}
+    ports:
+      - "${PERRY_BIND_ADDR:-127.0.0.1}:${PERRY_HTTPS_PORT}:${PERRY_HTTPS_PORT}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${PERRY_GEN_DIR:-./.generated}/tls:/certs:ro
+      - caddy-data:/data
+    networks:
+      perry-net:
+        # The server calls Authelia through Caddy with the public name.
+        aliases:
+          - ${PERRY_AUTH_HOST}
+          - ${PERRY_HOST}
+
+networks:
+  perry-net:
+    # A fixed name. The runner containers join this network by name
+    # ([docker] network in perry-server.toml).
+    name: ${PERRY_NETWORK:-perry-net}
+
+volumes:
+  perry-data:
+  authelia-data:
+  caddy-data:
+
+secrets:
+  perry_secrets_key:
+    file: ${PERRY_GEN_DIR:-./.generated}/perry-secrets.key
+  perry_oidc_secret:
+    file: ${PERRY_GEN_DIR:-./.generated}/oidc-client-secret

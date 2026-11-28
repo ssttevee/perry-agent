@@ -1,0 +1,18 @@
+# Sample users for the Perry stack. setup.sh makes a random password for each user.
+# The passwords are in .generated/passwords.txt. Edit .generated/authelia/users_database.yml
+# to add users. Make a hash with:
+#   docker run --rm authelia/authelia:4.39.28 authelia crypto hash generate argon2 --password '<pw>'
+users:
+  alice:
+    disabled: false
+    displayname: 'Alice Perry'
+    password: '@ALICE_HASH@'
+    email: 'alice@@DOMAIN@'
+    groups:
+      - 'perry-admins'
+  bob:
+    disabled: false
+    displayname: 'Bob Perry'
+    password: '@BOB_HASH@'
+    email: 'bob@@DOMAIN@'
+    groups: []

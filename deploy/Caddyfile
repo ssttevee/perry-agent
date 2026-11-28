@@ -1,0 +1,29 @@
+# Reverse proxy for the Perry stack. The values come from the environment of compose.
+{
+	# Listen on the same port that the host publishes. The server reaches Authelia
+	# through this port (network alias), so the port must be the same inside and outside.
+	https_port {$PERRY_HTTPS_PORT}
+	# No port 80 listener and no redirect.
+	auto_https disable_redirects
+	admin off
+}
+
+(tls) {
+	# A certificate and key that setup.sh made with a local CA.
+	# For a public host name, remove this line and let Caddy get a certificate (see README).
+	tls /certs/tls.crt /certs/tls.key
+}
+
+# The main host and the workspace proxy hosts (<port>--<slug>.<apps domain>).
+{$PERRY_HOST}:{$PERRY_HTTPS_PORT}, *.{$PERRY_APPS_DOMAIN}:{$PERRY_HTTPS_PORT} {
+	import tls
+	# Caddy keeps the Host header and sets X-Forwarded-For, -Proto and -Host.
+	# WebSocket upgrades work with no extra setting.
+	# Limit the rate of /api/v1/auth/login here (needs a rate limit module). See README.
+	reverse_proxy perry-server:8080
+}
+
+{$PERRY_AUTH_HOST}:{$PERRY_HTTPS_PORT} {
+	import tls
+	reverse_proxy authelia:9091
+}

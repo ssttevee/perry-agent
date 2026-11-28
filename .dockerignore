@@ -9,3 +9,5 @@ dist
 *.db-shm
 *.db-wal
 .DS_Store
+deploy/.generated
+deploy/.e2e-*
