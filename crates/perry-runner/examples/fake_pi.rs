@@ -3,6 +3,7 @@
 //! Commands: `prompt`, `abort`, `get_state`. Prompt messages with a special meaning:
 //!
 //! - `ui`: the run asks one `confirm` dialog and ends after the answer.
+//! - `uitimeout`: like `ui`, but the dialog has `timeout: 100` and pi ignores later answers.
 //! - `long`: the run lasts until `abort`.
 //! - `unicode`: the run sends text with U+2028 inside.
 //! - `exit`: the process exits with code 3.
@@ -147,6 +148,13 @@ fn main() {
                             "exit" => std::process::exit(3),
                             "long" => {
                                 emit(json!({"type":"agent_start"}));
+                                run = Some(Run::Long);
+                            }
+                            "uitimeout" => {
+                                emit(json!({"type":"agent_start"}));
+                                ui_id = "ui-timeout".to_owned();
+                                emit(json!({"type":"extension_ui_request","id":ui_id,
+                                    "method":"confirm","title":"Quick","message":"?","timeout":100}));
                                 run = Some(Run::Long);
                             }
                             "ui" => {

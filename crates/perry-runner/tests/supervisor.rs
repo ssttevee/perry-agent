@@ -573,3 +573,50 @@ async fn live_pi_get_state() {
     assert_eq!(resp["success"], true, "{resp}");
     sup.shutdown().await;
 }
+
+#[tokio::test]
+async fn expired_dialog_does_not_accept_an_answer_and_does_not_block_idle() {
+    let fx = Fixture::new();
+    let sup = supervisor(cfg());
+    sup.create_session("s1", fx.config()).await.unwrap();
+    let mut rx = sup.subscribe("s1").unwrap();
+    sup.send("s1", commands::prompt("uitimeout", None))
+        .await
+        .unwrap();
+    wait_for_type(&mut rx, "extension_ui_request").await;
+    assert!(sup.status("s1").await.unwrap().waiting_ui);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(!sup.status("s1").await.unwrap().waiting_ui);
+    assert!(sup.pending_ui_requests("s1").unwrap().is_empty());
+    assert!(matches!(
+        sup.ui_response("s1", commands::ui_confirmed("ui-timeout", true))
+            .await,
+        Err(Error::UiRequestNotPending(_))
+    ));
+    sup.send("s1", commands::abort()).await.unwrap();
+    sup.shutdown().await;
+}
+
+#[tokio::test]
+async fn remove_session_races_with_send_without_leaking_a_process() {
+    let fx = Fixture::new();
+    let sup = supervisor(cfg());
+    sup.create_session("s1", fx.config()).await.unwrap();
+    sup.stop_session("s1").await.unwrap();
+    let sender = {
+        let sup = sup.clone();
+        tokio::spawn(async move { sup.send("s1", commands::prompt("hello", None)).await })
+    };
+    let remover = {
+        let sup = sup.clone();
+        tokio::spawn(async move { sup.remove_session("s1").await })
+    };
+    let _ = sender.await.unwrap();
+    let _ = remover.await.unwrap();
+    // The session is gone. A send cannot bring it back.
+    assert!(matches!(
+        sup.send("s1", commands::prompt("again", None)).await,
+        Err(Error::UnknownSession(_))
+    ));
+    assert!(sup.session_ids().is_empty());
+}

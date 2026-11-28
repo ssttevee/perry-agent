@@ -158,6 +158,8 @@ struct Live<B: AgentBackend> {
 
 struct Entry<B: AgentBackend> {
     id: String,
+    /// Set when the session is removed. No restart after that.
+    removed: AtomicBool,
     config: Mutex<SessionConfig>,
     /// Serializes start, stop and restart of the process.
     live: tokio::sync::Mutex<Option<Live<B>>>,
@@ -247,6 +249,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
         }));
         let entry = Arc::new(Entry {
             id: id.clone(),
+            removed: AtomicBool::new(false),
             config: Mutex::new(config),
             live: tokio::sync::Mutex::new(None),
             shared,
@@ -337,6 +340,9 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             let _ = live.session.stop(self.inner.config.stop_grace).await;
             let _ = live.pump.await;
         }
+        if entry.removed.load(Ordering::Acquire) {
+            return Err(Error::UnknownSession(entry.id.clone()));
+        }
         if !start {
             return Err(Error::NotRunning(entry.id.clone()));
         }
@@ -396,13 +402,18 @@ impl<B: AgentBackend> SessionSupervisor<B> {
                 _ => return Err(Error::NotRunning(entry.id.clone())),
             }
         };
-        let removed = entry
-            .shared
-            .lock()
-            .expect("shared lock")
-            .pending_ui
-            .remove(&request_id)
-            .ok_or_else(|| Error::UiRequestNotPending(request_id.clone()))?;
+        let removed = {
+            let mut shared = entry.shared.lock().expect("shared lock");
+            let pending = shared
+                .pending_ui
+                .remove(&request_id)
+                .ok_or_else(|| Error::UiRequestNotPending(request_id.clone()))?;
+            // A request that timed out was resolved by pi itself.
+            if !pending.live(Instant::now()) {
+                return Err(Error::UiRequestNotPending(request_id));
+            }
+            pending
+        };
         if let Err(e) = session.send_ui_response(response).await {
             entry
                 .shared
@@ -488,16 +499,16 @@ impl<B: AgentBackend> SessionSupervisor<B> {
 
     /// Stop the process and forget the session.
     pub async fn remove_session(&self, id: &str) -> Result<()> {
-        let entry = self.entry(id)?;
-        {
-            let mut slot = entry.live.lock().await;
-            self.stop_locked(&mut slot, StopReason::Requested).await;
-        }
-        self.inner
-            .sessions
-            .lock()
-            .expect("sessions lock")
-            .remove(id);
+        let entry = {
+            let mut sessions = self.inner.sessions.lock().expect("sessions lock");
+            sessions
+                .remove(id)
+                .ok_or_else(|| Error::UnknownSession(id.to_owned()))?
+        };
+        // Order matters: forget the entry and block restarts, then stop the process.
+        entry.removed.store(true, Ordering::Release);
+        let mut slot = entry.live.lock().await;
+        self.stop_locked(&mut slot, StopReason::Requested).await;
         Ok(())
     }
 

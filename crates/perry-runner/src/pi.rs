@@ -128,7 +128,37 @@ impl AgentBackend for PiBackend {
 #[derive(Default)]
 struct Pending {
     closed: bool,
-    waiters: HashMap<String, oneshot::Sender<Result<Value>>>,
+    waiters: HashMap<String, Waiter>,
+}
+
+enum Waiter {
+    /// A caller waits for the response.
+    Waiting(oneshot::Sender<Result<Value>>),
+    /// The caller gave up (timeout or cancel). The id stays reserved until
+    /// the late response arrives, so a new command cannot get the wrong response.
+    Abandoned,
+}
+
+/// Marks the waiter as abandoned when the `send` future ends without a response.
+struct WaiterGuard<'a> {
+    pending: &'a Mutex<Pending>,
+    id: &'a str,
+    armed: bool,
+}
+
+impl Drop for WaiterGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed
+            && let Some(w) = self
+                .pending
+                .lock()
+                .expect("pending lock")
+                .waiters
+                .get_mut(self.id)
+        {
+            *w = Waiter::Abandoned;
+        }
+    }
 }
 
 type StderrTail = Arc<Mutex<VecDeque<String>>>;
@@ -190,9 +220,16 @@ impl AgentSession for PiSession {
             if pending.waiters.contains_key(&id) {
                 return Err(Error::DuplicateCommandId(id));
             }
-            pending.waiters.insert(id.clone(), tx);
+            pending.waiters.insert(id.clone(), Waiter::Waiting(tx));
         }
+        let mut guard = WaiterGuard {
+            pending: &self.pending,
+            id: &id,
+            armed: true,
+        };
         if let Err(e) = self.write_line(&command).await {
+            // Nothing reached pi, so the id is free again.
+            guard.armed = false;
             self.pending
                 .lock()
                 .expect("pending lock")
@@ -201,16 +238,15 @@ impl AgentSession for PiSession {
             return Err(e);
         }
         match tokio::time::timeout(self.command_timeout, rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(Error::ProcessExited(tail_text(&self.stderr_tail))),
-            Err(_) => {
-                self.pending
-                    .lock()
-                    .expect("pending lock")
-                    .waiters
-                    .remove(&id);
-                Err(Error::Timeout(id))
+            Ok(Ok(result)) => {
+                guard.armed = false;
+                result
             }
+            Ok(Err(_)) => {
+                guard.armed = false;
+                Err(Error::ProcessExited(tail_text(&self.stderr_tail)))
+            }
+            Err(_) => Err(Error::Timeout(id.clone())),
         }
     }
 
@@ -305,8 +341,11 @@ async fn read_stdout(
                 .and_then(Value::as_str)
                 .and_then(|id| pending.lock().expect("pending lock").waiters.remove(id));
             match waiter {
-                Some(tx) => {
+                Some(Waiter::Waiting(tx)) => {
                     let _ = tx.send(Ok(value));
+                }
+                Some(Waiter::Abandoned) => {
+                    tracing::debug!(response = %value, "late response dropped");
                 }
                 None => tracing::warn!(response = %value, "response without a waiting command"),
             }
@@ -324,8 +363,10 @@ async fn read_stdout(
     // Give the stderr task a moment to record the last lines of the process.
     tokio::task::yield_now().await;
     let tail = tail_text(&stderr_tail);
-    for (_, tx) in waiters {
-        let _ = tx.send(Err(Error::ProcessExited(tail.clone())));
+    for (_, waiter) in waiters {
+        if let Waiter::Waiting(tx) = waiter {
+            let _ = tx.send(Err(Error::ProcessExited(tail.clone())));
+        }
     }
 }
 
