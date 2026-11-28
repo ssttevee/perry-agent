@@ -47,3 +47,4 @@ Fix the desktop problems that the computer-use GUI check (Codex, 2026-11-28) fou
 ## Follow-ups
 
 - Check the repaint delay again with the macOS app bundle. Record a frame time if the delay stays.
+- GUI check round 5 (Codex computer use, app bundle, after the merge): reply copy, prompt copy, small dialogs, worktree session, streaming and the sidebar tabs all passed. Early in the run, some clicks and prompt edits took effect but the view did not update until a later action or a window resize. The tab check later in the same run updated at once. A possible cause is the delivery of events to a window that is not key (the agent clicks in the background). Check it by hand with the window in front before you treat it as an app bug.
