@@ -31,4 +31,16 @@ Run workspace schedules in the server (design section 12).
 
 ## Log
 
+### Plan decisions (plan review by codex gpt-6.1-terra)
+
+- Migration `0002_schedule_plan.sql` adds `schedules.revision` and `schedules.queued_at`. This is a small additive change in `db`. The orchestrator must renumber it if another branch also adds `0002`.
+- `commit` is one SQL transaction. It compares `revision`, `next_run_at`, `queued_at` and the open run count. It bumps the revision. `skipped` times become finished run rows with outcome `skipped`. Coalesced times get no row.
+- Every schedule edit bumps `revision` (in `db::update_schedule`).
+- Run outcome is `NULL` while the run is open. Terminal values: `success`, `failed`, `skipped`, `cancelled`. The first terminal write wins.
+- A run is finished only after the prompt was accepted (`started_at` is set). A session that settles to idle finishes the run as `success` only if the scheduler saw the session running. `error` and `stopped` give `failed`. A deleted session gives `cancelled`.
+- `fixed_branch` fails the run with a clear error, because the runner has no git checkout operation. A schedule with no project fails the run. `fresh_worktree` gives a worktree from the default branch. `checkout` gives a checkout.
+- Stale claims at startup: link an orphan session if one exists, else close the run as `failed`. No relaunch.
+- `run now` follows `overlap`: `skip` and `queue` return 409 when a run is open. `parallel` always starts. It does not change `next_run_at`.
+- The loop is `run_loop(clock, ...)` with an injected clock. `spawn(state, config)` uses the system clock.
+
 ## Follow-ups
