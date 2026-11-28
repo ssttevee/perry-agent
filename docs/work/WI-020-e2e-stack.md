@@ -14,6 +14,8 @@ Give a `docker compose` stack for a home lab: perry-server, Authelia (file users
 
 - WI-005: add a live test that runs the generated agent dir through a real pi (behind `PERRY_PI_BIN`).
 - WI-007: test the runner image on amd64 and on a native Linux host. Pin the base image digests and Docker apt versions.
+- WI-013: run the server in a container on `perry-net`, or add a dev mode that reaches runners through published ports. A host process cannot resolve `perry-ws-<id>` on Docker Desktop.
+- WI-013: add image-change detection and a `recreate` operation for runner containers, and an orphan clean-up command.
 
 ## Acceptance criteria
 

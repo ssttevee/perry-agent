@@ -148,6 +148,10 @@ Any user can create a workspace. The creator becomes its owner.
   - `perry-ws-<id>-docker` mounted at `/var/lib/docker`. It holds the inner Docker state.
 - The server and the runner talk over a Docker network (`perry-net`). The server connects to `ws://perry-ws-<id>:7070`. A per-container token, set at create time, protects the connection.
 - When the server restarts, the runner containers continue to run. Live pi sessions continue too.
+- The runner token is an encrypted workspace secret with the reserved name `perry.runner_token`. The server saves it before it creates the container.
+- `runner_state` holds the intent and the state. `starting`, `running` and `error` mean "should run": at startup, the server reconcile starts these runners again. `stopping`, `stopped` and `removing` mean "should not run". `none` means "never started".
+- Containers and volumes have the label `perry.workspace=<id>`. The server does not mount or delete a volume without this label.
+- The server process must be on `perry-net` to reach `perry-ws-<id>`. A server that runs on the host (for example in development on Docker Desktop) cannot resolve the alias. See WI-020.
 
 ### 8.2 Filesystem layout in the runner
 
