@@ -9,7 +9,9 @@ use chacha20poly1305::aead::rand_core::RngCore;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::Instant;
 
-use super::api::{ContainerInfo, ContainerSpec, DockerApi, DockerError, Labels, VolumeSpec};
+use super::api::{
+    ContainerInfo, ContainerSpec, DockerApi, DockerError, Labels, VolumeInfo, VolumeSpec,
+};
 use super::health::RunnerHealth;
 use super::{DockerConfig, MIN_STOP_TIMEOUT_SECS};
 use crate::db::{Db, DbError, SecretScope, UpdateWorkspace, Workspace, WorkspaceFilter};
@@ -134,6 +136,8 @@ pub struct ReconcileReport {
     pub stopped: Vec<String>,
     /// Workspaces that failed, with the error text.
     pub failed: Vec<(String, String)>,
+    /// Workspaces whose interrupted removal the call finished.
+    pub removed: Vec<String>,
     /// Labeled containers with no workspace row. They are not removed.
     pub orphan_containers: Vec<String>,
     /// Labeled volumes with no workspace row. They are not removed.
@@ -223,6 +227,10 @@ impl WorkspaceRuntime {
     /// works after the row is deleted. It is safe to call again after a failure.
     pub async fn remove(&self, id: &str) -> Result<(), RuntimeError> {
         let _guard = self.lock(id).await;
+        self.remove_locked(id).await
+    }
+
+    async fn remove_locked(&self, id: &str) -> Result<(), RuntimeError> {
         let ws = self.db.get_workspace(id).await?;
         if ws.is_some() {
             self.set_state(id, RunnerState::Removing, None).await?;
@@ -239,8 +247,16 @@ impl WorkspaceRuntime {
             }
             ignore_not_found(self.docker.remove_container(&c.id).await)?;
         }
-        ignore_not_found(self.docker.remove_volume(&data_volume_name(id)).await)?;
-        ignore_not_found(self.docker.remove_volume(&docker_volume_name(id)).await)?;
+        // Check the owner of each volume first. Never delete a volume of another application.
+        let volumes = [data_volume_name(id), docker_volume_name(id)];
+        for v in &volumes {
+            if let Some(info) = self.docker.inspect_volume(v).await? {
+                self.check_volume_owner(&info, id)?;
+            }
+        }
+        for v in &volumes {
+            ignore_not_found(self.docker.remove_volume(v).await)?;
+        }
         if ws.is_some() {
             ignore_db_not_found(
                 self.db
@@ -270,6 +286,7 @@ impl WorkspaceRuntime {
     /// Bring Docker and the database in step after a server start.
     ///
     /// - A workspace in state `starting`, `running` or `error` that is not archived is started.
+    /// - A workspace in state `removing` gets its removal finished.
     /// - A workspace in any other state, and each archived workspace, is stopped if its
     ///   container runs.
     /// - Labeled containers and volumes without a workspace row are only reported.
@@ -302,7 +319,16 @@ impl WorkspaceRuntime {
                     state,
                     RunnerState::Starting | RunnerState::Running | RunnerState::Error
                 );
-            let result = if should_run {
+            let result = if state == RunnerState::Removing {
+                // A removal did not finish. Finish it.
+                match self.remove_locked(&ws.id).await {
+                    Ok(()) => {
+                        report.removed.push(ws.id.clone());
+                        continue;
+                    }
+                    Err(e) => Err(e),
+                }
+            } else if should_run {
                 self.start_locked(&ws).await.map(|_| true)
             } else if state == RunnerState::None && ws.archived_at.is_none() {
                 continue;
@@ -341,6 +367,20 @@ impl WorkspaceRuntime {
         Ok(report)
     }
 
+    /// Do the work of a server start: reconcile, and start the idle loop when
+    /// `idle_timeout_secs` is set. Call it once after the runtime is created. The idle
+    /// loop checks at one tenth of the timeout, at least every second and at most every minute.
+    pub async fn startup(
+        self: &Arc<Self>,
+    ) -> Result<(ReconcileReport, Option<tokio::task::JoinHandle<()>>), RuntimeError> {
+        let report = self.reconcile().await?;
+        let handle = self.config.idle_timeout_secs.map(|secs| {
+            let every = (secs / 10).clamp(1, 60);
+            self.spawn_idle_loop(Duration::from_secs(every))
+        });
+        Ok((report, handle))
+    }
+
     /// Mark a workspace as active now. This resets its idle timer.
     pub fn record_activity(&self, id: &str) {
         let mut map = self.activity.lock().unwrap_or_else(|e| e.into_inner());
@@ -348,6 +388,10 @@ impl WorkspaceRuntime {
     }
 
     /// Hold the workspace active until the guard is dropped.
+    ///
+    /// Call [`WorkspaceRuntime::ensure_running`] before you take a guard. If the idle timer
+    /// stops the runner at the same moment, `ensure_running` waits for the stop and then
+    /// starts the runner again, so a new client never keeps a stopped runner.
     pub fn activity_guard(&self, id: &str) -> ActivityGuard {
         let mut map = self.activity.lock().unwrap_or_else(|e| e.into_inner());
         let a = map.entry(id.to_owned()).or_default();
@@ -492,6 +536,19 @@ impl WorkspaceRuntime {
         }
     }
 
+    fn check_volume_owner(&self, v: &VolumeInfo, id: &str) -> Result<(), RuntimeError> {
+        let ok = v.labels.get(LABEL_MANAGED).map(String::as_str) == Some("true")
+            && v.labels.get(LABEL_WORKSPACE).map(String::as_str) == Some(id);
+        if ok {
+            Ok(())
+        } else {
+            Err(RuntimeError::Conflict(format!(
+                "volume {} exists and is not a Perry volume of this workspace",
+                v.name
+            )))
+        }
+    }
+
     async fn start_locked(&self, ws: &Workspace) -> Result<RunnerEndpoint, RuntimeError> {
         match self.try_start(ws).await {
             Ok(endpoint) => Ok(endpoint),
@@ -563,6 +620,11 @@ impl WorkspaceRuntime {
         let data = data_volume_name(id);
         let docker_vol = docker_volume_name(id);
         for (name, kind) in [(&data, "data"), (&docker_vol, "docker")] {
+            // `create_volume` returns an existing volume. Do not use a foreign one.
+            if let Some(info) = self.docker.inspect_volume(name).await? {
+                self.check_volume_owner(&info, id)?;
+                continue;
+            }
             self.docker
                 .create_volume(&VolumeSpec {
                     name: name.clone(),
@@ -622,14 +684,13 @@ impl WorkspaceRuntime {
         }
     }
 
+    /// Stop and record `stopped`. On a failure the state stays `stopping`. It must not
+    /// become `error`: reconcile starts workspaces in state `error`, and a stop was requested.
     async fn stop_locked(&self, ws: &Workspace) -> Result<(), RuntimeError> {
-        match self.try_stop(ws).await {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                self.mark_error(&ws.id).await;
-                Err(e)
-            }
+        if ws.runner_state != RunnerState::None.as_str() {
+            self.set_state(&ws.id, RunnerState::Stopping, None).await?;
         }
+        self.try_stop(ws).await
     }
 
     /// Stop only if the container runs. Used by reconcile.
@@ -668,7 +729,6 @@ impl WorkspaceRuntime {
         };
         self.check_owner(&c.labels, id)?;
         if c.running {
-            self.set_state(id, RunnerState::Stopping, None).await?;
             ignore_not_found(
                 self.docker
                     .stop_container(&c.id, self.config.stop_timeout_secs)

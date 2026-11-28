@@ -25,6 +25,7 @@ struct FakeDocker {
     /// Make `list_containers` fail, as if the daemon were down.
     down: AtomicBool,
     fail_start: AtomicBool,
+    fail_stop: AtomicBool,
 }
 
 impl FakeDocker {
@@ -79,6 +80,9 @@ impl DockerApi for FakeDocker {
             },
         );
         Ok(())
+    }
+    async fn inspect_volume(&self, name: &str) -> Result<Option<VolumeInfo>, DockerError> {
+        Ok(self.state.lock().unwrap().volumes.get(name).cloned())
     }
     async fn list_volumes(&self, labels: &Labels) -> Result<Vec<VolumeInfo>, DockerError> {
         let s = self.state.lock().unwrap();
@@ -157,6 +161,9 @@ impl DockerApi for FakeDocker {
     }
     async fn stop_container(&self, id: &str, timeout_secs: u64) -> Result<(), DockerError> {
         self.log(format!("stop_container {id} {timeout_secs}"));
+        if self.fail_stop.load(Ordering::SeqCst) {
+            return Err(DockerError::Unavailable("lost".into()));
+        }
         let mut s = self.state.lock().unwrap();
         for (c, _) in s.containers.values_mut() {
             if c.id == id {
@@ -916,4 +923,83 @@ fn names_follow_the_design() {
     assert_eq!(container_name("x"), "perry-ws-x");
     assert_eq!(data_volume_name("x"), "perry-ws-x-data");
     assert_eq!(docker_volume_name("x"), "perry-ws-x-docker");
+}
+
+fn foreign_volume(name: &str) -> VolumeSpec {
+    VolumeSpec {
+        name: name.to_owned(),
+        labels: Labels::from([("app".to_owned(), "other".to_owned())]),
+    }
+}
+
+#[tokio::test]
+async fn a_foreign_volume_is_not_mounted() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.docker
+        .create_volume(&foreign_volume(&format!("perry-ws-{id}-data")))
+        .await
+        .unwrap();
+    let err = e.rt.ensure_running(&id).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::Conflict(_)), "{err}");
+    assert_eq!(e.docker.count("create_container"), 0);
+}
+
+#[tokio::test]
+async fn a_foreign_volume_is_not_removed() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.docker
+        .create_volume(&foreign_volume(&format!("perry-ws-{id}-docker")))
+        .await
+        .unwrap();
+    let err = e.rt.remove(&id).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::Conflict(_)), "{err}");
+    assert_eq!(e.docker.count("remove_volume"), 0);
+}
+
+#[tokio::test]
+async fn a_failed_stop_keeps_state_stopping_and_reconcile_stops_again() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.docker.fail_stop.store(true, Ordering::SeqCst);
+    assert!(e.rt.stop(&id).await.is_err());
+    assert_eq!(e.state(&id).await.0, "stopping");
+    e.docker.fail_stop.store(false, Ordering::SeqCst);
+    let report = e.restarted().reconcile().await.unwrap();
+    assert_eq!(report.stopped, vec![id.clone()]);
+    assert_eq!(e.state(&id).await.0, "stopped");
+    assert!(
+        !e.docker
+            .container(&format!("perry-ws-{id}"))
+            .unwrap()
+            .0
+            .running
+    );
+}
+
+#[tokio::test]
+async fn reconcile_finishes_an_interrupted_removal() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.set_state(&id, "removing").await;
+    let report = e.restarted().reconcile().await.unwrap();
+    assert_eq!(report.removed, vec![id.clone()]);
+    {
+        let s = e.docker.state.lock().unwrap();
+        assert!(s.containers.is_empty() && s.volumes.is_empty());
+    }
+    assert_eq!(e.state(&id).await, ("none".to_owned(), None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn startup_reconciles() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    let (report, handle) = e.rt.startup().await.unwrap();
+    assert_eq!(report.running, vec![id]);
+    assert!(handle.is_none());
 }

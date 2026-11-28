@@ -17,6 +17,9 @@ pub enum DockerError {
     /// The name is in use or the resource is in use.
     #[error("conflict: {0}")]
     Conflict(String),
+    /// The container is already in the requested state (HTTP 304).
+    #[error("not modified")]
+    NotModified,
     /// The daemon is not reachable.
     #[error("docker is unavailable: {0}")]
     Unavailable(String),
@@ -104,6 +107,8 @@ pub trait DockerApi: Send + Sync {
     /// Create a volume. The call succeeds if the volume exists.
     async fn create_volume(&self, spec: &VolumeSpec) -> Result<(), DockerError>;
     /// List volumes that have all the given labels.
+    /// Inspect a volume. `None` if it does not exist.
+    async fn inspect_volume(&self, name: &str) -> Result<Option<VolumeInfo>, DockerError>;
     async fn list_volumes(&self, labels: &Labels) -> Result<Vec<VolumeInfo>, DockerError>;
     async fn remove_volume(&self, name: &str) -> Result<(), DockerError>;
     /// Create a container (not started). Returns its ID.

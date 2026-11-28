@@ -43,11 +43,22 @@ fn map_err(e: Error) -> DockerError {
             status_code: 404, ..
         } => DockerError::NotFound,
         Error::DockerResponseServerError {
+            status_code: 304, ..
+        } => DockerError::NotModified,
+        Error::DockerResponseServerError {
             status_code: 409,
             message,
         } => DockerError::Conflict(message),
         Error::IOError { err } => DockerError::Unavailable(err.to_string()),
         other => DockerError::Other(other.to_string()),
+    }
+}
+
+/// Docker answers 304 when the container is already started or stopped. That is success.
+fn not_modified_ok(r: Result<(), DockerError>) -> Result<(), DockerError> {
+    match r {
+        Err(DockerError::NotModified) => Ok(()),
+        other => other,
     }
 }
 
@@ -130,6 +141,19 @@ impl DockerApi for BollardDocker {
         };
         self.docker.create_volume(req).await.map_err(map_err)?;
         Ok(())
+    }
+
+    async fn inspect_volume(&self, name: &str) -> Result<Option<VolumeInfo>, DockerError> {
+        match self.docker.inspect_volume(name).await {
+            Ok(v) => Ok(Some(VolumeInfo {
+                name: v.name,
+                labels: v.labels.into_iter().collect(),
+            })),
+            Err(e) => match map_err(e) {
+                DockerError::NotFound => Ok(None),
+                other => Err(other),
+            },
+        }
     }
 
     async fn list_volumes(&self, labels: &Labels) -> Result<Vec<VolumeInfo>, DockerError> {
@@ -232,10 +256,12 @@ impl DockerApi for BollardDocker {
             signal: None,
             t: Some(timeout_secs as i32),
         };
-        self.docker
+        let r = self
+            .docker
             .stop_container(id, Some(options))
             .await
-            .map_err(map_err)
+            .map_err(map_err);
+        not_modified_ok(r)
     }
 
     async fn remove_container(&self, id: &str) -> Result<(), DockerError> {
