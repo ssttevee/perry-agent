@@ -28,4 +28,12 @@ Pure logic for workspace schedules (design section 12). No database, no network.
 
 ## Log
 
+### Plan decisions (plan review by codex gpt-6.1-terra)
+
+- Modules: `schedule`, `decision`, `clock`, `driver`, `error`. No tokio. `futures` is a dev-dependency for tests.
+- Dependencies: `croner 3.0`, `chrono 0.4`, `chrono-tz 0.10`, `thiserror 2.0`.
+- The traits use native `async fn`-style methods that return `impl Future + Send`.
+- Accepted from the review: a pure `decide` function; an atomic `commit` with an expected-state check (`Conflict` outcome); a queue of one entry per schedule that releases even when nothing is due; no loop over missed times (the next time comes from one cron lookup).
+- Changed from the review: the catch-up `skip` rule uses a `grace` window (default 60 s) so a late tick is not a missed run. The plan did not cover this.
+
 ## Follow-ups
