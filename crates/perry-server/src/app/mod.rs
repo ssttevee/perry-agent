@@ -34,7 +34,7 @@ use axum::response::{IntoResponse, Response};
 
 pub use hooks::RuntimeHooks;
 pub use host::{HostError, RuntimeHost, WorkspaceHost};
-pub use pool::{ClientTweak, RunnerPool};
+pub use pool::{ClientTweak, RunnerConnectHook, RunnerPool};
 
 use crate::api::{self, ApiErr, AppState};
 use crate::auth::{self, AuthError, AuthService};
@@ -57,6 +57,8 @@ pub struct AppDeps {
     pub host: Arc<dyn WorkspaceHost>,
     /// A change of the runner client settings (for tests).
     pub client_tweak: Option<ClientTweak>,
+    /// Work to do each time a runner connects (for example the config layer push).
+    pub on_runner_connected: Option<Arc<dyn RunnerConnectHook>>,
 }
 
 impl AppDeps {
@@ -73,6 +75,7 @@ impl AppDeps {
         Ok(Self {
             host: Arc::new(RuntimeHost::new(Arc::new(runtime))),
             client_tweak: None,
+            on_runner_connected: None,
         })
     }
 }
@@ -113,7 +116,12 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
         }
     };
 
-    let pool = RunnerPool::new(deps.host.clone(), db.clone(), deps.client_tweak);
+    let pool = RunnerPool::new(
+        deps.host.clone(),
+        db.clone(),
+        deps.client_tweak,
+        deps.on_runner_connected,
+    );
     let hooks = Arc::new(RuntimeHooks::new(deps.host.clone(), pool.clone()));
     let state = AppState::with_hooks(db, pool.clone(), hooks, &config.api);
 

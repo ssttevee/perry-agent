@@ -1,6 +1,6 @@
 # WI-021: Server wiring
 
-- Status: in-progress
+- Status: done
 - Wave: 3
 - Depends on: WI-010, WI-011, WI-012, WI-013
 - Path: `crates/perry-server` (`main.rs`, a new `app` module)
@@ -69,4 +69,40 @@ Join the server parts into one working `perry-server` binary.
 - `crates/perry-server/Cargo.toml`: dependency on `perry-runner` (feature `client`). `Cargo.lock` changed.
 - `tests/api.rs`: one struct initializer got `..ApiConfig::default()`.
 
+### Hook for the orchestrator (WI-018 layer push, `sync_config`)
+
+- The "runner connected" place is `app::RunnerConnectHook` (`src/app/pool.rs`). Set it in `AppDeps::on_runner_connected`. The hook gets the `WorkspaceId` and the pool as `Arc<dyn api::RunnerClient>`. Put the call `layers::push_workspace(&db, runner, workspace_id)` in it.
+- First connect of a client: the pool awaits the hook inside the request that makes the client, before that request goes on. A parallel request of the same workspace can run before the hook ends (no per-workspace gate yet). Reconnect (a later `Connected` event): the pool runs the hook in a new task. The sessions of a reconnect are resynced by the client at the same time.
+- The branch has no `sync_config` in the `RunnerClient` trait (it is on main). After the merge, add `write_layers` and `sync_config` forwarding to `RunnerPool` (`impl RunnerClient`): use `self.client(ws)` and map the error with `map_err`, like `write_layers`.
+- Tests: the hook runs once at the first connect (`the_connect_hook_runs_once_at_the_first_connect`). The reconnect branch has no test: the fake host cannot close an open connection (`Daemon::serve` keeps its connection tasks when the accept loop stops).
+
+### Code review (codex gpt-6.1-terra) and result
+
+- Fixed: sessions that `restore` tracked did not resync on an open connection, so a quiet session that the runner forgot stayed `idle`. `restore` now calls `replay(session, u64::MAX)`. The runner answers with a gap and its newest `seq` (the client then tracks from there, so no old event goes out), or with `unknown_session` (the session becomes `stopped`). Test added.
+- Fixed: a failed host startup (for example Docker is down) made the pool think that no runner runs, and it marked live sessions `stopped`. A failed startup now leaves the index alone (`restore` does not run). Test added.
+- Fixed: the archive and delete hooks closed the client before they stopped the runner. They now stop or remove the runner first and close the client after it. A racing request then fails in `ensure_running` (the workspace is archived) or finds its client closed.
+- Fixed: `restore` could overwrite newer state. It now marks a session `stopped` only when the row is still as `restore` read it (status and last activity).
+- Added tests: restore with a running runner that forgot a session, reconcile failure, shutdown with an open WebSocket.
+- Declined: an explicit "gap" message to subscribers when the pool sees `Gap`. The client WebSocket protocol has no such message. Subscribers find a gap with the `seq` jump or with a resync answer. See the follow-ups.
+- Declined: barrier tests for the archive race, a test for reconnect replay during live traffic and a test for a failed first prompt. The race now rests on the order of operations. The first two are covered by the `daemon` and `client` tests of WI-012 only at the client level. The error state of a failed first prompt has no test.
+- No second review: the fixes were small.
+
+### Not done
+
+- No live test with a real pi (`get_entries` shape is not checked against pi 1.7.0).
+- No test of the real Docker path through `perry-server --config` (needs Docker and the server on `perry-net`, see WI-020).
+- Tokens: no timer for `Db::delete_expired_api_tokens` (WI-011 follow-up).
+- Pending UI requests after a server restart: the runner sends its open dialogs at each new connection, and the hub adds them. This is not tested through the app.
+
 ## Follow-ups
+
+- Protocol: `remove_session` (or a `forget` flag on `stop_session`). Now an archived session stays in runner memory until the runner restarts.
+- Protocol: `last_seq` on `session_started`, so a resumed session starts at the right `seq` without a resync from 0.
+- Protocol: a runner epoch in session events. After a runner restart the `seq` numbers start at 1 again. A client that holds a higher `seq` drops the new events. The pool marks the session `stopped`, but the client WebSocket has no signal for the reset.
+- Protocol: a "gap" message on the client WebSocket for the case that the pool sees `Gap` and no later event shows the jump.
+- Idle stop of a runner container by the runtime (`idle_timeout_secs`) is not seen by the pool. The client keeps reconnecting with a capped backoff, and the sessions stay `idle` in the index until the next start or an `unknown_session` answer. Let `WorkspaceRuntime::stop_idle` call a callback, so the pool can evict the client and mark sessions `stopped`. Running sessions do not hold an `ActivityGuard`: the pool records activity on each event only.
+- The start of a runner in the `created` hook runs in the background. No `workspace_updated` message follows when the runner is up. Publish it (the hook has no access to the hub).
+- `deleted` hook: a request can still start the runner between `remove` and the row delete. Check the `removing` state in `ensure_running`.
+- Serve the web app files from the server (WI-017) and the port proxy (WI-019): they merge into `app::router`.
+- WI-020: the server must join `perry-net`. The sample config works without Docker (runner requests answer 503).
+- Design: `api.ws_root` (default `/ws`) in the config section of section 14. The client WebSocket and `/version` rules: an anonymous request to an unknown path gets 401, not 404.

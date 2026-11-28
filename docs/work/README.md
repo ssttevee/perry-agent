@@ -38,7 +38,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-018](WI-018-config-secrets-api.md) | Config layer and secrets API | 3 | 005, 010, 012 | in-progress |
 | [WI-019](WI-019-port-proxy.md) | Workspace port proxy | 3 | 010, 013 | in-progress |
 | [WI-020](WI-020-e2e-stack.md) | End-to-end stack with Authelia | 3 | 010, 011, 012, 013, 021 | todo |
-| [WI-021](WI-021-server-wiring.md) | Server wiring | 3 | 010, 011, 012, 013 | in-progress |
+| [WI-021](WI-021-server-wiring.md) | Server wiring | 3 | 010, 011, 012, 013 | done |
 
 ## Backlog (not yet in a wave)
 

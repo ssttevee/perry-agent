@@ -48,6 +48,21 @@ const ACTIVITY_WRITE_EVERY: Duration = Duration::from_secs(15);
 /// Capacity of the live event broadcast channel.
 const EVENT_CHANNEL: usize = 4096;
 
+/// Called when a runner connection is up. This is the place for work that must happen on
+/// each connect, for example the push of the config layers (`layers::push_workspace`).
+///
+/// - First connect of a client: the pool awaits the hook in the request that made the
+///   client, before that request goes on. A request of the same workspace that arrives
+///   at the same moment can run before the hook ends.
+/// - Reconnect of a client (the runner restarted or the network broke): the pool runs the
+///   hook in a new task when the `Connected` event arrives.
+///
+/// `runner` is the pool itself, as `api::RunnerClient`. A failure is logged only.
+#[async_trait]
+pub trait RunnerConnectHook: Send + Sync + 'static {
+    async fn connected(&self, workspace: WorkspaceId, runner: Arc<dyn RunnerClient>);
+}
+
 /// A change of the client settings. Tests use it to shorten the timeouts.
 pub type ClientTweak = Arc<dyn Fn(&mut ClientConfig) + Send + Sync>;
 
@@ -65,6 +80,8 @@ pub struct RunnerPool {
     events: broadcast::Sender<RunnerEvent>,
     tweak: Option<ClientTweak>,
     connect_timeout: Duration,
+    on_connect: Option<Arc<dyn RunnerConnectHook>>,
+    me: std::sync::Weak<RunnerPool>,
 }
 
 fn map_err(err: ClientError) -> RunnerError {
@@ -82,15 +99,29 @@ fn map_err(err: ClientError) -> RunnerError {
 }
 
 impl RunnerPool {
-    pub fn new(host: Arc<dyn WorkspaceHost>, db: Db, tweak: Option<ClientTweak>) -> Arc<Self> {
-        Arc::new(Self {
+    pub fn new(
+        host: Arc<dyn WorkspaceHost>,
+        db: Db,
+        tweak: Option<ClientTweak>,
+        on_connect: Option<Arc<dyn RunnerConnectHook>>,
+    ) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
             host,
             db,
             slots: Mutex::new(HashMap::new()),
             events: broadcast::channel(EVENT_CHANNEL).0,
             tweak,
             connect_timeout: Duration::from_secs(10),
+            on_connect,
+            me: me.clone(),
         })
+    }
+
+    /// Run the connect hook for a workspace.
+    async fn run_connect_hook(&self, ws: WorkspaceId) {
+        if let (Some(hook), Some(me)) = (&self.on_connect, self.me.upgrade()) {
+            hook.connected(ws, me).await;
+        }
     }
 
     fn slot(&self, ws: WorkspaceId) -> Slot {
@@ -129,6 +160,7 @@ impl RunnerPool {
         endpoint: RunnerEndpoint,
     ) -> Result<Client, RunnerError> {
         let slot = self.slot(ws);
+        let mut created = false;
         let client = {
             let mut guard = slot.lock().await;
             match guard.as_ref() {
@@ -137,6 +169,7 @@ impl RunnerPool {
                     if let Some(old) = guard.take() {
                         tokio::spawn(async move { old.client.shutdown().await });
                     }
+                    created = true;
                     let (client, events) = Client::spawn(self.client_config(&endpoint));
                     tokio::spawn(pump(
                         ws,
@@ -144,6 +177,7 @@ impl RunnerPool {
                         self.events.clone(),
                         self.db.clone(),
                         self.host.clone(),
+                        self.on_connect.clone().zip(self.me.upgrade()),
                     ));
                     *guard = Some(Entry {
                         client: client.clone(),
@@ -157,6 +191,9 @@ impl RunnerPool {
             .wait_connected(self.connect_timeout)
             .await
             .map_err(|_| RunnerError::Unavailable("cannot connect to the runner".to_owned()))?;
+        if created {
+            self.run_connect_hook(ws).await;
+        }
         Ok(client)
     }
 
@@ -335,13 +372,22 @@ async fn pump(
     out: broadcast::Sender<RunnerEvent>,
     db: Db,
     host: Arc<dyn WorkspaceHost>,
+    connect: Option<(Arc<dyn RunnerConnectHook>, Arc<RunnerPool>)>,
 ) {
+    let mut connects = 0u32;
     let mut last_write: HashMap<SessionId, Instant> = HashMap::new();
     let workspace = ws.to_string();
     while let Some(event) = events.recv().await {
         let live = match event {
             ClientEvent::Connected { runner_version } => {
                 tracing::info!(workspace = %ws, runner_version, "runner connected");
+                connects += 1;
+                // The first connect runs the hook in `attach`. A later one is a reconnect.
+                if connects > 1
+                    && let Some((hook, pool)) = connect.clone()
+                {
+                    tokio::spawn(async move { hook.connected(ws, pool).await });
+                }
                 None
             }
             ClientEvent::Disconnected => {

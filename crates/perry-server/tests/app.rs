@@ -15,7 +15,7 @@ use futures_util::{SinkExt, StreamExt};
 use perry_protocol::SessionId;
 use perry_protocol::client_ws::{ClientMsg, ResyncStatus, ServerMsg};
 use perry_runner::{Daemon, DaemonConfig};
-use perry_server::app::{self, App, AppDeps, HostError, WorkspaceHost};
+use perry_server::app::{self, App, AppDeps, HostError, RunnerConnectHook, WorkspaceHost};
 use perry_server::config::ServerConfig;
 use perry_server::db::{Db, SecretsKey};
 use perry_server::docker::RunnerEndpoint;
@@ -212,6 +212,7 @@ impl Server {
                 c.backoff_max = Duration::from_millis(200);
                 c.connect_timeout = Duration::from_secs(5);
             })),
+            on_runner_connected: None,
         };
         let app = app::build(&config, db, deps).await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -674,6 +675,7 @@ async fn an_unavailable_host_gives_a_runner_error_and_no_session() {
         AppDeps {
             host: Arc::new(Down),
             client_tweak: None,
+            on_runner_connected: None,
         },
     )
     .await
@@ -798,6 +800,7 @@ async fn a_reconcile_failure_does_not_touch_the_index() {
         AppDeps {
             host: Arc::new(Unknown),
             client_tweak: None,
+            on_runner_connected: None,
         },
     )
     .await
@@ -817,4 +820,64 @@ async fn shutdown_finishes_with_an_open_websocket() {
     tokio::time::timeout(Duration::from_secs(5), s.app.shutdown())
         .await
         .expect("shutdown did not finish");
+}
+
+struct CountHook(Arc<Mutex<Vec<String>>>);
+
+#[async_trait]
+impl RunnerConnectHook for CountHook {
+    async fn connected(
+        &self,
+        workspace: perry_protocol::WorkspaceId,
+        _runner: Arc<dyn perry_server::api::RunnerClient>,
+    ) {
+        self.0.lock().unwrap().push(workspace.to_string());
+    }
+}
+
+#[tokio::test]
+async fn the_connect_hook_runs_once_at_the_first_connect() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let dir = TempDir::new().unwrap();
+    let ws_root = dir.path().join("ws");
+    std::fs::create_dir_all(&ws_root).unwrap();
+    let db = Db::open_memory(SecretsKey::from_slice(&[7u8; 32]).unwrap())
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    let host = FakeHost::new(ws_root.clone());
+    let app = app::build(
+        &config(&dir, &ws_root),
+        db,
+        AppDeps {
+            host: host.clone(),
+            client_tweak: Some(Arc::new(|c| {
+                c.backoff_min = Duration::from_millis(50);
+                c.backoff_max = Duration::from_millis(200);
+            })),
+            on_runner_connected: Some(Arc::new(CountHook(calls.clone()))),
+        },
+    )
+    .await
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = app.router.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let s = Server {
+        app,
+        host: host.clone(),
+        addr,
+        http: reqwest::Client::new(),
+        _dir: dir,
+    };
+    let ws = s.workspace("alice", "team").await;
+    s.project("alice", &ws, "app").await;
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    // More requests on the same connection do not run the hook again.
+    s.project("alice", &ws, "other").await;
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    s.app.shutdown().await;
 }
