@@ -2249,6 +2249,7 @@ dependencies = [
  "openidconnect",
  "perry-layers",
  "perry-protocol",
+ "perry-runner",
  "perry-scheduler",
  "rand 0.8.8",
  "reqwest",

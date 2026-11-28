@@ -1,0 +1,50 @@
+# Sample config for perry-server.
+#
+# Run it:  perry-server --config docs/perry-server.example.toml
+# Make the secrets key first:  openssl rand -hex 32 > secrets.key
+#
+# This sample uses dev mode (no OIDC). Dev mode is for local work and tests only.
+# Never use it on a shared network. See docs/authelia.md for the OIDC setup.
+
+# The address of the HTTP listener.
+listen = "127.0.0.1:8080"
+
+# The URL that the browser uses (for the OIDC callback and the cookie flags).
+base_url = "http://127.0.0.1:8080"
+
+# The directory for perry.db. The server creates it.
+data_dir = "./data"
+
+# A file with the 32-byte secrets key: 64 hex characters, or 32 raw bytes.
+secrets_key_file = "./secrets.key"
+
+[api]
+# The workspace root inside the runner. It must match PERRY_WS_ROOT of the runner.
+# ws_root = "/ws"
+# Most queued messages for one WebSocket client. A slower client is disconnected.
+# ws_queue = 1024
+# Most live messages that wait for one resync.
+# ws_resync_buffer = 4096
+
+[auth]
+# Dev mode: the header `X-Perry-Dev-User: <name>` selects the user.
+mode = "dev"
+
+# OIDC mode (use this instead of the dev mode):
+# mode = "oidc"
+# issuer = "https://auth.example.com"
+# client_id = "perry"
+# client_secret_file = "/run/secrets/perry_oidc_secret"
+# admin_group = "perry-admins"
+
+[docker]
+# The server needs Docker only when a workspace starts its runner. Without Docker the
+# server still starts. Requests that need a runner answer 503 `runner_unavailable`.
+# The server must run on the Docker network below to reach the runners (see design 8.1).
+# runner_image = "perry-runner:dev"
+# network = "perry-net"
+# stop_timeout_secs = 45
+# runner_port = 7070
+# health_timeout_secs = 120
+# health_interval_ms = 500
+# idle_timeout_secs = 3600   # stop idle runners. Off by default.

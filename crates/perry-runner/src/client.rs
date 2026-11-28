@@ -190,6 +190,16 @@ struct Track {
 }
 
 type Reply = oneshot::Sender<Result<RunnerToServer, ClientError>>;
+type ReplayReply = oneshot::Sender<Result<Replayed, ClientError>>;
+
+/// The answer to [`RunnerClient::replay`]: the events and the result of the resync.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Replayed {
+    /// The events after `since_seq`, in `seq` order. Empty for a gap.
+    pub events: Vec<(u64, Value)>,
+    pub status: ResyncStatus,
+    pub last_seq: u64,
+}
 
 enum Cmd {
     Request {
@@ -198,6 +208,12 @@ enum Cmd {
         reply: Reply,
         /// For a resync: the session and the `since_seq`.
         resync: Option<(SessionId, u64)>,
+    },
+    /// A resync that returns its events to the caller. It does not change the tracking.
+    Replay {
+        id: RequestId,
+        msg: ServerToRunner,
+        reply: ReplayReply,
     },
     Forget(RequestId),
     Shutdown,
@@ -465,6 +481,37 @@ impl RunnerClient {
         }
     }
 
+    /// Ask for the events after `since_seq` and return them with the result.
+    ///
+    /// Unlike [`resync`](Self::resync), this call does not use the event channel and it does
+    /// not change the tracked `seq` of the session. The events are the answer to this one
+    /// request, so a slow event reader cannot lose them. Use it to answer a client resync.
+    /// For a gap the result has no events and the status `Gap`.
+    pub async fn replay(
+        &self,
+        session_id: SessionId,
+        since_seq: u64,
+    ) -> Result<Replayed, ClientError> {
+        let id = RequestId(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
+        let (reply, rx) = oneshot::channel();
+        let msg = ServerToRunner::Resync {
+            id,
+            session_id,
+            since_seq,
+        };
+        self.cmds
+            .send(Cmd::Replay { id, msg, reply })
+            .map_err(|_| ClientError::Closed)?;
+        match tokio::time::timeout(self.config.request_timeout, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(ClientError::Closed),
+            Err(_) => {
+                let _ = self.cmds.send(Cmd::Forget(id));
+                Err(ClientError::Timeout)
+            }
+        }
+    }
+
     /// Run a git operation.
     pub async fn git(&self, op: GitOp) -> Result<GitResult, ClientError> {
         let r = self
@@ -556,6 +603,7 @@ type Ws =
 
 enum Pending {
     User(Reply),
+    Replay(ReplayReply, Vec<(u64, Value)>),
     Auto(SessionId),
     Ping,
 }
@@ -643,6 +691,9 @@ async fn actor(
                         Some(Cmd::Request { reply, .. }) => {
                             let _ = reply.send(Err(ClientError::NotConnected));
                         }
+                        Some(Cmd::Replay { reply, .. }) => {
+                            let _ = reply.send(Err(ClientError::NotConnected));
+                        }
                         Some(Cmd::Forget(_)) => {}
                     },
                 }
@@ -681,6 +732,9 @@ async fn actor(
                         return;
                     }
                     Some(Cmd::Request { reply, .. }) => {
+                        let _ = reply.send(Err(ClientError::NotConnected));
+                    }
+                    Some(Cmd::Replay { reply, .. }) => {
                         let _ = reply.send(Err(ClientError::NotConnected));
                     }
                     Some(Cmd::Forget(_)) => {}
@@ -765,6 +819,12 @@ impl Conn<'_> {
         event: Value,
         replay_of: Option<RequestId>,
     ) {
+        if let Some(id) = replay_of
+            && let Some(Pending::Replay(_, events)) = self.pending.get_mut(&id)
+        {
+            events.push((seq, event));
+            return;
+        }
         let shared = self.shared;
         let mut tracked = shared.tracked.lock().expect("tracked lock");
         let track = tracked.entry(session_id).or_default();
@@ -861,6 +921,18 @@ impl Conn<'_> {
                 status,
                 last_seq,
             } => {
+                if matches!(self.pending.get(&id), Some(Pending::Replay(..))) {
+                    if let Some(Pending::Replay(reply, mut events)) = self.pending.remove(&id) {
+                        events.sort_by_key(|(seq, _)| *seq);
+                        events.dedup_by_key(|(seq, _)| *seq);
+                        let _ = reply.send(Ok(Replayed {
+                            events,
+                            status,
+                            last_seq,
+                        }));
+                    }
+                    return;
+                }
                 {
                     let shared = self.shared;
                     let mut tracked = shared.tracked.lock().expect("tracked lock");
@@ -960,6 +1032,9 @@ impl Conn<'_> {
                     t.resync = None;
                 }
             }
+            Some(Pending::Replay(reply, _)) => {
+                let _ = reply.send(result.and(Err(ClientError::UnexpectedResponse)));
+            }
             Some(Pending::Ping) | None => {}
         }
     }
@@ -1029,6 +1104,14 @@ async fn run_connection(
                     break Exit::Shutdown;
                 }
                 Some(Cmd::Forget(id)) => { conn.pending.remove(&id); }
+                Some(Cmd::Replay { id, msg, reply }) => {
+                    if send_msg(&mut sink, &msg).await {
+                        conn.pending.insert(id, Pending::Replay(reply, Vec::new()));
+                    } else {
+                        let _ = reply.send(Err(ClientError::Disconnected));
+                        break Exit::Lost;
+                    }
+                }
                 Some(Cmd::Request { id, msg, reply, resync }) => {
                     if let Some((sid, since)) = resync {
                         let mut tracked = shared.tracked.lock().expect("tracked lock");
@@ -1078,12 +1161,19 @@ async fn run_connection(
     }
     // Fail the requests in flight. The runner may have done the work.
     for (_, p) in conn.pending.drain() {
-        if let Pending::User(reply) = p {
-            let _ = reply.send(Err(if matches!(exit, Exit::Shutdown) {
-                ClientError::Closed
-            } else {
-                ClientError::Disconnected
-            }));
+        let error = if matches!(exit, Exit::Shutdown) {
+            ClientError::Closed
+        } else {
+            ClientError::Disconnected
+        };
+        match p {
+            Pending::User(reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Pending::Replay(reply, _) => {
+                let _ = reply.send(Err(error));
+            }
+            Pending::Auto(_) | Pending::Ping => {}
         }
     }
     // No resync runs on a closed connection.

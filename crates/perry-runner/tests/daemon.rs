@@ -711,6 +711,57 @@ async fn a_small_buffer_gives_a_gap() {
     fx.finish().await;
 }
 
+/// `replay` returns the events in the answer. The event channel and the tracked `seq` stay as they are.
+#[tokio::test]
+async fn replay_returns_events_without_the_event_channel() {
+    let fx = Fixture::new().await;
+    let (client, mut rx) = fx.client().await;
+    let sid = start(&client, fx.dir.path()).await;
+    client.rpc(sid, prompt("hello")).await.unwrap();
+    let events = until(&mut rx, is_settled).await;
+    let last = *seqs(&events).last().unwrap();
+    assert_eq!(client.last_seq(sid), Some(last));
+
+    let got = client.replay(sid, 2).await.unwrap();
+    assert_eq!(got.status, ResyncStatus::Replayed);
+    assert_eq!(got.last_seq, last);
+    let replayed: Vec<u64> = got.events.iter().map(|(s, _)| *s).collect();
+    assert_eq!(replayed, (3..=last).collect::<Vec<_>>());
+    // The tracked `seq` did not go back.
+    assert_eq!(client.last_seq(sid), Some(last));
+    // No replayed event came on the channel.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), async {
+            loop {
+                if let Some(ClientEvent::SessionEvent { .. }) = rx.recv().await {
+                    break;
+                }
+            }
+        })
+        .await
+        .is_err()
+    );
+    // An unknown session gives an error.
+    let err = client.replay(SessionId::new(), 0).await.unwrap_err();
+    assert!(matches!(err, ClientError::Remote { ref code, .. } if code == "unknown_session"));
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn replay_of_a_small_buffer_is_a_gap() {
+    let fx = Fixture::with(|c| c.supervisor.buffer_capacity = 4).await;
+    let (client, mut rx) = fx.client().await;
+    let sid = start(&client, fx.dir.path()).await;
+    client.rpc(sid, prompt("hello")).await.unwrap();
+    until(&mut rx, is_settled).await;
+    let got = client.replay(sid, 0).await.unwrap();
+    assert_eq!(got.status, ResyncStatus::Gap);
+    assert!(got.events.is_empty());
+    client.shutdown().await;
+    fx.finish().await;
+}
+
 /// The client loses its connection, and the runner makes events meanwhile.
 /// After the reconnect the client gets each event once and in order.
 #[tokio::test]

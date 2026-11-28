@@ -1,0 +1,883 @@
+//! Integration tests of the full app (`perry_server::app`).
+//!
+//! The tests run the real router, the dev-mode auth layer, the real runner pool and an
+//! in-process runner daemon with the fake pi. Only Docker is replaced: `FakeHost` starts
+//! a daemon on 127.0.0.1 instead of a container. No network (except 127.0.0.1), no LLM key.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures_util::{SinkExt, StreamExt};
+use perry_protocol::SessionId;
+use perry_protocol::client_ws::{ClientMsg, ResyncStatus, ServerMsg};
+use perry_runner::{Daemon, DaemonConfig};
+use perry_server::app::{self, App, AppDeps, HostError, RunnerConnectHook, WorkspaceHost};
+use perry_server::config::ServerConfig;
+use perry_server::db::{Db, SecretsKey};
+use perry_server::docker::RunnerEndpoint;
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+const TOKEN: &str = "app-test-token";
+
+/// The path of the fake pi example. It is built with `cargo test --workspace`. For a single
+/// package run, the function builds it.
+fn fake_pi() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().unwrap().parent().unwrap().join("examples");
+    let path = dir.join(format!("fake_pi{}", std::env::consts::EXE_SUFFIX));
+    if !path.exists() {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+        let status = std::process::Command::new(cargo)
+            .args(["build", "-p", "perry-runner", "--example", "fake_pi"])
+            .status()
+            .expect("cannot run cargo");
+        assert!(status.success(), "cannot build the fake pi");
+    }
+    assert!(path.exists(), "fake pi not found at {}", path.display());
+    path
+}
+
+struct Running {
+    addr: SocketAddr,
+    daemon: Daemon,
+    serve: tokio::task::JoinHandle<()>,
+}
+
+/// A host that runs one in-process runner daemon for each workspace.
+struct FakeHost {
+    ws_root: PathBuf,
+    running: Mutex<HashMap<String, Running>>,
+    log: Mutex<Vec<String>>,
+    initial: Mutex<Vec<String>>,
+}
+
+impl FakeHost {
+    fn new(ws_root: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            ws_root,
+            running: Mutex::new(HashMap::new()),
+            log: Mutex::new(Vec::new()),
+            initial: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    async fn start(&self, id: &str, bind: SocketAddr) {
+        let mut config = DaemonConfig::new(TOKEN, &self.ws_root);
+        config.pi_bin = fake_pi();
+        config.supervisor.stop_grace = Duration::from_secs(2);
+        let mut listener = tokio::net::TcpListener::bind(bind).await;
+        for _ in 0..50 {
+            if listener.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            listener = tokio::net::TcpListener::bind(bind).await;
+        }
+        let listener = listener.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let daemon = Daemon::new(config);
+        let d = daemon.clone();
+        let serve = tokio::spawn(async move {
+            let _ = d.serve(listener).await;
+        });
+        self.running.lock().unwrap().insert(
+            id.to_owned(),
+            Running {
+                addr,
+                daemon,
+                serve,
+            },
+        );
+    }
+
+    async fn halt(&self, id: &str) {
+        let running = self.running.lock().unwrap().remove(id);
+        if let Some(r) = running {
+            r.serve.abort();
+            r.daemon.shutdown().await;
+            // Wait for the accept loop to end so that the port is free.
+            let _ = r.serve.await;
+        }
+    }
+
+    /// Stop the daemon and start a new one on the same address. The new one has no sessions.
+    async fn restart(&self, id: &str) {
+        let addr = self.running.lock().unwrap().get(id).unwrap().addr;
+        self.halt(id).await;
+        self.start(id, addr).await;
+    }
+}
+
+#[async_trait]
+impl WorkspaceHost for FakeHost {
+    async fn ensure_running(&self, id: &str) -> Result<RunnerEndpoint, HostError> {
+        self.log.lock().unwrap().push(format!("ensure {id}"));
+        if !self.running.lock().unwrap().contains_key(id) {
+            self.start(id, "127.0.0.1:0".parse().unwrap()).await;
+        }
+        let addr = self.running.lock().unwrap().get(id).unwrap().addr;
+        Ok(RunnerEndpoint {
+            url: format!("ws://{addr}"),
+            token: TOKEN.to_owned(),
+        })
+    }
+
+    async fn stop(&self, id: &str) -> Result<(), HostError> {
+        self.log.lock().unwrap().push(format!("stop {id}"));
+        self.halt(id).await;
+        Ok(())
+    }
+
+    async fn remove(&self, id: &str) -> Result<(), HostError> {
+        self.log.lock().unwrap().push(format!("remove {id}"));
+        self.halt(id).await;
+        Ok(())
+    }
+
+    async fn startup(&self) -> Result<Vec<String>, HostError> {
+        self.log.lock().unwrap().push("startup".to_owned());
+        Ok(self.initial.lock().unwrap().clone())
+    }
+}
+
+struct Server {
+    app: App,
+    host: Arc<FakeHost>,
+    addr: SocketAddr,
+    http: reqwest::Client,
+    _dir: TempDir,
+}
+
+fn config(dir: &TempDir, ws_root: &std::path::Path) -> ServerConfig {
+    let key = dir.path().join("key");
+    std::fs::write(&key, "00".repeat(32)).unwrap();
+    let text = format!(
+        r#"
+listen = "127.0.0.1:0"
+base_url = "http://127.0.0.1:8080"
+data_dir = "{data}"
+secrets_key_file = "{key}"
+
+[api]
+ws_root = "{root}"
+
+[auth]
+mode = "dev"
+"#,
+        data = dir.path().join("data").display(),
+        key = key.display(),
+        root = ws_root.display(),
+    );
+    toml::from_str(&text).unwrap()
+}
+
+impl Server {
+    async fn new() -> Self {
+        Self::with_db(None, |_| {}).await
+    }
+
+    /// Start the app. `db` is an existing database (for a restart test).
+    async fn with_db(db: Option<(Db, TempDir)>, setup: impl FnOnce(&FakeHost)) -> Self {
+        let (db, dir) = match db {
+            Some(pair) => pair,
+            None => {
+                let db = Db::open_memory(SecretsKey::from_slice(&[7u8; 32]).unwrap())
+                    .await
+                    .unwrap();
+                db.migrate().await.unwrap();
+                (db, TempDir::new().unwrap())
+            }
+        };
+        let ws_root = dir.path().join("ws");
+        std::fs::create_dir_all(&ws_root).unwrap();
+        let host = FakeHost::new(ws_root.clone());
+        setup(&host);
+        let config = config(&dir, &ws_root);
+        let deps = AppDeps {
+            host: host.clone(),
+            client_tweak: Some(Arc::new(|c| {
+                c.backoff_min = Duration::from_millis(50);
+                c.backoff_max = Duration::from_millis(200);
+                c.connect_timeout = Duration::from_secs(5);
+            })),
+            on_runner_connected: None,
+        };
+        let app = app::build(&config, db, deps).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = app.router.clone();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        Self {
+            app,
+            host,
+            addr,
+            http: reqwest::Client::new(),
+            _dir: dir,
+        }
+    }
+
+    async fn call(
+        &self,
+        user: Option<&str>,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut req = self
+            .http
+            .request(method, format!("http://{}/api/v1{path}", self.addr));
+        if let Some(user) = user {
+            req = req.header("x-perry-dev-user", user);
+        }
+        if let Some(body) = body {
+            req = req.json(&body);
+        }
+        let resp = req.send().await.unwrap();
+        let status = resp.status();
+        let text = resp.text().await.unwrap();
+        (
+            status,
+            serde_json::from_str(&text).unwrap_or(Value::String(text)),
+        )
+    }
+
+    async fn post(&self, user: &str, path: &str, body: Value) -> (StatusCode, Value) {
+        self.call(Some(user), Method::POST, path, Some(body)).await
+    }
+
+    async fn get(&self, user: &str, path: &str) -> (StatusCode, Value) {
+        self.call(Some(user), Method::GET, path, None).await
+    }
+
+    async fn patch(&self, user: &str, path: &str, body: Value) -> (StatusCode, Value) {
+        self.call(Some(user), Method::PATCH, path, Some(body)).await
+    }
+
+    async fn ws(&self, user: &str) -> Ws {
+        let mut req = format!("ws://{}/api/v1/ws", self.addr)
+            .into_client_request()
+            .unwrap();
+        req.headers_mut()
+            .insert("x-perry-dev-user", user.parse().unwrap());
+        let (stream, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        Ws(stream)
+    }
+
+    async fn workspace(&self, user: &str, slug: &str) -> String {
+        let (st, v) = self
+            .post(user, "/workspaces", json!({"slug": slug, "name": slug}))
+            .await;
+        assert_eq!(st, StatusCode::CREATED, "{v}");
+        v["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn project(&self, user: &str, ws: &str, slug: &str) -> String {
+        let (st, v) = self
+            .post(
+                user,
+                &format!("/workspaces/{ws}/projects"),
+                json!({"slug": slug, "name": slug}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::CREATED, "{v}");
+        v["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn session(&self, user: &str, project: &str, body: Value) -> Value {
+        let (st, v) = self
+            .post(user, &format!("/projects/{project}/sessions"), body)
+            .await;
+        assert_eq!(st, StatusCode::CREATED, "{v}");
+        v
+    }
+
+    /// Wait until the session has a status.
+    async fn wait_status(&self, user: &str, session: &str, status: &str) -> Value {
+        for _ in 0..100 {
+            let (_, v) = self.get(user, &format!("/sessions/{session}")).await;
+            if v["status"] == status {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let (_, v) = self.get(user, &format!("/sessions/{session}")).await;
+        panic!("session did not reach {status}: {v}");
+    }
+}
+
+struct Ws(
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+);
+
+impl Ws {
+    async fn send(&mut self, msg: ClientMsg) {
+        self.0
+            .send(Message::Text(serde_json::to_string(&msg).unwrap().into()))
+            .await
+            .unwrap();
+    }
+
+    async fn next(&mut self) -> ServerMsg {
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(10), self.0.next())
+                .await
+                .expect("timeout while waiting for a WebSocket message")
+                .expect("WebSocket closed")
+                .unwrap();
+            if let Message::Text(t) = frame {
+                return serde_json::from_str(t.as_str()).unwrap();
+            }
+        }
+    }
+
+    async fn subscribe(&mut self, topics: &[String]) {
+        self.send(ClientMsg::Subscribe {
+            topics: topics.iter().map(|t| t.parse().unwrap()).collect(),
+        })
+        .await;
+        self.send(ClientMsg::Ping).await;
+        loop {
+            match self.next().await {
+                ServerMsg::Pong => return,
+                ServerMsg::Error { code, message } => panic!("{code}: {message}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Read messages until one matches. Returns all messages up to and including it.
+    async fn until(&mut self, pred: impl Fn(&ServerMsg) -> bool) -> Vec<ServerMsg> {
+        let mut all = Vec::new();
+        loop {
+            let msg = self.next().await;
+            let done = pred(&msg);
+            all.push(msg);
+            if done {
+                return all;
+            }
+        }
+    }
+}
+
+fn event_type(m: &ServerMsg) -> Option<&str> {
+    match m {
+        ServerMsg::SessionEvent { event, .. } => event["type"].as_str(),
+        _ => None,
+    }
+}
+
+fn seqs(msgs: &[ServerMsg]) -> Vec<u64> {
+    msgs.iter()
+        .filter_map(|m| match m {
+            ServerMsg::SessionEvent { seq, .. } => Some(*seq),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn routes_are_behind_the_auth_layer_and_errors_are_json() {
+    let s = Server::new().await;
+    // The version is public.
+    let (st, v) = s.call(None, Method::GET, "/version", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v["service"], "perry");
+    // Every other route family needs credentials, also the WebSocket.
+    for (method, path) in [
+        (Method::GET, "/workspaces"),
+        (Method::POST, "/workspaces"),
+        (
+            Method::GET,
+            "/workspaces/018f0000-0000-7000-8000-000000000000",
+        ),
+        (
+            Method::GET,
+            "/projects/018f0000-0000-7000-8000-000000000000",
+        ),
+        (
+            Method::GET,
+            "/sessions/018f0000-0000-7000-8000-000000000000",
+        ),
+        (
+            Method::GET,
+            "/sessions/018f0000-0000-7000-8000-000000000000/entries",
+        ),
+        (
+            Method::POST,
+            "/schedules/018f0000-0000-7000-8000-000000000000/run",
+        ),
+        (Method::GET, "/ws"),
+        (Method::GET, "/me"),
+        (Method::POST, "/auth/logout"),
+    ] {
+        let (st, v) = s.call(None, method.clone(), path, None).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{method} {path}: {v}");
+        assert_eq!(v["code"], "unauthorized", "{method} {path}: {v}");
+    }
+    // A bad bearer token and an unknown dev header user name rule.
+    let resp = s
+        .http
+        .get(format!("http://{}/api/v1/workspaces", s.addr))
+        .header("authorization", "Bearer pry_nope")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    // The WebSocket upgrade without credentials fails.
+    let req = format!("ws://{}/api/v1/ws", s.addr)
+        .into_client_request()
+        .unwrap();
+    assert!(tokio_tungstenite::connect_async(req).await.is_err());
+    // Dev header: /me works, once.
+    let (st, v) = s.get("alice", "/me").await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    // JSON 404 and 405.
+    let (st, v) = s.call(Some("alice"), Method::GET, "/nothing", None).await;
+    assert_eq!(
+        (st, v["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("not_found"))
+    );
+    // An anonymous request to an unknown path gets 401: the auth layer comes first.
+    let (st, v) = s.call(None, Method::GET, "/nothing", None).await;
+    assert_eq!(
+        (st, v["code"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("unauthorized"))
+    );
+    let (st, v) = s
+        .call(Some("alice"), Method::DELETE, "/workspaces", None)
+        .await;
+    assert_eq!(
+        (st, v["code"].as_str()),
+        (StatusCode::METHOD_NOT_ALLOWED, Some("method_not_allowed"))
+    );
+    // A handler 404 keeps its own body.
+    let (st, v) = s
+        .get("alice", "/workspaces/018f0000-0000-7000-8000-000000000000")
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert!(v["message"].as_str().unwrap().contains("workspace"));
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn full_flow_with_a_runner() {
+    let s = Server::new().await;
+    assert_eq!(s.host.log(), ["startup"]);
+
+    // Create the workspace. The hook starts the runner in the background.
+    let ws = s.workspace("alice", "team").await;
+    for _ in 0..100 {
+        if s.host.log().contains(&format!("ensure {ws}")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(s.host.log().contains(&format!("ensure {ws}")));
+
+    // A project (git init in the runner) and a session.
+    let project = s.project("alice", &ws, "app").await;
+    let (_, p) = s.get("alice", &format!("/projects/{project}")).await;
+    assert!(
+        p["path"].as_str().unwrap().ends_with("/projects/app"),
+        "{p}"
+    );
+    let mut watcher = s.ws("alice").await;
+    watcher.subscribe(&[format!("workspace:{ws}")]).await;
+
+    let session = s
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let sid = session["id"].as_str().unwrap().to_owned();
+    let session_id: SessionId = sid.parse().unwrap();
+    // The index has the pi session file from `start_session`.
+    let row = s.app.state.db.get_session(&sid).await.unwrap().unwrap();
+    assert!(row.pi_session_file.is_some());
+    assert!(row.pi_session_id.is_some());
+
+    // The workspace subscriber sees the session update.
+    let msgs = watcher
+        .until(|m| matches!(m, ServerMsg::SessionUpdated { session } if session.id == session_id))
+        .await;
+    assert!(!msgs.is_empty());
+
+    // Subscribe to the session, send a prompt and read the events.
+    let mut ws_client = s.ws("alice").await;
+    ws_client.subscribe(&[format!("session:{sid}")]).await;
+    let (st, v) = s
+        .post(
+            "alice",
+            &format!("/sessions/{sid}/prompt"),
+            json!({"text": "hello", "behavior": "prompt"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let msgs = ws_client
+        .until(|m| event_type(m) == Some("agent_settled"))
+        .await;
+    let all = seqs(&msgs);
+    assert!(all.len() >= 5, "{all:?}");
+    for pair in all.windows(2) {
+        assert_eq!(pair[1], pair[0] + 1, "events must be in order: {all:?}");
+    }
+    let last = *all.last().unwrap();
+
+    // The index shows the state and the activity.
+    let v = s.wait_status("alice", &sid, "idle").await;
+    assert!(v["last_activity_at"].is_string(), "{v}");
+
+    // Entries come from the pi `get_entries` command.
+    let (st, v) = s.get("alice", &format!("/sessions/{sid}/entries")).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["cursor"], "c1");
+    assert_eq!(v["entries"].as_array().unwrap().len(), 1);
+
+    // A resync returns the missed events in the answer.
+    ws_client
+        .send(ClientMsg::Resync {
+            session_id,
+            last_seq: 2,
+        })
+        .await;
+    let msgs = ws_client
+        .until(|m| matches!(m, ServerMsg::ResyncResult { .. }))
+        .await;
+    assert_eq!(seqs(&msgs), (3..=last).collect::<Vec<_>>());
+    assert!(matches!(
+        msgs.last(),
+        Some(ServerMsg::ResyncResult { status: ResyncStatus::Replayed, last_seq, .. }) if *last_seq == last
+    ));
+
+    // A viewer who is not a member cannot see anything.
+    let (st, _) = s.get("mallory", &format!("/sessions/{sid}")).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Archive the session. The row is stopped and archived.
+    let (st, v) = s
+        .patch(
+            "alice",
+            &format!("/sessions/{sid}"),
+            json!({"archived": true}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(v["archived_at"].is_string());
+    assert_eq!(v["status"], "stopped");
+
+    // Archive the workspace: the hook stops the runner. Delete: the hook removes it.
+    let (st, _) = s
+        .patch(
+            "alice",
+            &format!("/workspaces/{ws}"),
+            json!({"archived": true}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(s.host.log().contains(&format!("stop {ws}")));
+    let (st, _) = s
+        .call(
+            Some("alice"),
+            Method::DELETE,
+            &format!("/workspaces/{ws}"),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(s.host.log().contains(&format!("remove {ws}")));
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_runner_restart_stops_the_session_and_a_prompt_starts_it_again() {
+    let s = Server::new().await;
+    let ws = s.workspace("alice", "team").await;
+    let project = s.project("alice", &ws, "app").await;
+    let session = s
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let sid = session["id"].as_str().unwrap().to_owned();
+    let (st, _) = s
+        .post(
+            "alice",
+            &format!("/sessions/{sid}/prompt"),
+            json!({"text": "hello", "behavior": "prompt"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    s.wait_status("alice", &sid, "idle").await;
+
+    // The runner restarts on the same address. It forgets all sessions.
+    s.host.restart(&ws).await;
+    // The client reconnects and the pool marks the session as stopped.
+    s.wait_status("alice", &sid, "stopped").await;
+
+    // A new prompt starts the session again from the pi session file.
+    let mut ws_client = s.ws("alice").await;
+    ws_client.subscribe(&[format!("session:{sid}")]).await;
+    let (st, v) = s
+        .post(
+            "alice",
+            &format!("/sessions/{sid}/prompt"),
+            json!({"text": "again", "behavior": "prompt"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    ws_client
+        .until(|m| event_type(m) == Some("agent_settled"))
+        .await;
+    let v = s.wait_status("alice", &sid, "idle").await;
+    assert_eq!(v["status"], "idle");
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unavailable_host_gives_a_runner_error_and_no_session() {
+    struct Down;
+    #[async_trait]
+    impl WorkspaceHost for Down {
+        async fn ensure_running(&self, _: &str) -> Result<RunnerEndpoint, HostError> {
+            Err(HostError("docker is down".to_owned()))
+        }
+        async fn stop(&self, _: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+        async fn remove(&self, _: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+        async fn startup(&self) -> Result<Vec<String>, HostError> {
+            Err(HostError("docker is down".to_owned()))
+        }
+    }
+    let dir = TempDir::new().unwrap();
+    let ws_root = dir.path().join("ws");
+    let db = Db::open_memory(SecretsKey::from_slice(&[7u8; 32]).unwrap())
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    let config = config(&dir, &ws_root);
+    // The app starts although the startup reconcile fails.
+    let app = app::build(
+        &config,
+        db,
+        AppDeps {
+            host: Arc::new(Down),
+            client_tweak: None,
+            on_runner_connected: None,
+        },
+    )
+    .await
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = app.router.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let http = reqwest::Client::new();
+    let base = format!("http://{addr}/api/v1");
+    let created: Value = http
+        .post(format!("{base}/workspaces"))
+        .header("x-perry-dev-user", "alice")
+        .json(&json!({"slug": "team", "name": "team"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ws = created["id"].as_str().unwrap();
+    let resp = http
+        .post(format!("{base}/workspaces/{ws}/projects"))
+        .header("x-perry-dev-user", "alice")
+        .json(&json!({"slug": "app", "name": "app"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["code"], "runner_unavailable");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_start_fixes_the_index_and_tracks_running_sessions() {
+    // First run: make a workspace with two live sessions.
+    let first = Server::new().await;
+    let ws = first.workspace("alice", "team").await;
+    let project = first.project("alice", &ws, "app").await;
+    let a = first
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let a = a["id"].as_str().unwrap().to_owned();
+    first.wait_status("alice", &a, "idle").await;
+    let db = first.app.state.db.clone();
+    // The status column of a session of a workspace without a runner stays `idle`.
+    first.app.shutdown().await;
+    first.host.halt(&ws).await;
+
+    // Second run, same database, and the host does not report the workspace as running.
+    let dir = TempDir::new().unwrap();
+    let second = Server::with_db(Some((db, dir)), |_| {}).await;
+    // The restore task runs in the background.
+    second.wait_status("alice", &a, "stopped").await;
+    second.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_running_runner_that_forgot_a_session_marks_it_stopped_at_start() {
+    let first = Server::new().await;
+    let ws = first.workspace("alice", "team").await;
+    let project = first.project("alice", &ws, "app").await;
+    let a = first
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let a = a["id"].as_str().unwrap().to_owned();
+    first.wait_status("alice", &a, "idle").await;
+    let db = first.app.state.db.clone();
+    first.app.shutdown().await;
+    first.host.halt(&ws).await;
+
+    // The second run reports the workspace as running. Its runner is new and has no session.
+    // The session is quiet, so only the check at start can find the problem.
+    let dir = TempDir::new().unwrap();
+    let ws2 = ws.clone();
+    let second = Server::with_db(Some((db, dir)), move |host| {
+        *host.initial.lock().unwrap() = vec![ws2];
+    })
+    .await;
+    second.wait_status("alice", &a, "stopped").await;
+    second.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_reconcile_failure_does_not_touch_the_index() {
+    let first = Server::new().await;
+    let ws = first.workspace("alice", "team").await;
+    let project = first.project("alice", &ws, "app").await;
+    let a = first
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let a = a["id"].as_str().unwrap().to_owned();
+    first.wait_status("alice", &a, "idle").await;
+    let db = first.app.state.db.clone();
+    first.app.shutdown().await;
+    first.host.halt(&ws).await;
+
+    struct Unknown;
+    #[async_trait]
+    impl WorkspaceHost for Unknown {
+        async fn ensure_running(&self, _: &str) -> Result<RunnerEndpoint, HostError> {
+            Err(HostError("docker is down".to_owned()))
+        }
+        async fn stop(&self, _: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+        async fn remove(&self, _: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+        async fn startup(&self) -> Result<Vec<String>, HostError> {
+            Err(HostError("docker is down".to_owned()))
+        }
+    }
+    let dir = TempDir::new().unwrap();
+    let config = config(&dir, &dir.path().join("ws"));
+    let app = app::build(
+        &config,
+        db.clone(),
+        AppDeps {
+            host: Arc::new(Unknown),
+            client_tweak: None,
+            on_runner_connected: None,
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let row = db.get_session(&a).await.unwrap().unwrap();
+    assert_eq!(row.status, perry_server::db::SessionStatus::Idle);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_finishes_with_an_open_websocket() {
+    let s = Server::new().await;
+    let mut client = s.ws("alice").await;
+    client.send(ClientMsg::Ping).await;
+    assert!(matches!(client.next().await, ServerMsg::Pong));
+    tokio::time::timeout(Duration::from_secs(5), s.app.shutdown())
+        .await
+        .expect("shutdown did not finish");
+}
+
+struct CountHook(Arc<Mutex<Vec<String>>>);
+
+#[async_trait]
+impl RunnerConnectHook for CountHook {
+    async fn connected(
+        &self,
+        workspace: perry_protocol::WorkspaceId,
+        _runner: Arc<dyn perry_server::api::RunnerClient>,
+    ) {
+        self.0.lock().unwrap().push(workspace.to_string());
+    }
+}
+
+#[tokio::test]
+async fn the_connect_hook_runs_once_at_the_first_connect() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let dir = TempDir::new().unwrap();
+    let ws_root = dir.path().join("ws");
+    std::fs::create_dir_all(&ws_root).unwrap();
+    let db = Db::open_memory(SecretsKey::from_slice(&[7u8; 32]).unwrap())
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    let host = FakeHost::new(ws_root.clone());
+    let app = app::build(
+        &config(&dir, &ws_root),
+        db,
+        AppDeps {
+            host: host.clone(),
+            client_tweak: Some(Arc::new(|c| {
+                c.backoff_min = Duration::from_millis(50);
+                c.backoff_max = Duration::from_millis(200);
+            })),
+            on_runner_connected: Some(Arc::new(CountHook(calls.clone()))),
+        },
+    )
+    .await
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = app.router.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let s = Server {
+        app,
+        host: host.clone(),
+        addr,
+        http: reqwest::Client::new(),
+        _dir: dir,
+    };
+    let ws = s.workspace("alice", "team").await;
+    s.project("alice", &ws, "app").await;
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    // More requests on the same connection do not run the hook again.
+    s.project("alice", &ws, "other").await;
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    s.app.shutdown().await;
+}
