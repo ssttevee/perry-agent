@@ -1,10 +1,10 @@
 # WI-019: Workspace port proxy
 
-- Status: todo
+- Status: in-progress
 - Wave: 3
 - Depends on: WI-010, WI-013
 - Path: `crates/perry-server`
-- Branch: –
+- Branch: ssttevee/workspace-port-proxy
 
 ## Goal
 
