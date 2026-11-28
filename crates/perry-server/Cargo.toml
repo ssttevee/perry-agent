@@ -17,6 +17,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 clap = { version = "4.5", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 openidconnect = "4.0"
+perry-layers = { path = "../perry-layers" }
 perry-protocol = { path = "../perry-protocol" }
 perry-scheduler = { path = "../perry-scheduler" }
 rand = "0.8"

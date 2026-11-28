@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
-use perry_protocol::runner::{GitOp, GitResult, LayerFile};
+use perry_protocol::runner::{GitOp, GitResult, LayerFile, RunnerSecrets};
 use perry_protocol::{SessionId, WorkspaceId};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -49,6 +49,11 @@ pub enum Call {
         workspace: WorkspaceId,
         files: Vec<LayerFile>,
     },
+    SyncConfig {
+        workspace: WorkspaceId,
+        layers: Vec<LayerFile>,
+        secrets: RunnerSecrets,
+    },
 }
 
 #[derive(Default)]
@@ -61,6 +66,8 @@ struct Inner {
     fail_git: Option<RunnerError>,
     fail_start: Option<RunnerError>,
     fail_stop: Option<RunnerError>,
+    fail_sync: Option<RunnerError>,
+    sync_delay: std::time::Duration,
     resync_delay: std::time::Duration,
 }
 
@@ -137,6 +144,16 @@ impl FakeRunner {
     /// Make the next `stop_session` call fail.
     pub fn fail_next_stop(&self, error: RunnerError) {
         self.lock().fail_stop = Some(error);
+    }
+
+    /// Make the next `sync_config` call fail.
+    pub fn fail_next_sync(&self, error: RunnerError) {
+        self.lock().fail_sync = Some(error);
+    }
+
+    /// Make `sync_config` wait before it answers (after it records the call).
+    pub fn set_sync_delay(&self, delay: std::time::Duration) {
+        self.lock().sync_delay = delay;
     }
 
     /// Make the next `start_session` call fail.
@@ -278,6 +295,27 @@ impl RunnerClient for FakeRunner {
         files: Vec<LayerFile>,
     ) -> Result<(), RunnerError> {
         self.record(Call::WriteLayers { workspace, files })
+    }
+
+    async fn sync_config(
+        &self,
+        workspace: WorkspaceId,
+        layers: Vec<LayerFile>,
+        secrets: RunnerSecrets,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::SyncConfig {
+            workspace,
+            layers,
+            secrets,
+        })?;
+        let delay = self.lock().sync_delay;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        match self.lock().fail_sync.take() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     fn events(&self) -> broadcast::Receiver<RunnerEvent> {
