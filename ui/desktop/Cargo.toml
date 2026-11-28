@@ -1,0 +1,25 @@
+[package]
+name = "perry-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Perry desktop app: the native entry point of perry-ui."
+
+[[bin]]
+name = "perry-desktop"
+path = "src/main.rs"
+
+[dependencies]
+perry-ui = { path = "../perry-ui" }
+perry-client-core = { workspace = true, features = ["native"] }
+perry-protocol.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+futures.workspace = true
+tokio = { version = "1.49", features = ["rt-multi-thread", "time", "net", "sync", "macros"] }
+anyhow = "1.0"
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+directories = "6.0"

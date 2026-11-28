@@ -1,0 +1,30 @@
+# The UI workspace. The root workspace does not list it, so the server and the runner do not
+# fetch or build Zed. The pinned toolchain is in `rust-toolchain.toml`.
+[workspace]
+resolver = "3"
+members = ["perry-ui", "desktop"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# One pinned Zed revision for the desktop and the web build (design section 13.2).
+gpui = { git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", default-features = false, features = ["font-kit"] }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", default-features = false, features = ["font-kit", "runtime_shaders"] }
+perry-protocol = { path = "../crates/perry-protocol" }
+perry-client-core = { path = "../crates/perry-client-core", default-features = false }
+futures = "0.3"
+serde_json = "1.0"
+tracing = "0.1"
+unicode-segmentation = "1.12"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
