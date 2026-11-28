@@ -1,10 +1,10 @@
 # WI-003: Runner pi backend and event buffer
 
-- Status: todo
+- Status: in-progress
 - Wave: 1
 - Depends on: WI-001
 - Path: `crates/perry-runner` (library modules only; the daemon is WI-012)
-- Branch: –
+- Branch: `ssttevee/runner-pi-backend-buffer`
 
 ## Goal
 
