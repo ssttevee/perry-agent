@@ -113,8 +113,9 @@ impl SecretsView {
                 return;
             }
         };
-        let value = self.value.read(cx).text().trim().to_owned();
-        if value.is_empty() {
+        // Send the value as typed. Do not trim it: a secret can have spaces at the ends.
+        let value = self.value.read(cx).text().to_owned();
+        if value.trim().is_empty() {
             self.error = Some("Enter the value.".to_owned());
             cx.notify();
             return;

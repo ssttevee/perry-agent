@@ -156,6 +156,8 @@ pub(crate) struct Inner {
     pub opts: Options,
     http: reqwest::Client,
     servers: Mutex<BTreeMap<ServerId, ServerState>>,
+    /// Project reloads: the last ticket that was given and the last that was applied.
+    project_tickets: Mutex<HashMap<(ServerId, WorkspaceId), (u64, u64)>>,
     subscribers: Mutex<Vec<UnboundedSender<Change>>>,
 }
 
@@ -241,6 +243,55 @@ impl Inner {
             .unwrap_or(false);
         self.notify(Change::Workspaces(server));
         is_new
+    }
+
+    /// Take a ticket before a project request starts. A reload result is applied only if no
+    /// newer ticket was applied before it. So a slow old answer cannot replace a newer list.
+    pub fn project_ticket(&self, server: ServerId, workspace: WorkspaceId) -> u64 {
+        let mut map = self.project_tickets.lock().unwrap();
+        let entry = map.entry((server, workspace)).or_insert((0, 0));
+        entry.0 += 1;
+        entry.0
+    }
+
+    /// Apply a project list that was requested with `ticket`. Returns `false` if it is stale.
+    pub fn apply_projects(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        ticket: u64,
+        items: Vec<Project>,
+    ) -> bool {
+        {
+            let mut map = self.project_tickets.lock().unwrap();
+            let entry = map.entry((server, workspace)).or_insert((0, 0));
+            if ticket <= entry.1 {
+                return false;
+            }
+            entry.1 = ticket;
+        }
+        self.set_projects(server, workspace, items);
+        true
+    }
+
+    /// Change the cached projects of one workspace with a function.
+    pub fn patch_projects(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        f: impl FnOnce(&mut Vec<Project>),
+    ) {
+        let mut items: Vec<Project> = self
+            .with(server, |s| {
+                s.projects
+                    .iter()
+                    .filter(|p| p.workspace_id == workspace)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        f(&mut items);
+        self.set_projects(server, workspace, items);
     }
 
     pub fn set_projects(&self, server: ServerId, workspace: WorkspaceId, items: Vec<Project>) {
@@ -390,6 +441,7 @@ impl ClientStore {
             opts: options,
             http,
             servers: Mutex::new(BTreeMap::new()),
+            project_tickets: Mutex::new(HashMap::new()),
             subscribers: Mutex::new(Vec::new()),
         });
         for config in inner.cache.list_servers()? {
@@ -769,8 +821,9 @@ impl ClientStore {
     /// Reload the projects of one workspace into the state and the cache.
     pub async fn reload_projects(&self, server: ServerId, workspace: WorkspaceId) -> Result<()> {
         let api = self.inner.require_api(server)?;
+        let ticket = self.inner.project_ticket(server, workspace);
         let items = api.projects(workspace).await?;
-        self.inner.set_projects(server, workspace, items);
+        self.inner.apply_projects(server, workspace, ticket, items);
         Ok(())
     }
 
@@ -783,7 +836,13 @@ impl ClientStore {
     ) -> Result<Project> {
         let api = self.inner.require_api(server)?;
         let project = api.create_project(workspace, &request).await?;
-        self.reload_projects_quiet(&api, server, workspace).await;
+        let created = project.clone();
+        self.refresh_projects(&api, server, workspace, move |items| {
+            if !items.iter().any(|p| p.id == created.id) {
+                items.push(created);
+            }
+        })
+        .await;
         Ok(project)
     }
 
@@ -795,8 +854,15 @@ impl ClientStore {
     ) -> Result<Project> {
         let api = self.inner.require_api(server)?;
         let updated = api.update_project(project.id, &request).await?;
-        self.reload_projects_quiet(&api, server, project.workspace_id)
-            .await;
+        let new = updated.clone();
+        self.refresh_projects(&api, server, project.workspace_id, move |items| match items
+            .iter_mut()
+            .find(|p| p.id == new.id)
+        {
+            Some(p) => *p = new,
+            None => items.push(new),
+        })
+        .await;
         Ok(updated)
     }
 
@@ -804,15 +870,32 @@ impl ClientStore {
     pub async fn archive_project(&self, server: ServerId, project: &Project) -> Result<()> {
         let api = self.inner.require_api(server)?;
         api.archive_project(project.id).await?;
-        self.reload_projects_quiet(&api, server, project.workspace_id)
-            .await;
+        let id = project.id;
+        self.refresh_projects(&api, server, project.workspace_id, move |items| {
+            items.retain(|p| p.id != id)
+        })
+        .await;
         Ok(())
     }
 
-    async fn reload_projects_quiet(&self, api: &Api, server: ServerId, workspace: WorkspaceId) {
+    /// After a successful project change: reload the list. If the reload fails, apply the
+    /// change to the list that we have, so the list is not stale.
+    async fn refresh_projects(
+        &self,
+        api: &Api,
+        server: ServerId,
+        workspace: WorkspaceId,
+        local: impl FnOnce(&mut Vec<Project>),
+    ) {
+        let ticket = self.inner.project_ticket(server, workspace);
         match api.projects(workspace).await {
-            Ok(items) => self.inner.set_projects(server, workspace, items),
-            Err(e) => tracing::warn!("project reload failed: {e}"),
+            Ok(items) => {
+                self.inner.apply_projects(server, workspace, ticket, items);
+            }
+            Err(e) => {
+                tracing::warn!("project reload failed: {e}");
+                self.inner.patch_projects(server, workspace, local);
+            }
         }
     }
 
@@ -956,5 +1039,32 @@ impl ClientStore {
         for s in servers.values() {
             let _ = s.cmd.unbounded_send(ActorCmd::Stop);
         }
+    }
+}
+
+#[cfg(test)]
+mod project_ticket_tests {
+    use super::*;
+    use crate::cache::MemoryCache;
+    use crate::credentials::MemoryCredentials;
+
+    #[tokio::test]
+    async fn an_old_project_answer_cannot_replace_a_newer_one() {
+        let cache = Arc::new(MemoryCache::new());
+        let config = cache.add_server("T", "http://127.0.0.1:1").unwrap();
+        let store = ClientStore::new(
+            cache,
+            Arc::new(MemoryCredentials::new()),
+            Options::default(),
+        )
+        .unwrap();
+        let ws: WorkspaceId = "018f6b2e-7c3a-7b1e-8a4d-000000000001".parse().unwrap();
+        let inner = &store.inner;
+        let old = inner.project_ticket(config.id, ws);
+        let new = inner.project_ticket(config.id, ws);
+        // The newer answer arrives first. The older answer is then dropped.
+        assert!(inner.apply_projects(config.id, ws, new, vec![]));
+        assert!(!inner.apply_projects(config.id, ws, old, vec![]));
+        store.shutdown();
     }
 }

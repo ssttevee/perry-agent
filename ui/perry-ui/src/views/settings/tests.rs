@@ -206,6 +206,10 @@ async fn an_editor_has_no_secrets_and_no_member_rights(cx: &mut TestAppContext) 
     config.update_in(cx, |c, window, cx| c.test_select("AGENTS.md", window, cx));
     config.update_in(cx, |c, window, cx| c.test_type("editor text", window, cx));
     assert!(config.read_with(cx, |c, cx| c.is_dirty(cx)));
+    // The text stays protected when the role loses the write right.
+    config.update(cx, |c, cx| c.set_can_write(false, cx));
+    assert!(config.read_with(cx, |c, cx| c.is_dirty(cx)));
+    config.update(cx, |c, cx| c.set_can_write(true, cx));
     // An editor cannot add a member. The check is in the view, and the server also says no.
     let members = {
         show(&pane, Section::Members, cx);
@@ -466,6 +470,18 @@ async fn secrets_clear_the_value_and_show_names_only(cx: &mut TestAppContext) {
     );
     assert_eq!(secrets.read_with(cx, |s, cx| s.test_value_text(cx)), "");
 
+    // The value is stored as typed, with the spaces at both ends.
+    secrets.update_in(cx, |s, window, cx| {
+        s.test_fill("padded", "  v a l  ", window, cx)
+    });
+    secrets.update_in(cx, |s, window, cx| s.test_save(window, cx));
+    wait_for(cx, "padded", |cx| {
+        secrets.read_with(cx, |s, _| {
+            s.test_names().contains(&"provider.padded".to_owned())
+        })
+    });
+    assert!(env.fixture.secret_equals("provider.padded", "  v a l  "));
+
     // A reserved name fails in the view.
     secrets.update_in(cx, |s, window, cx| s.test_fill("perry.x", "v", window, cx));
     secrets.update_in(cx, |s, window, cx| s.test_save(window, cx));
@@ -485,7 +501,11 @@ async fn secrets_clear_the_value_and_show_names_only(cx: &mut TestAppContext) {
             !s.test_names().contains(&"provider.anthropic".to_owned())
         })
     });
-    assert_eq!(env.fixture.secret_names(), ["provider.openai"]);
+    assert!(
+        !env.fixture
+            .secret_names()
+            .contains(&"provider.anthropic".to_owned())
+    );
     env.store.shutdown();
 }
 

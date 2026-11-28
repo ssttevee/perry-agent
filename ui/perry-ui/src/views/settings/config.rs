@@ -82,11 +82,11 @@ impl ConfigView {
 
     /// `true` if the editor has text that is not saved.
     pub fn is_dirty(&self, cx: &gpui::App) -> bool {
+        // Not tied to `can_write`: text that the user typed stays protected when a role change
+        // makes the editor read-only.
         match &self.editor {
-            Some(editor) if self.can_write => {
-                editor.dirty(self.path.read(cx).text(), self.text.read(cx).text())
-            }
-            _ => false,
+            Some(editor) => editor.dirty(self.path.read(cx).text(), self.text.read(cx).text()),
+            None => false,
         }
     }
 
