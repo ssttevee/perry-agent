@@ -1,10 +1,10 @@
 # WI-025: Server fixes for home-lab deployment
 
-- Status: todo
+- Status: in-progress
 - Wave: 5
 - Depends on: WI-020, WI-024
 - Path: `crates/perry-server`, `docker/server`, `deploy/`
-- Branch: –
+- Branch: ssttevee/server-home-lab-fixes
 
 ## Goal
 
