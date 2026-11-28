@@ -1,0 +1,546 @@
+//! Session view model. It decodes raw pi events with `pi-codes`.
+//!
+//! The server sends pi events as raw JSON. [`SessionView::apply_event`] turns them into messages,
+//! tool calls and streaming text. Pi events that this crate does not know are kept as raw JSON
+//! in [`SessionView::unknown_events`]. A new pi event type never breaks the stream.
+//!
+//! Applying the same completed message twice is safe. [`SessionView`] drops a message that it
+//! already has (same kind and timestamp, or same tool call ID). The client relies on this when
+//! it loads the entries of a session and then replays events.
+
+use pi_codes::{ContentBlock, PiEvent, PiMessage};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// The number of unknown events that a view keeps.
+const UNKNOWN_LIMIT: usize = 50;
+
+/// One block of an assistant message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Block {
+    Text {
+        text: String,
+    },
+    Thinking {
+        text: String,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        arguments: Value,
+    },
+    Image {
+        mime_type: String,
+    },
+}
+
+/// A message in the transcript.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "snake_case")]
+pub enum Message {
+    User {
+        text: String,
+        timestamp: f64,
+    },
+    Assistant {
+        blocks: Vec<Block>,
+        model: String,
+        stop_reason: String,
+        timestamp: f64,
+    },
+    ToolResult {
+        tool_call_id: String,
+        tool_name: String,
+        text: String,
+        is_error: bool,
+        timestamp: f64,
+    },
+    Bash {
+        command: String,
+        output: String,
+        exit_code: Option<i64>,
+        timestamp: f64,
+    },
+}
+
+impl Message {
+    /// Make a message from a pi message. System messages are not part of the transcript.
+    pub fn from_pi(message: &PiMessage) -> Option<Self> {
+        Some(match message {
+            PiMessage::System { .. } => return None,
+            PiMessage::User {
+                content, timestamp, ..
+            } => Message::User {
+                text: content_text(content),
+                timestamp: *timestamp,
+            },
+            PiMessage::Assistant {
+                content,
+                model,
+                stop_reason,
+                timestamp,
+                ..
+            } => Message::Assistant {
+                blocks: blocks_from_pi(content),
+                model: model.clone(),
+                stop_reason: stop_reason.clone(),
+                timestamp: *timestamp,
+            },
+            PiMessage::ToolResult {
+                tool_call_id,
+                tool_name,
+                content,
+                is_error,
+                timestamp,
+                ..
+            } => Message::ToolResult {
+                tool_call_id: tool_call_id.clone(),
+                tool_name: tool_name.clone(),
+                text: content_text(content),
+                is_error: *is_error,
+                timestamp: *timestamp,
+            },
+            PiMessage::BashExecution {
+                command,
+                output,
+                exit_code,
+                timestamp,
+                ..
+            } => Message::Bash {
+                command: command.clone(),
+                output: output.clone(),
+                exit_code: *exit_code,
+                timestamp: *timestamp,
+            },
+        })
+    }
+
+    fn same_as(&self, other: &Message) -> bool {
+        use Message::*;
+        match (self, other) {
+            (
+                User {
+                    timestamp: a,
+                    text: ta,
+                },
+                User {
+                    timestamp: b,
+                    text: tb,
+                },
+            ) => a == b && (*a != 0.0 || ta == tb),
+            (Assistant { timestamp: a, .. }, Assistant { timestamp: b, .. }) => *a != 0.0 && a == b,
+            (
+                ToolResult {
+                    tool_call_id: a, ..
+                },
+                ToolResult {
+                    tool_call_id: b, ..
+                },
+            ) => !a.is_empty() && a == b,
+            (
+                Bash {
+                    timestamp: a,
+                    command: ca,
+                    ..
+                },
+                Bash {
+                    timestamp: b,
+                    command: cb,
+                    ..
+                },
+            ) => a == b && ca == cb,
+            _ => false,
+        }
+    }
+}
+
+/// Text of a pi `content` value: a string, or an array of blocks.
+fn content_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn blocks_from_pi(content: &[ContentBlock]) -> Vec<Block> {
+    content
+        .iter()
+        .map(|b| match b {
+            ContentBlock::Text { text } => Block::Text { text: text.clone() },
+            ContentBlock::Thinking { thinking } => Block::Thinking {
+                text: thinking.clone(),
+            },
+            ContentBlock::ToolCall {
+                id,
+                name,
+                arguments,
+                ..
+            } => Block::ToolCall {
+                id: id.clone(),
+                name: name.clone(),
+                arguments: arguments.clone(),
+            },
+            ContentBlock::Image { mime_type, .. } => Block::Image {
+                mime_type: mime_type.clone(),
+            },
+        })
+        .collect()
+}
+
+/// State of a tool call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStatus {
+    Running,
+    Done,
+    Failed,
+}
+
+/// The execution of one tool call. The key is the tool call ID.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolExecution {
+    pub name: String,
+    pub args: Value,
+    pub status: ToolStatus,
+    /// The last partial result, or the final result.
+    pub output: Value,
+    /// Set when another tool made this call. Show nested calls inside the parent.
+    pub parent: Option<String>,
+}
+
+/// How far the view is in sync with the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncStatus {
+    /// The view comes from the cache. The client did not sync it yet.
+    #[default]
+    Cached,
+    /// The client loads entries or replays events.
+    Syncing,
+    /// The view follows live events.
+    Live,
+    /// A sync failed. The view can miss content. The client tries again at the next connection.
+    NeedsSync,
+}
+
+/// The view of one session.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SessionView {
+    /// Completed messages in order.
+    pub messages: Vec<Message>,
+    /// The assistant message that is in progress. `None` when the agent is idle.
+    pub streaming: Option<Vec<Block>>,
+    /// Tool executions by tool call ID.
+    pub tools: BTreeMap<String, ToolExecution>,
+    /// `true` between `agent_start` and `agent_end`.
+    pub running: bool,
+    /// The last event sequence number that the view applied.
+    pub last_seq: u64,
+    pub sync: SyncStatus,
+    /// The last events with a type that is not known. Raw JSON.
+    pub unknown_events: Vec<Value>,
+}
+
+impl SessionView {
+    /// Build a view from raw pi session entries. An entry has `"type": "message"` and a
+    /// `message` field. A bare message with a `role` is also accepted. Other entries are skipped.
+    pub fn from_entries(entries: &[Value]) -> Self {
+        let mut view = Self::default();
+        for entry in entries {
+            let raw = match entry.get("type").and_then(Value::as_str) {
+                Some("message") => entry.get("message"),
+                _ if entry.get("role").is_some() => Some(entry),
+                _ => None,
+            };
+            if let Some(message) = raw
+                .and_then(|m| serde_json::from_value::<PiMessage>(m.clone()).ok())
+                .and_then(|m| Message::from_pi(&m))
+            {
+                view.push_message(message);
+            }
+        }
+        view
+    }
+
+    /// Build a view from the values that [`SessionView::to_cache_entries`] made.
+    pub fn from_cache_entries(entries: &[Value]) -> Self {
+        let messages = entries
+            .iter()
+            .filter_map(|e| serde_json::from_value(e.clone()).ok())
+            .collect();
+        Self {
+            messages,
+            ..Self::default()
+        }
+    }
+
+    /// The messages as JSON values for the cache.
+    pub fn to_cache_entries(&self) -> Vec<Value> {
+        self.messages
+            .iter()
+            .filter_map(|m| serde_json::to_value(m).ok())
+            .collect()
+    }
+
+    fn push_message(&mut self, message: Message) {
+        if self.messages.iter().rev().any(|m| m.same_as(&message)) {
+            return;
+        }
+        self.messages.push(message);
+    }
+
+    /// Apply one raw pi event. `seq` is the sequence number of the event.
+    pub fn apply_event(&mut self, seq: u64, raw: &Value) {
+        self.last_seq = seq;
+        let event = match PiEvent::from_value(raw.clone()) {
+            Ok(event) => event,
+            Err(_) => {
+                self.keep_unknown(raw);
+                return;
+            }
+        };
+        match event {
+            PiEvent::AgentStart => self.running = true,
+            PiEvent::AgentEnd { .. } => {
+                self.running = false;
+                self.streaming = None;
+            }
+            PiEvent::TurnStart | PiEvent::TurnEnd { .. } => {}
+            PiEvent::MessageStart { message } => {
+                if let PiMessage::Assistant { content, .. } = *message {
+                    self.streaming = Some(blocks_from_pi(&content));
+                }
+            }
+            PiEvent::MessageUpdate {
+                message,
+                assistant_message_event,
+                ..
+            } => match message.as_deref() {
+                Some(PiMessage::Assistant { content, .. }) => {
+                    self.streaming = Some(blocks_from_pi(content));
+                }
+                _ => self.apply_delta(&assistant_message_event),
+            },
+            PiEvent::MessageEnd { message } => {
+                if let Some(msg) = Message::from_pi(&message) {
+                    if let Message::ToolResult {
+                        tool_call_id,
+                        text,
+                        is_error,
+                        ..
+                    } = &msg
+                    {
+                        self.finish_tool(tool_call_id, Value::String(text.clone()), *is_error);
+                    }
+                    if matches!(msg, Message::Assistant { .. }) {
+                        self.streaming = None;
+                    }
+                    self.push_message(msg);
+                }
+            }
+            PiEvent::ToolExecutionStart {
+                tool_call_id,
+                tool_name,
+                args,
+                parent_tool_call_id,
+            } => {
+                self.tools.insert(
+                    tool_call_id,
+                    ToolExecution {
+                        name: tool_name,
+                        args,
+                        status: ToolStatus::Running,
+                        output: Value::Null,
+                        parent: parent_tool_call_id,
+                    },
+                );
+            }
+            PiEvent::ToolExecutionUpdate {
+                tool_call_id,
+                tool_name,
+                args,
+                partial_result,
+                parent_tool_call_id,
+            } => {
+                let tool = self.tools.entry(tool_call_id).or_insert(ToolExecution {
+                    name: tool_name,
+                    args: args.clone(),
+                    status: ToolStatus::Running,
+                    output: Value::Null,
+                    parent: parent_tool_call_id,
+                });
+                if tool.status == ToolStatus::Running {
+                    tool.output = partial_result;
+                }
+            }
+            PiEvent::ToolExecutionEnd {
+                tool_call_id,
+                tool_name,
+                result,
+                is_error,
+                parent_tool_call_id,
+            } => {
+                self.tools
+                    .entry(tool_call_id.clone())
+                    .or_insert(ToolExecution {
+                        name: tool_name,
+                        args: Value::Null,
+                        status: ToolStatus::Running,
+                        output: Value::Null,
+                        parent: parent_tool_call_id,
+                    });
+                self.finish_tool(&tool_call_id, result, is_error);
+            }
+            PiEvent::Unknown { payload, .. } => self.keep_unknown(&payload),
+        }
+    }
+
+    fn finish_tool(&mut self, id: &str, output: Value, is_error: bool) {
+        if let Some(tool) = self.tools.get_mut(id) {
+            tool.status = if is_error {
+                ToolStatus::Failed
+            } else {
+                ToolStatus::Done
+            };
+            tool.output = output;
+        }
+    }
+
+    fn keep_unknown(&mut self, raw: &Value) {
+        if self.unknown_events.len() >= UNKNOWN_LIMIT {
+            self.unknown_events.remove(0);
+        }
+        self.unknown_events.push(raw.clone());
+    }
+
+    /// Apply a streaming delta (`assistantMessageEvent`) when the event has no full snapshot.
+    fn apply_delta(&mut self, delta: &Value) {
+        let Some(kind) = delta.get("type").and_then(Value::as_str) else {
+            return;
+        };
+        let text = delta.get("delta").and_then(Value::as_str).unwrap_or("");
+        let blocks = self.streaming.get_or_insert_with(Vec::new);
+        match kind {
+            "text_start" if !matches!(blocks.last(), Some(Block::Text { .. })) => {
+                blocks.push(Block::Text {
+                    text: String::new(),
+                });
+            }
+            "thinking_start" if !matches!(blocks.last(), Some(Block::Thinking { .. })) => {
+                blocks.push(Block::Thinking {
+                    text: String::new(),
+                });
+            }
+            "text_delta" => match blocks.last_mut() {
+                Some(Block::Text { text: t }) => t.push_str(text),
+                _ => blocks.push(Block::Text {
+                    text: text.to_owned(),
+                }),
+            },
+            "thinking_delta" => match blocks.last_mut() {
+                Some(Block::Thinking { text: t }) => t.push_str(text),
+                _ => blocks.push(Block::Thinking {
+                    text: text.to_owned(),
+                }),
+            },
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn assistant(ts: f64, text: &str) -> Value {
+        json!({"role": "assistant", "content": [{"type": "text", "text": text}],
+               "model": "m", "stopReason": "stop", "timestamp": ts})
+    }
+
+    #[test]
+    fn streams_text_then_completes() {
+        let mut v = SessionView::default();
+        v.apply_event(1, &json!({"type": "agent_start"}));
+        v.apply_event(
+            2,
+            &json!({"type": "message_start", "message": assistant(5.0, "")}),
+        );
+        v.apply_event(
+            3,
+            &json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "Hel"}}),
+        );
+        v.apply_event(
+            4,
+            &json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "lo"}}),
+        );
+        assert_eq!(
+            v.streaming,
+            Some(vec![Block::Text {
+                text: "Hello".into()
+            }])
+        );
+        v.apply_event(
+            5,
+            &json!({"type": "message_end", "message": assistant(5.0, "Hello")}),
+        );
+        assert!(v.streaming.is_none());
+        assert_eq!(v.messages.len(), 1);
+        assert!(v.running);
+        v.apply_event(6, &json!({"type": "agent_end", "messages": []}));
+        assert!(!v.running);
+        assert_eq!(v.last_seq, 6);
+    }
+
+    #[test]
+    fn tool_calls_track_status() {
+        let mut v = SessionView::default();
+        v.apply_event(
+            1,
+            &json!({"type": "tool_execution_start", "toolCallId": "t1", "toolName": "bash", "args": {"command": "ls"}}),
+        );
+        v.apply_event(
+            2,
+            &json!({"type": "tool_execution_update", "toolCallId": "t1", "toolName": "bash", "args": {}, "partialResult": "a"}),
+        );
+        assert_eq!(v.tools["t1"].status, ToolStatus::Running);
+        assert_eq!(v.tools["t1"].output, json!("a"));
+        v.apply_event(
+            3,
+            &json!({"type": "tool_execution_end", "toolCallId": "t1", "toolName": "bash", "result": "done", "isError": false}),
+        );
+        assert_eq!(v.tools["t1"].status, ToolStatus::Done);
+        assert_eq!(v.tools["t1"].args, json!({"command": "ls"}));
+    }
+
+    #[test]
+    fn unknown_events_are_kept_and_duplicates_dropped() {
+        let mut v = SessionView::default();
+        v.apply_event(1, &json!({"type": "brand_new_event", "x": 1}));
+        assert_eq!(v.unknown_events.len(), 1);
+        let end = json!({"type": "message_end", "message": assistant(9.0, "a")});
+        v.apply_event(2, &end);
+        v.apply_event(3, &end);
+        assert_eq!(v.messages.len(), 1);
+    }
+
+    #[test]
+    fn entries_and_cache_round_trip() {
+        let entries = vec![
+            json!({"type": "session", "id": "x"}),
+            json!({"type": "message", "message": {"role": "user", "content": "hi", "timestamp": 1.0}}),
+            json!({"type": "message", "message": assistant(2.0, "yo")}),
+        ];
+        let v = SessionView::from_entries(&entries);
+        assert_eq!(v.messages.len(), 2);
+        let cached = SessionView::from_cache_entries(&v.to_cache_entries());
+        assert_eq!(cached.messages, v.messages);
+    }
+}

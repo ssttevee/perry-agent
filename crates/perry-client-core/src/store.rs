@@ -1,0 +1,641 @@
+//! The state store. The UI reads state from it, sends commands to it and listens for changes.
+//!
+//! The store does not call UI code, and it never holds a lock across an `await`. A UI
+//! subscribes with [`ClientStore::subscribe`] and gets [`Change`] values on a channel. The
+//! channel works on tokio and in the browser. After a change, the UI reads the new state with the
+//! getter methods.
+
+use crate::actor::{self, ActorCmd};
+use crate::cache::{Cache, ServerConfig};
+use crate::credentials::CredentialStore;
+use crate::error::{Error, Result};
+use crate::http::Api;
+use crate::ids::{ServerId, SessionKey};
+use crate::session::{SessionView, SyncStatus};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use perry_protocol::rest::{
+    CreateSessionRequest, ImageInput, PromptRequest, UiResponse, UiResponseRequest,
+};
+use perry_protocol::{
+    Project, ProjectId, PromptBehavior, Session, SessionId, SessionStatus, Workspace, WorkspaceId,
+};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Delays between reconnect attempts. The delay doubles for each failed attempt up to `max`.
+/// The actor takes a random part off each delay (jitter).
+#[derive(Debug, Clone, Copy)]
+pub struct Backoff {
+    pub base: Duration,
+    pub max: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self {
+            base: Duration::from_millis(500),
+            max: Duration::from_secs(30),
+        }
+    }
+}
+
+impl Backoff {
+    /// The delay for the attempt number `attempt` (0 is the first retry). `jitter` is in
+    /// `0.0..1.0`. The result is between half of and the full delay.
+    pub fn delay(&self, attempt: u32, jitter: f64) -> Duration {
+        let factor = 1u32.checked_shl(attempt.min(20)).unwrap_or(u32::MAX);
+        let full = self.base.saturating_mul(factor).min(self.max);
+        full.mul_f64(0.5 + 0.5 * jitter.clamp(0.0, 1.0))
+    }
+}
+
+/// Settings of the store.
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub backoff: Backoff,
+    /// The connection sends a `ping` when it was idle for this long. Two pings without any
+    /// answer end the connection.
+    pub ping_interval: Duration,
+    /// The HTTP client to use. The default is `reqwest::Client::new()`.
+    pub http: Option<reqwest::Client>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            backoff: Backoff::default(),
+            ping_interval: Duration::from_secs(20),
+            http: None,
+        }
+    }
+}
+
+/// State of the connection to one server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionStatus {
+    Connecting,
+    Connected,
+    /// The connection failed. The actor waits and tries again. `attempt` counts from 0.
+    Disconnected {
+        attempt: u32,
+        error: String,
+    },
+    /// The server needs a sign-in. The actor waits for [`ClientStore::set_token`] or
+    /// [`ClientStore::reconnect`].
+    AuthRequired,
+}
+
+/// What changed. Read the new state with the getters of [`ClientStore`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// A server was added or removed.
+    Servers,
+    Connection(ServerId),
+    Workspaces(ServerId),
+    Projects(ServerId),
+    Sessions(ServerId),
+    /// The view of an open session changed.
+    SessionView(SessionKey),
+    /// The pending UI requests of a session changed.
+    UiRequests(SessionKey),
+}
+
+/// A server with its connection status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerInfo {
+    pub config: ServerConfig,
+    pub status: ConnectionStatus,
+}
+
+/// A session in the merged list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergedSession {
+    pub server: ServerId,
+    pub server_name: String,
+    pub session: Session,
+}
+
+impl MergedSession {
+    pub fn key(&self) -> SessionKey {
+        SessionKey::new(self.server, self.session.id)
+    }
+}
+
+/// Filter of the merged session list.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SessionFilter {
+    /// Only sessions that are running or wait for a UI answer (the "Active" view).
+    pub active_only: bool,
+    /// Include archived sessions.
+    pub include_archived: bool,
+}
+
+pub(crate) struct ServerState {
+    pub config: ServerConfig,
+    pub status: ConnectionStatus,
+    pub api: Api,
+    pub workspaces: Vec<Workspace>,
+    pub projects: Vec<Project>,
+    pub sessions: Vec<Session>,
+    pub views: HashMap<SessionId, SessionView>,
+    pub open: BTreeSet<SessionId>,
+    pub ui_requests: HashMap<SessionId, Vec<Value>>,
+    pub cmd: UnboundedSender<ActorCmd>,
+}
+
+pub(crate) struct Inner {
+    pub cache: Arc<dyn Cache>,
+    pub creds: Arc<dyn CredentialStore>,
+    pub opts: Options,
+    http: reqwest::Client,
+    servers: Mutex<BTreeMap<ServerId, ServerState>>,
+    subscribers: Mutex<Vec<UnboundedSender<Change>>>,
+}
+
+fn warn_cache<T>(what: &str, result: Result<T>) {
+    if let Err(e) = result {
+        tracing::warn!("cache write failed ({what}): {e}");
+    }
+}
+
+impl Inner {
+    pub fn notify(&self, change: Change) {
+        let mut subs = self.subscribers.lock().unwrap();
+        subs.retain(|tx| tx.unbounded_send(change.clone()).is_ok());
+    }
+
+    fn with<R>(&self, server: ServerId, f: impl FnOnce(&mut ServerState) -> R) -> Option<R> {
+        self.servers.lock().unwrap().get_mut(&server).map(f)
+    }
+
+    pub fn api(&self, server: ServerId) -> Option<Api> {
+        self.with(server, |s| s.api.clone())
+    }
+
+    pub fn require_api(&self, server: ServerId) -> Result<Api> {
+        self.api(server).ok_or(Error::UnknownServer(server))
+    }
+
+    pub fn set_status(&self, server: ServerId, status: ConnectionStatus) {
+        let changed = self.with(server, |s| {
+            let changed = s.status != status;
+            s.status = status;
+            changed
+        });
+        if changed == Some(true) {
+            self.notify(Change::Connection(server));
+        }
+    }
+
+    pub fn open_sessions(&self, server: ServerId) -> Vec<SessionId> {
+        self.with(server, |s| s.open.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn session_status(&self, server: ServerId, id: SessionId) -> Option<SessionStatus> {
+        self.with(server, |s| {
+            s.sessions.iter().find(|x| x.id == id).map(|x| x.status)
+        })
+        .flatten()
+    }
+
+    pub fn set_workspaces(&self, server: ServerId, items: Vec<Workspace>) {
+        warn_cache("workspaces", self.cache.replace_workspaces(server, &items));
+        self.with(server, |s| {
+            s.projects
+                .retain(|p| items.iter().any(|w| w.id == p.workspace_id));
+            s.sessions
+                .retain(|x| items.iter().any(|w| w.id == x.workspace_id));
+            s.workspaces = items;
+        });
+        self.notify(Change::Workspaces(server));
+    }
+
+    /// Returns `true` if the workspace is new.
+    pub fn upsert_workspace(&self, server: ServerId, item: Workspace) -> bool {
+        warn_cache("workspace", self.cache.upsert_workspace(server, &item));
+        let is_new = self
+            .with(server, |s| {
+                match s.workspaces.iter_mut().find(|w| w.id == item.id) {
+                    Some(w) => {
+                        *w = item;
+                        false
+                    }
+                    None => {
+                        s.workspaces.push(item);
+                        true
+                    }
+                }
+            })
+            .unwrap_or(false);
+        self.notify(Change::Workspaces(server));
+        is_new
+    }
+
+    pub fn set_projects(&self, server: ServerId, workspace: WorkspaceId, items: Vec<Project>) {
+        warn_cache(
+            "projects",
+            self.cache.replace_projects(server, workspace, &items),
+        );
+        self.with(server, |s| {
+            s.projects.retain(|p| p.workspace_id != workspace);
+            s.projects.extend(items);
+        });
+        self.notify(Change::Projects(server));
+    }
+
+    pub fn set_sessions(&self, server: ServerId, workspace: WorkspaceId, items: Vec<Session>) {
+        warn_cache(
+            "sessions",
+            self.cache.replace_sessions(server, workspace, &items),
+        );
+        self.with(server, |s| {
+            s.sessions.retain(|x| x.workspace_id != workspace);
+            s.sessions.extend(items);
+        });
+        self.notify(Change::Sessions(server));
+    }
+
+    pub fn upsert_session(&self, server: ServerId, item: Session) {
+        warn_cache("session", self.cache.upsert_session(server, &item));
+        let id = item.id;
+        let drop_ui = item.status != SessionStatus::WaitingUi;
+        self.with(server, |s| {
+            match s.sessions.iter_mut().find(|x| x.id == item.id) {
+                Some(x) => *x = item,
+                None => s.sessions.push(item),
+            }
+        });
+        self.notify(Change::Sessions(server));
+        if drop_ui {
+            self.clear_ui_requests(SessionKey::new(server, id));
+        }
+    }
+
+    /// Apply a change to the view of a session. Makes the view if it is not there.
+    pub fn update_view<R>(
+        &self,
+        key: SessionKey,
+        f: impl FnOnce(&mut SessionView) -> R,
+    ) -> Option<R> {
+        let result = self.with(key.server, |s| f(s.views.entry(key.id).or_default()));
+        if result.is_some() {
+            self.notify(Change::SessionView(key));
+        }
+        result
+    }
+
+    pub fn save_view(&self, key: SessionKey) {
+        let entries = self
+            .with(key.server, |s| {
+                s.views.get(&key.id).map(|v| v.to_cache_entries())
+            })
+            .flatten();
+        if let Some(entries) = entries {
+            warn_cache(
+                "entries",
+                self.cache.save_entries(key.server, key.id, &entries),
+            );
+        }
+    }
+
+    pub fn add_ui_request(&self, key: SessionKey, request: Value) {
+        let id = request.get("id").cloned();
+        self.with(key.server, |s| {
+            let list = s.ui_requests.entry(key.id).or_default();
+            // A replay can send a request again. Keep one for each ID.
+            if id.is_none() || !list.iter().any(|r| r.get("id") == id.as_ref()) {
+                list.push(request);
+            }
+        });
+        self.notify(Change::UiRequests(key));
+    }
+
+    pub fn remove_ui_request(&self, key: SessionKey, request_id: &str) {
+        self.with(key.server, |s| {
+            if let Some(list) = s.ui_requests.get_mut(&key.id) {
+                list.retain(|r| r.get("id").and_then(Value::as_str) != Some(request_id));
+            }
+        });
+        self.notify(Change::UiRequests(key));
+    }
+
+    pub fn clear_ui_requests(&self, key: SessionKey) {
+        let had = self
+            .with(key.server, |s| {
+                s.ui_requests.remove(&key.id).is_some_and(|l| !l.is_empty())
+            })
+            .unwrap_or(false);
+        if had {
+            self.notify(Change::UiRequests(key));
+        }
+    }
+
+    fn register(
+        self: &Arc<Self>,
+        config: ServerConfig,
+        cached: crate::cache::CachedServer,
+    ) -> Result<()> {
+        let token = self.creds.get(config.id)?;
+        let (cmd, rx) = unbounded();
+        let state = ServerState {
+            api: Api::new(self.http.clone(), &config.base_url, token),
+            status: ConnectionStatus::Connecting,
+            workspaces: cached.workspaces,
+            projects: cached.projects,
+            sessions: cached.sessions,
+            views: HashMap::new(),
+            open: BTreeSet::new(),
+            ui_requests: HashMap::new(),
+            cmd,
+            config: config.clone(),
+        };
+        self.servers.lock().unwrap().insert(config.id, state);
+        actor::start(self.clone(), config.id, rx);
+        Ok(())
+    }
+}
+
+/// The state of all servers, and the commands of the UI. Clone it freely. Clones share state.
+///
+/// On native, create the store inside a tokio runtime.
+#[derive(Clone)]
+pub struct ClientStore {
+    inner: Arc<Inner>,
+}
+
+impl ClientStore {
+    /// Make the store. It loads the registry and the cached data. Then it starts one
+    /// connection actor for each server.
+    pub fn new(
+        cache: Arc<dyn Cache>,
+        creds: Arc<dyn CredentialStore>,
+        options: Options,
+    ) -> Result<Self> {
+        let http = options.http.clone().unwrap_or_default();
+        let inner = Arc::new(Inner {
+            cache,
+            creds,
+            opts: options,
+            http,
+            servers: Mutex::new(BTreeMap::new()),
+            subscribers: Mutex::new(Vec::new()),
+        });
+        for config in inner.cache.list_servers()? {
+            let cached = inner.cache.load(config.id)?;
+            inner.register(config, cached)?;
+        }
+        Ok(Self { inner })
+    }
+
+    /// Get change notifications. Each call gives a new channel. Drop the receiver to stop.
+    pub fn subscribe(&self) -> UnboundedReceiver<Change> {
+        let (tx, rx) = unbounded();
+        self.inner.subscribers.lock().unwrap().push(tx);
+        rx
+    }
+
+    // ---- servers ----
+
+    /// Add a server. Pass a token if you have one. Without a token the connection waits in
+    /// [`ConnectionStatus::AuthRequired`] on native builds.
+    pub async fn add_server(
+        &self,
+        name: &str,
+        base_url: &str,
+        token: Option<&str>,
+    ) -> Result<ServerId> {
+        let config = self.inner.cache.add_server(name, base_url)?;
+        if let Some(token) = token {
+            self.inner.creds.set(config.id, token)?;
+        }
+        let id = config.id;
+        self.inner.register(config, Default::default())?;
+        self.inner.notify(Change::Servers);
+        Ok(id)
+    }
+
+    /// Remove a server: stop the actor, and delete the cached data and the token.
+    pub async fn remove_server(&self, server: ServerId) -> Result<()> {
+        let state = self
+            .inner
+            .servers
+            .lock()
+            .unwrap()
+            .remove(&server)
+            .ok_or(Error::UnknownServer(server))?;
+        let _ = state.cmd.unbounded_send(ActorCmd::Stop);
+        self.inner.cache.remove_server(server)?;
+        self.inner.creds.delete(server)?;
+        self.inner.notify(Change::Servers);
+        Ok(())
+    }
+
+    /// Save a new token and reconnect.
+    pub fn set_token(&self, server: ServerId, token: &str) -> Result<()> {
+        self.inner.creds.set(server, token)?;
+        let http = self.inner.http.clone();
+        self.inner
+            .with(server, |s| {
+                s.api = Api::new(http, &s.config.base_url, Some(token.to_owned()));
+                let _ = s.cmd.unbounded_send(ActorCmd::Reconnect);
+            })
+            .ok_or(Error::UnknownServer(server))
+    }
+
+    /// Drop the connection and connect again at once.
+    pub fn reconnect(&self, server: ServerId) {
+        self.inner.with(server, |s| {
+            let _ = s.cmd.unbounded_send(ActorCmd::Reconnect);
+        });
+    }
+
+    // ---- state ----
+
+    pub fn servers(&self) -> Vec<ServerInfo> {
+        let servers = self.inner.servers.lock().unwrap();
+        servers
+            .values()
+            .map(|s| ServerInfo {
+                config: s.config.clone(),
+                status: s.status.clone(),
+            })
+            .collect()
+    }
+
+    pub fn connection_status(&self, server: ServerId) -> Option<ConnectionStatus> {
+        self.inner.with(server, |s| s.status.clone())
+    }
+
+    pub fn workspaces(&self, server: ServerId) -> Vec<Workspace> {
+        self.inner
+            .with(server, |s| s.workspaces.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn projects(&self, server: ServerId) -> Vec<Project> {
+        self.inner
+            .with(server, |s| s.projects.clone())
+            .unwrap_or_default()
+    }
+
+    /// The sessions of one server.
+    pub fn server_sessions(&self, server: ServerId) -> Vec<Session> {
+        self.inner
+            .with(server, |s| s.sessions.clone())
+            .unwrap_or_default()
+    }
+
+    /// The sessions of all servers in one list. Newest activity first. Sessions with the same
+    /// time sort by server and then by ID, so the order is stable.
+    pub fn sessions(&self, filter: SessionFilter) -> Vec<MergedSession> {
+        let servers = self.inner.servers.lock().unwrap();
+        let mut out: Vec<MergedSession> = servers
+            .values()
+            .flat_map(|s| {
+                s.sessions.iter().map(|x| MergedSession {
+                    server: s.config.id,
+                    server_name: s.config.name.clone(),
+                    session: x.clone(),
+                })
+            })
+            .filter(|m| filter.include_archived || m.session.archived_at.is_none())
+            .filter(|m| {
+                !filter.active_only
+                    || matches!(
+                        m.session.status,
+                        SessionStatus::Running | SessionStatus::WaitingUi
+                    )
+            })
+            .collect();
+        // Times are UTC RFC 3339 text, so text order is time order.
+        let activity = |m: &MergedSession| {
+            m.session
+                .last_activity_at
+                .clone()
+                .unwrap_or_else(|| m.session.created_at.clone())
+        };
+        out.sort_by(|a, b| {
+            activity(b)
+                .cmp(&activity(a))
+                .then(a.server.cmp(&b.server))
+                .then(a.session.id.cmp(&b.session.id))
+        });
+        out
+    }
+
+    pub fn session_view(&self, key: SessionKey) -> Option<SessionView> {
+        self.inner
+            .with(key.server, |s| s.views.get(&key.id).cloned())
+            .flatten()
+    }
+
+    /// The extension UI requests of a session that wait for an answer. Raw pi JSON.
+    pub fn ui_requests(&self, key: SessionKey) -> Vec<Value> {
+        self.inner
+            .with(key.server, |s| {
+                s.ui_requests.get(&key.id).cloned().unwrap_or_default()
+            })
+            .unwrap_or_default()
+    }
+
+    // ---- commands ----
+
+    /// Open a session. The view shows the cached entries at once. The actor then syncs it:
+    /// it loads the entries, follows live events and keeps the view in sync after reconnects.
+    pub async fn open_session(&self, key: SessionKey) -> Result<()> {
+        let cached = self.inner.cache.load_entries(key.server, key.id)?;
+        let running = matches!(
+            self.inner.session_status(key.server, key.id),
+            Some(SessionStatus::Running | SessionStatus::WaitingUi)
+        );
+        let known = self
+            .inner
+            .with(key.server, |s| {
+                s.open.insert(key.id);
+                s.views.contains_key(&key.id)
+            })
+            .ok_or(Error::UnknownServer(key.server))?;
+        if !known {
+            let mut view = SessionView::from_cache_entries(&cached);
+            view.running = running;
+            view.sync = SyncStatus::Cached;
+            self.inner.update_view(key, |v| *v = view);
+        }
+        self.inner.with(key.server, |s| {
+            let _ = s.cmd.unbounded_send(ActorCmd::Open(key.id));
+        });
+        Ok(())
+    }
+
+    /// Close a session. The actor stops the live updates. The view stays in memory.
+    pub fn close_session(&self, key: SessionKey) {
+        self.inner.with(key.server, |s| {
+            s.open.remove(&key.id);
+            let _ = s.cmd.unbounded_send(ActorCmd::Close(key.id));
+        });
+    }
+
+    /// Send a prompt. The store does not retry it. A network error can mean that the server got
+    /// the prompt, so the UI must ask the user before a second try.
+    pub async fn send_prompt(
+        &self,
+        key: SessionKey,
+        text: &str,
+        behavior: PromptBehavior,
+        images: Vec<ImageInput>,
+    ) -> Result<()> {
+        let api = self.inner.require_api(key.server)?;
+        let request = PromptRequest {
+            text: text.to_owned(),
+            behavior,
+            images,
+        };
+        api.prompt(key.id, &request).await
+    }
+
+    /// Answer an extension UI request of a session.
+    pub async fn answer_ui_request(
+        &self,
+        key: SessionKey,
+        request_id: &str,
+        response: UiResponse,
+    ) -> Result<()> {
+        let api = self.inner.require_api(key.server)?;
+        let request = UiResponseRequest {
+            request_id: request_id.to_owned(),
+            response,
+        };
+        api.ui_response(key.id, &request).await?;
+        self.inner.remove_ui_request(key, request_id);
+        Ok(())
+    }
+
+    /// Create a session. The new session is in the list when this returns.
+    pub async fn create_session(
+        &self,
+        server: ServerId,
+        project: ProjectId,
+        request: CreateSessionRequest,
+    ) -> Result<Session> {
+        let api = self.inner.require_api(server)?;
+        let session = api.create_session(project, &request).await?;
+        self.inner.upsert_session(server, session.clone());
+        Ok(session)
+    }
+
+    /// Sign in to a server with the desktop flow and store the token (design section 6.2).
+    #[cfg(feature = "native")]
+    pub async fn sign_in(
+        &self,
+        server: ServerId,
+        opener: &dyn crate::auth::BrowserOpener,
+        timeout: Duration,
+    ) -> Result<()> {
+        let api = self.inner.require_api(server)?;
+        let token = crate::auth::desktop_sign_in(&api, opener, timeout).await?;
+        self.set_token(server, &token.token)
+    }
+}

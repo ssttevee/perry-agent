@@ -1,0 +1,535 @@
+//! The local cache: the server registry, and the data of each server.
+//!
+//! The UI opens from the cache and then the connection actor updates it (design section 13.1).
+//! [`SqliteCache`] is the native implementation. [`MemoryCache`] serves tests and the web build.
+
+use crate::error::{Error, Result};
+use crate::ids::ServerId;
+use perry_protocol::{Project, Session, SessionId, Workspace, WorkspaceId};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+
+/// The number of entries that the cache keeps for each session.
+pub const ENTRY_LIMIT: usize = 200;
+
+/// One entry of the server registry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerConfig {
+    pub id: ServerId,
+    pub name: String,
+    /// Base URL without a trailing slash, for example `https://perry.example.org`.
+    pub base_url: String,
+}
+
+/// The cached data of one server.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CachedServer {
+    pub workspaces: Vec<Workspace>,
+    pub projects: Vec<Project>,
+    pub sessions: Vec<Session>,
+}
+
+/// Storage for the registry and the cached data.
+///
+/// All methods are short and blocking. A `replace_*` method replaces all rows of its scope.
+pub trait Cache: Send + Sync {
+    fn list_servers(&self) -> Result<Vec<ServerConfig>>;
+    fn add_server(&self, name: &str, base_url: &str) -> Result<ServerConfig>;
+    /// Remove the server and all of its cached data.
+    fn remove_server(&self, server: ServerId) -> Result<()>;
+    fn load(&self, server: ServerId) -> Result<CachedServer>;
+    /// Replace the workspaces. Also drop the projects and sessions of workspaces that are gone.
+    fn replace_workspaces(&self, server: ServerId, items: &[Workspace]) -> Result<()>;
+    fn upsert_workspace(&self, server: ServerId, item: &Workspace) -> Result<()>;
+    fn replace_projects(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        items: &[Project],
+    ) -> Result<()>;
+    fn replace_sessions(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        items: &[Session],
+    ) -> Result<()>;
+    fn upsert_session(&self, server: ServerId, item: &Session) -> Result<()>;
+    /// Save the recent entries of a session. The cache keeps the last [`ENTRY_LIMIT`].
+    fn save_entries(&self, server: ServerId, session: SessionId, entries: &[Value]) -> Result<()>;
+    fn load_entries(&self, server: ServerId, session: SessionId) -> Result<Vec<Value>>;
+}
+
+fn tail(entries: &[Value]) -> &[Value] {
+    &entries[entries.len().saturating_sub(ENTRY_LIMIT)..]
+}
+
+// ---- memory ----
+
+#[derive(Debug, Default)]
+struct MemoryServer {
+    workspaces: Vec<Workspace>,
+    projects: Vec<Project>,
+    sessions: Vec<Session>,
+    entries: HashMap<SessionId, Vec<Value>>,
+}
+
+#[derive(Debug, Default)]
+struct MemoryInner {
+    last_id: u64,
+    servers: BTreeMap<ServerId, (ServerConfig, MemoryServer)>,
+}
+
+/// A cache in memory. It is lost when the process ends.
+#[derive(Debug, Default)]
+pub struct MemoryCache {
+    inner: Mutex<MemoryInner>,
+}
+
+impl MemoryCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn with<R>(&self, server: ServerId, f: impl FnOnce(&mut MemoryServer) -> R) -> Result<R> {
+        let mut inner = self.inner.lock().unwrap();
+        let (_, data) = inner
+            .servers
+            .get_mut(&server)
+            .ok_or(Error::UnknownServer(server))?;
+        Ok(f(data))
+    }
+}
+
+impl Cache for MemoryCache {
+    fn list_servers(&self) -> Result<Vec<ServerConfig>> {
+        let inner = self.inner.lock().unwrap();
+        Ok(inner.servers.values().map(|(c, _)| c.clone()).collect())
+    }
+
+    fn add_server(&self, name: &str, base_url: &str) -> Result<ServerConfig> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.last_id += 1;
+        let config = ServerConfig {
+            id: ServerId(inner.last_id),
+            name: name.to_owned(),
+            base_url: base_url.trim_end_matches('/').to_owned(),
+        };
+        inner
+            .servers
+            .insert(config.id, (config.clone(), MemoryServer::default()));
+        Ok(config)
+    }
+
+    fn remove_server(&self, server: ServerId) -> Result<()> {
+        self.inner.lock().unwrap().servers.remove(&server);
+        Ok(())
+    }
+
+    fn load(&self, server: ServerId) -> Result<CachedServer> {
+        self.with(server, |d| CachedServer {
+            workspaces: d.workspaces.clone(),
+            projects: d.projects.clone(),
+            sessions: d.sessions.clone(),
+        })
+    }
+
+    fn replace_workspaces(&self, server: ServerId, items: &[Workspace]) -> Result<()> {
+        self.with(server, |d| {
+            d.workspaces = items.to_vec();
+            d.projects
+                .retain(|p| items.iter().any(|w| w.id == p.workspace_id));
+            d.sessions
+                .retain(|s| items.iter().any(|w| w.id == s.workspace_id));
+        })
+    }
+
+    fn upsert_workspace(&self, server: ServerId, item: &Workspace) -> Result<()> {
+        self.with(server, |d| {
+            match d.workspaces.iter_mut().find(|w| w.id == item.id) {
+                Some(w) => *w = item.clone(),
+                None => d.workspaces.push(item.clone()),
+            }
+        })
+    }
+
+    fn replace_projects(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        items: &[Project],
+    ) -> Result<()> {
+        self.with(server, |d| {
+            d.projects.retain(|p| p.workspace_id != workspace);
+            d.projects.extend_from_slice(items);
+        })
+    }
+
+    fn replace_sessions(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        items: &[Session],
+    ) -> Result<()> {
+        self.with(server, |d| {
+            d.sessions.retain(|s| s.workspace_id != workspace);
+            d.sessions.extend_from_slice(items);
+        })
+    }
+
+    fn upsert_session(&self, server: ServerId, item: &Session) -> Result<()> {
+        self.with(server, |d| {
+            match d.sessions.iter_mut().find(|s| s.id == item.id) {
+                Some(s) => *s = item.clone(),
+                None => d.sessions.push(item.clone()),
+            }
+        })
+    }
+
+    fn save_entries(&self, server: ServerId, session: SessionId, entries: &[Value]) -> Result<()> {
+        self.with(server, |d| {
+            d.entries.insert(session, tail(entries).to_vec());
+        })
+    }
+
+    fn load_entries(&self, server: ServerId, session: SessionId) -> Result<Vec<Value>> {
+        self.with(server, |d| {
+            d.entries.get(&session).cloned().unwrap_or_default()
+        })
+    }
+}
+
+// ---- sqlite ----
+
+#[cfg(feature = "native")]
+pub use sqlite::SqliteCache;
+
+#[cfg(feature = "native")]
+mod sqlite {
+    use super::*;
+    use rusqlite::{Connection, params};
+    use std::path::Path;
+
+    const SCHEMA: &str = "
+        CREATE TABLE IF NOT EXISTS servers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            base_url TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS docs (
+            server_id INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            id TEXT NOT NULL,
+            parent TEXT NOT NULL,
+            json TEXT NOT NULL,
+            PRIMARY KEY (server_id, kind, id)
+        );
+        CREATE TABLE IF NOT EXISTS entries (
+            server_id INTEGER NOT NULL,
+            session_id TEXT NOT NULL,
+            json TEXT NOT NULL,
+            PRIMARY KEY (server_id, session_id)
+        );
+    ";
+
+    fn db_err(e: rusqlite::Error) -> Error {
+        Error::Cache(e.to_string())
+    }
+
+    fn json_err(e: serde_json::Error) -> Error {
+        Error::Cache(e.to_string())
+    }
+
+    /// A cache in a local SQLite file.
+    pub struct SqliteCache {
+        conn: Mutex<Connection>,
+    }
+
+    impl std::fmt::Debug for SqliteCache {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("SqliteCache").finish_non_exhaustive()
+        }
+    }
+
+    impl SqliteCache {
+        /// Open or create the cache file.
+        pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+            Self::from_connection(Connection::open(path).map_err(db_err)?)
+        }
+
+        /// A cache in memory. It is not shared with other connections.
+        pub fn open_in_memory() -> Result<Self> {
+            Self::from_connection(Connection::open_in_memory().map_err(db_err)?)
+        }
+
+        fn from_connection(conn: Connection) -> Result<Self> {
+            conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+                .map_err(db_err)?;
+            conn.execute_batch(SCHEMA).map_err(db_err)?;
+            Ok(Self {
+                conn: Mutex::new(conn),
+            })
+        }
+
+        fn replace<T: Serialize>(
+            &self,
+            server: ServerId,
+            kind: &str,
+            parent: Option<&str>,
+            rows: Vec<(String, String, &T)>,
+        ) -> Result<()> {
+            let mut conn = self.conn.lock().unwrap();
+            let tx = conn.transaction().map_err(db_err)?;
+            match parent {
+                Some(p) => tx.execute(
+                    "DELETE FROM docs WHERE server_id = ?1 AND kind = ?2 AND parent = ?3",
+                    params![server.0, kind, p],
+                ),
+                None => tx.execute(
+                    "DELETE FROM docs WHERE server_id = ?1 AND kind = ?2",
+                    params![server.0, kind],
+                ),
+            }
+            .map_err(db_err)?;
+            for (id, parent, item) in rows {
+                let json = serde_json::to_string(item).map_err(json_err)?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO docs (server_id, kind, id, parent, json)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![server.0, kind, id, parent, json],
+                )
+                .map_err(db_err)?;
+            }
+            tx.commit().map_err(db_err)
+        }
+
+        fn upsert<T: Serialize>(
+            &self,
+            server: ServerId,
+            kind: &str,
+            id: String,
+            parent: String,
+            item: &T,
+        ) -> Result<()> {
+            let json = serde_json::to_string(item).map_err(json_err)?;
+            self.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT OR REPLACE INTO docs (server_id, kind, id, parent, json)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![server.0, kind, id, parent, json],
+                )
+                .map_err(db_err)?;
+            Ok(())
+        }
+
+        fn load_docs<T: serde::de::DeserializeOwned>(
+            &self,
+            server: ServerId,
+            kind: &str,
+        ) -> Result<Vec<T>> {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare("SELECT json FROM docs WHERE server_id = ?1 AND kind = ?2 ORDER BY rowid")
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map(params![server.0, kind], |r| r.get::<_, String>(0))
+                .map_err(db_err)?;
+            let mut out = Vec::new();
+            for row in rows {
+                let json = row.map_err(db_err)?;
+                // A row that does not decode comes from an older version. Skip it.
+                if let Ok(item) = serde_json::from_str(&json) {
+                    out.push(item);
+                }
+            }
+            Ok(out)
+        }
+
+        fn check_server(&self, server: ServerId) -> Result<()> {
+            let conn = self.conn.lock().unwrap();
+            let found: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM servers WHERE id = ?1)",
+                    params![server.0],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?;
+            if found {
+                Ok(())
+            } else {
+                Err(Error::UnknownServer(server))
+            }
+        }
+    }
+
+    impl Cache for SqliteCache {
+        fn list_servers(&self) -> Result<Vec<ServerConfig>> {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare("SELECT id, name, base_url FROM servers ORDER BY id")
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(ServerConfig {
+                        id: ServerId(r.get::<_, u64>(0)?),
+                        name: r.get(1)?,
+                        base_url: r.get(2)?,
+                    })
+                })
+                .map_err(db_err)?;
+            rows.collect::<Result<_, _>>().map_err(db_err)
+        }
+
+        fn add_server(&self, name: &str, base_url: &str) -> Result<ServerConfig> {
+            let base_url = base_url.trim_end_matches('/').to_owned();
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO servers (name, base_url) VALUES (?1, ?2)",
+                params![name, base_url],
+            )
+            .map_err(db_err)?;
+            Ok(ServerConfig {
+                id: ServerId(conn.last_insert_rowid() as u64),
+                name: name.to_owned(),
+                base_url,
+            })
+        }
+
+        fn remove_server(&self, server: ServerId) -> Result<()> {
+            let mut conn = self.conn.lock().unwrap();
+            let tx = conn.transaction().map_err(db_err)?;
+            for sql in [
+                "DELETE FROM docs WHERE server_id = ?1",
+                "DELETE FROM entries WHERE server_id = ?1",
+                "DELETE FROM servers WHERE id = ?1",
+            ] {
+                tx.execute(sql, params![server.0]).map_err(db_err)?;
+            }
+            tx.commit().map_err(db_err)
+        }
+
+        fn load(&self, server: ServerId) -> Result<CachedServer> {
+            self.check_server(server)?;
+            Ok(CachedServer {
+                workspaces: self.load_docs(server, "workspace")?,
+                projects: self.load_docs(server, "project")?,
+                sessions: self.load_docs(server, "session")?,
+            })
+        }
+
+        fn replace_workspaces(&self, server: ServerId, items: &[Workspace]) -> Result<()> {
+            let rows = items
+                .iter()
+                .map(|w| (w.id.to_string(), String::new(), w))
+                .collect();
+            self.replace(server, "workspace", None, rows)?;
+            // Drop the children of workspaces that are gone.
+            let keep: Vec<String> = items.iter().map(|w| w.id.to_string()).collect();
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT parent FROM docs WHERE server_id = ?1 AND kind IN ('project', 'session')")
+                .map_err(db_err)?;
+            let parents: Vec<String> = stmt
+                .query_map(params![server.0], |r| r.get(0))
+                .map_err(db_err)?
+                .collect::<Result<_, _>>()
+                .map_err(db_err)?;
+            for parent in parents.into_iter().filter(|p| !keep.contains(p)) {
+                conn.execute(
+                    "DELETE FROM docs WHERE server_id = ?1 AND parent = ?2",
+                    params![server.0, parent],
+                )
+                .map_err(db_err)?;
+            }
+            Ok(())
+        }
+
+        fn upsert_workspace(&self, server: ServerId, item: &Workspace) -> Result<()> {
+            self.upsert(
+                server,
+                "workspace",
+                item.id.to_string(),
+                String::new(),
+                item,
+            )
+        }
+
+        fn replace_projects(
+            &self,
+            server: ServerId,
+            workspace: WorkspaceId,
+            items: &[Project],
+        ) -> Result<()> {
+            let parent = workspace.to_string();
+            let rows = items
+                .iter()
+                .map(|p| (p.id.to_string(), parent.clone(), p))
+                .collect();
+            self.replace(server, "project", Some(&parent), rows)
+        }
+
+        fn replace_sessions(
+            &self,
+            server: ServerId,
+            workspace: WorkspaceId,
+            items: &[Session],
+        ) -> Result<()> {
+            let parent = workspace.to_string();
+            let rows = items
+                .iter()
+                .map(|s| (s.id.to_string(), parent.clone(), s))
+                .collect();
+            self.replace(server, "session", Some(&parent), rows)
+        }
+
+        fn upsert_session(&self, server: ServerId, item: &Session) -> Result<()> {
+            self.upsert(
+                server,
+                "session",
+                item.id.to_string(),
+                item.workspace_id.to_string(),
+                item,
+            )
+        }
+
+        fn save_entries(
+            &self,
+            server: ServerId,
+            session: SessionId,
+            entries: &[Value],
+        ) -> Result<()> {
+            let json = serde_json::to_string(tail(entries)).map_err(json_err)?;
+            self.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT OR REPLACE INTO entries (server_id, session_id, json) VALUES (?1, ?2, ?3)",
+                    params![server.0, session.to_string(), json],
+                )
+                .map_err(db_err)?;
+            Ok(())
+        }
+
+        fn load_entries(&self, server: ServerId, session: SessionId) -> Result<Vec<Value>> {
+            let conn = self.conn.lock().unwrap();
+            let json: Option<String> = conn
+                .query_row(
+                    "SELECT json FROM entries WHERE server_id = ?1 AND session_id = ?2",
+                    params![server.0, session.to_string()],
+                    |r| r.get(0),
+                )
+                .map(Some)
+                .or_else(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                    e => Err(e),
+                })
+                .map_err(db_err)?;
+            Ok(json
+                .and_then(|j| serde_json::from_str(&j).ok())
+                .unwrap_or_default())
+        }
+    }
+}
