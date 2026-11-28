@@ -1,0 +1,60 @@
+# syntax=docker/dockerfile:1.7
+# Perry workspace runner image (design section 8).
+# Build from the repository root:
+#   docker build -f docker/runner/Dockerfile -t perry-runner:dev .
+
+ARG RUST_VERSION=1.100.0
+ARG NODE_VERSION=22.23.5
+
+# ---- Build stage: build the perry-runner binary ----
+FROM rust:${RUST_VERSION}-bookworm AS build
+ARG RUST_VERSION
+# Use the toolchain of the base image. This stops rustup from reading
+# rust-toolchain.toml and from downloading the wasm32 target.
+ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/src/target \
+    cargo build --locked --release -p perry-runner \
+    && install -D target/release/perry-runner /out/perry-runner
+
+# ---- Runtime stage ----
+FROM node:${NODE_VERSION}-bookworm AS runtime
+ARG PI_VERSION=1.7.0
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Tools for agents, plus tini as the init process.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl git iptables jq openssh-client \
+        pigz procps python3 ripgrep tini xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Docker Engine, CLI, buildx and compose plugin from the signed Docker apt repo.
+RUN install -m 0755 -d /etc/apt/keyrings \
+    && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable" \
+        > /etc/apt/sources.list.d/docker.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        containerd.io docker-buildx-plugin docker-ce docker-ce-cli docker-compose-plugin \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pi coding agent. The version is a build arg.
+RUN npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${PI_VERSION}" \
+    && npm cache clean --force \
+    && pi --version
+
+COPY --from=build /out/perry-runner /usr/local/bin/perry-runner
+COPY docker/runner/entrypoint.sh /usr/local/bin/perry-entrypoint
+RUN chmod 0755 /usr/local/bin/perry-entrypoint
+
+# PERRY_RUNNER_STUB=1 runs `sleep infinity` in place of perry-runner.
+# Remove this default when the runner daemon exists (WI-012).
+ENV PI_CODING_AGENT_DIR=/ws/.agent \
+    PERRY_RUNNER_STUB=1
+
+VOLUME ["/ws", "/var/lib/docker"]
+WORKDIR /ws
+EXPOSE 7070
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/perry-entrypoint"]

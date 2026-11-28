@@ -1,0 +1,81 @@
+# Runner image
+
+This image runs one Perry workspace. Design section 8 describes it.
+It holds Node 22, pi, git, build tools, Docker Engine (`dockerd`, CLI, buildx, compose plugin) and `perry-runner`.
+
+## Build
+
+Run the build from the repository root. The build context is the whole Cargo workspace.
+
+```sh
+docker build -f docker/runner/Dockerfile -t perry-runner:dev .
+```
+
+Build args:
+
+| Arg | Default | Use |
+|---|---|---|
+| `RUST_VERSION` | `1.100.0` | Rust image tag for the build stage. |
+| `NODE_VERSION` | `22.23.5` | Node image tag. pi needs Node 22.19 or newer. |
+| `PI_VERSION` | `1.7.0` | Version of `@earendil-works/pi-coding-agent`. |
+
+The build stage sets `RUSTUP_TOOLCHAIN`, so rustup does not read `rust-toolchain.toml` and does not download the `wasm32` target. BuildKit cache mounts keep the Cargo registry and the `target` directory between builds.
+
+## Run
+
+The container needs `--privileged` for the inner `dockerd`. It needs two volumes.
+
+```sh
+docker run -d --privileged --name perry-ws-dev \
+  -v perry-ws-dev-data:/ws \
+  -v perry-ws-dev-docker:/var/lib/docker \
+  perry-runner:dev
+docker exec perry-ws-dev docker run --rm hello-world
+docker exec perry-ws-dev pi --version
+```
+
+- `/ws` holds repositories, worktrees, sessions and the agent dir.
+- `/var/lib/docker` holds the inner Docker state. Use a volume. Do not use an overlay path of the container.
+- `PI_CODING_AGENT_DIR` is `/ws/.agent`.
+- Port 7070 is for the runner protocol (WI-012).
+
+Arguments after the image name go to `dockerd`.
+
+## Entrypoint
+
+`tini` is PID 1. It runs `entrypoint.sh`, which does these steps:
+
+1. Move all processes to a child cgroup (cgroup v2), and enable the controllers.
+2. Remove stale pid and socket files of `dockerd` and `containerd` (a killed container leaves them). The state in `/var/lib/docker` stays.
+3. Start `dockerd` in the background. Wait until `docker info` works. The timeout is `PERRY_DOCKERD_TIMEOUT` seconds (default 60).
+4. Run `perry-runner`. When `PERRY_RUNNER_STUB=1`, run `sleep infinity` instead.
+5. On SIGTERM or SIGINT, stop the runner and then `dockerd`, and exit 0. If a child exits, stop the other one and exit with an error.
+
+`PERRY_RUNNER_STUB=1` is the default in the image, because `perry-runner` is a stub until WI-012. Set `PERRY_RUNNER_STUB=0` to run the binary.
+
+## Smoke test
+
+```sh
+docker/runner/smoke-test.sh
+```
+
+The script builds the image (skip with `PERRY_SKIP_BUILD=1`), starts it with two new volumes, and runs `docker run hello-world` and `pi --version` inside it. It then kills and starts the container to test stale file cleanup, and repeats the checks. It stops the container, checks the exit code, and removes the container and volumes. It needs network access.
+
+## Multi-arch (arm64 and amd64)
+
+- All base images and the Docker apt repository support both architectures. The Dockerfile uses `dpkg --print-architecture`, so it has no arch-specific lines.
+- Build for the native arch for local tests. Build both with buildx:
+
+  ```sh
+  docker buildx build --platform linux/amd64,linux/arm64 \
+    -f docker/runner/Dockerfile -t <registry>/perry-runner:dev --push .
+  ```
+
+- Cross builds of the Rust stage use QEMU and are slow. Prefer native builders for release images.
+- Tested: arm64 on Docker Desktop (macOS). amd64 was not tested.
+
+## Notes and limits
+
+- The container runs as root. `dockerd` needs it. Sysbox can replace `--privileged` later (design 8.4).
+- `iptables` uses the Debian nft variant. Docker Desktop works with it. An old host kernel can need `iptables-legacy`.
+- Docker apt packages are not version-pinned. The log of WI-007 records the tested versions.
