@@ -392,3 +392,43 @@ async fn list_missing_repository_fails() {
     let err = env.git.list_worktrees(&env.path("none")).await;
     assert!(err.is_err());
 }
+
+#[tokio::test]
+async fn remove_with_bad_base_changes_nothing() {
+    let env = Env::new();
+    let p = env.project().await;
+    let wt = env
+        .git
+        .create_worktree(&p, &env.path("wt"), "main")
+        .await
+        .unwrap();
+    let res = env
+        .git
+        .remove_worktree(&p, &wt.path, &wt.branch, "no-such-base", false)
+        .await;
+    assert!(res.is_err());
+    assert!(wt.path.exists());
+    assert!(
+        !env.sh(&p, &["branch", "--list", &wt.branch])
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn create_worktree_with_relative_dir_uses_caller_path() {
+    // A relative path must mean the same for this crate and for git.
+    let env = Env::new();
+    let p = env.project().await;
+    let rel = Path::new("target/perry-git-rel-test");
+    let wt = env.git.create_worktree(&p, rel, "main").await.unwrap();
+    assert!(wt.path.is_absolute());
+    assert!(wt.path.join("a.txt").exists());
+    let out = env
+        .git
+        .remove_worktree(&p, &wt.path, &wt.branch, "main", false)
+        .await
+        .unwrap();
+    assert!(out.worktree_removed);
+    std::fs::remove_dir_all(rel).ok();
+}

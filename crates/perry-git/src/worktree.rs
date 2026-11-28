@@ -74,6 +74,8 @@ impl Git {
         base: &str,
     ) -> Result<CreatedWorktree> {
         check_ref_arg(base, "base")?;
+        let worktrees_dir = absolute(worktrees_dir)?;
+        let worktrees_dir = worktrees_dir.as_path();
         tokio::fs::create_dir_all(worktrees_dir)
             .await
             .map_err(Error::Io)?;
@@ -112,8 +114,22 @@ impl Git {
     ) -> Result<RemoveOutcome> {
         check_ref_arg(branch, "branch")?;
         check_ref_arg(base, "base")?;
+        let worktree = absolute(worktree)?;
 
-        let worktree_removed = tokio::fs::try_exists(worktree).await.map_err(Error::Io)?;
+        // Check everything that can fail before any change. Then a failure
+        // leaves the worktree as it was.
+        let base_id = self
+            .resolve_commit(project, base)
+            .await?
+            .ok_or_else(|| Error::InvalidInput(format!("base does not name a commit: {base:?}")))?;
+        let branch_ref = format!("refs/heads/{branch}");
+        let branch_id = self.resolve_commit(project, &branch_ref).await?;
+        let merged = match &branch_id {
+            Some(id) => self.is_ancestor(project, id, &base_id).await?,
+            None => false,
+        };
+
+        let worktree_removed = tokio::fs::try_exists(&worktree).await.map_err(Error::Io)?;
         if worktree_removed {
             if force {
                 self.run(
@@ -129,16 +145,16 @@ impl Git {
             self.prune_worktrees(project).await?;
         }
 
-        let outcome = if !self.branch_exists(project, branch).await? {
-            BranchOutcome::Missing
-        } else if self.is_merged(project, branch, base).await? {
-            // `-D` is safe here. The check above proved the branch is merged
-            // into `base`. `-d` would compare with HEAD, not with `base`.
-            self.run(Some(project), args!["branch", "-q", "-D", "--", branch])
-                .await?;
-            BranchOutcome::Deleted
-        } else {
-            BranchOutcome::KeptUnmerged
+        let outcome = match branch_id {
+            None => BranchOutcome::Missing,
+            Some(id) if merged => {
+                // Delete only if the branch still points to the commit that
+                // we checked. A new commit in the meantime keeps the branch.
+                self.run(Some(project), args!["update-ref", "-d", branch_ref, id])
+                    .await?;
+                BranchOutcome::Deleted
+            }
+            Some(_) => BranchOutcome::KeptUnmerged,
         };
         Ok(RemoveOutcome {
             worktree_removed,
@@ -165,26 +181,31 @@ impl Git {
 
     async fn branch_exists(&self, project: &Path, branch: &str) -> Result<bool> {
         let full = format!("refs/heads/{branch}");
+        Ok(self.resolve_commit(project, &full).await?.is_some())
+    }
+
+    /// Resolve a revision to a commit ID. Return `None` if it does not exist.
+    async fn resolve_commit(&self, project: &Path, rev: &str) -> Result<Option<String>> {
+        let spec = format!("{rev}^{{commit}}");
         let out = self
             .output(
                 Some(project),
-                args!["show-ref", "--verify", "--quiet", full],
+                args!["rev-parse", "--verify", "--quiet", spec],
             )
             .await?;
         match out.status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => Err(crate::command::command_error(args!["show-ref"], &out)),
+            Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())),
+            Some(1) => Ok(None),
+            _ => Err(crate::command::command_error(args!["rev-parse"], &out)),
         }
     }
 
-    /// True if every commit of `branch` is in `base`.
-    async fn is_merged(&self, project: &Path, branch: &str, base: &str) -> Result<bool> {
-        let full = format!("refs/heads/{branch}");
+    /// True if commit `id` is an ancestor of commit `base_id`.
+    async fn is_ancestor(&self, project: &Path, id: &str, base_id: &str) -> Result<bool> {
         let out = self
             .output(
                 Some(project),
-                args!["merge-base", "--is-ancestor", full, base],
+                args!["merge-base", "--is-ancestor", id, base_id],
             )
             .await?;
         match out.status.code() {
@@ -193,6 +214,11 @@ impl Git {
             _ => Err(crate::command::command_error(args!["merge-base"], &out)),
         }
     }
+}
+
+/// Make a path absolute, so that git and this crate use the same path.
+fn absolute(path: &Path) -> Result<PathBuf> {
+    std::path::absolute(path).map_err(Error::Io)
 }
 
 /// A random slug of 12 hex characters.
