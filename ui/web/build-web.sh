@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Build the web app into ui/web/dist/. Use `./build-web.sh release` for a release build.
+#
+# The script installs wasm-bindgen-cli and wasm-opt into ui/web/.tools (never globally).
+# The wasm-bindgen CLI version must match the wasm-bindgen crate version in ui/Cargo.lock.
+#
+# Settings by environment variable:
+#   PERRY_GIT_WORKAROUND=1  ignore the global git config. Use it when ~/.gitconfig rewrites
+#                           GitHub URLs to SSH and cargo cannot fetch Zed.
+#   WASM_OPT=0              skip wasm-opt in a release build.
+set -euo pipefail
+cd "$(dirname "$0")"
+web_dir=$PWD
+ui_dir=$(cd .. && pwd)
+tools=$web_dir/.tools
+profile="${1:-debug}"
+WASM_OPT_VERSION=0.133.0
+
+if [ "${PERRY_GIT_WORKAROUND:-0}" = 1 ]; then
+  export GIT_CONFIG_GLOBAL=/dev/null CARGO_NET_GIT_FETCH_WITH_CLI=true
+fi
+
+bindgen_version=$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/[^0-9.]/, "", $0); print; exit}' "$ui_dir/Cargo.lock")
+if [ -z "$bindgen_version" ]; then
+  echo "cannot find wasm-bindgen in ui/Cargo.lock" >&2
+  exit 1
+fi
+
+if [ "$("$tools/bin/wasm-bindgen" --version 2>/dev/null || true)" != "wasm-bindgen $bindgen_version" ]; then
+  cargo install wasm-bindgen-cli --version "$bindgen_version" --locked --root "$tools"
+fi
+if [ "$profile" = release ] && [ "${WASM_OPT:-1}" = 1 ] && [ ! -x "$tools/bin/wasm-opt" ]; then
+  cargo install wasm-opt --version "$WASM_OPT_VERSION" --locked --root "$tools"
+fi
+
+cd "$ui_dir"
+if [ "$profile" = release ]; then
+  cargo build -p perry-web --lib --target wasm32-unknown-unknown --release --locked
+  wasm=target/wasm32-unknown-unknown/release/perry_web.wasm
+else
+  cargo build -p perry-web --lib --target wasm32-unknown-unknown --locked
+  wasm=target/wasm32-unknown-unknown/debug/perry_web.wasm
+fi
+
+dist=$web_dir/dist
+rm -rf "$dist"
+mkdir -p "$dist"
+"$tools/bin/wasm-bindgen" --target web --no-typescript --out-dir "$dist" "$wasm"
+if [ "$profile" = release ] && [ "${WASM_OPT:-1}" = 1 ]; then
+  # Do not use --all-features: it writes compact imports, and Chrome rejects the file.
+  "$tools/bin/wasm-opt" -Oz --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
+    --enable-nontrapping-float-to-int --enable-multivalue --enable-reference-types --enable-simd \
+    -o "$dist/perry_web_bg.opt.wasm" "$dist/perry_web_bg.wasm"
+  mv "$dist/perry_web_bg.opt.wasm" "$dist/perry_web_bg.wasm"
+fi
+
+# A hash of the files makes the URLs in index.html change with each build.
+build=$(cat "$dist/perry_web.js" "$dist/perry_web_bg.wasm" | shasum -a 256 | cut -c1-12)
+sed "s/__BUILD__/$build/g" "$web_dir/web/index.html" > "$dist/index.html"
+ls -l "$dist"
