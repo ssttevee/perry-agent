@@ -25,7 +25,9 @@
 //! because code of the workspace runs on that origin. Instead:
 //!
 //! 1. A request without a valid proxy cookie gets a redirect to the main origin
-//!    (`/api/v1/proxy/authorize?host=..&return=..`).
+//!    (`/api/v1/proxy/authorize?host=..&return=..&bind=..`). The same response sets a short
+//!    host-only cookie with the value of `bind`. It ties the grant to this browser. Without
+//!    it, an attacker could send a victim a link for a grant of the attacker.
 //! 2. The main origin checks the session and the workspace access. It makes a single-use grant
 //!    (30 s) and redirects to `/.perry-proxy/exchange?code=..` on the proxy host.
 //! 3. The exchange sets a host-only cookie (`HttpOnly`, `SameSite=Lax`, `Secure` on https)
@@ -69,6 +71,8 @@ pub struct ProxyConfig {
     pub blocked_ports: Vec<u16>,
     /// The most grants and sessions that the server keeps in memory.
     pub max_entries: usize,
+    /// The most grants and the most sessions of one user. A new one replaces the oldest.
+    pub max_per_user: usize,
 }
 
 impl Default for ProxyConfig {
@@ -81,6 +85,7 @@ impl Default for ProxyConfig {
             header_timeout_secs: 60,
             blocked_ports: vec![7070, 2375, 2376],
             max_entries: 10_000,
+            max_per_user: 200,
         }
     }
 }

@@ -75,15 +75,15 @@ pub(crate) fn clean_request(headers: &mut HeaderMap, secret_cookies: &[&str]) {
         headers.remove(name);
     }
     headers.remove(DEV_USER_HEADER);
-    let perry_bearer = format!("Bearer {TOKEN_PREFIX}");
-    if headers
-        .get(AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.len() >= perry_bearer.len()
-                && v[..perry_bearer.len()].eq_ignore_ascii_case(&perry_bearer)
+    // Check every value. One Perry token removes all `Authorization` headers.
+    let perry_bearer = format!("bearer {}", TOKEN_PREFIX.to_ascii_lowercase());
+    if headers.get_all(AUTHORIZATION).iter().any(|v| {
+        v.to_str().map_or(true, |t| {
+            t.trim_start()
+                .to_ascii_lowercase()
+                .starts_with(&perry_bearer)
         })
-    {
+    }) {
         headers.remove(AUTHORIZATION);
     }
     let kept: Vec<String> = headers
@@ -120,12 +120,20 @@ pub(crate) fn clean_response(headers: &mut HeaderMap, secret_cookies: &[&str]) {
         if secret_cookies.contains(&name) {
             continue;
         }
+        // The first part is `name=value`. The others are attributes. A browser trims the
+        // attribute name, so `Domain =x` also sets a domain.
         let parts: Vec<&str> = text
             .split(';')
-            .filter(|p| {
-                let a = p.trim().to_ascii_lowercase();
-                !(a == "domain" || a.starts_with("domain="))
+            .enumerate()
+            .filter(|(i, p)| {
+                *i == 0
+                    || !p
+                        .split_once('=')
+                        .map_or(*p, |(k, _)| k)
+                        .trim()
+                        .eq_ignore_ascii_case("domain")
             })
+            .map(|(_, p)| p)
             .collect();
         if let Ok(v) = HeaderValue::from_str(&parts.join(";")) {
             headers.append(SET_COOKIE, v);
@@ -204,6 +212,9 @@ mod tests {
             ("set-cookie", "perry_proxy=evil; Path=/"),
             ("set-cookie", "a=1; Domain=example.com; Path=/; HttpOnly"),
             ("set-cookie", "b=2; Path=/"),
+            ("set-cookie", "c=3; Domain =perry.test; Path=/"),
+            ("set-cookie", "d=4; Path=/; DOMAIN\t= x.test"),
+            ("set-cookie", "e=5; Path=/; Domain"),
         ]);
         clean_response(&mut h, &["perry_proxy"]);
         let all: Vec<_> = h
@@ -211,7 +222,16 @@ mod tests {
             .iter()
             .map(|v| v.to_str().unwrap())
             .collect();
-        assert_eq!(all, ["a=1; Path=/; HttpOnly", "b=2; Path=/"]);
+        assert_eq!(
+            all,
+            [
+                "a=1; Path=/; HttpOnly",
+                "b=2; Path=/",
+                "c=3; Path=/",
+                "d=4; Path=/",
+                "e=5; Path=/"
+            ]
+        );
     }
 
     #[test]

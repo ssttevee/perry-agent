@@ -15,17 +15,20 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, Ve
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use futures_util::StreamExt;
+use http_body_util::BodyExt;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use serde::Deserialize;
+use subtle::ConstantTimeEq;
 use url::Url;
 
 use super::ProxyConfig;
 use super::headers::{clean_request, clean_response, get_cookie, is_upgrade};
 use super::host::{match_host, request_authority, split_authority};
-use super::store::Store;
+use super::store::{Store, random_token};
 use crate::auth::DEV_USER_HEADER;
 use crate::db::{Action, Db, Workspace};
 use crate::docker::{WorkspaceRuntime, container_name};
@@ -99,6 +102,7 @@ struct Grant {
     host: String,
     workspace_id: String,
     return_to: String,
+    bind: String,
 }
 
 #[derive(Clone)]
@@ -116,6 +120,7 @@ struct Inner {
     main_origin: String,
     scheme: &'static str,
     cookie_name: String,
+    bind_cookie_name: String,
     session_cookie_name: String,
     client: Client<HttpConnector, Body>,
     grants: Store<Grant>,
@@ -167,6 +172,7 @@ impl ProxyService {
             main_origin: url.origin().ascii_serialization(),
             scheme,
             cookie_name: cookie_name.to_owned(),
+            bind_cookie_name: format!("{cookie_name}_bind"),
             session_cookie_name: deps.session_cookie_name,
             client,
             grants: Store::new(max),
@@ -189,8 +195,12 @@ impl ProxyService {
         Ok(authority.is_some_and(|a| match_host(&a, &self.0.base).is_some()))
     }
 
-    fn secret_cookies(&self) -> [&str; 2] {
-        [&self.0.cookie_name, &self.0.session_cookie_name]
+    fn secret_cookies(&self) -> [&str; 3] {
+        [
+            &self.0.cookie_name,
+            &self.0.bind_cookie_name,
+            &self.0.session_cookie_name,
+        ]
     }
 
     /// Handle a request for a proxy host.
@@ -212,7 +222,7 @@ impl ProxyService {
         };
         let path = req.uri().path();
         if path == EXCHANGE_PATH {
-            return self.exchange(&req, &host, &public);
+            return self.exchange(&req, &host);
         }
         if path.starts_with(RESERVED) {
             return not_found();
@@ -280,16 +290,20 @@ impl ProxyService {
             .path_and_query()
             .map_or("/", |p| p.as_str())
             .to_owned();
+        // The nonce ties the grant to this browser. See `exchange`.
+        let bind = random_token();
         let mut url = Url::parse(&format!("{}{AUTHORIZE_PATH}", self.0.main_origin))
             .expect("the main origin is a valid URL");
         url.query_pairs_mut()
             .append_pair("host", public)
-            .append_pair("return", &back);
-        redirect(url.as_str(), None)
+            .append_pair("return", &back)
+            .append_pair("bind", &bind);
+        let cookie = self.cookie(&self.0.bind_cookie_name, &bind, 300);
+        redirect(url.as_str(), &[cookie])
     }
 
     /// Trade a grant for a proxy cookie.
-    fn exchange(&self, req: &Request, host: &str, public: &str) -> Response {
+    fn exchange(&self, req: &Request, host: &str) -> Response {
         if req.method() != Method::GET {
             return page(StatusCode::METHOD_NOT_ALLOWED, "Use GET.");
         }
@@ -298,9 +312,14 @@ impl ProxyService {
                 .find(|(k, _)| k == "code")
                 .map(|(_, v)| v.into_owned())
         });
-        let grant = code
-            .and_then(|c| self.0.grants.take(&c))
-            .filter(|g| g.host == host);
+        // The browser must hold the nonce of the grant. Else a victim could open the link
+        // of an attacker and use the session of the attacker.
+        let bind = get_cookie(req.headers(), &self.0.bind_cookie_name).unwrap_or_default();
+        let grant = code.and_then(|c| self.0.grants.take(&c)).filter(|g| {
+            g.host == host
+                && !bind.is_empty()
+                && bool::from(g.bind.as_bytes().ct_eq(bind.as_bytes()))
+        });
         let Some(grant) = grant else {
             return page(
                 StatusCode::FORBIDDEN,
@@ -308,26 +327,31 @@ impl ProxyService {
             );
         };
         let ttl = Duration::from_secs(self.0.cfg.session_ttl_secs);
-        let Some(token) = self.0.sessions.insert(
+        let user_id = grant.user_id;
+        let Some(token) = self.0.sessions.insert_capped(
             Session {
-                user_id: grant.user_id,
+                user_id: user_id.clone(),
                 host: host.to_owned(),
                 workspace_id: grant.workspace_id,
             },
             ttl,
+            self.0.cfg.max_per_user,
+            |s| s.user_id == user_id,
         ) else {
             return page(StatusCode::SERVICE_UNAVAILABLE, "The server is busy.");
         };
-        let _ = public;
-        let mut cookie = format!(
-            "{}={token}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax",
-            self.0.cookie_name,
-            ttl.as_secs()
-        );
+        let session = self.cookie(&self.0.cookie_name, &token, ttl.as_secs());
+        let clear = self.cookie(&self.0.bind_cookie_name, "", 0);
+        redirect(&grant.return_to, &[session, clear])
+    }
+
+    /// A host-only `Set-Cookie` value.
+    fn cookie(&self, name: &str, value: &str, max_age: u64) -> String {
+        let mut c = format!("{name}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax");
         if self.0.scheme == "https" {
-            cookie.push_str("; Secure");
+            c.push_str("; Secure");
         }
-        redirect(&grant.return_to, Some(&cookie))
+        c
     }
 
     /// Check `Origin` (or `Referer`). It must be a proxy host of the same workspace or the
@@ -378,6 +402,8 @@ impl ProxyService {
         };
 
         self.0.resolver.touch(&ws.id);
+        // The guard lives until the tunnel ends or the response body is dropped.
+        let hold = self.0.resolver.hold(&ws.id);
         let target = self.0.resolver.authority(&ws.id, port);
         let path = parts.uri.path_and_query().map_or("/", |p| p.as_str());
         let Ok(uri) = format!("http://{target}{path}").parse::<Uri>() else {
@@ -450,7 +476,6 @@ impl ProxyService {
             if let Some(p) = proto {
                 out_headers.insert(UPGRADE, p);
             }
-            let hold = self.0.resolver.hold(&ws.id);
             tokio::spawn(async move {
                 let _hold = hold;
                 let (Ok(client), Ok(upstream)) = tokio::join!(client_upgrade, upstream_upgrade)
@@ -475,7 +500,11 @@ impl ProxyService {
         let (mut rparts, rbody) = resp.into_parts();
         clean_response(&mut rparts.headers, &self.secret_cookies());
         rparts.extensions = Default::default();
-        Response::from_parts(rparts, Body::new(rbody))
+        let stream = rbody.into_data_stream().map(move |chunk| {
+            let _ = &hold;
+            chunk
+        });
+        Response::from_parts(rparts, Body::from_stream(stream))
     }
 }
 
@@ -493,6 +522,7 @@ struct AuthorizeQuery {
     host: String,
     #[serde(rename = "return")]
     return_to: String,
+    bind: String,
 }
 
 /// `GET /api/v1/proxy/authorize`: make a grant for a proxy host of a workspace.
@@ -509,7 +539,11 @@ async fn authorize(
     else {
         return page(StatusCode::BAD_REQUEST, "The host is not a workspace host.");
     };
-    if !safe_return(&q.return_to) {
+    let bind_ok = (16..=64).contains(&q.bind.len())
+        && q.bind
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !bind_ok || !safe_return(&q.return_to) {
         return page(StatusCode::BAD_REQUEST, "The return path is not valid.");
     }
     let ws = match svc.0.db.get_workspace_by_slug(&target.slug).await {
@@ -527,21 +561,25 @@ async fn authorize(
         Ok(false) => return not_found(),
         Err(e) => return internal(e),
     }
-    let Some(code) = svc.0.grants.insert(
+    let user_id = user.user_id;
+    let Some(code) = svc.0.grants.insert_capped(
         Grant {
-            user_id: user.user_id,
+            user_id: user_id.clone(),
             host: host.clone(),
             workspace_id: ws.id,
             return_to: q.return_to,
+            bind: q.bind,
         },
         Duration::from_secs(svc.0.cfg.grant_ttl_secs),
+        svc.0.cfg.max_per_user,
+        |g| g.user_id == user_id,
     ) else {
         return page(StatusCode::SERVICE_UNAVAILABLE, "The server is busy.");
     };
     let port = port.map_or(String::new(), |p| format!(":{p}"));
     redirect(
         &format!("{}://{host}{port}{EXCHANGE_PATH}?code={code}", svc.0.scheme),
-        None,
+        &[],
     )
 }
 
@@ -554,17 +592,17 @@ fn safe_return(path: &str) -> bool {
         && !path.chars().any(char::is_control)
 }
 
-fn redirect(location: &str, cookie: Option<&str>) -> Response {
+fn redirect(location: &str, cookies: &[String]) -> Response {
     let mut r = Response::new(Body::empty());
     *r.status_mut() = StatusCode::FOUND;
     let h = r.headers_mut();
     if let Ok(v) = HeaderValue::from_str(location) {
         h.insert(LOCATION, v);
     }
-    if let Some(c) = cookie
-        && let Ok(v) = HeaderValue::from_str(c)
-    {
-        h.insert(SET_COOKIE, v);
+    for c in cookies {
+        if let Ok(v) = HeaderValue::from_str(c) {
+            h.append(SET_COOKIE, v);
+        }
     }
     h.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));

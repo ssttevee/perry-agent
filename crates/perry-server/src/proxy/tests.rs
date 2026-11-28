@@ -1,6 +1,7 @@
 //! Tests with a fake upstream on 127.0.0.1. No Docker and no network.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,6 +29,40 @@ const HOST: &str = "3000--demo.ws.perry.test";
 struct TestResolver {
     target: Mutex<String>,
     seen: Mutex<Vec<(String, u16)>>,
+    /// The number of live holds (open streams and tunnels).
+    active: Arc<AtomicUsize>,
+}
+
+struct Hold(Arc<AtomicUsize>);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl TestResolver {
+    fn new(target: String) -> Self {
+        Self {
+            target: Mutex::new(target),
+            seen: Mutex::default(),
+            active: Arc::default(),
+        }
+    }
+
+    /// Wait until the number of holds is `n`.
+    async fn wait_active(&self, n: usize) {
+        for _ in 0..100 {
+            if self.active.load(Ordering::SeqCst) == n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!(
+            "active holds: {}, want {n}",
+            self.active.load(Ordering::SeqCst)
+        );
+    }
 }
 
 impl UpstreamResolver for TestResolver {
@@ -37,6 +72,10 @@ impl UpstreamResolver for TestResolver {
             .unwrap()
             .push((workspace_id.to_owned(), port));
         self.target.lock().unwrap().clone()
+    }
+    fn hold(&self, _workspace_id: &str) -> Option<Box<dyn std::any::Any + Send>> {
+        self.active.fetch_add(1, Ordering::SeqCst);
+        Some(Box::new(Hold(self.active.clone())))
     }
 }
 
@@ -87,6 +126,21 @@ async fn upstream_app() -> Router {
                 let s = futures_util::stream::iter(
                     (0..5).map(|i| Ok::<_, std::io::Error>(format!("chunk{i};"))),
                 );
+                Body::from_stream(s)
+            }),
+        )
+        .route(
+            "/slowstream",
+            get(|| async {
+                let s = futures_util::stream::unfold(0, |i| async move {
+                    if i == 2 {
+                        return None;
+                    }
+                    if i == 1 {
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                    }
+                    Some((Ok::<_, std::io::Error>(format!("part{i};")), i + 1))
+                });
                 Body::from_stream(s)
             }),
         )
@@ -201,10 +255,7 @@ impl Env {
         .unwrap();
 
         let upstream_port = serve(upstream_app().await).await;
-        let resolver = Arc::new(TestResolver {
-            target: Mutex::new(format!("127.0.0.1:{upstream_port}")),
-            seen: Mutex::default(),
-        });
+        let resolver = Arc::new(TestResolver::new(format!("127.0.0.1:{upstream_port}")));
         let svc = ProxyService::new(ProxyDeps {
             db: db.clone(),
             resolver: resolver.clone(),
@@ -275,11 +326,22 @@ impl Env {
         r.send().await.unwrap()
     }
 
-    /// Call the grant route as `user`. Returns the response.
+    /// Call the grant route as `user` with a fixed nonce.
     async fn authorize(&self, user: &str, host: &str, ret: &str) -> reqwest::Response {
+        self.authorize_with(user, host, ret, "0123456789abcdef0123")
+            .await
+    }
+
+    async fn authorize_with(
+        &self,
+        user: &str,
+        host: &str,
+        ret: &str,
+        bind: &str,
+    ) -> reqwest::Response {
         let url = url::Url::parse_with_params(
             &format!("http://{MAIN}{AUTHORIZE_PATH}"),
-            [("host", host), ("return", ret)],
+            [("host", host), ("return", ret), ("bind", bind)],
         )
         .unwrap();
         let q = url.query().unwrap();
@@ -290,34 +352,52 @@ impl Env {
             .unwrap()
     }
 
-    /// Run the whole sign-in. Returns the value for the `Cookie` header.
-    async fn login(&self, user: &str, host: &str) -> String {
-        let r = self.authorize(user, host, "/echo").await;
+    /// Start a browser visit of a proxy host. Returns the nonce and the nonce cookie.
+    async fn start(&self, host: &str) -> (String, String) {
+        let r = self.get(host, "/", None).await;
         assert_eq!(r.status(), StatusCode::FOUND);
         let loc = url::Url::parse(r.headers()[header::LOCATION].to_str().unwrap()).unwrap();
-        assert_eq!(loc.path(), "/.perry-proxy/exchange");
-        let r = self
-            .get(
-                host,
-                &format!("{}?{}", loc.path(), loc.query().unwrap()),
-                None,
-            )
-            .await;
-        assert_eq!(r.status(), StatusCode::FOUND);
-        assert_eq!(r.headers()[header::LOCATION], "/echo");
-        r.headers()[header::SET_COOKIE]
-            .to_str()
+        let bind = loc
+            .query_pairs()
+            .find(|(k, _)| k == "bind")
             .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_owned()
+            .1
+            .into_owned();
+        let c = r.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(c.starts_with("perry_proxy_bind=") || c.starts_with("__Host-perry_proxy_bind="));
+        assert!(c.contains("HttpOnly") && c.contains("Path=/") && !c.contains("Domain"));
+        (bind, c.split(';').next().unwrap().to_owned())
     }
 
-    async fn code_url(&self, user: &str, host: &str, ret: &str) -> String {
-        let r = self.authorize(user, host, ret).await;
+    /// Run the whole sign-in. Returns the value for the `Cookie` header.
+    async fn login(&self, user: &str, host: &str) -> String {
+        let (url, bind_cookie) = self.code_url(user, host, "/echo").await;
+        let r = self.get(host, &url, Some(&bind_cookie)).await;
+        assert_eq!(r.status(), StatusCode::FOUND);
+        assert_eq!(r.headers()[header::LOCATION], "/echo");
+        let cookies: Vec<_> = r
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(cookies.len(), 2);
+        assert!(
+            cookies[1].contains("Max-Age=0"),
+            "the nonce cookie is cleared"
+        );
+        cookies[0].split(';').next().unwrap().to_owned()
+    }
+
+    /// Start a visit and make a grant. Returns the exchange URL and the nonce cookie.
+    async fn code_url(&self, user: &str, host: &str, ret: &str) -> (String, String) {
+        let (bind, bind_cookie) = self.start(host).await;
+        let r = self.authorize_with(user, host, ret, &bind).await;
         let loc = url::Url::parse(r.headers()[header::LOCATION].to_str().unwrap()).unwrap();
-        format!("{}?{}", loc.path(), loc.query().unwrap())
+        (
+            format!("{}?{}", loc.path(), loc.query().unwrap()),
+            bind_cookie,
+        )
     }
 }
 
@@ -331,10 +411,7 @@ async fn config_and_setup_errors() {
     let mk = |base: Option<&str>, url: &str| {
         ProxyService::new(ProxyDeps {
             db: db.clone(),
-            resolver: Arc::new(TestResolver {
-                target: Mutex::default(),
-                seen: Mutex::default(),
-            }),
+            resolver: Arc::new(TestResolver::new(String::new())),
             config: ProxyConfig {
                 base_domain: base.map(str::to_owned),
                 ..Default::default()
@@ -487,8 +564,8 @@ async fn cookie_flags() {
         .unwrap()
         .unwrap()
         .owner_id;
-    let url = env.code_url(&owner, HOST, "/").await;
-    let r = env.get(HOST, &url, None).await;
+    let (url, bind) = env.code_url(&owner, HOST, "/").await;
+    let r = env.get(HOST, &url, Some(&bind)).await;
     let c = r.headers()[header::SET_COOKIE].to_str().unwrap().to_owned();
     assert!(c.starts_with("perry_proxy="), "{c}");
     for f in ["Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=3600"] {
@@ -505,9 +582,9 @@ async fn cookie_flags() {
         .unwrap()
         .unwrap()
         .owner_id;
-    let url = env.code_url(&owner, HOST, "/").await;
+    let (url, bind) = env.code_url(&owner, HOST, "/").await;
     assert!(url.starts_with("/.perry-proxy/exchange?code="));
-    let r = env.get(HOST, &url, None).await;
+    let r = env.get(HOST, &url, Some(&bind)).await;
     let c = r.headers()[header::SET_COOKIE].to_str().unwrap();
     assert!(c.starts_with("__Host-perry_proxy="), "{c}");
     assert!(
@@ -584,7 +661,7 @@ async fn authorize_validation() {
         .req(
             reqwest::Method::GET,
             MAIN,
-            &format!("{AUTHORIZE_PATH}?host={HOST}&return=/"),
+            &format!("{AUTHORIZE_PATH}?host={HOST}&return=/&bind=0123456789abcdef0123"),
         )
         .send()
         .await
@@ -612,18 +689,21 @@ async fn grant_is_single_use_and_host_bound() {
         .unwrap()
         .unwrap()
         .owner_id;
-    let url = env.code_url(&owner, HOST, "/").await;
+    let (url, bind) = env.code_url(&owner, HOST, "/").await;
     // Another port is another host.
-    let r = env.get("3001--demo.ws.perry.test", &url, None).await;
+    let r = env.get("3001--demo.ws.perry.test", &url, Some(&bind)).await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
     // A wrong host also uses up the grant.
     assert_eq!(
-        env.get(HOST, &url, None).await.status(),
+        env.get(HOST, &url, Some(&bind)).await.status(),
         StatusCode::FORBIDDEN
     );
-    let url = env.code_url(&owner, HOST, "/").await;
-    assert_eq!(env.get(HOST, &url, None).await.status(), StatusCode::FOUND);
-    let replay = env.get(HOST, &url, None).await;
+    let (url, bind) = env.code_url(&owner, HOST, "/").await;
+    assert_eq!(
+        env.get(HOST, &url, Some(&bind)).await.status(),
+        StatusCode::FOUND
+    );
+    let replay = env.get(HOST, &url, Some(&bind)).await;
     assert_eq!(replay.status(), StatusCode::FORBIDDEN);
     assert!(replay.headers().get(header::SET_COOKIE).is_none());
     for bad in [
@@ -665,9 +745,9 @@ async fn expired_grant_and_session() {
         .unwrap()
         .unwrap()
         .owner_id;
-    let url = env.code_url(&owner, HOST, "/").await;
+    let (url, bind) = env.code_url(&owner, HOST, "/").await;
     assert_eq!(
-        env.get(HOST, &url, None).await.status(),
+        env.get(HOST, &url, Some(&bind)).await.status(),
         StatusCode::FORBIDDEN
     );
 
@@ -990,4 +1070,134 @@ async fn websocket_proxy() {
         assert!(e.to_string().contains("403"), "{o:?}: {e}");
     }
     let _ = env.upstream_port;
+}
+
+#[tokio::test]
+async fn grant_needs_the_browser_that_started_it() {
+    let env = Env::new().await;
+    let owner = env
+        .db
+        .get_workspace(&env.ws_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .owner_id;
+    // The attacker makes a grant in the attacker browser.
+    let (url, attacker_bind) = env.code_url(&owner, HOST, "/").await;
+    // A victim browser has no nonce cookie, or another one.
+    let r = env.get(HOST, &url, None).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert!(r.headers().get(header::SET_COOKIE).is_none());
+    let (url, _) = env.code_url(&owner, HOST, "/").await;
+    let (_, victim_bind) = env.start(HOST).await;
+    let r = env.get(HOST, &url, Some(&victim_bind)).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    // The grant is gone, also for the real browser.
+    let r = env.get(HOST, &url, Some(&attacker_bind)).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    // A bad nonce in the grant request is refused.
+    for bind in [
+        "",
+        "short",
+        "has space has space has",
+        "a/b/c/d/e/f/g/h/i/j/k/l",
+    ] {
+        let r = env.authorize_with(&owner, HOST, "/", bind).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bind:?}");
+    }
+    // The nonce cookie never reaches the upstream.
+    let cookie = env.login(&owner, HOST).await;
+    let (_, bind_cookie) = env.start(HOST).await;
+    let r = env
+        .get(HOST, "/echo", Some(&format!("{cookie}; {bind_cookie}")))
+        .await;
+    assert!(!r.text().await.unwrap().contains("_bind"));
+}
+
+#[tokio::test]
+async fn one_user_cannot_fill_the_stores() {
+    let env = Env::with(
+        ProxyConfig {
+            max_per_user: 2,
+            ..Default::default()
+        },
+        "http://perry.test",
+    )
+    .await;
+    let a = env.user_with_role("a", Some(Role::Editor), false).await;
+    let b = env.user_with_role("b", Some(Role::Editor), false).await;
+    let mut links = Vec::new();
+    for _ in 0..3 {
+        links.push(env.code_url(&a, HOST, "/").await);
+    }
+    let link_b = env.code_url(&b, HOST, "/").await;
+    // The oldest grant of A is gone. The others work, also the grant of B.
+    let (url, bind) = &links[0];
+    assert_eq!(
+        env.get(HOST, url, Some(bind)).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let (url, bind) = &link_b;
+    assert_eq!(
+        env.get(HOST, url, Some(bind)).await.status(),
+        StatusCode::FOUND
+    );
+    // Sessions: A signs in three times. The first cookie stops working. B is not affected.
+    let cookie_b = env.login(&b, HOST).await;
+    let first = env.login(&a, HOST).await;
+    env.login(&a, HOST).await;
+    let last = env.login(&a, HOST).await;
+    assert_eq!(
+        env.get(HOST, "/echo", Some(&first)).await.status(),
+        StatusCode::FOUND
+    );
+    assert_eq!(
+        env.get(HOST, "/echo", Some(&last)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        env.get(HOST, "/echo", Some(&cookie_b)).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn open_streams_and_tunnels_hold_the_workspace() {
+    let env = Env::new().await;
+    let owner = env
+        .db
+        .get_workspace(&env.ws_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .owner_id;
+    let cookie = env.login(&owner, HOST).await;
+    env.resolver.wait_active(0).await;
+
+    let mut r = env.get(HOST, "/slowstream", Some(&cookie)).await;
+    assert_eq!(r.chunk().await.unwrap().unwrap(), "part0;");
+    // The body is still open: the hold lives.
+    assert_eq!(env.resolver.active.load(Ordering::SeqCst), 1);
+    assert_eq!(r.chunk().await.unwrap().unwrap(), "part1;");
+    assert!(r.chunk().await.unwrap().is_none());
+    drop(r);
+    env.resolver.wait_active(0).await;
+
+    // A client that drops the body also ends the hold.
+    let mut r = env.get(HOST, "/slowstream", Some(&cookie)).await;
+    r.chunk().await.unwrap();
+    drop(r);
+    env.resolver.wait_active(0).await;
+
+    // A tunnel.
+    let origin = "http://3000--demo.ws.perry.test";
+    let (mut ws, _) = ws_connect(&env, Some(&cookie), Some(origin), None)
+        .await
+        .unwrap();
+    ws.send(WsMsg::text("x")).await.unwrap();
+    ws.next().await.unwrap().unwrap();
+    assert_eq!(env.resolver.active.load(Ordering::SeqCst), 1);
+    ws.close(None).await.unwrap();
+    drop(ws);
+    env.resolver.wait_active(0).await;
 }

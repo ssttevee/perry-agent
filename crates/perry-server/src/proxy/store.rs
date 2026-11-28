@@ -39,9 +39,36 @@ impl<T: Clone> Store<T> {
     }
 
     /// Add an entry and return its new token. It returns `None` when the store is full.
+    #[cfg(test)]
     pub(crate) fn insert(&self, value: T, ttl: Duration) -> Option<String> {
+        self.insert_capped(value, ttl, usize::MAX, |_| false)
+    }
+
+    /// Like [`Store::insert`]. When `own` is true for `cap` live entries or more, it removes
+    /// the oldest of them first. So one owner cannot fill the store for the others.
+    pub(crate) fn insert_capped(
+        &self,
+        value: T,
+        ttl: Duration,
+        cap: usize,
+        own: impl Fn(&T) -> bool,
+    ) -> Option<String> {
         let now = Instant::now();
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if cap != usize::MAX {
+            map.retain(|_, (_, expires)| *expires > now);
+            let mut mine: Vec<(Key, Instant)> = map
+                .iter()
+                .filter(|(_, (v, _))| own(v))
+                .map(|(k, (_, e))| (*k, *e))
+                .collect();
+            if mine.len() >= cap.max(1) {
+                mine.sort_by_key(|(_, e)| *e);
+                for (k, _) in &mine[..mine.len() + 1 - cap.max(1)] {
+                    map.remove(k);
+                }
+            }
+        }
         if map.len() >= self.max {
             map.retain(|_, (_, expires)| *expires > now);
             if map.len() >= self.max {
@@ -102,5 +129,27 @@ mod tests {
         // The expired entry makes room.
         assert!(s.insert(3, Duration::from_secs(60)).is_some());
         assert!(s.insert(4, Duration::from_secs(60)).is_none());
+    }
+
+    #[test]
+    fn one_owner_cannot_fill_the_store() {
+        let s: Store<(u8, u8)> = Store::new(100);
+        let long = Duration::from_secs(60);
+        let first = s.insert_capped((1, 0), long, 3, |v| v.0 == 1).unwrap();
+        for i in 1..10 {
+            s.insert_capped((1, i), long, 3, |v| v.0 == 1).unwrap();
+        }
+        // The oldest entries of owner 1 are gone. Owner 2 is not affected.
+        assert_eq!(s.get(&first), None);
+        let other = s.insert_capped((2, 0), long, 3, |v| v.0 == 2).unwrap();
+        assert!(s.get(&other).is_some());
+        let live = s
+            .map
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|(v, _)| v.0 == 1)
+            .count();
+        assert_eq!(live, 3);
     }
 }
