@@ -120,14 +120,14 @@ Pi stores the session content in its own JSONL files. Perry does not copy the co
 
 With this flow, the desktop app is never registered in Authelia. Each server can use a different Authelia instance.
 
-### 6.3 Private CA and browser redirect
+### 6.3 Dev mode
+
+Config `auth.mode = "dev"` turns off OIDC. In dev mode, a request header `X-Perry-Dev-User: <name>` selects the user. Use it only for local development and tests.
+
+### 6.4 Private CA and browser redirect
 
 - `auth.ca_file` is a PEM bundle with extra CA certificates for the OIDC provider. The server trusts the system roots and this file.
 - A browser page load without a session (`GET` or `HEAD` with `Accept: text/html`) goes to `/api/v1/auth/login?client=web&redirect=<path>`. The redirect target is always a local path. Other clients get the JSON 401.
-
-### 6.4 Dev mode
-
-Config `auth.mode = "dev"` turns off OIDC. In dev mode, a request header `X-Perry-Dev-User: <name>` selects the user. Use it only for local development and tests.
 
 ## 7. Authorization
 
