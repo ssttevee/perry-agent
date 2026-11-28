@@ -31,4 +31,13 @@ Create, start, stop and remove the runner container of each workspace with `boll
 
 ## Log
 
+### Plan review (Codex `gpt-6.1-terra`) and decisions
+
+- Accepted: a `DockerApi` trait with own types (`async-trait`, `Arc<dyn DockerApi>`), a `bollard` 0.21 implementation, a keyed lock for each workspace (all operations of one workspace run one at a time), a `RunnerEndpoint` whose `Debug` hides the token, labels on all containers and volumes, a stop timeout check (at least 45 s), reconcile that only reports orphans, and reconcile that makes no change when Docker is not reachable.
+- Token storage: an encrypted workspace secret (`perry.runner_token`, scope `workspace`) through the db secrets repository. Reason: it reuses the AEAD and the delete triggers, and it needs no migration. The server writes the token before it creates the container, so a crash cannot lose it. The name is reserved: WI-018 must hide it from the user secrets API.
+- Declined: a new `runner_desired_state` column and migration. The existing `runner_state` text holds both the intent and the observed state. `starting`, `running` and `error` mean "should run" (reconcile starts them). `stopping`, `stopped` and `removing` mean "do not start". `none` means "never started". This needs no db change, and WI-010 does not need to change anything.
+- Declined: a typed state enum in the db layer. `RunnerState` lives in `docker`. Only the runtime writes `runner_state`.
+- Idle stop: `idle_timeout_secs` (default off), `record_activity`, `activity_guard` and `stop_idle`. The check runs again under the workspace lock before it stops. The timer starts at the first check after a server restart.
+- Declined: a `RunnerHealth` WebSocket hello now. WI-012 can add one. `TcpHealth` is the first one.
+
 ## Follow-ups
