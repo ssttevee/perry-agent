@@ -1,10 +1,10 @@
 # WI-017: Web app build
 
-- Status: todo
+- Status: in-progress
 - Wave: 3
 - Depends on: WI-008, WI-015
 - Path: `ui/web` (new crate in the `ui/` workspace), `crates/perry-server` (static files), `docker/server`
-- Branch: –
+- Branch: `ssttevee/implement-wi-017-web-client`
 
 ## Goal
 
