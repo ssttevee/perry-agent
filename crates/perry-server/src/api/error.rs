@@ -105,6 +105,10 @@ impl From<RunnerError> for ApiErr {
                 "runner_timeout",
                 "the workspace runner did not answer in time",
             ),
+            // The user can fix this: the project has no commit for the base.
+            RunnerError::Rejected { code, message } if code == "base_not_commit" => {
+                Self::new(StatusCode::CONFLICT, "base_not_commit", message)
+            }
             RunnerError::Rejected { code, message } => Self::new(
                 StatusCode::BAD_GATEWAY,
                 "runner_error",

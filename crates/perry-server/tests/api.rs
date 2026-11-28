@@ -860,6 +860,24 @@ async fn runner_failures_leave_no_rows() {
         .await;
     assert_eq!(st, StatusCode::GATEWAY_TIMEOUT);
     assert_eq!(v["code"], "runner_timeout");
+
+    // A base without a commit is a conflict that the user can fix, not 502.
+    h.runner.fail_next_git(RunnerError::Rejected {
+        code: "base_not_commit".to_owned(),
+        message: "base \"main\" does not name a commit".to_owned(),
+    });
+    let (st, v) = h
+        .post(
+            &alice,
+            &format!("/projects/{project}/sessions"),
+            json!({"mode": "worktree"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(v["code"], "base_not_commit");
+    assert!(v["message"].as_str().unwrap().contains("does not name"));
+    let (_, v) = h.get(&alice, &format!("/workspaces/{ws}/sessions")).await;
+    assert!(v["items"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test]

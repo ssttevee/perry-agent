@@ -74,6 +74,7 @@ impl Git {
         base: &str,
     ) -> Result<CreatedWorktree> {
         check_ref_arg(base, "base")?;
+        self.require_commit(project, base).await?;
         let worktrees_dir = absolute(worktrees_dir)?;
         let worktrees_dir = worktrees_dir.as_path();
         tokio::fs::create_dir_all(worktrees_dir)
@@ -113,6 +114,7 @@ impl Git {
     ) -> Result<()> {
         check_ref_arg(branch, "branch")?;
         check_ref_arg(base, "base")?;
+        self.require_commit(project, base).await?;
         let path = absolute(path)?;
         if tokio::fs::try_exists(&path).await.map_err(Error::Io)? {
             return Err(Error::InvalidInput(format!(
@@ -216,7 +218,7 @@ impl Git {
     }
 
     /// Resolve a revision to a commit ID. Return `None` if it does not exist.
-    async fn resolve_commit(&self, project: &Path, rev: &str) -> Result<Option<String>> {
+    pub(crate) async fn resolve_commit(&self, project: &Path, rev: &str) -> Result<Option<String>> {
         let spec = format!("{rev}^{{commit}}");
         let out = self
             .output(
@@ -228,6 +230,16 @@ impl Git {
             Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())),
             Some(1) => Ok(None),
             _ => Err(crate::command::command_error(args!["rev-parse"], &out)),
+        }
+    }
+
+    /// Fail with [`Error::BaseNotCommit`] if `base` does not name a commit.
+    async fn require_commit(&self, project: &Path, base: &str) -> Result<()> {
+        match self.resolve_commit(project, base).await? {
+            Some(_) => Ok(()),
+            None => Err(Error::BaseNotCommit {
+                base: base.to_owned(),
+            }),
         }
     }
 

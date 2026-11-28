@@ -1,10 +1,10 @@
 # WI-027: Worktree sessions in an empty repository
 
-- Status: todo
+- Status: done
 - Wave: 6
 - Depends on: WI-011, WI-016
 - Path: `crates/perry-git`, `crates/perry-runner`, `crates/perry-server`, `ui/perry-ui` (only if the UI default changes)
-- Branch:
+- Branch: ssttevee/fix-empty-repo-worktrees
 
 ## Goal
 
@@ -27,4 +27,25 @@ A new session with "New worktree" in a new project fails. The error is `502 git 
 
 ## Log
 
+Plan (from the design review with codex/gpt-6.1-terra, high effort):
+
+- Choose the empty first commit at `git init`. `git worktree add --orphan` needs git 2.42 or later. The runner image installs git from Debian without a pin, and an orphan worktree has no common base for status and remove.
+- Existing projects and clones of an empty remote keep no commit. Perry does not add one silently. A worktree session there returns `409 base_not_commit` with a clear message.
+
+Done:
+
+- `Git::init_project` makes an empty first commit with the author `Perry <perry@localhost>`. It uses `hash-object`, `commit-tree` and `update-ref`, so hooks, signing, the index and `GIT_AUTHOR_*` variables do not change the result. It adds no commit if HEAD already has one.
+- `create_worktree` and `add_worktree` check the base first. They return the new `Error::BaseNotCommit`.
+- The runner maps it to the code `base_not_commit`. The server maps that code to `409`. Other runner rejections stay `502`.
+- Tests with a real local `git`: new project plus worktree create and remove, no git identity, hostile env and template hooks, existing repository, empty clone, and the 409 mapping in the server API test.
+- Code review (codex/gpt-6.1-terra): 3 findings (commit added to an existing repository, env identity override, template hooks). All fixed in the plumbing approach.
+
+Not done:
+
+- Projects that Perry already made with `git init` before this change still have no commit. They get the 409 error. No repair step exists.
+- No UI change.
+
 ## Follow-ups
+
+- Add a way to repair an existing project without commits (for example a runner operation that makes the empty first commit). The UI can offer it when it gets `base_not_commit`.
+- The UI can show the `base_not_commit` message with a hint.

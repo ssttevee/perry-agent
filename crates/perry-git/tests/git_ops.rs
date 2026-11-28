@@ -77,6 +77,147 @@ async fn init_creates_empty_repository() {
     env.git.init_project(&p, Some("main")).await.unwrap();
     let head = env.sh(&p, &["symbolic-ref", "HEAD"]).await;
     assert_eq!(head, "refs/heads/main");
+    // The first commit is empty.
+    assert_eq!(env.sh(&p, &["rev-list", "--count", "HEAD"]).await, "1");
+    assert_eq!(env.sh(&p, &["ls-tree", "-r", "HEAD"]).await, "");
+}
+
+#[tokio::test]
+async fn init_works_without_a_git_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = Git::new()
+        .with_env("HOME", dir.path())
+        .with_env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .with_env("GIT_CONFIG_NOSYSTEM", "1");
+    let p = dir.path().join("p");
+    git.init_project(&p, None).await.unwrap();
+    // No identity is set, so the first commit has the Perry author.
+    let out = tokio::process::Command::new("git")
+        .args(["log", "--format=%an <%ae>|%cn <%ce>|%s"])
+        .current_dir(&p)
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "Perry <perry@localhost>|Perry <perry@localhost>|Initial commit"
+    );
+    git.create_worktree(&p, &dir.path().join("wt"), "HEAD")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn init_ignores_identity_env_hooks_and_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let tpl = dir.path().join("tpl/hooks");
+    std::fs::create_dir_all(&tpl).unwrap();
+    for hook in ["prepare-commit-msg", "commit-msg", "pre-commit"] {
+        let f = tpl.join(hook);
+        std::fs::write(&f, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let git = Git::new()
+        .with_env("HOME", dir.path())
+        .with_env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .with_env("GIT_CONFIG_NOSYSTEM", "1")
+        .with_env("GIT_TEMPLATE_DIR", dir.path().join("tpl"))
+        .with_env("GIT_AUTHOR_NAME", "Other")
+        .with_env("GIT_AUTHOR_EMAIL", "other@example.invalid");
+    let p = dir.path().join("p");
+    git.init_project(&p, Some("main")).await.unwrap();
+    let log = tokio::process::Command::new("git")
+        .args(["log", "--format=%an|%cn|%s"])
+        .current_dir(&p)
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&log.stdout).trim(),
+        "Perry|Perry|Initial commit"
+    );
+}
+
+#[tokio::test]
+async fn init_adds_no_commit_to_an_existing_repository() {
+    let env = Env::new();
+    let p = env.project().await;
+    std::fs::write(p.join("staged.txt"), "s").unwrap();
+    env.sh(&p, &["add", "staged.txt"]).await;
+    let before = env.sh(&p, &["rev-list", "--count", "HEAD"]).await;
+    env.git.init_project(&p, Some("main")).await.unwrap();
+    assert_eq!(env.sh(&p, &["rev-list", "--count", "HEAD"]).await, before);
+    // An unborn repository with a staged file gets an empty commit.
+    let q = env.path("unborn");
+    env.sh(
+        &env.path(""),
+        &["init", "-q", "--initial-branch=main", "unborn"],
+    )
+    .await;
+    std::fs::write(q.join("f.txt"), "f").unwrap();
+    env.sh(&q, &["add", "f.txt"]).await;
+    env.git.init_project(&q, Some("main")).await.unwrap();
+    assert_eq!(env.sh(&q, &["ls-tree", "-r", "HEAD"]).await, "");
+}
+
+#[tokio::test]
+async fn worktree_works_in_a_new_project() {
+    let env = Env::new();
+    let p = env.path("fresh");
+    env.git.init_project(&p, Some("main")).await.unwrap();
+    let wt = env
+        .git
+        .create_worktree(&p, &env.path("wt"), "main")
+        .await
+        .unwrap();
+    assert_eq!(
+        env.git.current_branch(&wt.path).await.unwrap().as_deref(),
+        Some(wt.branch.as_str())
+    );
+    let out = env
+        .git
+        .remove_worktree(&p, &wt.path, &wt.branch, "main", false)
+        .await
+        .unwrap();
+    assert_eq!(out.branch, BranchOutcome::Deleted);
+    let wt2 = env.path("wt2");
+    env.git
+        .add_worktree(&p, &wt2, "perry/x", "main")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn worktree_in_clone_of_empty_remote_reports_missing_base() {
+    let env = Env::new();
+    let bare = env.path("remote.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    env.sh(&bare, &["init", "-q", "--bare", "--initial-branch=main"])
+        .await;
+    let p = env.path("clone");
+    env.git
+        .clone_project(bare.to_str().unwrap(), &p)
+        .await
+        .unwrap();
+    let err = env
+        .git
+        .create_worktree(&p, &env.path("wt"), "main")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, perry_git::Error::BaseNotCommit { .. }),
+        "{err}"
+    );
+    let err = env
+        .git
+        .add_worktree(&p, &env.path("wt3"), "perry/a", "main")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, perry_git::Error::BaseNotCommit { .. }),
+        "{err}"
+    );
+    assert!(!env.path("wt3").exists());
 }
 
 #[tokio::test]
@@ -138,22 +279,26 @@ async fn create_worktree_bad_base_fails() {
         .create_worktree(&p, &dir, "no-such-branch")
         .await
         .unwrap_err();
-    assert!(matches!(err, perry_git::Error::Command { .. }));
+    assert!(matches!(err, perry_git::Error::BaseNotCommit { .. }));
     let err = env.git.create_worktree(&p, &dir, "--x").await.unwrap_err();
     assert!(matches!(err, perry_git::Error::InvalidInput(_)));
 }
 
 #[tokio::test]
-async fn create_worktree_in_empty_repository_fails() {
+async fn create_worktree_in_repository_without_commits_fails() {
     let env = Env::new();
     let p = env.path("empty");
-    env.git.init_project(&p, Some("main")).await.unwrap();
+    env.sh(
+        &env.path(""),
+        &["init", "-q", "--initial-branch=main", "empty"],
+    )
+    .await;
     let err = env
         .git
         .create_worktree(&p, &env.path("wt"), "main")
         .await
         .unwrap_err();
-    assert!(matches!(err, perry_git::Error::Command { .. }));
+    assert!(matches!(err, perry_git::Error::BaseNotCommit { .. }));
 }
 
 #[tokio::test]
@@ -462,7 +607,11 @@ async fn clone_branch_and_current_branch() {
 async fn current_branch_of_empty_repository_is_the_unborn_branch() {
     let env = Env::new();
     let p = env.path("empty");
-    env.git.init_project(&p, Some("trunk")).await.unwrap();
+    env.sh(
+        &env.path(""),
+        &["init", "-q", "--initial-branch=trunk", "empty"],
+    )
+    .await;
     assert_eq!(
         env.git.current_branch(&p).await.unwrap().as_deref(),
         Some("trunk")

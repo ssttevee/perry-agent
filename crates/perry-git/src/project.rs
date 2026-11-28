@@ -56,10 +56,14 @@ impl Git {
         }
     }
 
-    /// Create an empty repository at `path`.
+    /// Create a repository at `path` with one empty first commit.
+    ///
+    /// If HEAD already has a commit, the function adds none.
     ///
     /// Use `initial_branch` to name the first branch. Git picks the name if
-    /// it is `None`.
+    /// it is `None`. The first commit gives the branch a base commit, so a
+    /// worktree can start from it. The author is `Perry <perry@localhost>`.
+    /// The function does not change the git configuration. Git hooks do not run.
     pub async fn init_project(&self, path: &Path, initial_branch: Option<&str>) -> Result<()> {
         tokio::fs::create_dir_all(path).await.map_err(Error::Io)?;
         match initial_branch {
@@ -71,6 +75,31 @@ impl Git {
             None => {
                 self.run(None, args!["init", "-q", path]).await?;
             }
+        }
+        // Make the first commit only if HEAD has no commit. Then a retry or an
+        // existing repository gets no new commit. Build the commit with plumbing
+        // commands: they ignore the index, the hooks and the signing settings.
+        if self.resolve_commit(path, "HEAD").await?.is_none() {
+            let author = self
+                .clone()
+                .with_env("GIT_AUTHOR_NAME", "Perry")
+                .with_env("GIT_AUTHOR_EMAIL", "perry@localhost")
+                .with_env("GIT_COMMITTER_NAME", "Perry")
+                .with_env("GIT_COMMITTER_EMAIL", "perry@localhost");
+            let tree = author
+                .run_text(
+                    Some(path),
+                    args!["hash-object", "-t", "tree", "-w", "--stdin"],
+                )
+                .await?;
+            let commit = author
+                .run_text(
+                    Some(path),
+                    args!["commit-tree", tree, "-m", "Initial commit"],
+                )
+                .await?;
+            self.run(Some(path), args!["update-ref", "HEAD", commit])
+                .await?;
         }
         Ok(())
     }
