@@ -83,6 +83,7 @@ pub struct Shared {
     state: Mutex<FakeState>,
     tx: broadcast::Sender<Push>,
     blocked: AtomicBool,
+    fail_entries: AtomicBool,
     conns: AtomicUsize,
     total_conns: AtomicUsize,
 }
@@ -136,6 +137,7 @@ impl Fake {
             state: Mutex::new(FakeState::default()),
             tx,
             blocked: AtomicBool::new(false),
+            fail_entries: AtomicBool::new(false),
             conns: AtomicUsize::new(0),
             total_conns: AtomicUsize::new(0),
         });
@@ -231,6 +233,11 @@ impl Fake {
         self.shared.blocked.store(blocked, Ordering::SeqCst);
     }
 
+    /// Make `GET /sessions/{s}/entries` fail with status 500.
+    pub fn fail_entries(&self, fail: bool) {
+        self.shared.fail_entries.store(fail, Ordering::SeqCst);
+    }
+
     pub fn open_connections(&self) -> usize {
         self.shared.conns.load(Ordering::SeqCst)
     }
@@ -323,6 +330,13 @@ async fn entries(
     Query(_q): Query<Since>,
 ) -> Response {
     auth!(sh, h);
+    if sh.fail_entries.load(Ordering::SeqCst) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            r#"{"code":"internal","message":"boom"}"#,
+        )
+            .into_response();
+    }
     let st = sh.state.lock().unwrap();
     let entries = st
         .entries

@@ -28,6 +28,10 @@ pub(crate) struct SeqBuffer {
     /// The last `seq` that the client applied without a hole before it.
     pub last_seq: u64,
     pending: BTreeMap<u64, Value>,
+    /// While a resync runs, keep events at or below `last_seq`. After a runner restart the
+    /// new events have small numbers. Then they are not duplicates (see [`SeqBuffer::adopt_stash`]).
+    pub hold_old: bool,
+    stash: BTreeMap<u64, Value>,
 }
 
 impl SeqBuffer {
@@ -35,11 +39,16 @@ impl SeqBuffer {
         Self {
             last_seq,
             pending: BTreeMap::new(),
+            hold_old: false,
+            stash: BTreeMap::new(),
         }
     }
 
     pub fn push(&mut self, seq: u64, event: Value) -> Pushed {
         if seq <= self.last_seq {
+            if self.hold_old && self.stash.len() < PENDING_LIMIT {
+                self.stash.insert(seq, event);
+            }
             return Pushed::Duplicate;
         }
         self.pending.insert(seq, event);
@@ -52,6 +61,18 @@ impl SeqBuffer {
             return Pushed::Overflow;
         }
         Pushed::Hole
+    }
+
+    /// The server restarted its numbers. The held events are new. Move them to the pending
+    /// events. Call [`SeqBuffer::reset_to`] next.
+    pub fn adopt_stash(&mut self) {
+        let stash = std::mem::take(&mut self.stash);
+        self.pending.extend(stash);
+    }
+
+    /// The held events were real duplicates. Forget them.
+    pub fn clear_stash(&mut self) {
+        self.stash.clear();
     }
 
     /// Set the baseline after a reload. Drops buffered events at or below `seq`. Returns the
@@ -109,6 +130,28 @@ mod tests {
         assert_eq!(ready, [5]);
         assert_eq!(b.last_seq, 5);
         assert!(b.has_hole());
+    }
+
+    #[test]
+    fn held_events_become_pending_after_a_reset() {
+        let mut b = SeqBuffer::new(100);
+        b.hold_old = true;
+        assert_eq!(b.push(1, json!(1)), Pushed::Duplicate);
+        assert_eq!(b.push(2, json!(2)), Pushed::Duplicate);
+        b.adopt_stash();
+        let ready: Vec<u64> = b.reset_to(0).into_iter().map(|(s, _)| s).collect();
+        assert_eq!(ready, [1, 2]);
+        assert_eq!(b.last_seq, 2);
+    }
+
+    #[test]
+    fn held_events_are_dropped_when_they_are_duplicates() {
+        let mut b = SeqBuffer::new(5);
+        b.hold_old = true;
+        assert_eq!(b.push(3, json!(3)), Pushed::Duplicate);
+        b.clear_stash();
+        b.adopt_stash();
+        assert!(b.reset_to(5).is_empty());
     }
 
     #[test]

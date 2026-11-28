@@ -75,6 +75,29 @@ struct SessionSync {
     /// The client subscribed in the current connection.
     subscribed: bool,
     resync_pending: bool,
+    /// The `last_seq` that the last `resync` request carried.
+    resync_from: u64,
+}
+
+impl SessionSync {
+    fn new() -> Self {
+        Self {
+            buf: SeqBuffer::new(0),
+            loaded: false,
+            subscribed: false,
+            resync_pending: false,
+            resync_from: 0,
+        }
+    }
+
+    /// Mark a resync as sent (or as done).
+    fn set_pending(&mut self, pending: bool) {
+        self.resync_pending = pending;
+        self.buf.hold_old = pending;
+        if pending {
+            self.resync_from = self.buf.last_seq;
+        }
+    }
 }
 
 type Syncs = HashMap<SessionId, SessionSync>;
@@ -183,7 +206,7 @@ async fn connect_and_serve(
     // Subscriptions are per connection.
     for sync in syncs.values_mut() {
         sync.subscribed = false;
-        sync.resync_pending = false;
+        sync.set_pending(false);
     }
     inner.set_status(server, ConnectionStatus::Connected);
     let mut conn = Conn {
@@ -247,12 +270,12 @@ impl Conn<'_> {
     /// the entries first.
     async fn begin_session(&mut self, id: SessionId) -> Result<(), Error> {
         let key = self.key(id);
-        let sync = self.syncs.entry(id).or_insert_with(|| SessionSync {
-            buf: SeqBuffer::new(0),
-            loaded: false,
-            subscribed: false,
-            resync_pending: false,
-        });
+        // The UI can close a session while the actor is busy. Check the open set.
+        if !self.inner.is_open(self.server, id) {
+            self.syncs.remove(&id);
+            return Ok(());
+        }
+        let sync = self.syncs.entry(id).or_insert_with(SessionSync::new);
         if sync.subscribed {
             return Ok(());
         }
@@ -265,13 +288,17 @@ impl Conn<'_> {
                     .update_view(key, |v| v.sync = SyncStatus::NeedsSync);
                 return Err(e);
             }
+            if !self.inner.is_open(self.server, id) {
+                self.syncs.remove(&id);
+                return Ok(());
+            }
             if let Some(sync) = self.syncs.get_mut(&id) {
                 sync.loaded = true;
             }
         }
         let sync = self.syncs.get_mut(&id).expect("sync state exists");
         sync.subscribed = true;
-        sync.resync_pending = true;
+        sync.set_pending(true);
         let last_seq = sync.buf.last_seq;
         self.tx
             .send(&ClientMsg::Subscribe {
@@ -319,6 +346,12 @@ impl Conn<'_> {
         if let Err(e) = self.load_entries(id, Some(server_last_seq)).await {
             self.inner
                 .update_view(key, |v| v.sync = SyncStatus::NeedsSync);
+            // Start over at the next connection: load the entries again, and then resync.
+            if let Some(sync) = self.syncs.get_mut(&id) {
+                sync.loaded = false;
+                sync.buf = SeqBuffer::new(0);
+                sync.set_pending(false);
+            }
             return Err(e);
         }
         self.finish_sync(id).await
@@ -330,10 +363,11 @@ impl Conn<'_> {
         let Some(sync) = self.syncs.get_mut(&id) else {
             return Ok(());
         };
-        sync.resync_pending = false;
+        sync.set_pending(false);
+        sync.buf.clear_stash();
         self.inner.update_view(key, |v| v.sync = SyncStatus::Live);
         if sync.buf.has_hole() {
-            sync.resync_pending = true;
+            sync.set_pending(true);
             let last_seq = sync.buf.last_seq;
             self.tx
                 .send(&ClientMsg::Resync {
@@ -463,7 +497,7 @@ impl Conn<'_> {
             Pushed::Hole => {
                 // While a resync runs, its result handles the hole.
                 if !sync.resync_pending {
-                    sync.resync_pending = true;
+                    sync.set_pending(true);
                     let last_seq = sync.buf.last_seq;
                     self.inner
                         .update_view(key, |v| v.sync = SyncStatus::Syncing);
@@ -495,8 +529,14 @@ impl Conn<'_> {
             return Ok(());
         };
         let behind = sync.buf.last_seq < server_last_seq;
-        // A lower value than ours means that the runner restarted and the numbers started again.
-        let reset = server_last_seq < sync.buf.last_seq;
+        // A value below the one that we sent means that the runner restarted and the numbers
+        // started again. A value below `last_seq` alone is not enough: live events can arrive
+        // between the replay and the result.
+        let reset = server_last_seq < sync.resync_from;
+        if reset {
+            // Events that looked like duplicates are new events of the restarted runner.
+            sync.buf.adopt_stash();
+        }
         if status == ResyncStatus::Gap || reset || behind {
             return self.reload(id, server_last_seq).await;
         }

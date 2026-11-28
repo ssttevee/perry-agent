@@ -189,6 +189,10 @@ impl Inner {
         }
     }
 
+    pub fn is_open(&self, server: ServerId, id: SessionId) -> bool {
+        self.with(server, |s| s.open.contains(&id)).unwrap_or(false)
+    }
+
     pub fn open_sessions(&self, server: ServerId) -> Vec<SessionId> {
         self.with(server, |s| s.open.iter().copied().collect())
             .unwrap_or_default()

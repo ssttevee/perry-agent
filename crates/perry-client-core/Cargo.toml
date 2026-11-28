@@ -31,6 +31,7 @@ tracing = "0.1"
 url = { version = "2.5", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1.49", features = ["rt", "time", "sync", "net", "io-util", "macros"], optional = true }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"], optional = true }
 rusqlite = { version = "0.37", features = ["bundled"], optional = true }

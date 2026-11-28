@@ -562,3 +562,59 @@ async fn changes_are_sent_to_subscribers() {
     assert!(saw.contains(&Change::Workspaces(server)));
     store.shutdown();
 }
+
+#[tokio::test]
+async fn a_failed_reload_is_tried_again_and_never_shows_live() {
+    let fake =
+        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("list", || !store.server_sessions(server).is_empty()).await;
+    let key = SessionKey::new(server, sid(10));
+    store.open_session(key).await.unwrap();
+    wait_until("live", || {
+        store
+            .session_view(key)
+            .is_some_and(|v| v.sync == SyncStatus::Live)
+    })
+    .await;
+    fake.publish(sid(10), 1, message_end(1.0, "a"));
+    wait_until("1", || {
+        store.session_view(key).is_some_and(|v| v.last_seq == 1)
+    })
+    .await;
+
+    fake.block_ws(true);
+    fake.kick();
+    wait_until("disconnected", || {
+        matches!(
+            store.connection_status(server),
+            Some(ConnectionStatus::Disconnected { .. })
+        )
+    })
+    .await;
+    // A gap, and the entries request fails.
+    fake.clear_events(sid(10));
+    fake.log_event(sid(10), 10, message_end(10.0, "c"));
+    fake.set_entries(
+        sid(10),
+        vec![user_message(1.0, "from entries"), user_message(2.0, "more")],
+    );
+    fake.fail_entries(true);
+    fake.block_ws(false);
+    wait_until("needs sync", || {
+        store
+            .session_view(key)
+            .is_some_and(|v| v.sync == SyncStatus::NeedsSync)
+    })
+    .await;
+    // A reconnect with working entries must reload them. A replay alone is not enough.
+    fake.fail_entries(false);
+    wait_until("recovered", || {
+        store.session_view(key).is_some_and(|v| {
+            v.sync == SyncStatus::Live && v.last_seq == 10 && v.messages.len() == 2
+        })
+    })
+    .await;
+    store.shutdown();
+}

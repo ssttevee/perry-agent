@@ -4,9 +4,10 @@
 //! tool calls and streaming text. Pi events that this crate does not know are kept as raw JSON
 //! in [`SessionView::unknown_events`]. A new pi event type never breaks the stream.
 //!
-//! Applying the same completed message twice is safe. [`SessionView`] drops a message that it
-//! already has (same kind and timestamp, or same tool call ID). The client relies on this when
-//! it loads the entries of a session and then replays events.
+//! Applying the same completed live message twice is safe. [`SessionView::apply_event`] drops a
+//! message that the view has already (same kind and timestamp, or same tool call ID). The client
+//! relies on this when it loads the entries of a session and then replays events. Loading entries
+//! keeps every message.
 
 use pi_codes::{ContentBlock, PiEvent, PiMessage};
 use serde::{Deserialize, Serialize};
@@ -263,7 +264,8 @@ impl SessionView {
                 .and_then(|m| serde_json::from_value::<PiMessage>(m.clone()).ok())
                 .and_then(|m| Message::from_pi(&m))
             {
-                view.push_message(message);
+                // Entries are the durable history. Keep every message.
+                view.messages.push(message);
             }
         }
         view
@@ -289,7 +291,8 @@ impl SessionView {
             .collect()
     }
 
-    fn push_message(&mut self, message: Message) {
+    /// Add a message from a live event. Drop it if the view has it already.
+    fn push_unique(&mut self, message: Message) {
         if self.messages.iter().rev().any(|m| m.same_as(&message)) {
             return;
         }
@@ -342,7 +345,7 @@ impl SessionView {
                     if matches!(msg, Message::Assistant { .. }) {
                         self.streaming = None;
                     }
-                    self.push_message(msg);
+                    self.push_unique(msg);
                 }
             }
             PiEvent::ToolExecutionStart {
