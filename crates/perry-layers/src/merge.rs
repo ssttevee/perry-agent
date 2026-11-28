@@ -24,10 +24,11 @@ fn parse_settings(layer: &LayerInput) -> Result<Map<String, Value>, LayerError> 
     let Some(bytes) = layer.files.get("settings.json") else {
         return Ok(Map::new());
     };
-    let value: Value = serde_json::from_slice(bytes).map_err(|source| LayerError::SettingsJson {
-        layer: layer.name,
-        source,
-    })?;
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|source| LayerError::SettingsJson {
+            layer: layer.name,
+            source,
+        })?;
     match value {
         Value::Object(map) => Ok(map),
         _ => Err(LayerError::SettingsShape {
@@ -175,7 +176,11 @@ fn is_local_relative(entry: &str) -> bool {
     }
     // A `scheme:` prefix, such as `npm:` or `builtin:`. A Windows drive is not a case here.
     match entry.split_once(':') {
-        Some((scheme, _)) => !(scheme.chars().all(|c| c.is_ascii_alphanumeric() || c == '+')),
+        Some((scheme, _)) => {
+            !(scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '+'))
+        }
         None => true,
     }
 }

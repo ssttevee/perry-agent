@@ -72,7 +72,10 @@ pub fn build_plan(
     };
 
     // Copies of the layer files.
-    for (dir, layer) in [(Layout::GLOBAL_DIR, global), (Layout::WORKSPACE_DIR, workspace)] {
+    for (dir, layer) in [
+        (Layout::GLOBAL_DIR, global),
+        (Layout::WORKSPACE_DIR, workspace),
+    ] {
         for (path, bytes) in layer.iter() {
             put(format!("{dir}/{path}"), bytes.to_vec(), false);
         }
@@ -99,7 +102,11 @@ pub fn build_plan(
 
     // Context files.
     if let Some(bytes) = global.get("AGENTS.md") {
-        put(format!("{}/AGENTS.md", Layout::AGENT_DIR), bytes.to_vec(), false);
+        put(
+            format!("{}/AGENTS.md", Layout::AGENT_DIR),
+            bytes.to_vec(),
+            false,
+        );
     }
     if let Some(bytes) = workspace.get("AGENTS.md") {
         put(Layout::WORKSPACE_AGENTS.to_owned(), bytes.to_vec(), false);
@@ -108,7 +115,11 @@ pub fn build_plan(
     // Single-file items: the workspace wins.
     for name in SINGLE_FILES {
         if let Some(bytes) = workspace.get(name).or_else(|| global.get(name)) {
-            put(format!("{}/{name}", Layout::AGENT_DIR), bytes.to_vec(), false);
+            put(
+                format!("{}/{name}", Layout::AGENT_DIR),
+                bytes.to_vec(),
+                false,
+            );
         }
     }
 

@@ -92,7 +92,8 @@ impl LayerFiles {
         let path = path.into();
         validate_rel_path(&path)?;
         for existing in self.files.keys() {
-            if existing != &path && (is_dir_prefix(existing, &path) || is_dir_prefix(&path, existing))
+            if existing != &path
+                && (is_dir_prefix(existing, &path) || is_dir_prefix(&path, existing))
             {
                 return Err(LayerError::PathConflict {
                     path,

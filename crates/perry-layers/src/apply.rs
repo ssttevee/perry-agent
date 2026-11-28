@@ -98,10 +98,7 @@ fn read_manifest(path: &Path) -> Result<BTreeSet<String>, LayerError> {
     Ok(set)
 }
 
-fn write_manifest(
-    root: &Path,
-    files: &BTreeSet<String>,
-) -> Result<(), LayerError> {
+fn write_manifest(root: &Path, files: &BTreeSet<String>) -> Result<(), LayerError> {
     let value = json!({ "version": 1, "files": files });
     let mut bytes = serde_json::to_vec_pretty(&value).expect("a JSON value always serializes");
     bytes.push(b'\n');
