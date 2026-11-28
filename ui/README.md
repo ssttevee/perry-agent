@@ -1,0 +1,37 @@
+# Perry UI
+
+This directory is a separate Cargo workspace. The root workspace does not list it. The pinned toolchain is Rust 1.100.0 (`rust-toolchain.toml`). The pinned Zed revision is in `Cargo.toml`.
+
+## Crates
+
+- `perry-ui`: views and widgets on GPUI. It has no native-only code. The web build (WI-017) will use it.
+  - `model/`: view model logic with unit tests. It does not use GPUI.
+  - `widgets/`: the text input, selectable text and buttons.
+  - `views/`: the root view, the session view, the dialogs and the bridge to the client store (`store_model`).
+- `desktop`: the native entry point. It owns the tokio runtime, the SQLite cache and the OS keychain.
+- `fixture`: a fake Perry server for tests and manual runs.
+
+## Checks
+
+```
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+The tests do not need a network other than 127.0.0.1. The first `cargo test` fetches the GPUI test support. Some Git setups rewrite GitHub URLs to SSH. Then run it once with `GIT_CONFIG_GLOBAL=/dev/null CARGO_NET_GIT_FETCH_WITH_CLI=true`.
+
+## Run the app against fixture servers
+
+1. Start two fixture servers: `cargo run -p perry-fixture -- 7701 7702`.
+2. Seed a data directory: `PERRY_DATA_DIR=/tmp/perry cargo run -p perry-desktop --example seed_servers -- "A=http://127.0.0.1:7701" "B=http://127.0.0.1:7702"`.
+3. Start the app: `PERRY_DATA_DIR=/tmp/perry PERRY_CREDENTIALS=memory cargo run -p perry-desktop`.
+4. Open the Servers tab. Press "Sign in" for each server. The fixture signs in at once.
+
+You can also add the servers in the app with "Add server". A prompt with the word `tool` runs a fake tool call. A prompt with the word `ask` sends a confirm request.
+
+`PERRY_CREDENTIALS=memory` keeps tokens in memory, so the OS keychain is not used. Without it, the app stores tokens in the OS keychain. `PERRY_SMOKE_EXIT_MS=3000` closes the app after 3 seconds.
+
+## Run against a real server
+
+Start `perry-server` with dev auth (see WI-021). Add its URL with "Add server". The app opens the system browser for the sign-in.
