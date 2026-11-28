@@ -18,6 +18,13 @@ Connect the parts that merged after WI-021 started, so that one `perry-server` b
 - Schedules: reject a schedule without a project in the API (design section 12, v1 decision).
 - Add `[proxy]` and `[scheduler]` to `docs/perry-server.example.toml`.
 
+## Notes from earlier items
+
+- WI-021: the connect hook is `RunnerConnectHook`, set through `AppDeps::on_runner_connected`. A parallel request on a new connection can run before the hook ends. Make sessions wait for the first push, or accept and document it.
+- WI-021: `RunnerPool` must forward `write_layers` and `sync_config` to `perry_runner::client::RunnerClient`.
+- WI-021: the pool does not see an idle stop of the runtime. Its client keeps reconnecting, and sessions stay `idle` in the index. Fix this here if it is small.
+- WI-021: a request can restart the runner between `remove` and the row delete in the `deleted` hook. Fix this here if it is small.
+
 ## Acceptance criteria
 
 - The full-app test from WI-021 also checks: a config write reaches the in-process runner (`sync_config`), a due schedule starts a session, and a proxy host request reaches a fake upstream.
