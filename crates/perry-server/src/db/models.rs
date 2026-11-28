@@ -267,6 +267,8 @@ pub struct Schedule {
 /// The data for [`Db::commit_schedule_plan`](super::Db::commit_schedule_plan).
 #[derive(Debug, Clone, Default)]
 pub struct SchedulePlanCommit {
+    /// Token of the process that makes the claims.
+    pub claimed_by: String,
     pub expected_revision: i64,
     pub expected_next_run_at: Option<String>,
     pub expected_queued_at: Option<String>,
@@ -343,6 +345,8 @@ pub struct ScheduleRun {
     pub finished_at: Option<String>,
     /// Free text. WI-016 defines the values.
     pub outcome: Option<String>,
+    /// Token of the server process that claimed the run (WI-016).
+    pub claimed_by: Option<String>,
 }
 
 /// Changes to a schedule run.

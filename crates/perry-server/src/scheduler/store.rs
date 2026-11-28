@@ -102,6 +102,7 @@ impl ScheduleStore for SqliteStore {
     ) -> Result<CommitOutcome, Self::Error> {
         let fmt = |t: &DateTime<Utc>| db::format_time(*t);
         let commit = SchedulePlanCommit {
+            claimed_by: super::process_token().to_owned(),
             expected_revision: i64::try_from(expected.revision).unwrap_or(i64::MAX),
             expected_next_run_at: expected.next_run_at.as_ref().map(fmt),
             expected_queued_at: expected.queued.as_ref().map(fmt),
@@ -119,10 +120,16 @@ impl ScheduleStore for SqliteStore {
         else {
             return Ok(CommitOutcome::Conflict);
         };
-        if let Some(schedule) = self.state.db.get_schedule(schedule_id).await? {
-            for run in done.skipped.iter().chain(&done.started) {
-                publish_run(&self.state, &schedule.workspace_id, run);
+        // The claims are committed. A failure below must not hide them from the driver.
+        // The driver would not launch or fail them, and they would block later runs.
+        match self.state.db.get_schedule(schedule_id).await {
+            Ok(Some(schedule)) => {
+                for run in done.skipped.iter().chain(&done.started) {
+                    publish_run(&self.state, &schedule.workspace_id, run);
+                }
             }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "cannot publish schedule runs"),
         }
         let claims = done
             .started

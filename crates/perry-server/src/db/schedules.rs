@@ -406,12 +406,13 @@ impl Db {
         let mut runs = Vec::with_capacity(c.starts.len());
         for planned_at in &c.starts {
             let run = sqlx::query_as(
-                "INSERT INTO schedule_runs (id, schedule_id, planned_at)
-                 VALUES (?, ?, ?) RETURNING *",
+                "INSERT INTO schedule_runs (id, schedule_id, planned_at, claimed_by)
+                 VALUES (?, ?, ?, ?) RETURNING *",
             )
             .bind(new_id())
             .bind(schedule_id)
             .bind(planned_at)
+            .bind(&c.claimed_by)
             .fetch_one(&mut *tx)
             .await?;
             runs.push(run);
@@ -425,23 +426,23 @@ impl Db {
 
     /// Create a manual run ("run now") in one transaction.
     ///
-    /// With `only_if_idle`, the function returns `None` when the schedule has an open run.
+    /// The function reads `overlap` in the same transaction. With `overlap` other than
+    /// `parallel`, it returns `None` when the schedule has an open run.
     /// It bumps `revision`, so a tick that read the schedule earlier gets a conflict.
     pub async fn claim_manual_run(
         &self,
         schedule_id: &str,
         planned_at: &str,
-        only_if_idle: bool,
+        claimed_by: &str,
     ) -> Result<Option<ScheduleRun>> {
         let mut tx = self.pool.begin().await?;
         let done = sqlx::query(
             "UPDATE schedules SET revision = revision + 1
-             WHERE id = ? AND (? = 0 OR NOT EXISTS
+             WHERE id = ? AND (overlap = 'parallel' OR NOT EXISTS
                 (SELECT 1 FROM schedule_runs
                  WHERE schedule_id = schedules.id AND finished_at IS NULL))",
         )
         .bind(schedule_id)
-        .bind(only_if_idle)
         .execute(&mut *tx)
         .await?;
         if done.rows_affected() == 0 {
@@ -455,11 +456,13 @@ impl Db {
             };
         }
         let run = sqlx::query_as(
-            "INSERT INTO schedule_runs (id, schedule_id, planned_at) VALUES (?, ?, ?) RETURNING *",
+            "INSERT INTO schedule_runs (id, schedule_id, planned_at, claimed_by)
+             VALUES (?, ?, ?, ?) RETURNING *",
         )
         .bind(new_id())
         .bind(schedule_id)
         .bind(planned_at)
+        .bind(claimed_by)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;

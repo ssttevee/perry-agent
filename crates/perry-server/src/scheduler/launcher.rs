@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use perry_protocol::SessionMode;
 use perry_scheduler::{ClaimedRun, Clock, RunLauncher};
 
@@ -66,20 +65,21 @@ impl RunLauncher for SessionLauncher {
             .get_schedule_run(&run.run_id)
             .await?
             .ok_or_else(|| ApiErr::not_found("schedule run"))?;
-        launch_run(&self.state, &schedule, &row, self.clock.now()).await
+        launch_run(&self.state, &schedule, &row, &*self.clock).await
     }
 }
 
 /// Create the session of a run, link it, send the prompt and mark the run as started.
 ///
 /// Order: the run row exists (claimed), then the session is created with `schedule_run_id`,
-/// then the run gets `session_id`, then the prompt goes to pi, then the run gets `started_at`.
+/// then the run gets `session_id`, then the prompt goes to pi, then the run gets `started_at`
+/// (read from `clock` after pi accepted the prompt).
 /// On an error the function does not finish the run. The caller does that.
 pub(crate) async fn launch_run(
     st: &AppState,
     schedule: &db::Schedule,
     run: &db::ScheduleRun,
-    now: DateTime<Utc>,
+    clock: &dyn Clock,
 ) -> Result<(), LaunchError> {
     let workspace = st
         .db
@@ -166,7 +166,7 @@ pub(crate) async fn launch_run(
         .update_schedule_run(
             &run.id,
             UpdateScheduleRun {
-                started_at: Some(Some(db::format_time(now))),
+                started_at: Some(Some(db::format_time(clock.now()))),
                 ..Default::default()
             },
         )

@@ -142,7 +142,7 @@ impl Scheduler {
 ///   If a session with this `schedule_run_id` exists, the function links it to the run, so the
 ///   user can find it. The run ends as `failed`. The scheduler does not start it again, because
 ///   pi may already have the prompt.
-/// - A run planned after the scheduler was made is a manual run in progress. The function skips it.
+/// - A run that this process claimed is a launch in progress. The function skips it.
 /// - A started run stays open. The scheduler assumes its session ran (`seen_running`), so the
 ///   next status check can finish it.
 pub(crate) async fn recover(s: &Scheduler) {
@@ -158,9 +158,8 @@ pub(crate) async fn recover(s: &Scheduler) {
             s.seen().insert(run.id.clone());
             continue;
         }
-        // A manual run that the API claimed after this scheduler was made is not stale.
-        let planned = DateTime::parse_from_rfc3339(&run.planned_at).map(|t| t.with_timezone(&Utc));
-        if planned.is_ok_and(|t| t >= s.created_at) {
+        // A claim of this process is a launch in progress (a manual run). It is not stale.
+        if run.claimed_by.as_deref() == Some(super::process_token()) {
             continue;
         }
         if run.session_id.is_none() {

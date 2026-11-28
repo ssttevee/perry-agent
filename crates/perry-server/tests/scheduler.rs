@@ -610,11 +610,27 @@ async fn recovery_closes_stale_claims_and_keeps_started_runs() {
         h.db.create_schedule_run(&s.id, "2030-01-01T11:59:00.000Z")
             .await
             .unwrap();
-    // A manual run that the API claimed after this scheduler was made.
+    // A manual run that this process claimed. Its planned time is old on purpose: recovery
+    // uses the claim token, not the time.
+    // The schedule allows parallel runs here, so the claim works beside the stale claim.
+    h.db.update_schedule(
+        &s.id,
+        UpdateSchedule {
+            overlap: Some(Overlap::Parallel),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let manual =
-        h.db.create_schedule_run(&s.id, "2030-01-01T12:00:31.000Z")
-            .await
-            .unwrap();
+        h.db.claim_manual_run(
+            &s.id,
+            "2030-01-01T11:00:00.000Z",
+            perry_server::scheduler::process_token(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
     // A started run.
     let started =
         h.db.create_schedule_run(&s.id, "2030-01-01T11:58:00.000Z")
@@ -728,4 +744,29 @@ async fn schedule_run_events_reach_the_workspace_and_the_session() {
     }
     // One event for the claim and one for the start.
     assert_eq!(outcomes, vec![(false, false), (true, false)]);
+}
+
+#[tokio::test]
+async fn run_now_reads_the_overlap_rule_in_the_claim() {
+    let h = harness().await;
+    let s = h
+        .schedule(Spec {
+            overlap: Overlap::Parallel,
+            ..Spec::default()
+        })
+        .await;
+    run_now(&h.state, &s).await.unwrap();
+    // The user changes the rule to skip. The handler still holds the old row.
+    h.db.update_schedule(
+        &s.id,
+        UpdateSchedule {
+            overlap: Some(Overlap::Skip),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let err = run_now(&h.state, &s).await.unwrap_err();
+    assert_eq!(err.status, axum::http::StatusCode::CONFLICT);
+    assert_eq!(h.db.count_open_runs(&s.id).await.unwrap(), 1);
 }

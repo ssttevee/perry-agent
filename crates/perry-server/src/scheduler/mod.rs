@@ -96,8 +96,6 @@ pub struct Scheduler {
     launcher: SessionLauncher,
     /// Runs that the scheduler saw with a running session (or may have seen before a restart).
     pub(crate) seen_running: Mutex<HashSet<String>>,
-    /// The clock time when the scheduler was made. Recovery closes only older claims.
-    pub(crate) created_at: chrono::DateTime<Utc>,
 }
 
 impl Scheduler {
@@ -108,7 +106,6 @@ impl Scheduler {
 
     /// Make a scheduler with a given clock (for tests).
     pub fn with_clock(state: AppState, config: &SchedulerConfig, clock: Arc<dyn Clock>) -> Self {
-        let created_at = clock.now();
         Self {
             store: SqliteStore::new(state.clone()),
             launcher: SessionLauncher::new(state.clone(), clock.clone()),
@@ -116,7 +113,6 @@ impl Scheduler {
             clock,
             config: config.clone(),
             seen_running: Mutex::new(HashSet::new()),
-            created_at,
         }
     }
 
@@ -194,15 +190,14 @@ pub fn spawn(state: AppState, config: &SchedulerConfig) -> JoinHandle<()> {
 
 /// Start a run now for `schedule` (`POST /schedules/{id}/run`).
 ///
-/// A manual run follows `overlap`: with `skip` or `queue`, it fails with 409 while a run is
-/// open. With `parallel` it always starts. It does not change `next_run_at` or the queue.
+/// A manual run follows `overlap` as the database reads it in the claim transaction: with
+/// `skip` or `queue`, it fails with 409 while a run is open. With `parallel` it always starts. It does not change `next_run_at` or the queue.
 /// A disabled schedule can run manually. The function returns when the session has the prompt.
 pub async fn run_now(st: &AppState, schedule: &db::Schedule) -> ApiResult<db::ScheduleRun> {
-    let only_if_idle = schedule.overlap != db::Overlap::Parallel;
     let planned_at = db::format_time(Utc::now());
     let run = st
         .db
-        .claim_manual_run(&schedule.id, &planned_at, only_if_idle)
+        .claim_manual_run(&schedule.id, &planned_at, process_token())
         .await
         .map_err(|e| match e {
             db::DbError::NotFound => ApiErr::not_found("schedule"),
@@ -210,7 +205,7 @@ pub async fn run_now(st: &AppState, schedule: &db::Schedule) -> ApiResult<db::Sc
         })?
         .ok_or_else(|| ApiErr::conflict("the schedule has a run that is not finished"))?;
     publish_run(st, &schedule.workspace_id, &run);
-    match launcher::launch_run(st, schedule, &run, Utc::now()).await {
+    match launcher::launch_run(st, schedule, &run, &perry_scheduler::SystemClock).await {
         Ok(()) => st
             .db
             .get_schedule_run(&run.id)
@@ -221,6 +216,13 @@ pub async fn run_now(st: &AppState, schedule: &db::Schedule) -> ApiResult<db::Sc
             Err(error.api)
         }
     }
+}
+
+/// A token that is new for each server process. Claims carry it, so recovery can tell the
+/// claims of this process from the claims of an earlier one.
+pub fn process_token() -> &'static str {
+    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(db::new_id)
 }
 
 /// Send `schedule_run` to the subscribers of the workspace and of the session of the run.
