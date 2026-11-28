@@ -16,6 +16,12 @@ pub trait Host: 'static {
 
     /// Open a URL in the browser of the user.
     fn open_url(&self, url: &str);
+
+    /// `true` when the app has exactly one server and the user cannot add or remove servers.
+    /// The web app is like this: its one server is the origin of the page.
+    fn single_server(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]
