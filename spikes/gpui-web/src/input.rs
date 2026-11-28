@@ -2,13 +2,15 @@
 //! It adds line breaks, soft wrap and vertical scroll.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
-    actions, div, fill, hsla, point, prelude::*, px, relative, rgb, rgba, size,
+    Action, App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
+    KeyBindingContextPredicate, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Style, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, hsla, point,
+    prelude::*, px, relative, rgb, rgba, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -35,24 +37,33 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, Some("PromptInput")),
-        KeyBinding::new("delete", Delete, Some("PromptInput")),
-        KeyBinding::new("left", Left, Some("PromptInput")),
-        KeyBinding::new("right", Right, Some("PromptInput")),
-        KeyBinding::new("up", Up, Some("PromptInput")),
-        KeyBinding::new("down", Down, Some("PromptInput")),
-        KeyBinding::new("shift-left", SelectLeft, Some("PromptInput")),
-        KeyBinding::new("shift-right", SelectRight, Some("PromptInput")),
-        KeyBinding::new("secondary-a", SelectAll, Some("PromptInput")),
-        KeyBinding::new("secondary-v", Paste, Some("PromptInput")),
-        KeyBinding::new("secondary-c", Copy, Some("PromptInput")),
-        KeyBinding::new("secondary-x", Cut, Some("PromptInput")),
-        KeyBinding::new("home", Home, Some("PromptInput")),
-        KeyBinding::new("end", End, Some("PromptInput")),
-        KeyBinding::new("shift-enter", Newline, Some("PromptInput")),
-        KeyBinding::new("enter", Submit, Some("PromptInput")),
-    ]);
+    // `load` resolves `secondary-` with the host OS: Cmd on macOS, Ctrl elsewhere.
+    let context = Rc::new(KeyBindingContextPredicate::parse("PromptInput").unwrap());
+    let bindings: Vec<(&str, Box<dyn Action>)> = vec![
+        ("backspace", Box::new(Backspace)),
+        ("delete", Box::new(Delete)),
+        ("left", Box::new(Left)),
+        ("right", Box::new(Right)),
+        ("up", Box::new(Up)),
+        ("down", Box::new(Down)),
+        ("shift-left", Box::new(SelectLeft)),
+        ("shift-right", Box::new(SelectRight)),
+        ("secondary-a", Box::new(SelectAll)),
+        ("secondary-v", Box::new(Paste)),
+        ("secondary-c", Box::new(Copy)),
+        ("secondary-x", Box::new(Cut)),
+        ("home", Box::new(Home)),
+        ("end", Box::new(End)),
+        ("shift-enter", Box::new(Newline)),
+        ("enter", Box::new(Submit)),
+    ];
+    let bindings: Vec<KeyBinding> = bindings
+        .into_iter()
+        .map(|(keys, action)| {
+            KeyBinding::load(keys, action, Some(context.clone()), false, None, cx).unwrap()
+        })
+        .collect();
+    cx.bind_keys(bindings);
 }
 
 pub struct Submitted(pub String);
