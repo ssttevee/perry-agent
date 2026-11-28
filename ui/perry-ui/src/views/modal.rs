@@ -6,8 +6,14 @@ use gpui::{
 };
 
 /// A centered card with a title over a dimmed layer. The layer blocks the mouse for the
-/// views below it.
-pub fn modal(title: &str, body: impl IntoElement, cx: &App) -> AnyElement {
+/// views below it. The card is never taller than the parent. The body scrolls when it is
+/// too tall. The footer (the action buttons) stays visible below the body.
+pub fn modal_with_footer(
+    title: &str,
+    body: impl IntoElement,
+    footer: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
     let t = theme(cx);
     let card: Div = div()
         .w(px(520.))
@@ -25,11 +31,25 @@ pub fn modal(title: &str, body: impl IntoElement, cx: &App) -> AnyElement {
         .shadow_lg()
         .child(
             div()
+                .flex_none()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(16.))
                 .child(title.to_owned()),
         )
-        .child(body);
+        .child(
+            div()
+                .id("modal-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(body),
+        )
+        .child(
+            div()
+                .flex_none()
+                .debug_selector(|| "modal-footer".to_owned())
+                .child(footer),
+        );
     div()
         .absolute()
         .top_0()

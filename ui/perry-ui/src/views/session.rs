@@ -7,7 +7,7 @@ use crate::model::selection::{copy_text, selection_survives};
 use crate::model::snapshot::{session_title, status_label};
 use crate::model::transcript::{MarkdownCache, Row, ToolState, Transcript, diff};
 use crate::theme::{CODE_FONT, theme};
-use crate::views::modal::modal;
+use crate::views::modal::modal_with_footer;
 use crate::views::store_model::{ModelEvent, StoreModel};
 use crate::widgets::input::focus_input;
 use crate::widgets::{Kind, SelectableText, SelectionModel, Submitted, TextInput, button};
@@ -766,7 +766,7 @@ impl SessionPane {
                     .child("Sending…"),
             );
         }
-        Some(modal(&title, body.child(actions), cx))
+        Some(modal_with_footer(&title, body, actions, cx))
     }
 }
 

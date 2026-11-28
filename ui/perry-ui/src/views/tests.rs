@@ -11,7 +11,9 @@ use crate::model::testutil::{project, session, workspace};
 use crate::model::transcript::Row;
 use crate::theme::Theme;
 use futures::future::LocalBoxFuture;
-use gpui::{AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size,
+};
 use perry_client_core::{
     Cache, ClientStore, MemoryCache, MemoryCredentials, Options, ServerId, SessionKey,
 };
@@ -249,5 +251,51 @@ async fn a_mouse_selection_in_the_transcript_copies_with_the_copy_key(cx: &mut T
         y -= 8.;
     }
     assert_eq!(focus(cx), (false, true));
+    store.shutdown();
+}
+
+#[gpui::test]
+async fn the_dialogs_keep_their_buttons_inside_a_small_window(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _enter = runtime.enter();
+    let (store, key) = cached_store();
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        super::bind_keys(cx);
+    });
+    let session = session(10, 1, 1, "running", "2026-03-01T00:00:00Z");
+    let choices = {
+        let snap = crate::model::snapshot::Snapshot::read(&store);
+        crate::model::forms::project_choices(&snap)
+    };
+    let window = size(px(800.), px(500.));
+    let check = |cx: &mut VisualTestContext, name: &str| {
+        cx.simulate_resize(window);
+        draw(cx);
+        let footer = cx
+            .debug_bounds("modal-footer")
+            .unwrap_or_else(|| panic!("{name}: no footer"));
+        assert!(footer.top() >= px(0.), "{name}: footer above the window");
+        assert!(
+            footer.bottom() <= window.height,
+            "{name}: footer {footer:?} is below the window"
+        );
+    };
+    let s = store.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| AddServerDialog::new(s, window, cx));
+    check(cx, "add server");
+    let s = store.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| NewSessionDialog::new(s, choices, 0, window, cx));
+    check(cx, "new session");
+    let s = store.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| RenameDialog::new(s, key, &session, window, cx));
+    check(cx, "rename");
+    let s = store.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| ModelDialog::new(s, key, window, cx));
+    check(cx, "model");
     store.shutdown();
 }

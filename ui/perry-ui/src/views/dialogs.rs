@@ -6,7 +6,7 @@ use crate::model::forms::{
 use crate::model::prompt::THINKING_LEVELS;
 use crate::model::snapshot::session_title;
 use crate::theme::theme;
-use crate::views::modal::modal;
+use crate::views::modal::modal_with_footer;
 use crate::widgets::input::focus_input;
 use crate::widgets::{Kind, Submitted, TextInput, button};
 use gpui::{
@@ -73,27 +73,21 @@ impl ConfirmDialog {
 
 impl Render for ConfirmDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = div()
+        let body = div().flex().flex_col().gap_3().child(self.message.clone());
+        let footer = div()
             .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.message.clone())
+            .flex_row()
+            .gap_2()
+            .justify_end()
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        button("confirm-cancel", "Keep editing", Kind::Plain, cx)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Close))),
-                    )
-                    .child(
-                        button("confirm-ok", self.confirm_label.clone(), Kind::Danger, cx)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Confirmed))),
-                    ),
+                button("confirm-cancel", "Keep editing", Kind::Plain, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Close))),
+            )
+            .child(
+                button("confirm-ok", self.confirm_label.clone(), Kind::Danger, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Confirmed))),
             );
-        modal(&self.title, body, cx)
+        modal_with_footer(&self.title, body, footer, cx)
     }
 }
 
@@ -184,32 +178,30 @@ impl Render for AddServerDialog {
                     .text_color(theme(cx).muted)
                     .child("The app opens your browser to sign in."),
             )
-            .children(error_line(&self.error, cx))
+            .children(error_line(&self.error, cx));
+        let footer = div()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .justify_end()
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        button("cancel", "Cancel", Kind::Plain, cx)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Close))),
-                    )
-                    .child(
-                        button(
-                            "add",
-                            if self.busy {
-                                "Adding…"
-                            } else {
-                                "Add and sign in"
-                            },
-                            Kind::Primary,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                    ),
+                button("cancel", "Cancel", Kind::Plain, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Close))),
+            )
+            .child(
+                button(
+                    "add",
+                    if self.busy {
+                        "Adding…"
+                    } else {
+                        "Add and sign in"
+                    },
+                    Kind::Primary,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             );
-        modal("Add a server", body, cx)
+        modal_with_footer("Add a server", body, footer, cx)
     }
 }
 
@@ -390,32 +382,30 @@ impl Render for NewSessionDialog {
             .child(field("Title", &self.title, cx))
             .child(field("Model", &self.model, cx))
             .child(field("First prompt", &self.prompt, cx))
-            .children(error_line(&self.error, cx))
+            .children(error_line(&self.error, cx));
+        let footer = div()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .justify_end()
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        button("cancel", "Cancel", Kind::Plain, cx)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Close))),
-                    )
-                    .child(
-                        button(
-                            "create",
-                            if self.busy {
-                                "Creating…"
-                            } else {
-                                "Create session"
-                            },
-                            Kind::Primary,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                    ),
+                button("cancel", "Cancel", Kind::Plain, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Close))),
+            )
+            .child(
+                button(
+                    "create",
+                    if self.busy {
+                        "Creating…"
+                    } else {
+                        "Create session"
+                    },
+                    Kind::Primary,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             );
-        modal("New session", body, cx)
+        modal_with_footer("New session", body, footer, cx)
     }
 }
 
@@ -490,23 +480,21 @@ impl Render for RenameDialog {
             .flex_col()
             .gap_3()
             .child(field("Title", &self.title, cx))
-            .children(error_line(&self.error, cx))
+            .children(error_line(&self.error, cx));
+        let footer = div()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .justify_end()
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        button("cancel", "Cancel", Kind::Plain, cx)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Close))),
-                    )
-                    .child(
-                        button("save", "Save", Kind::Primary, cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                    ),
+                button("cancel", "Cancel", Kind::Plain, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Close))),
+            )
+            .child(
+                button("save", "Save", Kind::Primary, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             );
-        modal("Rename session", body, cx)
+        modal_with_footer("Rename session", body, footer, cx)
     }
 }
 
@@ -643,22 +631,20 @@ impl Render for ModelDialog {
                     )
                     .child(levels),
             )
-            .children(error_line(&self.error, cx))
+            .children(error_line(&self.error, cx));
+        let footer = div()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .justify_end()
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        button("cancel", "Cancel", Kind::Plain, cx)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Close))),
-                    )
-                    .child(
-                        button("apply", "Apply", Kind::Primary, cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                    ),
+                button("cancel", "Cancel", Kind::Plain, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Close))),
+            )
+            .child(
+                button("apply", "Apply", Kind::Primary, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             );
-        modal("Model and thinking", body, cx)
+        modal_with_footer("Model and thinking", body, footer, cx)
     }
 }
