@@ -1,10 +1,10 @@
 # WI-009: Server SQLite storage
 
-- Status: todo
+- Status: in-progress
 - Wave: 1
 - Depends on: WI-001
 - Path: `crates/perry-server` (module `db` only)
-- Branch: –
+- Branch: `ssttevee/server-sqlite-storage`
 
 ## Goal
 
