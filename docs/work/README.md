@@ -27,7 +27,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-007](WI-007-runner-image.md) | Runner container image (DinD) | 1 | 001 | done |
 | [WI-008](WI-008-gpui-web-spike.md) | GPUI web spike | 1 | 001 | in-progress |
 | [WI-009](WI-009-server-storage.md) | Server SQLite storage | 1 | 001 | done |
-| [WI-010](WI-010-server-api.md) | Server REST API and client WebSocket | 2 | 002, 009 | in-progress |
+| [WI-010](WI-010-server-api.md) | Server REST API and client WebSocket | 2 | 002, 009 | done |
 | [WI-011](WI-011-oidc-auth.md) | OIDC auth and API tokens | 2 | 009 | done |
 | [WI-012](WI-012-runner-daemon.md) | Runner daemon and runner protocol | 2 | 002, 003, 004, 005 | in-progress |
 | [WI-013](WI-013-workspace-lifecycle.md) | Workspace container lifecycle | 2 | 007, 009 | done |
@@ -36,8 +36,9 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-016](WI-016-scheduler-integration.md) | Scheduler in the server | 3 | 006, 010, 012 | todo |
 | [WI-017](WI-017-web-app.md) | Web app build | 3 | 008, 015 | todo |
 | [WI-018](WI-018-config-secrets-api.md) | Config layer and secrets API | 3 | 005, 010, 012 | todo |
-| [WI-019](WI-019-port-proxy.md) | Workspace port proxy | 3 | 010, 013 | todo |
-| [WI-020](WI-020-e2e-stack.md) | End-to-end stack with Authelia | 3 | 010, 011, 012, 013 | todo |
+| [WI-019](WI-019-port-proxy.md) | Workspace port proxy | 3 | 010, 013 | in-progress |
+| [WI-020](WI-020-e2e-stack.md) | End-to-end stack with Authelia | 3 | 010, 011, 012, 013, 021 | todo |
+| [WI-021](WI-021-server-wiring.md) | Server wiring | 3 | 010, 011, 012, 013 | todo |
 
 ## Backlog (not yet in a wave)
 
