@@ -51,3 +51,4 @@ These come from the follow-ups of done items. The orchestrator makes them work i
 - Auth: API to list and revoke tokens, `cli` tokens, and a clean-up timer for expired tokens (WI-011).
 - Storage: key rotation for `secrets_key`. More list pagination (WI-009).
 - Proxy: end proxy sessions on logout and on member removal; start a stopped workspace from a proxy request; a login page in place of the JSON 401 on the authorize route (WI-019).
+- Secrets: a global secrets API (admin only); git credentials for git that pi sessions run (`GIT_CONFIG_*` env); SSH deploy keys; a retry timer or stored "pending" flag for config sync; an admin report for a secret that cannot be decrypted (WI-018).
