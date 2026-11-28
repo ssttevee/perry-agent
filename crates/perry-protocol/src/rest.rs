@@ -220,6 +220,14 @@ pub struct EntriesResponse {
     pub entries: Vec<Value>,
     /// Pass this as `since` to get later entries.
     pub cursor: Option<String>,
+    /// The epoch of the session event stream when the server read the entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<String>,
+    /// The newest event `seq` (in `epoch`) before the server read the entries. Live events
+    /// continue after it. The entries can already include some later events, so a client must
+    /// apply those events with care (by message identity).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seq: Option<u64>,
 }
 
 /// An image in a prompt.

@@ -10,6 +10,8 @@
 //! - A method returns when the runner answers, or fails with [`RunnerError`].
 //! - [`RunnerError::Timeout`] means the outcome is not known. The API does not retry it.
 //! - `resync` returns the replayed events in `seq` order. It never sends them as live events.
+//! - `seq` is only valid inside one epoch. Live events carry the epoch. A resync with another
+//!   epoch is a gap.
 //! - `events` returns the live events of all workspaces. A replayed event is not live.
 
 use std::collections::BTreeMap;
@@ -51,6 +53,19 @@ pub struct StartSession {
 pub struct SessionStarted {
     pub pi_session_id: Option<String>,
     pub pi_session_file: Option<String>,
+    /// The epoch of the session event stream.
+    pub epoch: Option<String>,
+    /// The newest `seq` of the session when the runner answered.
+    pub last_seq: Option<u64>,
+}
+
+/// The position of the event stream of a session just before a command ran in the runner.
+/// Live events continue after `last_seq`. The answer of the command can already include some
+/// of them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Watermark {
+    pub epoch: Option<String>,
+    pub last_seq: Option<u64>,
 }
 
 /// One replayed event.
@@ -67,6 +82,8 @@ pub struct ResyncOutcome {
     pub events: Vec<ReplayedEvent>,
     pub status: ResyncStatus,
     pub last_seq: u64,
+    /// The epoch of the session event stream in the runner.
+    pub epoch: Option<String>,
 }
 
 /// A live message from a runner. It is not an answer to a request.
@@ -75,8 +92,15 @@ pub enum RunnerEvent {
     SessionEvent {
         workspace_id: WorkspaceId,
         session_id: SessionId,
+        epoch: Option<String>,
         seq: u64,
         event: Value,
+    },
+    /// The server lost events of a session (the runner buffer was too small, or a receiver
+    /// lagged). Clients must resync.
+    Gap {
+        workspace_id: WorkspaceId,
+        session_id: SessionId,
     },
     SessionState {
         workspace_id: WorkspaceId,
@@ -123,12 +147,39 @@ pub trait RunnerClient: Send + Sync + 'static {
         response: UiResponse,
     ) -> Result<(), RunnerError>;
 
+    /// Replay the events after `since_seq`. `epoch` is the epoch that `since_seq` belongs to.
+    /// The runner answers with a gap when it has another epoch.
     async fn resync(
         &self,
         workspace: WorkspaceId,
         session: SessionId,
         since_seq: u64,
+        epoch: Option<String>,
     ) -> Result<ResyncOutcome, RunnerError>;
+
+    /// Like `rpc`. Also returns the position of the event stream before the command ran.
+    /// The default body returns an unknown position.
+    async fn rpc_marked(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        command: Value,
+    ) -> Result<(Value, Watermark), RunnerError> {
+        Ok((
+            self.rpc(workspace, session, command).await?,
+            Watermark::default(),
+        ))
+    }
+
+    /// Stop the process of a session and drop its events in the runner. A session that the
+    /// runner does not know is a success. The default body does nothing.
+    async fn remove_session(
+        &self,
+        _workspace: WorkspaceId,
+        _session: SessionId,
+    ) -> Result<(), RunnerError> {
+        Ok(())
+    }
 
     async fn git(&self, workspace: WorkspaceId, op: GitOp) -> Result<GitResult, RunnerError>;
 
@@ -209,6 +260,7 @@ impl RunnerClient for UnavailableRunner {
         _: WorkspaceId,
         _: SessionId,
         _: u64,
+        _: Option<String>,
     ) -> Result<ResyncOutcome, RunnerError> {
         unavailable()
     }

@@ -661,10 +661,34 @@ async fn full_flow_with_a_runner() {
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["cursor"], "c1");
     assert_eq!(v["entries"].as_array().unwrap().len(), 1);
+    // The entries carry the epoch of the event stream and the position before the read.
+    let epoch = v["epoch"]
+        .as_str()
+        .expect("epoch in the entries")
+        .to_owned();
+    assert!(v["last_seq"].as_u64().unwrap() >= last, "{v}");
 
-    // A resync returns the missed events in the answer.
+    // A resync without an epoch cannot be trusted. The runner answers with a gap.
     ws_client
         .send(ClientMsg::Resync {
+            epoch: None,
+            session_id,
+            last_seq: 2,
+        })
+        .await;
+    let msgs = ws_client
+        .until(|m| matches!(m, ServerMsg::ResyncResult { .. }))
+        .await;
+    assert!(seqs(&msgs).is_empty());
+    assert!(matches!(
+        msgs.last(),
+        Some(ServerMsg::ResyncResult { status: ResyncStatus::Gap, epoch: Some(e), .. }) if *e == epoch
+    ));
+
+    // A resync with the epoch returns the missed events in the answer.
+    ws_client
+        .send(ClientMsg::Resync {
+            epoch: Some(epoch.clone()),
             session_id,
             last_seq: 2,
         })
@@ -693,6 +717,18 @@ async fn full_flow_with_a_runner() {
     assert_eq!(st, StatusCode::OK, "{v}");
     assert!(v["archived_at"].is_string());
     assert_eq!(v["status"], "stopped");
+    // The runner forgot the session: its process and its event buffer are gone.
+    let known = s
+        .host
+        .running
+        .lock()
+        .unwrap()
+        .get(&ws)
+        .unwrap()
+        .daemon
+        .supervisor()
+        .session_ids();
+    assert!(!known.contains(&sid), "{known:?}");
 
     // Archive the workspace: the hook stops the runner. Delete: the hook removes it.
     let (st, _) = s
@@ -720,6 +756,10 @@ async fn full_flow_with_a_runner() {
 #[tokio::test]
 async fn a_runner_restart_stops_the_session_and_a_prompt_starts_it_again() {
     let s = Server::new().await;
+    // A forwarder lets the test end the old connection. A stopped daemon keeps its connections.
+    s.host
+        .forward
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let ws = s.workspace("alice", "team").await;
     let project = s.project("alice", &ws, "app").await;
     let session = s
@@ -735,9 +775,13 @@ async fn a_runner_restart_stops_the_session_and_a_prompt_starts_it_again() {
         .await;
     assert_eq!(st, StatusCode::OK);
     s.wait_status("alice", &sid, "idle").await;
+    let (_, before) = s.get("alice", &format!("/sessions/{sid}/entries")).await;
+    let epoch_before = before["epoch"].as_str().expect("epoch").to_owned();
+    assert!(before["last_seq"].as_u64().unwrap() > 1);
 
     // The runner restarts on the same address. It forgets all sessions.
     s.host.restart(&ws).await;
+    s.host.forwarders.lock().unwrap().get(&ws).unwrap().cut();
     // The client reconnects and the pool marks the session as stopped.
     s.wait_status("alice", &sid, "stopped").await;
 
@@ -752,11 +796,26 @@ async fn a_runner_restart_stops_the_session_and_a_prompt_starts_it_again() {
         )
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
-    ws_client
+    let msgs = ws_client
         .until(|m| event_type(m) == Some("agent_settled"))
         .await;
+    // The events of the restarted runner have a new epoch, and `seq` starts at 1 again.
+    // The server does not drop them, although it saw a higher `seq` before the restart.
+    let first = msgs
+        .iter()
+        .find_map(|m| match m {
+            ServerMsg::SessionEvent { epoch, seq, .. } => Some((epoch.clone(), *seq)),
+            _ => None,
+        })
+        .expect("a session event");
+    assert_eq!(first.1, 1);
+    let epoch_after = first.0.expect("epoch");
+    assert_ne!(epoch_after, epoch_before);
     let v = s.wait_status("alice", &sid, "idle").await;
     assert_eq!(v["status"], "idle");
+    // The entries show the new epoch too.
+    let (_, after) = s.get("alice", &format!("/sessions/{sid}/entries")).await;
+    assert_eq!(after["epoch"], epoch_after.as_str());
     s.app.shutdown().await;
 }
 

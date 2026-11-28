@@ -217,6 +217,7 @@ fn session_of(msg: &ServerToRunner) -> Option<SessionId> {
         | ServerToRunner::StopSession { session_id, .. }
         | ServerToRunner::Rpc { session_id, .. }
         | ServerToRunner::UiResponse { session_id, .. }
+        | ServerToRunner::RemoveSession { session_id, .. }
         | ServerToRunner::Resync { session_id, .. } => Some(*session_id),
         _ => None,
     }
@@ -370,6 +371,13 @@ impl Core {
                 session_id,
                 command,
             } => {
+                // Read the position of the event stream before the command runs. Events
+                // after it can be in the response, but no event is missed.
+                let mark = self
+                    .state
+                    .supervisor
+                    .watermark(&session_id.to_string())
+                    .ok();
                 let r =
                     self.rpc(session_id, command)
                         .await
@@ -377,6 +385,8 @@ impl Core {
                             id,
                             session_id,
                             response,
+                            epoch: mark.as_ref().map(|(e, _)| e.clone()),
+                            last_seq: mark.as_ref().map(|(_, s)| *s),
                         });
                 self.reply(id, r).await;
             }
@@ -394,10 +404,28 @@ impl Core {
                 }
                 self.reply(id, r.map(|()| RunnerToServer::Ack { id })).await;
             }
+            ServerToRunner::RemoveSession { id, session_id } => {
+                // Drop the forwarder first, so that it does not send events of a dead entry.
+                self.forwarders
+                    .lock()
+                    .expect("forwarders lock")
+                    .remove(&session_id);
+                let r = match self
+                    .state
+                    .supervisor
+                    .remove_session(&session_id.to_string())
+                    .await
+                {
+                    Ok(()) | Err(Error::UnknownSession(_)) => Ok(RunnerToServer::Ack { id }),
+                    Err(e) => Err(OpError::from(e)),
+                };
+                self.reply(id, r).await;
+            }
             ServerToRunner::Resync {
                 id,
                 session_id,
                 since_seq,
+                epoch,
             } => {
                 let known = self
                     .state
@@ -411,7 +439,14 @@ impl Core {
                 }
                 self.ensure_forwarder(session_id, Start::Attach);
                 match self.forwarder(session_id) {
-                    Some(tx) if tx.send(Ctrl::Resync { id, since_seq }).is_ok() => {}
+                    Some(tx)
+                        if tx
+                            .send(Ctrl::Resync {
+                                id,
+                                since_seq,
+                                epoch,
+                            })
+                            .is_ok() => {}
                     _ => {
                         let e = OpError::new("internal", "the event forwarder is not running");
                         self.reply(id, Err(e)).await;
@@ -467,6 +502,8 @@ impl Core {
             session_id,
             pi_session_id: status.pi_session_id,
             pi_session_file: status.session_file.map(|p| p.display().to_string()),
+            epoch: Some(status.epoch),
+            last_seq: Some(status.last_seq),
         })
     }
 

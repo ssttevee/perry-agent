@@ -10,10 +10,30 @@
 //! view applies each event once and in order. A `resync_result` ends a resync:
 //!
 //! - `replayed`: the view must have reached the `last_seq` of the result. If not, reload.
-//! - `gap`, or a server `last_seq` below ours (the runner restarted): reload. The actor loads
-//!   `GET /sessions/{s}/entries`, rebuilds the view and sets the baseline to the `last_seq` of
-//!   the result. Events above that value apply. The protocol has no exact snapshot watermark, so
-//!   the view treats a message that it has already as a duplicate (see `session.rs`).
+//! - `gap`: reload. The actor loads `GET /sessions/{s}/entries`, rebuilds the view and sets the
+//!   baseline to the `last_seq` of the entries response (the position of the event stream just
+//!   before the server read the entries). Events above that value apply. The entries can
+//!   already contain some of them, so the view treats a message that it has already as a
+//!   duplicate (see `session.rs`).
+//!
+//! # Epoch
+//!
+//! The runner gives each session event stream an epoch. The sequence numbers are only valid
+//! inside one epoch. The actor learns the epoch from the entries response and keeps it for each
+//! open session. A message with another epoch (an event or a resync result) means that the
+//! runner started the stream again: the actor reloads the entries, takes the new epoch and
+//! baseline from the response and asks for a resync from there. The actor remembers the last
+//! few old epochs and ignores late messages of them. A message without an epoch (an older
+//! server) never counts as a change.
+//!
+//! The server sends `gap` when it dropped events of a session for this connection. The actor
+//! then sends `resync` with its last epoch and `seq`.
+//!
+//! # UI requests
+//!
+//! At each subscription the server sends the UI requests that still wait for an answer. The
+//! actor clears the old list of the session first. A request that arrives twice (for example a
+//! resend and a live message) stays once, because the store keeps one request for each ID.
 
 use crate::error::Error;
 use crate::http::Api;
@@ -75,9 +95,16 @@ struct SessionSync {
     /// The client subscribed in the current connection.
     subscribed: bool,
     resync_pending: bool,
-    /// The `last_seq` that the last `resync` request carried.
-    resync_from: u64,
+    /// The epoch that `buf` counts in. `None` while it is unknown.
+    epoch: Option<String>,
+    /// Epochs that the session had before. Late messages of them are ignored.
+    old_epochs: Vec<String>,
+    /// A `gap` came while a resync was in flight. Resync again when it ends.
+    gap_again: bool,
 }
+
+/// How many old epochs a session remembers.
+const OLD_EPOCHS: usize = 4;
 
 impl SessionSync {
     fn new() -> Self {
@@ -86,18 +113,71 @@ impl SessionSync {
             loaded: false,
             subscribed: false,
             resync_pending: false,
-            resync_from: 0,
+            epoch: None,
+            old_epochs: Vec::new(),
+            gap_again: false,
         }
     }
 
     /// Mark a resync as sent (or as done).
     fn set_pending(&mut self, pending: bool) {
         self.resync_pending = pending;
-        self.buf.hold_old = pending;
-        if pending {
-            self.resync_from = self.buf.last_seq;
+    }
+
+    /// Take a new epoch. The old one goes to the list of old epochs.
+    fn set_epoch(&mut self, epoch: &str) {
+        if self.epoch.as_deref() == Some(epoch) {
+            return;
+        }
+        if let Some(old) = self.epoch.take() {
+            self.old_epochs.push(old);
+            if self.old_epochs.len() > OLD_EPOCHS {
+                self.old_epochs.remove(0);
+            }
+        }
+        self.old_epochs.retain(|e| e != epoch);
+        self.epoch = Some(epoch.to_owned());
+    }
+
+    /// Remember an epoch that is not the current one, so that late messages of it are ignored.
+    fn remember_old(&mut self, epoch: &str) {
+        if self.epoch.as_deref() == Some(epoch) || self.old_epochs.iter().any(|e| e == epoch) {
+            return;
+        }
+        self.old_epochs.push(epoch.to_owned());
+        if self.old_epochs.len() > OLD_EPOCHS {
+            self.old_epochs.remove(0);
         }
     }
+
+    /// Compare the epoch of a message with the epoch of the session.
+    fn compare(&mut self, epoch: Option<&str>) -> EpochCheck {
+        let Some(epoch) = epoch else {
+            return EpochCheck::Same;
+        };
+        if self.old_epochs.iter().any(|e| e == epoch) {
+            return EpochCheck::Stale;
+        }
+        match self.epoch.as_deref() {
+            None => {
+                self.epoch = Some(epoch.to_owned());
+                EpochCheck::Same
+            }
+            Some(cur) if cur == epoch => EpochCheck::Same,
+            Some(_) => EpochCheck::New,
+        }
+    }
+}
+
+/// The result of [`SessionSync::compare`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EpochCheck {
+    /// The message is in the epoch of the session, or it has no epoch.
+    Same,
+    /// The runner started the stream again. Reload.
+    New,
+    /// A late message of an epoch that the session left. Ignore it.
+    Stale,
 }
 
 type Syncs = HashMap<SessionId, SessionSync>;
@@ -246,12 +326,6 @@ impl Conn<'_> {
         for w in &workspaces {
             self.load_workspace(w.id).await?;
         }
-        // Drop UI requests that the server does not wait for any more.
-        for id in self.syncs.keys().copied().collect::<Vec<_>>() {
-            if self.inner.session_status(self.server, id) != Some(SessionStatus::WaitingUi) {
-                self.inner.clear_ui_requests(self.key(id));
-            }
-        }
         for id in self.inner.open_sessions(self.server) {
             self.begin_session(id).await?;
         }
@@ -300,6 +374,10 @@ impl Conn<'_> {
         sync.subscribed = true;
         sync.set_pending(true);
         let last_seq = sync.buf.last_seq;
+        let epoch = sync.epoch.clone();
+        // The server sends the open UI requests with the subscription. Drop the old list
+        // first: a request that ended while we were away does not come again.
+        self.inner.clear_ui_requests(key);
         self.tx
             .send(&ClientMsg::Subscribe {
                 topics: vec![Topic::Session(id)],
@@ -309,20 +387,34 @@ impl Conn<'_> {
             .send(&ClientMsg::Resync {
                 session_id: id,
                 last_seq,
+                epoch,
             })
             .await
     }
 
-    /// Load the entries and rebuild the view. `baseline` is the `seq` that the entries
-    /// cover. `None` keeps the baseline that the buffer has.
+    /// Load the entries and rebuild the view. The response has the epoch and the `last_seq`
+    /// of the event stream just before the server read the entries. They give the baseline.
+    /// An older server sends neither. Then `baseline` (if any) is the baseline, and `None`
+    /// keeps the baseline that the buffer has.
     async fn load_entries(&mut self, id: SessionId, baseline: Option<u64>) -> Result<(), Error> {
         let key = self.key(id);
-        let entries = self.api.entries(id, None).await?.entries;
+        let response = self.api.entries(id, None).await?;
+        let entries = response.entries;
+        let baseline = response.last_seq.or(baseline);
         let running = matches!(
             self.inner.session_status(self.server, id),
             Some(SessionStatus::Running | SessionStatus::WaitingUi)
         );
         let sync = self.syncs.get_mut(&id).expect("sync state exists");
+        if let Some(epoch) = &response.epoch {
+            if sync.epoch.as_deref().is_some_and(|cur| cur != epoch) {
+                // A new epoch. Events that wait in the buffer belong to the old stream. They
+                // must not apply to the new one, and the new events must not look like
+                // their duplicates.
+                sync.buf = SeqBuffer::new(0);
+            }
+            sync.set_epoch(epoch);
+        }
         let ready = match baseline {
             Some(seq) => sync.buf.reset_to(seq),
             None => Vec::new(),
@@ -339,7 +431,16 @@ impl Conn<'_> {
         Ok(())
     }
 
-    async fn reload(&mut self, id: SessionId, server_last_seq: u64) -> Result<(), Error> {
+    /// Reload the entries. `server_last_seq` is the baseline for a server that sends no
+    /// watermark with the entries. With `resync_after` the actor asks for a resync from the
+    /// new baseline when the reload ends (after a new epoch: the event that showed the new
+    /// epoch is not applied, and the resync brings it).
+    async fn reload(
+        &mut self,
+        id: SessionId,
+        server_last_seq: u64,
+        resync_after: bool,
+    ) -> Result<(), Error> {
         let key = self.key(id);
         self.inner
             .update_view(key, |v| v.sync = SyncStatus::Syncing);
@@ -350,33 +451,67 @@ impl Conn<'_> {
             if let Some(sync) = self.syncs.get_mut(&id) {
                 sync.loaded = false;
                 sync.buf = SeqBuffer::new(0);
+                sync.epoch = None;
+                sync.old_epochs.clear();
+                sync.gap_again = false;
                 sync.set_pending(false);
             }
             return Err(e);
         }
-        self.finish_sync(id).await
+        self.finish_sync(id, resync_after).await
     }
 
-    /// The view is in sync. Mark it live. Ask for a resync again if a hole remains.
-    async fn finish_sync(&mut self, id: SessionId) -> Result<(), Error> {
+    /// The view is in sync. Mark it live. Ask for a resync again if a hole remains, if a `gap`
+    /// came during the resync, or if the caller asks for it.
+    async fn finish_sync(&mut self, id: SessionId, force_resync: bool) -> Result<(), Error> {
         let key = self.key(id);
         let Some(sync) = self.syncs.get_mut(&id) else {
             return Ok(());
         };
         sync.set_pending(false);
-        sync.buf.clear_stash();
+        let again = std::mem::take(&mut sync.gap_again);
         self.inner.update_view(key, |v| v.sync = SyncStatus::Live);
-        if sync.buf.has_hole() {
+        if sync.buf.has_hole() || again || force_resync {
             sync.set_pending(true);
             let last_seq = sync.buf.last_seq;
+            let epoch = sync.epoch.clone();
             self.tx
                 .send(&ClientMsg::Resync {
                     session_id: id,
                     last_seq,
+                    epoch,
                 })
                 .await?;
         }
         Ok(())
+    }
+
+    /// The server dropped events of a session for this connection. Resync from our position.
+    async fn on_gap(&mut self, id: SessionId) -> Result<(), Error> {
+        let key = self.key(id);
+        let Some(sync) = self.syncs.get_mut(&id) else {
+            return Ok(());
+        };
+        if !sync.subscribed {
+            return Ok(());
+        }
+        if sync.resync_pending {
+            // The running resync may not cover the lost events. Run another one after it.
+            sync.gap_again = true;
+            return Ok(());
+        }
+        sync.set_pending(true);
+        let last_seq = sync.buf.last_seq;
+        let epoch = sync.epoch.clone();
+        self.inner
+            .update_view(key, |v| v.sync = SyncStatus::Syncing);
+        self.tx
+            .send(&ClientMsg::Resync {
+                session_id: id,
+                last_seq,
+                epoch,
+            })
+            .await
     }
 
     async fn serve(&mut self, rx: &mut UnboundedReceiver<ActorCmd>, ws_rx: &mut WsRx) -> Exit {
@@ -429,9 +564,11 @@ impl Conn<'_> {
         match msg {
             ServerMsg::SessionEvent {
                 session_id,
+                epoch,
                 seq,
                 event,
-            } => self.on_event(session_id, seq, event).await?,
+            } => self.on_event(session_id, epoch, seq, event).await?,
+            ServerMsg::Gap { session_id } => self.on_gap(session_id).await?,
             ServerMsg::SessionUpdated { session } => {
                 self.inner.upsert_session(self.server, session)
             }
@@ -457,7 +594,11 @@ impl Conn<'_> {
                 session_id,
                 status,
                 last_seq,
-            } => self.on_resync_result(session_id, status, last_seq).await?,
+                epoch,
+            } => {
+                self.on_resync_result(session_id, status, epoch, last_seq)
+                    .await?
+            }
             ServerMsg::Error { code, message } => {
                 tracing::warn!(%code, "server error: {message}");
                 if code == "unauthorized" {
@@ -472,6 +613,7 @@ impl Conn<'_> {
     async fn on_event(
         &mut self,
         id: SessionId,
+        epoch: Option<String>,
         seq: u64,
         event: serde_json::Value,
     ) -> Result<(), Error> {
@@ -479,6 +621,22 @@ impl Conn<'_> {
         let Some(sync) = self.syncs.get_mut(&id) else {
             return Ok(());
         };
+        match sync.compare(epoch.as_deref()) {
+            EpochCheck::Same => {}
+            EpochCheck::Stale => return Ok(()),
+            EpochCheck::New => {
+                // The runner started the stream again. The numbers of the old epoch mean
+                // nothing now. This event is not applied: the resync after the reload
+                // brings it.
+                let result = self.reload(id, 0, true).await;
+                if let (Some(sync), Some(epoch)) = (self.syncs.get_mut(&id), &epoch) {
+                    // The entries can have a newer epoch than this message. Then the
+                    // message is late. Do not reload again for each such message.
+                    sync.remember_old(epoch);
+                }
+                return result;
+            }
+        }
         match sync.buf.push(seq, event) {
             Pushed::Duplicate => {}
             Pushed::Ready(events) => {
@@ -499,12 +657,14 @@ impl Conn<'_> {
                 if !sync.resync_pending {
                     sync.set_pending(true);
                     let last_seq = sync.buf.last_seq;
+                    let epoch = sync.epoch.clone();
                     self.inner
                         .update_view(key, |v| v.sync = SyncStatus::Syncing);
                     self.tx
                         .send(&ClientMsg::Resync {
                             session_id: id,
                             last_seq,
+                            epoch,
                         })
                         .await?;
                 }
@@ -513,7 +673,7 @@ impl Conn<'_> {
                 // The server `last_seq` is not known. Use the one that we have and let the
                 // next resync result correct it.
                 let last_seq = sync.buf.last_seq;
-                self.reload(id, last_seq).await?;
+                self.reload(id, last_seq, false).await?;
             }
         }
         Ok(())
@@ -523,23 +683,30 @@ impl Conn<'_> {
         &mut self,
         id: SessionId,
         status: ResyncStatus,
+        epoch: Option<String>,
         server_last_seq: u64,
     ) -> Result<(), Error> {
         let Some(sync) = self.syncs.get_mut(&id) else {
             return Ok(());
         };
+        match sync.compare(epoch.as_deref()) {
+            EpochCheck::Same => {}
+            // The answer to a resync of an epoch that we left. The reload sent a new one.
+            EpochCheck::Stale => return Ok(()),
+            EpochCheck::New => {
+                let result = self.reload(id, server_last_seq, true).await;
+                if let (Some(sync), Some(epoch)) = (self.syncs.get_mut(&id), &epoch) {
+                    sync.remember_old(epoch);
+                }
+                return result;
+            }
+        }
+        // `server_last_seq` below `last_seq` is not a restart: live events can arrive between
+        // the replay and the result. The epoch tells a restart.
         let behind = sync.buf.last_seq < server_last_seq;
-        // A value below the one that we sent means that the runner restarted and the numbers
-        // started again. A value below `last_seq` alone is not enough: live events can arrive
-        // between the replay and the result.
-        let reset = server_last_seq < sync.resync_from;
-        if reset {
-            // Events that looked like duplicates are new events of the restarted runner.
-            sync.buf.adopt_stash();
+        if status == ResyncStatus::Gap || behind {
+            return self.reload(id, server_last_seq, false).await;
         }
-        if status == ResyncStatus::Gap || reset || behind {
-            return self.reload(id, server_last_seq).await;
-        }
-        self.finish_sync(id).await
+        self.finish_sync(id, false).await
     }
 }

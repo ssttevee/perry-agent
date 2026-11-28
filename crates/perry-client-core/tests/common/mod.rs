@@ -75,6 +75,11 @@ struct FakeState {
     entries: HashMap<SessionId, Vec<Value>>,
     /// The events that the "ring buffer" holds, in order.
     events: HashMap<SessionId, Vec<(u64, Value)>>,
+    /// The epoch of the event stream of a session. A session without an epoch behaves like
+    /// a server from before the epoch change: no epoch and no watermark anywhere.
+    epochs: HashMap<SessionId, String>,
+    /// UI requests that wait for an answer. The server sends them with a subscription.
+    pending_ui: HashMap<SessionId, Vec<Value>>,
     prompts: Vec<(String, PromptRequest)>,
     ui_responses: Vec<(String, UiResponseRequest)>,
     created: Vec<(String, CreateSessionRequest)>,
@@ -205,11 +210,36 @@ impl Fake {
         });
     }
 
+    /// Set the epoch of a session. The fake then sends it with events, entries and results.
+    pub fn set_epoch(&self, session: SessionId, epoch: &str) {
+        self.with(|s| {
+            s.epochs.insert(session, epoch.to_owned());
+        });
+    }
+
+    /// Open a UI request. The fake sends it with each subscription of the session.
+    pub fn add_pending_ui(&self, session: SessionId, request: Value) {
+        self.with(|s| s.pending_ui.entry(session).or_default().push(request));
+    }
+
+    pub fn clear_pending_ui(&self, session: SessionId) {
+        self.with(|s| {
+            s.pending_ui.remove(&session);
+        });
+    }
+
     /// Log an event and send it to the clients that subscribed to the session.
     pub fn publish(&self, session: SessionId, seq: u64, event: Value) {
         self.log_event(session, seq, event.clone());
+        self.send_event(session, seq, event);
+    }
+
+    /// Send an event without a log entry, in the current epoch of the session.
+    pub fn send_event(&self, session: SessionId, seq: u64, event: Value) {
+        let epoch = self.with(|s| s.epochs.get(&session).cloned());
         self.send(ServerMsg::SessionEvent {
             session_id: session,
+            epoch,
             seq,
             event,
         });
@@ -358,12 +388,19 @@ async fn entries(
             .into_response();
     }
     let st = sh.state.lock().unwrap();
-    let entries = st
-        .entries
-        .get(&s.parse().unwrap())
-        .cloned()
-        .unwrap_or_default();
-    axum::Json(json!({"entries": entries, "cursor": "c"})).into_response()
+    let session: SessionId = s.parse().unwrap();
+    let entries = st.entries.get(&session).cloned().unwrap_or_default();
+    let mut body = json!({"entries": entries, "cursor": "c"});
+    if let Some(epoch) = st.epochs.get(&session) {
+        let newest = st
+            .events
+            .get(&session)
+            .and_then(|l| l.last())
+            .map_or(0, |(s, _)| *s);
+        body["epoch"] = json!(epoch);
+        body["last_seq"] = json!(newest);
+    }
+    axum::Json(body).into_response()
 }
 
 async fn prompt(
@@ -509,23 +546,36 @@ async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
                 let Ok(msg) = serde_json::from_str::<ClientMsg>(text.as_str()) else { continue };
                 sh.state.lock().unwrap().client_msgs.push(msg.clone());
                 match msg {
-                    ClientMsg::Subscribe { topics: t } => topics.extend(t.iter().map(|t| t.to_string())),
+                    ClientMsg::Subscribe { topics: t } => {
+                        topics.extend(t.iter().map(|t| t.to_string()));
+                        let st = sh.state.lock().unwrap();
+                        for topic in &t {
+                            if let perry_protocol::Topic::Session(session_id) = topic {
+                                for request in st.pending_ui.get(session_id).cloned().unwrap_or_default() {
+                                    out.push(ServerMsg::UiRequest { session_id: *session_id, request });
+                                }
+                            }
+                        }
+                    }
                     ClientMsg::Unsubscribe { topics: t } => {
                         for t in t { topics.remove(&t.to_string()); }
                     }
                     ClientMsg::Ping => out.push(ServerMsg::Pong),
-                    ClientMsg::Resync { session_id, last_seq } => {
+                    ClientMsg::Resync { session_id, last_seq, epoch } => {
                         let st = sh.state.lock().unwrap();
                         let log = st.events.get(&session_id).cloned().unwrap_or_default();
                         let newest = log.last().map(|(s, _)| *s).unwrap_or(0);
                         let oldest = log.first().map(|(s, _)| *s).unwrap_or(1);
-                        if oldest <= last_seq + 1 {
+                        let current = st.epochs.get(&session_id).cloned();
+                        // A foreign epoch is a gap. So is an epoch that the client lacks.
+                        let foreign = current.is_some() && epoch != current;
+                        if !foreign && oldest <= last_seq + 1 {
                             for (seq, event) in log.into_iter().filter(|(s, _)| *s > last_seq) {
-                                out.push(ServerMsg::SessionEvent { session_id, seq, event });
+                                out.push(ServerMsg::SessionEvent { session_id, epoch: current.clone(), seq, event });
                             }
-                            out.push(ServerMsg::ResyncResult { session_id, status: ResyncStatus::Replayed, last_seq: newest });
+                            out.push(ServerMsg::ResyncResult { session_id, status: ResyncStatus::Replayed, last_seq: newest, epoch: current });
                         } else {
-                            out.push(ServerMsg::ResyncResult { session_id, status: ResyncStatus::Gap, last_seq: newest });
+                            out.push(ServerMsg::ResyncResult { session_id, status: ResyncStatus::Gap, last_seq: newest, epoch: current });
                         }
                     }
                 }

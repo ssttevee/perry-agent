@@ -9,9 +9,14 @@
 //! - A subscription records the workspace of the topic. A message for a workspace reaches
 //!   only the subscriptions with the same workspace. A runner of workspace A cannot send
 //!   events to the subscribers of a session in workspace B.
-//! - Each connection has an unbounded channel with a counter. A live message that finds the
-//!   counter at the limit removes the connection (a slow client). The client reconnects and
-//!   resyncs with the `seq` numbers.
+//! - Each connection has an unbounded channel with a counter. A live `session_event` that finds
+//!   the counter at the limit is dropped. The hub sends one `gap` message for the session
+//!   (it does not count against the limit) and sends no more events of that session to the
+//!   connection until the client sends `resync`. Another live message (for example a
+//!   `ui_request`) that finds the counter at the limit removes the connection (a slow client).
+//!   The client reconnects and resyncs with the `seq` numbers.
+//! - The hub keeps the full pending UI requests. A new subscription of a session gets them
+//!   in the same step that adds the subscription, so no request falls between the two.
 //! - During a resync of a session, the hub holds back the live messages of that session in a
 //!   buffer. [`Hub::finish_resync`] then sends the replay, the result, and the buffered
 //!   messages that are newer than the replay, all under one lock. So the order is exact.
@@ -23,6 +28,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use perry_protocol::client_ws::ServerMsg;
 use perry_protocol::{SessionId, Topic, WorkspaceId};
+use serde_json::Value;
 use tokio::sync::mpsc;
 
 /// The ID of one WebSocket connection.
@@ -62,6 +68,9 @@ struct Conn {
     subs: HashMap<Topic, WorkspaceId>,
     /// Sessions in a resync, with the live messages that wait for the replay.
     resyncing: HashMap<SessionId, (WorkspaceId, Vec<ServerMsg>)>,
+    /// Sessions for which the hub dropped events and sent `gap`. The hub sends no events of
+    /// these sessions until the client sends `resync`.
+    gapped: HashSet<SessionId>,
 }
 
 impl Conn {
@@ -75,26 +84,61 @@ impl Conn {
         self.tx.send(msg).is_ok()
     }
 
+    /// Tell the client that events of `session` are lost. Send it once, then suppress the
+    /// events until the client resyncs. The message does not count against the queue limit.
+    fn gap(&mut self, session: SessionId) -> bool {
+        if !self.gapped.insert(session) {
+            return true;
+        }
+        self.push(
+            ServerMsg::Gap {
+                session_id: session,
+            },
+            None,
+        )
+    }
+
     /// Send a live message. Returns `false` when the connection must go.
     fn deliver(&mut self, msg: ServerMsg, limits: HubLimits) -> bool {
-        if let Some(session) = session_of(&msg)
-            && let Some((_, buffer)) = self.resyncing.get_mut(&session)
-        {
-            if buffer.len() >= limits.resync_buffer {
-                return false;
+        let is_event = matches!(msg, ServerMsg::SessionEvent { .. });
+        if let Some(session) = session_of(&msg) {
+            if is_event && self.gapped.contains(&session) {
+                // The client resyncs from its last `seq` and gets this event then.
+                return true;
             }
-            buffer.push(msg);
-            return true;
+            if let Some((_, buffer)) = self.resyncing.get_mut(&session) {
+                if buffer.len() >= limits.resync_buffer {
+                    return false;
+                }
+                buffer.push(msg);
+                return true;
+            }
+            if is_event && self.queued.load(Ordering::Acquire) >= limits.queue {
+                return self.gap(session);
+            }
         }
         self.push(msg, Some(limits.queue))
     }
+}
+
+/// A pending UI request that a caller took with [`Hub::claim_pending_ui`].
+#[derive(Debug, Clone)]
+pub struct PendingUiClaim {
+    workspace: WorkspaceId,
+    request: Value,
+}
+
+/// An extension UI request that waits for an answer.
+struct PendingUi {
+    workspace: WorkspaceId,
+    request: Value,
 }
 
 #[derive(Default)]
 struct Inner {
     next: ConnId,
     conns: HashMap<ConnId, Conn>,
-    pending_ui: HashSet<(SessionId, String)>,
+    pending_ui: HashMap<(SessionId, String), PendingUi>,
 }
 
 /// The hub.
@@ -141,6 +185,7 @@ impl Hub {
                 queued: queued.clone(),
                 subs: HashMap::new(),
                 resyncing: HashMap::new(),
+                gapped: HashSet::new(),
             },
         );
         ConnHandle { id, rx, queued }
@@ -163,6 +208,45 @@ impl Hub {
         }
     }
 
+    /// Subscribe a connection to a session topic and queue the UI requests that still wait
+    /// for an answer, in one step. A request that arrives later reaches the connection as a
+    /// live message. The client keeps one request for each ID, so a request can come twice.
+    pub fn subscribe_with_pending(&self, id: ConnId, topic: Topic, workspace: WorkspaceId) {
+        let mut inner = self.lock();
+        let mut pending: Vec<(String, Value)> = match topic {
+            Topic::Session(session) => inner
+                .pending_ui
+                .iter()
+                .filter(|((s, _), p)| *s == session && p.workspace == workspace)
+                .map(|((_, r), p)| (r.clone(), p.request.clone()))
+                .collect(),
+            Topic::Workspace(_) => Vec::new(),
+        };
+        pending.sort_by(|a, b| a.0.cmp(&b.0));
+        let limit = Some(self.limits.queue.max(1) * 2);
+        let Some(conn) = inner.conns.get_mut(&id) else {
+            return;
+        };
+        conn.subs.insert(topic, workspace);
+        if let Topic::Session(session) = topic {
+            let mut ok = true;
+            for (_, request) in pending {
+                ok = ok
+                    && conn.push(
+                        ServerMsg::UiRequest {
+                            session_id: session,
+                            request,
+                        },
+                        limit,
+                    );
+            }
+            if !ok {
+                tracing::warn!(conn = id, "closing a slow websocket client");
+                inner.conns.remove(&id);
+            }
+        }
+    }
+
     pub fn unsubscribe(&self, id: ConnId, topic: &Topic) {
         if let Some(conn) = self.lock().conns.get_mut(&id) {
             conn.subs.remove(topic);
@@ -174,6 +258,7 @@ impl Hub {
         for conn in self.lock().conns.values_mut() {
             if conn.user_id == user_id {
                 conn.subs.retain(|_, ws| *ws != workspace);
+                conn.gapped.clear();
                 // A resync that is in flight for this workspace must not deliver any more.
                 conn.resyncing.retain(|_, (ws, _)| *ws != workspace);
             }
@@ -185,6 +270,52 @@ impl Hub {
         for conn in self.lock().conns.values_mut() {
             conn.subs.retain(|_, ws| *ws != workspace);
             conn.resyncing.retain(|_, (ws, _)| *ws != workspace);
+        }
+    }
+
+    /// Tell the subscribers of a session that events are lost (for example the runner buffer
+    /// had a gap). Each subscriber gets one `gap` and no events of the session until it sends
+    /// `resync`.
+    pub fn publish_gap(&self, workspace: WorkspaceId, session: SessionId) {
+        let topic = Topic::Session(session);
+        let mut inner = self.lock();
+        let mut dead = Vec::new();
+        for (id, conn) in inner.conns.iter_mut() {
+            if conn.subs.get(&topic) == Some(&workspace) && !conn.gap(session) {
+                dead.push(*id);
+            }
+        }
+        for id in dead {
+            tracing::warn!(conn = id, "closing a slow websocket client");
+            inner.conns.remove(&id);
+        }
+    }
+
+    /// Like [`Hub::publish_gap`] for every subscribed session of every connection. The server
+    /// uses it when its own receiver of runner events lagged and it does not know which
+    /// sessions lost events.
+    pub fn publish_gap_all(&self) {
+        let mut inner = self.lock();
+        let mut dead = Vec::new();
+        for (id, conn) in inner.conns.iter_mut() {
+            let sessions: Vec<SessionId> = conn
+                .subs
+                .keys()
+                .filter_map(|t| match t {
+                    Topic::Session(s) => Some(*s),
+                    Topic::Workspace(_) => None,
+                })
+                .collect();
+            for session in sessions {
+                if !conn.gap(session) {
+                    dead.push(*id);
+                    break;
+                }
+            }
+        }
+        for id in dead {
+            tracing::warn!(conn = id, "closing a slow websocket client");
+            inner.conns.remove(&id);
         }
     }
 
@@ -240,11 +371,15 @@ impl Hub {
             return false;
         }
         conn.resyncing.insert(session, (workspace, Vec::new()));
+        // The client asks for the missed events now. Live events wait in the buffer.
+        conn.gapped.remove(&session);
         true
     }
 
     /// End a resync. Send the replayed messages, then `result`, then the buffered live
-    /// messages. A buffered `session_event` with `seq <= replayed_up_to` is a duplicate.
+    /// messages. A buffered `session_event` of the same epoch with `seq <= replayed_up_to` is
+    /// a duplicate. An event of another epoch is never a duplicate: its numbers start again.
+    /// An unknown epoch (`None`) counts as the same epoch.
     ///
     /// Nothing is sent when the resync was cancelled (the access was revoked). The replay
     /// counts against a larger queue limit, so a client that never reads cannot grow the queue.
@@ -254,6 +389,7 @@ impl Hub {
         session: SessionId,
         replay: Vec<ServerMsg>,
         result: ServerMsg,
+        epoch: Option<&str>,
         replayed_up_to: u64,
     ) {
         let limit = Some(self.limits.resync_buffer.max(self.limits.queue));
@@ -267,8 +403,16 @@ impl Hub {
         let mut ok = replay.into_iter().all(|m| conn.push(m, limit));
         ok = ok && conn.push(result, limit);
         for msg in buffered {
-            if let ServerMsg::SessionEvent { seq, .. } = &msg
+            if let ServerMsg::SessionEvent {
+                seq,
+                epoch: event_epoch,
+                ..
+            } = &msg
                 && *seq <= replayed_up_to
+                && match (epoch, event_epoch.as_deref()) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                }
             {
                 continue;
             }
@@ -282,39 +426,90 @@ impl Hub {
 
     // ---- pending extension UI requests (design section 9.4) ----
 
-    /// Remember a UI request. Returns `false` if it is already pending.
-    pub fn add_pending_ui(&self, session: SessionId, request_id: &str) -> bool {
-        self.lock()
+    /// Remember a UI request with its full body. Returns `false` if it is already pending.
+    pub fn add_pending_ui(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        request_id: &str,
+        request: Value,
+    ) -> bool {
+        match self
+            .lock()
             .pending_ui
-            .insert((session, request_id.to_owned()))
+            .entry((session, request_id.to_owned()))
+        {
+            std::collections::hash_map::Entry::Occupied(_) => false,
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(PendingUi { workspace, request });
+                true
+            }
+        }
     }
 
-    /// Take a pending UI request. Only the first caller gets `true`. That caller wins.
-    pub fn claim_pending_ui(&self, session: SessionId, request_id: &str) -> bool {
+    /// Take a pending UI request. Only the first caller gets it. That caller wins. The
+    /// caller can give the result to [`Hub::restore_pending_ui`].
+    pub fn claim_pending_ui(&self, session: SessionId, request_id: &str) -> Option<PendingUiClaim> {
         self.lock()
             .pending_ui
             .remove(&(session, request_id.to_owned()))
+            .map(|p| PendingUiClaim {
+                workspace: p.workspace,
+                request: p.request,
+            })
     }
 
-    /// Put a claimed request back, after a failed forward.
-    pub fn restore_pending_ui(&self, session: SessionId, request_id: &str) {
-        self.add_pending_ui(session, request_id);
+    /// Put a claimed request back, after a failed forward. A client that subscribed while
+    /// the request was claimed did not get it. Send it again to all subscribers of the
+    /// session. A client keeps one request for each ID, so a second copy does no harm.
+    pub fn restore_pending_ui(&self, session: SessionId, request_id: &str, claim: PendingUiClaim) {
+        let mut inner = self.lock();
+        let workspace = claim.workspace;
+        let request = claim.request.clone();
+        inner.pending_ui.insert(
+            (session, request_id.to_owned()),
+            PendingUi {
+                workspace: claim.workspace,
+                request: claim.request,
+            },
+        );
+        let topic = Topic::Session(session);
+        let limits = self.limits;
+        let mut dead = Vec::new();
+        for (id, conn) in inner.conns.iter_mut() {
+            if conn.subs.get(&topic) == Some(&workspace)
+                && !conn.deliver(
+                    ServerMsg::UiRequest {
+                        session_id: session,
+                        request: request.clone(),
+                    },
+                    limits,
+                )
+            {
+                dead.push(*id);
+            }
+        }
+        for id in dead {
+            tracing::warn!(conn = id, "closing a slow websocket client");
+            inner.conns.remove(&id);
+        }
     }
 
     /// Whether the session has a pending UI request.
     pub fn has_pending_ui(&self, session: SessionId) -> bool {
-        self.lock().pending_ui.iter().any(|(s, _)| *s == session)
+        self.lock().pending_ui.keys().any(|(s, _)| *s == session)
     }
 
     /// Take all pending UI requests of a session.
     pub fn take_session_pending_ui(&self, session: SessionId) -> Vec<String> {
         let mut inner = self.lock();
-        let ids: Vec<String> = inner
+        let mut ids: Vec<String> = inner
             .pending_ui
-            .iter()
+            .keys()
             .filter(|(s, _)| *s == session)
             .map(|(_, r)| r.clone())
             .collect();
+        ids.sort();
         for r in &ids {
             inner.pending_ui.remove(&(session, r.clone()));
         }
@@ -341,6 +536,7 @@ mod tests {
     fn event(seq: u64) -> ServerMsg {
         ServerMsg::SessionEvent {
             session_id: session(),
+            epoch: None,
             seq,
             event: json!({}),
         }
@@ -358,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn slow_client_is_removed_at_the_queue_limit() {
+    fn slow_client_gets_a_gap_and_no_more_events_until_it_resyncs() {
         let hub = Hub::new(HubLimits {
             queue: 2,
             resync_buffer: 10,
@@ -368,16 +564,112 @@ mod tests {
         let topic = Topic::Session(session());
         hub.subscribe(slow.id, topic, ws(WS_A));
         hub.subscribe(fast.id, topic, ws(WS_A));
-        for seq in 1..=3 {
+        for seq in 1..=4 {
             hub.publish(ws(WS_A), &[topic], &event(seq));
             // The fast client reads each message at once.
             fast.queued
                 .fetch_sub(seqs(&mut fast.rx).len(), Ordering::AcqRel);
         }
-        assert_eq!(hub.connection_count(), 1);
-        // The slow client got two messages and then its channel ended.
-        assert_eq!(seqs(&mut slow.rx), ["e1", "e2"]);
-        assert!(slow.rx.try_recv().is_err());
+        // The connection stays. The slow client got two events and one gap. The gap does not
+        // count against the limit, and the hub suppresses the events after it.
+        assert_eq!(hub.connection_count(), 2);
+        let got = seqs(&mut slow.rx);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(&got[..2], ["e1", "e2"]);
+        assert!(got[2].starts_with("Gap"), "{got:?}");
+        // The client reads, asks for a resync, and gets the replay and the live events again.
+        slow.queued.store(0, Ordering::Release);
+        assert!(hub.begin_resync(slow.id, session(), ws(WS_A)));
+        hub.publish(ws(WS_A), &[topic], &event(5));
+        hub.finish_resync(
+            slow.id,
+            session(),
+            vec![event(3), event(4)],
+            ServerMsg::ResyncResult {
+                session_id: session(),
+                status: ResyncStatus::Replayed,
+                last_seq: 4,
+                epoch: None,
+            },
+            None,
+            4,
+        );
+        assert_eq!(seqs(&mut slow.rx), ["e3", "e4", "result", "e5"]);
+    }
+
+    #[test]
+    fn a_runner_gap_reaches_each_subscriber_once() {
+        let hub = Hub::new(HubLimits::default());
+        let mut a = hub.register("u".to_owned());
+        let mut other = hub.register("u".to_owned());
+        let topic = Topic::Session(session());
+        hub.subscribe(a.id, topic, ws(WS_A));
+        hub.publish_gap(ws(WS_A), session());
+        hub.publish_gap(ws(WS_A), session());
+        hub.publish(ws(WS_A), &[topic], &event(9));
+        let got = seqs(&mut a.rx);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].starts_with("Gap"));
+        assert!(seqs(&mut other.rx).is_empty());
+        // A resync of the session opens the stream again.
+        assert!(hub.begin_resync(a.id, session(), ws(WS_A)));
+        hub.publish_gap_all();
+        let got = seqs(&mut a.rx);
+        assert_eq!(got.len(), 1, "{got:?}");
+    }
+
+    #[test]
+    fn buffered_events_of_a_new_epoch_are_not_duplicates() {
+        let hub = Hub::new(HubLimits::default());
+        let mut conn = hub.register("u".to_owned());
+        let topic = Topic::Session(session());
+        hub.subscribe(conn.id, topic, ws(WS_A));
+        assert!(hub.begin_resync(conn.id, session(), ws(WS_A)));
+        let in_epoch = |epoch: &str, seq| ServerMsg::SessionEvent {
+            session_id: session(),
+            epoch: Some(epoch.to_owned()),
+            seq,
+            event: json!({}),
+        };
+        hub.publish(ws(WS_A), &[topic], &in_epoch("a", 5));
+        hub.publish(ws(WS_A), &[topic], &in_epoch("b", 1));
+        hub.finish_resync(
+            conn.id,
+            session(),
+            Vec::new(),
+            ServerMsg::ResyncResult {
+                session_id: session(),
+                status: ResyncStatus::Gap,
+                last_seq: 9,
+                epoch: Some("a".to_owned()),
+            },
+            Some("a"),
+            9,
+        );
+        // The event of epoch a (seq 5 <= 9) is a duplicate. The event of epoch b is new.
+        assert_eq!(seqs(&mut conn.rx), ["result", "e1"]);
+    }
+
+    #[test]
+    fn a_new_subscription_gets_the_pending_ui_requests() {
+        let hub = Hub::new(HubLimits::default());
+        let mut conn = hub.register("u".to_owned());
+        let topic = Topic::Session(session());
+        assert!(hub.add_pending_ui(ws(WS_A), session(), "r1", json!({"id": "r1"})));
+        assert!(hub.add_pending_ui(ws(WS_A), session(), "r2", json!({"id": "r2"})));
+        // A request of another workspace never goes to this subscriber.
+        assert!(hub.add_pending_ui(ws(WS_B), session(), "r3", json!({"id": "r3"})));
+        hub.subscribe_with_pending(conn.id, topic, ws(WS_A));
+        let ids: Vec<String> = std::iter::from_fn(|| conn.rx.try_recv().ok())
+            .map(|m| match m {
+                ServerMsg::UiRequest { request, .. } => request["id"].as_str().unwrap().to_owned(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(ids, ["r1", "r2"]);
+        // The subscription is active.
+        hub.publish(ws(WS_A), &[topic], &event(1));
+        assert_eq!(seqs(&mut conn.rx), ["e1"]);
     }
 
     #[test]
@@ -415,7 +707,9 @@ mod tests {
                 session_id: session(),
                 status: ResyncStatus::Replayed,
                 last_seq: 4,
+                epoch: None,
             },
+            None,
             4,
         );
         assert_eq!(seqs(&mut conn.rx), ["e2", "e3", "e4", "result", "e5"]);
@@ -455,7 +749,9 @@ mod tests {
                 session_id: session(),
                 status: ResyncStatus::Replayed,
                 last_seq: 1,
+                epoch: None,
             },
+            None,
             1,
         );
         assert!(seqs(&mut conn.rx).is_empty());
@@ -478,7 +774,9 @@ mod tests {
                         session_id: session(),
                         status: ResyncStatus::Replayed,
                         last_seq: 3,
+                        epoch: None,
                     },
+                    None,
                     3,
                 );
             }
@@ -488,14 +786,31 @@ mod tests {
     }
 
     #[test]
+    fn a_restored_request_reaches_a_client_that_subscribed_during_the_claim() {
+        let hub = Hub::new(HubLimits::default());
+        let mut conn = hub.register("u".to_owned());
+        let topic = Topic::Session(session());
+        assert!(hub.add_pending_ui(ws(WS_A), session(), "r1", json!({"id": "r1"})));
+        let claim = hub.claim_pending_ui(session(), "r1").unwrap();
+        // The client subscribes while the answer is on its way. It gets no request now.
+        hub.subscribe_with_pending(conn.id, topic, ws(WS_A));
+        assert!(seqs(&mut conn.rx).is_empty());
+        // The forward fails. The request is open again, and the client must see it.
+        hub.restore_pending_ui(session(), "r1", claim);
+        let got = conn.rx.try_recv().expect("the request comes again");
+        assert!(matches!(got, ServerMsg::UiRequest { request, .. } if request["id"] == "r1"));
+    }
+
+    #[test]
     fn pending_ui_requests_have_one_winner() {
         let hub = Hub::new(HubLimits::default());
-        assert!(hub.add_pending_ui(session(), "r1"));
-        assert!(!hub.add_pending_ui(session(), "r1"));
+        let body = json!({"id": "r1"});
+        assert!(hub.add_pending_ui(ws(WS_A), session(), "r1", body.clone()));
+        assert!(!hub.add_pending_ui(ws(WS_A), session(), "r1", body));
         assert!(hub.has_pending_ui(session()));
-        assert!(hub.claim_pending_ui(session(), "r1"));
-        assert!(!hub.claim_pending_ui(session(), "r1"));
-        hub.restore_pending_ui(session(), "r1");
+        let claim = hub.claim_pending_ui(session(), "r1").expect("first claim");
+        assert!(hub.claim_pending_ui(session(), "r1").is_none());
+        hub.restore_pending_ui(session(), "r1", claim);
         assert_eq!(hub.take_session_pending_ui(session()), ["r1"]);
         assert!(!hub.has_pending_ui(session()));
     }

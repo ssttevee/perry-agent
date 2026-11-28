@@ -130,6 +130,9 @@ pub enum ClientEvent {
     /// One pi event. `replay` is true when it comes from a resync.
     SessionEvent {
         session_id: SessionId,
+        /// The epoch of the stream. `seq` is only valid inside one epoch. The client
+        /// resets its tracked `seq` when the epoch changes.
+        epoch: Option<String>,
         seq: u64,
         event: Value,
         replay: bool,
@@ -140,6 +143,7 @@ pub enum ClientEvent {
         status: SessionStatus,
         process_alive: bool,
         last_seq: u64,
+        epoch: Option<String>,
     },
     /// Raw pi `extension_ui_request`.
     UiRequest {
@@ -151,6 +155,7 @@ pub enum ClientEvent {
     Gap {
         session_id: SessionId,
         last_seq: u64,
+        epoch: Option<String>,
     },
     /// The runner does not know the session. Send `start_session` again.
     SessionUnknown { session_id: SessionId },
@@ -173,18 +178,25 @@ pub struct StartSession {
 pub struct SessionStarted {
     pub pi_session_id: Option<String>,
     pub pi_session_file: Option<String>,
+    /// The epoch of the session event stream, if the runner sent it.
+    pub epoch: Option<String>,
+    /// The newest `seq` of the session when the runner answered.
+    pub last_seq: Option<u64>,
 }
 
 /// The answer to `resync`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResyncOutcome {
     pub status: ResyncStatus,
     pub last_seq: u64,
+    pub epoch: Option<String>,
 }
 
 #[derive(Debug, Default)]
 struct Track {
     last_seq: u64,
+    /// The epoch of `last_seq`. `None` until the runner tells it.
+    epoch: Option<String>,
     /// The `id` of the resync that runs for this session.
     resync: Option<RequestId>,
 }
@@ -199,6 +211,35 @@ pub struct Replayed {
     pub events: Vec<(u64, Value)>,
     pub status: ResyncStatus,
     pub last_seq: u64,
+    pub epoch: Option<String>,
+}
+
+/// The position of the event stream just before a command ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watermark {
+    pub epoch: Option<String>,
+    pub last_seq: Option<u64>,
+}
+
+impl Track {
+    /// Learn the epoch of an incoming message. Return true when it is a new epoch: the
+    /// numbers start again, so the tracked `seq` and the running resync are void.
+    fn observe_epoch(&mut self, epoch: &Option<String>) -> bool {
+        let Some(new) = epoch else { return false };
+        match &self.epoch {
+            None => {
+                self.epoch = Some(new.clone());
+                false
+            }
+            Some(old) if old == new => false,
+            Some(_) => {
+                self.epoch = Some(new.clone());
+                self.last_seq = 0;
+                self.resync = None;
+                true
+            }
+        }
+    }
 }
 
 enum Cmd {
@@ -313,10 +354,27 @@ impl RunnerClient {
     /// After each reconnect the client resyncs tracked sessions from this `seq`.
     /// The client also tracks each session that it starts or sees events of.
     pub fn track_session(&self, session_id: SessionId, last_seq: u64) {
+        self.track_session_in(session_id, last_seq, None);
+    }
+
+    /// Like [`track_session`](Self::track_session). `epoch` is the epoch that `last_seq`
+    /// belongs to. With `Some`, a later event of another epoch resets the tracked `seq`.
+    pub fn track_session_in(&self, session_id: SessionId, last_seq: u64, epoch: Option<String>) {
         let mut tracked = self.shared.tracked.lock().expect("tracked lock");
         let t = tracked.entry(session_id).or_default();
+        t.epoch = epoch;
         t.last_seq = last_seq;
         t.resync = None;
+    }
+
+    /// The epoch of the tracked session, if the client knows it.
+    pub fn tracked_epoch(&self, session_id: SessionId) -> Option<String> {
+        self.shared
+            .tracked
+            .lock()
+            .expect("tracked lock")
+            .get(&session_id)
+            .and_then(|t| t.epoch.clone())
     }
 
     /// Stop tracking a session (for example after the archive).
@@ -396,6 +454,8 @@ impl RunnerClient {
             RunnerToServer::SessionStarted {
                 pi_session_id,
                 pi_session_file,
+                epoch,
+                last_seq,
                 ..
             } => {
                 self.shared
@@ -403,10 +463,13 @@ impl RunnerClient {
                     .lock()
                     .expect("tracked lock")
                     .entry(session_id)
-                    .or_default();
+                    .or_default()
+                    .observe_epoch(&epoch);
                 Ok(SessionStarted {
                     pi_session_id,
                     pi_session_file,
+                    epoch,
+                    last_seq,
                 })
             }
             _ => Err(ClientError::UnexpectedResponse),
@@ -427,6 +490,17 @@ impl RunnerClient {
 
     /// Send a pi RPC command. Returns the raw pi response record.
     pub async fn rpc(&self, session_id: SessionId, command: Value) -> Result<Value, ClientError> {
+        Ok(self.rpc_marked(session_id, command).await?.0)
+    }
+
+    /// Like [`rpc`](Self::rpc). Also returns the position of the event stream just before the
+    /// runner sent the command (`None` fields for an older runner). Live events continue
+    /// after it. The response can already include some of them.
+    pub async fn rpc_marked(
+        &self,
+        session_id: SessionId,
+        command: Value,
+    ) -> Result<(Value, Watermark), ClientError> {
         let r = self
             .request(
                 |id| ServerToRunner::Rpc {
@@ -439,9 +513,29 @@ impl RunnerClient {
             )
             .await?;
         match r {
-            RunnerToServer::RpcResult { response, .. } => Ok(response),
+            RunnerToServer::RpcResult {
+                response,
+                epoch,
+                last_seq,
+                ..
+            } => Ok((response, Watermark { epoch, last_seq })),
             _ => Err(ClientError::UnexpectedResponse),
         }
+    }
+
+    /// Remove a session in the runner: stop its process and drop its events. A session that
+    /// the runner does not know is a success. The client stops to track the session.
+    pub async fn remove_session(&self, session_id: SessionId) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::RemoveSession { id, session_id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        expect_ack(r)?;
+        self.untrack_session(session_id);
+        Ok(())
     }
 
     /// Answer an extension UI request.
@@ -480,6 +574,7 @@ impl RunnerClient {
                     id,
                     session_id,
                     since_seq,
+                    epoch: self.tracked_epoch(session_id),
                 },
                 self.config.request_timeout,
                 Some((session_id, since_seq)),
@@ -487,13 +582,23 @@ impl RunnerClient {
             .await?;
         match r {
             RunnerToServer::ResyncResult {
-                status, last_seq, ..
-            } => Ok(ResyncOutcome { status, last_seq }),
+                status,
+                last_seq,
+                epoch,
+                ..
+            } => Ok(ResyncOutcome {
+                status,
+                last_seq,
+                epoch,
+            }),
             _ => Err(ClientError::UnexpectedResponse),
         }
     }
 
     /// Ask for the events after `since_seq` and return them with the result.
+    ///
+    /// `epoch` is the epoch that `since_seq` belongs to. The runner answers `Gap` when it has
+    /// another epoch. `None` means unknown: the runner trusts `since_seq`.
     ///
     /// Unlike [`resync`](Self::resync), this call does not use the event channel and it does
     /// not change the tracked `seq` of the session. The events are the answer to this one
@@ -503,6 +608,7 @@ impl RunnerClient {
         &self,
         session_id: SessionId,
         since_seq: u64,
+        epoch: Option<String>,
     ) -> Result<Replayed, ClientError> {
         let id = RequestId(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
         let (reply, rx) = oneshot::channel();
@@ -510,6 +616,7 @@ impl RunnerClient {
             id,
             session_id,
             since_seq,
+            epoch,
         };
         self.cmds
             .send(Cmd::Replay { id, msg, reply })
@@ -822,12 +929,14 @@ impl Conn<'_> {
             id,
             session_id,
             since_seq: track.last_seq,
+            epoch: track.epoch.clone(),
         });
     }
 
     fn on_session_event(
         &mut self,
         session_id: SessionId,
+        epoch: Option<String>,
         seq: u64,
         event: Value,
         replay_of: Option<RequestId>,
@@ -843,11 +952,18 @@ impl Conn<'_> {
         let track = tracked.entry(session_id).or_default();
         let replay = replay_of.is_some();
         if replay {
-            // A replay counts only while its resync runs.
+            // A replay counts only while its resync runs. Check this before the epoch: a
+            // late replay of an old epoch must not reset the tracking of the new epoch.
             if track.resync != replay_of {
                 return;
             }
-        } else if track.resync.is_some() {
+            track.observe_epoch(&epoch);
+        } else {
+            // A new epoch resets the tracked `seq` and the running resync. This is not a
+            // guess from the numbers.
+            track.observe_epoch(&epoch);
+        }
+        if !replay && track.resync.is_some() {
             // The replay covers this event.
             return;
         }
@@ -857,6 +973,7 @@ impl Conn<'_> {
         if seq == track.last_seq + 1 {
             let delivered = self.emit(ClientEvent::SessionEvent {
                 session_id,
+                epoch,
                 seq,
                 event,
                 replay,
@@ -888,28 +1005,34 @@ impl Conn<'_> {
             RunnerToServer::HelloAck { .. } => {}
             RunnerToServer::SessionEvent {
                 session_id,
+                epoch,
                 seq,
                 event,
                 replay_of,
-            } => self.on_session_event(session_id, seq, event, replay_of),
+            } => self.on_session_event(session_id, epoch, seq, event, replay_of),
             RunnerToServer::SessionState {
                 session_id,
                 status,
                 process_alive,
                 last_seq,
+                epoch,
             } => {
                 self.emit_control(ClientEvent::SessionState {
                     session_id,
                     status,
                     process_alive,
                     last_seq,
+                    epoch: epoch.clone(),
                 });
                 // A state with a newer `last_seq` than we have shows lost events
                 // (the runner receiver lagged). Ask for them.
                 let shared = self.shared;
                 let mut tracked = shared.tracked.lock().expect("tracked lock");
                 if let Some(track) = tracked.get_mut(&session_id)
-                    && track.resync.is_none()
+                    && {
+                        track.observe_epoch(&epoch);
+                        track.resync.is_none()
+                    }
                     && last_seq > track.last_seq
                 {
                     if self.events.capacity() > 0 && self.backlog.is_empty() {
@@ -933,6 +1056,7 @@ impl Conn<'_> {
                 session_id,
                 status,
                 last_seq,
+                epoch,
             } => {
                 if matches!(self.pending.get(&id), Some(Pending::Replay(..))) {
                     if let Some(Pending::Replay(reply, mut events)) = self.pending.remove(&id) {
@@ -942,6 +1066,7 @@ impl Conn<'_> {
                             events,
                             status,
                             last_seq,
+                            epoch,
                         }));
                     }
                     return;
@@ -954,11 +1079,19 @@ impl Conn<'_> {
                     {
                         t.resync = None;
                         if status == ResyncStatus::Gap {
+                            // The runner buffer cannot serve us. Follow from its newest
+                            // event, in its epoch.
                             t.last_seq = last_seq;
-                        } else if last_seq > t.last_seq {
-                            // The channel was full and some replayed events were
-                            // dropped. Ask again when there is room.
-                            self.dirty.insert(session_id);
+                            if epoch.is_some() {
+                                t.epoch.clone_from(&epoch);
+                            }
+                        } else {
+                            t.observe_epoch(&epoch);
+                            if last_seq > t.last_seq {
+                                // The channel was full and some replayed events were
+                                // dropped. Ask again when there is room.
+                                self.dirty.insert(session_id);
+                            }
                         }
                     }
                 }
@@ -966,6 +1099,7 @@ impl Conn<'_> {
                     self.emit_control(ClientEvent::Gap {
                         session_id,
                         last_seq,
+                        epoch: epoch.clone(),
                     });
                 }
                 self.resolve(
@@ -975,6 +1109,7 @@ impl Conn<'_> {
                         session_id,
                         status,
                         last_seq,
+                        epoch,
                     }),
                 );
             }
@@ -1002,6 +1137,7 @@ impl Conn<'_> {
                             .get_mut(&session_id)
                         {
                             t.last_seq = 0;
+                            t.epoch = None;
                             t.resync = None;
                         }
                         self.emit_control(ClientEvent::SessionUnknown { session_id });

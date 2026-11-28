@@ -390,6 +390,7 @@ async fn acceptance_flow_with_websocket() {
 
     // A live event reaches the subscriber.
     h.runner.emit(RunnerEvent::SessionEvent {
+        epoch: None,
         workspace_id: wid(&ws),
         session_id: sid(&s),
         seq: 1,
@@ -398,6 +399,7 @@ async fn acceptance_flow_with_websocket() {
     assert_eq!(
         carol_ws.next().await,
         ServerMsg::SessionEvent {
+            epoch: None,
             session_id: sid(&s),
             seq: 1,
             event: json!({"type": "agent_start"})
@@ -934,7 +936,11 @@ async fn session_operations() {
     assert!(v["archived_at"].is_string());
     assert!(v["worktree"]["removed_at"].is_string());
     let calls = h.runner.calls();
-    assert!(calls.iter().any(|c| matches!(c, Call::StopSession { .. })));
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, Call::RemoveSession { .. }))
+    );
     assert!(calls.iter().any(|c| matches!(
         c,
         Call::Git {
@@ -1228,6 +1234,7 @@ async fn removed_member_stops_getting_events() {
     let mut b = h.ws(&bob).await;
     b.subscribe(&[&format!("session:{s}")]).await;
     let event = |seq| RunnerEvent::SessionEvent {
+        epoch: None,
         workspace_id: wid(&ws),
         session_id: sid(&s),
         seq,
@@ -1269,6 +1276,7 @@ async fn events_of_a_wrong_workspace_are_not_delivered() {
     a.subscribe(&[&format!("session:{s1}")]).await;
     // The runner of workspace two claims an event and a UI request for a session of workspace one.
     h.runner.emit(RunnerEvent::SessionEvent {
+        epoch: None,
         workspace_id: wid(&ws2),
         session_id: sid(&s1),
         seq: 1,
@@ -1307,6 +1315,7 @@ async fn resync_orders_replay_before_live_events() {
     a.subscribe(&[&format!("session:{s}")]).await;
 
     h.runner.set_resync(ResyncOutcome {
+        epoch: None,
         events: (2..=4)
             .map(|seq| ReplayedEvent {
                 seq,
@@ -1318,6 +1327,7 @@ async fn resync_orders_replay_before_live_events() {
     });
     h.runner.set_resync_delay(Duration::from_millis(300));
     a.send(ClientMsg::Resync {
+        epoch: None,
         session_id: sid(&s),
         last_seq: 1,
     })
@@ -1334,6 +1344,7 @@ async fn resync_orders_replay_before_live_events() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let live = |seq| RunnerEvent::SessionEvent {
+        epoch: None,
         workspace_id: wid(&ws),
         session_id: sid(&s),
         seq,
@@ -1385,11 +1396,13 @@ async fn resync_gap_and_runner_error() {
         .to_owned();
     let mut a = h.ws(&alice).await;
     h.runner.set_resync(ResyncOutcome {
+        epoch: None,
         events: vec![],
         status: ResyncStatus::Gap,
         last_seq: 900,
     });
     a.send(ClientMsg::Resync {
+        epoch: None,
         session_id: sid(&s),
         last_seq: 3,
     })
@@ -1397,6 +1410,7 @@ async fn resync_gap_and_runner_error() {
     assert_eq!(
         a.next().await,
         ServerMsg::ResyncResult {
+            epoch: None,
             session_id: sid(&s),
             status: ResyncStatus::Gap,
             last_seq: 900
@@ -1405,6 +1419,7 @@ async fn resync_gap_and_runner_error() {
 
     h.runner.set_unavailable(true);
     a.send(ClientMsg::Resync {
+        epoch: None,
         session_id: sid(&s),
         last_seq: 3,
     })
@@ -1455,10 +1470,20 @@ async fn ui_response_forward_failure_keeps_the_request_open() {
         session_id: sid(&s),
         request: json!({"id": "r10"}),
     });
-    let mut got_request = false;
-    while !got_request {
-        got_request = matches!(a.next().await, ServerMsg::UiRequest { .. });
+    // The failed forward sent r9 again to the subscribers (a client that subscribed during
+    // the forward must see it). Skip that copy and the ui_resolved of r9.
+    let mut saw_restore = false;
+    loop {
+        match a.next().await {
+            ServerMsg::UiRequest { request, .. } if request["id"] == "r9" => saw_restore = true,
+            ServerMsg::UiRequest { request, .. } if request["id"] == "r10" => break,
+            _ => {}
+        }
     }
+    assert!(
+        saw_restore,
+        "the restored request must go to the subscribers"
+    );
     h.runner.emit(RunnerEvent::SessionState {
         workspace_id: wid(&ws),
         session_id: sid(&s),
@@ -1475,7 +1500,7 @@ async fn ui_response_forward_failure_keeps_the_request_open() {
 }
 
 #[tokio::test]
-async fn slow_client_is_disconnected() {
+async fn slow_client_gets_a_gap_instead_of_a_flood() {
     let mut h = harness_with(ApiConfig {
         ws_queue: 3,
         ws_resync_buffer: 10,
@@ -1493,28 +1518,224 @@ async fn slow_client_is_disconnected() {
         .to_owned();
     let mut a = h.ws(&alice).await;
     a.subscribe(&[&format!("session:{s}")]).await;
-    // Flood faster than the socket can drain. The server must drop the client, not grow without limit.
+    let event = |seq: u64| RunnerEvent::SessionEvent {
+        epoch: Some("e1".to_owned()),
+        workspace_id: wid(&ws),
+        session_id: sid(&s),
+        seq,
+        event: json!({"pad": "x".repeat(2000)}),
+    };
+    // Flood faster than the socket can drain. The server must not grow without limit.
     for seq in 1..=2000u64 {
-        h.runner.emit(RunnerEvent::SessionEvent {
-            workspace_id: wid(&ws),
-            session_id: sid(&s),
-            seq,
-            event: json!({"pad": "x".repeat(2000)}),
-        });
+        h.runner.emit(event(seq));
     }
-    // The client ends (a close frame or an end of stream) without reading all 2000 messages.
-    let mut count = 0;
-    let closed = tokio::time::timeout(Duration::from_secs(5), async {
-        while let Some(Ok(frame)) = a.0.next().await {
-            if matches!(frame, Message::Close(_)) {
-                return;
+    // The client gets some events, then one `gap`, and then no more events of the session.
+    let mut events = 0;
+    loop {
+        match a.next().await {
+            ServerMsg::SessionEvent { .. } => events += 1,
+            ServerMsg::Gap { session_id } => {
+                assert_eq!(session_id, sid(&s));
+                break;
             }
-            count += 1;
+            other => panic!("unexpected {other:?}"),
         }
+    }
+    assert!(events < 2000, "got {events} events");
+    assert!(
+        a.quiet().await,
+        "the server must not send more events before a resync"
+    );
+    // The client resyncs. The stream opens again.
+    h.runner.set_resync(ResyncOutcome {
+        epoch: Some("e1".to_owned()),
+        events: Vec::new(),
+        status: ResyncStatus::Replayed,
+        last_seq: 2000,
+    });
+    a.send(ClientMsg::Resync {
+        epoch: Some("e1".to_owned()),
+        session_id: sid(&s),
+        last_seq: events,
     })
     .await;
-    assert!(closed.is_ok(), "the connection did not close");
-    assert!(count < 2000, "got {count} messages");
+    loop {
+        if let ServerMsg::ResyncResult { epoch, .. } = a.next().await {
+            assert_eq!(epoch.as_deref(), Some("e1"));
+            break;
+        }
+    }
+    h.runner.emit(event(2001));
+    assert!(matches!(
+        a.next().await,
+        ServerMsg::SessionEvent { seq: 2001, .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_runner_gap_goes_to_the_subscribers_of_the_session() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "checkout"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut a = h.ws(&alice).await;
+    a.subscribe(&[&format!("session:{s}")]).await;
+    let mut other = h.ws(&alice).await;
+    other.subscribe(&[&format!("workspace:{ws}")]).await;
+    h.runner.emit(RunnerEvent::Gap {
+        workspace_id: wid(&ws),
+        session_id: sid(&s),
+    });
+    assert!(matches!(a.next().await, ServerMsg::Gap { session_id } if session_id == sid(&s)));
+    assert!(other.quiet().await);
+}
+
+#[tokio::test]
+async fn events_and_resync_carry_the_epoch() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "checkout"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut a = h.ws(&alice).await;
+    a.subscribe(&[&format!("session:{s}")]).await;
+    h.runner.emit(RunnerEvent::SessionEvent {
+        epoch: Some("e2".to_owned()),
+        workspace_id: wid(&ws),
+        session_id: sid(&s),
+        seq: 1,
+        event: json!({}),
+    });
+    assert!(matches!(
+        a.next().await,
+        ServerMsg::SessionEvent { epoch: Some(e), seq: 1, .. } if e == "e2"
+    ));
+    // The resync request passes its epoch to the runner.
+    a.send(ClientMsg::Resync {
+        epoch: Some("e1".to_owned()),
+        session_id: sid(&s),
+        last_seq: 7,
+    })
+    .await;
+    assert!(matches!(a.next().await, ServerMsg::ResyncResult { .. }));
+    assert!(h.runner.calls().iter().any(|c| matches!(
+        c,
+        Call::Resync { since_seq: 7, epoch: Some(e), .. } if e == "e1"
+    )));
+}
+
+#[tokio::test]
+async fn entries_carry_the_epoch_and_the_watermark() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "checkout"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    h.runner.set_watermark(Some("e1"), Some(12));
+    let (st, v) = h.get(&alice, &format!("/sessions/{s}/entries")).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["epoch"], "e1");
+    assert_eq!(v["last_seq"], 12);
+}
+
+#[tokio::test]
+async fn a_new_subscription_gets_the_open_ui_requests_once() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "checkout"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A request arrives while nobody watches.
+    h.runner.emit(RunnerEvent::UiRequest {
+        workspace_id: wid(&ws),
+        session_id: sid(&s),
+        request: json!({"id": "r1", "method": "confirm", "title": "ok?"}),
+    });
+    // The pump needs a moment to record it.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut a = h.ws(&alice).await;
+    a.send(ClientMsg::Subscribe {
+        topics: vec![format!("session:{s}").parse().unwrap()],
+    })
+    .await;
+    match a.next().await {
+        ServerMsg::UiRequest {
+            session_id,
+            request,
+        } => {
+            assert_eq!(session_id, sid(&s));
+            assert_eq!(request["id"], "r1");
+            assert_eq!(request["title"], "ok?");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(a.quiet().await);
+    // A subscriber of another workspace topic gets nothing, and a resolved request is gone.
+    let (st, _) = h
+        .post(
+            &alice,
+            &format!("/sessions/{s}/ui-response"),
+            json!({"request_id": "r1", "confirmed": true}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let mut b = h.ws(&alice).await;
+    b.send(ClientMsg::Subscribe {
+        topics: vec![format!("session:{s}").parse().unwrap()],
+    })
+    .await;
+    assert!(b.quiet().await);
+}
+
+#[tokio::test]
+async fn delete_removes_the_session_in_the_runner_too() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "checkout"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The runner is down at the archive. The archive goes on.
+    h.runner
+        .fail_next_remove(RunnerError::Unavailable("down".into()));
+    let (st, v) = h
+        .patch(&alice, &format!("/sessions/{s}"), json!({"archived": true}))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, _) = h.delete(&alice, &format!("/sessions/{s}")).await;
+    assert_eq!(st, StatusCode::OK);
+    let removes = h
+        .runner
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, Call::RemoveSession { .. }))
+        .count();
+    assert_eq!(removes, 2, "archive and delete both ask the runner");
 }
 
 #[tokio::test]
@@ -1592,7 +1813,7 @@ async fn archive_stops_when_the_process_cannot_be_stopped() {
         .as_str()
         .unwrap()
         .to_owned();
-    h.runner.fail_next_stop(RunnerError::Timeout);
+    h.runner.fail_next_remove(RunnerError::Timeout);
     let (st, v) = h
         .patch(&alice, &format!("/sessions/{s}"), json!({"archived": true}))
         .await;
@@ -1630,6 +1851,7 @@ async fn second_resync_is_refused_and_a_revoked_resync_delivers_nothing() {
         .to_owned();
     let mut b = h.ws(&bob).await;
     h.runner.set_resync(ResyncOutcome {
+        epoch: None,
         events: vec![ReplayedEvent {
             seq: 1,
             event: json!({"secret": true}),
@@ -1639,11 +1861,13 @@ async fn second_resync_is_refused_and_a_revoked_resync_delivers_nothing() {
     });
     h.runner.set_resync_delay(Duration::from_millis(400));
     b.send(ClientMsg::Resync {
+        epoch: None,
         session_id: sid(&s),
         last_seq: 0,
     })
     .await;
     b.send(ClientMsg::Resync {
+        epoch: None,
         session_id: sid(&s),
         last_seq: 0,
     })

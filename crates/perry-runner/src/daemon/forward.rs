@@ -25,7 +25,12 @@ use crate::supervisor::SESSION_STOPPED_EVENT;
 #[derive(Debug)]
 pub enum Ctrl {
     /// Run a resync.
-    Resync { id: RequestId, since_seq: u64 },
+    Resync {
+        id: RequestId,
+        since_seq: u64,
+        /// The epoch that the caller knows. `None` means unknown: the runner trusts `since_seq`.
+        epoch: Option<String>,
+    },
     /// Compute the session state again (for example after a UI answer).
     Refresh,
 }
@@ -55,6 +60,8 @@ struct Forwarder {
     out: mpsc::Sender<RunnerToServer>,
     session_id: SessionId,
     key: String,
+    /// The epoch of the session entry that this forwarder follows.
+    epoch: Option<String>,
     last_sent: u64,
     last_state: Option<(SessionStatus, bool)>,
     /// The agent runs a prompt. Derived from the events, in order.
@@ -79,6 +86,7 @@ pub fn spawn(
         out,
         key: session_id.to_string(),
         session_id,
+        epoch: None,
         last_sent: 0,
         last_state: None,
         busy: false,
@@ -87,6 +95,7 @@ pub fn spawn(
     };
     // Subscribe before the task starts, so that no event is missed.
     let sup = &f.state.supervisor;
+    f.epoch = sup.epoch(&f.key).ok();
     let subscribed = match start {
         Start::FromBeginning => sup
             .subscribe_since(&f.key, 0)
@@ -152,8 +161,8 @@ impl Forwarder {
                     Some(Ctrl::Refresh) => {
                         if !self.refresh_state(None).await { return; }
                     }
-                    Some(Ctrl::Resync { id, since_seq }) => {
-                        match self.resync(id, since_seq).await {
+                    Some(Ctrl::Resync { id, since_seq, epoch }) => {
+                        match self.resync(id, since_seq, epoch).await {
                             Some(new_rx) => rx = new_rx,
                             None => return,
                         }
@@ -199,6 +208,7 @@ impl Forwarder {
         let seq = e.seq;
         let msg = RunnerToServer::SessionEvent {
             session_id: self.session_id,
+            epoch: self.epoch.clone(),
             seq,
             event: e.event,
             replay_of: None,
@@ -249,6 +259,7 @@ impl Forwarder {
             status,
             process_alive: alive,
             last_seq,
+            epoch: self.epoch.clone(),
         })
         .await
     }
@@ -293,14 +304,27 @@ impl Forwarder {
         &mut self,
         id: RequestId,
         since_seq: u64,
+        epoch: Option<String>,
     ) -> Option<broadcast::Receiver<SeqEvent>> {
         let sup = &self.state.supervisor;
-        match sup.subscribe_since(&self.key, since_seq) {
+        // The numbers of another epoch mean nothing here. Treat that as a lost buffer.
+        let foreign = matches!((&epoch, &self.epoch), (Some(a), Some(b)) if a != b);
+        let subscribed = if foreign {
+            Err(Error::Gap(crate::error::Gap {
+                requested: since_seq,
+                oldest: 0,
+                last: sup.watermark(&self.key).map_or(0, |(_, s)| s),
+            }))
+        } else {
+            sup.subscribe_since(&self.key, since_seq)
+        };
+        match subscribed {
             Ok((replay, rx)) => {
                 let last = replay.last().map_or(since_seq, |e| e.seq);
                 for e in replay {
                     let msg = RunnerToServer::SessionEvent {
                         session_id: self.session_id,
+                        epoch: self.epoch.clone(),
                         seq: e.seq,
                         event: e.event,
                         replay_of: Some(id),
@@ -315,6 +339,7 @@ impl Forwarder {
                     session_id: self.session_id,
                     status: ResyncStatus::Replayed,
                     last_seq: last,
+                    epoch: self.epoch.clone(),
                 };
                 self.send(msg).await.then_some(rx)
             }
@@ -330,6 +355,7 @@ impl Forwarder {
                     session_id: self.session_id,
                     status: ResyncStatus::Gap,
                     last_seq: last,
+                    epoch: self.epoch.clone(),
                 };
                 self.send(msg).await.then_some(rx)
             }

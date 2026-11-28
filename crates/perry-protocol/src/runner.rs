@@ -60,10 +60,22 @@ pub enum ServerToRunner {
     },
     /// Replay the events after `since_seq`. The runner sends them as `session_event` messages
     /// with `replay_of` set. Response: `resync_result`, after the replayed events.
+    ///
+    /// `epoch` is the epoch that the caller knows. When it differs from the epoch of the
+    /// session in the runner, the `seq` numbers do not match. The runner then answers with
+    /// `gap` and does not replay events.
     Resync {
         id: RequestId,
         session_id: SessionId,
         since_seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
+    },
+    /// Forget a session: stop its process and drop its event buffer. Response: `ack`.
+    /// An unknown session is not an error. The runner answers `ack` too.
+    RemoveSession {
+        id: RequestId,
+        session_id: SessionId,
     },
     /// Run a git operation. Response: `git_result`.
     Git { id: RequestId, op: GitOp },
@@ -103,19 +115,38 @@ pub enum RunnerToServer {
         session_id: SessionId,
         pi_session_id: Option<String>,
         pi_session_file: Option<String>,
+        /// The epoch of the session event stream (see `session_event`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
+        /// The newest `seq` of the session at this time (0 for none).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_seq: Option<u64>,
     },
     /// The raw pi response to an `rpc` command.
+    ///
+    /// `epoch` and `last_seq` are the position of the event stream just before the runner
+    /// sent the command. Events after `last_seq` can already be in the response.
     RpcResult {
         id: RequestId,
         session_id: SessionId,
         response: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_seq: Option<u64>,
     },
     /// Not a response. One pi event with its session sequence number.
     ///
     /// `replay_of` is set when the runner sends the event as part of a `resync`.
     /// It holds the `id` of that `resync` request. Live events do not have it.
+    ///
+    /// `epoch` names the event stream. `seq` is only valid inside one epoch. The runner makes
+    /// a new epoch when it creates a session again (a new runner process, or a session that
+    /// was removed). A new epoch starts at `seq` 1.
     SessionEvent {
         session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
         seq: u64,
         event: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,6 +160,8 @@ pub enum RunnerToServer {
         process_alive: bool,
         /// Newest `seq` in the ring buffer.
         last_seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
     },
     /// Not a response. Raw pi `extension_ui_request`.
     UiRequest {
@@ -141,6 +174,8 @@ pub enum RunnerToServer {
         session_id: SessionId,
         status: crate::client_ws::ResyncStatus,
         last_seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
     },
     GitResult {
         id: RequestId,

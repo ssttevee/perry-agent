@@ -219,8 +219,17 @@ fn client_msg_all_variants() {
         ClientMsg::Resync {
             session_id: session(),
             last_seq: 41,
+            epoch: None,
         },
         json!({"type": "resync", "session_id": SESSION, "last_seq": 41}),
+    );
+    check(
+        ClientMsg::Resync {
+            session_id: session(),
+            last_seq: 41,
+            epoch: Some("e1".into()),
+        },
+        json!({"type": "resync", "session_id": SESSION, "last_seq": 41, "epoch": "e1"}),
     );
     check(ClientMsg::Ping, json!({"type": "ping"}));
 }
@@ -231,10 +240,26 @@ fn server_msg_all_variants() {
     check(
         ServerMsg::SessionEvent {
             session_id: session(),
+            epoch: None,
             seq: 7,
             event: event.clone(),
         },
         json!({"type": "session_event", "session_id": SESSION, "seq": 7, "event": event}),
+    );
+    check(
+        ServerMsg::SessionEvent {
+            session_id: session(),
+            epoch: Some("e1".into()),
+            seq: 7,
+            event: event.clone(),
+        },
+        json!({"type": "session_event", "session_id": SESSION, "epoch": "e1", "seq": 7, "event": event}),
+    );
+    check(
+        ServerMsg::Gap {
+            session_id: session(),
+        },
+        json!({"type": "gap", "session_id": SESSION}),
     );
     check(
         ServerMsg::SessionUpdated {
@@ -272,8 +297,9 @@ fn server_msg_all_variants() {
             session_id: session(),
             status: ResyncStatus::Gap,
             last_seq: 90,
+            epoch: Some("e1".into()),
         },
-        json!({"type": "resync_result", "session_id": SESSION, "status": "gap", "last_seq": 90}),
+        json!({"type": "resync_result", "session_id": SESSION, "status": "gap", "last_seq": 90, "epoch": "e1"}),
     );
     check(
         ServerMsg::Error {
@@ -359,8 +385,25 @@ fn server_to_runner_all_variants() {
             id: RequestId(6),
             session_id: session(),
             since_seq: 12,
+            epoch: Some("e1".into()),
+        },
+        json!({"type": "resync", "id": 6, "session_id": SESSION, "since_seq": 12, "epoch": "e1"}),
+    );
+    check(
+        ServerToRunner::Resync {
+            id: RequestId(6),
+            session_id: session(),
+            since_seq: 12,
+            epoch: None,
         },
         json!({"type": "resync", "id": 6, "session_id": SESSION, "since_seq": 12}),
+    );
+    check(
+        ServerToRunner::RemoveSession {
+            id: RequestId(11),
+            session_id: session(),
+        },
+        json!({"type": "remove_session", "id": 11, "session_id": SESSION}),
     );
     check(
         ServerToRunner::Git {
@@ -441,31 +484,39 @@ fn runner_to_server_all_variants() {
             session_id: session(),
             pi_session_id: Some("pi-1".into()),
             pi_session_file: Some("/ws/sessions/a.jsonl".into()),
+            epoch: Some("e1".into()),
+            last_seq: Some(0),
         },
         json!({"type": "session_started", "id": 1, "session_id": SESSION,
-               "pi_session_id": "pi-1", "pi_session_file": "/ws/sessions/a.jsonl"}),
+               "pi_session_id": "pi-1", "pi_session_file": "/ws/sessions/a.jsonl",
+               "epoch": "e1", "last_seq": 0}),
     );
     check(
         RunnerToServer::RpcResult {
             id: RequestId(4),
             session_id: session(),
             response: json!({"type": "response", "success": true}),
+            epoch: Some("e1".into()),
+            last_seq: Some(9),
         },
         json!({"type": "rpc_result", "id": 4, "session_id": SESSION,
-               "response": {"type": "response", "success": true}}),
+               "response": {"type": "response", "success": true}, "epoch": "e1", "last_seq": 9}),
     );
     check(
         RunnerToServer::SessionEvent {
             session_id: session(),
+            epoch: Some("e1".into()),
             seq: 3,
             event: json!({"type": "agent_end"}),
             replay_of: None,
         },
-        json!({"type": "session_event", "session_id": SESSION, "seq": 3, "event": {"type": "agent_end"}}),
+        json!({"type": "session_event", "session_id": SESSION, "epoch": "e1", "seq": 3,
+               "event": {"type": "agent_end"}}),
     );
     check(
         RunnerToServer::SessionEvent {
             session_id: session(),
+            epoch: None,
             seq: 4,
             event: json!({"type": "agent_start"}),
             replay_of: Some(RequestId(6)),
@@ -479,9 +530,10 @@ fn runner_to_server_all_variants() {
             status: SessionStatus::Running,
             process_alive: true,
             last_seq: 3,
+            epoch: Some("e1".into()),
         },
         json!({"type": "session_state", "session_id": SESSION, "status": "running",
-               "process_alive": true, "last_seq": 3}),
+               "process_alive": true, "last_seq": 3, "epoch": "e1"}),
     );
     check(
         RunnerToServer::UiRequest {
@@ -496,8 +548,10 @@ fn runner_to_server_all_variants() {
             session_id: session(),
             status: ResyncStatus::Replayed,
             last_seq: 20,
+            epoch: Some("e1".into()),
         },
-        json!({"type": "resync_result", "id": 6, "session_id": SESSION, "status": "replayed", "last_seq": 20}),
+        json!({"type": "resync_result", "id": 6, "session_id": SESSION, "status": "replayed",
+               "last_seq": 20, "epoch": "e1"}),
     );
     check(
         RunnerToServer::GitResult {
@@ -737,8 +791,10 @@ fn rest_responses() {
         EntriesResponse {
             entries: vec![json!({"id": "e1"})],
             cursor: Some("e1".into()),
+            epoch: Some("ep".into()),
+            last_seq: Some(12),
         },
-        json!({"entries": [{"id": "e1"}], "cursor": "e1"}),
+        json!({"entries": [{"id": "e1"}], "cursor": "e1", "epoch": "ep", "last_seq": 12}),
     );
     check(
         List {
@@ -853,4 +909,37 @@ fn runner_secrets_debug_hides_values() {
     let text = format!("{secrets:?}");
     assert!(!text.contains("SECRETKEY") && !text.contains("SECRETPASS"));
     assert!(text.contains("anthropic") && text.contains("github.com"));
+}
+
+#[test]
+fn old_messages_without_epoch_still_parse() {
+    // A peer from before the epoch change sends none of the new fields.
+    let m: ServerMsg = serde_json::from_value(
+        json!({"type": "session_event", "session_id": SESSION, "seq": 1, "event": {}}),
+    )
+    .unwrap();
+    assert!(matches!(m, ServerMsg::SessionEvent { epoch: None, .. }));
+    let m: ServerMsg = serde_json::from_value(
+        json!({"type": "resync_result", "session_id": SESSION, "status": "replayed", "last_seq": 3}),
+    )
+    .unwrap();
+    assert!(matches!(m, ServerMsg::ResyncResult { epoch: None, .. }));
+    let m: ClientMsg =
+        serde_json::from_value(json!({"type": "resync", "session_id": SESSION, "last_seq": 3}))
+            .unwrap();
+    assert!(matches!(m, ClientMsg::Resync { epoch: None, .. }));
+    let m: RunnerToServer = serde_json::from_value(json!({"type": "session_started", "id": 1,
+        "session_id": SESSION, "pi_session_id": null, "pi_session_file": null}))
+    .unwrap();
+    assert!(matches!(
+        m,
+        RunnerToServer::SessionStarted {
+            epoch: None,
+            last_seq: None,
+            ..
+        }
+    ));
+    let e: EntriesResponse =
+        serde_json::from_value(json!({"entries": [], "cursor": null})).unwrap();
+    assert_eq!((e.epoch, e.last_seq), (None, None));
 }
