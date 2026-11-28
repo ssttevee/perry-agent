@@ -1,10 +1,10 @@
 # WI-027: Worktree sessions in an empty repository
 
-- Status: todo
+- Status: in-progress
 - Wave: 6
 - Depends on: WI-011, WI-016
 - Path: `crates/perry-git`, `crates/perry-runner`, `crates/perry-server`, `ui/perry-ui` (only if the UI default changes)
-- Branch:
+- Branch: ssttevee/fix-empty-repo-worktrees
 
 ## Goal
 
