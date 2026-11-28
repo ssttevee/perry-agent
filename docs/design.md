@@ -120,7 +120,12 @@ Pi stores the session content in its own JSONL files. Perry does not copy the co
 
 With this flow, the desktop app is never registered in Authelia. Each server can use a different Authelia instance.
 
-### 6.3 Dev mode
+### 6.3 Private CA and browser redirect
+
+- `auth.ca_file` is a PEM bundle with extra CA certificates for the OIDC provider. The server trusts the system roots and this file.
+- A browser page load without a session (`GET` or `HEAD` with `Accept: text/html`) goes to `/api/v1/auth/login?client=web&redirect=<path>`. The redirect target is always a local path. Other clients get the JSON 401.
+
+### 6.4 Dev mode
 
 Config `auth.mode = "dev"` turns off OIDC. In dev mode, a request header `X-Perry-Dev-User: <name>` selects the user. Use it only for local development and tests.
 
@@ -151,6 +156,9 @@ Any user can create a workspace. The creator becomes its owner.
 - The runner token is an encrypted workspace secret with the reserved name `perry.runner_token`. The server saves it before it creates the container.
 - `runner_state` holds the intent and the state. `starting`, `running` and `error` mean "should run": at startup, the server reconcile starts these runners again. `stopping`, `stopped` and `removing` mean "should not run". `none` means "never started".
 - Containers and volumes have the label `perry.workspace=<id>`. The server does not mount or delete a volume without this label.
+- At the next start of a stopped runner, the server compares the image ID of the container with the local image ID of `docker.runner_image`. If they differ, it creates the container again with the same volumes and token. A running runner is not replaced. An admin can use `POST /workspaces/{ws}/recreate`.
+- `perry-server --config <file> cleanup-orphans [--apply]` removes containers and volumes with the `perry.workspace` label and no workspace row. It is a dry run without `--apply`. Stop the server before you use it.
+- While a session is `running` or `waiting_ui`, the server holds an activity guard for its runner (at most six hours), so that the idle stop does not stop the runner during a long tool call.
 - The server process must be on `perry-net` to reach `perry-ws-<id>`. A server that runs on the host (for example in development on Docker Desktop) cannot resolve the alias. See WI-020.
 
 ### 8.2 Filesystem layout in the runner
@@ -339,6 +347,7 @@ GET  /version                          {service, version, protocol}
 
 GET|POST          /workspaces
 GET|PATCH|DELETE  /workspaces/{ws}
+POST              /workspaces/{ws}/recreate      admin only; new runner container, same volumes
 GET|POST          /workspaces/{ws}/members
 PATCH|DELETE      /workspaces/{ws}/members/{user}
 GET|POST          /workspaces/{ws}/projects

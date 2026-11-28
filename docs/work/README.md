@@ -53,7 +53,7 @@ These come from the follow-ups of done items. The orchestrator makes them work i
 - Auth: PKCE between the desktop app and the server for the loopback code (`code_challenge`, `code_verifier`) (WI-011).
 - Auth: API to list and revoke tokens, `cli` tokens, and a clean-up timer for expired tokens (WI-011).
 - Storage: key rotation for `secrets_key`. More list pagination (WI-009).
-- Proxy: end proxy sessions on logout and on member removal; start a stopped workspace from a proxy request; a login page in place of the JSON 401 on the authorize route (WI-019).
+- Proxy: end proxy sessions on logout and on member removal; start a stopped workspace from a proxy request. (The login redirect is done in WI-025.) (WI-019)
 - Secrets: a global secrets API (admin only); git credentials for git that pi sessions run (`GIT_CONFIG_*` env); SSH deploy keys; a retry timer or stored "pending" flag for config sync; an admin report for a secret that cannot be decrypted (WI-018).
 - Scheduler: `GitOp::Checkout` so that `fixed_branch` runs work; optimistic locking for schedule `PATCH`; an async reply for "run now" with `overlap = queue` (WI-016).
 - Protocol: `remove_session`, `last_seq` on `session_started`, a runner epoch (after a runner restart `seq` starts at 1 again and clients with a higher `seq` drop new events), and a gap message to subscribers (WI-021). The runner epoch is important for correct clients.
@@ -63,3 +63,4 @@ These come from the follow-ups of done items. The orchestrator makes them work i
 - Stack: pin base images by digest; test on amd64 and native Linux (non-root server with `group_add` for the socket); a login rate limit at the proxy; a live e2e with a real model key (`PERRY_E2E_MODEL_KEY`); run `deploy/e2e.sh` in CI (WI-020).
 - Settings: a user lookup API for "add member"; conditional writes (revision or ETag) for config files and schedules; use the `schedule_run` WebSocket event in the client store; masked secret input; show secret names in archived workspaces (WI-022).
 - Sessions: store a pending `remove_session` when an archive happens while the runner is down; save the session epoch in the client cache; let the UI fixture answer a foreign epoch with `gap` (WI-024).
+- Runtime: rebuild the session activity guards after a runner reconnect; make the six-hour guard cap a `[docker]` setting; a check or admin API for image drift of running runners (WI-025).
