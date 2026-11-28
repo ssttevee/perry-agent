@@ -1,10 +1,10 @@
 # WI-015: Desktop UI
 
-- Status: todo
+- Status: in-progress
 - Wave: 3
 - Depends on: WI-008, WI-014
 - Path: `ui/` (new Cargo workspace: `ui/perry-ui`, `ui/desktop`)
-- Branch: –
+- Branch: ssttevee/desktop-ui
 
 ## Goal
 
