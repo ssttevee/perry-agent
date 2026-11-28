@@ -27,7 +27,11 @@ fn load_fonts(cx: &App) -> bool {
 
 /// Run the app. Desktop and web call this function.
 pub fn run() {
-    gpui_platform::application().run(|cx: &mut App| {
+    run_app(gpui_platform::application());
+}
+
+fn run_app(app: gpui::Application) {
+    app.run(|cx: &mut App| {
         if !load_fonts(cx) {
             return;
         }
@@ -49,5 +53,12 @@ pub fn run() {
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
     gpui_platform::web_init();
-    run();
+    // Single-threaded: no nightly Rust and no cross-origin isolation are needed.
+    // The Canvas fallback lets the browser draw CJK text that the bundled fonts lack.
+    let platform = std::rc::Rc::new(gpui_web::WebPlatform::new_with_backend_and_font_fallback(
+        false,
+        gpui_web::WebBackendPreference::Auto,
+        gpui_web::CanvasFontFallback::EmojiAndCjk,
+    ));
+    run_app(gpui::Application::with_platform(platform));
 }

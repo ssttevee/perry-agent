@@ -49,7 +49,6 @@ pub fn bind_keys(cx: &mut App) {
         ("shift-left", Box::new(SelectLeft)),
         ("shift-right", Box::new(SelectRight)),
         ("secondary-a", Box::new(SelectAll)),
-        ("secondary-v", Box::new(Paste)),
         ("secondary-c", Box::new(Copy)),
         ("secondary-x", Box::new(Cut)),
         ("home", Box::new(Home)),
@@ -64,6 +63,19 @@ pub fn bind_keys(cx: &mut App) {
         })
         .collect();
     cx.bind_keys(bindings);
+    // The browser delivers paste as a DOM event. GPUI calls `EntityInputHandler::paste`
+    // for it. A key binding for paste would hide that event, because the web
+    // clipboard cannot be read in a synchronous call.
+    #[cfg(not(target_family = "wasm"))]
+    cx.bind_keys([KeyBinding::load(
+        "secondary-v",
+        Box::new(Paste),
+        Some(context),
+        false,
+        None,
+        cx,
+    )
+    .unwrap()]);
 }
 
 pub struct Submitted(pub String);

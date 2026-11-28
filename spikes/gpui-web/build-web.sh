@@ -18,6 +18,6 @@ wasm-bindgen --target web --no-typescript --out-dir dist "$wasm"
 cp web/index.html dist/index.html
 if [ "$profile" = release ] && [ "${WASM_OPT:-1}" = 1 ]; then
   cp dist/perry_gpui_spike_bg.wasm dist/perry_gpui_spike_bg.unopt.wasm
-  "${WASM_OPT_BIN:-wasm-opt}" -Oz --all-features -o dist/perry_gpui_spike_bg.wasm dist/perry_gpui_spike_bg.unopt.wasm
+  "${WASM_OPT_BIN:-wasm-opt}" -Oz --enable-bulk-memory --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int --enable-multivalue --enable-reference-types --enable-simd -o dist/perry_gpui_spike_bg.wasm dist/perry_gpui_spike_bg.unopt.wasm
 fi
 ls -l dist
