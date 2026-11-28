@@ -39,4 +39,10 @@ You can also add the servers in the app with "Add server". A prompt with the wor
 
 ## Run against a real server
 
-Start `perry-server` with dev auth (see WI-021). Add its URL with "Add server". The app opens the system browser for the sign-in.
+The app signs in through OIDC only. It does not send the dev header. Use the stack in `deploy/` (see `deploy/README.md`).
+
+1. Start the stack. The server URL is `https://perry.localhost:<PERRY_HTTPS_PORT>`.
+2. Start the app with the local CA: `SSL_CERT_FILE=../deploy/.generated/tls/ca.crt PERRY_DATA_DIR=/tmp/perry-real cargo run -p perry-desktop`.
+3. Add the server URL with "Add server", and press "Sign in". The app opens the system browser for the sign-in.
+
+The app trusts the built-in public roots and the OS roots. `SSL_CERT_FILE` replaces the OS roots with the file. You can also add the CA to the OS trust store and omit `SSL_CERT_FILE`.
