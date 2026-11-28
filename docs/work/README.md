@@ -23,7 +23,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-003](WI-003-runner-pi-backend.md) | Runner: pi backend and event buffer | 1 | 001 | todo |
 | [WI-004](WI-004-git-worktrees.md) | Git worktree library | 1 | 001 | done |
 | [WI-005](WI-005-config-layers.md) | Config layer generator | 1 | 001 | todo |
-| [WI-006](WI-006-scheduler-core.md) | Scheduler core | 1 | 001 | todo |
+| [WI-006](WI-006-scheduler-core.md) | Scheduler core | 1 | 001 | done |
 | [WI-007](WI-007-runner-image.md) | Runner container image (DinD) | 1 | 001 | todo |
 | [WI-008](WI-008-gpui-web-spike.md) | GPUI web spike | 1 | 001 | todo |
 | [WI-009](WI-009-server-storage.md) | Server SQLite storage | 1 | 001 | todo |
