@@ -7,6 +7,7 @@
 //! - `docker`: workspace container lifecycle (WI-013).
 //! - `layers`: push of config layers and secrets to the runners (WI-018).
 //! - `proxy`: workspace port proxy (WI-019).
+//! - `scheduler`: the schedule loop and run launcher (WI-016).
 //! - `config`, `identity`: shared seams. Change them only in small, additive steps.
 
 pub mod api;
@@ -17,3 +18,4 @@ pub mod docker;
 pub mod identity;
 pub mod layers;
 pub mod proxy;
+pub mod scheduler;

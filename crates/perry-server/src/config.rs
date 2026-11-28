@@ -30,6 +30,9 @@ pub struct ServerConfig {
     /// Workspace port proxy settings (WI-019). The proxy is off without `base_domain`.
     #[serde(default)]
     pub proxy: crate::proxy::ProxyConfig,
+    /// Scheduler settings (WI-016).
+    #[serde(default)]
+    pub scheduler: crate::scheduler::SchedulerConfig,
 }
 
 fn default_listen() -> SocketAddr {

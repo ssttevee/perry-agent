@@ -4,7 +4,8 @@ use sqlx::QueryBuilder;
 
 use super::error::{DbError, Result};
 use super::models::{
-    NewSchedule, Schedule, ScheduleFilter, ScheduleRun, UpdateSchedule, UpdateScheduleRun,
+    NewSchedule, PlanCommitted, Schedule, ScheduleFilter, SchedulePlanCommit, ScheduleRun,
+    UpdateSchedule, UpdateScheduleRun,
 };
 use super::{Db, new_id, now};
 
@@ -119,7 +120,9 @@ impl Db {
                 overlap = COALESCE(?, overlap),
                 catch_up = COALESCE(?, catch_up),
                 enabled = COALESCE(?, enabled),
-                next_run_at = CASE WHEN ? THEN ? ELSE next_run_at END
+                next_run_at = CASE WHEN ? THEN ? ELSE next_run_at END,
+                queued_at = CASE WHEN ? OR NOT COALESCE(?, enabled) THEN NULL ELSE queued_at END,
+                revision = revision + 1
              WHERE id = ? RETURNING *",
         )
         .bind(u.project_id.is_some())
@@ -138,6 +141,8 @@ impl Db {
         .bind(u.enabled)
         .bind(u.next_run_at.is_some())
         .bind(u.next_run_at.flatten())
+        .bind(u.cron.is_some() || u.timezone.is_some() || u.overlap.is_some())
+        .bind(u.enabled)
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?
@@ -298,5 +303,187 @@ impl Db {
             return Err(DbError::NotFound);
         }
         Ok(())
+    }
+
+    /// List the schedules that need a scheduler decision at `now`, with the number of open
+    /// runs of each. `now` uses the storage time format.
+    ///
+    /// An enabled schedule is due when `next_run_at` is empty or at most `now`, or when it has a
+    /// queued run. A disabled schedule is listed while it keeps a plan or a queued run.
+    pub async fn list_due_schedules(&self, now: &str) -> Result<Vec<(Schedule, i64)>> {
+        let rows: Vec<Schedule> = sqlx::query_as(
+            "SELECT * FROM schedules
+             WHERE (enabled = 1 AND (next_run_at IS NULL OR next_run_at <= ? OR queued_at IS NOT NULL))
+                OR (enabled = 0 AND (next_run_at IS NOT NULL OR queued_at IS NOT NULL))
+             ORDER BY next_run_at IS NULL, next_run_at, id",
+        )
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let open = self.count_open_runs(&row.id).await?;
+            out.push((row, open));
+        }
+        Ok(out)
+    }
+
+    /// Count the runs of a schedule that have no `finished_at`.
+    pub async fn count_open_runs(&self, schedule_id: &str) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT COUNT(*) FROM schedule_runs WHERE schedule_id = ? AND finished_at IS NULL",
+        )
+        .bind(schedule_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// List the open runs of all schedules, oldest first.
+    pub async fn list_open_runs(&self) -> Result<Vec<ScheduleRun>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM schedule_runs WHERE finished_at IS NULL ORDER BY planned_at, id",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Find the session of a run by `sessions.schedule_run_id`.
+    pub async fn get_session_of_run(&self, run_id: &str) -> Result<Option<super::Session>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM sessions WHERE schedule_run_id = ? LIMIT 1")
+                .bind(run_id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Apply a scheduler decision in one transaction (for the scheduler loop, WI-016).
+    ///
+    /// The function compares `revision`, `next_run_at`, `queued_at` and the open run count with
+    /// the expected values. On a mismatch it changes nothing and returns `None`. Otherwise it
+    /// stores the new plan, bumps `revision`, creates one open run for each entry of `starts`
+    /// and one finished run (outcome `skipped`) for each entry of `skipped`. It returns the
+    /// new runs (`started` in the order of `starts`).
+    pub async fn commit_schedule_plan(
+        &self,
+        schedule_id: &str,
+        c: SchedulePlanCommit,
+    ) -> Result<Option<PlanCommitted>> {
+        let mut tx = self.pool.begin().await?;
+        let done = sqlx::query(
+            "UPDATE schedules SET next_run_at = ?, queued_at = ?, revision = revision + 1
+             WHERE id = ? AND revision = ? AND next_run_at IS ? AND queued_at IS ?
+               AND (SELECT COUNT(*) FROM schedule_runs
+                    WHERE schedule_id = schedules.id AND finished_at IS NULL) = ?",
+        )
+        .bind(&c.new_next_run_at)
+        .bind(&c.new_queued_at)
+        .bind(schedule_id)
+        .bind(c.expected_revision)
+        .bind(&c.expected_next_run_at)
+        .bind(&c.expected_queued_at)
+        .bind(c.expected_open_runs)
+        .execute(&mut *tx)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Ok(None);
+        }
+        let finished = now();
+        let mut skipped = Vec::with_capacity(c.skipped.len());
+        for planned_at in &c.skipped {
+            let run = sqlx::query_as(
+                "INSERT INTO schedule_runs (id, schedule_id, planned_at, finished_at, outcome)
+                 VALUES (?, ?, ?, ?, 'skipped') RETURNING *",
+            )
+            .bind(new_id())
+            .bind(schedule_id)
+            .bind(planned_at)
+            .bind(&finished)
+            .fetch_one(&mut *tx)
+            .await?;
+            skipped.push(run);
+        }
+        let mut runs = Vec::with_capacity(c.starts.len());
+        for planned_at in &c.starts {
+            let run = sqlx::query_as(
+                "INSERT INTO schedule_runs (id, schedule_id, planned_at, claimed_by)
+                 VALUES (?, ?, ?, ?) RETURNING *",
+            )
+            .bind(new_id())
+            .bind(schedule_id)
+            .bind(planned_at)
+            .bind(&c.claimed_by)
+            .fetch_one(&mut *tx)
+            .await?;
+            runs.push(run);
+        }
+        tx.commit().await?;
+        Ok(Some(PlanCommitted {
+            started: runs,
+            skipped,
+        }))
+    }
+
+    /// Create a manual run ("run now") in one transaction.
+    ///
+    /// The function reads `overlap` in the same transaction. With `overlap` other than
+    /// `parallel`, it returns `None` when the schedule has an open run.
+    /// It bumps `revision`, so a tick that read the schedule earlier gets a conflict.
+    pub async fn claim_manual_run(
+        &self,
+        schedule_id: &str,
+        planned_at: &str,
+        claimed_by: &str,
+    ) -> Result<Option<ScheduleRun>> {
+        let mut tx = self.pool.begin().await?;
+        let done = sqlx::query(
+            "UPDATE schedules SET revision = revision + 1
+             WHERE id = ? AND (overlap = 'parallel' OR NOT EXISTS
+                (SELECT 1 FROM schedule_runs
+                 WHERE schedule_id = schedules.id AND finished_at IS NULL))",
+        )
+        .bind(schedule_id)
+        .execute(&mut *tx)
+        .await?;
+        if done.rows_affected() == 0 {
+            let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM schedules WHERE id = ?")
+                .bind(schedule_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            return match exists {
+                Some(_) => Ok(None),
+                None => Err(DbError::NotFound),
+            };
+        }
+        let run = sqlx::query_as(
+            "INSERT INTO schedule_runs (id, schedule_id, planned_at, claimed_by)
+             VALUES (?, ?, ?, ?) RETURNING *",
+        )
+        .bind(new_id())
+        .bind(schedule_id)
+        .bind(planned_at)
+        .bind(claimed_by)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Some(run))
+    }
+
+    /// Finish an open run. The first call wins. It returns `None` when the run is missing or
+    /// already finished.
+    pub async fn finish_schedule_run(
+        &self,
+        id: &str,
+        outcome: &str,
+    ) -> Result<Option<ScheduleRun>> {
+        Ok(sqlx::query_as(
+            "UPDATE schedule_runs SET finished_at = ?, outcome = ?
+             WHERE id = ? AND finished_at IS NULL RETURNING *",
+        )
+        .bind(now())
+        .bind(outcome)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 }

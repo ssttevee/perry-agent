@@ -1,7 +1,7 @@
 //! Schedules: create, read, update, delete and list runs.
 //!
 //! The server validates the cron text and the time zone with `perry-scheduler`, and sets
-//! `next_run_at`. WI-016 runs the due schedules. `POST /schedules/{id}/run` is WI-016 work.
+//! `next_run_at`. The scheduler (`crate::scheduler`) runs the due schedules.
 
 use axum::Json;
 use axum::extract::State;
@@ -198,7 +198,11 @@ pub async fn update(
     {
         return Err(ApiErr::bad_request("name and prompt must not be empty"));
     }
-    let next_run_at = next_run(&id, &cron, &timezone, overlap, catch_up, enabled)?;
+    // Validate the rule. Plan again only when the timing changes. A rename or a prompt edit
+    // must not move a plan that is due and waits for the next tick.
+    let planned = next_run(&id, &cron, &timezone, overlap, catch_up, enabled)?;
+    let timing_changed = cron != cur.cron || timezone != cur.timezone || enabled != cur.enabled;
+    let next_run_at = timing_changed.then_some(planned);
     let row = st
         .db
         .update_schedule(
@@ -217,7 +221,7 @@ pub async fn update(
                 overlap: req.overlap.map(mapping::overlap_to_db),
                 catch_up: req.catch_up.map(mapping::catch_up_to_db),
                 enabled: req.enabled,
-                next_run_at: Some(next_run_at),
+                next_run_at,
             },
         )
         .await
@@ -255,15 +259,17 @@ pub async fn runs(
     Ok(Json(List { items }))
 }
 
-/// Not done yet. WI-016 adds the run-now logic.
+/// Start a run now. See [`crate::scheduler::run_now`] for the rules.
 pub async fn run_now(
     State(st): State<AppState>,
     Auth(user): Auth,
     Path(id): Path<ScheduleId>,
 ) -> ApiResult<Json<RunScheduleResponse>> {
-    st.schedule_access(&user, &id.to_string(), Action::ManageSchedules, true)
+    let (schedule, _) = st
+        .schedule_access(&user, &id.to_string(), Action::ManageSchedules, true)
         .await?;
-    Err(ApiErr::not_implemented(
-        "running a schedule now is not implemented yet (WI-016)",
-    ))
+    let run = crate::scheduler::run_now(&st, &schedule).await?;
+    Ok(Json(RunScheduleResponse {
+        run: mapping::schedule_run(&run)?,
+    }))
 }

@@ -258,6 +258,34 @@ pub struct Schedule {
     pub next_run_at: Option<String>,
     pub created_by: String,
     pub created_at: String,
+    /// Counts edits and scheduler commits (WI-016).
+    pub revision: i64,
+    /// Planned time of the queued run (`overlap = queue`).
+    pub queued_at: Option<String>,
+}
+
+/// The data for [`Db::commit_schedule_plan`](super::Db::commit_schedule_plan).
+#[derive(Debug, Clone, Default)]
+pub struct SchedulePlanCommit {
+    /// Token of the process that makes the claims.
+    pub claimed_by: String,
+    pub expected_revision: i64,
+    pub expected_next_run_at: Option<String>,
+    pub expected_queued_at: Option<String>,
+    pub expected_open_runs: i64,
+    pub new_next_run_at: Option<String>,
+    pub new_queued_at: Option<String>,
+    /// Planned times of runs to start.
+    pub starts: Vec<String>,
+    /// Planned times of runs that `overlap = skip` dropped.
+    pub skipped: Vec<String>,
+}
+
+/// The runs that [`Db::commit_schedule_plan`](super::Db::commit_schedule_plan) created.
+#[derive(Debug, Clone)]
+pub struct PlanCommitted {
+    pub started: Vec<ScheduleRun>,
+    pub skipped: Vec<ScheduleRun>,
 }
 
 /// Input to create a schedule.
@@ -317,6 +345,8 @@ pub struct ScheduleRun {
     pub finished_at: Option<String>,
     /// Free text. WI-016 defines the values.
     pub outcome: Option<String>,
+    /// Token of the server process that claimed the run (WI-016).
+    pub claimed_by: Option<String>,
 }
 
 /// Changes to a schedule run.
