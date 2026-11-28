@@ -73,6 +73,9 @@ pub async fn create(
             runner_image: req.runner_image,
         })
         .await?;
+    if let Err(err) = st.hooks.created(&row).await {
+        tracing::warn!(workspace = %row.id, %err, "workspace created hook failed");
+    }
     let role = st.db.member_role(&user.user_id, &row.id).await?;
     Ok((StatusCode::CREATED, Json(mapping::workspace(&row, role)?)))
 }
@@ -123,8 +126,20 @@ pub async fn update(
             .await?;
     }
     match req.archived {
-        Some(true) => row = st.db.archive_workspace(&ws_id).await?,
-        Some(false) => row = st.db.unarchive_workspace(&ws_id).await?,
+        Some(true) => {
+            let was_active = row.archived_at.is_none();
+            row = st.db.archive_workspace(&ws_id).await?;
+            if was_active && let Err(err) = st.hooks.archived(&row).await {
+                tracing::warn!(workspace = %row.id, %err, "workspace archived hook failed");
+            }
+        }
+        Some(false) => {
+            let was_archived = row.archived_at.is_some();
+            row = st.db.unarchive_workspace(&ws_id).await?;
+            if was_archived && let Err(err) = st.hooks.restored(&row).await {
+                tracing::warn!(workspace = %row.id, %err, "workspace restored hook failed");
+            }
+        }
         None => {}
     }
     st.publish_workspace_updated(&row).await;
@@ -132,16 +147,25 @@ pub async fn update(
     Ok(Json(mapping::workspace(&row, role)?))
 }
 
-/// `DELETE` archives the workspace. WI-013 removes the runner container and the volumes.
+/// `DELETE` removes the workspace and everything in it. Use `PATCH` with `archived: true` to
+/// keep the data. The `deleted` hook runs first (it removes the runner container).
 pub async fn delete(
     State(st): State<AppState>,
     Auth(user): Auth,
     Path(ws): Path<WorkspaceId>,
 ) -> ApiResult<Json<Empty>> {
     let ws_id = ws.to_string();
-    st.authorize(&user, &ws_id, Action::DeleteWorkspace).await?;
-    let row = st.db.archive_workspace(&ws_id).await?;
-    st.publish_workspace_updated(&row).await;
+    let row = st.authorize(&user, &ws_id, Action::DeleteWorkspace).await?;
+    if let Err(err) = st.hooks.deleted(&row).await {
+        tracing::error!(workspace = %row.id, %err, "workspace deleted hook failed");
+        return Err(ApiErr::new(
+            StatusCode::BAD_GATEWAY,
+            "workspace_cleanup_failed",
+            "the workspace runner could not be removed, so the workspace stays",
+        ));
+    }
+    st.db.delete_workspace(&ws_id).await?;
+    st.hub.drop_workspace(ws);
     Ok(Json(Empty {}))
 }
 

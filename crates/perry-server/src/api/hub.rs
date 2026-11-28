@@ -178,6 +178,13 @@ impl Hub {
         }
     }
 
+    /// Remove all subscriptions of a workspace (for example after the workspace is deleted).
+    pub fn drop_workspace(&self, workspace: WorkspaceId) {
+        for conn in self.lock().conns.values_mut() {
+            conn.subs.retain(|_, ws| *ws != workspace);
+        }
+    }
+
     /// Send one message to one connection, now. Used for answers to client messages.
     pub fn send_to(&self, id: ConnId, msg: ServerMsg) {
         let mut inner = self.lock();
@@ -295,5 +302,134 @@ impl Hub {
             inner.pending_ui.remove(&(session, r.clone()));
         }
         ids
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use perry_protocol::client_ws::ResyncStatus;
+    use serde_json::json;
+
+    const WS_A: &str = "018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8a";
+    const WS_B: &str = "018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8b";
+    const S1: &str = "018f6b2e-7c3c-7000-8000-000000000002";
+
+    fn ws(s: &str) -> WorkspaceId {
+        s.parse().unwrap()
+    }
+    fn session() -> SessionId {
+        S1.parse().unwrap()
+    }
+    fn event(seq: u64) -> ServerMsg {
+        ServerMsg::SessionEvent {
+            session_id: session(),
+            seq,
+            event: json!({}),
+        }
+    }
+    fn seqs(rx: &mut mpsc::UnboundedReceiver<ServerMsg>) -> Vec<String> {
+        let mut out = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            out.push(match msg {
+                ServerMsg::SessionEvent { seq, .. } => format!("e{seq}"),
+                ServerMsg::ResyncResult { .. } => "result".to_owned(),
+                other => format!("{other:?}"),
+            });
+        }
+        out
+    }
+
+    #[test]
+    fn slow_client_is_removed_at_the_queue_limit() {
+        let hub = Hub::new(HubLimits {
+            queue: 2,
+            resync_buffer: 10,
+        });
+        let mut slow = hub.register("u".to_owned());
+        let mut fast = hub.register("u".to_owned());
+        let topic = Topic::Session(session());
+        hub.subscribe(slow.id, topic, ws(WS_A));
+        hub.subscribe(fast.id, topic, ws(WS_A));
+        for seq in 1..=3 {
+            hub.publish(ws(WS_A), &[topic], &event(seq));
+            // The fast client reads each message at once.
+            fast.queued
+                .fetch_sub(seqs(&mut fast.rx).len(), Ordering::AcqRel);
+        }
+        assert_eq!(hub.connection_count(), 1);
+        // The slow client got two messages and then its channel ended.
+        assert_eq!(seqs(&mut slow.rx), ["e1", "e2"]);
+        assert!(slow.rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_subscription_only_gets_messages_of_its_workspace() {
+        let hub = Hub::new(HubLimits::default());
+        let mut conn = hub.register("u".to_owned());
+        let topic = Topic::Session(session());
+        hub.subscribe(conn.id, topic, ws(WS_A));
+        hub.publish(ws(WS_B), &[topic], &event(1));
+        assert!(seqs(&mut conn.rx).is_empty());
+        hub.publish(ws(WS_A), &[topic], &event(2));
+        assert_eq!(seqs(&mut conn.rx), ["e2"]);
+        hub.revoke("u", ws(WS_A));
+        hub.publish(ws(WS_A), &[topic], &event(3));
+        assert!(seqs(&mut conn.rx).is_empty());
+    }
+
+    #[test]
+    fn resync_holds_live_messages_and_drops_duplicates() {
+        let hub = Hub::new(HubLimits::default());
+        let mut conn = hub.register("u".to_owned());
+        let topic = Topic::Session(session());
+        hub.subscribe(conn.id, topic, ws(WS_A));
+        hub.publish(ws(WS_A), &[topic], &event(1));
+        hub.begin_resync(conn.id, session());
+        hub.publish(ws(WS_A), &[topic], &event(3));
+        hub.publish(ws(WS_A), &[topic], &event(4));
+        hub.publish(ws(WS_A), &[topic], &event(5));
+        assert_eq!(seqs(&mut conn.rx), ["e1"]);
+        hub.finish_resync(
+            conn.id,
+            session(),
+            vec![event(2), event(3), event(4)],
+            ServerMsg::ResyncResult {
+                session_id: session(),
+                status: ResyncStatus::Replayed,
+                last_seq: 4,
+            },
+            4,
+        );
+        assert_eq!(seqs(&mut conn.rx), ["e2", "e3", "e4", "result", "e5"]);
+    }
+
+    #[test]
+    fn resync_buffer_overflow_removes_the_connection() {
+        let hub = Hub::new(HubLimits {
+            queue: 100,
+            resync_buffer: 2,
+        });
+        let conn = hub.register("u".to_owned());
+        let topic = Topic::Session(session());
+        hub.subscribe(conn.id, topic, ws(WS_A));
+        hub.begin_resync(conn.id, session());
+        for seq in 1..=3 {
+            hub.publish(ws(WS_A), &[topic], &event(seq));
+        }
+        assert_eq!(hub.connection_count(), 0);
+    }
+
+    #[test]
+    fn pending_ui_requests_have_one_winner() {
+        let hub = Hub::new(HubLimits::default());
+        assert!(hub.add_pending_ui(session(), "r1"));
+        assert!(!hub.add_pending_ui(session(), "r1"));
+        assert!(hub.has_pending_ui(session()));
+        assert!(hub.claim_pending_ui(session(), "r1"));
+        assert!(!hub.claim_pending_ui(session(), "r1"));
+        hub.restore_pending_ui(session(), "r1");
+        assert_eq!(hub.take_session_pending_ui(session()), ["r1"]);
+        assert!(!hub.has_pending_ui(session()));
     }
 }

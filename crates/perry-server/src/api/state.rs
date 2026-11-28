@@ -3,6 +3,7 @@
 use std::ops::Deref;
 use std::sync::{Arc, Weak};
 
+use async_trait::async_trait;
 use perry_protocol::client_ws::ServerMsg;
 use perry_protocol::{SessionId, Topic, WorkspaceId};
 use serde::Deserialize;
@@ -36,10 +37,41 @@ impl Default for ApiConfig {
     }
 }
 
+/// Hooks that the workspace handlers call after a change. The default does nothing.
+///
+/// The server wires the workspace container lifecycle (WI-013, `WorkspaceRuntime`) here:
+/// start the runner on `created` and `restored`, stop it on `archived`, remove it on `deleted`.
+/// `deleted` runs before the database rows are deleted. If it fails, the delete fails and
+/// the rows stay. The other hooks run after the change. A failure is logged and the request
+/// still succeeds.
+#[async_trait]
+pub trait WorkspaceHooks: Send + Sync + 'static {
+    async fn created(&self, _workspace: &db::Workspace) -> Result<(), String> {
+        Ok(())
+    }
+    async fn archived(&self, _workspace: &db::Workspace) -> Result<(), String> {
+        Ok(())
+    }
+    async fn restored(&self, _workspace: &db::Workspace) -> Result<(), String> {
+        Ok(())
+    }
+    async fn deleted(&self, _workspace: &db::Workspace) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The hooks that do nothing.
+#[derive(Debug, Default)]
+pub struct NoopHooks;
+
+#[async_trait]
+impl WorkspaceHooks for NoopHooks {}
+
 /// The inside of [`AppState`].
 pub struct StateInner {
     pub db: Db,
     pub runner: Arc<dyn RunnerClient>,
+    pub hooks: Arc<dyn WorkspaceHooks>,
     pub hub: Hub,
 }
 
@@ -58,10 +90,21 @@ impl AppState {
     /// Make the state and start the task that reads the live runner events.
     /// Call it inside a tokio runtime.
     pub fn new(db: Db, runner: Arc<dyn RunnerClient>, config: &ApiConfig) -> Self {
+        Self::with_hooks(db, runner, Arc::new(NoopHooks), config)
+    }
+
+    /// Like [`AppState::new`], with workspace hooks.
+    pub fn with_hooks(
+        db: Db,
+        runner: Arc<dyn RunnerClient>,
+        hooks: Arc<dyn WorkspaceHooks>,
+        config: &ApiConfig,
+    ) -> Self {
         let events = runner.events();
         let inner = Arc::new(StateInner {
             db,
             runner,
+            hooks,
             hub: Hub::new(HubLimits {
                 queue: config.ws_queue.max(1),
                 resync_buffer: config.ws_resync_buffer.max(1),

@@ -37,7 +37,7 @@ use axum::routing::{get, post};
 pub use error::{ApiErr, ApiResult};
 pub use hub::HubLimits;
 pub use runner::{RunnerClient, RunnerError, RunnerEvent, UnavailableRunner};
-pub use state::{ApiConfig, AppState};
+pub use state::{ApiConfig, AppState, NoopHooks, WorkspaceHooks};
 
 use error::ApiErr as Err_;
 

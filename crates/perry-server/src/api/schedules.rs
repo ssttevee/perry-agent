@@ -56,6 +56,14 @@ fn next_run(
     Ok(schedule.next_run_after(now).map(db::format_time))
 }
 
+/// The project of a schedule must exist in the same workspace.
+async fn check_project(st: &AppState, workspace_id: &str, project_id: &ProjectId) -> ApiResult<()> {
+    match st.db.get_project(&project_id.to_string()).await? {
+        Some(project) if project.workspace_id == workspace_id => Ok(()),
+        _ => Err(ApiErr::bad_request("project not found in this workspace")),
+    }
+}
+
 fn check_branch_rule(mode: db::WorktreeMode, branch: Option<&str>) -> ApiResult<()> {
     if mode == db::WorktreeMode::FixedBranch && branch.is_none_or(str::is_empty) {
         return Err(ApiErr::bad_request("fixed_branch needs a branch"));
@@ -98,6 +106,9 @@ pub async fn create(
         .await?;
     if req.name.trim().is_empty() || req.prompt.trim().is_empty() {
         return Err(ApiErr::bad_request("name and prompt must not be empty"));
+    }
+    if let Some(project_id) = &req.project_id {
+        check_project(&st, &ws_id, project_id).await?;
     }
     let mode = mapping::worktree_mode_to_db(req.worktree_mode);
     check_branch_rule(mode, req.branch.as_deref())?;
@@ -159,6 +170,9 @@ pub async fn update(
     let (cur, _) = st
         .schedule_access(&user, &id, Action::ManageSchedules, true)
         .await?;
+    if let Some(Some(project_id)) = &req.project_id {
+        check_project(&st, &cur.workspace_id, project_id).await?;
+    }
     let mode = req
         .worktree_mode
         .map(mapping::worktree_mode_to_db)

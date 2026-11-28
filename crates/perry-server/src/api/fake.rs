@@ -56,6 +56,7 @@ struct Inner {
     fail_ui: Option<RunnerError>,
     fail_git: Option<RunnerError>,
     fail_start: Option<RunnerError>,
+    resync_delay: std::time::Duration,
 }
 
 /// The fake runner.
@@ -111,6 +112,11 @@ impl FakeRunner {
         self.lock()
             .rpc_replies
             .insert(command_type.to_owned(), reply);
+    }
+
+    /// Make `resync` wait before it answers. Tests use this to let live events overtake it.
+    pub fn set_resync_delay(&self, delay: std::time::Duration) {
+        self.lock().resync_delay = delay;
     }
 
     /// Make the next `ui_response` call fail.
@@ -215,6 +221,10 @@ impl RunnerClient for FakeRunner {
             session,
             since_seq,
         })?;
+        let delay = self.lock().resync_delay;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
         Ok(self.lock().resync.clone().unwrap_or(ResyncOutcome {
             events: Vec::new(),
             status: ResyncStatus::Replayed,
