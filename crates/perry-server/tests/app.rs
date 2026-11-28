@@ -733,3 +733,88 @@ async fn the_start_fixes_the_index_and_tracks_running_sessions() {
     second.wait_status("alice", &a, "stopped").await;
     second.app.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_running_runner_that_forgot_a_session_marks_it_stopped_at_start() {
+    let first = Server::new().await;
+    let ws = first.workspace("alice", "team").await;
+    let project = first.project("alice", &ws, "app").await;
+    let a = first
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let a = a["id"].as_str().unwrap().to_owned();
+    first.wait_status("alice", &a, "idle").await;
+    let db = first.app.state.db.clone();
+    first.app.shutdown().await;
+    first.host.halt(&ws).await;
+
+    // The second run reports the workspace as running. Its runner is new and has no session.
+    // The session is quiet, so only the check at start can find the problem.
+    let dir = TempDir::new().unwrap();
+    let ws2 = ws.clone();
+    let second = Server::with_db(Some((db, dir)), move |host| {
+        *host.initial.lock().unwrap() = vec![ws2];
+    })
+    .await;
+    second.wait_status("alice", &a, "stopped").await;
+    second.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_reconcile_failure_does_not_touch_the_index() {
+    let first = Server::new().await;
+    let ws = first.workspace("alice", "team").await;
+    let project = first.project("alice", &ws, "app").await;
+    let a = first
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let a = a["id"].as_str().unwrap().to_owned();
+    first.wait_status("alice", &a, "idle").await;
+    let db = first.app.state.db.clone();
+    first.app.shutdown().await;
+    first.host.halt(&ws).await;
+
+    struct Unknown;
+    #[async_trait]
+    impl WorkspaceHost for Unknown {
+        async fn ensure_running(&self, _: &str) -> Result<RunnerEndpoint, HostError> {
+            Err(HostError("docker is down".to_owned()))
+        }
+        async fn stop(&self, _: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+        async fn remove(&self, _: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+        async fn startup(&self) -> Result<Vec<String>, HostError> {
+            Err(HostError("docker is down".to_owned()))
+        }
+    }
+    let dir = TempDir::new().unwrap();
+    let config = config(&dir, &dir.path().join("ws"));
+    let app = app::build(
+        &config,
+        db.clone(),
+        AppDeps {
+            host: Arc::new(Unknown),
+            client_tweak: None,
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let row = db.get_session(&a).await.unwrap().unwrap();
+    assert_eq!(row.status, perry_server::db::SessionStatus::Idle);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_finishes_with_an_open_websocket() {
+    let s = Server::new().await;
+    let mut client = s.ws("alice").await;
+    client.send(ClientMsg::Ping).await;
+    assert!(matches!(client.next().await, ServerMsg::Pong));
+    tokio::time::timeout(Duration::from_secs(5), s.app.shutdown())
+        .await
+        .expect("shutdown did not finish");
+}

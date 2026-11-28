@@ -57,19 +57,21 @@ impl WorkspaceHooks for RuntimeHooks {
         Ok(())
     }
 
+    // Stop or remove the runner first, then close the connection. A request that races with
+    // this either fails in `ensure_running` (the workspace is archived) or finds its
+    // connection closed here. The order never leaves a client for a stopped runner.
     async fn archived(&self, workspace: &db::Workspace) -> Result<(), String> {
+        let result = self.host.stop(&workspace.id).await;
         self.evict(workspace).await;
-        self.host
-            .stop(&workspace.id)
-            .await
-            .map_err(|e| e.to_string())
+        result.map_err(|e| e.to_string())
     }
 
     async fn deleted(&self, workspace: &db::Workspace) -> Result<(), String> {
-        self.evict(workspace).await;
         self.host
             .remove(&workspace.id)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        self.evict(workspace).await;
+        Ok(())
     }
 }

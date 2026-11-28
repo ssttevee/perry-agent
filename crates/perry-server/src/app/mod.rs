@@ -102,13 +102,14 @@ impl App {
 pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, AppError> {
     let auth = AuthService::new(config.auth.clone(), &config.base_url, db.clone()).await?;
 
+    // `None` means that the state of the runners is not known (for example Docker is not
+    // reachable). The server still starts. Then it does not touch the `sessions` index,
+    // because the runners can run. A runner request calls `ensure_running` again.
     let running = match deps.host.startup().await {
-        Ok(running) => running,
+        Ok(running) => Some(running),
         Err(err) => {
-            // For example Docker is not reachable. The server still starts. The first request
-            // for a runner calls `ensure_running` again and reports the error.
             tracing::error!(%err, "cannot reconcile the runners at start");
-            Vec::new()
+            None
         }
     };
 
@@ -118,7 +119,11 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
 
     let restore = {
         let pool = pool.clone();
-        tokio::spawn(async move { pool.restore(&running).await })
+        tokio::spawn(async move {
+            if let Some(running) = running {
+                pool.restore(&running).await;
+            }
+        })
     };
 
     Ok(App {

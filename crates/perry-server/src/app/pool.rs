@@ -210,6 +210,20 @@ impl RunnerPool {
         }
     }
 
+    /// Like `set_stopped`, but only when the row is still as the caller read it.
+    /// A request can have changed the session since then.
+    async fn set_stopped_if_unchanged(&self, seen: &db::Session) {
+        match self.db.get_session(&seen.id).await {
+            Ok(Some(now))
+                if now.status == seen.status && now.last_activity_at == seen.last_activity_at =>
+            {
+                self.set_stopped(&seen.id).await;
+            }
+            Ok(_) => {}
+            Err(err) => tracing::error!(%err, session = %seen.id, "cannot read a session"),
+        }
+    }
+
     async fn set_stopped(&self, session_id: &str) {
         let update = UpdateSession {
             status: Some(db::SessionStatus::Stopped),
@@ -251,25 +265,37 @@ impl RunnerPool {
         for (workspace_id, rows) in by_workspace {
             if !running.contains(&workspace_id) {
                 for row in &rows {
-                    self.set_stopped(&row.id).await;
+                    self.set_stopped_if_unchanged(row).await;
                 }
                 continue;
             }
             let Ok(ws) = workspace_id.parse::<WorkspaceId>() else {
                 continue;
             };
-            match self.client(ws).await {
-                Ok(client) => {
-                    for row in &rows {
-                        if let Ok(sid) = row.id.parse::<SessionId>() {
-                            client.track_session(sid, 0);
-                        }
-                    }
-                }
+            let client = match self.client(ws).await {
+                Ok(client) => client,
                 Err(err) => {
                     tracing::warn!(workspace = %workspace_id, %err, "cannot connect at start");
                     for row in &rows {
-                        self.set_stopped(&row.id).await;
+                        self.set_stopped_if_unchanged(row).await;
+                    }
+                    continue;
+                }
+            };
+            for row in &rows {
+                let Ok(sid) = row.id.parse::<SessionId>() else {
+                    continue;
+                };
+                // Ask for events in the future. The runner answers with a gap and its newest
+                // `seq` at once, or with `unknown_session`. So the client starts after the
+                // newest event, and no old event goes out as a live event.
+                match client.replay(sid, u64::MAX).await {
+                    Ok(replayed) => client.track_session(sid, replayed.last_seq),
+                    Err(ClientError::Remote { code, .. }) if code == "unknown_session" => {
+                        self.set_stopped_if_unchanged(row).await;
+                    }
+                    Err(err) => {
+                        tracing::warn!(session = %row.id, %err, "cannot check a session at start");
                     }
                 }
             }
