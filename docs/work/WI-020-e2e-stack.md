@@ -1,10 +1,10 @@
 # WI-020: End-to-end stack with Authelia
 
-- Status: todo
+- Status: in-progress
 - Wave: 3
 - Depends on: WI-010, WI-011, WI-012, WI-013
 - Path: `deploy/`
-- Branch: –
+- Branch: `ssttevee/authelia-e2e-stack`
 
 ## Goal
 
