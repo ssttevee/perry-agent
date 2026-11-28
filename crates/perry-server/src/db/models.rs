@@ -1,0 +1,351 @@
+//! Row structs and input structs.
+//!
+//! IDs are UUID v7 strings. Times are UTC RFC 3339 strings with millisecond precision
+//! (for example `2026-11-28T10:00:00.000Z`). This fixed format sorts like time.
+//!
+//! In `Update*` structs, `Option<T>` means "keep when `None`".
+//! `Option<Option<T>>` is for nullable columns: `None` keeps the value,
+//! `Some(None)` clears it and `Some(Some(v))` sets it.
+
+use sqlx::FromRow;
+
+use super::enums::*;
+
+/// A user (design section 5: `users`).
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct User {
+    pub id: String,
+    pub oidc_issuer: String,
+    pub oidc_sub: String,
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+    pub is_admin: bool,
+    pub created_at: String,
+    pub last_seen_at: String,
+}
+
+/// Input to sign in a user with OIDC. The row is created or updated.
+#[derive(Debug, Clone)]
+pub struct OidcLogin {
+    pub issuer: String,
+    pub sub: String,
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+    /// Set from the OIDC admin group at each login.
+    pub is_admin: bool,
+}
+
+/// An API token. Only the hash is stored.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct ApiToken {
+    pub id: String,
+    pub user_id: String,
+    pub kind: TokenKind,
+    pub token_hash: Vec<u8>,
+    pub name: Option<String>,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+/// Input to create an API token.
+#[derive(Debug, Clone)]
+pub struct NewApiToken {
+    pub user_id: String,
+    pub kind: TokenKind,
+    /// A hash of the token (for example SHA-256). Never pass the raw token.
+    pub token_hash: Vec<u8>,
+    pub name: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+/// A workspace.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct Workspace {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    /// The creating owner. It never changes. Current owners are the members with role `owner`.
+    pub owner_id: String,
+    /// Free text. WI-013 defines the values. The default is `none`.
+    pub runner_state: String,
+    pub runner_container_id: Option<String>,
+    pub runner_image: Option<String>,
+    pub created_at: String,
+    pub archived_at: Option<String>,
+}
+
+/// Input to create a workspace. The owner also becomes a member with role `owner`.
+#[derive(Debug, Clone)]
+pub struct NewWorkspace {
+    pub slug: String,
+    pub name: String,
+    pub owner_id: String,
+    pub runner_image: Option<String>,
+}
+
+/// Changes to a workspace.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateWorkspace {
+    pub name: Option<String>,
+    pub runner_state: Option<String>,
+    pub runner_container_id: Option<Option<String>>,
+    pub runner_image: Option<Option<String>>,
+}
+
+/// Filter for workspace lists.
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceFilter {
+    /// Only workspaces where this user is a member.
+    pub member_user_id: Option<String>,
+    pub include_archived: bool,
+}
+
+/// A member of a workspace.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct Member {
+    pub workspace_id: String,
+    pub user_id: String,
+    pub role: Role,
+    pub added_by: String,
+    pub added_at: String,
+}
+
+/// A project.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct Project {
+    pub id: String,
+    pub workspace_id: String,
+    pub slug: String,
+    pub name: String,
+    pub git_url: Option<String>,
+    pub default_branch: Option<String>,
+    pub path: String,
+    pub created_at: String,
+    pub archived_at: Option<String>,
+}
+
+/// Input to create a project.
+#[derive(Debug, Clone)]
+pub struct NewProject {
+    pub workspace_id: String,
+    pub slug: String,
+    pub name: String,
+    pub git_url: Option<String>,
+    pub default_branch: Option<String>,
+    pub path: String,
+}
+
+/// Changes to a project.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateProject {
+    pub name: Option<String>,
+    pub git_url: Option<Option<String>>,
+    pub default_branch: Option<Option<String>>,
+    pub path: Option<String>,
+}
+
+/// A git worktree of a session.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct Worktree {
+    pub id: String,
+    pub project_id: String,
+    pub path: String,
+    pub branch: String,
+    pub base_branch: String,
+    pub created_at: String,
+    pub removed_at: Option<String>,
+}
+
+/// Input to create a worktree.
+#[derive(Debug, Clone)]
+pub struct NewWorktree {
+    pub project_id: String,
+    pub path: String,
+    pub branch: String,
+    pub base_branch: String,
+}
+
+/// A session. This is an index of a pi session. The content stays in the pi JSONL file.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct Session {
+    pub id: String,
+    pub workspace_id: String,
+    pub project_id: String,
+    pub pi_session_id: Option<String>,
+    pub pi_session_file: Option<String>,
+    pub title: Option<String>,
+    pub cwd: String,
+    pub worktree_id: Option<String>,
+    pub model: Option<String>,
+    pub status: SessionStatus,
+    pub trigger: SessionTrigger,
+    pub schedule_run_id: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub last_activity_at: String,
+    pub archived_at: Option<String>,
+    pub cost_usd: f64,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+}
+
+/// Input to create a session.
+#[derive(Debug, Clone)]
+pub struct NewSession {
+    pub project_id: String,
+    pub title: Option<String>,
+    pub cwd: String,
+    pub worktree_id: Option<String>,
+    pub model: Option<String>,
+    pub trigger: SessionTrigger,
+    pub schedule_run_id: Option<String>,
+    pub created_by: String,
+}
+
+/// Changes to a session.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateSession {
+    pub pi_session_id: Option<Option<String>>,
+    pub pi_session_file: Option<Option<String>>,
+    pub title: Option<Option<String>>,
+    pub model: Option<Option<String>>,
+    pub status: Option<SessionStatus>,
+    pub last_activity_at: Option<String>,
+}
+
+/// Filter for session lists. Order: `last_activity_at` descending, then `id` descending.
+#[derive(Debug, Clone, Default)]
+pub struct SessionFilter {
+    pub workspace_id: Option<String>,
+    pub project_id: Option<String>,
+    pub status: Option<SessionStatus>,
+    pub trigger: Option<SessionTrigger>,
+    /// `Some(true)`: only archived. `Some(false)` or `None`: only active.
+    pub archived: Option<bool>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+/// A prompt that a user sent to a session.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct SessionPrompt {
+    pub id: String,
+    pub session_id: String,
+    pub user_id: String,
+    pub kind: PromptKind,
+    pub text: String,
+    pub sent_at: String,
+}
+
+/// A schedule.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct Schedule {
+    pub id: String,
+    pub workspace_id: String,
+    pub project_id: Option<String>,
+    pub name: String,
+    pub cron: String,
+    pub timezone: String,
+    pub prompt: String,
+    pub model: Option<String>,
+    pub worktree_mode: WorktreeMode,
+    pub branch: Option<String>,
+    pub overlap: Overlap,
+    pub catch_up: CatchUp,
+    pub enabled: bool,
+    pub next_run_at: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+/// Input to create a schedule.
+#[derive(Debug, Clone)]
+pub struct NewSchedule {
+    pub workspace_id: String,
+    pub project_id: Option<String>,
+    pub name: String,
+    pub cron: String,
+    pub timezone: String,
+    pub prompt: String,
+    pub model: Option<String>,
+    pub worktree_mode: WorktreeMode,
+    pub branch: Option<String>,
+    pub overlap: Overlap,
+    pub catch_up: CatchUp,
+    pub enabled: bool,
+    pub next_run_at: Option<String>,
+    pub created_by: String,
+}
+
+/// Changes to a schedule.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateSchedule {
+    pub project_id: Option<Option<String>>,
+    pub name: Option<String>,
+    pub cron: Option<String>,
+    pub timezone: Option<String>,
+    pub prompt: Option<String>,
+    pub model: Option<Option<String>>,
+    pub worktree_mode: Option<WorktreeMode>,
+    pub branch: Option<Option<String>>,
+    pub overlap: Option<Overlap>,
+    pub catch_up: Option<CatchUp>,
+    pub enabled: Option<bool>,
+    pub next_run_at: Option<Option<String>>,
+}
+
+/// Filter for schedule lists. Order: `next_run_at`, then `id`.
+#[derive(Debug, Clone, Default)]
+pub struct ScheduleFilter {
+    pub workspace_id: Option<String>,
+    pub project_id: Option<String>,
+    pub enabled: Option<bool>,
+    /// Only schedules with `next_run_at` at or before this time.
+    pub due_before: Option<String>,
+}
+
+/// One run of a schedule.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct ScheduleRun {
+    pub id: String,
+    pub schedule_id: String,
+    pub session_id: Option<String>,
+    pub planned_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    /// Free text. WI-016 defines the values.
+    pub outcome: Option<String>,
+}
+
+/// Changes to a schedule run.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateScheduleRun {
+    pub session_id: Option<Option<String>>,
+    pub started_at: Option<Option<String>>,
+    pub finished_at: Option<Option<String>>,
+    pub outcome: Option<Option<String>>,
+}
+
+/// A config file of the global or workspace layer.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct ConfigFile {
+    pub id: String,
+    pub scope: ConfigScope,
+    pub workspace_id: Option<String>,
+    pub path: String,
+    pub content: String,
+    pub updated_by: String,
+    pub updated_at: String,
+}
+
+/// Secret metadata. The value is never in this struct. Use `Db::get_secret_value`.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct SecretMeta {
+    pub id: String,
+    pub scope: SecretScope,
+    /// A workspace ID (scope `workspace`), a user ID (scope `user`) or `None` (scope `global`).
+    pub owner_id: Option<String>,
+    pub name: String,
+    pub updated_at: String,
+}

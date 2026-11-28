@@ -1,0 +1,304 @@
+//! Repositories for `sessions` and `session_prompts`.
+
+use sqlx::QueryBuilder;
+
+use super::enums::PromptKind;
+use super::error::{DbError, Result};
+use super::models::{NewSession, Session, SessionFilter, SessionPrompt, UpdateSession};
+use super::{Db, new_id, now};
+
+impl Db {
+    /// Create a session. The workspace comes from the project.
+    /// The worktree and the schedule run must exist. The worktree must belong to the project.
+    pub async fn create_session(&self, new: NewSession) -> Result<Session> {
+        let mut tx = self.pool.begin().await?;
+        let workspace_id: String =
+            sqlx::query_scalar("SELECT workspace_id FROM projects WHERE id = ?")
+                .bind(&new.project_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(DbError::NotFound)?;
+        if let Some(worktree_id) = &new.worktree_id {
+            let ok: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM worktrees WHERE id = ? AND project_id = ?")
+                    .bind(worktree_id)
+                    .bind(&new.project_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if ok.is_none() {
+                return Err(DbError::Conflict(
+                    "the worktree does not belong to the project".into(),
+                ));
+            }
+        }
+        if let Some(run_id) = &new.schedule_run_id {
+            check_run_matches(&mut tx, run_id, &workspace_id, Some(&new.project_id)).await?;
+        }
+        let now = now();
+        let session = sqlx::query_as(
+            "INSERT INTO sessions (id, workspace_id, project_id, title, cwd, worktree_id, model,
+                                   trigger, schedule_run_id, created_by, created_at,
+                                   last_activity_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        )
+        .bind(new_id())
+        .bind(&workspace_id)
+        .bind(&new.project_id)
+        .bind(&new.title)
+        .bind(&new.cwd)
+        .bind(&new.worktree_id)
+        .bind(&new.model)
+        .bind(new.trigger)
+        .bind(&new.schedule_run_id)
+        .bind(&new.created_by)
+        .bind(&now)
+        .bind(&now)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(session)
+    }
+
+    /// Get a session by ID. Archived sessions are included.
+    pub async fn get_session(&self, id: &str) -> Result<Option<Session>> {
+        Ok(sqlx::query_as("SELECT * FROM sessions WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// Get a session by its pi session ID.
+    pub async fn get_session_by_pi_id(
+        &self,
+        workspace_id: &str,
+        pi_session_id: &str,
+    ) -> Result<Option<Session>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM sessions WHERE workspace_id = ? AND pi_session_id = ?")
+                .bind(workspace_id)
+                .bind(pi_session_id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    /// List sessions. See [`SessionFilter`] for the filters and the order.
+    pub async fn list_sessions(&self, filter: SessionFilter) -> Result<Vec<Session>> {
+        let mut q = QueryBuilder::new("SELECT * FROM sessions WHERE 1 = 1");
+        if let Some(v) = &filter.workspace_id {
+            q.push(" AND workspace_id = ").push_bind(v.clone());
+        }
+        if let Some(v) = &filter.project_id {
+            q.push(" AND project_id = ").push_bind(v.clone());
+        }
+        if let Some(v) = filter.status {
+            q.push(" AND status = ").push_bind(v);
+        }
+        if let Some(v) = filter.trigger {
+            q.push(" AND trigger = ").push_bind(v);
+        }
+        if filter.archived == Some(true) {
+            q.push(" AND archived_at IS NOT NULL");
+        } else {
+            q.push(" AND archived_at IS NULL");
+        }
+        q.push(" ORDER BY last_activity_at DESC, id DESC");
+        // SQLite needs a LIMIT before an OFFSET. -1 means no limit.
+        q.push(" LIMIT ").push_bind(filter.limit.unwrap_or(-1));
+        q.push(" OFFSET ").push_bind(filter.offset.unwrap_or(0));
+        Ok(q.build_query_as().fetch_all(&self.pool).await?)
+    }
+
+    /// Update a session. A `None` field keeps its value.
+    pub async fn update_session(&self, id: &str, u: UpdateSession) -> Result<Session> {
+        sqlx::query_as(
+            "UPDATE sessions SET
+                pi_session_id = CASE WHEN ? THEN ? ELSE pi_session_id END,
+                pi_session_file = CASE WHEN ? THEN ? ELSE pi_session_file END,
+                title = CASE WHEN ? THEN ? ELSE title END,
+                model = CASE WHEN ? THEN ? ELSE model END,
+                status = COALESCE(?, status),
+                last_activity_at = COALESCE(?, last_activity_at)
+             WHERE id = ? RETURNING *",
+        )
+        .bind(u.pi_session_id.is_some())
+        .bind(u.pi_session_id.flatten())
+        .bind(u.pi_session_file.is_some())
+        .bind(u.pi_session_file.flatten())
+        .bind(u.title.is_some())
+        .bind(u.title.flatten())
+        .bind(u.model.is_some())
+        .bind(u.model.flatten())
+        .bind(u.status)
+        .bind(&u.last_activity_at)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(DbError::NotFound)
+    }
+
+    /// Set the schedule run of a session. The run must belong to a schedule of the same
+    /// workspace (and the same project, when the schedule has one). Pass `None` to clear.
+    pub async fn set_session_schedule_run(
+        &self,
+        session_id: &str,
+        run_id: Option<&str>,
+    ) -> Result<Session> {
+        let mut tx = self.pool.begin().await?;
+        let (workspace_id, project_id): (String, String) =
+            sqlx::query_as("SELECT workspace_id, project_id FROM sessions WHERE id = ?")
+                .bind(session_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(DbError::NotFound)?;
+        if let Some(run_id) = run_id {
+            check_run_matches(&mut tx, run_id, &workspace_id, Some(&project_id)).await?;
+        }
+        let session =
+            sqlx::query_as("UPDATE sessions SET schedule_run_id = ? WHERE id = ? RETURNING *")
+                .bind(run_id)
+                .bind(session_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        tx.commit().await?;
+        Ok(session)
+    }
+
+    /// Add usage to the counters of a session and set `last_activity_at` to now.
+    pub async fn add_session_usage(
+        &self,
+        id: &str,
+        cost_usd: f64,
+        tokens_in: i64,
+        tokens_out: i64,
+    ) -> Result<Session> {
+        sqlx::query_as(
+            "UPDATE sessions SET cost_usd = cost_usd + ?, tokens_in = tokens_in + ?,
+                tokens_out = tokens_out + ?, last_activity_at = ?
+             WHERE id = ? RETURNING *",
+        )
+        .bind(cost_usd)
+        .bind(tokens_in)
+        .bind(tokens_out)
+        .bind(now())
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(DbError::NotFound)
+    }
+
+    /// Archive a session (idempotent).
+    pub async fn archive_session(&self, id: &str) -> Result<Session> {
+        sqlx::query_as(
+            "UPDATE sessions SET archived_at = COALESCE(archived_at, ?) WHERE id = ? RETURNING *",
+        )
+        .bind(now())
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(DbError::NotFound)
+    }
+
+    /// Restore an archived session.
+    pub async fn unarchive_session(&self, id: &str) -> Result<Session> {
+        sqlx::query_as("UPDATE sessions SET archived_at = NULL WHERE id = ? RETURNING *")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(DbError::NotFound)
+    }
+
+    /// Delete a session and its prompts.
+    pub async fn delete_session(&self, id: &str) -> Result<()> {
+        let done = sqlx::query("DELETE FROM sessions WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if done.rows_affected() == 0 {
+            return Err(DbError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Record a prompt that a user sent. It also sets `last_activity_at` of the session.
+    pub async fn add_session_prompt(
+        &self,
+        session_id: &str,
+        user_id: &str,
+        kind: PromptKind,
+        text: &str,
+    ) -> Result<SessionPrompt> {
+        let mut tx = self.pool.begin().await?;
+        let now = now();
+        let prompt = sqlx::query_as(
+            "INSERT INTO session_prompts (id, session_id, user_id, kind, text, sent_at)
+             VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
+        )
+        .bind(new_id())
+        .bind(session_id)
+        .bind(user_id)
+        .bind(kind)
+        .bind(text)
+        .bind(&now)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE sessions SET last_activity_at = ? WHERE id = ?")
+            .bind(&now)
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(prompt)
+    }
+
+    /// Get one prompt by ID.
+    pub async fn get_session_prompt(&self, id: &str) -> Result<Option<SessionPrompt>> {
+        Ok(sqlx::query_as("SELECT * FROM session_prompts WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// List the prompts of a session, oldest first.
+    pub async fn list_session_prompts(&self, session_id: &str) -> Result<Vec<SessionPrompt>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM session_prompts WHERE session_id = ? ORDER BY sent_at, id",
+        )
+        .bind(session_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
+/// Check that a schedule run fits a session: same workspace, and same project when the
+/// schedule is bound to a project.
+pub(super) async fn check_run_matches(
+    tx: &mut sqlx::SqliteConnection,
+    run_id: &str,
+    workspace_id: &str,
+    project_id: Option<&str>,
+) -> Result<()> {
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT s.workspace_id, s.project_id FROM schedule_runs r
+         JOIN schedules s ON s.id = r.schedule_id WHERE r.id = ?",
+    )
+    .bind(run_id)
+    .fetch_optional(tx)
+    .await?;
+    let Some((run_ws, run_project)) = row else {
+        return Err(DbError::Conflict("the schedule run does not exist".into()));
+    };
+    if run_ws != workspace_id {
+        return Err(DbError::Conflict(
+            "the schedule run belongs to another workspace".into(),
+        ));
+    }
+    if let (Some(run_project), Some(project_id)) = (run_project, project_id)
+        && run_project != project_id
+    {
+        return Err(DbError::Conflict(
+            "the schedule run belongs to another project".into(),
+        ));
+    }
+    Ok(())
+}
