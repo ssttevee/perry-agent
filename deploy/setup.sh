@@ -163,6 +163,10 @@ network = "$NETWORK"
 
 [proxy]
 base_domain = "$APPS_DOMAIN"
+
+[web]
+# The web app files. The server image has them (docker/server/Dockerfile).
+dir = "/usr/share/perry/web"
 TOML
 
 cat > "$GEN/compose.env" <<ENV
