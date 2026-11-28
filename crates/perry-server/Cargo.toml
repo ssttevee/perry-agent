@@ -16,6 +16,9 @@ chacha20poly1305 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.5", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+http-body-util = "0.1"
+hyper = { version = "1.13", features = ["http1"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 openidconnect = "4.0"
 perry-protocol = { path = "../perry-protocol" }
 perry-scheduler = { path = "../perry-scheduler" }
@@ -27,7 +30,7 @@ sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "derive"] }
 subtle = "2.6"
 thiserror = "2.0"
-tokio = { version = "1.49", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio = { version = "1.49", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util"] }
 toml = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -35,8 +38,8 @@ url = "2.5"
 uuid = { version = "1.18", features = ["v7"] }
 
 [dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 axum = { version = "0.8", features = ["form"] }
-http-body-util = "0.1"
 rsa = { version = "0.9", features = ["sha2", "pem"] }
 tempfile = "3.20"
 tokio-tungstenite = "0.30"
