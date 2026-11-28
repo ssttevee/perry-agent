@@ -18,9 +18,14 @@ pub enum ClientMsg {
         topics: Vec<Topic>,
     },
     /// Ask for the events after `last_seq` of one session.
+    ///
+    /// `epoch` is the epoch of the events that the client applied. Without it, or with a
+    /// different epoch, the server answers with `gap`.
     Resync {
         session_id: SessionId,
         last_seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
     },
     Ping,
 }
@@ -42,8 +47,13 @@ pub enum ResyncStatus {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
     /// One pi event. `event` is the raw pi JSON.
+    ///
+    /// `seq` is only valid inside one `epoch`. A client that sees a new epoch reloads the
+    /// entries and starts its `seq` tracking again.
     SessionEvent {
         session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
         seq: u64,
         event: Value,
     },
@@ -70,6 +80,15 @@ pub enum ServerMsg {
         session_id: SessionId,
         status: ResyncStatus,
         last_seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
+    },
+    /// The server dropped events of a session for this connection (the connection was too
+    /// slow, or the runner lost events). The client sends `resync` with its last `epoch` and
+    /// `seq`. The server sends no more `session_event` for the session until it gets that
+    /// `resync`.
+    Gap {
+        session_id: SessionId,
     },
     /// An error for the connection or for one message.
     Error {
