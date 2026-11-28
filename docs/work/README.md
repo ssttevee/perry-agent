@@ -28,13 +28,23 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-008](WI-008-gpui-web-spike.md) | GPUI web spike | 1 | 001 | todo |
 | [WI-009](WI-009-server-storage.md) | Server SQLite storage | 1 | 001 | done |
 | [WI-010](WI-010-server-api.md) | Server REST API and client WebSocket | 2 | 002, 009 | in-progress |
-| [WI-011](WI-011-oidc-auth.md) | OIDC auth and API tokens | 2 | 009 | in-progress |
+| [WI-011](WI-011-oidc-auth.md) | OIDC auth and API tokens | 2 | 009 | done |
 | [WI-012](WI-012-runner-daemon.md) | Runner daemon and runner protocol | 2 | 002, 003, 004, 005 | in-progress |
 | [WI-013](WI-013-workspace-lifecycle.md) | Workspace container lifecycle | 2 | 007, 009 | done |
-| [WI-014](WI-014-client-core.md) | Client core (many servers, cache) | 2 | 002 | in-progress |
+| [WI-014](WI-014-client-core.md) | Client core (many servers, cache) | 2 | 002 | done |
 | [WI-015](WI-015-desktop-ui.md) | Desktop UI | 3 | 008, 014 | todo |
 | [WI-016](WI-016-scheduler-integration.md) | Scheduler in the server | 3 | 006, 010, 012 | todo |
 | [WI-017](WI-017-web-app.md) | Web app build | 3 | 008, 015 | todo |
 | [WI-018](WI-018-config-secrets-api.md) | Config layer and secrets API | 3 | 005, 010, 012 | todo |
 | [WI-019](WI-019-port-proxy.md) | Workspace port proxy | 3 | 010, 013 | todo |
 | [WI-020](WI-020-e2e-stack.md) | End-to-end stack with Authelia | 3 | 010, 011, 012, 013 | todo |
+
+## Backlog (not yet in a wave)
+
+These come from the follow-ups of done items. The orchestrator makes them work items when needed.
+
+- Protocol: add `last_seq` to `EntriesResponse`, a runner `epoch` to session events, and resend pending UI requests after a client reconnects (WI-014).
+- Protocol: document the response of `POST /projects/{p}/sessions` (WI-014).
+- Auth: PKCE between the desktop app and the server for the loopback code (`code_challenge`, `code_verifier`) (WI-011).
+- Auth: API to list and revoke tokens, `cli` tokens, and a clean-up timer for expired tokens (WI-011).
+- Storage: key rotation for `secrets_key`. More list pagination (WI-009).

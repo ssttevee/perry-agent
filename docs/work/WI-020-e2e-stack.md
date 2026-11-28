@@ -16,6 +16,9 @@ Give a `docker compose` stack for a home lab: perry-server, Authelia (file users
 - WI-007: test the runner image on amd64 and on a native Linux host. Pin the base image digests and Docker apt versions.
 - WI-013: run the server in a container on `perry-net`, or add a dev mode that reaches runners through published ports. A host process cannot resolve `perry-ws-<id>` on Docker Desktop.
 - WI-013: add image-change detection and a `recreate` operation for runner containers, and an orphan clean-up command.
+- WI-011: login state and desktop codes are in memory. A restart cancels sign-ins in progress. Run one server instance.
+- WI-011: rate limit `/api/v1/auth/login` at the reverse proxy (see `docs/authelia.md`).
+- WI-014: test that the client resyncs and shows the pending UI requests after a server restart.
 
 ## Acceptance criteria
 
