@@ -91,7 +91,7 @@ pub async fn create(
     Path(pid): Path<ProjectId>,
     Body(req): Body<CreateSessionRequest>,
 ) -> ApiResult<(StatusCode, Json<p::Session>)> {
-    let (project, workspace) = st
+    let (project, _workspace) = st
         .project_access(&user, &pid.to_string(), Action::UseSessions, true)
         .await?;
     if project.archived_at.is_some() {
@@ -103,15 +103,75 @@ pub async fn create(
     if req.prompt.as_deref().is_some_and(|t| t.trim().is_empty()) {
         return Err(ApiErr::bad_request("prompt must not be empty"));
     }
-    let ws: WorkspaceId = mapping::id(&workspace.id)?;
+    let session = create_session_core(
+        &st,
+        NewSessionParams {
+            project: &project,
+            mode: req.mode,
+            base_branch: req.base_branch.clone(),
+            title: req.title.clone(),
+            model: req.model.clone(),
+            trigger: db::SessionTrigger::Manual,
+            schedule_run_id: None,
+            created_by: user.user_id.clone(),
+        },
+    )
+    .await?;
+
+    if let Some(text) = req.prompt {
+        // The session exists now. A failed first prompt is logged. The client can send it again.
+        if let Err(err) = send_prompt(
+            &st,
+            &user.user_id,
+            &session,
+            &text,
+            p::PromptBehavior::Prompt,
+            &[],
+        )
+        .await
+        {
+            tracing::warn!(session = %session.id, code = err.code, "first prompt failed");
+        }
+    }
+    let session = st
+        .db
+        .get_session(&session.id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("session"))?;
+    st.publish_session_updated(&session).await;
+    Ok((StatusCode::CREATED, Json(st.session_view(&session).await?)))
+}
+
+/// The input of [`create_session_core`].
+pub(crate) struct NewSessionParams<'a> {
+    pub project: &'a db::Project,
+    pub mode: p::SessionMode,
+    pub base_branch: Option<String>,
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub trigger: db::SessionTrigger,
+    pub schedule_run_id: Option<String>,
+    pub created_by: String,
+}
+
+/// Make the worktree (if needed), the session row and the pi process.
+///
+/// The caller checks access and sends the first prompt. On an error, the function removes
+/// what it made. The API handler and the scheduler share this function.
+pub(crate) async fn create_session_core(
+    st: &AppState,
+    params: NewSessionParams<'_>,
+) -> ApiResult<db::Session> {
+    let ws: WorkspaceId = mapping::id(&params.project.workspace_id)?;
+    let project = params.project;
 
     // Worktree mode: make the worktree first. Nothing is in the database yet.
     let mut worktree: Option<db::Worktree> = None;
-    let cwd = match req.mode {
+    let cwd = match params.mode {
         p::SessionMode::Checkout => project.path.clone(),
         p::SessionMode::Worktree => {
             let slug = new_slug();
-            let base_branch = req
+            let base_branch = params
                 .base_branch
                 .clone()
                 .or_else(|| project.default_branch.clone())
@@ -141,7 +201,7 @@ pub async fn create(
             match created {
                 Ok(row) => worktree = Some(row),
                 Err(err) => {
-                    remove_worktree_best_effort(&st, ws, &project, &path, &branch, &base_branch)
+                    remove_worktree_best_effort(&st, ws, project, &path, &branch, &base_branch)
                         .await;
                     return Err(err.into());
                 }
@@ -154,19 +214,19 @@ pub async fn create(
         .db
         .create_session(NewSession {
             project_id: project.id.clone(),
-            title: req.title.clone(),
+            title: params.title.clone(),
             cwd: cwd.clone(),
             worktree_id: worktree.as_ref().map(|w| w.id.clone()),
-            model: req.model.clone(),
-            trigger: db::SessionTrigger::Manual,
-            schedule_run_id: None,
-            created_by: user.user_id.clone(),
+            model: params.model.clone(),
+            trigger: params.trigger,
+            schedule_run_id: params.schedule_run_id.clone(),
+            created_by: params.created_by.clone(),
         })
         .await
     {
         Ok(row) => row,
         Err(err) => {
-            undo_worktree(&st, ws, &project, worktree.as_ref()).await;
+            undo_worktree(&st, ws, project, worktree.as_ref()).await;
             return Err(err.into());
         }
     };
@@ -180,7 +240,7 @@ pub async fn create(
                 session_id: sid,
                 cwd,
                 pi_session_file: None,
-                model: req.model.clone(),
+                model: params.model.clone(),
                 env: Default::default(),
             },
         )
@@ -192,7 +252,7 @@ pub async fn create(
             if let Err(e) = st.db.delete_session(&session.id).await {
                 tracing::error!(%e, session = %session.id, "cannot roll back a session");
             }
-            undo_worktree(&st, ws, &project, worktree.as_ref()).await;
+            undo_worktree(&st, ws, project, worktree.as_ref()).await;
             return Err(err.into());
         }
     };
@@ -217,33 +277,11 @@ pub async fn create(
             if let Err(e) = st.db.delete_session(&session.id).await {
                 tracing::error!(%e, session = %session.id, "cannot roll back a session");
             }
-            undo_worktree(&st, ws, &project, worktree.as_ref()).await;
+            undo_worktree(&st, ws, project, worktree.as_ref()).await;
             return Err(err.into());
         }
     };
-
-    if let Some(text) = req.prompt {
-        // The session exists now. A failed first prompt is logged. The client can send it again.
-        if let Err(err) = send_prompt(
-            &st,
-            &user.user_id,
-            &session,
-            &text,
-            p::PromptBehavior::Prompt,
-            &[],
-        )
-        .await
-        {
-            tracing::warn!(session = %session.id, code = err.code, "first prompt failed");
-        }
-    }
-    let session = st
-        .db
-        .get_session(&session.id)
-        .await?
-        .ok_or_else(|| ApiErr::not_found("session"))?;
-    st.publish_session_updated(&session).await;
-    Ok((StatusCode::CREATED, Json(st.session_view(&session).await?)))
+    Ok(session)
 }
 
 async fn remove_worktree_best_effort(
@@ -312,7 +350,7 @@ async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
 }
 
 /// Send a prompt to pi and record who sent it.
-async fn send_prompt(
+pub(crate) async fn send_prompt(
     st: &AppState,
     user_id: &str,
     row: &db::Session,
