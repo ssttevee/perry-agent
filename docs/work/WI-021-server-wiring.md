@@ -1,10 +1,10 @@
 # WI-021: Server wiring
 
-- Status: todo
+- Status: in-progress
 - Wave: 3
 - Depends on: WI-010, WI-011, WI-012, WI-013
 - Path: `crates/perry-server` (`main.rs`, a new `app` module)
-- Branch: –
+- Branch: ssttevee/server-wiring
 
 ## Goal
 
