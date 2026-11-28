@@ -87,7 +87,7 @@ pub struct Submitted(pub String);
 pub struct Changed;
 
 pub struct TextInput {
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     pub content: SharedString,
     placeholder: SharedString,
     selected_range: Range<usize>,

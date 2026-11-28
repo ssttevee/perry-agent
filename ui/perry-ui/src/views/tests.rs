@@ -11,7 +11,7 @@ use crate::model::testutil::{project, session, workspace};
 use crate::model::transcript::Row;
 use crate::theme::Theme;
 use futures::future::LocalBoxFuture;
-use gpui::{AppContext as _, TestAppContext, VisualTestContext};
+use gpui::{AppContext as _, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use perry_client_core::{
     Cache, ClientStore, MemoryCache, MemoryCredentials, Options, ServerId, SessionKey,
 };
@@ -92,7 +92,7 @@ async fn the_app_renders_cached_sessions_and_opens_one(cx: &mut TestAppContext) 
     cx.update(|cx| {
         cx.set_global(Theme::light());
         cx.set_global(HostGlobal(Rc::new(NoHost)));
-        crate::widgets::input::bind_keys(cx);
+        super::bind_keys(cx);
     });
     let (app, cx) = cx.add_window_view(|window, cx| {
         let model = cx.new(|cx| StoreModel::new(store.clone(), cx));
@@ -171,5 +171,83 @@ async fn the_dialogs_render(cx: &mut TestAppContext) {
     let s = store.clone();
     let (_, cx) = cx.add_window_view(|window, cx| ModelDialog::new(s, key, window, cx));
     draw(cx);
+    store.shutdown();
+}
+
+#[gpui::test]
+async fn a_mouse_selection_in_the_transcript_copies_with_the_copy_key(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _enter = runtime.enter();
+    let (store, key) = cached_store();
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        cx.set_global(HostGlobal(Rc::new(NoHost)));
+        super::bind_keys(cx);
+    });
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let model = cx.new(|cx| StoreModel::new(store.clone(), cx));
+        PerryApp::new(model, window, cx)
+    });
+    draw(cx);
+    app.update_in(cx, |app, window, cx| app.select(key, window, cx));
+    draw(cx);
+    let pane = app
+        .read_with(cx, |app, _| app.pane().cloned())
+        .expect("a pane");
+    let selection = pane.read_with(cx, |p, _| p.selection_model());
+
+    let focus = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| pane.read(cx).focus_for_test(window, cx))
+    };
+    // The prompt input has the focus when the pane opens.
+    assert_eq!(focus(cx), (false, true));
+
+    // Press the left button on the text of the first reply, then sweep down the list.
+    let x = px(700.);
+    let mut start = None;
+    let mut y = 40.;
+    while y < 700. {
+        cx.simulate_mouse_down(point(x, px(y)), MouseButton::Left, Modifiers::none());
+        if selection.read_with(cx, |m, _| m.dragging) {
+            start = Some(y);
+            break;
+        }
+        cx.simulate_mouse_up(point(x, px(y)), MouseButton::Left, Modifiers::none());
+        y += 4.;
+    }
+    let start = start.expect("a mouse down on the transcript text");
+    let mut y = start;
+    while y < 700. {
+        cx.simulate_mouse_move(point(x, px(y)), None, Modifiers::none());
+        y += 4.;
+    }
+    cx.simulate_mouse_up(point(x, px(y)), MouseButton::Left, Modifiers::none());
+    draw(cx);
+    assert!(selection.read_with(cx, |m, _| m.selection.is_some_and(|s| !s.is_empty())));
+
+    assert_eq!(focus(cx), (true, false));
+    // The mouse down moved the focus to the pane. Cmd+C (Ctrl+C elsewhere) copies.
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("old".into()));
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert_ne!(copied, "old");
+    assert!(!copied.is_empty());
+
+    // A click on the prompt input gives the focus back to the input.
+    let bounds = cx.update(|window, _| window.viewport_size());
+    let mut y = f32::from(bounds.height) - 10.;
+    while y > 0. && focus(cx) != (false, true) {
+        cx.simulate_click(point(x, px(y)), Modifiers::none());
+        y -= 8.;
+    }
+    assert_eq!(focus(cx), (false, true));
     store.shutdown();
 }
