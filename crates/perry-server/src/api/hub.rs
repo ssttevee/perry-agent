@@ -61,7 +61,7 @@ struct Conn {
     /// Subscribed topics and the workspace that each topic belongs to.
     subs: HashMap<Topic, WorkspaceId>,
     /// Sessions in a resync, with the live messages that wait for the replay.
-    resyncing: HashMap<SessionId, Vec<ServerMsg>>,
+    resyncing: HashMap<SessionId, (WorkspaceId, Vec<ServerMsg>)>,
 }
 
 impl Conn {
@@ -78,7 +78,7 @@ impl Conn {
     /// Send a live message. Returns `false` when the connection must go.
     fn deliver(&mut self, msg: ServerMsg, limits: HubLimits) -> bool {
         if let Some(session) = session_of(&msg)
-            && let Some(buffer) = self.resyncing.get_mut(&session)
+            && let Some((_, buffer)) = self.resyncing.get_mut(&session)
         {
             if buffer.len() >= limits.resync_buffer {
                 return false;
@@ -174,6 +174,8 @@ impl Hub {
         for conn in self.lock().conns.values_mut() {
             if conn.user_id == user_id {
                 conn.subs.retain(|_, ws| *ws != workspace);
+                // A resync that is in flight for this workspace must not deliver any more.
+                conn.resyncing.retain(|_, (ws, _)| *ws != workspace);
             }
         }
     }
@@ -182,6 +184,7 @@ impl Hub {
     pub fn drop_workspace(&self, workspace: WorkspaceId) {
         for conn in self.lock().conns.values_mut() {
             conn.subs.retain(|_, ws| *ws != workspace);
+            conn.resyncing.retain(|_, (ws, _)| *ws != workspace);
         }
     }
 
@@ -226,14 +229,25 @@ impl Hub {
     }
 
     /// Start a resync. Live messages of the session wait until [`Hub::finish_resync`].
-    pub fn begin_resync(&self, id: ConnId, session: SessionId) {
-        if let Some(conn) = self.lock().conns.get_mut(&id) {
-            conn.resyncing.entry(session).or_default();
+    /// Returns `false` when this connection already has a resync for the session, or when
+    /// the connection is gone. The caller has checked the access to `workspace`.
+    pub fn begin_resync(&self, id: ConnId, session: SessionId, workspace: WorkspaceId) -> bool {
+        let mut inner = self.lock();
+        let Some(conn) = inner.conns.get_mut(&id) else {
+            return false;
+        };
+        if conn.resyncing.contains_key(&session) {
+            return false;
         }
+        conn.resyncing.insert(session, (workspace, Vec::new()));
+        true
     }
 
     /// End a resync. Send the replayed messages, then `result`, then the buffered live
     /// messages. A buffered `session_event` with `seq <= replayed_up_to` is a duplicate.
+    ///
+    /// Nothing is sent when the resync was cancelled (the access was revoked). The replay
+    /// counts against a larger queue limit, so a client that never reads cannot grow the queue.
     pub fn finish_resync(
         &self,
         id: ConnId,
@@ -242,23 +256,26 @@ impl Hub {
         result: ServerMsg,
         replayed_up_to: u64,
     ) {
+        let limit = Some(self.limits.resync_buffer.max(self.limits.queue));
         let mut inner = self.lock();
         let Some(conn) = inner.conns.get_mut(&id) else {
             return;
         };
-        let buffered = conn.resyncing.remove(&session).unwrap_or_default();
-        // The replay is not live traffic, so it does not count against the queue limit.
-        let mut ok = replay.into_iter().all(|m| conn.push(m, None));
-        ok = ok && conn.push(result, None);
+        let Some((_, buffered)) = conn.resyncing.remove(&session) else {
+            return;
+        };
+        let mut ok = replay.into_iter().all(|m| conn.push(m, limit));
+        ok = ok && conn.push(result, limit);
         for msg in buffered {
             if let ServerMsg::SessionEvent { seq, .. } = &msg
                 && *seq <= replayed_up_to
             {
                 continue;
             }
-            ok = ok && conn.push(msg, None);
+            ok = ok && conn.push(msg, limit);
         }
         if !ok {
+            tracing::warn!(conn = id, "closing a slow websocket client");
             inner.conns.remove(&id);
         }
     }
@@ -385,7 +402,7 @@ mod tests {
         let topic = Topic::Session(session());
         hub.subscribe(conn.id, topic, ws(WS_A));
         hub.publish(ws(WS_A), &[topic], &event(1));
-        hub.begin_resync(conn.id, session());
+        assert!(hub.begin_resync(conn.id, session(), ws(WS_A)));
         hub.publish(ws(WS_A), &[topic], &event(3));
         hub.publish(ws(WS_A), &[topic], &event(4));
         hub.publish(ws(WS_A), &[topic], &event(5));
@@ -413,10 +430,60 @@ mod tests {
         let conn = hub.register("u".to_owned());
         let topic = Topic::Session(session());
         hub.subscribe(conn.id, topic, ws(WS_A));
-        hub.begin_resync(conn.id, session());
+        assert!(hub.begin_resync(conn.id, session(), ws(WS_A)));
         for seq in 1..=3 {
             hub.publish(ws(WS_A), &[topic], &event(seq));
         }
+        assert_eq!(hub.connection_count(), 0);
+    }
+
+    #[test]
+    fn revoke_cancels_a_resync_in_flight() {
+        let hub = Hub::new(HubLimits::default());
+        let mut conn = hub.register("u".to_owned());
+        let topic = Topic::Session(session());
+        hub.subscribe(conn.id, topic, ws(WS_A));
+        assert!(hub.begin_resync(conn.id, session(), ws(WS_A)));
+        // A second resync of the same session is refused.
+        assert!(!hub.begin_resync(conn.id, session(), ws(WS_A)));
+        hub.revoke("u", ws(WS_A));
+        hub.finish_resync(
+            conn.id,
+            session(),
+            vec![event(1)],
+            ServerMsg::ResyncResult {
+                session_id: session(),
+                status: ResyncStatus::Replayed,
+                last_seq: 1,
+            },
+            1,
+        );
+        assert!(seqs(&mut conn.rx).is_empty());
+    }
+
+    #[test]
+    fn repeated_replays_cannot_grow_the_queue_without_limit() {
+        let hub = Hub::new(HubLimits {
+            queue: 2,
+            resync_buffer: 5,
+        });
+        let conn = hub.register("u".to_owned());
+        for _ in 0..3 {
+            if hub.begin_resync(conn.id, session(), ws(WS_A)) {
+                hub.finish_resync(
+                    conn.id,
+                    session(),
+                    vec![event(1), event(2), event(3)],
+                    ServerMsg::ResyncResult {
+                        session_id: session(),
+                        status: ResyncStatus::Replayed,
+                        last_seq: 3,
+                    },
+                    3,
+                );
+            }
+        }
+        // The client never read. The second replay (4 + 4 messages) passes the limit of 5.
         assert_eq!(hub.connection_count(), 0);
     }
 

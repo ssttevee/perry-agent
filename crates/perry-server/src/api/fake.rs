@@ -56,6 +56,7 @@ struct Inner {
     fail_ui: Option<RunnerError>,
     fail_git: Option<RunnerError>,
     fail_start: Option<RunnerError>,
+    fail_stop: Option<RunnerError>,
     resync_delay: std::time::Duration,
 }
 
@@ -129,6 +130,11 @@ impl FakeRunner {
         self.lock().fail_git = Some(error);
     }
 
+    /// Make the next `stop_session` call fail.
+    pub fn fail_next_stop(&self, error: RunnerError) {
+        self.lock().fail_stop = Some(error);
+    }
+
     /// Make the next `start_session` call fail.
     pub fn fail_next_start(&self, error: RunnerError) {
         self.lock().fail_start = Some(error);
@@ -166,7 +172,11 @@ impl RunnerClient for FakeRunner {
         workspace: WorkspaceId,
         session: SessionId,
     ) -> Result<(), RunnerError> {
-        self.record(Call::StopSession { workspace, session })
+        self.record(Call::StopSession { workspace, session })?;
+        match self.lock().fail_stop.take() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     async fn rpc(

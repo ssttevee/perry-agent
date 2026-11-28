@@ -1562,3 +1562,83 @@ async fn workspace_hooks_run_and_delete_removes_everything() {
         ]
     );
 }
+
+#[tokio::test]
+async fn archive_stops_when_the_process_cannot_be_stopped() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "worktree"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    h.runner.fail_next_stop(RunnerError::Timeout);
+    let (st, v) = h
+        .patch(&alice, &format!("/sessions/{s}"), json!({"archived": true}))
+        .await;
+    assert_eq!(st, StatusCode::GATEWAY_TIMEOUT, "{v}");
+    let (_, v) = h.get(&alice, &format!("/sessions/{s}")).await;
+    assert!(v["archived_at"].is_null());
+    assert!(v["worktree"]["removed_at"].is_null());
+    assert!(!h.runner.calls().iter().any(|c| matches!(
+        c,
+        Call::Git {
+            op: perry_protocol::runner::GitOp::WorktreeRemove { .. },
+            ..
+        }
+    )));
+    // The retry works.
+    let (st, _) = h
+        .patch(&alice, &format!("/sessions/{s}"), json!({"archived": true}))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn second_resync_is_refused_and_a_revoked_resync_delivers_nothing() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let bob = h.user("bob", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    h.member(&alice, &ws, &bob, "editor").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "checkout"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut b = h.ws(&bob).await;
+    h.runner.set_resync(ResyncOutcome {
+        events: vec![ReplayedEvent {
+            seq: 1,
+            event: json!({"secret": true}),
+        }],
+        status: ResyncStatus::Replayed,
+        last_seq: 1,
+    });
+    h.runner.set_resync_delay(Duration::from_millis(400));
+    b.send(ClientMsg::Resync {
+        session_id: sid(&s),
+        last_seq: 0,
+    })
+    .await;
+    b.send(ClientMsg::Resync {
+        session_id: sid(&s),
+        last_seq: 0,
+    })
+    .await;
+    assert!(
+        matches!(b.next().await, ServerMsg::Error { code, .. } if code == "resync_in_progress")
+    );
+    // Bob loses access while the runner call is pending.
+    let (st, _) = h
+        .delete(&alice, &format!("/workspaces/{ws}/members/{}", bob.id))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(b.quiet().await);
+    let _ = project;
+}

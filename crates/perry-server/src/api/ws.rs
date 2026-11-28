@@ -148,7 +148,16 @@ async fn resync(
         }
     };
     // From now, live messages of this session wait until the replay is sent.
-    st.hub.begin_resync(conn, session);
+    if !st.hub.begin_resync(conn, session, ws) {
+        st.hub.send_to(
+            conn,
+            ServerMsg::Error {
+                code: "resync_in_progress".to_owned(),
+                message: "a resync of this session is already running".to_owned(),
+            },
+        );
+        return;
+    }
     let st = st.clone();
     tokio::spawn(async move {
         match st.runner.resync(ws, session, last_seq).await {

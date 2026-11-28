@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use super::error::{ApiErr, ApiResult};
 use super::extract::{Auth, Body, Path, Query};
 use super::mapping;
-use super::runner::StartSession;
+use super::runner::{RunnerError, StartSession};
 use super::state::AppState;
 use crate::db::{
     self, Action, NewSession, NewWorktree, SessionFilter, SessionStatus, UpdateSession,
@@ -196,7 +196,7 @@ pub async fn create(
             return Err(err.into());
         }
     };
-    let session = st
+    let session = match st
         .db
         .update_session(
             &session.id,
@@ -206,7 +206,21 @@ pub async fn create(
                 ..Default::default()
             },
         )
-        .await?;
+        .await
+    {
+        Ok(row) => row,
+        Err(err) => {
+            // Pi runs, but the client has no session ID. Stop it and roll back.
+            if let Err(e) = st.runner.stop_session(ws, sid).await {
+                tracing::error!(%e, session = %session.id, "cannot stop an orphan session");
+            }
+            if let Err(e) = st.db.delete_session(&session.id).await {
+                tracing::error!(%e, session = %session.id, "cannot roll back a session");
+            }
+            undo_worktree(&st, ws, &project, worktree.as_ref()).await;
+            return Err(err.into());
+        }
+    };
 
     if let Some(text) = req.prompt {
         // The session exists now. A failed first prompt is logged. The client can send it again.
@@ -322,9 +336,15 @@ async fn send_prompt(
             .collect();
     }
     check_rpc(st.runner.rpc(ws, sid, command).await?)?;
-    st.db
+    // Pi has the prompt. Do not fail the request if the audit row fails: a retry would send
+    // the prompt twice.
+    if let Err(err) = st
+        .db
         .add_session_prompt(&row.id, user_id, mapping::prompt_kind_to_db(behavior), text)
-        .await?;
+        .await
+    {
+        tracing::error!(%err, session = %row.id, "cannot record a prompt that pi accepted");
+    }
     Ok(())
 }
 
@@ -495,7 +515,7 @@ pub async fn ui_response(
         .await
     {
         Ok(()) => {}
-        Err(err @ super::runner::RunnerError::Timeout) => {
+        Err(err @ RunnerError::Timeout) => {
             // The runner may have forwarded the answer. Do not open the request again.
             return Err(err.into());
         }
@@ -560,8 +580,18 @@ async fn archive(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
     }
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
     let sid: SessionId = mapping::id(&row.id)?;
-    if let Err(err) = st.runner.stop_session(ws, sid).await {
-        tracing::warn!(%err, session = %row.id, "cannot stop a session at archive");
+    match st.runner.stop_session(ws, sid).await {
+        Ok(()) => {}
+        // Without a runner connection the server cannot remove the worktree either, so the
+        // worktree row stays open and a later archive can finish the work.
+        Err(RunnerError::Unavailable(reason)) => {
+            tracing::warn!(session = %row.id, reason, "runner is not available at archive");
+        }
+        // The runner has no live process for this session. Nothing runs in the worktree.
+        Err(RunnerError::Rejected { code, .. })
+            if code == "unknown_session" || code == "not_running" => {}
+        // The process may still run. Do not remove its working directory.
+        Err(err) => return Err(err.into()),
     }
     for request_id in st.hub.take_session_pending_ui(sid) {
         st.hub.publish(
