@@ -1,0 +1,528 @@
+//! An in-process fake Perry server for the tests. It uses axum on 127.0.0.1.
+#![allow(dead_code)]
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use perry_client_core::Backoff;
+use perry_client_core::{ClientStore, MemoryCache, MemoryCredentials, Options, ServerId};
+use perry_protocol::client_ws::{ClientMsg, ResyncStatus, ServerMsg};
+use perry_protocol::rest::{CreateSessionRequest, PromptRequest, UiResponseRequest};
+use perry_protocol::{Session, SessionId};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::broadcast;
+
+/// A UUID v7 string with a number in the last group.
+pub fn id(n: u64) -> String {
+    format!("018f6b2e-7c3a-7b1e-8a4d-{n:012x}")
+}
+
+pub fn sid(n: u64) -> SessionId {
+    id(n).parse().unwrap()
+}
+
+pub fn workspace_json(n: u64, name: &str) -> Value {
+    json!({"id": id(n), "slug": name, "name": name, "owner_id": id(900), "runner_state": "running",
+           "runner_image": null, "created_at": "2026-01-01T00:00:00Z", "archived_at": null, "my_role": "owner"})
+}
+
+pub fn project_json(n: u64, ws: u64, name: &str) -> Value {
+    json!({"id": id(n), "workspace_id": id(ws), "slug": name, "name": name, "git_url": null,
+           "default_branch": "main", "path": format!("/ws/projects/{name}"),
+           "created_at": "2026-01-01T00:00:00Z", "archived_at": null})
+}
+
+pub fn session_json(n: u64, ws: u64, project: u64, status: &str, activity: &str) -> Value {
+    json!({"id": id(n), "workspace_id": id(ws), "project_id": id(project), "pi_session_id": null,
+           "title": format!("session {n}"), "cwd": "/ws/projects/x", "worktree": null, "model": null,
+           "status": status, "trigger": "manual", "schedule_run_id": null, "created_by": null,
+           "created_at": "2026-01-01T00:00:00Z", "last_activity_at": activity, "archived_at": null,
+           "cost_usd": 0.0, "tokens_in": 0, "tokens_out": 0})
+}
+
+pub fn user_message(ts: f64, text: &str) -> Value {
+    json!({"type": "message", "message": {"role": "user", "content": text, "timestamp": ts}})
+}
+
+pub fn message_end(ts: f64, text: &str) -> Value {
+    json!({"type": "message_end", "message": {"role": "assistant",
+        "content": [{"type": "text", "text": text}], "model": "m", "stopReason": "stop", "timestamp": ts}})
+}
+
+#[derive(Clone)]
+enum Push {
+    Msg(Box<ServerMsg>),
+    Kick,
+}
+
+#[derive(Default)]
+struct FakeState {
+    token: Option<String>,
+    workspaces: Vec<Value>,
+    projects: Vec<Value>,
+    sessions: Vec<Value>,
+    entries: HashMap<SessionId, Vec<Value>>,
+    /// The events that the "ring buffer" holds, in order.
+    events: HashMap<SessionId, Vec<(u64, Value)>>,
+    prompts: Vec<(String, PromptRequest)>,
+    ui_responses: Vec<(String, UiResponseRequest)>,
+    created: Vec<(String, CreateSessionRequest)>,
+    client_msgs: Vec<ClientMsg>,
+}
+
+pub struct Shared {
+    state: Mutex<FakeState>,
+    tx: broadcast::Sender<Push>,
+    blocked: AtomicBool,
+    fail_entries: AtomicBool,
+    conns: AtomicUsize,
+    total_conns: AtomicUsize,
+}
+
+pub struct Fake {
+    pub addr: SocketAddr,
+    pub shared: Arc<Shared>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+type St = State<Arc<Shared>>;
+
+fn authorized(shared: &Shared, headers: &HeaderMap) -> bool {
+    match &shared.state.lock().unwrap().token {
+        None => true,
+        Some(token) => {
+            headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                == Some(format!("Bearer {token}").as_str())
+        }
+    }
+}
+
+macro_rules! auth {
+    ($shared:expr, $headers:expr) => {
+        if !authorized(&$shared, &$headers) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                r#"{"code":"unauthorized","message":"no"}"#,
+            )
+                .into_response();
+        }
+    };
+}
+
+fn list(items: Vec<Value>) -> Response {
+    axum::Json(json!({ "items": items })).into_response()
+}
+
+impl Fake {
+    pub async fn start() -> Self {
+        let (tx, _) = broadcast::channel(256);
+        let shared = Arc::new(Shared {
+            state: Mutex::new(FakeState::default()),
+            tx,
+            blocked: AtomicBool::new(false),
+            fail_entries: AtomicBool::new(false),
+            conns: AtomicUsize::new(0),
+            total_conns: AtomicUsize::new(0),
+        });
+        let app = Router::new()
+            .route(
+                "/api/v1/version",
+                get(|| async {
+                    axum::Json(json!({"service": "perry", "version": "0.1.0", "protocol": 1}))
+                }),
+            )
+            .route("/api/v1/workspaces", get(workspaces))
+            .route("/api/v1/workspaces/{ws}/projects", get(projects))
+            .route("/api/v1/workspaces/{ws}/sessions", get(sessions))
+            .route("/api/v1/projects/{p}/sessions", post(create_session))
+            .route("/api/v1/sessions/{s}/entries", get(entries))
+            .route("/api/v1/sessions/{s}/prompt", post(prompt))
+            .route("/api/v1/sessions/{s}/ui-response", post(ui_response))
+            .route("/api/v1/auth/login", get(login))
+            .route("/api/v1/auth/token", post(token))
+            .route("/api/v1/ws", get(ws_handler))
+            .with_state(shared.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        Fake { addr, shared, task }
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut FakeState) -> R) -> R {
+        f(&mut self.shared.state.lock().unwrap())
+    }
+
+    pub fn require_token(&self, token: &str) {
+        self.with(|s| s.token = Some(token.to_owned()));
+    }
+
+    pub fn add_workspace(&self, v: Value) {
+        self.with(|s| s.workspaces.push(v));
+    }
+
+    pub fn add_project(&self, v: Value) {
+        self.with(|s| s.projects.push(v));
+    }
+
+    pub fn add_session(&self, v: Value) {
+        self.with(|s| s.sessions.push(v));
+    }
+
+    pub fn set_entries(&self, session: SessionId, entries: Vec<Value>) {
+        self.with(|s| {
+            s.entries.insert(session, entries);
+        });
+    }
+
+    /// Log an event and send it to the clients that subscribed to the session.
+    pub fn publish(&self, session: SessionId, seq: u64, event: Value) {
+        self.log_event(session, seq, event.clone());
+        self.send(ServerMsg::SessionEvent {
+            session_id: session,
+            seq,
+            event,
+        });
+    }
+
+    /// Log an event, but do not send it.
+    pub fn log_event(&self, session: SessionId, seq: u64, event: Value) {
+        self.with(|s| s.events.entry(session).or_default().push((seq, event)));
+    }
+
+    /// Forget the logged events (the ring buffer wrapped, or the runner restarted).
+    pub fn clear_events(&self, session: SessionId) {
+        self.with(|s| {
+            s.events.remove(&session);
+        });
+    }
+
+    pub fn send(&self, msg: ServerMsg) {
+        let _ = self.shared.tx.send(Push::Msg(Box::new(msg)));
+    }
+
+    /// Close all WebSocket connections.
+    pub fn kick(&self) {
+        let _ = self.shared.tx.send(Push::Kick);
+    }
+
+    /// Refuse new WebSocket connections.
+    pub fn block_ws(&self, blocked: bool) {
+        self.shared.blocked.store(blocked, Ordering::SeqCst);
+    }
+
+    /// Make `GET /sessions/{s}/entries` fail with status 500.
+    pub fn fail_entries(&self, fail: bool) {
+        self.shared.fail_entries.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn open_connections(&self) -> usize {
+        self.shared.conns.load(Ordering::SeqCst)
+    }
+
+    pub fn total_connections(&self) -> usize {
+        self.shared.total_conns.load(Ordering::SeqCst)
+    }
+
+    pub fn client_msgs(&self) -> Vec<ClientMsg> {
+        self.with(|s| s.client_msgs.clone())
+    }
+
+    pub fn prompts(&self) -> Vec<(String, PromptRequest)> {
+        self.with(|s| s.prompts.clone())
+    }
+
+    pub fn ui_responses(&self) -> Vec<(String, UiResponseRequest)> {
+        self.with(|s| s.ui_responses.clone())
+    }
+
+    pub fn created(&self) -> Vec<(String, CreateSessionRequest)> {
+        self.with(|s| s.created.clone())
+    }
+}
+
+async fn workspaces(State(sh): St, h: HeaderMap) -> Response {
+    auth!(sh, h);
+    list(sh.state.lock().unwrap().workspaces.clone())
+}
+
+async fn projects(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Response {
+    auth!(sh, h);
+    let items = sh
+        .state
+        .lock()
+        .unwrap()
+        .projects
+        .iter()
+        .filter(|p| p["workspace_id"] == ws.as_str())
+        .cloned()
+        .collect();
+    list(items)
+}
+
+async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Response {
+    auth!(sh, h);
+    let items = sh
+        .state
+        .lock()
+        .unwrap()
+        .sessions
+        .iter()
+        .filter(|p| p["workspace_id"] == ws.as_str())
+        .cloned()
+        .collect();
+    list(items)
+}
+
+async fn create_session(
+    State(sh): St,
+    h: HeaderMap,
+    Path(p): Path<String>,
+    axum::Json(req): axum::Json<CreateSessionRequest>,
+) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let ws = st
+        .projects
+        .iter()
+        .find(|x| x["id"] == p.as_str())
+        .map(|x| x["workspace_id"].clone());
+    let n = 5000 + st.created.len() as u64;
+    let mut session = session_json(n, 0, 0, "idle", "2026-06-01T00:00:00Z");
+    session["workspace_id"] = ws.unwrap_or(Value::Null);
+    session["project_id"] = Value::String(p.clone());
+    st.created.push((p, req));
+    st.sessions.push(session.clone());
+    axum::Json(session).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct Since {
+    since: Option<String>,
+}
+
+async fn entries(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    Query(_q): Query<Since>,
+) -> Response {
+    auth!(sh, h);
+    if sh.fail_entries.load(Ordering::SeqCst) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            r#"{"code":"internal","message":"boom"}"#,
+        )
+            .into_response();
+    }
+    let st = sh.state.lock().unwrap();
+    let entries = st
+        .entries
+        .get(&s.parse().unwrap())
+        .cloned()
+        .unwrap_or_default();
+    axum::Json(json!({"entries": entries, "cursor": "c"})).into_response()
+}
+
+async fn prompt(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    axum::Json(req): axum::Json<PromptRequest>,
+) -> Response {
+    auth!(sh, h);
+    sh.state.lock().unwrap().prompts.push((s, req));
+    axum::Json(json!({})).into_response()
+}
+
+async fn ui_response(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    axum::Json(req): axum::Json<UiResponseRequest>,
+) -> Response {
+    auth!(sh, h);
+    sh.state.lock().unwrap().ui_responses.push((s, req));
+    axum::Json(json!({})).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct LoginQ {
+    client: String,
+    redirect: String,
+    state: String,
+}
+
+async fn login(Query(q): Query<LoginQ>) -> Response {
+    if q.client != "desktop" {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    Response::builder()
+        .status(StatusCode::FOUND)
+        .header(
+            header::LOCATION,
+            format!("{}?code=one-time&state={}", q.redirect, q.state),
+        )
+        .body(Body::empty())
+        .unwrap()
+}
+
+async fn token(axum::Json(req): axum::Json<Value>) -> Response {
+    if req["code"] != "one-time" {
+        return (
+            StatusCode::BAD_REQUEST,
+            r#"{"code":"invalid_code","message":"bad"}"#,
+        )
+            .into_response();
+    }
+    axum::Json(json!({"token": "desktop-token", "expires_at": null,
+        "user": {"id": id(900), "email": null, "display_name": null, "is_admin": false,
+                 "created_at": "2026-01-01T00:00:00Z", "last_seen_at": null}}))
+    .into_response()
+}
+
+async fn ws_handler(State(sh): St, h: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    auth!(sh, h);
+    if sh.blocked.load(Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    ws.on_upgrade(move |socket| serve_ws(sh, socket))
+}
+
+struct ConnGuard(Arc<Shared>);
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.conns.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
+    sh.conns.fetch_add(1, Ordering::SeqCst);
+    sh.total_conns.fetch_add(1, Ordering::SeqCst);
+    let _guard = ConnGuard(sh.clone());
+    let mut rx = sh.tx.subscribe();
+    let mut topics: HashSet<String> = HashSet::new();
+    loop {
+        let mut out: Vec<ServerMsg> = Vec::new();
+        tokio::select! {
+            incoming = socket.recv() => {
+                let Some(Ok(msg)) = incoming else { return };
+                let Message::Text(text) = msg else { continue };
+                let Ok(msg) = serde_json::from_str::<ClientMsg>(text.as_str()) else { continue };
+                sh.state.lock().unwrap().client_msgs.push(msg.clone());
+                match msg {
+                    ClientMsg::Subscribe { topics: t } => topics.extend(t.iter().map(|t| t.to_string())),
+                    ClientMsg::Unsubscribe { topics: t } => {
+                        for t in t { topics.remove(&t.to_string()); }
+                    }
+                    ClientMsg::Ping => out.push(ServerMsg::Pong),
+                    ClientMsg::Resync { session_id, last_seq } => {
+                        let st = sh.state.lock().unwrap();
+                        let log = st.events.get(&session_id).cloned().unwrap_or_default();
+                        let newest = log.last().map(|(s, _)| *s).unwrap_or(0);
+                        let oldest = log.first().map(|(s, _)| *s).unwrap_or(1);
+                        if oldest <= last_seq + 1 {
+                            for (seq, event) in log.into_iter().filter(|(s, _)| *s > last_seq) {
+                                out.push(ServerMsg::SessionEvent { session_id, seq, event });
+                            }
+                            out.push(ServerMsg::ResyncResult { session_id, status: ResyncStatus::Replayed, last_seq: newest });
+                        } else {
+                            out.push(ServerMsg::ResyncResult { session_id, status: ResyncStatus::Gap, last_seq: newest });
+                        }
+                    }
+                }
+            }
+            push = rx.recv() => match push {
+                Ok(Push::Kick) | Err(broadcast::error::RecvError::Closed) => return,
+                Err(_) => continue,
+                Ok(Push::Msg(msg)) => match *msg {
+                    ServerMsg::SessionEvent { session_id, .. }
+                        if !topics.contains(&format!("session:{session_id}")) => {}
+                    other => out.push(other),
+                },
+            },
+        }
+        for msg in out {
+            let text = serde_json::to_string(&msg).unwrap();
+            if socket.send(Message::Text(text.into())).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+// ---- helpers for the tests ----
+
+pub fn fast_options() -> Options {
+    Options {
+        backoff: Backoff {
+            base: Duration::from_millis(20),
+            max: Duration::from_millis(100),
+        },
+        ping_interval: Duration::from_secs(5),
+        http: None,
+    }
+}
+
+pub fn new_store() -> (ClientStore, Arc<MemoryCache>, Arc<MemoryCredentials>) {
+    let cache = Arc::new(MemoryCache::new());
+    let creds = Arc::new(MemoryCredentials::new());
+    let store = ClientStore::new(cache.clone(), creds.clone(), fast_options()).unwrap();
+    (store, cache, creds)
+}
+
+/// Poll until `cond` is true. Panics after 5 seconds.
+pub async fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+    for _ in 0..500 {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timeout while waiting for: {what}");
+}
+
+pub async fn wait_connected(store: &ClientStore, server: ServerId) {
+    wait_until("connected", || {
+        store.connection_status(server) == Some(perry_client_core::ConnectionStatus::Connected)
+    })
+    .await;
+}
+
+/// A fake server with one workspace (1), one project (2) and the given sessions.
+pub async fn fake_with_sessions(sessions: Vec<Value>) -> Fake {
+    let fake = Fake::start().await;
+    fake.add_workspace(workspace_json(1, "home"));
+    fake.add_project(project_json(2, 1, "app"));
+    for s in sessions {
+        fake.add_session(s);
+    }
+    fake
+}
+
+pub fn session_of(v: &Value) -> Session {
+    serde_json::from_value(v.clone()).unwrap()
+}
