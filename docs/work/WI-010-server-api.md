@@ -1,10 +1,10 @@
 # WI-010: Server REST API and client WebSocket
 
-- Status: todo
+- Status: in-progress
 - Wave: 2
 - Depends on: WI-002, WI-009
 - Path: `crates/perry-server`
-- Branch: –
+- Branch: `ssttevee/server-rest-websocket`
 
 ## Goal
 
