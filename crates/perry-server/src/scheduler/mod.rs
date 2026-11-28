@@ -111,7 +111,7 @@ impl Scheduler {
         let created_at = clock.now();
         Self {
             store: SqliteStore::new(state.clone()),
-            launcher: SessionLauncher::new(state.clone()),
+            launcher: SessionLauncher::new(state.clone(), clock.clone()),
             state,
             clock,
             config: config.clone(),
@@ -210,7 +210,7 @@ pub async fn run_now(st: &AppState, schedule: &db::Schedule) -> ApiResult<db::Sc
         })?
         .ok_or_else(|| ApiErr::conflict("the schedule has a run that is not finished"))?;
     publish_run(st, &schedule.workspace_id, &run);
-    match launcher::launch_run(st, schedule, &run).await {
+    match launcher::launch_run(st, schedule, &run, Utc::now()).await {
         Ok(()) => st
             .db
             .get_schedule_run(&run.id)

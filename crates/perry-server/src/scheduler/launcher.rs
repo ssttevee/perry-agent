@@ -1,8 +1,10 @@
 //! `RunLauncher`: start the session of a claimed run.
 
-use chrono::Utc;
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
 use perry_protocol::SessionMode;
-use perry_scheduler::{ClaimedRun, RunLauncher};
+use perry_scheduler::{ClaimedRun, Clock, RunLauncher};
 
 use super::publish_run;
 use crate::api::sessions::{NewSessionParams, create_session_core, send_prompt};
@@ -39,11 +41,12 @@ impl From<db::DbError> for LaunchError {
 #[derive(Clone)]
 pub struct SessionLauncher {
     state: AppState,
+    clock: Arc<dyn Clock>,
 }
 
 impl SessionLauncher {
-    pub fn new(state: AppState) -> Self {
-        Self { state }
+    pub fn new(state: AppState, clock: Arc<dyn Clock>) -> Self {
+        Self { state, clock }
     }
 }
 
@@ -63,7 +66,7 @@ impl RunLauncher for SessionLauncher {
             .get_schedule_run(&run.run_id)
             .await?
             .ok_or_else(|| ApiErr::not_found("schedule run"))?;
-        launch_run(&self.state, &schedule, &row).await
+        launch_run(&self.state, &schedule, &row, self.clock.now()).await
     }
 }
 
@@ -76,6 +79,7 @@ pub(crate) async fn launch_run(
     st: &AppState,
     schedule: &db::Schedule,
     run: &db::ScheduleRun,
+    now: DateTime<Utc>,
 ) -> Result<(), LaunchError> {
     let workspace = st
         .db
@@ -162,7 +166,7 @@ pub(crate) async fn launch_run(
         .update_schedule_run(
             &run.id,
             UpdateScheduleRun {
-                started_at: Some(Some(db::format_time(Utc::now()))),
+                started_at: Some(Some(db::format_time(now))),
                 ..Default::default()
             },
         )
