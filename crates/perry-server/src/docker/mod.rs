@@ -14,6 +14,8 @@
 mod api;
 mod bollard_api;
 mod health;
+#[cfg(test)]
+mod live_tests;
 mod runtime;
 #[cfg(test)]
 mod tests;
