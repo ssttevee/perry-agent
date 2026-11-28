@@ -38,6 +38,7 @@ url = "2.5"
 uuid = { version = "1.18", features = ["v7"] }
 
 [dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 axum = { version = "0.8", features = ["form"] }
 rsa = { version = "0.9", features = ["sha2", "pem"] }
 tempfile = "3.20"
