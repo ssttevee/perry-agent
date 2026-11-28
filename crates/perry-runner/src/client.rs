@@ -950,15 +950,20 @@ impl Conn<'_> {
         let shared = self.shared;
         let mut tracked = shared.tracked.lock().expect("tracked lock");
         let track = tracked.entry(session_id).or_default();
-        // A new epoch resets the tracked `seq`. This is not a guess from the numbers.
-        track.observe_epoch(&epoch);
         let replay = replay_of.is_some();
         if replay {
-            // A replay counts only while its resync runs.
+            // A replay counts only while its resync runs. Check this before the epoch: a
+            // late replay of an old epoch must not reset the tracking of the new epoch.
             if track.resync != replay_of {
                 return;
             }
-        } else if track.resync.is_some() {
+            track.observe_epoch(&epoch);
+        } else {
+            // A new epoch resets the tracked `seq` and the running resync. This is not a
+            // guess from the numbers.
+            track.observe_epoch(&epoch);
+        }
+        if !replay && track.resync.is_some() {
             // The replay covers this event.
             return;
         }

@@ -504,3 +504,47 @@ async fn a_missing_epoch_is_not_a_change() {
     assert_eq!(client.tracked_epoch(sid).as_deref(), Some("a"));
     client.shutdown().await;
 }
+
+/// A late replay of an old epoch must not reset the tracking of the new epoch.
+#[tokio::test]
+async fn a_late_replay_of_an_old_epoch_does_not_reset_the_new_epoch() {
+    let server = Server::new().await;
+    let (client, mut rx) = RunnerClient::spawn(server.config());
+    let mut peer = server.accept().await;
+    connected(&mut rx).await;
+    let sid = SessionId::new();
+    client.track_session(sid, 0);
+    peer.event_in(sid, "a", 1).await;
+    assert_eq!(next_event(&mut rx).await, (Some("a".into()), 1));
+    // A jump starts a resync in epoch a.
+    peer.event_in(sid, "a", 4).await;
+    let resync_id = match peer.request().await {
+        ServerToRunner::Resync { id, .. } => id,
+        other => panic!("unexpected {other:?}"),
+    };
+    // The runner restarts: a live event of epoch b ends that resync.
+    peer.event_in(sid, "b", 1).await;
+    assert_eq!(next_event(&mut rx).await, (Some("b".into()), 1));
+    // The old replay arrives late. It must change nothing.
+    peer.send(RunnerToServer::SessionEvent {
+        epoch: Some("a".into()),
+        session_id: sid,
+        seq: 2,
+        event: json!({"type": "e", "n": 2}),
+        replay_of: Some(resync_id),
+    })
+    .await;
+    peer.send(RunnerToServer::ResyncResult {
+        id: resync_id,
+        session_id: sid,
+        status: ResyncStatus::Replayed,
+        last_seq: 4,
+        epoch: Some("a".into()),
+    })
+    .await;
+    peer.event_in(sid, "b", 2).await;
+    assert_eq!(next_event(&mut rx).await, (Some("b".into()), 2));
+    assert_eq!(client.tracked_epoch(sid).as_deref(), Some("b"));
+    assert_eq!(client.last_seq(sid), Some(2));
+    client.shutdown().await;
+}

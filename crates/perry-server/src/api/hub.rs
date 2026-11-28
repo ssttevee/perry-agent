@@ -459,15 +459,40 @@ impl Hub {
             })
     }
 
-    /// Put a claimed request back, after a failed forward.
+    /// Put a claimed request back, after a failed forward. A client that subscribed while
+    /// the request was claimed did not get it. Send it again to all subscribers of the
+    /// session. A client keeps one request for each ID, so a second copy does no harm.
     pub fn restore_pending_ui(&self, session: SessionId, request_id: &str, claim: PendingUiClaim) {
-        self.lock().pending_ui.insert(
+        let mut inner = self.lock();
+        let workspace = claim.workspace;
+        let request = claim.request.clone();
+        inner.pending_ui.insert(
             (session, request_id.to_owned()),
             PendingUi {
                 workspace: claim.workspace,
                 request: claim.request,
             },
         );
+        let topic = Topic::Session(session);
+        let limits = self.limits;
+        let mut dead = Vec::new();
+        for (id, conn) in inner.conns.iter_mut() {
+            if conn.subs.get(&topic) == Some(&workspace)
+                && !conn.deliver(
+                    ServerMsg::UiRequest {
+                        session_id: session,
+                        request: request.clone(),
+                    },
+                    limits,
+                )
+            {
+                dead.push(*id);
+            }
+        }
+        for id in dead {
+            tracing::warn!(conn = id, "closing a slow websocket client");
+            inner.conns.remove(&id);
+        }
     }
 
     /// Whether the session has a pending UI request.
@@ -758,6 +783,22 @@ mod tests {
         }
         // The client never read. The second replay (4 + 4 messages) passes the limit of 5.
         assert_eq!(hub.connection_count(), 0);
+    }
+
+    #[test]
+    fn a_restored_request_reaches_a_client_that_subscribed_during_the_claim() {
+        let hub = Hub::new(HubLimits::default());
+        let mut conn = hub.register("u".to_owned());
+        let topic = Topic::Session(session());
+        assert!(hub.add_pending_ui(ws(WS_A), session(), "r1", json!({"id": "r1"})));
+        let claim = hub.claim_pending_ui(session(), "r1").unwrap();
+        // The client subscribes while the answer is on its way. It gets no request now.
+        hub.subscribe_with_pending(conn.id, topic, ws(WS_A));
+        assert!(seqs(&mut conn.rx).is_empty());
+        // The forward fails. The request is open again, and the client must see it.
+        hub.restore_pending_ui(session(), "r1", claim);
+        let got = conn.rx.try_recv().expect("the request comes again");
+        assert!(matches!(got, ServerMsg::UiRequest { request, .. } if request["id"] == "r1"));
     }
 
     #[test]

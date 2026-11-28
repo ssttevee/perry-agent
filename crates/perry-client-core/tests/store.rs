@@ -431,6 +431,71 @@ async fn a_live_event_of_a_new_epoch_reloads_and_late_old_events_are_ignored() {
     store.shutdown();
 }
 
+/// Events that wait for a missing one in the old epoch must not apply in the new epoch.
+#[tokio::test]
+async fn buffered_events_of_an_old_epoch_do_not_leak_into_the_new_one() {
+    let fake =
+        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
+    fake.set_epoch(sid(10), "a");
+    let (store, _, _) = new_store();
+    let (_, key) = open_live(&fake, &store).await;
+    fake.publish(sid(10), 1, message_end(1.0, "one"));
+    wait_until("1", || {
+        store.session_view(key).is_some_and(|v| v.last_seq == 1)
+    })
+    .await;
+    // A hole in epoch a: seq 5 waits for 2..4. The log does not have them, so it stays.
+    fake.send_event(sid(10), 5, message_end(5.0, "stale5"));
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    // The runner restarts: epoch b, `seq` starts again.
+    fake.clear_events(sid(10));
+    fake.set_epoch(sid(10), "b");
+    fake.set_entries(sid(10), vec![user_message(100.0, "fresh")]);
+    fake.log_event(sid(10), 1, message_end(101.0, "b1"));
+    fake.set_entries(
+        sid(10),
+        vec![
+            user_message(100.0, "fresh"),
+            json!({"type": "message", "message": {"role": "assistant",
+                "content": [{"type": "text", "text": "b1"}], "model": "m",
+                "stopReason": "stop", "timestamp": 101.0}}),
+        ],
+    );
+    fake.send_event(sid(10), 1, message_end(101.0, "b1"));
+    wait_until("reload", || {
+        store
+            .session_view(key)
+            .is_some_and(|v| v.sync == SyncStatus::Live && v.last_seq == 1)
+    })
+    .await;
+    // Let the resync after the reload end, so that live events do not race with its result.
+    wait_until("resync in b", || {
+        fake.client_msgs()
+            .iter()
+            .any(|m| matches!(m, ClientMsg::Resync { last_seq: 1, epoch: Some(e), .. } if e == "b"))
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    for seq in 2..=6 {
+        fake.publish(
+            sid(10),
+            seq,
+            message_end(100.0 + seq as f64, &format!("b{seq}")),
+        );
+    }
+    wait_until("6", || {
+        store.session_view(key).is_some_and(|v| v.last_seq == 6)
+    })
+    .await;
+    let view = store.session_view(key).unwrap();
+    let text = format!("{:?}", view.messages);
+    assert!(!text.contains("stale5"), "{text}");
+    // fresh, b1 (from the entries), then b2..b6.
+    assert_eq!(view.messages.len(), 7, "{text}");
+    store.shutdown();
+}
+
 /// The server tells the client that it dropped events. The client resyncs from its position.
 #[tokio::test]
 async fn a_gap_message_makes_the_client_resync() {

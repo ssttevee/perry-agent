@@ -407,6 +407,12 @@ impl Conn<'_> {
         );
         let sync = self.syncs.get_mut(&id).expect("sync state exists");
         if let Some(epoch) = &response.epoch {
+            if sync.epoch.as_deref().is_some_and(|cur| cur != epoch) {
+                // A new epoch. Events that wait in the buffer belong to the old stream. They
+                // must not apply to the new one, and the new events must not look like
+                // their duplicates.
+                sync.buf = SeqBuffer::new(0);
+            }
             sync.set_epoch(epoch);
         }
         let ready = match baseline {
