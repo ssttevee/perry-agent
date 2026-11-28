@@ -1,10 +1,10 @@
 # WI-012: Runner daemon and runner protocol
 
-- Status: todo
+- Status: in-progress
 - Wave: 2
 - Depends on: WI-002, WI-003, WI-004, WI-005
 - Path: `crates/perry-runner` (binary), `crates/perry-server` (module `runner_client`)
-- Branch: –
+- Branch: ssttevee/runner-daemon-protocol
 
 ## Goal
 
