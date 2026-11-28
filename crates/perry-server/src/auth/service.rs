@@ -143,6 +143,10 @@ impl AuthService {
     pub(super) fn pending_len(&self) -> usize {
         self.0.pending.len()
     }
+    /// True when the web login route works (the `oidc` mode).
+    pub(super) fn login_enabled(&self) -> bool {
+        self.0.oidc.is_some()
+    }
     pub(super) fn oidc(&self) -> Result<&OidcClient, AuthError> {
         self.0
             .oidc
