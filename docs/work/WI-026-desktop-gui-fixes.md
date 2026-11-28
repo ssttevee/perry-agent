@@ -1,10 +1,10 @@
 # WI-026: Desktop GUI fixes from the agent GUI checks
 
-- Status: todo
+- Status: in-progress
 - Wave: 6
 - Depends on: WI-022, WI-023
 - Path: `ui/perry-ui`
-- Branch:
+- Branch: ssttevee/fix-desktop-gui
 
 ## Goal
 
