@@ -17,7 +17,8 @@
 //! - `auth::router`: `/api/v1/auth/*` and `/api/v1/me`. It has its own checks.
 //! - `api::router`: all other `/api/v1` paths, including `/api/v1/ws`. The whole router is
 //!   behind `auth::authenticate`. Only `GET /api/v1/version` is public.
-//! - Unknown paths and methods answer 404 and 405 with the JSON error body.
+//! - Unknown paths and methods answer 404 and 405 with the JSON error body. A request without
+//!   credentials gets 401 first, also for an unknown path.
 
 mod hooks;
 mod host;
