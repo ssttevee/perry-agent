@@ -1,0 +1,603 @@
+//! `SessionSupervisor`: one agent process per session, idle stop, restart
+//! and the event buffer.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
+
+use crate::backend::{AgentBackend, AgentSession, SessionConfig};
+use crate::buffer::{EventBuffer, SeqEvent};
+use crate::error::{Error, Result};
+
+/// Type of the synthetic event that the supervisor adds when a process stops.
+/// It has a `reason` field: `idle`, `requested` or `exited`.
+pub const SESSION_STOPPED_EVENT: &str = "perry_session_stopped";
+
+/// Why a process stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    Idle,
+    Requested,
+    Exited,
+}
+
+impl StopReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Requested => "requested",
+            Self::Exited => "exited",
+        }
+    }
+}
+
+/// Supervisor settings.
+#[derive(Debug, Clone)]
+pub struct SupervisorConfig {
+    /// Stop a process that was idle for this long. Default 30 minutes.
+    pub idle_timeout: Duration,
+    /// How often the supervisor looks for idle processes. Default 15 seconds.
+    pub idle_check_interval: Duration,
+    /// Events kept per session. Default 10 000.
+    pub buffer_capacity: usize,
+    /// Wait time for each step of the shutdown (stdin close, SIGTERM). Default 5 seconds.
+    pub stop_grace: Duration,
+}
+
+impl Default for SupervisorConfig {
+    fn default() -> Self {
+        Self {
+            idle_timeout: Duration::from_secs(30 * 60),
+            idle_check_interval: Duration::from_secs(15),
+            buffer_capacity: 10_000,
+            stop_grace: Duration::from_secs(5),
+        }
+    }
+}
+
+/// A snapshot of one session.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionStatus {
+    /// A process is running.
+    pub running: bool,
+    /// The agent runs a prompt (between `agent_start` and `agent_settled`).
+    pub busy: bool,
+    /// A dialog request waits for an answer.
+    pub waiting_ui: bool,
+    /// The newest event `seq`, 0 for none.
+    pub last_seq: u64,
+    /// The pi session file, when known. A restart resumes it.
+    pub session_file: Option<PathBuf>,
+}
+
+const DIALOG_METHODS: [&str; 4] = ["select", "confirm", "input", "editor"];
+const NEEDS_RUNNING: [&str; 4] = ["abort", "abort_retry", "abort_bash", "clear_queue"];
+const CHANGES_SESSION: [&str; 4] = ["new_session", "switch_session", "fork", "clone"];
+
+struct PendingUi {
+    request: Value,
+    deadline: Option<Instant>,
+}
+
+impl PendingUi {
+    fn live(&self, now: Instant) -> bool {
+        self.deadline.is_none_or(|d| d > now)
+    }
+}
+
+struct Shared {
+    buffer: EventBuffer,
+    tx: broadcast::Sender<SeqEvent>,
+    busy: bool,
+    pending_ui: BTreeMap<String, PendingUi>,
+    inflight: usize,
+    last_activity: Instant,
+    session_file: Option<PathBuf>,
+}
+
+impl Shared {
+    fn publish(&mut self, event: Value) {
+        let now = Instant::now();
+        self.last_activity = now;
+        match event.get("type").and_then(Value::as_str) {
+            Some("agent_start") => self.busy = true,
+            Some("agent_settled") => self.busy = false,
+            Some("extension_ui_request") => {
+                let method = event.get("method").and_then(Value::as_str);
+                let id = event.get("id").and_then(Value::as_str);
+                if let (Some(method), Some(id)) = (method, id)
+                    && DIALOG_METHODS.contains(&method)
+                {
+                    let deadline = event
+                        .get("timeout")
+                        .and_then(Value::as_u64)
+                        .map(|ms| now + Duration::from_millis(ms));
+                    self.pending_ui.insert(
+                        id.to_owned(),
+                        PendingUi {
+                            request: event.clone(),
+                            deadline,
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+        let item = self.buffer.push(event);
+        // No receiver is fine.
+        let _ = self.tx.send(item);
+    }
+
+    fn waiting_ui(&self) -> bool {
+        let now = Instant::now();
+        self.pending_ui.values().any(|p| p.live(now))
+    }
+
+    fn is_idle(&self, timeout: Duration) -> bool {
+        !self.busy
+            && self.inflight == 0
+            && !self.waiting_ui()
+            && self.last_activity.elapsed() >= timeout
+    }
+}
+
+struct Live<B: AgentBackend> {
+    session: Arc<B::Session>,
+    exited: Arc<AtomicBool>,
+    stop_reason: Arc<Mutex<Option<StopReason>>>,
+    pump: JoinHandle<()>,
+}
+
+struct Entry<B: AgentBackend> {
+    id: String,
+    /// Set when the session is removed. No restart after that.
+    removed: AtomicBool,
+    config: Mutex<SessionConfig>,
+    /// Serializes start, stop and restart of the process.
+    live: tokio::sync::Mutex<Option<Live<B>>>,
+    shared: Arc<Mutex<Shared>>,
+}
+
+struct Inner<B: AgentBackend> {
+    backend: B,
+    config: SupervisorConfig,
+    sessions: Mutex<HashMap<String, Arc<Entry<B>>>>,
+}
+
+/// Owns one agent process for each session.
+pub struct SessionSupervisor<B: AgentBackend> {
+    inner: Arc<Inner<B>>,
+}
+
+impl<B: AgentBackend> Clone for SessionSupervisor<B> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+struct InflightGuard(Arc<Mutex<Shared>>);
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        let mut shared = self.0.lock().expect("shared lock");
+        shared.inflight -= 1;
+        shared.last_activity = Instant::now();
+    }
+}
+
+impl<B: AgentBackend> SessionSupervisor<B> {
+    /// Create a supervisor and start its idle monitor. Call it inside a Tokio runtime.
+    pub fn new(backend: B, config: SupervisorConfig) -> Self {
+        let interval = config.idle_check_interval;
+        let inner = Arc::new(Inner {
+            backend,
+            config,
+            sessions: Mutex::new(HashMap::new()),
+        });
+        tokio::spawn(idle_monitor(Arc::downgrade(&inner), interval));
+        Self { inner }
+    }
+
+    fn entry(&self, id: &str) -> Result<Arc<Entry<B>>> {
+        self.inner
+            .sessions
+            .lock()
+            .expect("sessions lock")
+            .get(id)
+            .cloned()
+            .ok_or_else(|| Error::UnknownSession(id.to_owned()))
+    }
+
+    /// The ids of all known sessions.
+    pub fn session_ids(&self) -> Vec<String> {
+        let mut ids: Vec<_> = self
+            .inner
+            .sessions
+            .lock()
+            .expect("sessions lock")
+            .keys()
+            .cloned()
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Register a session and start its process.
+    ///
+    /// When the start fails, the session is not registered.
+    pub async fn create_session(&self, id: impl Into<String>, config: SessionConfig) -> Result<()> {
+        let id = id.into();
+        let (tx, _) = broadcast::channel(self.inner.config.buffer_capacity.clamp(16, 65_536));
+        let shared = Arc::new(Mutex::new(Shared {
+            buffer: EventBuffer::new(self.inner.config.buffer_capacity),
+            tx,
+            busy: false,
+            pending_ui: BTreeMap::new(),
+            inflight: 0,
+            last_activity: Instant::now(),
+            session_file: config.session_file.clone(),
+        }));
+        let entry = Arc::new(Entry {
+            id: id.clone(),
+            removed: AtomicBool::new(false),
+            config: Mutex::new(config),
+            live: tokio::sync::Mutex::new(None),
+            shared,
+        });
+        {
+            let mut sessions = self.inner.sessions.lock().expect("sessions lock");
+            if sessions.contains_key(&id) {
+                return Err(Error::SessionExists(id));
+            }
+            sessions.insert(id.clone(), entry.clone());
+        }
+        let mut slot = entry.live.lock().await;
+        if let Err(e) = self.start_live(&entry, &mut slot).await {
+            self.inner
+                .sessions
+                .lock()
+                .expect("sessions lock")
+                .remove(&id);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    async fn start_live(&self, entry: &Arc<Entry<B>>, slot: &mut Option<Live<B>>) -> Result<()> {
+        let config = entry.config.lock().expect("config lock").clone();
+        let (session, mut events) = self.inner.backend.start(&config).await?;
+        let session = Arc::new(session);
+        let exited = Arc::new(AtomicBool::new(false));
+        let stop_reason = Arc::new(Mutex::new(None));
+        {
+            let mut shared = entry.shared.lock().expect("shared lock");
+            shared.busy = false;
+            shared.last_activity = Instant::now();
+        }
+        let pump = {
+            let shared = entry.shared.clone();
+            let exited = exited.clone();
+            let stop_reason = stop_reason.clone();
+            tokio::spawn(async move {
+                while let Some(event) = events.recv().await {
+                    shared.lock().expect("shared lock").publish(event);
+                }
+                let reason = stop_reason
+                    .lock()
+                    .expect("reason lock")
+                    .take()
+                    .unwrap_or(StopReason::Exited);
+                let mut shared = shared.lock().expect("shared lock");
+                shared.busy = false;
+                shared.pending_ui.clear();
+                shared.publish(json!({
+                    "type": SESSION_STOPPED_EVENT,
+                    "reason": reason.as_str(),
+                }));
+                drop(shared);
+                exited.store(true, Ordering::Release);
+            })
+        };
+        *slot = Some(Live {
+            session: session.clone(),
+            exited,
+            stop_reason,
+            pump,
+        });
+        // Learn the session file, so that a restart resumes the same session.
+        match session.send(crate::commands::get_state()).await {
+            Ok(resp) => record_session_file(&entry.shared, &entry.config, &resp),
+            Err(e) => {
+                tracing::warn!(session = %entry.id, error = %e, "get_state after start failed")
+            }
+        }
+        Ok(())
+    }
+
+    /// Make sure a live process exists. Start one when `start` is true.
+    async fn ensure_running(
+        &self,
+        entry: &Arc<Entry<B>>,
+        slot: &mut Option<Live<B>>,
+        start: bool,
+    ) -> Result<()> {
+        if let Some(live) = slot.as_ref() {
+            if !live.exited.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            // The process died. Reap it.
+            let live = slot.take().expect("checked above");
+            let _ = live.session.stop(self.inner.config.stop_grace).await;
+            let _ = live.pump.await;
+        }
+        if entry.removed.load(Ordering::Acquire) {
+            return Err(Error::UnknownSession(entry.id.clone()));
+        }
+        if !start {
+            return Err(Error::NotRunning(entry.id.clone()));
+        }
+        tracing::info!(session = %entry.id, "starting agent process");
+        self.start_live(entry, slot).await
+    }
+
+    /// Send an RPC command and return its response record.
+    ///
+    /// A stopped process restarts first (with the same session file), except
+    /// for `abort`-type commands, which return [`Error::NotRunning`].
+    pub async fn send(&self, id: &str, command: Value) -> Result<Value> {
+        let entry = self.entry(id)?;
+        let kind = command
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let (session, _guard) = {
+            let mut slot = entry.live.lock().await;
+            self.ensure_running(&entry, &mut slot, !NEEDS_RUNNING.contains(&kind.as_str()))
+                .await?;
+            let session = slot.as_ref().expect("running").session.clone();
+            {
+                let mut shared = entry.shared.lock().expect("shared lock");
+                shared.inflight += 1;
+                shared.last_activity = Instant::now();
+            }
+            (session, InflightGuard(entry.shared.clone()))
+        };
+        let response = session.send(command).await?;
+        let ok = response.get("success").and_then(Value::as_bool) == Some(true);
+        if ok && kind == "get_state" {
+            record_session_file(&entry.shared, &entry.config, &response);
+        } else if ok
+            && CHANGES_SESSION.contains(&kind.as_str())
+            && let Ok(state) = session.send(crate::commands::get_state()).await
+        {
+            record_session_file(&entry.shared, &entry.config, &state);
+        }
+        Ok(response)
+    }
+
+    /// Send the answer to a dialog request. The first answer wins. Later
+    /// answers get [`Error::UiRequestNotPending`].
+    pub async fn ui_response(&self, id: &str, response: Value) -> Result<()> {
+        let entry = self.entry(id)?;
+        let request_id = response
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::InvalidCommand("the response has no `id`".into()))?
+            .to_owned();
+        let session = {
+            let slot = entry.live.lock().await;
+            match slot.as_ref() {
+                Some(live) if !live.exited.load(Ordering::Acquire) => live.session.clone(),
+                _ => return Err(Error::NotRunning(entry.id.clone())),
+            }
+        };
+        let removed = {
+            let mut shared = entry.shared.lock().expect("shared lock");
+            let pending = shared
+                .pending_ui
+                .remove(&request_id)
+                .ok_or_else(|| Error::UiRequestNotPending(request_id.clone()))?;
+            // A request that timed out was resolved by pi itself.
+            if !pending.live(Instant::now()) {
+                return Err(Error::UiRequestNotPending(request_id));
+            }
+            pending
+        };
+        if let Err(e) = session.send_ui_response(response).await {
+            entry
+                .shared
+                .lock()
+                .expect("shared lock")
+                .pending_ui
+                .entry(request_id)
+                .or_insert(removed);
+            return Err(e);
+        }
+        entry.shared.lock().expect("shared lock").last_activity = Instant::now();
+        Ok(())
+    }
+
+    /// The dialog requests that wait for an answer.
+    pub fn pending_ui_requests(&self, id: &str) -> Result<Vec<Value>> {
+        let entry = self.entry(id)?;
+        let shared = entry.shared.lock().expect("shared lock");
+        let now = Instant::now();
+        Ok(shared
+            .pending_ui
+            .values()
+            .filter(|p| p.live(now))
+            .map(|p| p.request.clone())
+            .collect())
+    }
+
+    /// Events with `seq > since`. Returns [`Error::Gap`] when the buffer lost some.
+    pub fn events_since(&self, id: &str, since: u64) -> Result<Vec<SeqEvent>> {
+        let entry = self.entry(id)?;
+        let shared = entry.shared.lock().expect("shared lock");
+        Ok(shared.buffer.events_since(since)?)
+    }
+
+    /// Replay the events with `seq > since` and follow the live events.
+    ///
+    /// No event is lost or doubled between the replay and the receiver. A
+    /// receiver that falls behind gets `Lagged`. It must then call
+    /// [`events_since`](Self::events_since) again.
+    pub fn subscribe_since(
+        &self,
+        id: &str,
+        since: u64,
+    ) -> Result<(Vec<SeqEvent>, broadcast::Receiver<SeqEvent>)> {
+        let entry = self.entry(id)?;
+        let shared = entry.shared.lock().expect("shared lock");
+        let replay = shared.buffer.events_since(since)?;
+        Ok((replay, shared.tx.subscribe()))
+    }
+
+    /// Follow live events only.
+    pub fn subscribe(&self, id: &str) -> Result<broadcast::Receiver<SeqEvent>> {
+        let entry = self.entry(id)?;
+        let shared = entry.shared.lock().expect("shared lock");
+        Ok(shared.tx.subscribe())
+    }
+
+    /// A snapshot of the session state.
+    pub async fn status(&self, id: &str) -> Result<SessionStatus> {
+        let entry = self.entry(id)?;
+        let running = {
+            let slot = entry.live.lock().await;
+            slot.as_ref()
+                .is_some_and(|l| !l.exited.load(Ordering::Acquire))
+        };
+        let shared = entry.shared.lock().expect("shared lock");
+        Ok(SessionStatus {
+            running,
+            busy: shared.busy,
+            waiting_ui: shared.waiting_ui(),
+            last_seq: shared.buffer.last_seq(),
+            session_file: shared.session_file.clone(),
+        })
+    }
+
+    /// Stop the process but keep the session. The next command restarts it.
+    pub async fn stop_session(&self, id: &str) -> Result<()> {
+        let entry = self.entry(id)?;
+        let mut slot = entry.live.lock().await;
+        self.stop_locked(&mut slot, StopReason::Requested).await;
+        Ok(())
+    }
+
+    /// Stop the process and forget the session.
+    pub async fn remove_session(&self, id: &str) -> Result<()> {
+        let entry = {
+            let mut sessions = self.inner.sessions.lock().expect("sessions lock");
+            sessions
+                .remove(id)
+                .ok_or_else(|| Error::UnknownSession(id.to_owned()))?
+        };
+        // Order matters: forget the entry and block restarts, then stop the process.
+        entry.removed.store(true, Ordering::Release);
+        let mut slot = entry.live.lock().await;
+        self.stop_locked(&mut slot, StopReason::Requested).await;
+        Ok(())
+    }
+
+    /// Stop all processes. Sessions stay registered.
+    pub async fn shutdown(&self) {
+        let entries: Vec<_> = self
+            .inner
+            .sessions
+            .lock()
+            .expect("sessions lock")
+            .values()
+            .cloned()
+            .collect();
+        let stops = entries.into_iter().map(|entry| {
+            let this = self.clone();
+            async move {
+                let mut slot = entry.live.lock().await;
+                this.stop_locked(&mut slot, StopReason::Requested).await;
+            }
+        });
+        // Stop in parallel: each stop can wait for the grace time.
+        let handles: Vec<_> = stops.map(tokio::spawn).collect();
+        for h in handles {
+            let _ = h.await;
+        }
+    }
+
+    async fn stop_locked(&self, slot: &mut Option<Live<B>>, reason: StopReason) {
+        let Some(live) = slot.take() else { return };
+        if !live.exited.load(Ordering::Acquire) {
+            *live.stop_reason.lock().expect("reason lock") = Some(reason);
+        }
+        if let Err(e) = live.session.stop(self.inner.config.stop_grace).await {
+            tracing::warn!(error = %e, "error while stopping the agent process");
+        }
+        let _ = live.pump.await;
+    }
+
+    async fn idle_sweep(&self) {
+        let entries: Vec<_> = self
+            .inner
+            .sessions
+            .lock()
+            .expect("sessions lock")
+            .values()
+            .cloned()
+            .collect();
+        for entry in entries {
+            // A busy lock means a start, stop or send is in progress. Skip it.
+            let Ok(mut slot) = entry.live.try_lock() else {
+                continue;
+            };
+            let Some(live) = slot.as_ref() else { continue };
+            if live.exited.load(Ordering::Acquire) {
+                continue;
+            }
+            let idle = entry
+                .shared
+                .lock()
+                .expect("shared lock")
+                .is_idle(self.inner.config.idle_timeout);
+            if idle {
+                tracing::info!(session = %entry.id, "stopping idle agent process");
+                self.stop_locked(&mut slot, StopReason::Idle).await;
+            }
+        }
+    }
+}
+
+async fn idle_monitor<B: AgentBackend>(inner: Weak<Inner<B>>, interval: Duration) {
+    let mut ticker = tokio::time::interval(interval.max(Duration::from_millis(10)));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        let Some(inner) = inner.upgrade() else { break };
+        SessionSupervisor { inner }.idle_sweep().await;
+    }
+}
+
+fn record_session_file(shared: &Mutex<Shared>, config: &Mutex<SessionConfig>, response: &Value) {
+    let Some(file) = response
+        .pointer("/data/sessionFile")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    let path = PathBuf::from(file);
+    shared.lock().expect("shared lock").session_file = Some(path.clone());
+    config.lock().expect("config lock").session_file = Some(path);
+}

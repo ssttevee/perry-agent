@@ -1,0 +1,211 @@
+//! A fake `pi --mode rpc` for tests. It speaks a small part of the RPC protocol.
+//!
+//! Commands: `prompt`, `abort`, `get_state`. Prompt messages with a special meaning:
+//!
+//! - `ui`: the run asks one `confirm` dialog and ends after the answer.
+//! - `uitimeout`: like `ui`, but the dialog has `timeout: 100` and pi ignores later answers.
+//! - `long`: the run lasts until `abort`.
+//! - `unicode`: the run sends text with U+2028 inside.
+//! - `exit`: the process exits with code 3.
+//! - anything else: a short run (7 events).
+//!
+//! Environment:
+//!
+//! - `FAKE_PI_LOG`: append one JSON line with the start arguments to this file.
+//! - `FAKE_PI_IGNORE_EOF=1`: keep running after stdin closes (only SIGTERM stops it).
+
+use std::io::{BufRead, Write};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+enum Input {
+    Line(String),
+    Eof,
+}
+
+enum Run {
+    Short { left: u32 },
+    Long,
+    Ui,
+}
+
+fn emit(v: Value) {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{v}").unwrap();
+    out.flush().unwrap();
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let arg = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1).cloned())
+    };
+    let session_dir = arg("--session-dir").unwrap_or_else(|| ".".into());
+    let model = arg("--model");
+    let session_file = arg("--session")
+        .unwrap_or_else(|| format!("{session_dir}/fake-{}.jsonl", std::process::id()));
+    if !std::path::Path::new(&session_file).exists() {
+        std::fs::write(&session_file, "").unwrap();
+    }
+    let cwd = std::env::current_dir().unwrap().display().to_string();
+    if let Ok(log) = std::env::var("FAKE_PI_LOG") {
+        let line = json!({
+            "args": args,
+            "cwd": cwd,
+            "mark": std::env::var("FAKE_PI_MARK").ok(),
+            "sessionFile": session_file,
+        });
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
+        writeln!(f, "{line}").unwrap();
+    }
+    let ignore_eof = std::env::var("FAKE_PI_IGNORE_EOF").is_ok();
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // Split on LF only.
+        let mut stdin = std::io::stdin().lock();
+        let mut buf = Vec::new();
+        while let Ok(n) = stdin.read_until(b'\n', &mut buf) {
+            if n == 0 {
+                break;
+            }
+            let line = String::from_utf8_lossy(&buf).trim_end().to_owned();
+            buf.clear();
+            if tx.send(Input::Line(line)).is_err() {
+                return;
+            }
+        }
+        let _ = tx.send(Input::Eof);
+    });
+
+    let mut run: Option<Run> = None;
+    let mut ui_id = String::new();
+    let mut tick = 0u32;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(Input::Eof) => {
+                if !ignore_eof {
+                    return;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(Run::Short { left }) = &mut run {
+                    if *left == 0 {
+                        finish(&mut run, "done");
+                    } else {
+                        *left -= 1;
+                        tick += 1;
+                        emit(delta(&format!("token{tick}")));
+                    }
+                }
+            }
+            Ok(Input::Line(line)) => {
+                let Ok(cmd) = serde_json::from_str::<Value>(&line) else {
+                    emit(json!({"type":"response","command":"parse","success":false,
+                        "error":"Failed to parse command"}));
+                    continue;
+                };
+                let id = cmd.get("id").cloned();
+                let reply = |command: &str, success: bool, data: Value| {
+                    let mut r =
+                        json!({"type":"response","command":command,"success":success,"data":data});
+                    if let Some(id) = &id {
+                        r["id"] = id.clone();
+                    }
+                    emit(r);
+                };
+                match cmd["type"].as_str().unwrap_or_default() {
+                    "get_state" => reply(
+                        "get_state",
+                        true,
+                        json!({
+                            "sessionFile": session_file,
+                            "sessionId": "fake",
+                            "cwd": cwd,
+                            "model": model.as_ref().map(|m| json!({"id": m})),
+                            "isStreaming": run.is_some(),
+                        }),
+                    ),
+                    "prompt" => {
+                        let message = cmd["message"].as_str().unwrap_or_default().to_owned();
+                        if run.is_some() {
+                            reply("prompt", true, json!({"disposition":"queued"}));
+                            continue;
+                        }
+                        reply("prompt", true, json!({"disposition":"started"}));
+                        match message.as_str() {
+                            "exit" => std::process::exit(3),
+                            "long" => {
+                                emit(json!({"type":"agent_start"}));
+                                run = Some(Run::Long);
+                            }
+                            "uitimeout" => {
+                                emit(json!({"type":"agent_start"}));
+                                ui_id = "ui-timeout".to_owned();
+                                emit(json!({"type":"extension_ui_request","id":ui_id,
+                                    "method":"confirm","title":"Quick","message":"?","timeout":100}));
+                                run = Some(Run::Long);
+                            }
+                            "ui" => {
+                                emit(json!({"type":"agent_start"}));
+                                ui_id = format!("ui-{}", std::process::id());
+                                emit(json!({"type":"extension_ui_request","id":ui_id,
+                                    "method":"confirm","title":"Run it?","message":"Sure?"}));
+                                run = Some(Run::Ui);
+                            }
+                            "unicode" => {
+                                emit(json!({"type":"agent_start"}));
+                                emit(delta("a\u{2028}b\u{2029}c"));
+                                run = Some(Run::Short { left: 0 });
+                            }
+                            _ => {
+                                emit(json!({"type":"agent_start"}));
+                                emit(json!({"type":"extension_ui_request","id":"note-1",
+                                    "method":"notify","message":"hello"}));
+                                run = Some(Run::Short { left: 3 });
+                            }
+                        }
+                    }
+                    "abort" => {
+                        reply("abort", true, Value::Null);
+                        if run.is_some() {
+                            finish(&mut run, "aborted");
+                        }
+                    }
+                    "extension_ui_response" => {
+                        if matches!(run, Some(Run::Ui)) && cmd["id"] == json!(ui_id) {
+                            let text = match cmd.get("confirmed").and_then(Value::as_bool) {
+                                Some(c) => format!("confirmed:{c}"),
+                                None => "cancelled".to_owned(),
+                            };
+                            emit(delta(&text));
+                            finish(&mut run, "done");
+                        }
+                    }
+                    other => reply(other, false, json!({"error": "unknown command"})),
+                }
+            }
+        }
+    }
+}
+
+fn delta(text: &str) -> Value {
+    json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":text}})
+}
+
+fn finish(run: &mut Option<Run>, how: &str) {
+    *run = None;
+    emit(json!({"type":"agent_end","stopReason":how}));
+    emit(json!({"type":"agent_settled"}));
+}
