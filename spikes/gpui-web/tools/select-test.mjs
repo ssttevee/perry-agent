@@ -1,0 +1,24 @@
+// Drag over message text and try to copy. It shows whether static text is selectable.
+import puppeteer from "puppeteer-core";
+const chrome = process.env.CHROME_BIN ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const browser = await puppeteer.launch({ executablePath: chrome, headless: false, defaultViewport: null, args: ["--window-size=1280,900", "--enable-unsafe-webgpu"] });
+const page = (await browser.pages())[0];
+await browser.defaultBrowserContext().overridePermissions("http://127.0.0.1:8080", ["clipboard-read", "clipboard-write"]);
+await page.goto(process.argv[2] ?? "http://127.0.0.1:8080/index.html");
+await page.waitForFunction(() => document.querySelector("canvas")?.width > 300);
+await new Promise((r) => setTimeout(r, 2000));
+await page.bringToFront();
+await page.mouse.click(700, 100);
+await page.evaluate(() => navigator.clipboard.writeText("SENTINEL")).catch((e) => console.log("write failed", String(e)));
+await page.mouse.move(300, 200);
+await page.mouse.down();
+await page.mouse.move(900, 330, { steps: 10 });
+await page.mouse.up();
+await page.keyboard.down("Meta");
+await page.keyboard.press("KeyC", { commands: ["Copy"] });
+await page.keyboard.up("Meta");
+await new Promise((r) => setTimeout(r, 400));
+console.log("clipboard after drag+copy:", JSON.stringify(await page.evaluate(() => navigator.clipboard.readText())));
+console.log("dom selection:", JSON.stringify(await page.evaluate(() => String(getSelection()))));
+await page.screenshot({ path: "out/select-test.png" });
+await browser.close();
