@@ -1,10 +1,10 @@
 # WI-023: App integration of proxy, scheduler and config push
 
-- Status: todo
+- Status: in-progress
 - Wave: 4
 - Depends on: WI-016, WI-018, WI-019, WI-021
 - Path: `crates/perry-server` (`app`, `main.rs`, small API changes)
-- Branch: –
+- Branch: ssttevee/server-app-integration
 
 ## Goal
 
