@@ -20,6 +20,8 @@ The conditions:
 
 The fallback (Leptos on `perry-client-core`) is still valid. Nothing in this spike made it necessary.
 
+**Gate result (2026-11-28): GO for WI-017 on GPUI.** The human and agent checks in "Human checks" passed for desktop Chrome, desktop Safari and emulated mobile Chrome. Known limits: the IME first-key bug, no phone layout in the spike, Firefox not tested.
+
 ## What was built
 
 `spikes/gpui-web` is a separate Cargo workspace. One crate `perry-gpui-spike`:
@@ -131,10 +133,10 @@ Chrome 157 on macOS, WebGPU. "Auto" means a script drove the test with the DevTo
 | Trackpad scroll and inertia | pass | Human check (2026-11-28), physical trackpad. |
 | Physical Retina display | pass | Human check (2026-11-28). |
 | Real IME, Chrome (macOS Japanese Romaji) | pass, with notes | Codex computer-use check (2026-11-28). Composition showed as marked text. Space converted. Enter during composition committed and did not send. A second Enter sent. The agent's key input was interrupted once, so the Backspace and Escape results (a stray `k`) are not reliable. |
-| Real IME, Safari (macOS Japanese Romaji) | **open** | Codex check (2026-11-28): the keys showed as plain Latin text with no composition. Synthetic key events may cause this. A human must type with a real keyboard. |
+| Real IME, Safari and Chrome (macOS Japanese Romaji) | pass, with a known bug | Human check (2026-11-28) with a real keyboard: `nihongo` + Space + Enter gives `n日本語`. The first key goes in as plain text before the composition starts. Enter during composition commits and does not send. The user accepts this for now (English input is the main use). |
 | Safari render, stream, typing | pass | Codex computer-use check (2026-11-28). |
 | Firefox | not tested | Not installed. |
-| iOS Safari and Android Chrome | not tested | Human check. The spike server listens on 127.0.0.1 only. |
+| Mobile Chrome (emulated, Pixel 7, 412x915) | pass, with notes | T3 browser (Chromium 152) at phone size (2026-11-28). WebGPU starts. A touch pan (pointer events of type `touch`) scrolls the list with momentum (GPUI gesture recognizer). The layout is the desktop layout: the fixed sidebar takes more than half the width. The real UI needs a phone layout. Real devices and the virtual keyboard were not tested. The user uses Chrome on mobile; iOS Safari and Firefox are out of scope for now. |
 
 Findings from the tests:
 
