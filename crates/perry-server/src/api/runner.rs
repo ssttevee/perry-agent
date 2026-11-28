@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
-use perry_protocol::runner::{GitOp, GitResult, LayerFile};
+use perry_protocol::runner::{GitOp, GitResult, LayerFile, RunnerSecrets};
 use perry_protocol::{SessionId, SessionStatus, WorkspaceId};
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -139,6 +139,21 @@ pub trait RunnerClient: Send + Sync + 'static {
         workspace: WorkspaceId,
         files: Vec<LayerFile>,
     ) -> Result<(), RunnerError>;
+
+    /// Replace both config layers and the secrets of the workspace in one step (design
+    /// section 10). `layers` is the full state. The runner removes the files that it does not
+    /// list. The default body fails, so an adapter without this method still builds.
+    /// Use `crate::layers::push_workspace` to call it.
+    async fn sync_config(
+        &self,
+        _workspace: WorkspaceId,
+        _layers: Vec<LayerFile>,
+        _secrets: RunnerSecrets,
+    ) -> Result<(), RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot sync the config".to_owned(),
+        ))
+    }
 
     /// Subscribe to the live messages of all runners. A slow receiver can lose messages
     /// (`RecvError::Lagged`). Clients find the gap with the `seq` numbers.

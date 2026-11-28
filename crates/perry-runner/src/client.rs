@@ -30,7 +30,9 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
-use perry_protocol::runner::{GitOp, GitResult, LayerFile, RunnerToServer, ServerToRunner};
+use perry_protocol::runner::{
+    GitOp, GitResult, LayerFile, RunnerSecrets, RunnerToServer, ServerToRunner,
+};
 use perry_protocol::{RUNNER_PROTOCOL_VERSION, RequestId, SessionId, SessionStatus};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -483,6 +485,26 @@ impl RunnerClient {
         let r = self
             .request(
                 |id| ServerToRunner::WriteLayers { id, files },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        expect_ack(r)
+    }
+
+    /// Replace both layers and the secrets, and build the agent dir.
+    pub async fn sync_config(
+        &self,
+        layers: Vec<LayerFile>,
+        secrets: RunnerSecrets,
+    ) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::SyncConfig {
+                    id,
+                    layers,
+                    secrets,
+                },
                 self.config.request_timeout,
                 None,
             )

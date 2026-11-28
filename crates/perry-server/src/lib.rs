@@ -5,6 +5,7 @@
 //! - `api`: REST API, client WebSocket hub, server state (WI-010).
 //! - `auth`: OIDC, tokens, the auth middleware (WI-011).
 //! - `docker`: workspace container lifecycle (WI-013).
+//! - `layers`: push of config layers and secrets to the runners (WI-018).
 //! - `proxy`: workspace port proxy (WI-019).
 //! - `config`, `identity`: shared seams. Change them only in small, additive steps.
 
@@ -14,4 +15,5 @@ pub mod config;
 pub mod db;
 pub mod docker;
 pub mod identity;
+pub mod layers;
 pub mod proxy;

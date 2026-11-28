@@ -395,6 +395,28 @@ fn server_to_runner_all_variants() {
             {"scope": "workspace", "path": "old.md", "content": null}]}),
     );
     check(
+        ServerToRunner::SyncConfig {
+            id: RequestId(10),
+            layers: vec![LayerFile {
+                scope: ConfigScope::Global,
+                path: "AGENTS.md".into(),
+                content: Some("# hi".into()),
+            }],
+            secrets: perry_protocol::runner::RunnerSecrets {
+                provider_keys: [("anthropic".to_owned(), "k".to_owned())].into(),
+                git_credentials: vec![perry_protocol::runner::GitCredential {
+                    host: "github.com".into(),
+                    username: "x-access-token".into(),
+                    password: "t".into(),
+                }],
+            },
+        },
+        json!({"type": "sync_config", "id": 10,
+               "layers": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}],
+               "secrets": {"provider_keys": {"anthropic": "k"},
+                           "git_credentials": [{"host": "github.com", "username": "x-access-token", "password": "t"}]}}),
+    );
+    check(
         ServerToRunner::Ping { id: RequestId(9) },
         json!({"type": "ping", "id": 9}),
     );
@@ -816,4 +838,19 @@ fn project_member_config_entities() {
         json!({"scope": "workspace", "workspace_id": WS, "path": "AGENTS.md", "content": "# hi",
                "updated_by": null, "updated_at": "2026-11-28T10:00:00Z"}),
     );
+}
+
+#[test]
+fn runner_secrets_debug_hides_values() {
+    let secrets = perry_protocol::runner::RunnerSecrets {
+        provider_keys: [("anthropic".to_owned(), "SECRETKEY".to_owned())].into(),
+        git_credentials: vec![perry_protocol::runner::GitCredential {
+            host: "github.com".into(),
+            username: "u".into(),
+            password: "SECRETPASS".into(),
+        }],
+    };
+    let text = format!("{secrets:?}");
+    assert!(!text.contains("SECRETKEY") && !text.contains("SECRETPASS"));
+    assert!(text.contains("anthropic") && text.contains("github.com"));
 }

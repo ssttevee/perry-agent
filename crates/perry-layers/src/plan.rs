@@ -123,8 +123,14 @@ pub fn build_plan(
         }
     }
 
-    // auth.json: workspace secrets replace global secrets.
+    // auth.json: preserved entries first, then global secrets, then workspace secrets.
     let mut auth = Map::new();
+    for (name, value) in &secrets.preserved {
+        if name.is_empty() {
+            return Err(LayerError::EmptySecretName);
+        }
+        auth.insert(name.clone(), value.clone());
+    }
     for set in [&secrets.global, &secrets.workspace] {
         for (name, key) in set {
             if name.is_empty() {

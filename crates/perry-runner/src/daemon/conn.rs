@@ -275,6 +275,24 @@ impl Core {
                     core.reply(id, result).await;
                 });
             }
+            ServerToRunner::SyncConfig {
+                id,
+                layers,
+                secrets,
+            } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let _guard = core.state.layers_lock.lock().await;
+                    let root = core.state.config.ws_root.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        layer_ops::sync_config(root, layers, secrets)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())))
+                    .map(|()| RunnerToServer::Ack { id });
+                    core.reply(id, result).await;
+                });
+            }
             // Session messages went to a worker above.
             _ => {}
         }

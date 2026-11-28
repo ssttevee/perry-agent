@@ -72,6 +72,16 @@ pub enum ServerToRunner {
         id: RequestId,
         files: Vec<LayerFile>,
     },
+    /// Replace both layers and the secrets in one step. Response: `ack`.
+    ///
+    /// `layers` is the full state. Each file has `content`. The runner removes every layer file
+    /// that the list does not have. The runner writes `auth.json` and the git credentials from
+    /// `secrets` and builds the agent dir in one plan.
+    SyncConfig {
+        id: RequestId,
+        layers: Vec<LayerFile>,
+        secrets: RunnerSecrets,
+    },
     /// Response: `pong`.
     Ping { id: RequestId },
 }
@@ -210,4 +220,52 @@ pub struct LayerFile {
     pub path: String,
     /// File content. `None` deletes the file.
     pub content: Option<String>,
+}
+
+/// The secrets that the runner needs. The server merges the global and the workspace secrets.
+///
+/// `Debug` does not show the values.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerSecrets {
+    /// Provider name to API key. The runner writes them to `auth.json`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_keys: BTreeMap<String, String>,
+    /// Credentials for git over HTTPS.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub git_credentials: Vec<GitCredential>,
+}
+
+impl std::fmt::Debug for RunnerSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunnerSecrets")
+            .field(
+                "provider_keys",
+                &self.provider_keys.keys().collect::<Vec<_>>(),
+            )
+            .field(
+                "git_credentials",
+                &self
+                    .git_credentials
+                    .iter()
+                    .map(|c| &c.host)
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+/// A git credential for one host (HTTPS).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCredential {
+    pub host: String,
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for GitCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitCredential")
+            .field("host", &self.host)
+            .finish_non_exhaustive()
+    }
 }

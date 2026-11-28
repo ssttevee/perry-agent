@@ -935,3 +935,36 @@ async fn a_crashed_session_is_an_error_for_a_later_connection() {
     }
     fx.finish().await;
 }
+
+#[tokio::test]
+async fn sync_config_over_the_wire() {
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    let ws = fx.ws();
+    client
+        .sync_config(
+            vec![layer(ConfigScope::Global, "AGENTS.md", Some("# g"))],
+            perry_protocol::runner::RunnerSecrets {
+                provider_keys: [("anthropic".to_owned(), "k".to_owned())].into(),
+                git_credentials: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(ws.join(".agent/AGENTS.md")).unwrap(),
+        "# g"
+    );
+    let auth: Value =
+        serde_json::from_slice(&std::fs::read(ws.join(".agent/auth.json")).unwrap()).unwrap();
+    assert_eq!(auth["anthropic"]["key"], "k");
+    let r = client
+        .sync_config(
+            vec![layer(ConfigScope::Global, "auth.json", Some("{}"))],
+            Default::default(),
+        )
+        .await;
+    assert!(matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "invalid_input"));
+    client.shutdown().await;
+    fx.finish().await;
+}

@@ -11,6 +11,7 @@ mod conn;
 mod forward;
 pub mod git_ops;
 pub mod layer_ops;
+pub mod secret_ops;
 
 use std::sync::Arc;
 
@@ -90,6 +91,13 @@ impl State {
     }
 }
 
+/// A git runner that reads the credential file of the workspace root.
+fn git_with_credentials(ws_root: &std::path::Path) -> Git {
+    secret_ops::git_env(ws_root)
+        .into_iter()
+        .fold(Git::new(), |git, (k, v)| git.with_env(k, v))
+}
+
 /// The runner daemon.
 #[derive(Clone)]
 pub struct Daemon {
@@ -101,12 +109,13 @@ impl Daemon {
     pub fn new(config: DaemonConfig) -> Self {
         let backend = PiBackend::new(config.pi_bin.clone());
         let supervisor = SessionSupervisor::new(backend, config.supervisor.clone());
+        let git = git_with_credentials(&config.ws_root);
         let (generation, _) = watch::channel(0);
         Self {
             state: Arc::new(State {
                 supervisor,
                 config,
-                git: Git::new(),
+                git,
                 layers_lock: Mutex::new(()),
                 generation,
                 session_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
