@@ -7,11 +7,13 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use perry_client_core::Backoff;
 use perry_client_core::{ClientStore, MemoryCache, MemoryCredentials, Options, ServerId};
 use perry_protocol::client_ws::{ClientMsg, ResyncStatus, ServerMsg};
-use perry_protocol::rest::{CreateSessionRequest, PromptRequest, UiResponseRequest};
+use perry_protocol::rest::{
+    CreateSessionRequest, PromptRequest, SetModelRequest, UiResponseRequest, UpdateSessionRequest,
+};
 use perry_protocol::{Session, SessionId};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -76,6 +78,9 @@ struct FakeState {
     prompts: Vec<(String, PromptRequest)>,
     ui_responses: Vec<(String, UiResponseRequest)>,
     created: Vec<(String, CreateSessionRequest)>,
+    aborts: Vec<String>,
+    models: Vec<(String, SetModelRequest)>,
+    updates: Vec<(String, UpdateSessionRequest)>,
     client_msgs: Vec<ClientMsg>,
 }
 
@@ -155,6 +160,9 @@ impl Fake {
             .route("/api/v1/sessions/{s}/entries", get(entries))
             .route("/api/v1/sessions/{s}/prompt", post(prompt))
             .route("/api/v1/sessions/{s}/ui-response", post(ui_response))
+            .route("/api/v1/sessions/{s}/abort", post(abort))
+            .route("/api/v1/sessions/{s}/model", post(set_model))
+            .route("/api/v1/sessions/{s}", patch(update_session))
             .route("/api/v1/auth/login", get(login))
             .route("/api/v1/auth/token", post(token))
             .route("/api/v1/ws", get(ws_handler))
@@ -256,6 +264,18 @@ impl Fake {
 
     pub fn ui_responses(&self) -> Vec<(String, UiResponseRequest)> {
         self.with(|s| s.ui_responses.clone())
+    }
+
+    pub fn aborts(&self) -> Vec<String> {
+        self.with(|s| s.aborts.clone())
+    }
+
+    pub fn models(&self) -> Vec<(String, SetModelRequest)> {
+        self.with(|s| s.models.clone())
+    }
+
+    pub fn updates(&self) -> Vec<(String, UpdateSessionRequest)> {
+        self.with(|s| s.updates.clone())
     }
 
     pub fn created(&self) -> Vec<(String, CreateSessionRequest)> {
@@ -366,6 +386,61 @@ async fn ui_response(
     auth!(sh, h);
     sh.state.lock().unwrap().ui_responses.push((s, req));
     axum::Json(json!({})).into_response()
+}
+
+async fn abort(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {
+    auth!(sh, h);
+    sh.state.lock().unwrap().aborts.push(s);
+    axum::Json(json!({})).into_response()
+}
+
+async fn set_model(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    axum::Json(req): axum::Json<SetModelRequest>,
+) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let Some(session) = st.sessions.iter_mut().find(|x| x["id"] == s.as_str()) else {
+        return (
+            StatusCode::NOT_FOUND,
+            r#"{"code":"not_found","message":"no"}"#,
+        )
+            .into_response();
+    };
+    session["model"] = Value::String(req.model_id.clone());
+    let out = session.clone();
+    st.models.push((s, req));
+    axum::Json(out).into_response()
+}
+
+async fn update_session(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    axum::Json(req): axum::Json<UpdateSessionRequest>,
+) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let Some(session) = st.sessions.iter_mut().find(|x| x["id"] == s.as_str()) else {
+        return (
+            StatusCode::NOT_FOUND,
+            r#"{"code":"not_found","message":"no"}"#,
+        )
+            .into_response();
+    };
+    if let Some(title) = &req.title {
+        session["title"] = Value::String(title.clone());
+    }
+    match req.archived {
+        Some(true) => session["archived_at"] = json!("2026-07-01T00:00:00Z"),
+        Some(false) => session["archived_at"] = Value::Null,
+        None => {}
+    }
+    let out = session.clone();
+    st.updates.push((s, req));
+    axum::Json(out).into_response()
 }
 
 #[derive(serde::Deserialize)]

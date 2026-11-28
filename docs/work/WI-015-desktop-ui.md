@@ -44,4 +44,14 @@ Build the desktop app with GPUI (design section 13.2): connect to many servers, 
 
 ## Log
 
+### Plan (reviewed by a codex design delegate)
+
+- Two crates in `ui/`: `perry-ui` (theme, widgets, views and pure `model` modules) and `desktop` (tokio runtime, paths, keychain, entry point). `perry-ui` has no tokio and no native-only API. It reaches the store through a small `Backend` trait that `desktop` implements.
+- The desktop owns one tokio runtime for the app lifetime. It builds `ClientStore` inside that runtime. Commands run as tokio tasks. Results go back to the GPUI foreground executor. No entity update happens on a tokio thread.
+- One root task reads the store `Change` channel. It collects ready changes and refreshes the views at most every 33 ms. This bounds redraws during streaming.
+- View logic (tree, merged lists, navigation, dialog state, prompt rules, follow-the-tail rule, selection ranges, markdown parsing) lives in pure modules with unit tests.
+- Widgets: the spike input (with wheel scroll added), a selectable text widget, and the spike virtual list. A small markdown subset: paragraphs, inline code, fenced code, links.
+- Client core: add `abort`, `set_model`, `update_session` (rename, archive) as typed REST calls and store methods, with tests on the in-process fake server.
+- Testing: a fixture server (example in `ui/desktop`) with two fake servers for a manual run.
+
 ## Follow-ups
