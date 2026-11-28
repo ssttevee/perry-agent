@@ -9,6 +9,7 @@
 //! - `layers`: push of config layers and secrets to the runners (WI-018).
 //! - `proxy`: workspace port proxy (WI-019).
 //! - `scheduler`: the schedule loop and run launcher (WI-016).
+//! - `web`: static files of the web app (WI-017).
 //! - `config`, `identity`: shared seams. Change them only in small, additive steps.
 
 pub mod api;
@@ -21,3 +22,4 @@ pub mod identity;
 pub mod layers;
 pub mod proxy;
 pub mod scheduler;
+pub mod web;
