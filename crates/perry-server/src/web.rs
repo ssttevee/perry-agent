@@ -161,7 +161,11 @@ async fn serve(State(state): State<Installed>, req: Request) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     if !matches!(*req.method(), Method::GET | Method::HEAD) {
-        return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET, HEAD")]).into_response();
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, "GET, HEAD")],
+        )
+            .into_response();
     }
     let wants_html = accepts_html(req.headers());
     let (parts, body) = req.into_parts();
@@ -193,4 +197,261 @@ async fn serve(State(state): State<Installed>, req: Request) -> Response {
         return response;
     }
     mark(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::Request;
+
+    use super::*;
+    use crate::auth::{AuthConfig, AuthMode};
+    use crate::db::{Db, SecretsKey};
+
+    async fn dev_auth() -> AuthService {
+        let db = Db::open_memory(SecretsKey::from_slice(&[7u8; 32]).unwrap())
+            .await
+            .unwrap();
+        db.migrate().await.unwrap();
+        AuthService::new(
+            AuthConfig {
+                mode: AuthMode::Dev,
+                ..AuthConfig::default()
+            },
+            "http://127.0.0.1:8080",
+            db,
+        )
+        .await
+        .unwrap()
+    }
+
+    fn site() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        std::fs::write(p.join("index.html"), "<html>perry app</html>").unwrap();
+        std::fs::write(p.join("perry.js"), "export {}").unwrap();
+        std::fs::write(p.join("perry_bg.wasm"), b"\0asm\x01\0\0\0").unwrap();
+        std::fs::write(p.join("font.woff2"), b"wOF2").unwrap();
+        std::fs::write(p.join("big.js"), "plain").unwrap();
+        std::fs::write(p.join("big.js.br"), "brotli").unwrap();
+        std::fs::create_dir(p.join("sub")).unwrap();
+        std::fs::write(p.join("sub/a.txt"), "a").unwrap();
+        dir
+    }
+
+    /// The app router: a fake API route, then the web router as the fall back.
+    async fn app(dir: Option<&std::path::Path>) -> Router {
+        let web = prepare(&WebConfig {
+            dir: dir.map(Into::into),
+        })
+        .unwrap();
+        Router::new()
+            .route("/api/v1/ping", axum::routing::get(|| async { "pong" }))
+            .fallback_service(router(web, dev_auth().await))
+    }
+
+    async fn get(app: &Router, uri: &str, headers: &[(&str, &str)]) -> Response {
+        send(app, Method::GET, uri, headers).await
+    }
+
+    async fn send(app: &Router, method: Method, uri: &str, headers: &[(&str, &str)]) -> Response {
+        let mut b = Request::builder().method(method).uri(uri);
+        for (k, v) in headers {
+            b = b.header(*k, *v);
+        }
+        app.clone()
+            .oneshot(b.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn body(res: Response) -> String {
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn header_of(res: &Response, name: &str) -> String {
+        res.headers()
+            .get(name)
+            .map(|v| v.to_str().unwrap().to_owned())
+            .unwrap_or_default()
+    }
+
+    const HTML: (&str, &str) = ("accept", "text/html,application/xhtml+xml");
+    const DEV: (&str, &str) = ("x-perry-dev-user", "alice");
+
+    #[test]
+    fn prepare_checks_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("none");
+        let err = prepare(&WebConfig {
+            dir: Some(missing.clone()),
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("not a directory"), "{err}");
+        assert!(err.to_string().contains(missing.to_str().unwrap()));
+        let err = prepare(&WebConfig {
+            dir: Some(dir.path().into()),
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("no index.html"), "{err}");
+        std::fs::write(dir.path().join("index.html"), "x").unwrap();
+        assert!(
+            prepare(&WebConfig {
+                dir: Some(dir.path().into())
+            })
+            .is_ok()
+        );
+        assert!(prepare(&WebConfig::default()).is_ok());
+    }
+
+    #[test]
+    fn config_parses_and_rejects_unknown_keys() {
+        let c: WebConfig = toml::from_str("dir = \"/x\"").unwrap();
+        assert_eq!(c.dir.as_deref(), Some(std::path::Path::new("/x")));
+        assert!(toml::from_str::<WebConfig>("dirr = \"/x\"").is_err());
+    }
+
+    #[tokio::test]
+    async fn without_a_directory_the_root_says_not_installed() {
+        let app = app(None).await;
+        let res = get(&app, "/", &[HTML]).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert!(header_of(&res, "content-type").starts_with("text/html"));
+        assert!(body(res).await.contains("not installed"));
+        // The API still works and unknown API paths are not the HTML page.
+        assert_eq!(
+            get(&app, "/api/v1/ping", &[]).await.status(),
+            StatusCode::OK
+        );
+        let res = get(&app, "/api/v1/nope", &[HTML]).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert!(!body(res).await.contains("not installed"));
+    }
+
+    #[tokio::test]
+    async fn serves_files_with_content_types_and_cache_headers() {
+        let dir = site();
+        let app = app(Some(dir.path())).await;
+        for (path, ctype) in [
+            ("/perry.js", "text/javascript"),
+            ("/perry_bg.wasm", "application/wasm"),
+            ("/font.woff2", "font/woff2"),
+            ("/sub/a.txt", "text/plain"),
+        ] {
+            // Assets are public: no session and no dev header.
+            let res = get(&app, path, &[]).await;
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+            assert!(header_of(&res, "content-type").starts_with(ctype), "{path}");
+            assert_eq!(header_of(&res, "cache-control"), "no-cache", "{path}");
+            assert!(!header_of(&res, "last-modified").is_empty(), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn conditional_requests_give_304_and_head_has_no_body() {
+        let dir = site();
+        let app = app(Some(dir.path())).await;
+        let res = get(&app, "/perry.js", &[]).await;
+        let modified = header_of(&res, "last-modified");
+        let res = get(&app, "/perry.js", &[("if-modified-since", &modified)]).await;
+        assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+        let res = send(&app, Method::HEAD, "/perry.js", &[]).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(body(res).await.is_empty());
+        let res = send(&app, Method::POST, "/perry.js", &[]).await;
+        assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[tokio::test]
+    async fn serves_a_precompressed_sibling() {
+        let dir = site();
+        let app = app(Some(dir.path())).await;
+        let res = get(&app, "/big.js", &[("accept-encoding", "br, gzip")]).await;
+        assert_eq!(header_of(&res, "content-encoding"), "br");
+        assert!(header_of(&res, "content-type").starts_with("text/javascript"));
+        assert!(header_of(&res, "vary").contains("Accept-Encoding"));
+        assert_eq!(body(res).await, "brotli");
+        let res = get(&app, "/big.js", &[]).await;
+        assert!(header_of(&res, "content-encoding").is_empty());
+        assert_eq!(body(res).await, "plain");
+    }
+
+    #[tokio::test]
+    async fn index_needs_a_session() {
+        let dir = site();
+        let app = app(Some(dir.path())).await;
+        // Dev mode has no login flow, so a page load gets the JSON 401.
+        for path in ["/", "/index.html"] {
+            let res = get(&app, path, &[HTML]).await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{path}");
+            let res = get(&app, path, &[HTML, DEV]).await;
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+            assert_eq!(header_of(&res, "cache-control"), "no-cache");
+            assert!(header_of(&res, "content-type").starts_with("text/html"));
+            assert_eq!(body(res).await, "<html>perry app</html>");
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_paths_fall_back_to_the_index_for_html_only() {
+        let dir = site();
+        let app = app(Some(dir.path())).await;
+        let res = get(&app, "/sessions/abc", &[HTML, DEV]).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(body(res).await, "<html>perry app</html>");
+        // The fall back is behind the session too.
+        let res = get(&app, "/sessions/abc", &[HTML]).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        // A directory path is not listed.
+        let res = get(&app, "/sub/", &[DEV]).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        // No HTML in `Accept`: a plain 404.
+        for accept in [&[][..], &[("accept", "*/*")], &[("accept", "image/png")]] {
+            let res = get(&app, "/missing.png", accept).await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND);
+            assert!(!body(res).await.contains("perry app"));
+        }
+    }
+
+    #[tokio::test]
+    async fn api_paths_never_reach_the_files() {
+        let dir = site();
+        std::fs::create_dir(dir.path().join("api")).unwrap();
+        std::fs::write(dir.path().join("api/x.js"), "leak").unwrap();
+        let app = app(Some(dir.path())).await;
+        assert_eq!(
+            get(&app, "/api/v1/ping", &[]).await.status(),
+            StatusCode::OK
+        );
+        for path in ["/api", "/api/x.js", "/api/v1/nope"] {
+            let res = get(&app, path, &[HTML, DEV]).await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+            assert!(!body(res).await.contains("perry app"), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn path_traversal_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("web");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("index.html"), "<html>perry app</html>").unwrap();
+        std::fs::write(dir.path().join("secret.txt"), "secret").unwrap();
+        let app = app(Some(&root)).await;
+        for path in [
+            "/../secret.txt",
+            "/%2e%2e/secret.txt",
+            "/..%2fsecret.txt",
+            "/%2e%2e%2fsecret.txt",
+            "/sub/../../secret.txt",
+            "/%5c..%5csecret.txt",
+        ] {
+            let res = get(&app, path, &[]).await;
+            assert_ne!(res.status(), StatusCode::OK, "{path}");
+            assert!(!body(res).await.contains("secret"), "{path}");
+        }
+    }
 }
