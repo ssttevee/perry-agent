@@ -1,0 +1,74 @@
+//! The views. They use GPUI and the pure modules in `model`. They have no native-only code.
+
+pub mod app;
+pub mod dialogs;
+pub mod modal;
+pub mod session;
+pub mod store_model;
+
+use crate::host::{Host, HostGlobal};
+use crate::theme::Theme;
+use app::PerryApp;
+use gpui::{
+    App, AppContext as _, Bounds, KeyBinding, SharedString, TitlebarOptions, WindowBounds,
+    WindowOptions, actions, px, size,
+};
+use perry_client_core::ClientStore;
+use std::borrow::Cow;
+use std::rc::Rc;
+use store_model::StoreModel;
+
+actions!(perry, [Quit]);
+
+fn load_fonts(cx: &App) -> bool {
+    let fonts = [
+        Cow::Borrowed(include_bytes!("../../assets/fonts/IBMPlexSans-Regular.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../../assets/fonts/IBMPlexSans-SemiBold.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../../assets/fonts/Lilex-Regular.ttf").as_slice()),
+    ];
+    match cx.text_system().add_fonts(fonts.into()) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::error!("failed to load fonts: {error:#}");
+            false
+        }
+    }
+}
+
+/// Load the fonts, set the theme and the host, and bind the keys. Call it once, first.
+/// It returns `false` if the fonts do not load.
+pub fn install(host: Rc<dyn Host>, cx: &mut App) -> bool {
+    if !load_fonts(cx) {
+        return false;
+    }
+    cx.set_global(Theme::light());
+    cx.set_global(HostGlobal(host));
+    crate::widgets::input::bind_keys(cx);
+    cx.bind_keys([
+        KeyBinding::new("secondary-c", session::CopySelection, Some("SessionPane")),
+        KeyBinding::new("secondary-q", Quit, None),
+    ]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    true
+}
+
+/// Open the main window.
+pub fn open_main_window(store: ClientStore, cx: &mut App) -> gpui::Result<()> {
+    let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(SharedString::from("Perry")),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        move |window, cx| {
+            let model = cx.new(|cx| StoreModel::new(store, cx));
+            cx.new(|cx| PerryApp::new(model, window, cx))
+        },
+    )?;
+    cx.activate(true);
+    Ok(())
+}

@@ -8,6 +8,8 @@ use perry_client_core::SessionView;
 use perry_client_core::session::{Block, Message, ToolStatus};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 /// Tool output longer than this (in bytes) is cut for display.
 const OUTPUT_LIMIT: usize = 20_000;
@@ -89,7 +91,37 @@ impl Transcript {
     }
 
     pub fn build(view: &SessionView) -> Self {
-        Self::from_rows(build_rows(view))
+        Self::build_with(view, &mut MarkdownCache::default())
+    }
+
+    /// Build with a cache, so text that did not change is not parsed again.
+    pub fn build_with(view: &SessionView, cache: &mut MarkdownCache) -> Self {
+        Self::from_rows(build_rows(view, cache))
+    }
+}
+
+/// Parsed markdown by text. A stream parses only the text that changed.
+#[derive(Default)]
+pub struct MarkdownCache {
+    parsed: HashMap<u64, Vec<markdown::Block>>,
+}
+
+impl MarkdownCache {
+    const LIMIT: usize = 4096;
+
+    pub fn parse(&mut self, text: &str) -> Vec<markdown::Block> {
+        let mut h = DefaultHasher::new();
+        text.hash(&mut h);
+        let key = h.finish();
+        if let Some(blocks) = self.parsed.get(&key) {
+            return blocks.clone();
+        }
+        if self.parsed.len() >= Self::LIMIT {
+            self.parsed.clear();
+        }
+        let blocks = markdown::parse(text);
+        self.parsed.insert(key, blocks.clone());
+        blocks
     }
 }
 
@@ -144,7 +176,7 @@ pub fn args_summary(name: &str, args: &Value) -> String {
     out
 }
 
-fn build_rows(view: &SessionView) -> Vec<Row> {
+fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> Vec<Row> {
     // Results that arrived as messages, by tool call ID.
     let mut results: HashMap<&str, (&str, bool)> = HashMap::new();
     for m in &view.messages {
@@ -204,7 +236,7 @@ fn build_rows(view: &SessionView) -> Vec<Row> {
                     match b {
                         Block::Text { text } if !text.trim().is_empty() => {
                             rows.push(Row::Assistant {
-                                blocks: markdown::parse(text),
+                                blocks: md.parse(text),
                                 live: false,
                             })
                         }
@@ -266,7 +298,7 @@ fn build_rows(view: &SessionView) -> Vec<Row> {
         for b in streaming {
             match b {
                 Block::Text { text } if !text.is_empty() => rows.push(Row::Assistant {
-                    blocks: markdown::parse(text),
+                    blocks: md.parse(text),
                     live: true,
                 }),
                 Block::Thinking { text } if !text.is_empty() => {
