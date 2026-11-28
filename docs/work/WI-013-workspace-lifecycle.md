@@ -17,6 +17,11 @@ Create, start, stop and remove the runner container of each workspace with `boll
 - Start on workspace create and on server start (for workspaces that should run). Stop after a configurable idle time (default off). Remove with volumes on workspace delete.
 - Update the `runner_state` column. Health check through the runner `/healthz` or the WebSocket hello.
 
+## Notes from earlier items
+
+- WI-007: set the container stop timeout to 45 s or more. The runner entrypoint needs up to 40 s (`PERRY_STOP_TIMEOUT`) for a clean shutdown.
+- WI-007: the image tag for local builds is `perry-runner:dev`. Make the image name a server config value.
+
 ## Acceptance criteria
 
 - Unit tests with a mocked Docker trait.

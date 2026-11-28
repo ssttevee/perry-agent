@@ -15,6 +15,13 @@ Run workspace schedules in the server (design section 12).
 - Implement `ScheduleStore` and `RunLauncher` on SQLite and the runner client.
 - A 15-second tick loop. Schedule CRUD and `run now` endpoints. `schedule_run` WebSocket events.
 
+## Notes from earlier items
+
+- WI-006: a crash after the store claims a run, but before the launcher starts it, leaves an open run. That run blocks the `skip` and `queue` rules. Add recovery for stale claimed runs at server start.
+- WI-006: the store must bump and compare `ScheduleState.revision`.
+- WI-006: `catch_up = skip` uses a 60-second grace window. Make it a config value and document it.
+- WI-002: map the schedule `worktree_mode` to the session `mode`: `fresh_worktree` gives `worktree` from the default branch, `fixed_branch` gives `checkout` of that branch, `checkout` gives `checkout`. Define the `outcome` values of a schedule run.
+
 ## Acceptance criteria
 
 - Tests with a fake clock and the fake runner.

@@ -1,6 +1,6 @@
 # Perry: design
 
-Status: draft v0.1 (2026-11-28)
+Status: draft v0.2 (2026-11-28)
 
 Perry is a self-hosted manager for coding agents. It wraps the [pi](https://github.com/earendil-works/pi) coding agent. It targets home labs. Many users can use one instance. They sign in with OIDC (Authelia). Perry groups repositories into projects, and projects into workspaces.
 
@@ -226,7 +226,11 @@ Pi has two layers: the agent dir and the project `.pi/` directory. Perry adds a 
 
 When a layer changes, the server sends the new files to the runner. The runner writes them and builds the agent dir again. New sessions get the change at once. Live sessions get it after `/reload` or a restart.
 
-Open item to verify (WI-005): where the pi AGENTS.md walk stops, and how project `.agents/skills` works inside a worktree.
+Verified with pi 1.7.0 (WI-005):
+
+- The AGENTS.md walk does not stop at the git root. It goes up to the filesystem root. Thus `/ws/AGENTS.md` loads from a project checkout and from a worktree.
+- Pi joins context files in this order: the agent dir file first, then from the outermost directory to the innermost. The result is global, then workspace, then project.
+- Pi collects project `.agents/skills` only from the cwd up to the git repository root. Pi reads `.pi/` only in the cwd. Thus workspace skills must come from the `skills` setting with absolute paths, as the generator does. A worktree has its own `.pi/` and `.agents/skills`, because they are tracked files.
 
 ## 11. Projects, sessions and worktrees
 
@@ -281,7 +285,14 @@ Open item to verify (WI-005): where the pi AGENTS.md walk stops, and how project
 
 ## 14. API outline
 
-All REST paths start with `/api/v1`. The exact types live in `perry-protocol`.
+All REST paths start with `/api/v1`. The exact types live in `perry-protocol`. The crate README (`crates/perry-protocol/README.md`) is the reference for the wire format. If this section and the README do not agree, the README is correct.
+
+Common shapes:
+
+- An error body is `{code, message}`.
+- A list response is `{items}`.
+- The `entries` cursor is an opaque string.
+- A prompt image is base64 data with a `mime_type`.
 
 ```
 GET  /auth/login?client=web|desktop&redirect=…&state=…
@@ -341,7 +352,7 @@ Runner protocol (server to runner WebSocket, JSON):
 | Database | SQLite with sqlx (WAL, migrations) | Embedded, no extra service. |
 | OIDC | openidconnect | Works with Authelia. |
 | Docker | bollard | Docker Engine API client. |
-| Pi RPC | pi-codes (pinned) | Typed protocol, strict JSONL framing. |
+| Pi RPC | pi-codes (pinned), pi 1.7.0 in the runner image | Typed protocol, strict JSONL framing. |
 | Cron | croner | Cron with time zones. |
 | UI | GPUI (Zed git revision, pinned) and gpui-kit | Same views on desktop and web. |
 | Client storage | SQLite (rusqlite or sqlx), keyring | Local cache, OS keychain. |
@@ -353,7 +364,7 @@ Runner protocol (server to runner WebSocket, JSON):
 2. Pi protocol changes. Mitigation: pinned pi version in the runner image, `AgentBackend` trait, protocol version check at startup.
 3. No sandbox in v1. Mitigation: trusted users only. Hardening path in section 8.4.
 4. Many users on one session. Mitigation: follow-up queue, sender names, first-response-wins for UI requests.
-5. The AGENTS.md walk and `.agents/skills` in worktrees may not act as section 10 expects. Mitigation: verify in WI-005.
+5. Pi changes how it loads config layers. Mitigation: a live layer test behind `PERRY_PI_BIN` (follow-up of WI-005).
 
 ## 17. References
 

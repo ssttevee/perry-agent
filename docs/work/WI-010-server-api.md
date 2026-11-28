@@ -18,6 +18,11 @@ Serve the REST API and the client WebSocket (design section 14) with dev auth (d
 - Config file (TOML) and CLI (`perry-server --config <path>`).
 - `/version` endpoint.
 
+## Notes from earlier items
+
+- WI-002: `ServerMsg` has `#[allow(clippy::large_enum_variant)]`. Box `Session` in `ServerMsg` if it helps.
+- WI-002: use the error body, list shape and cursor from the `perry-protocol` README.
+
 ## Acceptance criteria
 
 - Integration tests with dev auth and the fake runner: create a workspace, add a member, create a project and a session, send a prompt, receive events over the WebSocket, answer a UI request, role denials.

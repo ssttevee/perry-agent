@@ -20,6 +20,10 @@ Sign users in with OIDC (Authelia) and issue Perry tokens (design sections 6.1 a
 - An axum extractor `AuthUser` that accepts the cookie, the bearer token, or the dev header in dev mode.
 - A sample Authelia client config in `docs/authelia.md`.
 
+## Notes from earlier items
+
+- WI-002: `perry-protocol` has draft auth query and token exchange types. Change them in this item if the OIDC flow needs it.
+
 ## Acceptance criteria
 
 - Tests with a mock OIDC provider (a small in-process issuer, or a crate that provides one): web login, desktop code exchange, bad state, expired code, revoked token.
