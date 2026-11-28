@@ -291,11 +291,7 @@ async fn a_gap_reloads_the_entries() {
     store.shutdown();
 }
 
-#[tokio::test]
-async fn a_restarted_runner_resets_the_sequence() {
-    let fake =
-        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
-    let (store, _, _) = new_store();
+async fn open_live(fake: &Fake, store: &ClientStore) -> (perry_client_core::ServerId, SessionKey) {
     let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
     wait_until("list", || !store.server_sessions(server).is_empty()).await;
     let key = SessionKey::new(server, sid(10));
@@ -306,6 +302,18 @@ async fn a_restarted_runner_resets_the_sequence() {
             .is_some_and(|v| v.sync == SyncStatus::Live)
     })
     .await;
+    (server, key)
+}
+
+/// A runner restart gives the session a new epoch. The client reloads and shows the new events.
+/// The server sends no `last_seq` that the client could mistake for a guess: the epoch tells.
+#[tokio::test]
+async fn a_restarted_runner_gives_a_new_epoch_and_the_client_reloads() {
+    let fake =
+        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
+    fake.set_epoch(sid(10), "a");
+    let (store, _, _) = new_store();
+    let (server, key) = open_live(&fake, &store).await;
     for seq in 1..=5 {
         fake.publish(sid(10), seq, message_end(seq as f64, "x"));
     }
@@ -322,24 +330,186 @@ async fn a_restarted_runner_resets_the_sequence() {
         )
     })
     .await;
-    // The runner restarted. Sequence numbers start again at 1.
+    // The runner restarted. Sequence numbers start again at 1, in a new epoch.
     fake.clear_events(sid(10));
+    fake.set_epoch(sid(10), "b");
     fake.log_event(sid(10), 1, message_end(101.0, "y"));
     fake.log_event(sid(10), 2, message_end(102.0, "y"));
     fake.set_entries(sid(10), vec![user_message(100.0, "after restart")]);
     fake.block_ws(false);
-    wait_until("reset", || {
+    wait_until("reload", || {
         store
             .session_view(key)
             .is_some_and(|v| v.last_seq == 2 && v.sync == SyncStatus::Live)
     })
     .await;
+    // The view comes from the new entries.
     assert_eq!(store.session_view(key).unwrap().messages.len(), 1);
+    // The client asked with the old epoch, and then with the new one.
+    let resyncs: Vec<_> = fake
+        .client_msgs()
+        .into_iter()
+        .filter_map(|m| match m {
+            ClientMsg::Resync {
+                last_seq, epoch, ..
+            } => Some((last_seq, epoch)),
+            _ => None,
+        })
+        .collect();
+    assert!(resyncs.contains(&(5, Some("a".to_owned()))), "{resyncs:?}");
+    assert!(resyncs.contains(&(2, Some("b".to_owned()))), "{resyncs:?}");
     fake.publish(sid(10), 3, message_end(103.0, "y"));
     wait_until("3", || {
         store.session_view(key).is_some_and(|v| v.last_seq == 3)
     })
     .await;
+    assert_eq!(store.session_view(key).unwrap().messages.len(), 2);
+    store.shutdown();
+}
+
+/// The runner restarts while the connection stays. A live event shows the new epoch.
+#[tokio::test]
+async fn a_live_event_of_a_new_epoch_reloads_and_late_old_events_are_ignored() {
+    let fake =
+        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
+    fake.set_epoch(sid(10), "a");
+    let (store, _, _) = new_store();
+    let (_, key) = open_live(&fake, &store).await;
+    for seq in 1..=4 {
+        fake.publish(sid(10), seq, message_end(seq as f64, "x"));
+    }
+    wait_until("4", || {
+        store.session_view(key).is_some_and(|v| v.last_seq == 4)
+    })
+    .await;
+
+    // New epoch, low `seq`. The event is not a duplicate. The client reloads the entries.
+    fake.clear_events(sid(10));
+    fake.set_epoch(sid(10), "b");
+    // The entries include the events up to the watermark (seq 1).
+    fake.set_entries(
+        sid(10),
+        vec![
+            user_message(100.0, "fresh"),
+            json!({"type": "message", "message": {"role": "assistant",
+                "content": [{"type": "text", "text": "y"}], "model": "m",
+                "stopReason": "stop", "timestamp": 101.0}}),
+        ],
+    );
+    fake.log_event(sid(10), 1, message_end(101.0, "y"));
+    fake.send_event(sid(10), 1, message_end(101.0, "y"));
+    wait_until("reload", || {
+        store.session_view(key).is_some_and(|v| {
+            v.sync == SyncStatus::Live && v.last_seq == 1 && !v.messages.is_empty()
+        })
+    })
+    .await;
+    // The entries replace the old view. The event of the new epoch is in them already.
+    let view = store.session_view(key).unwrap();
+    assert_eq!(view.messages.len(), 2, "{view:?}");
+    fake.publish(sid(10), 2, message_end(102.0, "y"));
+    wait_until("2", || {
+        store.session_view(key).is_some_and(|v| v.last_seq == 2)
+    })
+    .await;
+    let resyncs_before = fake.client_msgs().len();
+
+    // A late event of the old epoch does not change anything and does not start a reload.
+    fake.send(ServerMsg::SessionEvent {
+        session_id: sid(10),
+        epoch: Some("a".to_owned()),
+        seq: 5,
+        event: message_end(5.0, "late"),
+    });
+    fake.publish(sid(10), 3, message_end(103.0, "y"));
+    wait_until("3", || {
+        store.session_view(key).is_some_and(|v| v.last_seq == 3)
+    })
+    .await;
+    assert_eq!(fake.client_msgs().len(), resyncs_before);
+    assert_eq!(store.session_view(key).unwrap().messages.len(), 4);
+    store.shutdown();
+}
+
+/// The server tells the client that it dropped events. The client resyncs from its position.
+#[tokio::test]
+async fn a_gap_message_makes_the_client_resync() {
+    let fake =
+        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
+    fake.set_epoch(sid(10), "a");
+    let (store, _, _) = new_store();
+    let (_, key) = open_live(&fake, &store).await;
+    fake.publish(sid(10), 1, message_end(1.0, "x"));
+    wait_until("1", || {
+        store.session_view(key).is_some_and(|v| v.last_seq == 1)
+    })
+    .await;
+    // Two events are lost for this client. Only the log has them.
+    fake.log_event(sid(10), 2, message_end(2.0, "x"));
+    fake.log_event(sid(10), 3, message_end(3.0, "x"));
+    fake.send(ServerMsg::Gap {
+        session_id: sid(10),
+    });
+    wait_until("3", || {
+        store
+            .session_view(key)
+            .is_some_and(|v| v.last_seq == 3 && v.sync == SyncStatus::Live)
+    })
+    .await;
+    assert_eq!(store.session_view(key).unwrap().messages.len(), 3);
+    assert!(fake.client_msgs().iter().any(|m| matches!(
+        m,
+        ClientMsg::Resync { last_seq: 1, epoch: Some(e), .. } if e == "a"
+    )));
+    store.shutdown();
+}
+
+/// The server sends the open UI requests with a subscription. A reconnect does not double them,
+/// and a request that ended while the client was away does not stay.
+#[tokio::test]
+async fn open_ui_requests_come_again_after_a_reconnect_without_doubles() {
+    let fake = fake_with_sessions(vec![session_json(
+        10,
+        1,
+        2,
+        "waiting_ui",
+        "2026-03-01T00:00:00Z",
+    )])
+    .await;
+    fake.add_pending_ui(sid(10), json!({"id": "r1", "method": "confirm"}));
+    let (store, _, _) = new_store();
+    let (server, key) = open_live(&fake, &store).await;
+    wait_until("one request", || store.ui_requests(key).len() == 1).await;
+
+    // A live copy of the same request (the server may send it twice) stays one.
+    fake.send(ServerMsg::UiRequest {
+        session_id: sid(10),
+        request: json!({"id": "r1", "method": "confirm"}),
+    });
+    fake.send(ServerMsg::Pong);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(store.ui_requests(key).len(), 1);
+
+    // A reconnect: the server sends it again with the subscription. Still one.
+    fake.kick();
+    wait_until("second connection", || fake.total_connections() >= 2).await;
+    wait_connected(&store, server).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(store.ui_requests(key).len(), 1);
+
+    // The request ends while the client is away. The next subscription does not bring it.
+    fake.block_ws(true);
+    fake.kick();
+    wait_until("disconnected", || {
+        matches!(
+            store.connection_status(server),
+            Some(ConnectionStatus::Disconnected { .. })
+        )
+    })
+    .await;
+    fake.clear_pending_ui(sid(10));
+    fake.block_ws(false);
+    wait_until("gone", || store.ui_requests(key).is_empty()).await;
     store.shutdown();
 }
 
