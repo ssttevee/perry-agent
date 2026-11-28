@@ -18,6 +18,16 @@
 //!   next prompt then starts it again from the pi session file.
 //! - `resync` uses `RunnerClient::replay`: the events come in the answer, not on the event
 //!   channel.
+//! - Config push gate: each connection (a "generation" of the client) gets the connect hook
+//!   before a request that can start work goes on. See [`RunnerConnectHook`].
+//! - `sync_config` uses an existing connection only. A config write never starts a runner. A
+//!   workspace with no connection answers `Unavailable`, and the next connect pushes.
+//! - Delete: the `deleted` hook ([`RunnerPool::remove_runner`]) takes the lifecycle lock of
+//!   the workspace for writing. A request that starts a runner holds it for reading. So a
+//!   request cannot start the runner again between the removal and the row delete.
+//! - Idle stop: the host calls [`RunnerPool::runner_stopped`]. The pool then drops the
+//!   connection and marks the live sessions `stopped`, unless a new start made the
+//!   connection work again.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -26,15 +36,15 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
-use perry_protocol::runner::{GitOp, GitResult, LayerFile};
+use perry_protocol::runner::{GitOp, GitResult, LayerFile, RunnerSecrets};
 use perry_protocol::{SessionId, SessionStatus, WorkspaceId};
 use perry_runner::client::{
     ClientConfig, ClientError, ClientEvent, ConnectionState, RunnerClient as Client,
 };
 use serde_json::Value;
-use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, RwLock, broadcast, mpsc, watch};
 
-use super::host::WorkspaceHost;
+use super::host::{HostError, WorkspaceHost};
 use crate::api::runner::{
     ReplayedEvent, ResyncOutcome, RunnerClient, RunnerError, RunnerEvent, SessionStarted,
     StartSession,
@@ -48,19 +58,157 @@ const ACTIVITY_WRITE_EVERY: Duration = Duration::from_secs(15);
 /// Capacity of the live event broadcast channel.
 const EVENT_CHANNEL: usize = 4096;
 
-/// Called when a runner connection is up. This is the place for work that must happen on
+/// Called each time a runner connection is up. This is the place for work that must happen on
 /// each connect, for example the push of the config layers (`layers::push_workspace`).
 ///
-/// - First connect of a client: the pool awaits the hook in the request that made the
-///   client, before that request goes on. A request of the same workspace that arrives
-///   at the same moment can run before the hook ends.
-/// - Reconnect of a client (the runner restarted or the network broke): the pool runs the
-///   hook in a new task when the `Connected` event arrives.
+/// - The pool runs the hook in a task for each new connection: the first connect and each
+///   reconnect (the runner restarted or the network broke).
+/// - A request that can start work (`start_session`, `rpc`, `git`, `write_layers`) waits until
+///   the hook of its connection has ended. It waits at most [`READY_TIMEOUT`]. A hook that
+///   fails or hangs does not block the sessions for ever.
+/// - `runner` is bound to this connection. It can call `write_layers` and `sync_config`
+///   only. All other calls fail with `Unavailable`, because they would wait for this hook.
 ///
-/// `runner` is the pool itself, as `api::RunnerClient`. A failure is logged only.
+/// A failure is logged only.
 #[async_trait]
 pub trait RunnerConnectHook: Send + Sync + 'static {
     async fn connected(&self, workspace: WorkspaceId, runner: Arc<dyn RunnerClient>);
+}
+
+/// How long a request waits for the connect hook.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Pushes the config layers and the secrets of the workspace (the default hook of the app).
+pub struct PushLayersHook {
+    db: Db,
+}
+
+impl PushLayersHook {
+    pub fn new(db: Db) -> Self {
+        Self { db }
+    }
+}
+
+#[async_trait]
+impl RunnerConnectHook for PushLayersHook {
+    async fn connected(&self, workspace: WorkspaceId, runner: Arc<dyn RunnerClient>) {
+        if let Err(err) = crate::layers::push_workspace(&self.db, runner.as_ref(), workspace).await
+        {
+            // The text has no secret value. The next connect pushes again.
+            tracing::warn!(%workspace, %err, "cannot push the config to the runner");
+        }
+    }
+}
+
+/// Runs several hooks one after the other.
+pub struct ChainHook(pub Vec<Arc<dyn RunnerConnectHook>>);
+
+#[async_trait]
+impl RunnerConnectHook for ChainHook {
+    async fn connected(&self, workspace: WorkspaceId, runner: Arc<dyn RunnerClient>) {
+        for hook in &self.0 {
+            hook.connected(workspace, runner.clone()).await;
+        }
+    }
+}
+
+/// The newest connection generation whose connect hook has ended.
+struct Gate(watch::Sender<u64>);
+
+impl Gate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self(watch::channel(0).0))
+    }
+
+    /// Open the gate for `generation` and all older ones.
+    fn open(&self, generation: u64) {
+        self.0.send_if_modified(|ready| {
+            if generation > *ready {
+                *ready = generation;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// Wait until the hook of `generation` (or of a newer connection) has ended.
+    async fn wait(&self, generation: u64, limit: Duration) {
+        let mut rx = self.0.subscribe();
+        if tokio::time::timeout(limit, rx.wait_for(|ready| *ready >= generation))
+            .await
+            .is_err()
+        {
+            tracing::warn!(generation, "the connect hook did not end in time; go on");
+        }
+    }
+}
+
+/// The runner client that a connect hook gets. It is bound to one connection and skips the
+/// gate, so a hook cannot wait for itself.
+struct HookRunner {
+    client: Client,
+    events: broadcast::Sender<RunnerEvent>,
+}
+
+fn hook_unavailable<T>() -> Result<T, RunnerError> {
+    Err(RunnerError::Unavailable(
+        "a connect hook can call write_layers and sync_config only".to_owned(),
+    ))
+}
+
+#[async_trait]
+impl RunnerClient for HookRunner {
+    async fn start_session(
+        &self,
+        _: WorkspaceId,
+        _: StartSession,
+    ) -> Result<SessionStarted, RunnerError> {
+        hook_unavailable()
+    }
+    async fn stop_session(&self, _: WorkspaceId, _: SessionId) -> Result<(), RunnerError> {
+        hook_unavailable()
+    }
+    async fn rpc(&self, _: WorkspaceId, _: SessionId, _: Value) -> Result<Value, RunnerError> {
+        hook_unavailable()
+    }
+    async fn ui_response(
+        &self,
+        _: WorkspaceId,
+        _: SessionId,
+        _: &str,
+        _: UiResponse,
+    ) -> Result<(), RunnerError> {
+        hook_unavailable()
+    }
+    async fn resync(
+        &self,
+        _: WorkspaceId,
+        _: SessionId,
+        _: u64,
+    ) -> Result<ResyncOutcome, RunnerError> {
+        hook_unavailable()
+    }
+    async fn git(&self, _: WorkspaceId, _: GitOp) -> Result<GitResult, RunnerError> {
+        hook_unavailable()
+    }
+    async fn write_layers(&self, _: WorkspaceId, files: Vec<LayerFile>) -> Result<(), RunnerError> {
+        self.client.write_layers(files).await.map_err(map_err)
+    }
+    async fn sync_config(
+        &self,
+        _: WorkspaceId,
+        layers: Vec<LayerFile>,
+        secrets: RunnerSecrets,
+    ) -> Result<(), RunnerError> {
+        self.client
+            .sync_config(layers, secrets)
+            .await
+            .map_err(map_err)
+    }
+    fn events(&self) -> broadcast::Receiver<RunnerEvent> {
+        self.events.subscribe()
+    }
 }
 
 /// A change of the client settings. Tests use it to shorten the timeouts.
@@ -69,6 +217,7 @@ pub type ClientTweak = Arc<dyn Fn(&mut ClientConfig) + Send + Sync>;
 struct Entry {
     client: Client,
     endpoint: RunnerEndpoint,
+    gate: Arc<Gate>,
 }
 
 type Slot = Arc<AsyncMutex<Option<Entry>>>;
@@ -81,7 +230,9 @@ pub struct RunnerPool {
     tweak: Option<ClientTweak>,
     connect_timeout: Duration,
     on_connect: Option<Arc<dyn RunnerConnectHook>>,
-    me: std::sync::Weak<RunnerPool>,
+    ready_timeout: Duration,
+    /// For each workspace: `true` after the runner was removed for a delete.
+    lifecycle: Mutex<HashMap<WorkspaceId, Arc<RwLock<bool>>>>,
 }
 
 fn map_err(err: ClientError) -> RunnerError {
@@ -105,7 +256,7 @@ impl RunnerPool {
         tweak: Option<ClientTweak>,
         on_connect: Option<Arc<dyn RunnerConnectHook>>,
     ) -> Arc<Self> {
-        Arc::new_cyclic(|me| Self {
+        Arc::new(Self {
             host,
             db,
             slots: Mutex::new(HashMap::new()),
@@ -113,15 +264,18 @@ impl RunnerPool {
             tweak,
             connect_timeout: Duration::from_secs(10),
             on_connect,
-            me: me.clone(),
+            ready_timeout: READY_TIMEOUT,
+            lifecycle: Mutex::new(HashMap::new()),
         })
     }
 
-    /// Run the connect hook for a workspace.
-    async fn run_connect_hook(&self, ws: WorkspaceId) {
-        if let (Some(hook), Some(me)) = (&self.on_connect, self.me.upgrade()) {
-            hook.connected(ws, me).await;
-        }
+    fn lifecycle(&self, ws: WorkspaceId) -> Arc<RwLock<bool>> {
+        self.lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(ws)
+            .or_default()
+            .clone()
     }
 
     fn slot(&self, ws: WorkspaceId) -> Slot {
@@ -143,6 +297,15 @@ impl RunnerPool {
 
     /// Start the runner if needed and return a connected client.
     async fn client(&self, ws: WorkspaceId) -> Result<Client, RunnerError> {
+        // Hold the lifecycle lock for reading, so a delete cannot run between the start of
+        // the runner and the end of this call.
+        let lifecycle = self.lifecycle(ws);
+        let deleted = lifecycle.read().await;
+        if *deleted {
+            return Err(RunnerError::Unavailable(
+                "the workspace is deleted".to_owned(),
+            ));
+        }
         let id = ws.to_string();
         let endpoint = self
             .host
@@ -153,37 +316,42 @@ impl RunnerPool {
         self.attach(ws, endpoint).await
     }
 
-    /// Use the connection of the endpoint. Make it if needed. Wait until it is connected.
+    /// Use the connection of the endpoint. Make it if needed. Wait until it is connected and
+    /// its connect hook has ended.
     async fn attach(
         &self,
         ws: WorkspaceId,
         endpoint: RunnerEndpoint,
     ) -> Result<Client, RunnerError> {
         let slot = self.slot(ws);
-        let mut created = false;
-        let client = {
+        let (client, gate) = {
             let mut guard = slot.lock().await;
             match guard.as_ref() {
-                Some(entry) if entry.endpoint == endpoint => entry.client.clone(),
+                Some(entry) if entry.endpoint == endpoint => {
+                    (entry.client.clone(), entry.gate.clone())
+                }
                 _ => {
                     if let Some(old) = guard.take() {
                         tokio::spawn(async move { old.client.shutdown().await });
                     }
-                    created = true;
                     let (client, events) = Client::spawn(self.client_config(&endpoint));
+                    let gate = Gate::new();
                     tokio::spawn(pump(
                         ws,
                         events,
+                        client.clone(),
+                        gate.clone(),
                         self.events.clone(),
                         self.db.clone(),
                         self.host.clone(),
-                        self.on_connect.clone().zip(self.me.upgrade()),
+                        self.on_connect.clone(),
                     ));
                     *guard = Some(Entry {
                         client: client.clone(),
                         endpoint,
+                        gate: gate.clone(),
                     });
-                    client
+                    (client, gate)
                 }
             }
         };
@@ -191,8 +359,15 @@ impl RunnerPool {
             .wait_connected(self.connect_timeout)
             .await
             .map_err(|_| RunnerError::Unavailable("cannot connect to the runner".to_owned()))?;
-        if created {
-            self.run_connect_hook(ws).await;
+        // The state is `Connected` here. The generation is the one of this connection or a
+        // newer one. The pump opens the gate for it when its connect hook has ended.
+        // A reconnect can happen while we wait. Then wait for the push of the newer connection.
+        for _ in 0..5 {
+            let generation = client.generation();
+            gate.wait(generation, self.ready_timeout).await;
+            if client.generation() == generation {
+                break;
+            }
         }
         Ok(client)
     }
@@ -222,6 +397,96 @@ impl RunnerPool {
         self.mark_stopped(&[ws.to_string()]).await;
     }
 
+    /// Start the runner of a workspace and do not connect. The `created` and `restored`
+    /// hooks use it. It holds the lifecycle lock for reading, like a request.
+    pub async fn start_runner(&self, ws: WorkspaceId) -> Result<(), RunnerError> {
+        let lifecycle = self.lifecycle(ws);
+        let deleted = lifecycle.read().await;
+        if *deleted {
+            return Err(RunnerError::Unavailable(
+                "the workspace is deleted".to_owned(),
+            ));
+        }
+        self.host
+            .ensure_running(&ws.to_string())
+            .await
+            .map_err(|e| RunnerError::Unavailable(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Clear the deleted flag. Call it when the row delete failed after `remove_runner`.
+    pub async fn allow_starts(&self, ws: WorkspaceId) {
+        *self.lifecycle(ws).write().await = false;
+    }
+
+    /// Remove the runner of a workspace for a delete (the `deleted` hook).
+    ///
+    /// It waits for the requests that start the runner, and then blocks new ones. If the
+    /// removal fails, the workspace stays and the requests work again.
+    pub async fn remove_runner(&self, ws: WorkspaceId) -> Result<(), HostError> {
+        let lifecycle = self.lifecycle(ws);
+        let mut deleted = lifecycle.write().await;
+        *deleted = true;
+        if let Err(err) = self.host.remove(&ws.to_string()).await {
+            *deleted = false;
+            return Err(err);
+        }
+        self.evict(ws).await;
+        Ok(())
+    }
+
+    /// The host stopped the runner of a workspace (the idle timer). Drop the connection and
+    /// mark the live sessions `stopped`. A request can have started the runner again at once.
+    /// Then the connection works, and the pool keeps it.
+    pub async fn runner_stopped(&self, ws: WorkspaceId) {
+        let slot = self.slot(ws);
+        let mut guard = slot.lock().await;
+        let Some(entry) = guard.as_ref() else {
+            return;
+        };
+        // The client sees the closed socket a moment after the stop. Wait for it.
+        let mut state = entry.client.watch_state();
+        let down = tokio::time::timeout(Duration::from_secs(2), async {
+            state
+                .wait_for(|s| !matches!(s, ConnectionState::Connected { .. }))
+                .await
+                .is_ok()
+        })
+        .await;
+        if !matches!(down, Ok(true)) {
+            return;
+        }
+        let Some(entry) = guard.take() else {
+            return;
+        };
+        // Read the sessions while we hold the slot lock. A request that starts the runner
+        // again needs this lock. So no session of the new connection is in the list.
+        let rows = self.live_sessions(&ws.to_string()).await;
+        drop(guard);
+        entry.client.shutdown().await;
+        for row in &rows {
+            self.set_stopped_if_unchanged(row).await;
+        }
+    }
+
+    async fn live_sessions(&self, workspace_id: &str) -> Vec<db::Session> {
+        match self
+            .db
+            .list_sessions(SessionFilter {
+                workspace_id: Some(workspace_id.to_owned()),
+                archived: Some(false),
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(rows) => rows.into_iter().filter(|r| is_live(r.status)).collect(),
+            Err(err) => {
+                tracing::error!(%err, workspace = %workspace_id, "cannot list sessions");
+                Vec::new()
+            }
+        }
+    }
+
     /// Set the sessions of the workspaces to `stopped` when they look alive.
     /// A session of a workspace with no running runner has no pi process.
     async fn mark_stopped(&self, workspace_ids: &[String]) {
@@ -242,7 +507,7 @@ impl RunnerPool {
                 }
             };
             for row in rows.iter().filter(|r| is_live(r.status)) {
-                self.set_stopped(&row.id).await;
+                self.set_stopped(row).await;
             }
         }
     }
@@ -254,20 +519,28 @@ impl RunnerPool {
             Ok(Some(now))
                 if now.status == seen.status && now.last_activity_at == seen.last_activity_at =>
             {
-                self.set_stopped(&seen.id).await;
+                self.set_stopped(&now).await;
             }
             Ok(_) => {}
             Err(err) => tracing::error!(%err, session = %seen.id, "cannot read a session"),
         }
     }
 
-    async fn set_stopped(&self, session_id: &str) {
+    /// Write `stopped` to the index and tell the app, so that clients see it.
+    async fn set_stopped(&self, row: &db::Session) {
         let update = UpdateSession {
             status: Some(db::SessionStatus::Stopped),
             ..Default::default()
         };
-        if let Err(err) = self.db.update_session(session_id, update).await {
-            tracing::error!(%err, session = %session_id, "cannot mark a session as stopped");
+        if let Err(err) = self.db.update_session(&row.id, update).await {
+            tracing::error!(%err, session = %row.id, "cannot mark a session as stopped");
+            return;
+        }
+        if let (Ok(ws), Ok(session)) = (
+            row.workspace_id.parse::<WorkspaceId>(),
+            row.id.parse::<SessionId>(),
+        ) {
+            self.emit(stopped_state(ws, session));
         }
     }
 
@@ -366,27 +639,45 @@ fn is_live(status: db::SessionStatus) -> bool {
 }
 
 /// Read the events of one connection until the client ends.
+///
+/// A `Connected` event starts the connect hook in a new task. The task opens the gate of the
+/// connection when the hook ends. The pump goes on at once, because the hook needs the
+/// connection to answer, and a full event queue would block it.
+#[allow(clippy::too_many_arguments)]
 async fn pump(
     ws: WorkspaceId,
     mut events: mpsc::Receiver<ClientEvent>,
+    client: Client,
+    gate: Arc<Gate>,
     out: broadcast::Sender<RunnerEvent>,
     db: Db,
     host: Arc<dyn WorkspaceHost>,
-    connect: Option<(Arc<dyn RunnerConnectHook>, Arc<RunnerPool>)>,
+    hook: Option<Arc<dyn RunnerConnectHook>>,
 ) {
-    let mut connects = 0u32;
+    let mut connects = 0u64;
     let mut last_write: HashMap<SessionId, Instant> = HashMap::new();
     let workspace = ws.to_string();
     while let Some(event) = events.recv().await {
         let live = match event {
             ClientEvent::Connected { runner_version } => {
                 tracing::info!(workspace = %ws, runner_version, "runner connected");
+                // The client sends one `Connected` event for each connection, and it counts
+                // them in `generation()`. So the nth event is the generation n.
                 connects += 1;
-                // The first connect runs the hook in `attach`. A later one is a reconnect.
-                if connects > 1
-                    && let Some((hook, pool)) = connect.clone()
-                {
-                    tokio::spawn(async move { hook.connected(ws, pool).await });
+                let generation = connects;
+                match hook.clone() {
+                    Some(hook) => {
+                        let runner = Arc::new(HookRunner {
+                            client: client.clone(),
+                            events: out.clone(),
+                        });
+                        let gate = gate.clone();
+                        tokio::spawn(async move {
+                            hook.connected(ws, runner).await;
+                            gate.open(generation);
+                        });
+                    }
+                    None => gate.open(generation),
                 }
                 None
             }
@@ -594,6 +885,20 @@ impl RunnerClient for RunnerPool {
         self.client(workspace)
             .await?
             .write_layers(files)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn sync_config(
+        &self,
+        workspace: WorkspaceId,
+        layers: Vec<LayerFile>,
+        secrets: RunnerSecrets,
+    ) -> Result<(), RunnerError> {
+        // A config write must not start a runner. The connect hook pushes the state later.
+        self.existing(workspace)
+            .await?
+            .sync_config(layers, secrets)
             .await
             .map_err(map_err)
     }

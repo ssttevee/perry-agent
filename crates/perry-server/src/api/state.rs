@@ -62,6 +62,8 @@ pub trait WorkspaceHooks: Send + Sync + 'static {
     async fn deleted(&self, _workspace: &db::Workspace) -> Result<(), String> {
         Ok(())
     }
+    /// The `deleted` hook worked, but the row delete failed. The workspace stays.
+    async fn delete_failed(&self, _workspace: &db::Workspace) {}
 }
 
 /// The hooks that do nothing.

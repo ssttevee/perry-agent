@@ -164,7 +164,10 @@ pub async fn delete(
             "the workspace runner could not be removed, so the workspace stays",
         ));
     }
-    st.db.delete_workspace(&ws_id).await?;
+    if let Err(err) = st.db.delete_workspace(&ws_id).await {
+        st.hooks.delete_failed(&row).await;
+        return Err(err.into());
+    }
     st.hub.drop_workspace(ws);
     Ok(Json(Empty {}))
 }

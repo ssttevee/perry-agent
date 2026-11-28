@@ -367,6 +367,14 @@ impl WorkspaceRuntime {
         Ok(report)
     }
 
+    /// How often the idle loop checks, when `idle_timeout_secs` is set: one tenth of the
+    /// timeout, at least every second and at most every minute.
+    pub fn idle_check_interval(&self) -> Option<Duration> {
+        self.config
+            .idle_timeout_secs
+            .map(|secs| Duration::from_secs((secs / 10).clamp(1, 60)))
+    }
+
     /// Do the work of a server start: reconcile, and start the idle loop when
     /// `idle_timeout_secs` is set. Call it once after the runtime is created. The idle
     /// loop checks at one tenth of the timeout, at least every second and at most every minute.
@@ -374,10 +382,9 @@ impl WorkspaceRuntime {
         self: &Arc<Self>,
     ) -> Result<(ReconcileReport, Option<tokio::task::JoinHandle<()>>), RuntimeError> {
         let report = self.reconcile().await?;
-        let handle = self.config.idle_timeout_secs.map(|secs| {
-            let every = (secs / 10).clamp(1, 60);
-            self.spawn_idle_loop(Duration::from_secs(every))
-        });
+        let handle = self
+            .idle_check_interval()
+            .map(|every| self.spawn_idle_loop(every));
         Ok((report, handle))
     }
 

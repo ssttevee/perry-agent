@@ -15,6 +15,9 @@ use crate::docker::{RunnerEndpoint, WorkspaceRuntime};
 #[error("{0}")]
 pub struct HostError(pub String);
 
+/// Called with the ID of a workspace whose runner the host stopped on its own (the idle timer).
+pub type StopListener = Arc<dyn Fn(String) + Send + Sync>;
+
 /// The container lifecycle, as the app uses it.
 #[async_trait]
 pub trait WorkspaceHost: Send + Sync + 'static {
@@ -32,6 +35,10 @@ pub trait WorkspaceHost: Send + Sync + 'static {
     /// Returns the IDs of the workspaces whose runner runs afterwards.
     async fn startup(&self) -> Result<Vec<String>, HostError>;
 
+    /// Set the listener for runner stops that the host does by itself (the idle timer).
+    /// Call it before [`WorkspaceHost::startup`].
+    fn set_stop_listener(&self, _listener: StopListener) {}
+
     /// Note that the workspace is in use. It resets an idle timer.
     fn record_activity(&self, _workspace_id: &str) {}
 
@@ -43,6 +50,7 @@ pub trait WorkspaceHost: Send + Sync + 'static {
 pub struct RuntimeHost {
     runtime: Arc<WorkspaceRuntime>,
     idle_loop: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    listener: Mutex<Option<StopListener>>,
 }
 
 impl RuntimeHost {
@@ -50,6 +58,7 @@ impl RuntimeHost {
         Self {
             runtime,
             idle_loop: Mutex::new(None),
+            listener: Mutex::new(None),
         }
     }
 }
@@ -73,12 +82,41 @@ impl WorkspaceHost for RuntimeHost {
     }
 
     async fn startup(&self) -> Result<Vec<String>, HostError> {
-        let (report, idle) = self.runtime.startup().await.map_err(err)?;
+        let report = self.runtime.reconcile().await.map_err(err)?;
         for (id, reason) in &report.failed {
             tracing::warn!(workspace = %id, reason, "a runner did not start at server start");
         }
+        // The host runs the idle loop itself, so that it can tell the app about each stop.
+        let idle = self.runtime.idle_check_interval().map(|every| {
+            let runtime = self.runtime.clone();
+            let listener = self
+                .listener
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(every).await;
+                    match runtime.stop_idle().await {
+                        Ok(stopped) => {
+                            for id in stopped {
+                                tracing::info!(workspace = %id, "runner stopped: idle");
+                                if let Some(listener) = &listener {
+                                    listener(id);
+                                }
+                            }
+                        }
+                        Err(e) => tracing::warn!(error = %e, "idle check failed"),
+                    }
+                }
+            })
+        });
         *self.idle_loop.lock().unwrap_or_else(|e| e.into_inner()) = idle;
         Ok(report.running)
+    }
+
+    fn set_stop_listener(&self, listener: StopListener) {
+        *self.listener.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener);
     }
 
     fn record_activity(&self, id: &str) {

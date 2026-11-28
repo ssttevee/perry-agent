@@ -48,3 +48,24 @@ mode = "dev"
 # health_timeout_secs = 120
 # health_interval_ms = 500
 # idle_timeout_secs = 3600   # stop idle runners. Off by default.
+
+[proxy]
+# The workspace port proxy (design section 8.3). It is off until you set base_domain.
+# A member opens https://<port>--<workspace-slug>.<base_domain>. You need a wildcard DNS
+# name and a wildcard TLS certificate for *.<base_domain>. The domain must not be the main
+# host or a parent of it. The server must be on the Docker network of the runners.
+# base_domain = "ws.perry.example"
+# session_ttl_secs = 3600
+# grant_ttl_secs = 30
+# connect_timeout_secs = 5
+# header_timeout_secs = 60
+# blocked_ports = [7070, 2375, 2376]
+# max_entries = 10000
+# max_per_user = 200
+
+[scheduler]
+# The schedule loop (design section 12).
+# enabled = true
+# tick_interval_secs = 15
+# catch_up_grace_secs = 60
+# unseen_run_timeout_secs = 300

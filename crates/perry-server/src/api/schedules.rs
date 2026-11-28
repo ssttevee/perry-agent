@@ -107,9 +107,11 @@ pub async fn create(
     if req.name.trim().is_empty() || req.prompt.trim().is_empty() {
         return Err(ApiErr::bad_request("name and prompt must not be empty"));
     }
-    if let Some(project_id) = &req.project_id {
-        check_project(&st, &ws_id, project_id).await?;
-    }
+    // v1 rule (design section 12): a schedule must have a project.
+    let Some(project_id) = &req.project_id else {
+        return Err(ApiErr::bad_request("a schedule needs a project_id"));
+    };
+    check_project(&st, &ws_id, project_id).await?;
     let mode = mapping::worktree_mode_to_db(req.worktree_mode);
     check_branch_rule(mode, req.branch.as_deref())?;
     let overlap = mapping::overlap_to_db(req.overlap);
@@ -170,8 +172,11 @@ pub async fn update(
     let (cur, _) = st
         .schedule_access(&user, &id, Action::ManageSchedules, true)
         .await?;
-    if let Some(Some(project_id)) = &req.project_id {
-        check_project(&st, &cur.workspace_id, project_id).await?;
+    match &req.project_id {
+        Some(Some(project_id)) => check_project(&st, &cur.workspace_id, project_id).await?,
+        // A schedule must keep a project (design section 12).
+        Some(None) => return Err(ApiErr::bad_request("a schedule needs a project_id")),
+        None => {}
     }
     let mode = req
         .worktree_mode

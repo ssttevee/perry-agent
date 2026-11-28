@@ -88,7 +88,12 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(listen = %config.listen, "perry-server started");
     // Open WebSocket connections keep a graceful shutdown open. Give them a short time.
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-    let server = axum::serve(listener, app.router.clone()).with_graceful_shutdown(async {
+    // Connect info gives the peer address to the proxy (`X-Forwarded-For`).
+    let make_service = app
+        .router
+        .clone()
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let server = axum::serve(listener, make_service).with_graceful_shutdown(async {
         let _ = stop_rx.await;
     });
     let server = std::future::IntoFuture::into_future(server);

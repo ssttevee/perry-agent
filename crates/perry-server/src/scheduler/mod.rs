@@ -145,6 +145,13 @@ impl Scheduler {
 
     /// The loop: recover, then tick on a timer. A runner state event also finishes runs.
     pub async fn run(&self) {
+        self.run_until(std::future::pending::<()>()).await;
+    }
+
+    /// Like [`Scheduler::run`], but it ends when `stop` is ready. The loop looks at `stop`
+    /// between two steps. A tick or an event that is in progress ends first.
+    pub async fn run_until(&self, stop: impl std::future::Future<Output = ()>) {
+        tokio::pin!(stop);
         self.recover().await;
         let mut events = self.state.runner.events();
         let period = Duration::from_secs(self.config.tick_interval_secs.max(1));
@@ -152,6 +159,7 @@ impl Scheduler {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
+                () = &mut stop => break,
                 _ = interval.tick() => {
                     if let Err(error) = self.tick_once().await {
                         tracing::error!(%error, "scheduler tick failed");
@@ -171,6 +179,53 @@ impl Scheduler {
             }
         }
     }
+}
+
+/// A running scheduler that can stop in order.
+pub struct SchedulerHandle {
+    stop: Arc<tokio::sync::Notify>,
+    task: JoinHandle<()>,
+}
+
+impl SchedulerHandle {
+    /// Ask the loop to stop. Wait up to `grace` for the step in progress. Then abort the task.
+    /// A run that an abort cuts off stays open. The recovery of the next start closes it.
+    pub async fn stop(self, grace: Duration) {
+        self.stop.notify_one();
+        let mut task = self.task;
+        if tokio::time::timeout(grace, &mut task).await.is_err() {
+            tracing::warn!("the scheduler did not stop in time; abort");
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
+
+/// Start the scheduler loop after `ready` is done (for example the startup restore of the
+/// runner pool). Stop it with [`SchedulerHandle::stop`].
+///
+/// If `config.enabled` is `false`, the task ends at once.
+pub fn start(
+    state: AppState,
+    config: &SchedulerConfig,
+    ready: impl std::future::Future<Output = ()> + Send + 'static,
+) -> SchedulerHandle {
+    let scheduler = Scheduler::new(state, config);
+    let enabled = config.enabled;
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let stopped = stop.clone();
+    let task = tokio::spawn(async move {
+        if !enabled {
+            tracing::info!("the scheduler is turned off");
+            return;
+        }
+        tokio::select! {
+            () = ready => {}
+            () = stopped.notified() => return,
+        }
+        scheduler.run_until(stopped.notified()).await;
+    });
+    SchedulerHandle { stop, task }
 }
 
 /// Start the scheduler loop on the current tokio runtime. Abort the handle to stop it.

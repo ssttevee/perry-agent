@@ -266,7 +266,7 @@ Verified with pi 1.7.0 (WI-005):
 
 ## 12. Scheduled tasks
 
-- A schedule belongs to a workspace and optionally to one project.
+- A schedule belongs to a workspace and to one project (see the v1 decision below).
 - `perry-scheduler` calculates `next_run_at` with the `croner` crate and the schedule time zone.
 - The server checks due schedules every 15 seconds. For each due schedule it:
   1. applies the `overlap` rule (`skip`, `queue` or `parallel`) against the open runs,

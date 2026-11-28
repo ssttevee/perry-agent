@@ -15,10 +15,13 @@ use futures_util::{SinkExt, StreamExt};
 use perry_protocol::SessionId;
 use perry_protocol::client_ws::{ClientMsg, ResyncStatus, ServerMsg};
 use perry_runner::{Daemon, DaemonConfig};
-use perry_server::app::{self, App, AppDeps, HostError, RunnerConnectHook, WorkspaceHost};
+use perry_server::app::{
+    self, App, AppDeps, HostError, RunnerConnectHook, StopListener, WorkspaceHost,
+};
 use perry_server::config::ServerConfig;
 use perry_server::db::{Db, SecretsKey};
 use perry_server::docker::RunnerEndpoint;
+use perry_server::proxy::UpstreamResolver;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -51,12 +54,49 @@ struct Running {
     serve: tokio::task::JoinHandle<()>,
 }
 
+/// A TCP forwarder in front of a daemon. `cut` ends all open connections. The accept loop
+/// stays, so the client can connect again. (A daemon keeps its connections when it stops.)
+struct Forwarder {
+    addr: SocketAddr,
+    conns: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl Forwarder {
+    async fn start(target: SocketAddr) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let conns: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> = Arc::default();
+        let list = conns.clone();
+        tokio::spawn(async move {
+            while let Ok((mut inbound, _)) = listener.accept().await {
+                let task = tokio::spawn(async move {
+                    if let Ok(mut outbound) = tokio::net::TcpStream::connect(target).await {
+                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                    }
+                });
+                list.lock().unwrap().push(task);
+            }
+        });
+        Self { addr, conns }
+    }
+
+    fn cut(&self) {
+        for task in self.conns.lock().unwrap().drain(..) {
+            task.abort();
+        }
+    }
+}
+
 /// A host that runs one in-process runner daemon for each workspace.
 struct FakeHost {
     ws_root: PathBuf,
     running: Mutex<HashMap<String, Running>>,
     log: Mutex<Vec<String>>,
     initial: Mutex<Vec<String>>,
+    listener: Mutex<Option<StopListener>>,
+    /// Set to put a forwarder between the client and each daemon.
+    forward: std::sync::atomic::AtomicBool,
+    forwarders: Mutex<HashMap<String, Arc<Forwarder>>>,
 }
 
 impl FakeHost {
@@ -66,6 +106,9 @@ impl FakeHost {
             running: Mutex::new(HashMap::new()),
             log: Mutex::new(Vec::new()),
             initial: Mutex::new(Vec::new()),
+            listener: Mutex::new(None),
+            forward: std::sync::atomic::AtomicBool::new(false),
+            forwarders: Mutex::new(HashMap::new()),
         })
     }
 
@@ -127,7 +170,22 @@ impl WorkspaceHost for FakeHost {
         if !self.running.lock().unwrap().contains_key(id) {
             self.start(id, "127.0.0.1:0".parse().unwrap()).await;
         }
-        let addr = self.running.lock().unwrap().get(id).unwrap().addr;
+        let mut addr = self.running.lock().unwrap().get(id).unwrap().addr;
+        if self.forward.load(std::sync::atomic::Ordering::SeqCst) {
+            let existing = self.forwarders.lock().unwrap().get(id).cloned();
+            let forwarder = match existing {
+                Some(f) => f,
+                None => {
+                    let f = Arc::new(Forwarder::start(addr).await);
+                    self.forwarders
+                        .lock()
+                        .unwrap()
+                        .insert(id.to_owned(), f.clone());
+                    f
+                }
+            };
+            addr = forwarder.addr;
+        }
         Ok(RunnerEndpoint {
             url: format!("ws://{addr}"),
             token: TOKEN.to_owned(),
@@ -146,6 +204,10 @@ impl WorkspaceHost for FakeHost {
         Ok(())
     }
 
+    fn set_stop_listener(&self, listener: StopListener) {
+        *self.listener.lock().unwrap() = Some(listener);
+    }
+
     async fn startup(&self) -> Result<Vec<String>, HostError> {
         self.log.lock().unwrap().push("startup".to_owned());
         Ok(self.initial.lock().unwrap().clone())
@@ -161,6 +223,11 @@ struct Server {
 }
 
 fn config(dir: &TempDir, ws_root: &std::path::Path) -> ServerConfig {
+    config_with(dir, ws_root, "")
+}
+
+/// `extra` is more TOML text (sections like `[proxy]`).
+fn config_with(dir: &TempDir, ws_root: &std::path::Path, extra: &str) -> ServerConfig {
     let key = dir.path().join("key");
     std::fs::write(&key, "00".repeat(32)).unwrap();
     let text = format!(
@@ -175,10 +242,13 @@ ws_root = "{root}"
 
 [auth]
 mode = "dev"
+
+{extra}
 "#,
         data = dir.path().join("data").display(),
         key = key.display(),
         root = ws_root.display(),
+        extra = extra,
     );
     toml::from_str(&text).unwrap()
 }
@@ -213,13 +283,60 @@ impl Server {
                 c.connect_timeout = Duration::from_secs(5);
             })),
             on_runner_connected: None,
+            proxy_resolver: None,
         };
         let app = app::build(&config, db, deps).await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let router = app.router.clone();
         tokio::spawn(async move {
-            let _ = axum::serve(listener, router).await;
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        Self {
+            app,
+            host,
+            addr,
+            http: reqwest::Client::new(),
+            _dir: dir,
+        }
+    }
+
+    /// Start the app with more config text and a proxy resolver.
+    async fn with_options(extra: &str, resolver: Option<Arc<dyn UpstreamResolver>>) -> Self {
+        let dir = TempDir::new().unwrap();
+        let db = Db::open_memory(SecretsKey::from_slice(&[7u8; 32]).unwrap())
+            .await
+            .unwrap();
+        db.migrate().await.unwrap();
+        let ws_root = dir.path().join("ws");
+        std::fs::create_dir_all(&ws_root).unwrap();
+        let host = FakeHost::new(ws_root.clone());
+        let deps = AppDeps {
+            host: host.clone(),
+            client_tweak: Some(Arc::new(|c| {
+                c.backoff_min = Duration::from_millis(50);
+                c.backoff_max = Duration::from_millis(200);
+                c.connect_timeout = Duration::from_secs(5);
+            })),
+            on_runner_connected: None,
+            proxy_resolver: resolver,
+        };
+        let app = app::build(&config_with(&dir, &ws_root, extra), db, deps)
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = app.router.clone();
+        tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
         Self {
             app,
@@ -676,6 +793,7 @@ async fn an_unavailable_host_gives_a_runner_error_and_no_session() {
             host: Arc::new(Down),
             client_tweak: None,
             on_runner_connected: None,
+            proxy_resolver: None,
         },
     )
     .await
@@ -801,6 +919,7 @@ async fn a_reconcile_failure_does_not_touch_the_index() {
             host: Arc::new(Unknown),
             client_tweak: None,
             on_runner_connected: None,
+            proxy_resolver: None,
         },
     )
     .await
@@ -856,6 +975,7 @@ async fn the_connect_hook_runs_once_at_the_first_connect() {
                 c.backoff_max = Duration::from_millis(200);
             })),
             on_runner_connected: Some(Arc::new(CountHook(calls.clone()))),
+            proxy_resolver: None,
         },
     )
     .await
@@ -879,5 +999,329 @@ async fn the_connect_hook_runs_once_at_the_first_connect() {
     // More requests on the same connection do not run the hook again.
     s.project("alice", &ws, "other").await;
     assert_eq!(calls.lock().unwrap().len(), 1);
+    s.app.shutdown().await;
+}
+
+// ----- WI-023: config push, scheduler and proxy in the full app -----
+
+/// A proxy resolver that sends every port to one fake upstream on 127.0.0.1.
+struct FixedUpstream(String);
+
+impl UpstreamResolver for FixedUpstream {
+    fn authority(&self, _workspace_id: &str, _port: u16) -> String {
+        self.0.clone()
+    }
+}
+
+/// The fake upstream: it answers with the path and the `x-perry-*` header names it got.
+async fn start_upstream() -> SocketAddr {
+    let app = axum::Router::new().fallback(|req: axum::extract::Request| async move {
+        format!("upstream saw {}", req.uri().path())
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    addr
+}
+
+async fn wait_for<F: std::future::Future<Output = bool>>(what: &str, mut check: impl FnMut() -> F) {
+    for _ in 0..200 {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timeout while waiting for: {what}");
+}
+
+#[tokio::test]
+async fn config_push_schedule_and_proxy_work_in_the_full_app() {
+    let upstream = start_upstream().await;
+    let s = Server::with_options(
+        r#"
+[proxy]
+base_domain = "ws.perry.test"
+
+[scheduler]
+tick_interval_secs = 1
+"#,
+        Some(Arc::new(FixedUpstream(upstream.to_string()))),
+    )
+    .await;
+    let ws = s.workspace("alice", "team").await;
+    let agents = s._dir.path().join("ws/AGENTS.md");
+
+    // 1. Config push. The write comes before the runner connects: it is `pending`. The
+    //    connect push delivers it before the first request that starts work goes on.
+    let put = |content: &str| {
+        s.http
+            .put(format!(
+                "http://{}/api/v1/workspaces/{ws}/config/files/AGENTS.md",
+                s.addr
+            ))
+            .header("x-perry-dev-user", "alice")
+            .json(&json!({ "content": content }))
+            .send()
+    };
+    let r = put("first").await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["x-perry-sync"], "pending");
+    assert!(!agents.exists());
+    let project = s.project("alice", &ws, "app").await;
+    assert_eq!(std::fs::read_to_string(&agents).unwrap(), "first");
+    // The runner is connected now: a new write goes through `sync_config` at once.
+    let r = put("second").await.unwrap();
+    assert_eq!(r.headers()["x-perry-sync"], "ok");
+    assert_eq!(std::fs::read_to_string(&agents).unwrap(), "second");
+
+    // 2. Scheduler. A due schedule starts a session with the trigger `schedule`.
+    let (st, v) = s
+        .post(
+            "alice",
+            &format!("/workspaces/{ws}/schedules"),
+            json!({"name": "n", "project_id": project, "cron": "0 0 1 1 *", "timezone": "UTC",
+                   "prompt": "hello", "worktree_mode": "checkout", "overlap": "skip",
+                   "catch_up": "skip"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let schedule = v["id"].as_str().unwrap().to_owned();
+    let due = chrono::Utc::now() - chrono::Duration::seconds(1);
+    s.app
+        .state
+        .db
+        .update_schedule(
+            &schedule,
+            perry_server::db::UpdateSchedule {
+                next_run_at: Some(Some(perry_server::db::format_time(due))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    wait_for("a scheduled session", || async {
+        let (_, v) = s
+            .get(
+                "alice",
+                &format!("/workspaces/{ws}/sessions?trigger=schedule"),
+            )
+            .await;
+        !v["items"].as_array().unwrap().is_empty()
+    })
+    .await;
+    wait_for("a finished run", || async {
+        let (_, v) = s.get("alice", &format!("/schedules/{schedule}/runs")).await;
+        v["items"][0]["outcome"].is_string()
+    })
+    .await;
+
+    // 3. Proxy. The runner must look `running` to the proxy (the fake host keeps `none`).
+    s.app
+        .state
+        .db
+        .update_workspace(
+            &ws,
+            perry_server::db::UpdateWorkspace {
+                runner_state: Some("running".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let nocookie = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let host = "3000--team.ws.perry.test";
+    let at = |host: &str, path: &str| {
+        nocookie
+            .get(format!("http://{}{path}", s.addr))
+            .header("host", host)
+    };
+    // A proxy host never reaches the auth layer: the answer is a redirect, not a 401.
+    let r = at(host, "/page").send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::FOUND);
+    let location = url::Url::parse(r.headers()["location"].to_str().unwrap()).unwrap();
+    assert_eq!(location.path(), "/api/v1/proxy/authorize");
+    let bind_cookie = r.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    // The grant route is behind the auth layer.
+    let authorize = format!("{}?{}", location.path(), location.query().unwrap());
+    let r = at("127.0.0.1", &authorize).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = at("127.0.0.1", &authorize)
+        .header("x-perry-dev-user", "alice")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FOUND, "{:?}", r.text().await);
+    let exchange = url::Url::parse(r.headers()["location"].to_str().unwrap()).unwrap();
+    let r = at(
+        host,
+        &format!("{}?{}", exchange.path(), exchange.query().unwrap()),
+    )
+    .header("cookie", &bind_cookie)
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(r.status(), StatusCode::FOUND);
+    let proxy_cookie = r.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let r = at(host, "/page")
+        .header("cookie", &proxy_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.text().await.unwrap(), "upstream saw /page");
+    // Other hosts still reach the API.
+    let (st, _) = s.get("alice", "/me").await;
+    assert_eq!(st, StatusCode::OK);
+
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn each_reconnect_pushes_the_config_before_requests_go_on() {
+    let s = Server::new().await;
+    s.host
+        .forward
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let ws = s.workspace("alice", "team").await;
+    let (st, _) = s
+        .call(
+            Some("alice"),
+            Method::PUT,
+            &format!("/workspaces/{ws}/config/files/AGENTS.md"),
+            Some(json!({"content": "kept"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    s.project("alice", &ws, "app").await;
+    let agents = s._dir.path().join("ws/AGENTS.md");
+    assert_eq!(std::fs::read_to_string(&agents).unwrap(), "kept");
+
+    // The connection breaks. While it is down, the config changes in the database only.
+    let forwarder = s.host.forwarders.lock().unwrap().get(&ws).unwrap().clone();
+    forwarder.cut();
+    let (_, me) = s.get("alice", "/me").await;
+    s.app
+        .state
+        .db
+        .put_config_file(
+            perry_server::db::ConfigScope::Workspace,
+            Some(&ws),
+            "AGENTS.md",
+            "changed",
+            me["user"]["id"].as_str().unwrap(),
+        )
+        .await
+        .unwrap();
+    // The client connects again. The first request that works must come after the push of the
+    // new connection. A request on the old, dead connection fails, and the test tries again.
+    let mut done = false;
+    for _ in 0..50 {
+        let (st, _) = s
+            .post(
+                "alice",
+                &format!("/workspaces/{ws}/projects"),
+                json!({"slug": "other", "name": "other"}),
+            )
+            .await;
+        if st == StatusCode::CREATED {
+            done = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(done, "the request never worked after the reconnect");
+    assert_eq!(std::fs::read_to_string(&agents).unwrap(), "changed");
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_idle_stop_of_the_runner_marks_the_sessions_stopped() {
+    let s = Server::new().await;
+    let ws = s.workspace("alice", "team").await;
+    let project = s.project("alice", &ws, "app").await;
+    let session = s
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let sid = session["id"].as_str().unwrap().to_owned();
+    s.wait_status("alice", &sid, "idle").await;
+
+    // The host stops the runner by itself and tells the app.
+    s.host.halt(&ws).await;
+    let listener = s.host.listener.lock().unwrap().clone().unwrap();
+    listener(ws.clone());
+    s.wait_status("alice", &sid, "stopped").await;
+
+    // A prompt starts the runner and the session again.
+    let (st, v) = s
+        .post(
+            "alice",
+            &format!("/sessions/{sid}/prompt"),
+            json!({"text": "again", "behavior": "prompt"}),
+        )
+        .await;
+    assert!(st.is_success(), "{v}");
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_turned_off_scheduler_starts_nothing() {
+    let s = Server::with_options(
+        r#"
+[scheduler]
+enabled = false
+tick_interval_secs = 1
+"#,
+        None,
+    )
+    .await;
+    let ws = s.workspace("alice", "team").await;
+    let project = s.project("alice", &ws, "app").await;
+    let (st, v) = s
+        .post(
+            "alice",
+            &format!("/workspaces/{ws}/schedules"),
+            json!({"name": "n", "project_id": project, "cron": "0 0 1 1 *", "timezone": "UTC",
+                   "prompt": "hello", "worktree_mode": "checkout", "overlap": "skip", "catch_up": "skip"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let due = chrono::Utc::now() - chrono::Duration::seconds(1);
+    s.app
+        .state
+        .db
+        .update_schedule(
+            v["id"].as_str().unwrap(),
+            perry_server::db::UpdateSchedule {
+                next_run_at: Some(Some(perry_server::db::format_time(due))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let (_, v) = s
+        .get(
+            "alice",
+            &format!("/workspaces/{ws}/sessions?trigger=schedule"),
+        )
+        .await;
+    assert!(v["items"].as_array().unwrap().is_empty());
     s.app.shutdown().await;
 }
