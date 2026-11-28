@@ -1,0 +1,434 @@
+//! Tests on temporary repositories. They use no network and no global config.
+
+use std::path::{Path, PathBuf};
+
+use perry_git::{BranchOutcome, Git};
+use tempfile::TempDir;
+
+struct Env {
+    dir: TempDir,
+    git: Git,
+}
+
+impl Env {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let git = Git::new()
+            .with_env("HOME", &home)
+            .with_env("XDG_CONFIG_HOME", home.join("xdg"))
+            .with_env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .with_env("GIT_CONFIG_NOSYSTEM", "1")
+            .with_env("GIT_AUTHOR_NAME", "Test")
+            .with_env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .with_env("GIT_COMMITTER_NAME", "Test")
+            .with_env("GIT_COMMITTER_EMAIL", "test@example.invalid");
+        Self { dir, git }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Run raw git in `cwd` with the test environment.
+    async fn sh(&self, cwd: &Path, args: &[&str]) -> String {
+        let out = tokio::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// Make a project with one commit on `main`.
+    async fn project(&self) -> PathBuf {
+        let p = self.path("project");
+        self.git.init_project(&p, Some("main")).await.unwrap();
+        std::fs::write(p.join("a.txt"), "a\n").unwrap();
+        self.sh(&p, &["add", "."]).await;
+        self.sh(&p, &["commit", "-q", "-m", "first"]).await;
+        p
+    }
+
+    async fn commit_file(&self, cwd: &Path, name: &str) {
+        std::fs::write(cwd.join(name), name).unwrap();
+        self.sh(cwd, &["add", name]).await;
+        self.sh(cwd, &["commit", "-q", "-m", name]).await;
+    }
+}
+
+#[tokio::test]
+async fn init_creates_empty_repository() {
+    let env = Env::new();
+    let p = env.path("nested/new");
+    env.git.init_project(&p, Some("main")).await.unwrap();
+    let head = env.sh(&p, &["symbolic-ref", "HEAD"]).await;
+    assert_eq!(head, "refs/heads/main");
+}
+
+#[tokio::test]
+async fn clone_from_local_path() {
+    let env = Env::new();
+    let src = env.project().await;
+    let dest = env.path("deep/clone");
+    env.git
+        .clone_project(src.to_str().unwrap(), &dest)
+        .await
+        .unwrap();
+    assert!(dest.join("a.txt").exists());
+}
+
+#[tokio::test]
+async fn clone_rejects_option_like_source() {
+    let env = Env::new();
+    let err = env
+        .git
+        .clone_project("--upload-pack=x", &env.path("c"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, perry_git::Error::InvalidInput(_)));
+}
+
+#[tokio::test]
+async fn clone_missing_source_fails() {
+    let env = Env::new();
+    let err = env
+        .git
+        .clone_project("/does/not/exist", &env.path("c"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, perry_git::Error::Command { .. }));
+}
+
+#[tokio::test]
+async fn create_worktree_makes_unique_branches() {
+    let env = Env::new();
+    let p = env.project().await;
+    let dir = env.path("wt/project");
+    let a = env.git.create_worktree(&p, &dir, "main").await.unwrap();
+    let b = env.git.create_worktree(&p, &dir, "main").await.unwrap();
+    assert_ne!(a.slug, b.slug);
+    assert_eq!(a.branch, format!("perry/{}", a.slug));
+    assert_eq!(a.path, dir.join(&a.slug));
+    assert!(a.path.join("a.txt").exists());
+    let head = env.sh(&a.path, &["symbolic-ref", "--short", "HEAD"]).await;
+    assert_eq!(head, a.branch);
+}
+
+#[tokio::test]
+async fn create_worktree_bad_base_fails() {
+    let env = Env::new();
+    let p = env.project().await;
+    let dir = env.path("wt");
+    let err = env
+        .git
+        .create_worktree(&p, &dir, "no-such-branch")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, perry_git::Error::Command { .. }));
+    let err = env.git.create_worktree(&p, &dir, "--x").await.unwrap_err();
+    assert!(matches!(err, perry_git::Error::InvalidInput(_)));
+}
+
+#[tokio::test]
+async fn create_worktree_in_empty_repository_fails() {
+    let env = Env::new();
+    let p = env.path("empty");
+    env.git.init_project(&p, Some("main")).await.unwrap();
+    let err = env
+        .git
+        .create_worktree(&p, &env.path("wt"), "main")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, perry_git::Error::Command { .. }));
+}
+
+#[tokio::test]
+async fn status_clean_ahead_behind_and_dirty() {
+    let env = Env::new();
+    let p = env.project().await;
+    let wt = env
+        .git
+        .create_worktree(&p, &env.path("wt"), "main")
+        .await
+        .unwrap();
+
+    let s = env.git.worktree_status(&wt.path, "main").await.unwrap();
+    assert_eq!(s.branch.as_deref(), Some(wt.branch.as_str()));
+    assert_eq!(
+        (s.ahead, s.behind, s.changed_files, s.dirty),
+        (0, 0, 0, false)
+    );
+
+    env.commit_file(&wt.path, "w1.txt").await;
+    env.commit_file(&wt.path, "w2.txt").await;
+    env.commit_file(&p, "m1.txt").await;
+    let s = env.git.worktree_status(&wt.path, "main").await.unwrap();
+    assert_eq!((s.ahead, s.behind), (2, 1));
+    assert!(!s.dirty);
+
+    // Unstaged, staged, untracked and renamed paths each count once.
+    std::fs::write(wt.path.join("a.txt"), "changed\n").unwrap();
+    std::fs::write(wt.path.join("new dir file.txt"), "x").unwrap();
+    env.sh(&wt.path, &["mv", "w1.txt", "w1-renamed.txt"]).await;
+    std::fs::write(wt.path.join("staged.txt"), "s").unwrap();
+    env.sh(&wt.path, &["add", "staged.txt"]).await;
+    let s = env.git.worktree_status(&wt.path, "main").await.unwrap();
+    assert_eq!(s.changed_files, 4);
+    assert!(s.dirty);
+}
+
+#[tokio::test]
+async fn status_reports_detached_head() {
+    let env = Env::new();
+    let p = env.project().await;
+    let wt = env
+        .git
+        .create_worktree(&p, &env.path("wt"), "main")
+        .await
+        .unwrap();
+    env.sh(&wt.path, &["checkout", "-q", "--detach"]).await;
+    let s = env.git.worktree_status(&wt.path, "main").await.unwrap();
+    assert_eq!(s.branch, None);
+}
+
+#[tokio::test]
+async fn status_bad_base_fails() {
+    let env = Env::new();
+    let p = env.project().await;
+    assert!(env.git.worktree_status(&p, "nope").await.is_err());
+    assert!(env.git.worktree_status(&p, "-x").await.is_err());
+}
+
+#[tokio::test]
+async fn remove_deletes_branch_without_new_commits() {
+    let env = Env::new();
+    let p = env.project().await;
+    let wt = env
+        .git
+        .create_worktree(&p, &env.path("wt"), "main")
+        .await
+        .unwrap();
+    let out = env
+        .git
+        .remove_worktree(&p, &wt.path, &wt.branch, "main", false)
+        .await
+        .unwrap();
+    assert!(out.worktree_removed);
+    assert_eq!(out.branch, BranchOutcome::Deleted);
+    assert!(!wt.path.exists());
+    let branches = env.sh(&p, &["branch", "--list", &wt.branch]).await;
+    assert!(branches.is_empty());
+}
+
+#[tokio::test]
+async fn remove_deletes_merged_branch() {
+    let env = Env::new();
+    let p = env.project().await;
+    let wt = env
+        .git
+        .create_worktree(&p, &env.path("wt"), "main")
+        .await
+        .unwrap();
+    env.commit_file(&wt.path, "w.txt").await;
+    env.sh(&p, &["merge", "-q", "--no-ff", "-m", "merge", &wt.branch])
+        .await;
+    let out = env
+        .git
+        .remove_worktree(&p, &wt.path, &wt.branch, "main", false)
+        .await
+        .unwrap();
+    assert_eq!(out.branch, BranchOutcome::Deleted);
+    assert!(
+        env.sh(&p, &["branch", "--list", &wt.branch])
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn remove_deletes_merged_branch_when_main_checkout_is_elsewhere() {
+    // The main checkout has another branch checked out. The check must use
+    // the base, not HEAD.
+    let env = Env::new();
+    let p = env.project().await;
+    let wt = env
+        .git
+        .create_worktree(&p, &env.path("wt"), "main")
+        .await
+        .unwrap();
+    env.commit_file(&wt.path, "w.txt").await;
+    env.sh(&p, &["merge", "-q", "--no-ff", "-m", "merge", &wt.branch])
+        .await;
+    env.sh(&p, &["checkout", "-q", "-b", "other", "HEAD~1"])
+        .await;
+    let out = env
+        .git
+        .remove_worktree(&p, &wt.path, &wt.branch, "main", false)
+        .await
+        .unwrap();
+    assert_eq!(out.branch, BranchOutcome::Deleted);
+}
+
+#[tokio::test]
+async fn remove_keeps_unmerged_branch() {
+    let env = Env::new();
+    let p = env.project().await;
+    let wt = env
+        .git
+        .create_worktree(&p, &env.path("wt"), "main")
+        .await
+        .unwrap();
+    env.commit_file(&wt.path, "w.txt").await;
+    let out = env
+        .git
+        .remove_worktree(&p, &wt.path, &wt.branch, "main", false)
+        .await
+        .unwrap();
+    assert!(out.worktree_removed);
+    assert_eq!(out.branch, BranchOutcome::KeptUnmerged);
+    assert!(!wt.path.exists());
+    assert!(
+        !env.sh(&p, &["branch", "--list", &wt.branch])
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn remove_dirty_needs_force() {
+    let env = Env::new();
+    let p = env.project().await;
+    let wt = env
+        .git
+        .create_worktree(&p, &env.path("wt"), "main")
+        .await
+        .unwrap();
+    std::fs::write(wt.path.join("dirty.txt"), "x").unwrap();
+    env.sh(&wt.path, &["add", "dirty.txt"]).await;
+    let err = env
+        .git
+        .remove_worktree(&p, &wt.path, &wt.branch, "main", false)
+        .await;
+    assert!(err.is_err());
+    assert!(wt.path.exists());
+    let out = env
+        .git
+        .remove_worktree(&p, &wt.path, &wt.branch, "main", true)
+        .await
+        .unwrap();
+    assert!(out.worktree_removed);
+    assert_eq!(out.branch, BranchOutcome::Deleted);
+}
+
+#[tokio::test]
+async fn remove_handles_missing_directory_and_branch() {
+    let env = Env::new();
+    let p = env.project().await;
+    let wt = env
+        .git
+        .create_worktree(&p, &env.path("wt"), "main")
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&wt.path).unwrap();
+    let out = env
+        .git
+        .remove_worktree(&p, &wt.path, &wt.branch, "main", false)
+        .await
+        .unwrap();
+    assert!(!out.worktree_removed);
+    assert_eq!(out.branch, BranchOutcome::Deleted);
+    // A second call finds no branch.
+    let out = env
+        .git
+        .remove_worktree(&p, &wt.path, &wt.branch, "main", false)
+        .await
+        .unwrap();
+    assert_eq!(out.branch, BranchOutcome::Missing);
+}
+
+#[tokio::test]
+async fn list_and_prune() {
+    let env = Env::new();
+    let p = env.project().await;
+    let dir = env.path("wt dir");
+    let a = env.git.create_worktree(&p, &dir, "main").await.unwrap();
+    let b = env.git.create_worktree(&p, &dir, "main").await.unwrap();
+
+    let list = env.git.list_worktrees(&p).await.unwrap();
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[0].branch.as_deref(), Some("main"));
+    let found = list.iter().find(|w| w.branch.as_deref() == Some(&a.branch));
+    let found = found.expect("worktree a is listed");
+    assert!(found.path.ends_with(&a.slug));
+    assert!(!found.prunable);
+    assert!(found.head.is_some());
+
+    std::fs::remove_dir_all(&b.path).unwrap();
+    let list = env.git.list_worktrees(&p).await.unwrap();
+    assert!(list.iter().any(|w| w.prunable));
+    env.git.prune_worktrees(&p).await.unwrap();
+    let list = env.git.list_worktrees(&p).await.unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|w| !w.prunable));
+}
+
+#[tokio::test]
+async fn list_missing_repository_fails() {
+    let env = Env::new();
+    let err = env.git.list_worktrees(&env.path("none")).await;
+    assert!(err.is_err());
+}
+
+#[tokio::test]
+async fn remove_with_bad_base_changes_nothing() {
+    let env = Env::new();
+    let p = env.project().await;
+    let wt = env
+        .git
+        .create_worktree(&p, &env.path("wt"), "main")
+        .await
+        .unwrap();
+    let res = env
+        .git
+        .remove_worktree(&p, &wt.path, &wt.branch, "no-such-base", false)
+        .await;
+    assert!(res.is_err());
+    assert!(wt.path.exists());
+    assert!(
+        !env.sh(&p, &["branch", "--list", &wt.branch])
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn create_worktree_with_relative_dir_uses_caller_path() {
+    // A relative path must mean the same for this crate and for git.
+    let env = Env::new();
+    let p = env.project().await;
+    let rel = Path::new("target/perry-git-rel-test");
+    let wt = env.git.create_worktree(&p, rel, "main").await.unwrap();
+    assert!(wt.path.is_absolute());
+    assert!(wt.path.join("a.txt").exists());
+    let out = env
+        .git
+        .remove_worktree(&p, &wt.path, &wt.branch, "main", false)
+        .await
+        .unwrap();
+    assert!(out.worktree_removed);
+    std::fs::remove_dir_all(rel).ok();
+}
