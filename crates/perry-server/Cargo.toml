@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 chacha20poly1305 = "0.10"
+serde = { version = "1.0", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "derive"] }
 thiserror = "2.0"

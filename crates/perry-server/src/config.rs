@@ -1,0 +1,31 @@
+//! Server configuration (TOML). Each module owns its own section type.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+/// The top-level server configuration.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    /// The address for the HTTP listener.
+    #[serde(default = "default_listen")]
+    pub listen: SocketAddr,
+    /// The public base URL, for example `https://perry.lab.example`.
+    pub base_url: String,
+    /// The directory for `perry.db` and other server files.
+    pub data_dir: PathBuf,
+    /// A file that holds the 32-byte secrets key (design section 5).
+    pub secrets_key_file: PathBuf,
+    /// Auth settings (WI-011).
+    #[serde(default)]
+    pub auth: crate::auth::AuthConfig,
+    /// Docker and runner settings (WI-013).
+    #[serde(default)]
+    pub docker: crate::docker::DockerConfig,
+}
+
+fn default_listen() -> SocketAddr {
+    SocketAddr::from(([0, 0, 0, 0], 8080))
+}
