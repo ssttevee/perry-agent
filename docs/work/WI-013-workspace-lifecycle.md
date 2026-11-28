@@ -21,6 +21,8 @@ Create, start, stop and remove the runner container of each workspace with `boll
 
 - WI-007: set the container stop timeout to 45 s or more. The runner entrypoint needs up to 40 s (`PERRY_STOP_TIMEOUT`) for a clean shutdown.
 - WI-007: the image tag for local builds is `perry-runner:dev`. Make the image name a server config value.
+- Server module seams: `api` (WI-010), `auth` (WI-011), `docker` (WI-013), `db` (WI-009). `config.rs` and `identity.rs` are shared; change them only in small, additive steps. The auth layer puts `identity::AuthenticatedUser` into the request extensions, and the API handlers read it.
+- WI-012 (runner daemon, in progress) gives the runner WebSocket and hello. Use a `RunnerHealth` trait for the health check, with a simple TCP connect as the first implementation.
 
 ## Acceptance criteria
 

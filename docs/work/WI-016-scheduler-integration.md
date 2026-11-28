@@ -21,6 +21,7 @@ Run workspace schedules in the server (design section 12).
 - WI-006: the store must bump and compare `ScheduleState.revision`.
 - WI-006: `catch_up = skip` uses a 60-second grace window. Make it a config value and document it.
 - WI-002: map the schedule `worktree_mode` to the session `mode`: `fresh_worktree` gives `worktree` from the default branch, `fixed_branch` gives `checkout` of that branch, `checkout` gives `checkout`. Define the `outcome` values of a schedule run.
+- WI-009: link a run to its session in this order: `claim_schedule_run`, then create the session with `schedule_run_id`, then `update_schedule_run` with `session_id`.
 
 ## Acceptance criteria
 

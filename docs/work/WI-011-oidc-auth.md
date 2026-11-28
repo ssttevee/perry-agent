@@ -23,6 +23,8 @@ Sign users in with OIDC (Authelia) and issue Perry tokens (design sections 6.1 a
 ## Notes from earlier items
 
 - WI-002: `perry-protocol` has draft auth query and token exchange types. Change them in this item if the OIDC flow needs it.
+- Server module seams: `api` (WI-010), `auth` (WI-011), `docker` (WI-013), `db` (WI-009). `config.rs` and `identity.rs` are shared; change them only in small, additive steps. The auth layer puts `identity::AuthenticatedUser` into the request extensions, and the API handlers read it.
+- WI-010 builds the router in parallel. Expose `auth::router()` for the `/api/v1/auth/*` routes and a middleware (or layer) that sets `AuthenticatedUser`. Dev mode (`AuthMode::Dev`) is also yours: the middleware reads `X-Perry-Dev-User`, and creates the user if it does not exist.
 
 ## Acceptance criteria
 

@@ -22,6 +22,10 @@ Serve the REST API and the client WebSocket (design section 14) with dev auth (d
 
 - WI-002: `ServerMsg` has `#[allow(clippy::large_enum_variant)]`. Box `Session` in `ServerMsg` if it helps.
 - WI-002: use the error body, list shape and cursor from the `perry-protocol` README.
+- Server module seams: `api` (WI-010), `auth` (WI-011), `docker` (WI-013), `db` (WI-009). `config.rs` and `identity.rs` are shared; change them only in small, additive steps. The auth layer puts `identity::AuthenticatedUser` into the request extensions, and the API handlers read it.
+- WI-009: `workspaces.owner_id` is the creator. The current owners are the members with role `owner`. The last owner cannot leave, be demoted or be deleted.
+- WI-009: use `Db::member_role` and `Db::can` for the role checks in design section 7.
+- WI-012: the runner client is `perry_runner::client` (cargo feature `client`). It is in progress. Code against your own `RunnerClient` trait and a fake, so you do not wait for it.
 
 ## Acceptance criteria
 

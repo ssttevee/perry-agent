@@ -26,11 +26,11 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-006](WI-006-scheduler-core.md) | Scheduler core | 1 | 001 | done |
 | [WI-007](WI-007-runner-image.md) | Runner container image (DinD) | 1 | 001 | done |
 | [WI-008](WI-008-gpui-web-spike.md) | GPUI web spike | 1 | 001 | todo |
-| [WI-009](WI-009-server-storage.md) | Server SQLite storage | 1 | 001 | todo |
-| [WI-010](WI-010-server-api.md) | Server REST API and client WebSocket | 2 | 002, 009 | todo |
-| [WI-011](WI-011-oidc-auth.md) | OIDC auth and API tokens | 2 | 009 | todo |
+| [WI-009](WI-009-server-storage.md) | Server SQLite storage | 1 | 001 | done |
+| [WI-010](WI-010-server-api.md) | Server REST API and client WebSocket | 2 | 002, 009 | in-progress |
+| [WI-011](WI-011-oidc-auth.md) | OIDC auth and API tokens | 2 | 009 | in-progress |
 | [WI-012](WI-012-runner-daemon.md) | Runner daemon and runner protocol | 2 | 002, 003, 004, 005 | in-progress |
-| [WI-013](WI-013-workspace-lifecycle.md) | Workspace container lifecycle | 2 | 007, 009 | todo |
+| [WI-013](WI-013-workspace-lifecycle.md) | Workspace container lifecycle | 2 | 007, 009 | in-progress |
 | [WI-014](WI-014-client-core.md) | Client core (many servers, cache) | 2 | 002 | in-progress |
 | [WI-015](WI-015-desktop-ui.md) | Desktop UI | 3 | 008, 014 | todo |
 | [WI-016](WI-016-scheduler-integration.md) | Scheduler in the server | 3 | 006, 010, 012 | todo |
