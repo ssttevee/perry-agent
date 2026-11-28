@@ -194,6 +194,14 @@ pub fn sync_config(
 
     let old_owned = secret_ops::read_owned(&root)?;
     let mut auth = read_auth(&root)?;
+    // A new name with an entry in `auth.json` that Perry does not own (for example an OAuth
+    // login) is not claimed before the apply succeeds. A failed apply must not make Perry
+    // delete that entry at the next sync.
+    let unclaimed: BTreeSet<String> = auth
+        .keys()
+        .filter(|name| !old_owned.contains(*name))
+        .cloned()
+        .collect();
     // Remove the entries that Perry wrote before. Keep all others.
     for name in &old_owned {
         auth.remove(name);
@@ -209,8 +217,13 @@ pub fn sync_config(
         &new_secrets,
     )
     .map_err(layers_error)?;
-    // Record the union first. A failed apply then does not lose the owner of an old key.
-    let union: BTreeSet<String> = old_owned.union(&new_owned).cloned().collect();
+    // Record the old owners and the safe new ones first. A failed apply keeps the owner of an
+    // old key. Claim the other new names after the apply.
+    let union: BTreeSet<String> = old_owned
+        .union(&new_owned)
+        .filter(|name| old_owned.contains(*name) || !unclaimed.contains(*name))
+        .cloned()
+        .collect();
     secret_ops::write_owned(&root, &union)?;
     plan.apply().map_err(layers_error)?;
     secret_ops::write_owned(&root, &new_owned)?;

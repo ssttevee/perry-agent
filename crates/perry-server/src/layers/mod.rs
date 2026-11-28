@@ -133,16 +133,28 @@ pub async fn layer_snapshot(db: &Db, workspace_id: &str) -> Result<Vec<LayerFile
     Ok(files)
 }
 
-fn lock_of(workspace: WorkspaceId) -> Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: OnceLock<Mutex<HashMap<WorkspaceId, Arc<tokio::sync::Mutex<()>>>>> =
-        OnceLock::new();
+fn keyed_lock(key: String) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
     LOCKS
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .entry(workspace)
+        .entry(key)
         .or_default()
         .clone()
+}
+
+/// Lock one layer for a change. Hold the guard from [`check_candidate`] to the save, so that
+/// two requests cannot save paths that conflict. The scope `global` ignores `workspace_id`.
+pub async fn lock_layer(
+    scope: ConfigScope,
+    workspace_id: Option<&str>,
+) -> tokio::sync::OwnedMutexGuard<()> {
+    let key = match (scope, workspace_id) {
+        (ConfigScope::Workspace, Some(id)) => format!("layer:{id}"),
+        _ => "layer:global".to_owned(),
+    };
+    keyed_lock(key).lock_owned().await
 }
 
 /// Push all layers and secrets to the runner of one workspace.
@@ -154,7 +166,7 @@ pub async fn push_workspace(
     runner: &dyn RunnerClient,
     workspace: WorkspaceId,
 ) -> Result<(), PushError> {
-    let lock = lock_of(workspace);
+    let lock = keyed_lock(format!("push:{workspace}"));
     let _guard = lock.lock().await;
     let id = workspace.to_string();
     let layers = layer_snapshot(db, &id).await?;

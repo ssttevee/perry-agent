@@ -608,6 +608,7 @@ async fn secret_names_and_values_are_checked() {
         "provider.",
         "git.",
         "git.GitHub.com",
+        "git.foo_bar",
         "provider.a%20b",
         "provider.a%2Fb",
     ] {
@@ -782,4 +783,28 @@ async fn archived_workspaces_get_no_global_push() {
             .await;
     assert_eq!(r.status, StatusCode::OK);
     assert!(t.h.syncs().is_empty());
+}
+
+#[tokio::test]
+async fn concurrent_conflicting_writes_cannot_both_succeed() {
+    let t = team().await;
+    let base = format!("/workspaces/{}/config/files", t.ws);
+    for i in 0..10 {
+        let a = format!("{base}/d{i}/foo");
+        let b = format!("{base}/d{i}/foo/bar");
+        let (ra, rb) = tokio::join!(
+            t.h.put(&t.owner, &a, body("a")),
+            t.h.put(&t.owner, &b, body("b"))
+        );
+        let oks = [ra.status, rb.status]
+            .iter()
+            .filter(|s| **s == StatusCode::OK)
+            .count();
+        assert_eq!(oks, 1, "{} {}", ra.status, rb.status);
+    }
+    // The saved layer is valid, so a push works.
+    let ws: WorkspaceId = t.ws.parse().unwrap();
+    layers::push_workspace(&t.h.db, t.h.runner.as_ref(), ws)
+        .await
+        .unwrap();
 }

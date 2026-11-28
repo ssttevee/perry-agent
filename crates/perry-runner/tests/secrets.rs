@@ -200,3 +200,28 @@ fn a_symbolic_link_at_a_secret_path_is_refused() {
     assert!(sync_config(root.clone(), vec![], keys(&[])).is_err());
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
 }
+
+#[test]
+fn a_failed_sync_does_not_claim_an_oauth_entry() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_owned();
+    std::fs::create_dir_all(root.join(".agent")).unwrap();
+    std::fs::write(
+        root.join(".agent/auth.json"),
+        r#"{"openai":{"type":"oauth","refresh":"r"}}"#,
+    )
+    .unwrap();
+    // A directory at a generated path makes the apply fail before any rename.
+    std::fs::create_dir_all(root.join(".agent/settings.json")).unwrap();
+    assert!(sync_config(root.clone(), vec![], keys(&[("openai", "k")])).is_err());
+    assert_eq!(auth(&root)["openai"]["type"], "oauth");
+    std::fs::remove_dir(root.join(".agent/settings.json")).unwrap();
+    // The server removed the key before the retry. The OAuth entry must stay.
+    sync_config(root.clone(), vec![], keys(&[])).unwrap();
+    assert_eq!(auth(&root)["openai"]["type"], "oauth");
+    // A retry with the key replaces the entry and claims it.
+    sync_config(root.clone(), vec![], keys(&[("openai", "k")])).unwrap();
+    assert_eq!(auth(&root)["openai"]["key"], "k");
+    sync_config(root.clone(), vec![], keys(&[])).unwrap();
+    assert!(auth(&root).get("openai").is_none());
+}

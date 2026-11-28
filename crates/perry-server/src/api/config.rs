@@ -126,6 +126,7 @@ async fn put(
     let ws_id = ws.map(|w| w.to_string());
     rules::check_layer_path(path).map_err(ApiErr::bad_request)?;
     rules::check_layer_content(&req.content).map_err(ApiErr::bad_request)?;
+    let guard = layers::lock_layer(scope, ws_id.as_deref()).await;
     layers::check_candidate(&st.db, scope, ws_id.as_deref(), path, Some(&req.content))
         .await
         .map_err(ApiErr::bad_request)?;
@@ -133,6 +134,7 @@ async fn put(
         .db
         .put_config_file(scope, ws_id.as_deref(), path, &req.content, &user.user_id)
         .await?;
+    drop(guard);
     let headers = push(st, scope, ws).await;
     Ok((headers, Json(view(&row)?)))
 }

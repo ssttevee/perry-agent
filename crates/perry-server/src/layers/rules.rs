@@ -101,8 +101,14 @@ pub fn check_secret_name(name: &str) -> Result<SecretKind, String> {
         ),
         SecretKind::Provider(p) if p.is_empty() => Err("the provider name is empty".to_owned()),
         SecretKind::Git(h) if h.is_empty() => Err("the git host is empty".to_owned()),
-        SecretKind::Git(h) if h.bytes().any(|b| b.is_ascii_uppercase()) => {
-            Err("the git host must be lower case".to_owned())
+        SecretKind::Git(h)
+            if h.len() > 255
+                || !h.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-')
+                }) =>
+        {
+            // The runner uses the same rule.
+            Err("a git host has lower case letters, digits, dot and hyphen only".to_owned())
         }
         _ => Ok(kind),
     }
