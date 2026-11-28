@@ -40,7 +40,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-020](WI-020-e2e-stack.md) | End-to-end stack with Authelia | 4 | 021, 023 | todo |
 | [WI-021](WI-021-server-wiring.md) | Server wiring | 3 | 010, 011, 012, 013 | done |
 | [WI-022](WI-022-settings-ui.md) | Settings UI | 4 | 015, 016, 018 | todo |
-| [WI-023](WI-023-app-integration.md) | App integration of proxy, scheduler and config push | 4 | 016, 018, 019, 021 | in-progress |
+| [WI-023](WI-023-app-integration.md) | App integration of proxy, scheduler and config push | 4 | 016, 018, 019, 021 | done |
 | [WI-024](WI-024-protocol-epoch.md) | Session epoch and protocol gaps | 4 | 023 | todo |
 
 ## Backlog (not yet in a wave)

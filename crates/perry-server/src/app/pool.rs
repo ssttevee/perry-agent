@@ -361,7 +361,14 @@ impl RunnerPool {
             .map_err(|_| RunnerError::Unavailable("cannot connect to the runner".to_owned()))?;
         // The state is `Connected` here. The generation is the one of this connection or a
         // newer one. The pump opens the gate for it when its connect hook has ended.
-        gate.wait(client.generation(), self.ready_timeout).await;
+        // A reconnect can happen while we wait. Then wait for the push of the newer connection.
+        for _ in 0..5 {
+            let generation = client.generation();
+            gate.wait(generation, self.ready_timeout).await;
+            if client.generation() == generation {
+                break;
+            }
+        }
         Ok(client)
     }
 
@@ -388,6 +395,28 @@ impl RunnerPool {
             entry.client.shutdown().await;
         }
         self.mark_stopped(&[ws.to_string()]).await;
+    }
+
+    /// Start the runner of a workspace and do not connect. The `created` and `restored`
+    /// hooks use it. It holds the lifecycle lock for reading, like a request.
+    pub async fn start_runner(&self, ws: WorkspaceId) -> Result<(), RunnerError> {
+        let lifecycle = self.lifecycle(ws);
+        let deleted = lifecycle.read().await;
+        if *deleted {
+            return Err(RunnerError::Unavailable(
+                "the workspace is deleted".to_owned(),
+            ));
+        }
+        self.host
+            .ensure_running(&ws.to_string())
+            .await
+            .map_err(|e| RunnerError::Unavailable(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Clear the deleted flag. Call it when the row delete failed after `remove_runner`.
+    pub async fn allow_starts(&self, ws: WorkspaceId) {
+        *self.lifecycle(ws).write().await = false;
     }
 
     /// Remove the runner of a workspace for a delete (the `deleted` hook).
@@ -430,9 +459,32 @@ impl RunnerPool {
         let Some(entry) = guard.take() else {
             return;
         };
+        // Read the sessions while we hold the slot lock. A request that starts the runner
+        // again needs this lock. So no session of the new connection is in the list.
+        let rows = self.live_sessions(&ws.to_string()).await;
         drop(guard);
         entry.client.shutdown().await;
-        self.mark_stopped(&[ws.to_string()]).await;
+        for row in &rows {
+            self.set_stopped_if_unchanged(row).await;
+        }
+    }
+
+    async fn live_sessions(&self, workspace_id: &str) -> Vec<db::Session> {
+        match self
+            .db
+            .list_sessions(SessionFilter {
+                workspace_id: Some(workspace_id.to_owned()),
+                archived: Some(false),
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(rows) => rows.into_iter().filter(|r| is_live(r.status)).collect(),
+            Err(err) => {
+                tracing::error!(%err, workspace = %workspace_id, "cannot list sessions");
+                Vec::new()
+            }
+        }
     }
 
     /// Set the sessions of the workspaces to `stopped` when they look alive.
@@ -602,15 +654,17 @@ async fn pump(
     host: Arc<dyn WorkspaceHost>,
     hook: Option<Arc<dyn RunnerConnectHook>>,
 ) {
+    let mut connects = 0u64;
     let mut last_write: HashMap<SessionId, Instant> = HashMap::new();
     let workspace = ws.to_string();
     while let Some(event) = events.recv().await {
         let live = match event {
             ClientEvent::Connected { runner_version } => {
                 tracing::info!(workspace = %ws, runner_version, "runner connected");
-                // The generation is the one of this connection or of a newer one. A newer
-                // one has its own `Connected` event later.
-                let generation = client.generation();
+                // The client sends one `Connected` event for each connection, and it counts
+                // them in `generation()`. So the nth event is the generation n.
+                connects += 1;
+                let generation = connects;
                 match hook.clone() {
                     Some(hook) => {
                         let runner = Arc::new(HookRunner {

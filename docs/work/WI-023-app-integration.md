@@ -1,6 +1,6 @@
 # WI-023: App integration of proxy, scheduler and config push
 
-- Status: in-progress
+- Status: done
 - Wave: 4
 - Depends on: WI-016, WI-018, WI-019, WI-021
 - Path: `crates/perry-server` (`app`, `main.rs`, small API changes)
@@ -42,4 +42,38 @@ Connect the parts that merged after WI-021 started, so that one `perry-server` b
 - Schedules: create needs a project. PATCH rejects `project_id: null`.
 - Declined from the review: a task-local bypass (replaced by the adapter), unready gate after a failed push (see above), a lifecycle lock shared with `WorkspaceRuntime` (too large for this item).
 
+### What I did
+
+- `app/mod.rs`: `build` makes the `ProxyService` (needs `AppDeps.proxy_resolver` when `proxy.base_domain` is set), the default config push hook, and the scheduler. `router(state, auth, proxy)` puts the grant route inside the auth gate and `proxy::dispatch` outside `json_errors`. `main.rs` serves with connect info. `App::shutdown` stops the scheduler first (5 s grace, then abort).
+- `app/pool.rs`: `write_layers` and `sync_config` forwarding. `sync_config` uses an existing connection only, so a config write never starts a runner (the answer is `Unavailable`, and the header is `pending`). Connect hook gate (see decisions). `PushLayersHook` and `ChainHook`. Lifecycle lock for delete. `runner_stopped` for idle stops. `start_runner` and `allow_starts`. Stopped sessions now also send a `SessionState` event, so clients see them.
+- `app/host.rs`: `WorkspaceHost::set_stop_listener`. `RuntimeHost` runs its own idle loop and calls the listener.
+- `scheduler`: `start` (waits for the restore), `SchedulerHandle::stop`, `Scheduler::run_until`.
+- `api`: a schedule needs a project (create and PATCH). New `WorkspaceHooks::delete_failed`. Design section 12 says it.
+- Small changes outside the owned area: `perry-runner` `client::RunnerClient::generation()`. `docker/runtime.rs`: `idle_check_interval`.
+- `docs/perry-server.example.toml`: `[proxy]` and `[scheduler]`.
+- Tests (`tests/app.rs`, 4 new): config push at first connect and by `sync_config`, a due schedule starts a session, a proxy host request reaches a fake upstream (full sign-in flow, grant route needs auth); push before requests after a reconnect (a TCP forwarder cuts the connection); idle stop marks sessions stopped; a turned-off scheduler. `tests/api.rs` has the project rule.
+- Checks: `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings` and `cargo test --workspace --all-features` pass. The real binary with the example config (dev mode) answers `/api/v1/version` (200) and `/api/v1/me` (200 with the dev header, 401 without), and stops on SIGTERM.
+
+### Code review (codex gpt-6.1-terra) and result
+
+- High, fixed: the pump read `generation()` when it handled a queued `Connected` event, so a late event could open the gate of a newer connection. The pump now counts its own events (one event for each connection). A request also checks that the generation did not change while it waited.
+- High, fixed: the `created` and `restored` background starts did not use the lifecycle lock, so they could undo a delete. They now call `RunnerPool::start_runner`.
+- Medium, fixed: a failed row delete left the deleted flag set. The handler calls the new hook `delete_failed`, and the pool clears the flag.
+- Medium, fixed: an idle stop could mark the sessions of a new start as `stopped`. `runner_stopped` now reads the live sessions under the slot lock and marks only those, and only if they did not change.
+- No second review: the fixes were small. They have no new direct tests (see the gaps below).
+
+### Not done and test gaps
+
+- No test for the delete race, for the lifecycle lock, for `delete_failed`, for the hook that hangs (30 s limit) and for a stale hook. The race fixes rest on the order of operations.
+- No live Docker test, and no test of the `[proxy]` config through the real binary (needs a Docker network, see WI-020).
+- The gate opens after a failed push. Sessions then start with an old config. The header `x-perry-sync` is the only signal.
+- Running sessions hold no `ActivityGuard`, so the idle timer can stop a runner with a quiet long tool run.
+
 ## Follow-ups
+
+- Runtime: add the `ActivityGuard` for a running session (the idle timer can stop a runner that runs a quiet long tool call). The pool knows the session states.
+- Runtime: share one lifecycle lock between `WorkspaceRuntime` and the pool. Then idle stop and eviction need no `runner_stopped` check, and a delete needs no second lock.
+- Push: a retry timer for a workspace with a failed connect push, and a stored pending flag (WI-018 follow-up). Now a failed push is only logged.
+- Proxy: the grant route returns a JSON 401 for a browser with no session (WI-019 follow-up). Needs a login redirect.
+- Pool tests: a barrier test for the delete race and for `runner_stopped` with a racing start.
+- Docs: design section 14 should list `GET /proxy/authorize` and the `x-perry-sync` header. Section 8.3 should link `[proxy]` in the example config.

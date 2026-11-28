@@ -28,11 +28,15 @@ impl RuntimeHooks {
         Self { host, pool }
     }
 
+    /// Start the runner in the background. The pool holds the lifecycle lock of the workspace
+    /// during the start, so a delete cannot run between the start and its own removal.
     fn start_in_background(&self, workspace: &db::Workspace) {
-        let host = self.host.clone();
-        let id = workspace.id.clone();
+        let pool = self.pool.clone();
+        let Ok(id) = WorkspaceId::from_str(&workspace.id) else {
+            return;
+        };
         tokio::spawn(async move {
-            if let Err(err) = host.ensure_running(&id).await {
+            if let Err(err) = pool.start_runner(id).await {
                 tracing::warn!(workspace = %id, %err, "cannot start the runner");
             }
         });
@@ -71,5 +75,11 @@ impl WorkspaceHooks for RuntimeHooks {
         // connection. A request cannot start the runner again in between.
         let id = WorkspaceId::from_str(&workspace.id).map_err(|e| e.to_string())?;
         self.pool.remove_runner(id).await.map_err(|e| e.to_string())
+    }
+
+    async fn delete_failed(&self, workspace: &db::Workspace) {
+        if let Ok(id) = WorkspaceId::from_str(&workspace.id) {
+            self.pool.allow_starts(id).await;
+        }
     }
 }
