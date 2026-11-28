@@ -128,11 +128,13 @@ Chrome 157 on macOS, WebGPU. "Auto" means a script drove the test with the DevTo
 | CJK and emoji display | pass, after a fix | The bundled fonts have no CJK glyphs, so text showed as boxes. The `EmojiAndCjk` canvas fallback fixes this (the browser draws the glyphs). |
 | Select text in the message list | **fail** | Drag then Cmd+C copied nothing. GPUI text elements are not selectable. |
 | Accessibility tree | **none** | The tree has the canvas and one hidden textarea. No message text. |
-| Trackpad scroll and inertia | not tested | Human check. |
-| Real IME (macOS Japanese or Chinese) | not tested | Human check. |
-| Safari | not tested | Safari opened, but script control was not allowed. Human check. |
-| Firefox | not tested | Not installed. Human check. |
-| iOS Safari and Android Chrome | not tested | Human check. |
+| Trackpad scroll and inertia | pass | Human check (2026-11-28), physical trackpad. |
+| Physical Retina display | pass | Human check (2026-11-28). |
+| Real IME, Chrome (macOS Japanese Romaji) | pass, with notes | Codex computer-use check (2026-11-28). Composition showed as marked text. Space converted. Enter during composition committed and did not send. A second Enter sent. The agent's key input was interrupted once, so the Backspace and Escape results (a stray `k`) are not reliable. |
+| Real IME, Safari (macOS Japanese Romaji) | **open** | Codex check (2026-11-28): the keys showed as plain Latin text with no composition. Synthetic key events may cause this. A human must type with a real keyboard. |
+| Safari render, stream, typing | pass | Codex computer-use check (2026-11-28). |
+| Firefox | not tested | Not installed. |
+| iOS Safari and Android Chrome | not tested | Human check. The spike server listens on 127.0.0.1 only. |
 
 Findings from the tests:
 
