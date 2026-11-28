@@ -1,10 +1,10 @@
 # WI-022: Settings UI
 
-- Status: todo
+- Status: in-progress
 - Wave: 4
 - Depends on: WI-015, WI-016, WI-018
 - Path: `ui/perry-ui`, `crates/perry-client-core`
-- Branch: –
+- Branch: ssttevee/settings-ui
 
 ## Goal
 
