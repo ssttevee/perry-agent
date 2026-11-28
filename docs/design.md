@@ -234,8 +234,16 @@ Pi has two layers: the agent dir and the project `.pi/` directory. Perry adds a 
 - `settings.json`: the workspace settings merged over the global settings (deep merge for objects, workspace value wins for scalars). The resource arrays (`extensions`, `skills`, `prompts`, `themes`, `packages`) contain the absolute paths of both layers. It also sets `defaultProjectTrust: "always"`.
 - `AGENTS.md`: the global context file.
 - `models.json`, `SYSTEM.md`, `APPEND_SYSTEM.md`: the workspace file if it exists, else the global file.
-- `auth.json`: generated from the workspace secrets and the global secrets.
+- `auth.json`: generated from the workspace secrets and the global secrets. The runner keeps a list of the providers that Perry owns. Entries that Perry does not own (for example OAuth logins) stay.
 - The other files of the agent dir (for example `trust.json`) stay in place.
+
+Secret names (WI-018):
+
+- `provider.<name>`: an API key. It goes into `auth.json`.
+- `git.<host>`: a git credential (`user:password` or a token). The runner writes it to a credential file (mode 0600) for its own git operations.
+- `perry.*`: reserved for Perry (for example `perry.runner_token`). The API hides these names and rejects writes.
+
+A config or secret write returns the header `x-perry-sync: ok` or `pending`. `pending` means that the push to the runner failed; the next runner connect pushes again.
 
 When a layer changes, the server sends the new files to the runner. The runner writes them and builds the agent dir again. New sessions get the change at once. Live sessions get it after `/reload` or a restart.
 
@@ -339,8 +347,11 @@ GET|PATCH|DELETE  /schedules/{id}
 POST              /schedules/{id}/run
 GET               /schedules/{id}/runs
 
+GET             /config/global/files
 GET|PUT|DELETE  /config/global/files/{path}
+GET             /workspaces/{ws}/config/files
 GET|PUT|DELETE  /workspaces/{ws}/config/files/{path}
+GET             /workspaces/{ws}/secrets            names only, never values
 GET|PUT|DELETE  /workspaces/{ws}/secrets/{name}
 
 GET  /ws                               client WebSocket
@@ -354,7 +365,8 @@ Client WebSocket messages:
 
 Runner protocol (server to runner WebSocket, JSON):
 
-- Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `write_layers {files}`, `ping`.
+- Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `write_layers {files}`, `sync_config {layers, secrets}`, `ping`.
+- `sync_config` carries the full layers and the merged secrets in one message, so that layers and secrets do not get out of step. The server sends it when a runner connects and after each change.
 - Runner to server: `hello_ack {runner_version, protocol}`, `session_event {session_id, seq, event}`, `session_state`, `ui_request`, `git_result`, `error`, `pong`.
 - Each request has an `id`. Each response echoes it.
 
