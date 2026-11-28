@@ -11,12 +11,20 @@
 //! 3. The runner pool and the API state (the state starts the event pump).
 //! 4. A background task connects to the running runners and fixes the `sessions` index
 //!    ([`RunnerPool::restore`]).
+//! 5. The scheduler starts when step 4 is done (`[scheduler]`, design section 12).
+//!
+//! The config push: each time a runner connects, the pool pushes the config layers and the
+//! secrets (`layers::push_workspace`) before a request starts work on that connection.
 //!
 //! Routes:
 //!
 //! - `auth::router`: `/api/v1/auth/*` and `/api/v1/me`. It has its own checks.
 //! - `api::router`: all other `/api/v1` paths, including `/api/v1/ws`. The whole router is
 //!   behind `auth::authenticate`. Only `GET /api/v1/version` is public.
+//! - The proxy (`[proxy] base_domain`): `GET /api/v1/proxy/authorize` is in the router that
+//!   is behind the auth layer. `proxy::dispatch` is the outermost layer. It answers all
+//!   requests for proxy hosts itself. These requests never reach the auth layer. All other
+//!   requests pass on. Serve the router with `into_make_service_with_connect_info`.
 //! - Unknown paths and methods answer 404 and 405 with the JSON error body. A request without
 //!   credentials gets 401 first, also for an unknown path.
 
@@ -33,14 +41,18 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 
 pub use hooks::RuntimeHooks;
-pub use host::{HostError, RuntimeHost, WorkspaceHost};
-pub use pool::{ClientTweak, RunnerConnectHook, RunnerPool};
+pub use host::{HostError, RuntimeHost, StopListener, WorkspaceHost};
+pub use pool::{
+    ChainHook, ClientTweak, PushLayersHook, READY_TIMEOUT, RunnerConnectHook, RunnerPool,
+};
 
 use crate::api::{self, ApiErr, AppState};
 use crate::auth::{self, AuthError, AuthService};
 use crate::config::ServerConfig;
 use crate::db::Db;
 use crate::docker::{BollardDocker, TcpHealth, WorkspaceRuntime};
+use crate::proxy::{self, DockerResolver, ProxyDeps, ProxyError, ProxyService, UpstreamResolver};
+use crate::scheduler::{self, SchedulerHandle};
 
 /// An error while the app starts.
 #[derive(Debug, thiserror::Error)]
@@ -49,6 +61,10 @@ pub enum AppError {
     Auth(#[from] AuthError),
     #[error("docker: {0}")]
     Docker(String),
+    #[error("proxy: {0}")]
+    Proxy(#[from] ProxyError),
+    #[error("proxy.base_domain is set, but the app has no upstream resolver for the proxy")]
+    ProxyResolverMissing,
 }
 
 /// What the app needs from outside.
@@ -57,25 +73,31 @@ pub struct AppDeps {
     pub host: Arc<dyn WorkspaceHost>,
     /// A change of the runner client settings (for tests).
     pub client_tweak: Option<ClientTweak>,
-    /// Work to do each time a runner connects (for example the config layer push).
+    /// Work to do each time a runner connects. It runs after the config push, which the app
+    /// always does ([`PushLayersHook`]).
     pub on_runner_connected: Option<Arc<dyn RunnerConnectHook>>,
+    /// Where the proxy connects for a workspace port. Needed when `proxy.base_domain` is set.
+    pub proxy_resolver: Option<Arc<dyn UpstreamResolver>>,
 }
 
 impl AppDeps {
     /// The production dependencies: Docker through `bollard`.
     pub fn docker(config: &ServerConfig, db: Db) -> Result<Self, AppError> {
         let docker = BollardDocker::connect_local().map_err(|e| AppError::Docker(e.to_string()))?;
-        let runtime = WorkspaceRuntime::new(
-            db,
-            Arc::new(docker),
-            Arc::new(TcpHealth::default()),
-            config.docker.clone(),
-        )
-        .map_err(|e| AppError::Docker(e.to_string()))?;
+        let runtime = Arc::new(
+            WorkspaceRuntime::new(
+                db,
+                Arc::new(docker),
+                Arc::new(TcpHealth::default()),
+                config.docker.clone(),
+            )
+            .map_err(|e| AppError::Docker(e.to_string()))?,
+        );
         Ok(Self {
-            host: Arc::new(RuntimeHost::new(Arc::new(runtime))),
+            host: Arc::new(RuntimeHost::new(runtime.clone())),
             client_tweak: None,
             on_runner_connected: None,
+            proxy_resolver: Some(Arc::new(DockerResolver::new(runtime))),
         })
     }
 }
@@ -89,21 +111,59 @@ pub struct App {
     pool: Arc<RunnerPool>,
     host: Arc<dyn WorkspaceHost>,
     restore: tokio::task::JoinHandle<()>,
+    scheduler: SchedulerHandle,
 }
 
 impl App {
     /// Stop the background tasks and close the runner connections.
     /// The runner containers keep running.
     pub async fn shutdown(self) {
+        // The scheduler first: it must not start a run on a closed pool.
+        self.scheduler.stop(SCHEDULER_STOP_GRACE).await;
         self.restore.abort();
         self.pool.shutdown().await;
         self.host.shutdown().await;
     }
 }
 
+/// How long a shutdown waits for the step of the scheduler that is in progress.
+const SCHEDULER_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Make the app from the config, an open and migrated database, and the dependencies.
 pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, AppError> {
     let auth = AuthService::new(config.auth.clone(), &config.base_url, db.clone()).await?;
+    let proxy = match deps.proxy_resolver {
+        Some(resolver) => ProxyService::new(ProxyDeps {
+            db: db.clone(),
+            resolver,
+            config: config.proxy.clone(),
+            base_url: config.base_url.clone(),
+            session_cookie_name: config.auth.cookie_name.clone(),
+        })?,
+        None if config.proxy.base_domain.is_some() => return Err(AppError::ProxyResolverMissing),
+        None => None,
+    };
+
+    let push: Arc<dyn RunnerConnectHook> = Arc::new(PushLayersHook::new(db.clone()));
+    let on_connect: Arc<dyn RunnerConnectHook> = match deps.on_runner_connected {
+        Some(extra) => Arc::new(ChainHook(vec![push, extra])),
+        None => push,
+    };
+    let pool = RunnerPool::new(
+        deps.host.clone(),
+        db.clone(),
+        deps.client_tweak,
+        Some(on_connect),
+    );
+    {
+        // An idle stop of a runner: the pool drops its connection (weak: no cycle).
+        let pool = Arc::downgrade(&pool);
+        deps.host.set_stop_listener(Arc::new(move |id: String| {
+            let Some(pool) = pool.upgrade() else { return };
+            let Ok(ws) = id.parse() else { return };
+            tokio::spawn(async move { pool.runner_stopped(ws).await });
+        }));
+    }
 
     // `None` means that the state of the runners is not known (for example Docker is not
     // reachable). The server still starts. Then it does not touch the `sessions` index,
@@ -116,30 +176,32 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
         }
     };
 
-    let pool = RunnerPool::new(
-        deps.host.clone(),
-        db.clone(),
-        deps.client_tweak,
-        deps.on_runner_connected,
-    );
     let hooks = Arc::new(RuntimeHooks::new(deps.host.clone(), pool.clone()));
     let state = AppState::with_hooks(db, pool.clone(), hooks, &config.api);
 
+    let (restored_tx, restored_rx) = tokio::sync::oneshot::channel::<()>();
     let restore = {
         let pool = pool.clone();
         tokio::spawn(async move {
             if let Some(running) = running {
                 pool.restore(&running).await;
             }
+            let _ = restored_tx.send(());
         })
     };
+    // The scheduler starts after the restore, so that it does not start a session on an index
+    // that the restore is still fixing. If the restore is cut off, it starts at once.
+    let scheduler = scheduler::start(state.clone(), &config.scheduler, async move {
+        let _ = restored_rx.await;
+    });
 
     Ok(App {
-        router: router(state.clone(), auth),
+        router: router(state.clone(), auth, proxy),
         state,
         pool,
         host: deps.host,
         restore,
+        scheduler,
     })
 }
 
@@ -174,10 +236,22 @@ async fn json_errors(req: Request, next: Next) -> Response {
 }
 
 /// Join the routers. See the module docs for the rules.
-pub fn router(state: AppState, auth: AuthService) -> Router {
-    let protected = api::router(state).layer(middleware::from_fn_with_state(auth.clone(), gate));
-    Router::new()
+///
+/// Layer order, from the outside in: the proxy (`proxy::dispatch`), the JSON errors, then the
+/// routes. The proxy is outside the auth layer, so a proxy host never meets it. The grant
+/// route of the proxy is inside the auth layer.
+pub fn router(state: AppState, auth: AuthService, proxy: Option<ProxyService>) -> Router {
+    let mut api = api::router(state);
+    if let Some(proxy) = &proxy {
+        api = api.merge(proxy.authorize_router());
+    }
+    let protected = api.layer(middleware::from_fn_with_state(auth.clone(), gate));
+    let router = Router::new()
         .merge(auth::router(auth))
         .merge(protected)
-        .layer(middleware::from_fn(json_errors))
+        .layer(middleware::from_fn(json_errors));
+    match proxy {
+        Some(proxy) => router.layer(middleware::from_fn_with_state(proxy, proxy::dispatch)),
+        None => router,
+    }
 }

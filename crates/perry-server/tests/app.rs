@@ -213,6 +213,7 @@ impl Server {
                 c.connect_timeout = Duration::from_secs(5);
             })),
             on_runner_connected: None,
+            proxy_resolver: None,
         };
         let app = app::build(&config, db, deps).await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -676,6 +677,7 @@ async fn an_unavailable_host_gives_a_runner_error_and_no_session() {
             host: Arc::new(Down),
             client_tweak: None,
             on_runner_connected: None,
+            proxy_resolver: None,
         },
     )
     .await
@@ -801,6 +803,7 @@ async fn a_reconcile_failure_does_not_touch_the_index() {
             host: Arc::new(Unknown),
             client_tweak: None,
             on_runner_connected: None,
+            proxy_resolver: None,
         },
     )
     .await
@@ -856,6 +859,7 @@ async fn the_connect_hook_runs_once_at_the_first_connect() {
                 c.backoff_max = Duration::from_millis(200);
             })),
             on_runner_connected: Some(Arc::new(CountHook(calls.clone()))),
+            proxy_resolver: None,
         },
     )
     .await

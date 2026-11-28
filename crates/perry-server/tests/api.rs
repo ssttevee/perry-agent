@@ -574,7 +574,7 @@ async fn role_checks_and_hidden_workspaces() {
         .post(
             &viewer,
             &format!("/workspaces/{ws}/schedules"),
-            schedule_body(),
+            schedule_body(&project),
         )
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
@@ -592,7 +592,7 @@ async fn role_checks_and_hidden_workspaces() {
         .post(
             &bob,
             &format!("/workspaces/{ws}/schedules"),
-            schedule_body(),
+            schedule_body(&project),
         )
         .await;
     assert_eq!(st, StatusCode::CREATED);
@@ -675,8 +675,8 @@ async fn role_checks_and_hidden_workspaces() {
     assert!(v["archived_at"].is_null());
 }
 
-fn schedule_body() -> Value {
-    json!({"name": "Nightly", "cron": "0 3 * * *", "timezone": "Europe/Berlin", "prompt": "Run tests",
+fn schedule_body(project: &str) -> Value {
+    json!({"name": "Nightly", "project_id": project, "cron": "0 3 * * *", "timezone": "Europe/Berlin", "prompt": "Run tests",
            "worktree_mode": "fresh_worktree", "overlap": "skip", "catch_up": "run_once"})
 }
 
@@ -725,7 +725,7 @@ async fn ids_of_other_workspaces_are_not_reachable() {
         .await;
     assert_eq!(st, StatusCode::OK);
     assert!(v["items"].as_array().unwrap().is_empty());
-    let mut body = schedule_body();
+    let mut body = schedule_body(&p1);
     body["project_id"] = json!(p2);
     let (st, _) = h
         .post(&alice, &format!("/workspaces/{ws1}/schedules"), body)
@@ -1079,19 +1079,34 @@ async fn project_and_schedule_crud() {
         .post(
             &alice,
             &format!("/workspaces/{ws}/schedules"),
-            schedule_body(),
+            schedule_body(id),
         )
         .await;
     assert_eq!(st, StatusCode::CREATED, "{v}");
     assert!(v["next_run_at"].is_string());
     let sched = v["id"].as_str().unwrap().to_owned();
-    let mut bad = schedule_body();
+    // A schedule must have a project: create without it, and PATCH with null, give 400.
+    let mut bad = schedule_body(id);
+    bad.as_object_mut().unwrap().remove("project_id");
+    let (st, v) = h
+        .post(&alice, &format!("/workspaces/{ws}/schedules"), bad)
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    let (st, v) = h
+        .patch(
+            &alice,
+            &format!("/schedules/{sched}"),
+            json!({"project_id": null}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    let mut bad = schedule_body(id);
     bad["cron"] = json!("not a cron");
     let (st, v) = h
         .post(&alice, &format!("/workspaces/{ws}/schedules"), bad)
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
-    let mut bad = schedule_body();
+    let mut bad = schedule_body(id);
     bad["timezone"] = json!("Mars/Base");
     let (st, _) = h
         .post(&alice, &format!("/workspaces/{ws}/schedules"), bad)
@@ -1118,14 +1133,11 @@ async fn project_and_schedule_crud() {
     let (st, _) = h
         .post(&alice, &format!("/schedules/{sched}/run"), json!({}))
         .await;
-    // This schedule has no project. The run starts and fails. The scheduler tests cover
-    // runs with a project.
-    assert_eq!(st, StatusCode::CONFLICT);
+    // The run starts. The scheduler tests cover the run life cycle.
+    assert_eq!(st, StatusCode::OK);
     let (st, v) = h.get(&alice, &format!("/schedules/{sched}/runs")).await;
     assert_eq!(st, StatusCode::OK);
-    let runs = v["items"].as_array().unwrap();
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0]["outcome"], "failed");
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
     let (st, _) = h.delete(&alice, &format!("/schedules/{sched}")).await;
     assert_eq!(st, StatusCode::OK);
     let (st, _) = h.get(&alice, &format!("/schedules/{sched}")).await;

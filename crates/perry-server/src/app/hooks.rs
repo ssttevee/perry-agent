@@ -4,7 +4,7 @@
 //!   for the image pull or the health check. A failure is logged. The first runner request
 //!   calls `ensure_running` again.
 //! - `archived` closes the runner connection and stops the runner.
-//! - `deleted` closes the connection and removes the runner and its data. A failure keeps
+//! - `deleted` removes the runner and its data, and closes the connection (`RunnerPool::remove_runner`). A failure keeps
 //!   the workspace (the API handler checks this).
 
 use std::str::FromStr;
@@ -67,11 +67,9 @@ impl WorkspaceHooks for RuntimeHooks {
     }
 
     async fn deleted(&self, workspace: &db::Workspace) -> Result<(), String> {
-        self.host
-            .remove(&workspace.id)
-            .await
-            .map_err(|e| e.to_string())?;
-        self.evict(workspace).await;
-        Ok(())
+        // The pool takes the lifecycle lock of the workspace, removes the runner and closes the
+        // connection. A request cannot start the runner again in between.
+        let id = WorkspaceId::from_str(&workspace.id).map_err(|e| e.to_string())?;
+        self.pool.remove_runner(id).await.map_err(|e| e.to_string())
     }
 }
