@@ -43,6 +43,8 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-023](WI-023-app-integration.md) | App integration of proxy, scheduler and config push | 4 | 016, 018, 019, 021 | done |
 | [WI-024](WI-024-protocol-epoch.md) | Session epoch and protocol gaps | 4 | 023 | done |
 | [WI-025](WI-025-deploy-fixes.md) | Server fixes for home-lab deployment | 5 | 020, 024 | done |
+| [WI-026](WI-026-desktop-gui-fixes.md) | Desktop GUI fixes from the agent GUI checks | 6 | 022, 023 | todo |
+| [WI-027](WI-027-worktree-empty-repo.md) | Worktree sessions in an empty repository | 6 | 011, 016 | todo |
 
 ## Backlog (not yet in a wave)
 
