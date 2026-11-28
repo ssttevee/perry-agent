@@ -202,6 +202,20 @@ check "Authelia metadata through Caddy" \
 step "sign in through Authelia (scripted)"
 http GET /me
 check "anonymous request is refused (401)" test "$STATUS" = "401"
+# A browser (Accept: text/html) without a session goes to the login. The grant route of the
+# proxy is the main case. It must return to the grant route after the login.
+GRANT_PATH="/api/v1/proxy/authorize?host=3000--e2e.$APPS_DOMAIN:$PORT&return=/&bind=x"
+code="$("${CURL_BASE[@]}" -D "$HDRS" -o /dev/null -w '%{http_code}' -H 'Accept: text/html' \
+    "$BASE_URL$GRANT_PATH")"
+check "a browser without a session is redirected to the login (got $code)" test "$code" = "302"
+check "the redirect goes to the login route" \
+    test "$(header location | cut -d= -f1-2)" = "/api/v1/auth/login?client=web&redirect"
+check "the login redirect returns to the grant route" \
+    test "$(python3 -I -c 'import sys,urllib.parse as u; q=u.parse_qs(u.urlparse(sys.argv[1]).query); print(q["redirect"][0])' "$(header location)")" = "$GRANT_PATH"
+code="$("${CURL_BASE[@]}" -D "$HDRS" -o "$BODY" -w '%{http_code}' -H 'Accept: application/json' \
+    "$BASE_URL$GRANT_PATH")"
+check "an API client gets a JSON 401 on the grant route (got $code)" test "$code" = "401"
+check "the 401 body is JSON" test "$(jget 'd["code"]')" = "unauthorized"
 : > "$JAR"
 # a. Perry starts the login and redirects to Authelia.
 "${CURL_BASE[@]}" -b "$JAR" -c "$JAR" -D "$HDRS" -o /dev/null "$BASE_URL/api/v1/auth/login?client=web&redirect=/"
@@ -315,6 +329,22 @@ body="$(python3 -I -c 'import json,sys; print(json.dumps({"username":"bob","pass
 http GET "/workspaces/$WS_ID"
 check "bob gets 403 or 404 for alice's workspace (got $STATUS)" test "$STATUS" = "403" -o "$STATUS" = "404"
 mv "$JAR.alice" "$JAR"
+
+step "recreate the runner (admin operation)"
+OLD_CID="$(docker inspect -f '{{.Id}}' "$CONTAINER")"
+http POST "/workspaces/$WS_ID/recreate" '{}'
+expect 200
+NEW_CID="$(docker inspect -f '{{.Id}}' "$CONTAINER")"
+check "the runner container is a new container" test "$OLD_CID" != "$NEW_CID"
+running=""
+for _ in $(seq 1 120); do
+    http GET "/workspaces/$WS_ID"; expect 200
+    if [ "$(jget 'd["runner_state"]')" = "running" ]; then running=1; break; fi
+    sleep 1
+done
+[ -n "$running" ] || fail "the runner is not running after recreate"
+check "the data volume kept the config file" \
+    docker exec "$CONTAINER" grep -q "E2E rules" /ws/.config/workspace/AGENTS.md
 
 step "delete the workspace through the API"
 http DELETE "/workspaces/$WS_ID"
