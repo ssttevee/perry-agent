@@ -4,7 +4,9 @@
 //!
 //! - Every server request has an `id` ([`RequestId`]). The server makes it unique per connection.
 //! - Each response to a request echoes the `id`.
+//! - `hello` and `hello_ack` are the handshake. They have no `id`.
 //! - `session_event`, `session_state` and `ui_request` are not responses. They have no `id`.
+//! - A `session_event` that the runner sends for a `resync` has `replay_of` set to the `id` of that request.
 //! - `error` has an optional `id`. It is set when the error answers a request.
 //!
 //! Pi commands, pi events and pi UI requests are raw JSON ([`serde_json::Value`]).
@@ -56,7 +58,8 @@ pub enum ServerToRunner {
         request_id: String,
         response: UiResponse,
     },
-    /// Replay the events after `since_seq`. Response: `resync_result`, after the replayed events.
+    /// Replay the events after `since_seq`. The runner sends them as `session_event` messages
+    /// with `replay_of` set. Response: `resync_result`, after the replayed events.
     Resync {
         id: RequestId,
         session_id: SessionId,
@@ -98,10 +101,15 @@ pub enum RunnerToServer {
         response: Value,
     },
     /// Not a response. One pi event with its session sequence number.
+    ///
+    /// `replay_of` is set when the runner sends the event as part of a `resync`.
+    /// It holds the `id` of that `resync` request. Live events do not have it.
     SessionEvent {
         session_id: SessionId,
         seq: u64,
         event: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replay_of: Option<RequestId>,
     },
     /// Not a response. The process state of a session changed.
     SessionState {

@@ -162,6 +162,14 @@ fn id_rejects_other_uuid_versions() {
 }
 
 #[test]
+fn id_rejects_wrong_variant() {
+    // Version nibble is 7, but the variant bits are `110` (not RFC 4122).
+    let bad = "018f6b2e-7c3a-7b1e-ca4d-3f2e1d0c9b8a";
+    assert!(bad.parse::<WorkspaceId>().is_err());
+    assert!(serde_json::from_value::<WorkspaceId>(json!(bad)).is_err());
+}
+
+#[test]
 fn topic_wire_format() {
     check(Topic::Workspace(ws()), json!(format!("workspace:{WS}")));
     check(
@@ -429,8 +437,19 @@ fn runner_to_server_all_variants() {
             session_id: session(),
             seq: 3,
             event: json!({"type": "agent_end"}),
+            replay_of: None,
         },
         json!({"type": "session_event", "session_id": SESSION, "seq": 3, "event": {"type": "agent_end"}}),
+    );
+    check(
+        RunnerToServer::SessionEvent {
+            session_id: session(),
+            seq: 4,
+            event: json!({"type": "agent_start"}),
+            replay_of: Some(RequestId(6)),
+        },
+        json!({"type": "session_event", "session_id": SESSION, "seq": 4,
+               "event": {"type": "agent_start"}, "replay_of": 6}),
     );
     check(
         RunnerToServer::SessionState {

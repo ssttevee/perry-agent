@@ -62,7 +62,7 @@ A `resync` has two outcomes. With `"status": "replayed"` the server sent all mis
 
 ## Runner protocol
 
-The server opens the WebSocket. The first message is `hello`. Each request has a numeric `id`. The response echoes it. The runner sends `session_event`, `session_state` and `ui_request` without an `id`.
+The server opens the WebSocket. The first message is `hello`. Each request has a numeric `id`. The response echoes it. `hello` and `hello_ack` are the handshake and have no `id`. The runner sends `session_event`, `session_state` and `ui_request` without an `id`. A replayed `session_event` has `replay_of`, the `id` of the `resync` request. A live event does not have it.
 
 Server to runner:
 
@@ -86,6 +86,7 @@ Runner to server:
 {"type": "ack", "id": 3}
 {"type": "rpc_result", "id": 4, "session_id": "…", "response": {"type": "response", "success": true}}
 {"type": "session_event", "session_id": "…", "seq": 3, "event": {"type": "agent_end"}}
+{"type": "session_event", "session_id": "…", "seq": 4, "event": {"type": "agent_start"}, "replay_of": 6}
 {"type": "session_state", "session_id": "…", "status": "running", "process_alive": true, "last_seq": 3}
 {"type": "ui_request", "session_id": "…", "request": {"id": "r1"}}
 {"type": "resync_result", "id": 6, "session_id": "…", "status": "replayed", "last_seq": 20}

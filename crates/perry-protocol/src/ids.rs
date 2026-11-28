@@ -10,7 +10,7 @@ use uuid::Uuid;
 pub enum IdError {
     #[error("invalid UUID: {0}")]
     Parse(String),
-    #[error("UUID is not version 7: {0}")]
+    #[error("UUID is not a valid version 7 UUID: {0}")]
     NotV7(Uuid),
     #[error("invalid topic: {0}")]
     Topic(String),
@@ -26,7 +26,7 @@ macro_rules! id_type {
         impl $name {
             /// Make an ID from a UUID. Fails if the UUID is not version 7.
             pub fn from_uuid(uuid: Uuid) -> Result<Self, IdError> {
-                if uuid.get_version_num() == 7 {
+                if uuid.get_version_num() == 7 && uuid.get_variant() == uuid::Variant::RFC4122 {
                     Ok(Self(uuid))
                 } else {
                     Err(IdError::NotV7(uuid))
