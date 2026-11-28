@@ -32,4 +32,17 @@ Sign users in with OIDC (Authelia) and issue Perry tokens (design sections 6.1 a
 
 ## Log
 
+### Plan review (codex gpt-6.1-terra) and decisions
+
+- Accepted: `AuthService` owns the OIDC client, the DB handle and two in-memory stores (pending logins, desktop codes). Stores have a TTL, a size cap and single-use `take`. They live in memory because the schema has no table for them. A restart cancels sign-ins in progress. One server instance must run the whole flow.
+- Accepted: PKCE S256, independent random `state` and `nonce`. The ID token is verified by `openidconnect` (signature, issuer, audience, expiry, nonce).
+- Accepted: a short-lived `perry_login` binder cookie ties a callback to the browser that started the login (login CSRF).
+- Accepted: the session cookie is opaque, `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` from `base_url`. An origin check (`Origin`, then `Referer`) protects cookie requests with unsafe methods. A foreign `Origin` also fails safe methods, which covers a WebSocket upgrade.
+- Accepted: tokens are `pry_` plus 256 random bits, stored as SHA-256 hashes, one `kind` per credential type, `last_used_at` written at most every 5 minutes.
+- Accepted: groups come from the ID token, then from the userinfo endpoint (same `sub`).
+- Changed: no `cookie` crate. The server builds and parses the few cookie headers by hand.
+- Changed: no `jsonwebtoken` in the mock. The mock signs RS256 with `rsa` and a fixed test key.
+- Declined: a `subtle` compare for token lookup. Lookups use the hash as a database key. `subtle` is used for the binder compare only.
+- Declined: PKCE for the desktop code (needs a protocol change). See Follow-ups.
+
 ## Follow-ups
