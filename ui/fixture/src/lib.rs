@@ -25,6 +25,8 @@ use std::time::Duration;
 use tokio::sync::{broadcast, oneshot};
 
 /// The token that the sign-in flow hands out.
+/// The fixture has one event stream for each session, so it uses one fixed epoch.
+const FIXTURE_EPOCH: &str = "fixture-1";
 pub const TOKEN: &str = "fixture-token";
 const RING: usize = 500;
 
@@ -388,6 +390,7 @@ fn emit(sh: &Shared, sid: &str, event: Value) {
     if let Ok(session_id) = sid.parse() {
         let _ = sh.tx.send(ServerMsg::SessionEvent {
             session_id,
+            epoch: Some(FIXTURE_EPOCH.to_owned()),
             seq,
             event,
         });
@@ -771,18 +774,18 @@ async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
                         for t in t { topics.remove(&t.to_string()); }
                     }
                     ClientMsg::Ping => out.push(ServerMsg::Pong),
-                    ClientMsg::Resync { session_id, last_seq } => {
+                    ClientMsg::Resync { session_id, last_seq, .. } => {
                         let st = sh.state.lock().unwrap();
                         let log = st.events.get(&session_id.to_string()).cloned().unwrap_or_default();
                         let newest = log.last().map_or(0, |(s, _)| *s);
                         let oldest = log.first().map_or(1, |(s, _)| *s);
                         if oldest <= last_seq + 1 {
                             for (seq, event) in log.into_iter().filter(|(s, _)| *s > last_seq) {
-                                out.push(ServerMsg::SessionEvent { session_id, seq, event });
+                                out.push(ServerMsg::SessionEvent { session_id, epoch: Some(FIXTURE_EPOCH.to_owned()), seq, event });
                             }
-                            out.push(ServerMsg::ResyncResult { session_id, status: ResyncStatus::Replayed, last_seq: newest });
+                            out.push(ServerMsg::ResyncResult { session_id, epoch: Some(FIXTURE_EPOCH.to_owned()), status: ResyncStatus::Replayed, last_seq: newest });
                         } else {
-                            out.push(ServerMsg::ResyncResult { session_id, status: ResyncStatus::Gap, last_seq: newest });
+                            out.push(ServerMsg::ResyncResult { session_id, epoch: Some(FIXTURE_EPOCH.to_owned()), status: ResyncStatus::Gap, last_seq: newest });
                         }
                     }
                 }
