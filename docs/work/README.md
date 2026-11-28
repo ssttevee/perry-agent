@@ -35,7 +35,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-015](WI-015-desktop-ui.md) | Desktop UI | 3 | 008, 014 | todo |
 | [WI-016](WI-016-scheduler-integration.md) | Scheduler in the server | 3 | 006, 010, 012 | in-progress |
 | [WI-017](WI-017-web-app.md) | Web app build | 3 | 008, 015 | todo |
-| [WI-018](WI-018-config-secrets-api.md) | Config layer and secrets API | 3 | 005, 010, 012 | in-progress |
+| [WI-018](WI-018-config-secrets-api.md) | Config layer and secrets API | 3 | 005, 010, 012 | done |
 | [WI-019](WI-019-port-proxy.md) | Workspace port proxy | 3 | 010, 013 | in-progress |
 | [WI-020](WI-020-e2e-stack.md) | End-to-end stack with Authelia | 3 | 010, 011, 012, 013, 021 | todo |
 | [WI-021](WI-021-server-wiring.md) | Server wiring | 3 | 010, 011, 012, 013 | in-progress |
