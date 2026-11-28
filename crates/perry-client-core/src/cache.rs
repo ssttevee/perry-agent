@@ -194,9 +194,12 @@ impl Cache for MemoryCache {
     }
 
     fn load_entries(&self, server: ServerId, session: SessionId) -> Result<Vec<Value>> {
-        self.with(server, |d| {
-            d.entries.get(&session).cloned().unwrap_or_default()
-        })
+        // Like the SQLite cache: no entries for a server that is gone.
+        Ok(self
+            .with(server, |d| d.entries.get(&session).cloned())
+            .ok()
+            .flatten()
+            .unwrap_or_default())
     }
 }
 
@@ -531,5 +534,90 @@ mod sqlite {
                 .and_then(|j| serde_json::from_str(&j).ok())
                 .unwrap_or_default())
         }
+    }
+}
+
+#[cfg(all(test, feature = "native"))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn id(n: u64) -> String {
+        format!("018f6b2e-7c3a-7b1e-8a4d-{n:012x}")
+    }
+
+    fn workspace(n: u64) -> Workspace {
+        serde_json::from_value(
+            json!({"id": id(n), "slug": "s", "name": "n", "owner_id": id(9),
+            "runner_state": "running", "runner_image": null, "created_at": "2026-01-01T00:00:00Z",
+            "archived_at": null}),
+        )
+        .unwrap()
+    }
+
+    fn project(n: u64, ws: u64) -> Project {
+        serde_json::from_value(
+            json!({"id": id(n), "workspace_id": id(ws), "slug": "p", "name": "p",
+            "git_url": null, "default_branch": "main", "path": "/x",
+            "created_at": "2026-01-01T00:00:00Z", "archived_at": null}),
+        )
+        .unwrap()
+    }
+
+    fn check(cache: &dyn Cache) {
+        let a = cache.add_server("a", "http://a/").unwrap();
+        let b = cache.add_server("b", "http://b").unwrap();
+        assert_eq!(a.base_url, "http://a");
+        cache
+            .replace_workspaces(a.id, &[workspace(1), workspace(2)])
+            .unwrap();
+        cache
+            .replace_projects(a.id, workspace(1).id, &[project(10, 1)])
+            .unwrap();
+        cache
+            .replace_projects(a.id, workspace(2).id, &[project(11, 2)])
+            .unwrap();
+        cache.replace_workspaces(b.id, &[workspace(1)]).unwrap();
+        // A workspace that is gone takes its projects with it.
+        cache.replace_workspaces(a.id, &[workspace(1)]).unwrap();
+        let loaded = cache.load(a.id).unwrap();
+        assert_eq!(loaded.workspaces.len(), 1);
+        assert_eq!(loaded.projects.len(), 1);
+        assert_eq!(cache.load(b.id).unwrap().workspaces.len(), 1);
+        let entries: Vec<Value> = (0..ENTRY_LIMIT + 5).map(|i| json!(i)).collect();
+        let session = perry_protocol::SessionId::from_uuid(id(5).parse().unwrap()).unwrap();
+        cache.save_entries(a.id, session, &entries).unwrap();
+        let back = cache.load_entries(a.id, session).unwrap();
+        assert_eq!(back.len(), ENTRY_LIMIT);
+        assert_eq!(back[0], json!(5));
+        cache.remove_server(a.id).unwrap();
+        assert!(cache.load(a.id).is_err());
+        assert!(cache.load_entries(a.id, session).unwrap().is_empty());
+        assert_eq!(cache.list_servers().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn memory_cache_works() {
+        check(&MemoryCache::new());
+    }
+
+    #[test]
+    fn sqlite_cache_works() {
+        check(&SqliteCache::open_in_memory().unwrap());
+    }
+
+    #[test]
+    fn sqlite_cache_keeps_data_in_a_file() {
+        let dir = std::env::temp_dir().join(format!("perry-cache-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cache.db");
+        let server = {
+            let cache = SqliteCache::open(&path).unwrap();
+            cache.add_server("a", "http://a").unwrap()
+        };
+        let cache = SqliteCache::open(&path).unwrap();
+        assert_eq!(cache.list_servers().unwrap(), vec![server]);
+        drop(cache);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

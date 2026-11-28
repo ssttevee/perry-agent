@@ -639,3 +639,13 @@ impl ClientStore {
         self.set_token(server, &token.token)
     }
 }
+
+impl ClientStore {
+    /// Stop all connection actors. The store keeps its state. Call it before the app ends.
+    pub fn shutdown(&self) {
+        let servers = self.inner.servers.lock().unwrap();
+        for s in servers.values() {
+            let _ = s.cmd.unbounded_send(ActorCmd::Stop);
+        }
+    }
+}
