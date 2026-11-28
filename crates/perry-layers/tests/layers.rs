@@ -477,3 +477,101 @@ fn failed_apply_can_be_repeated() {
     plan.apply().unwrap();
     assert_eq!(fs::read_to_string(root.join("AGENTS.md")).unwrap(), "w");
 }
+
+#[test]
+fn manifest_cannot_name_files_that_perry_does_not_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("sessions")).unwrap();
+    fs::create_dir_all(root.join(".agent")).unwrap();
+    fs::create_dir_all(root.join(".config")).unwrap();
+    fs::write(root.join("sessions/s.jsonl"), "s").unwrap();
+    fs::write(root.join(".agent/trust.json"), "t").unwrap();
+    for path in [
+        "sessions/s.jsonl",
+        ".agent/trust.json",
+        ".config/other.json",
+    ] {
+        let m = format!(r#"{{"version":1,"files":["{path}"]}}"#);
+        fs::write(root.join(".config/.perry-layers.json"), m).unwrap();
+        let plan = build_plan(
+            root,
+            &LayerFiles::new(),
+            &LayerFiles::new(),
+            &Secrets::default(),
+        )
+        .unwrap();
+        assert!(
+            matches!(plan.apply(), Err(LayerError::Manifest { .. })),
+            "{path}"
+        );
+    }
+    assert!(root.join("sessions/s.jsonl").exists());
+    assert!(root.join(".agent/trust.json").exists());
+}
+
+#[test]
+fn file_and_directory_swap_between_applies() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let none = LayerFiles::new();
+    apply(root, &files(&[("skills/tool", "file")]), &none);
+    apply(root, &files(&[("skills/tool/SKILL.md", "dir")]), &none);
+    assert_eq!(
+        fs::read_to_string(root.join(".config/global/skills/tool/SKILL.md")).unwrap(),
+        "dir"
+    );
+    apply(root, &files(&[("skills/tool", "file")]), &none);
+    assert_eq!(
+        fs::read_to_string(root.join(".config/global/skills/tool")).unwrap(),
+        "file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn planted_temp_symlink_is_not_followed() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let victim = outside.path().join("victim");
+    fs::write(&victim, "keep").unwrap();
+    fs::create_dir_all(root.join(".agent")).unwrap();
+    symlink(&victim, root.join(".agent/.auth.json.perry-tmp")).unwrap();
+    let mut secrets = Secrets::default();
+    secrets.global.insert("anthropic".into(), "secret".into());
+    build_plan(root, &LayerFiles::new(), &LayerFiles::new(), &secrets)
+        .unwrap()
+        .apply()
+        .unwrap();
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    assert!(
+        fs::read_to_string(root.join(".agent/auth.json"))
+            .unwrap()
+            .contains("secret")
+    );
+}
+
+#[test]
+fn stage_failure_keeps_old_files() {
+    // A directory blocks the temporary path of a later file. Staging fails.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let none = LayerFiles::new();
+    apply(root, &files(&[("AGENTS.md", "old")]), &none);
+    fs::create_dir_all(root.join(".agent/.settings.json.perry-tmp")).unwrap();
+    let plan = build_plan(
+        root,
+        &files(&[("AGENTS.md", "new")]),
+        &none,
+        &Secrets::default(),
+    )
+    .unwrap();
+    assert!(plan.apply().is_err());
+    assert_eq!(
+        fs::read_to_string(root.join(".agent/AGENTS.md")).unwrap(),
+        "old"
+    );
+    assert!(!root.join(".agent/.AGENTS.md.perry-tmp").exists());
+}

@@ -41,34 +41,86 @@ impl Plan {
         let old = read_manifest(&manifest_path)?;
         let new: BTreeSet<String> = self.files().keys().cloned().collect();
 
-        // Check every destination before the first write.
-        for path in self.files().keys() {
-            check_dest(root, path)?;
-        }
-        for path in old.difference(&new) {
-            check_dest(root, path)?;
-        }
+        let stale: Vec<&String> = old.difference(&new).collect();
 
         let union: BTreeSet<String> = old.union(&new).cloned().collect();
+        for path in &stale {
+            check_dest(root, path)?;
+        }
         write_manifest(root, &union)?;
 
         let mut report = ApplyReport::default();
-        for (path, file) in self.files() {
-            write_file(root, path, &file.bytes, file.private)?;
-            report.written.push(path.clone());
+        // A stale file can block a new path (file to directory, or the reverse).
+        // Remove these first. Perry replaces them in this apply.
+        let (blocking, other): (Vec<&String>, Vec<&String>) = stale
+            .into_iter()
+            .partition(|s| new.iter().any(|n| conflicts(s, n)));
+        for path in blocking {
+            remove_stale(root, path, &mut report)?;
         }
-        for path in old.difference(&new) {
-            let full = root.join(path);
-            match fs::remove_file(&full) {
-                Ok(()) => report.removed.push(path.clone()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(io_err(&full)(e)),
+
+        // Stage all new files first. A failure here leaves the old files in place.
+        for path in self.files().keys() {
+            check_dest(root, path)?;
+        }
+        let mut staged: Vec<(&String, PathBuf)> = Vec::new();
+        for (path, file) in self.files() {
+            match stage_file(root, path, &file.bytes, file.private) {
+                Ok(tmp) => staged.push((path, tmp)),
+                Err(e) => {
+                    for (_, tmp) in &staged {
+                        let _ = fs::remove_file(tmp);
+                    }
+                    return Err(e);
+                }
             }
-            prune_empty_dirs(root, &full);
+        }
+        // Then rename them into place.
+        for (path, tmp) in &staged {
+            let dest = root.join(path);
+            fs::rename(tmp, &dest).map_err(io_err(&dest))?;
+            report.written.push((*path).clone());
+        }
+        for path in other {
+            remove_stale(root, path, &mut report)?;
         }
         write_manifest(root, &new)?;
         Ok(report)
     }
+}
+
+/// Return true if one path is a directory prefix of the other.
+fn conflicts(a: &str, b: &str) -> bool {
+    let dir_of =
+        |d: &str, p: &str| p.len() > d.len() && p.starts_with(d) && p.as_bytes()[d.len()] == b'/';
+    dir_of(a, b) || dir_of(b, a)
+}
+
+fn remove_stale(root: &Path, path: &str, report: &mut ApplyReport) -> Result<(), LayerError> {
+    let full = root.join(path);
+    match fs::remove_file(&full) {
+        Ok(()) => report.removed.push(path.to_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&full)(e)),
+    }
+    prune_empty_dirs(root, &full);
+    Ok(())
+}
+
+/// Return true if Perry can own this path: a layer copy, or a generated file.
+pub(crate) fn is_owned_path(path: &str) -> bool {
+    const GENERATED: [&str; 7] = [
+        "AGENTS.md",
+        ".agent/settings.json",
+        ".agent/AGENTS.md",
+        ".agent/models.json",
+        ".agent/SYSTEM.md",
+        ".agent/APPEND_SYSTEM.md",
+        ".agent/auth.json",
+    ];
+    GENERATED.contains(&path)
+        || path.starts_with(".config/global/")
+        || path.starts_with(".config/workspace/")
 }
 
 fn read_manifest(path: &Path) -> Result<BTreeSet<String>, LayerError> {
@@ -93,6 +145,9 @@ fn read_manifest(path: &Path) -> Result<BTreeSet<String>, LayerError> {
             .ok_or_else(|| bad("`files` entries must be strings".to_owned()))?;
         // A changed manifest must not make Perry remove files outside its area.
         validate_rel_path(s).map_err(|e| bad(e.to_string()))?;
+        if !is_owned_path(s) {
+            return Err(bad(format!("path {s:?} is not a Perry-owned path")));
+        }
         set.insert(s.to_owned());
     }
     Ok(set)
@@ -143,7 +198,11 @@ fn check_dest(root: &Path, rel: &str) -> Result<(), LayerError> {
     Ok(())
 }
 
-fn write_file(root: &Path, rel: &str, bytes: &[u8], private: bool) -> Result<(), LayerError> {
+/// Write the bytes to a new temporary file next to the destination. Return its path.
+///
+/// Perry removes an old temporary path first and opens the new file with `create_new`,
+/// so a planted symbolic link cannot redirect the write.
+fn stage_file(root: &Path, rel: &str, bytes: &[u8], private: bool) -> Result<PathBuf, LayerError> {
     let dest: PathBuf = root.join(rel);
     let parent = dest.parent().expect("a planned path has a parent");
     fs::create_dir_all(parent).map_err(io_err(parent))?;
@@ -152,9 +211,14 @@ fn write_file(root: &Path, rel: &str, bytes: &[u8], private: bool) -> Result<(),
         .expect("a planned path has a name")
         .to_string_lossy();
     let tmp = parent.join(format!(".{name}.perry-tmp"));
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&tmp)(e)),
+    }
     let result = (|| {
         let mut opts = fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -162,19 +226,22 @@ fn write_file(root: &Path, rel: &str, bytes: &[u8], private: bool) -> Result<(),
         }
         let mut f = opts.open(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
-        #[cfg(unix)]
-        if private {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(fs::Permissions::from_mode(0o600))?;
-        }
-        fs::rename(&tmp, &dest)
+        f.sync_all()
     })();
     if let Err(e) = result {
         let _ = fs::remove_file(&tmp);
-        return Err(io_err(&dest)(e));
+        return Err(io_err(&tmp)(e));
     }
-    Ok(())
+    Ok(tmp)
+}
+
+fn write_file(root: &Path, rel: &str, bytes: &[u8], private: bool) -> Result<(), LayerError> {
+    let tmp = stage_file(root, rel, bytes, private)?;
+    let dest = root.join(rel);
+    fs::rename(&tmp, &dest).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        io_err(&dest)(e)
+    })
 }
 
 /// Remove empty parent directories of a removed file, up to but not including the root.
