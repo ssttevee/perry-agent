@@ -5,8 +5,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+description = "Shared serde types for the Perry REST API, client WebSocket and runner protocol."
+
+[features]
+default = []
+# Adds `new()` to the ID types. It needs a random source, so wasm users must opt in.
+generate = ["uuid/v7"]
 
 [dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+uuid = { version = "1.18", default-features = false, features = ["serde", "std"] }
 
 [lints]
 workspace = true
