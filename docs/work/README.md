@@ -42,6 +42,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-022](WI-022-settings-ui.md) | Settings UI | 4 | 015, 016, 018 | in-progress |
 | [WI-023](WI-023-app-integration.md) | App integration of proxy, scheduler and config push | 4 | 016, 018, 019, 021 | done |
 | [WI-024](WI-024-protocol-epoch.md) | Session epoch and protocol gaps | 4 | 023 | in-progress |
+| [WI-025](WI-025-deploy-fixes.md) | Server fixes for home-lab deployment | 5 | 020, 024 | todo |
 
 ## Backlog (not yet in a wave)
 
@@ -59,3 +60,4 @@ These come from the follow-ups of done items. The orchestrator makes them work i
 - Pi: check the `get_entries` answer shape against a real pi 1.7.0 (WI-010, WI-021).
 - API and UI: worktree status (ahead, behind, changed files) through the API; a model list endpoint; sender names on user messages; prompt images; selectable tool output; clickable links; Escape and focus order in dialogs (WI-015).
 - Runtime: an `ActivityGuard` for running sessions, so that the idle stop does not stop a runner during a quiet long tool call (idle stop is off by default); one shared lifecycle lock for `WorkspaceRuntime` and the pool; barrier tests for the delete race (WI-023).
+- Stack: pin base images by digest; test on amd64 and native Linux (non-root server with `group_add` for the socket); a login rate limit at the proxy; a live e2e with a real model key (`PERRY_E2E_MODEL_KEY`); run `deploy/e2e.sh` in CI (WI-020).
