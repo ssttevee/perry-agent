@@ -160,7 +160,7 @@ struct Server {
     _dir: TempDir,
 }
 
-fn config(dir: &TempDir, ws_root: &PathBuf) -> ServerConfig {
+fn config(dir: &TempDir, ws_root: &std::path::Path) -> ServerConfig {
     let key = dir.path().join("key");
     std::fs::write(&key, "00".repeat(32)).unwrap();
     let text = format!(

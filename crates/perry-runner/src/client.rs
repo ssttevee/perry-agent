@@ -1011,7 +1011,7 @@ impl Conn<'_> {
                 }
             }
             Some(Pending::Replay(reply, _)) => {
-                let _ = reply.send(result.and_then(|_| Err(ClientError::UnexpectedResponse)));
+                let _ = reply.send(result.and(Err(ClientError::UnexpectedResponse)));
             }
             Some(Pending::Ping) | None => {}
         }
