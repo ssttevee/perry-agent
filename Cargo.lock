@@ -2246,6 +2246,7 @@ dependencies = [
  "http-body-util",
  "openidconnect",
  "perry-protocol",
+ "perry-runner",
  "perry-scheduler",
  "rand 0.8.8",
  "reqwest",

@@ -1,0 +1,75 @@
+//! [`WorkspaceHooks`] with the workspace host (WI-013).
+//!
+//! - `created` and `restored` start the runner in the background. The request does not wait
+//!   for the image pull or the health check. A failure is logged. The first runner request
+//!   calls `ensure_running` again.
+//! - `archived` closes the runner connection and stops the runner.
+//! - `deleted` closes the connection and removes the runner and its data. A failure keeps
+//!   the workspace (the API handler checks this).
+
+use std::str::FromStr;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use perry_protocol::WorkspaceId;
+
+use super::host::WorkspaceHost;
+use super::pool::RunnerPool;
+use crate::api::WorkspaceHooks;
+use crate::db;
+
+pub struct RuntimeHooks {
+    host: Arc<dyn WorkspaceHost>,
+    pool: Arc<RunnerPool>,
+}
+
+impl RuntimeHooks {
+    pub fn new(host: Arc<dyn WorkspaceHost>, pool: Arc<RunnerPool>) -> Self {
+        Self { host, pool }
+    }
+
+    fn start_in_background(&self, workspace: &db::Workspace) {
+        let host = self.host.clone();
+        let id = workspace.id.clone();
+        tokio::spawn(async move {
+            if let Err(err) = host.ensure_running(&id).await {
+                tracing::warn!(workspace = %id, %err, "cannot start the runner");
+            }
+        });
+    }
+
+    async fn evict(&self, workspace: &db::Workspace) {
+        if let Ok(id) = WorkspaceId::from_str(&workspace.id) {
+            self.pool.evict(id).await;
+        }
+    }
+}
+
+#[async_trait]
+impl WorkspaceHooks for RuntimeHooks {
+    async fn created(&self, workspace: &db::Workspace) -> Result<(), String> {
+        self.start_in_background(workspace);
+        Ok(())
+    }
+
+    async fn restored(&self, workspace: &db::Workspace) -> Result<(), String> {
+        self.start_in_background(workspace);
+        Ok(())
+    }
+
+    async fn archived(&self, workspace: &db::Workspace) -> Result<(), String> {
+        self.evict(workspace).await;
+        self.host
+            .stop(&workspace.id)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn deleted(&self, workspace: &db::Workspace) -> Result<(), String> {
+        self.evict(workspace).await;
+        self.host
+            .remove(&workspace.id)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
