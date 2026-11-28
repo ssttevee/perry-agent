@@ -251,6 +251,19 @@ async fn a_mouse_selection_in_the_transcript_copies_with_the_copy_key(cx: &mut T
         y -= 8.;
     }
     assert_eq!(focus(cx), (false, true));
+
+    // The input still copies its own selection.
+    let (all, copy) = if cfg!(target_os = "macos") {
+        ("cmd-a", "cmd-c")
+    } else {
+        ("ctrl-a", "ctrl-c")
+    };
+    cx.simulate_input("prompt text");
+    cx.simulate_keystrokes(all);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("old".into()));
+    cx.simulate_keystrokes(copy);
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert_eq!(copied, "prompt text");
     store.shutdown();
 }
 

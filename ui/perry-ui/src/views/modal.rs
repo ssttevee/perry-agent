@@ -32,6 +32,8 @@ pub fn modal_with_footer(
         .child(
             div()
                 .flex_none()
+                .max_h(px(72.))
+                .overflow_hidden()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(16.))
                 .child(title.to_owned()),
