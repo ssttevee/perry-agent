@@ -100,6 +100,37 @@ impl Git {
         ))
     }
 
+    /// Create a worktree at exactly `path` with a new branch `branch` from `base`.
+    ///
+    /// Use this when the caller chose the path and the branch name. It never
+    /// replaces an existing branch or directory.
+    pub async fn add_worktree(
+        &self,
+        project: &Path,
+        path: &Path,
+        branch: &str,
+        base: &str,
+    ) -> Result<()> {
+        check_ref_arg(branch, "branch")?;
+        check_ref_arg(base, "base")?;
+        let path = absolute(path)?;
+        if tokio::fs::try_exists(&path).await.map_err(Error::Io)? {
+            return Err(Error::InvalidInput(format!(
+                "worktree path exists: {}",
+                path.display()
+            )));
+        }
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(Error::Io)?;
+        }
+        self.run(
+            Some(project),
+            args!["worktree", "add", "-q", "-b", branch, path, base],
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Remove a worktree. Keep `branch` if it has commits outside `base`.
     ///
     /// Git refuses to remove a dirty worktree unless `force` is true. The
