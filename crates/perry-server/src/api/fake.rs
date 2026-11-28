@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
-use perry_protocol::runner::{GitOp, GitResult};
+use perry_protocol::runner::{GitOp, GitResult, LayerFile};
 use perry_protocol::{SessionId, WorkspaceId};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -44,6 +44,10 @@ pub enum Call {
     Git {
         workspace: WorkspaceId,
         op: GitOp,
+    },
+    WriteLayers {
+        workspace: WorkspaceId,
+        files: Vec<LayerFile>,
     },
 }
 
@@ -266,6 +270,14 @@ impl RunnerClient for FakeRunner {
                 },
             },
         })
+    }
+
+    async fn write_layers(
+        &self,
+        workspace: WorkspaceId,
+        files: Vec<LayerFile>,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::WriteLayers { workspace, files })
     }
 
     fn events(&self) -> broadcast::Receiver<RunnerEvent> {

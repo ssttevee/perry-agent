@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
-use perry_protocol::runner::{GitOp, GitResult};
+use perry_protocol::runner::{GitOp, GitResult, LayerFile};
 use perry_protocol::{SessionId, SessionStatus, WorkspaceId};
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -132,6 +132,14 @@ pub trait RunnerClient: Send + Sync + 'static {
 
     async fn git(&self, workspace: WorkspaceId, op: GitOp) -> Result<GitResult, RunnerError>;
 
+    /// Write config layer files to the runner of the workspace. The runner builds the agent
+    /// dir again (design section 10). A file with `content: None` is deleted.
+    async fn write_layers(
+        &self,
+        workspace: WorkspaceId,
+        files: Vec<LayerFile>,
+    ) -> Result<(), RunnerError>;
+
     /// Subscribe to the live messages of all runners. A slow receiver can lose messages
     /// (`RecvError::Lagged`). Clients find the gap with the `seq` numbers.
     fn events(&self) -> broadcast::Receiver<RunnerEvent>;
@@ -190,6 +198,9 @@ impl RunnerClient for UnavailableRunner {
         unavailable()
     }
     async fn git(&self, _: WorkspaceId, _: GitOp) -> Result<GitResult, RunnerError> {
+        unavailable()
+    }
+    async fn write_layers(&self, _: WorkspaceId, _: Vec<LayerFile>) -> Result<(), RunnerError> {
         unavailable()
     }
     fn events(&self) -> broadcast::Receiver<RunnerEvent> {
