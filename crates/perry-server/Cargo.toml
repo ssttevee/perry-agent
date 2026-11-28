@@ -7,15 +7,29 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query", "macros"] }
+base64 = "0.22"
+openidconnect = "4.0"
+perry-protocol = { path = "../perry-protocol" }
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde_json = "1.0"
+sha2 = "0.10"
+subtle = "2.6"
+tracing = "0.1"
+url = "2.5"
 chacha20poly1305 = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "derive"] }
 thiserror = "2.0"
-tokio = { version = "1.49", features = ["rt", "macros"] }
+tokio = { version = "1.49", features = ["rt", "macros", "net", "time"] }
 uuid = { version = "1.18", features = ["v7"] }
 
 [dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["form"] }
+rsa = { version = "0.9", features = ["sha2", "pem"] }
+tower = { version = "0.5", features = ["util"] }
 tempfile = "3.20"
 tokio = { version = "1.49", features = ["rt-multi-thread", "macros"] }
 
