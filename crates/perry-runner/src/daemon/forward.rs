@@ -119,6 +119,7 @@ impl Forwarder {
         if let Ok(s) = self.state.supervisor.status(&self.key).await {
             self.busy = s.busy;
             self.alive = s.running;
+            self.exited = s.crashed;
         }
         for e in replay {
             if !self.live_event(e).await {
@@ -252,6 +253,15 @@ impl Forwarder {
         .await
     }
 
+    /// Read `busy`, `alive` and `exited` from the supervisor. Use it after lost events.
+    async fn refresh_after_loss(&mut self) {
+        if let Ok(s) = self.state.supervisor.status(&self.key).await {
+            self.busy = s.busy;
+            self.alive = s.running;
+            self.exited = s.crashed;
+        }
+    }
+
     /// Compute the state and send `session_state` when it changed.
     ///
     /// `busy` and `alive` come from the events. Only the dialog list is read now.
@@ -309,13 +319,17 @@ impl Forwarder {
                 self.send(msg).await.then_some(rx)
             }
             Err(Error::Gap(gap)) => {
+                // Subscribe first, then read the newest seq. An event after that seq
+                // is published after the subscription, so the new receiver gets it.
                 let rx = sup.subscribe(&self.key).ok()?;
-                self.last_sent = gap.last;
+                let last = sup.status(&self.key).await.map_or(gap.last, |s| s.last_seq);
+                self.last_sent = last;
+                self.refresh_after_loss().await;
                 let msg = RunnerToServer::ResyncResult {
                     id,
                     session_id: self.session_id,
                     status: ResyncStatus::Gap,
-                    last_seq: gap.last,
+                    last_seq: last,
                 };
                 self.send(msg).await.then_some(rx)
             }
@@ -351,11 +365,10 @@ impl Forwarder {
                 let last = sup.status(&self.key).await.ok()?.last_seq;
                 tracing::warn!(session = %self.key, "event receiver lagged beyond the buffer");
                 self.last_sent = last;
-                // The events in between are lost. Read the state again.
-                if let Ok(s) = sup.status(&self.key).await {
-                    self.busy = s.busy;
-                    self.alive = s.running;
-                }
+                // The events in between are lost. Read the state again, and send it
+                // even if it did not change: its `last_seq` shows the jump to the
+                // server, which then resyncs.
+                self.refresh_after_loss().await;
                 self.last_state = None;
                 self.refresh_state(Some(last)).await.then_some(rx)
             }

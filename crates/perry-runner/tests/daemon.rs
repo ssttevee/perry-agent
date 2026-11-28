@@ -875,3 +875,63 @@ async fn healthz_answers_with_plain_http() {
     client.shutdown().await;
     fx.finish().await;
 }
+
+/// A pi process that exits on its own gives the state `error`, also for a
+/// connection that opens after the exit.
+#[tokio::test]
+async fn a_crashed_session_is_an_error_for_a_later_connection() {
+    let fx = Fixture::new().await;
+    let mut first = raw(&fx).await;
+    let sid = SessionId::new();
+    raw_send(
+        &mut first,
+        ServerToRunner::StartSession {
+            id: RequestId(1),
+            session_id: sid,
+            cwd: fx.dir.path().display().to_string(),
+            pi_session_file: None,
+            model: None,
+            env: Default::default(),
+        },
+    )
+    .await;
+    loop {
+        if matches!(
+            raw_next(&mut first).await,
+            RunnerToServer::SessionStarted { .. }
+        ) {
+            break;
+        }
+    }
+    raw_send(
+        &mut first,
+        ServerToRunner::Rpc {
+            id: RequestId(2),
+            session_id: sid,
+            command: prompt("exit"),
+        },
+    )
+    .await;
+    loop {
+        if let RunnerToServer::SessionState { status, .. } = raw_next(&mut first).await
+            && status == SessionStatus::Error
+        {
+            break;
+        }
+    }
+    // A new connection learns the state from the supervisor.
+    let mut second = raw(&fx).await;
+    loop {
+        if let RunnerToServer::SessionState {
+            status,
+            process_alive,
+            ..
+        } = raw_next(&mut second).await
+        {
+            assert_eq!(status, SessionStatus::Error);
+            assert!(!process_alive);
+            break;
+        }
+    }
+    fx.finish().await;
+}

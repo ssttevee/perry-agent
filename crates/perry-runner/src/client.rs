@@ -21,7 +21,7 @@
 //!   `seq` of the session. The next event shows the jump, and the client resyncs.
 //!   So a slow reader gets all events, later.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -677,16 +677,52 @@ struct Conn<'a> {
     outbox: Vec<ServerToRunner>,
     /// Sessions with missing events that wait for room in the event channel.
     dirty: HashSet<SessionId>,
+    /// Control events (state, UI requests, gaps) that did not fit in the channel.
+    /// They must not be lost. The client sends them when there is room, in order.
+    backlog: VecDeque<ClientEvent>,
 }
+
+/// The most control events that the client keeps for a slow reader.
+const BACKLOG_LIMIT: usize = 4096;
 
 impl Conn<'_> {
     fn next_id(&self) -> RequestId {
         RequestId(self.shared.next_id.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// Deliver an event. Return false when the channel is full.
-    fn emit(&self, event: ClientEvent) -> bool {
-        self.events.try_send(event).is_ok()
+    /// Send the backlog while the channel has room.
+    fn flush(&mut self) {
+        while let Some(front) = self.backlog.pop_front() {
+            if let Err(e) = self.events.try_send(front) {
+                self.backlog.push_front(e.into_inner());
+                break;
+            }
+        }
+    }
+
+    /// Deliver a session event. Return false when the channel is full.
+    /// The caller then marks the session dirty. The event stays in the runner buffer.
+    fn emit(&mut self, event: ClientEvent) -> bool {
+        self.flush();
+        self.backlog.is_empty() && self.events.try_send(event).is_ok()
+    }
+
+    /// Deliver a control event. It waits in the backlog when the channel is full.
+    fn emit_control(&mut self, event: ClientEvent) {
+        if self.backlog.len() >= BACKLOG_LIMIT {
+            // Drop the oldest state change. It is replaced by a newer one.
+            if let Some(i) = self
+                .backlog
+                .iter()
+                .position(|e| matches!(e, ClientEvent::SessionState { .. }))
+            {
+                self.backlog.remove(i);
+            } else {
+                self.backlog.pop_front();
+            }
+        }
+        self.backlog.push_back(event);
+        self.flush();
     }
 
     fn start_auto_resync(&mut self, session_id: SessionId, track: &mut Track) {
@@ -767,18 +803,32 @@ impl Conn<'_> {
                 process_alive,
                 last_seq,
             } => {
-                self.emit(ClientEvent::SessionState {
+                self.emit_control(ClientEvent::SessionState {
                     session_id,
                     status,
                     process_alive,
                     last_seq,
                 });
+                // A state with a newer `last_seq` than we have shows lost events
+                // (the runner receiver lagged). Ask for them.
+                let shared = self.shared;
+                let mut tracked = shared.tracked.lock().expect("tracked lock");
+                if let Some(track) = tracked.get_mut(&session_id)
+                    && track.resync.is_none()
+                    && last_seq > track.last_seq
+                {
+                    if self.events.capacity() > 0 && self.backlog.is_empty() {
+                        self.start_auto_resync(session_id, track);
+                    } else {
+                        self.dirty.insert(session_id);
+                    }
+                }
             }
             RunnerToServer::UiRequest {
                 session_id,
                 request,
             } => {
-                self.emit(ClientEvent::UiRequest {
+                self.emit_control(ClientEvent::UiRequest {
                     session_id,
                     request,
                 });
@@ -806,7 +856,7 @@ impl Conn<'_> {
                     }
                 }
                 if status == ResyncStatus::Gap {
-                    self.emit(ClientEvent::Gap {
+                    self.emit_control(ClientEvent::Gap {
                         session_id,
                         last_seq,
                     });
@@ -827,7 +877,7 @@ impl Conn<'_> {
                 message,
             } => {
                 tracing::warn!(%code, "the runner sent an error without a request");
-                self.emit(ClientEvent::Error { code, message });
+                self.emit_control(ClientEvent::Error { code, message });
             }
             RunnerToServer::Error {
                 id: Some(id),
@@ -847,9 +897,9 @@ impl Conn<'_> {
                             t.last_seq = 0;
                             t.resync = None;
                         }
-                        self.emit(ClientEvent::SessionUnknown { session_id });
+                        self.emit_control(ClientEvent::SessionUnknown { session_id });
                     } else {
-                        self.emit(ClientEvent::Error {
+                        self.emit_control(ClientEvent::Error {
                             code: code.clone(),
                             message: message.clone(),
                         });
@@ -915,6 +965,7 @@ async fn run_connection(
         pending: HashMap::new(),
         outbox: Vec::new(),
         dirty: HashSet::new(),
+        backlog: VecDeque::new(),
     };
 
     // Resync every tracked session from the last `seq` that we delivered.
@@ -971,8 +1022,9 @@ async fn run_connection(
                     }
                 }
             },
-            _ = retry.tick(), if !conn.dirty.is_empty() => {
-                if events.capacity() > 0 {
+            _ = retry.tick(), if !conn.dirty.is_empty() || !conn.backlog.is_empty() => {
+                conn.flush();
+                if events.capacity() > 0 && conn.backlog.is_empty() {
                     let ids: Vec<SessionId> = conn.dirty.drain().collect();
                     let mut tracked = shared.tracked.lock().expect("tracked lock");
                     for sid in ids {
@@ -998,6 +1050,10 @@ async fn run_connection(
         }
     };
 
+    // Deliver the control events that wait. The reader gets them before `Disconnected`.
+    for event in std::mem::take(&mut conn.backlog) {
+        let _ = events.send(event).await;
+    }
     // Fail the requests in flight. The runner may have done the work.
     for (_, p) in conn.pending.drain() {
         if let Pending::User(reply) = p {

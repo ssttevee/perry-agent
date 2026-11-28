@@ -84,6 +84,9 @@ pub struct SessionStatus {
     pub session_file: Option<PathBuf>,
     /// The pi session id (`sessionId` of `get_state`), when known.
     pub pi_session_id: Option<String>,
+    /// The last process stop was not asked for (the process exited on its own).
+    /// It is false while a process runs.
+    pub crashed: bool,
 }
 
 const DIALOG_METHODS: [&str; 4] = ["select", "confirm", "input", "editor"];
@@ -112,6 +115,8 @@ struct Shared {
     last_event: Instant,
     session_file: Option<PathBuf>,
     pi_session_id: Option<String>,
+    /// The last process stop had the reason `exited`.
+    crashed: bool,
 }
 
 impl Shared {
@@ -265,6 +270,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             last_event: Instant::now(),
             session_file: config.session_file.clone(),
             pi_session_id: None,
+            crashed: false,
         }));
         let entry = Arc::new(Entry {
             id: id.clone(),
@@ -303,6 +309,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             shared.busy = false;
             shared.last_activity = Instant::now();
             shared.last_event = Instant::now();
+            shared.crashed = false;
         }
         let pump = {
             let shared = entry.shared.clone();
@@ -320,6 +327,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
                 let mut shared = shared.lock().expect("shared lock");
                 shared.busy = false;
                 shared.pending_ui.clear();
+                shared.crashed = reason == StopReason::Exited;
                 shared.publish(json!({
                     "type": SESSION_STOPPED_EVENT,
                     "reason": reason.as_str(),
@@ -507,6 +515,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             last_seq: shared.buffer.last_seq(),
             session_file: shared.session_file.clone(),
             pi_session_id: shared.pi_session_id.clone(),
+            crashed: !running && shared.crashed,
         })
     }
 

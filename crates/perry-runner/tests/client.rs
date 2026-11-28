@@ -356,3 +356,66 @@ async fn a_slow_reader_gets_every_event_once_and_in_order() {
     server_task.abort();
     client.shutdown().await;
 }
+
+#[tokio::test]
+async fn control_events_survive_a_full_channel() {
+    let server = Server::new().await;
+    let mut config = server.config();
+    config.event_queue = 2;
+    let (client, mut rx) = RunnerClient::spawn(config);
+    let mut peer = server.accept().await;
+    connected(&mut rx).await;
+    let sid = SessionId::new();
+    client.track_session(sid, 0);
+    // Fill the channel with states. Then send a UI request and a gap result.
+    for n in 0..6 {
+        peer.send(RunnerToServer::SessionState {
+            session_id: sid,
+            status: perry_protocol::SessionStatus::Running,
+            process_alive: true,
+            last_seq: n,
+        })
+        .await;
+    }
+    peer.send(RunnerToServer::UiRequest {
+        session_id: sid,
+        request: json!({"id": "r1"}),
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut saw_request = false;
+    while !saw_request {
+        if let ClientEvent::UiRequest { request, .. } = next(&mut rx).await {
+            assert_eq!(request["id"], "r1");
+            saw_request = true;
+        }
+    }
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_state_with_a_newer_seq_triggers_a_resync() {
+    let server = Server::new().await;
+    let (client, mut rx) = RunnerClient::spawn(server.config());
+    let mut peer = server.accept().await;
+    connected(&mut rx).await;
+    let sid = SessionId::new();
+    client.track_session(sid, 2);
+    // The runner says that it is at seq 5, but the client has seq 2.
+    peer.send(RunnerToServer::SessionState {
+        session_id: sid,
+        status: perry_protocol::SessionStatus::Idle,
+        process_alive: true,
+        last_seq: 5,
+    })
+    .await;
+    match peer.request().await {
+        ServerToRunner::Resync {
+            session_id,
+            since_seq,
+            ..
+        } => assert_eq!((session_id, since_seq), (sid, 2)),
+        other => panic!("unexpected {other:?}"),
+    }
+    client.shutdown().await;
+}

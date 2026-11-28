@@ -26,6 +26,8 @@ const OUT_QUEUE: usize = 4096;
 /// What the tasks of a connection share.
 struct Core {
     state: Arc<State>,
+    /// The generation of this connection. A newer connection makes it stale.
+    generation: u64,
     out: mpsc::Sender<RunnerToServer>,
     forwarders: Mutex<HashMap<SessionId, mpsc::UnboundedSender<Ctrl>>>,
 }
@@ -134,8 +136,11 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
     }
 
     // Authenticated. This connection replaces the active one.
-    state.generation.send_modify(|g| *g += 1);
-    let my_generation = *state.generation.borrow();
+    let mut my_generation = 0;
+    state.generation.send_modify(|g| {
+        *g += 1;
+        my_generation = *g;
+    });
     let mut generation = state.generation.subscribe();
     tracing::info!(%peer, "server connected");
 
@@ -158,6 +163,7 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
 
     let core = Arc::new(Core {
         state: state.clone(),
+        generation: my_generation,
         out: out_tx,
         forwarders: Mutex::new(HashMap::new()),
     });
@@ -279,6 +285,18 @@ impl Core {
         let (tx, mut rx) = mpsc::unbounded_channel::<ServerToRunner>();
         tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
+                let Some(sid) = session_of(&msg) else {
+                    continue;
+                };
+                // Requests of one session run one at a time, also across connections.
+                let lock = self.state.session_lock(&sid.to_string());
+                let _guard = lock.lock().await;
+                // A request that a replaced connection queued must not run.
+                // Its caller sees the disconnect and decides again.
+                if *self.state.generation.borrow() != self.generation {
+                    tracing::debug!("dropping a queued request of a replaced connection");
+                    continue;
+                }
                 self.handle_session_msg(msg).await;
             }
         });

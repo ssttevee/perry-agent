@@ -73,6 +73,21 @@ pub(crate) struct State {
     pub layers_lock: Mutex<()>,
     /// Grows with each authenticated connection. An older connection closes itself.
     pub generation: watch::Sender<u64>,
+    /// One lock for each session. A request of a session holds it while it runs.
+    /// So requests of an old and a new connection do not run at the same time.
+    session_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
+}
+
+impl State {
+    /// The lock of a session.
+    pub fn session_lock(&self, key: &str) -> Arc<Mutex<()>> {
+        self.session_locks
+            .lock()
+            .expect("session locks")
+            .entry(key.to_owned())
+            .or_default()
+            .clone()
+    }
 }
 
 /// The runner daemon.
@@ -94,6 +109,7 @@ impl Daemon {
                 git: Git::new(),
                 layers_lock: Mutex::new(()),
                 generation,
+                session_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
             }),
         }
     }
