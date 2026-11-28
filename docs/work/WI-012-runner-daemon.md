@@ -33,4 +33,19 @@ Make `perry-runner` a daemon that the server controls over WebSocket (design sec
 
 ## Log
 
+### Scope change
+
+The server-side client lives in `crates/perry-runner`, module `client`, behind the cargo feature `client`. It is not in `crates/perry-server`, because another agent changes that crate. WI-010 and WI-013 use `perry_runner::client::RunnerClient` from the server.
+
+### Plan (codex gpt-6.1-terra plan review, adjusted)
+
+- Daemon: `tokio-tungstenite` WebSocket server on `0.0.0.0:7070`. The first frame must be `hello` within 10 s. The token check is constant time (`subtle`). A new authenticated connection replaces the old one. Pi processes and event buffers stay alive when a connection ends.
+- Each connection has one reader, one writer queue, one worker queue per session (requests of one session run in order) and one event forwarder per session. Git and layer requests run in their own tasks. `ping` is answered at once.
+- Forwarder: it orders replay, `resync_result` and live events. A resync takes the replay and a new live receiver in one step (`subscribe_since`), so no event is lost or doubled. It also derives `session_state` from events.
+- `write_layers`: the message has only changed files and no secrets. The runner reads both layer trees from `/ws/.config`, applies the changes in memory, reads the existing `auth.json` back into `Secrets`, and then builds and applies the plan. No change in `perry-layers` is needed.
+- Hard idle limit: a new supervisor setting based on the time of the last event.
+- Client: `RunnerClient` with request correlation, an event channel, auto resync after reconnect, dedup by `seq`, capped backoff with jitter, and an "outcome unknown" error for requests that a disconnect interrupts. It never retries a request on its own.
+- Probe: `perry-runner hello-probe` (feature `client`) for the smoke test. The image builds with `--features client`.
+
+
 ## Follow-ups
