@@ -1,0 +1,366 @@
+# Perry: design
+
+Status: draft v0.1 (2026-11-28)
+
+Perry is a self-hosted manager for coding agents. It wraps the [pi](https://github.com/earendil-works/pi) coding agent. It targets home labs. Many users can use one instance. They sign in with OIDC (Authelia). Perry groups repositories into projects, and projects into workspaces.
+
+## 1. Goals
+
+- Run pi sessions on a home-lab server and use them from a desktop app and a web UI.
+- Support many users on one instance. Identify users with OIDC.
+- Group many projects (git repositories) into one workspace.
+- Use a workspace to keep the projects of different clients apart, and to share a group of projects with other users.
+- Let one desktop client connect to many Perry servers at the same time and show all of them in one UI.
+- Save and list all sessions. Let users continue an old session.
+- Optionally give each session its own git worktree.
+- Supply global and workspace-level extensions, skills, AGENTS.md, prompts and settings.
+- Run scheduled tasks at the workspace level.
+
+## 2. Non-goals for v1
+
+- Security hardening. The first users are family members on a trusted network. The design keeps a path to hardening (section 8.4), but v1 does not do it.
+- A permission system for agent tools.
+- Agent harnesses other than pi. The runner hides pi behind an adapter trait, so we can add others later.
+- Mobile native apps.
+
+## 3. Terms
+
+| Term | Meaning |
+|---|---|
+| Server | One Perry instance (`perry-server`). It owns the SQLite database and the API. |
+| User | A person who signs in with OIDC. The key is the OIDC `sub` claim and the issuer. |
+| Workspace | A group of projects. It is the unit of isolation and sharing. It has one runner. |
+| Member | A user with a role in a workspace: `owner`, `editor` or `viewer`. |
+| Project | One git repository in a workspace. |
+| Session | One pi conversation. It belongs to one project. It has a fixed working directory. |
+| Worktree | An optional git worktree that a session creates for itself. |
+| Runner | The container for one workspace. It runs `perry-runner`, pi processes and a Docker daemon. |
+| Schedule | A cron rule that starts a session in a workspace. |
+| Layer | A set of config files: global, workspace or project. |
+| Client | The desktop app or the web UI. |
+
+## 4. Architecture
+
+```
+Desktop client (GPUI) ──┐  connects to many servers
+Web client (GPUI/wasm) ─┤  connects to one server (same origin)
+                        │  HTTPS + WebSocket
+                        ▼
+  perry-server (axum, SQLite, OIDC, scheduler, Docker API)
+        │  WebSocket (runner protocol)
+        ▼
+  Workspace runner container (one per workspace, Docker-in-Docker)
+    ├─ perry-runner daemon: pi processes, git worktrees, event buffers
+    ├─ pi --mode rpc  × N   (one per live session)
+    └─ dockerd              (the workspace's own containers, networks, volumes)
+```
+
+### 4.1 Components
+
+| Component | Crate or path | Job |
+|---|---|---|
+| Protocol | `crates/perry-protocol` | Shared serde types for the REST API, the client WebSocket and the runner protocol. |
+| Server | `crates/perry-server` | HTTP API, WebSocket hub, auth, SQLite, workspace lifecycle, scheduler. |
+| Runner | `crates/perry-runner` | Daemon in the workspace container. Starts and stops pi, relays events, runs git operations. |
+| Git | `crates/perry-git` | Git worktree and branch operations. The runner uses it. |
+| Layers | `crates/perry-layers` | Merges the global, workspace and project config into a generated pi agent dir. |
+| Scheduler | `crates/perry-scheduler` | Cron parse, next-run calculation, overlap and catch-up rules. No I/O. |
+| Client core | `crates/perry-client-core` | Connections to many servers, a local SQLite cache, the client state. |
+| UI | `crates/perry-ui` | GPUI views. The desktop app and the web app use the same views. |
+| Desktop app | `apps/desktop` | The native entry point. |
+| Web app | `apps/web` | The wasm entry point. The server serves the files. |
+| Runner image | `docker/runner` | The image for the workspace container. |
+
+## 5. Data model (server SQLite)
+
+The server uses one embedded SQLite file (`/data/perry.db`) in WAL mode with `sqlx` migrations. IDs are UUID v7 strings. Times are UTC RFC 3339 text.
+
+```
+users(id, oidc_issuer, oidc_sub, email, display_name, is_admin, created_at, last_seen_at)
+  UNIQUE(oidc_issuer, oidc_sub)
+api_tokens(id, user_id, kind[web_session|desktop|cli], token_hash, name, created_at, last_used_at, expires_at)
+workspaces(id, slug, name, owner_id, runner_state, runner_container_id, runner_image, created_at, archived_at)
+workspace_members(workspace_id, user_id, role[owner|editor|viewer], added_by, added_at)
+projects(id, workspace_id, slug, name, git_url, default_branch, path, created_at, archived_at)
+sessions(id, workspace_id, project_id, pi_session_id, pi_session_file, title, cwd,
+         worktree_id NULL, model, status[idle|running|waiting_ui|error|stopped],
+         trigger[manual|schedule], schedule_run_id NULL, created_by, created_at,
+         last_activity_at, archived_at, cost_usd, tokens_in, tokens_out)
+worktrees(id, project_id, path, branch, base_branch, created_at, removed_at)
+session_prompts(id, session_id, user_id, kind[prompt|steer|follow_up], text, sent_at)
+schedules(id, workspace_id, project_id NULL, name, cron, timezone, prompt, model,
+          worktree_mode[fresh_worktree|fixed_branch|checkout], branch NULL,
+          overlap[skip|queue|parallel], catch_up[skip|run_once], enabled,
+          next_run_at, created_by, created_at)
+schedule_runs(id, schedule_id, session_id NULL, planned_at, started_at, finished_at, outcome)
+config_files(id, scope[global|workspace], workspace_id NULL, path, content, updated_by, updated_at)
+secrets(id, scope[global|workspace|user], owner_id, name, value_encrypted, updated_at)
+```
+
+Pi stores the session content in its own JSONL files. Perry does not copy the content into SQLite. The `sessions` table is an index. Pi does not know about users, so `session_prompts` records who sent each prompt.
+
+## 6. Authentication
+
+### 6.1 Server as the only OIDC client
+
+- The server is a confidential OIDC client of Authelia. It uses the authorization code flow with PKCE. It uses the `openidconnect` crate.
+- After the callback, the server creates or updates the `users` row and issues its own token.
+- The web client gets an HTTP-only session cookie.
+- The desktop client gets a bearer token (section 6.2).
+- The server maps an OIDC group (config `admin_group`, for example `perry-admins`) to `is_admin`.
+
+### 6.2 Desktop sign-in
+
+1. The desktop app starts a loopback HTTP listener on `127.0.0.1:<random port>`.
+2. It opens `https://<server>/api/v1/auth/login?client=desktop&redirect=http://127.0.0.1:<port>/cb&state=<nonce>` in the system browser.
+3. The server does the OIDC flow with Authelia.
+4. The server redirects to the loopback URL with a one-time code.
+5. The desktop app exchanges the code for a long-lived `desktop` token at `POST /api/v1/auth/token`.
+6. The desktop app stores the token in the OS keychain (`keyring` crate).
+
+With this flow, the desktop app is never registered in Authelia. Each server can use a different Authelia instance.
+
+### 6.3 Dev mode
+
+Config `auth.mode = "dev"` turns off OIDC. In dev mode, a request header `X-Perry-Dev-User: <name>` selects the user. Use it only for local development and tests.
+
+## 7. Authorization
+
+| Action | owner | editor | viewer | instance admin |
+|---|---|---|---|---|
+| See the workspace, its projects and sessions | yes | yes | yes | yes |
+| Create sessions, send prompts, answer UI requests | yes | yes | no | yes |
+| Manage projects, schedules, workspace config | yes | yes | no | yes |
+| Manage members, secrets, delete the workspace | yes | no | no | yes |
+| Edit the global config, create workspaces for others | no | no | no | yes |
+
+Any user can create a workspace. The creator becomes its owner.
+
+## 8. Workspace runner
+
+### 8.1 Container
+
+- The server creates one container for each workspace with the Docker API (`bollard`).
+- The image is `docker/runner`. It contains Node 22, pi, git, common toolchains, `dockerd` and `perry-runner`.
+- The container runs privileged. It starts `dockerd`, and then `perry-runner`.
+- Each workspace has these Docker volumes:
+  - `perry-ws-<id>-data` mounted at `/ws`. It holds repositories, worktrees, sessions and the generated agent dir.
+  - `perry-ws-<id>-docker` mounted at `/var/lib/docker`. It holds the inner Docker state.
+- The server and the runner talk over a Docker network (`perry-net`). The server connects to `ws://perry-ws-<id>:7070`. A per-container token, set at create time, protects the connection.
+- When the server restarts, the runner containers continue to run. Live pi sessions continue too.
+
+### 8.2 Filesystem layout in the runner
+
+```
+/ws/AGENTS.md                          workspace context (generated from the workspace layer)
+/ws/.agent/                            generated pi agent dir (PI_CODING_AGENT_DIR)
+/ws/.config/global/                    copy of the global layer files
+/ws/.config/workspace/                 copy of the workspace layer files
+/ws/projects/<project>/                main checkout of each project
+/ws/worktrees/<project>/<slug>/        session worktrees
+/ws/sessions/                          pi session JSONL files (--session-dir)
+```
+
+### 8.3 Docker in Docker
+
+Each workspace has its own Docker daemon. Agents can use `docker` and `docker compose`, and the containers of one workspace do not show in another workspace. To remove a workspace, remove its container and its two volumes.
+
+The server can expose a port of a workspace service through a reverse proxy, for example `https://<port>--<workspace>.<base-domain>`. This is work item WI-019.
+
+### 8.4 Hardening path (later)
+
+- Replace `--privileged` with the Sysbox runtime (`--runtime=sysbox-runc`). The image stays the same.
+- Add egress rules for each workspace network.
+- Add a pi extension with a `tool_call` gate that sends approvals to the client.
+
+## 9. Pi integration
+
+### 9.1 Process model
+
+- The runner starts one `pi --mode rpc` process for each live session.
+- Command line: `pi --mode rpc --session-dir /ws/sessions --approve [--session <file>] [--model <id>]`. Use the flags that pi supports. Check them against `pi --help` for the pinned pi version.
+- Environment: `PI_CODING_AGENT_DIR=/ws/.agent`, plus provider keys from the workspace secrets.
+- Working directory: the project checkout or the session worktree.
+- The runner stops a pi process after an idle timeout (default 30 minutes). A new prompt starts the process again and resumes the session file.
+- The runner uses the `pi-codes` crate for the RPC framing and types. An adapter trait `AgentBackend` hides pi from the rest of the runner.
+
+### 9.2 Events and sync
+
+- The runner gives each pi event a session sequence number (`seq`). It keeps the recent events in a ring buffer for each session.
+- The event payload in the Perry protocol is the raw pi event JSON (`serde_json::Value`). The server does not parse it. The client decodes it with the `pi-codes` models. Thus a new pi event type does not need a Perry protocol change.
+- The server forwards events to subscribed clients. The server does not store events.
+- A client that reconnects sends its last `seq`. If the ring buffer still has that `seq`, the runner replays the gap. If not, the client reloads entries with pi `get_entries` (with the `since` cursor) and then follows live events.
+- The durable source of a session is the pi JSONL file.
+
+### 9.3 Prompts from many users
+
+- Only the runner writes to the stdin of a pi process.
+- An `editor` can send a prompt to any session in the workspace. When the agent is busy, the runner sends the prompt with `streamingBehavior: "followUp"`, or `"steer"` if the user chose steer.
+- `session_prompts` records the user for each prompt. The client shows the name of the sender next to each user message.
+
+### 9.4 Extension UI requests
+
+- Pi sends `extension_ui_request` for `confirm`, `select`, `input` and `editor`.
+- The runner forwards the request to the server. The server sends it to all clients that show the session. It sets the session status to `waiting_ui`.
+- The first `extension_ui_response` from an `editor` wins. The runner sends it to pi.
+- A request with a `timeout` resolves in pi itself.
+- Fire-and-forget methods (`notify`, `setStatus`, `setWidget`, `setTitle`) go to clients as events.
+
+## 10. Config layers
+
+Pi has two layers: the agent dir and the project `.pi/` directory. Perry adds a workspace layer between them.
+
+| Layer | Source of truth | How pi reads it |
+|---|---|---|
+| Global | `config_files` rows with scope `global` | Files copied to `/ws/.config/global/`. Referenced by absolute path from the generated `settings.json`. Global `AGENTS.md` goes into `/ws/.agent/AGENTS.md`. |
+| Workspace | `config_files` rows with scope `workspace` | Files copied to `/ws/.config/workspace/`. Workspace `AGENTS.md` goes to `/ws/AGENTS.md`. Pi finds it when it walks up the parent directories. |
+| Project | The repository (`AGENTS.md`, `.pi/`) | The pi project layer. |
+
+`perry-layers` builds the generated agent dir:
+
+- `settings.json`: the workspace settings merged over the global settings (deep merge for objects, workspace value wins for scalars). The resource arrays (`extensions`, `skills`, `prompts`, `themes`, `packages`) contain the absolute paths of both layers. It also sets `defaultProjectTrust: "always"`.
+- `AGENTS.md`: the global context file.
+- `models.json`, `SYSTEM.md`, `APPEND_SYSTEM.md`: the workspace file if it exists, else the global file.
+- `auth.json`: generated from the workspace secrets and the global secrets.
+- The other files of the agent dir (for example `trust.json`) stay in place.
+
+When a layer changes, the server sends the new files to the runner. The runner writes them and builds the agent dir again. New sessions get the change at once. Live sessions get it after `/reload` or a restart.
+
+Open item to verify (WI-005): where the pi AGENTS.md walk stops, and how project `.agents/skills` works inside a worktree.
+
+## 11. Projects, sessions and worktrees
+
+- Add a project with a git URL (clone) or an empty repository (init). The runner does the git work.
+- Git credentials (deploy keys or tokens) are workspace secrets.
+- A new session has a mode:
+  - `checkout`: the session runs in `/ws/projects/<project>/`.
+  - `worktree`: the runner runs `git worktree add -b perry/<slug> /ws/worktrees/<project>/<slug> <base>`. The session runs in the worktree.
+- Pi stores the cwd in the session and never changes it. So one worktree belongs to one session.
+- To archive a session, the client calls the API. The runner removes the worktree. It keeps the branch if the branch has commits that are not merged into the base branch.
+- The client shows for each worktree session: the branch, the commits ahead and behind the base, and the uncommitted changes.
+
+## 12. Scheduled tasks
+
+- A schedule belongs to a workspace and optionally to one project.
+- `perry-scheduler` calculates `next_run_at` with the `croner` crate and the schedule time zone.
+- The server checks due schedules every 15 seconds. For each due schedule it:
+  1. applies the `overlap` rule (`skip`, `queue` or `parallel`) against the open runs,
+  2. creates a `schedule_runs` row,
+  3. asks the runner to start a session with `trigger = schedule`,
+  4. sends the prompt,
+  5. calculates the next `next_run_at`.
+- After downtime, the `catch_up` rule decides: `skip` the missed runs, or `run_once` for all of them.
+- A scheduled run is a normal session. It shows in the session list, and users can continue it.
+- `POST /schedules/{id}/run` starts a run now.
+- Notifications: a client event in v1. An ntfy or Gotify target can come later.
+
+## 13. Clients
+
+### 13.1 Client core
+
+- `perry-client-core` keeps a list of servers in a local SQLite file. The desktop app stores it in the OS data directory.
+- It runs one connection actor for each server. The actor owns the HTTP client and the WebSocket. It reconnects with backoff and resyncs (section 9.2).
+- All IDs in the client are pairs `(server_id, id)`.
+- It caches workspaces, projects, sessions and recent session entries. The session list opens from the cache and then updates.
+- It exposes a state model and commands to the UI. It does not depend on GPUI.
+
+### 13.2 UI
+
+- Sidebar tree: Server → Workspace → Project → Session.
+- A merged "Active" view and a merged "Recent" view across all servers.
+- Session view: message stream with tool calls, a prompt box with prompt, steer and follow-up, model and thinking controls, extension UI dialogs, and worktree status.
+- Workspace settings: members, projects, schedules, config layer files, secrets.
+- Instance admin: global config layer, users.
+- Use GPUI with `gpui-kit` components. Pin one Zed git revision for the desktop and web builds.
+
+### 13.3 Web build
+
+- The web app is the same `perry-ui` crate built for `wasm32-unknown-unknown` with the `gpui_web` platform. It connects to one server, the origin.
+- Known limits in Nov 2026: no browser accessibility tree, bundled fonts, nightly Rust for threads, a large wasm file (16–24 MB). These are acceptable for a family tool.
+- WI-008 is a spike that tests the web build before we depend on it. If the spike fails, the fallback is a web UI in Leptos on top of `perry-client-core`.
+
+## 14. API outline
+
+All REST paths start with `/api/v1`. The exact types live in `perry-protocol`.
+
+```
+GET  /auth/login?client=web|desktop&redirect=…&state=…
+GET  /auth/callback
+POST /auth/token                       desktop code → token
+POST /auth/logout
+GET  /me
+GET  /version                          {service, version, protocol}
+
+GET|POST          /workspaces
+GET|PATCH|DELETE  /workspaces/{ws}
+GET|POST          /workspaces/{ws}/members
+PATCH|DELETE      /workspaces/{ws}/members/{user}
+GET|POST          /workspaces/{ws}/projects
+GET|PATCH|DELETE  /projects/{p}
+
+GET   /workspaces/{ws}/sessions?project=&status=&trigger=&archived=
+POST  /projects/{p}/sessions           {mode, base_branch?, title?, model?, prompt?}
+GET|PATCH|DELETE /sessions/{s}
+GET   /sessions/{s}/entries?since=
+POST  /sessions/{s}/prompt             {text, behavior: prompt|steer|follow_up, images?}
+POST  /sessions/{s}/abort
+POST  /sessions/{s}/model              {provider, model_id, thinking?}
+POST  /sessions/{s}/ui-response        {request_id, value|confirmed|cancelled}
+
+GET|POST          /workspaces/{ws}/schedules
+GET|PATCH|DELETE  /schedules/{id}
+POST              /schedules/{id}/run
+GET               /schedules/{id}/runs
+
+GET|PUT|DELETE  /config/global/files/{path}
+GET|PUT|DELETE  /workspaces/{ws}/config/files/{path}
+GET|PUT|DELETE  /workspaces/{ws}/secrets/{name}
+
+GET  /ws                               client WebSocket
+```
+
+Client WebSocket messages:
+
+- Client to server: `subscribe {topics}`, `unsubscribe {topics}`, `resync {session_id, last_seq}`, `ping`.
+- Server to client: `session_event {session_id, seq, event}`, `session_updated {session}`, `workspace_updated {workspace}`, `ui_request {session_id, request}`, `ui_resolved {session_id, request_id}`, `schedule_run {run}`, `pong`.
+- Topics: `workspace:<id>`, `session:<id>`.
+
+Runner protocol (server to runner WebSocket, JSON):
+
+- Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `write_layers {files}`, `ping`.
+- Runner to server: `hello_ack {runner_version, protocol}`, `session_event {session_id, seq, event}`, `session_state`, `ui_request`, `git_result`, `error`, `pong`.
+- Each request has an `id`. Each response echoes it.
+
+## 15. Technology choices
+
+| Area | Choice | Reason |
+|---|---|---|
+| Language | Rust 2024 edition, stable toolchain (nightly only for the wasm build) | One language for all parts. |
+| Async | tokio | Standard. pi-codes uses it. |
+| HTTP | axum, tower-http | Standard, WebSocket support. |
+| Database | SQLite with sqlx (WAL, migrations) | Embedded, no extra service. |
+| OIDC | openidconnect | Works with Authelia. |
+| Docker | bollard | Docker Engine API client. |
+| Pi RPC | pi-codes (pinned) | Typed protocol, strict JSONL framing. |
+| Cron | croner | Cron with time zones. |
+| UI | GPUI (Zed git revision, pinned) and gpui-kit | Same views on desktop and web. |
+| Client storage | SQLite (rusqlite or sqlx), keyring | Local cache, OS keychain. |
+| Errors and logs | thiserror, anyhow (binaries only), tracing | Standard. |
+
+## 16. Risks
+
+1. GPUI web maturity and Zed upstream changes. Mitigation: pinned revision, WI-008 spike, Leptos fallback.
+2. Pi protocol changes. Mitigation: pinned pi version in the runner image, `AgentBackend` trait, protocol version check at startup.
+3. No sandbox in v1. Mitigation: trusted users only. Hardening path in section 8.4.
+4. Many users on one session. Mitigation: follow-up queue, sender names, first-response-wins for UI requests.
+5. The AGENTS.md walk and `.agents/skills` in worktrees may not act as section 10 expects. Mitigation: verify in WI-005.
+
+## 17. References
+
+- Pi docs (1.5.2): `docs/rpc.md`, `docs/sdk.md`, `docs/configuration.md`, `docs/settings.md`, `docs/sessions.md`, `docs/containerization.md` at `https://unpkg.com/@earendil-works/pi-coding-agent@1.5.2/`
+- pi-codes: https://docs.rs/pi-codes
+- GPUI web: `crates/gpui_web` in https://github.com/zed-industries/zed, PR #50228
+- gpui-kit: https://github.com/longbridge/gpui-kit
+- Prior art: https://github.com/jmfederico/pi-web, https://pkg.go.dev/github.com/khangkontum/pi-web
+- Hermes Agent: https://hermes-agent.nousresearch.com/docs
+- Sysbox: https://github.com/nestybox/sysbox

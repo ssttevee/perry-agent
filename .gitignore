@@ -1,0 +1,10 @@
+/target
+**/target
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+/dist
+node_modules/
+.DS_Store

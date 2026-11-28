@@ -1,0 +1,27 @@
+# WI-013: Workspace container lifecycle
+
+- Status: todo
+- Wave: 2
+- Depends on: WI-007, WI-009
+- Path: `crates/perry-server` (module `docker`)
+- Branch: –
+
+## Goal
+
+Create, start, stop and remove the runner container of each workspace with `bollard` (design section 8.1).
+
+## Scope
+
+- Create the `perry-net` network if it does not exist.
+- Create the container with the runner image, `--privileged`, the two named volumes, the network alias `perry-ws-<id>`, and a random runner token in env.
+- Start on workspace create and on server start (for workspaces that should run). Stop after a configurable idle time (default off). Remove with volumes on workspace delete.
+- Update the `runner_state` column. Health check through the runner `/healthz` or the WebSocket hello.
+
+## Acceptance criteria
+
+- Unit tests with a mocked Docker trait.
+- One `#[ignore]` test against the local Docker that creates and removes a workspace container.
+
+## Log
+
+## Follow-ups

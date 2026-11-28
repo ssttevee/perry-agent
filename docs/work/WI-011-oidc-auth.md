@@ -1,0 +1,29 @@
+# WI-011: OIDC auth and API tokens
+
+- Status: todo
+- Wave: 2
+- Depends on: WI-009
+- Path: `crates/perry-server` (module `auth`)
+- Branch: –
+
+## Goal
+
+Sign users in with OIDC (Authelia) and issue Perry tokens (design sections 6.1 and 6.2).
+
+## Scope
+
+- OIDC authorization code flow with PKCE (`openidconnect`), discovery from the issuer URL.
+- User upsert on callback. Admin group mapping.
+- Web: HTTP-only, `SameSite=Lax`, `Secure` cookie session.
+- Desktop: loopback redirect with a one-time code, and `POST /auth/token` to exchange it for a bearer token. Only `http://127.0.0.1:<port>/...` and `http://localhost:<port>/...` redirects are allowed.
+- Token storage as hashes. Expiry and revoke.
+- An axum extractor `AuthUser` that accepts the cookie, the bearer token, or the dev header in dev mode.
+- A sample Authelia client config in `docs/authelia.md`.
+
+## Acceptance criteria
+
+- Tests with a mock OIDC provider (a small in-process issuer, or a crate that provides one): web login, desktop code exchange, bad state, expired code, revoked token.
+
+## Log
+
+## Follow-ups
