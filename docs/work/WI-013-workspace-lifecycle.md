@@ -1,10 +1,10 @@
 # WI-013: Workspace container lifecycle
 
-- Status: todo
+- Status: in-progress
 - Wave: 2
 - Depends on: WI-007, WI-009
 - Path: `crates/perry-server` (module `docker`)
-- Branch: –
+- Branch: `ssttevee/workspace-container-lifecycle`
 
 ## Goal
 
