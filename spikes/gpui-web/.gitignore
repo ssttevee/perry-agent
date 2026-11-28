@@ -1,4 +1,6 @@
 /target
 /dist
 /out
+/out-dpr2
 /tools/node_modules
+/probes/*/target

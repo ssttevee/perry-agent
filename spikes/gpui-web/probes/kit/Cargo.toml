@@ -1,0 +1,25 @@
+# A probe. It tests if gpui-kit (crates.io) builds for wasm32 on stable Rust.
+# It is a separate workspace, and the main spike does not use it.
+[workspace]
+
+[package]
+name = "kit-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "5aedca6062d9531c7be80e97c577d72cf4569004", default-features = false, features = ["gpui-pre", "component", "assets"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
