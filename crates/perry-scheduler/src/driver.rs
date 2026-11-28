@@ -16,8 +16,8 @@
 //!    If it fails, the tick calls `store.record_launch_failure(...)`.
 //!
 //! The tick does not retry a failed launch. A crash between step 4 and step 5 leaves a
-//! claimed run without a session. The server must handle that at startup (see the
-//! work item follow-ups).
+//! claimed run without a session, and that run counts as open. The server must close such
+//! runs at startup (see the follow-ups of work item WI-006).
 
 use std::future::Future;
 
@@ -69,7 +69,8 @@ pub trait ScheduleStore: Send + Sync {
 
     /// Apply a decision in one transaction.
     ///
-    /// `expected` is the state that `list_due` returned. Compare it with the stored state.
+    /// `expected` is the state that `list_due` returned. Compare all its fields, including
+    /// `revision`, with the stored state. Bump `revision` in the same transaction.
     fn commit(
         &self,
         schedule_id: &str,

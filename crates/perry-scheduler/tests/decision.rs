@@ -16,6 +16,7 @@ fn state(next: Option<DateTime<Utc>>, queued: Option<DateTime<Utc>>, open: usize
         next_run_at: next,
         queued,
         open_runs: open,
+        revision: 0,
     }
 }
 
@@ -217,4 +218,31 @@ fn re_enabled_schedule_does_not_catch_up() {
     let d = go(&s, utc(2, 8, 0, 0), state(None, None, 0));
     assert!(d.starts.is_empty());
     assert_eq!(d.next_run_at, Some(utc(2, 8, 1, 0)));
+}
+
+#[test]
+fn spring_gap_run_starts_at_its_stored_time() {
+    // 02:30 does not exist on 2026-03-08 in New York. The plan is 03:00 EDT = 07:00 UTC.
+    let s = Schedule::new(
+        "s",
+        "30 2 * * *",
+        "America/New_York",
+        Overlap::Skip,
+        CatchUp::Skip,
+        true,
+    )
+    .unwrap();
+    let due = s
+        .next_run_after(Utc.with_ymd_and_hms(2026, 3, 7, 12, 0, 0).unwrap())
+        .unwrap();
+    assert_eq!(due, Utc.with_ymd_and_hms(2026, 3, 8, 7, 0, 0).unwrap());
+    for late in [0, 20] {
+        let now = due + Duration::seconds(late);
+        let d = go(&s, now, state(Some(due), None, 0));
+        assert_eq!(d.starts, vec![run(due)]);
+        assert_eq!(
+            d.next_run_at,
+            Some(Utc.with_ymd_and_hms(2026, 3, 9, 6, 30, 0).unwrap())
+        );
+    }
 }

@@ -25,6 +25,7 @@ struct Inner {
     skipped: usize,
     failures: Vec<(String, String)>,
     force_conflict: bool,
+    edit_after_list: bool,
 }
 
 impl FakeStore {
@@ -47,7 +48,13 @@ impl ScheduleStore for FakeStore {
     type Error = TestError;
 
     async fn list_due(&self, now: DateTime<Utc>) -> Result<Vec<DueSchedule>, TestError> {
-        let st = self.inner.lock().unwrap().state;
+        let mut i = self.inner.lock().unwrap();
+        let st = i.state;
+        if i.edit_after_list {
+            // A user edits the schedule after the tick read it.
+            i.state.revision += 1;
+        }
+        drop(i);
         let due = st.next_run_at.is_none_or(|t| t <= now) || st.queued.is_some();
         Ok(if due {
             vec![DueSchedule {
@@ -69,6 +76,7 @@ impl ScheduleStore for FakeStore {
         if i.force_conflict || i.state != expected {
             return Ok(CommitOutcome::Conflict);
         }
+        i.state.revision += 1;
         i.state.next_run_at = d.next_run_at;
         i.state.queued = d.queued;
         i.state.open_runs += d.starts.len();
@@ -195,4 +203,37 @@ fn conflict_launches_nothing() {
     let r = block_on(tick(&clock, &store, &launcher, DEFAULT_GRACE)).unwrap();
     assert_eq!((r.conflicts, r.started), (1, 0));
     assert!(launcher.launched.lock().unwrap().is_empty());
+}
+
+#[test]
+fn edit_between_read_and_commit_gives_a_conflict() {
+    let (store, launcher, clock) = setup(Overlap::Skip);
+    store.inner.lock().unwrap().edit_after_list = true;
+    clock.set(t(10, 1, 5));
+    let r = block_on(tick(&clock, &store, &launcher, DEFAULT_GRACE)).unwrap();
+    assert_eq!((r.conflicts, r.started), (1, 0));
+    assert!(store.inner.lock().unwrap().runs.is_empty());
+}
+
+#[test]
+fn tick_starts_the_spring_gap_run() {
+    let s = Schedule::new(
+        "s1",
+        "30 2 * * *",
+        "America/New_York",
+        Overlap::Skip,
+        CatchUp::Skip,
+        true,
+    )
+    .unwrap();
+    let due = Utc.with_ymd_and_hms(2026, 3, 8, 7, 0, 0).unwrap();
+    let store = FakeStore::new(s, Some(due));
+    let launcher = FakeLauncher {
+        fail: false,
+        launched: Mutex::default(),
+    };
+    let clock = ManualClock::new(due + Duration::seconds(5));
+    let r = block_on(tick(&clock, &store, &launcher, DEFAULT_GRACE)).unwrap();
+    assert_eq!(r.started, 1);
+    assert_eq!(store.inner.lock().unwrap().runs[0].1, due);
 }

@@ -57,6 +57,10 @@ pub struct ScheduleState {
     pub queued: Option<DateTime<Utc>>,
     /// The number of runs that have not finished.
     pub open_runs: usize,
+    /// A counter that the store increases on every schedule edit (cron, time zone, policies,
+    /// enabled flag) and on every commit. The store compares it in `commit`, so an edit
+    /// between `list_due` and `commit` gives a conflict.
+    pub revision: u64,
 }
 
 /// A run to start.
@@ -154,9 +158,17 @@ fn candidate(
     match schedule.catch_up {
         CatchUp::RunOnce => Some(due),
         CatchUp::Skip => {
-            // The first occurrence in [max(due, now - grace), now]. One cron lookup.
-            let start = due.max(now - grace);
-            schedule.next_run_at_or_after(start).filter(|t| *t <= now)
+            let window_start = now - grace;
+            if due >= window_start {
+                // The stored time is on time. Trust it. A new cron lookup can give a
+                // different answer for a DST gap time (the stored time is already shifted).
+                Some(due)
+            } else {
+                // The first occurrence in [now - grace, now]. One cron lookup.
+                schedule
+                    .next_run_at_or_after(window_start)
+                    .filter(|t| *t <= now)
+            }
         }
     }
 }
