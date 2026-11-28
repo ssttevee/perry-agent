@@ -1,10 +1,10 @@
 # WI-008: GPUI web spike
 
-- Status: todo
+- Status: in-progress
 - Wave: 1
 - Depends on: WI-001
 - Path: `spikes/gpui-web` (a separate Cargo workspace, not a member of the root workspace)
-- Branch: –
+- Branch: ssttevee/gpui-web-spike
 
 ## Goal
 
