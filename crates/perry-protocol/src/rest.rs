@@ -1,0 +1,360 @@
+//! REST request and response bodies (design section 14).
+//!
+//! All paths start with `/api/v1`. IDs in the path are not repeated in the body.
+//! Query types are for the query string. Optional fields can be missing.
+//! Empty success bodies use [`Empty`] (`{}`).
+
+use crate::ids::*;
+use crate::model::*;
+use crate::{PROTOCOL_VERSION, Timestamp};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Empty JSON object `{}`. Used as the body of `POST` and `DELETE` that return nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Empty {}
+
+/// Body of every error response (HTTP status 4xx or 5xx).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiError {
+    /// Stable machine code, for example `not_found`, `forbidden` or `invalid_request`.
+    pub code: String,
+    pub message: String,
+}
+
+/// Response of a list endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct List<T> {
+    pub items: Vec<T>,
+}
+
+// ---- auth and meta ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientKind {
+    Web,
+    Desktop,
+}
+
+/// Query of `GET /auth/login`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginQuery {
+    pub client: ClientKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+}
+
+/// Query of `GET /auth/callback`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallbackQuery {
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+}
+
+/// Body of `POST /auth/token`. The desktop client sends the one-time code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenRequest {
+    pub code: String,
+    /// A name for the token, for example the host name of the desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenResponse {
+    /// Use as `Authorization: Bearer <token>`.
+    pub token: String,
+    pub expires_at: Option<Timestamp>,
+    pub user: User,
+}
+
+/// Response of `GET /me`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeResponse {
+    pub user: User,
+}
+
+/// Response of `GET /version`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionResponse {
+    /// Always `perry`.
+    pub service: String,
+    /// The server crate version.
+    pub version: String,
+    /// The value of [`PROTOCOL_VERSION`].
+    pub protocol: u32,
+}
+
+impl VersionResponse {
+    pub fn new(version: impl Into<String>) -> Self {
+        Self {
+            service: "perry".to_owned(),
+            version: version.into(),
+            protocol: PROTOCOL_VERSION,
+        }
+    }
+}
+
+// ---- workspaces, members, projects ----
+
+/// Body of `POST /workspaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateWorkspaceRequest {
+    pub slug: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_image: Option<String>,
+    /// Only an instance admin can set another owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<UserId>,
+}
+
+/// Body of `PATCH /workspaces/{ws}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateWorkspaceRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_image: Option<String>,
+    /// `true` archives the workspace. `false` restores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+}
+
+/// Body of `POST /workspaces/{ws}/members`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddMemberRequest {
+    pub user_id: UserId,
+    pub role: Role,
+}
+
+/// Body of `PATCH /workspaces/{ws}/members/{user}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateMemberRequest {
+    pub role: Role,
+}
+
+/// Body of `POST /workspaces/{ws}/projects`.
+///
+/// With `git_url` the runner clones the repository. Without it, the runner runs `git init`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateProjectRequest {
+    pub slug: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+}
+
+/// Body of `PATCH /projects/{p}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateProjectRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+}
+
+// ---- sessions ----
+
+/// Query of `GET /workspaces/{ws}/sessions`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListSessionsQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<SessionStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<SessionTrigger>,
+    /// `true` shows archived sessions only. Missing or `false` shows active sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+}
+
+/// Body of `POST /projects/{p}/sessions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateSessionRequest {
+    pub mode: SessionMode,
+    /// Base branch for a worktree. The default is the project default branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Model ID. The default is the pi default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// First prompt. The server sends it when the session starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+/// Body of `PATCH /sessions/{s}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSessionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// `true` archives the session. `false` restores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+}
+
+/// Query of `GET /sessions/{s}/entries`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntriesQuery {
+    /// The `cursor` of an earlier response. Missing means from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+}
+
+/// Response of `GET /sessions/{s}/entries`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntriesResponse {
+    /// Raw pi session entries. The server does not parse them.
+    pub entries: Vec<Value>,
+    /// Pass this as `since` to get later entries.
+    pub cursor: Option<String>,
+}
+
+/// An image in a prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageInput {
+    /// For example `image/png`.
+    pub mime_type: String,
+    /// Base64 data. No `data:` prefix.
+    pub data: String,
+}
+
+/// Body of `POST /sessions/{s}/prompt`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptRequest {
+    pub text: String,
+    pub behavior: PromptBehavior,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageInput>,
+}
+
+/// Body of `POST /sessions/{s}/model`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetModelRequest {
+    pub provider: String,
+    pub model_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+}
+
+/// An answer to an extension UI request (design section 9.4).
+///
+/// Set one of `value` (select, input, editor), `confirmed` (confirm) or `cancelled`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancelled: Option<bool>,
+}
+
+/// Body of `POST /sessions/{s}/ui-response`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiResponseRequest {
+    /// The `id` of the pi `extension_ui_request`.
+    pub request_id: String,
+    #[serde(flatten)]
+    pub response: UiResponse,
+}
+
+// ---- schedules ----
+
+fn default_true() -> bool {
+    true
+}
+
+/// Body of `POST /workspaces/{ws}/schedules`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateScheduleRequest {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    pub cron: String,
+    pub timezone: String,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub worktree_mode: WorktreeMode,
+    /// Branch for `fixed_branch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub overlap: OverlapPolicy,
+    pub catch_up: CatchUpPolicy,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+/// Body of `PATCH /schedules/{id}`.
+///
+/// `project_id`, `model` and `branch` accept `null` to clear the value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateScheduleRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::patch"
+    )]
+    pub project_id: Option<Option<ProjectId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::patch"
+    )]
+    pub model: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_mode: Option<WorktreeMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::patch"
+    )]
+    pub branch: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlap: Option<OverlapPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch_up: Option<CatchUpPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+/// Response of `POST /schedules/{id}/run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunScheduleResponse {
+    pub run: ScheduleRun,
+}
+
+// ---- config and secrets ----
+
+/// Body of `PUT .../config/files/{path}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutConfigFileRequest {
+    pub content: String,
+}
+
+/// Body of `PUT .../secrets/{name}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutSecretRequest {
+    pub value: String,
+}
