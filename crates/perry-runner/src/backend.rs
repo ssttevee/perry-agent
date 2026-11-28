@@ -1,0 +1,56 @@
+//! The adapter trait that hides the agent (pi) from the rest of the runner.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::Value;
+use tokio::sync::mpsc;
+
+use crate::error::Result;
+
+/// How to start one agent session.
+#[derive(Debug, Clone, Default)]
+pub struct SessionConfig {
+    /// Working directory of the agent process.
+    pub cwd: PathBuf,
+    /// Extra environment variables (for example `PI_CODING_AGENT_DIR` and provider keys).
+    pub env: BTreeMap<String, String>,
+    /// Directory for the agent session files.
+    pub session_dir: PathBuf,
+    /// Session file to resume. `None` starts a new session.
+    pub session_file: Option<PathBuf>,
+    /// Model id for `--model`.
+    pub model: Option<String>,
+}
+
+/// The raw events of one running agent process.
+///
+/// The stream ends (`recv` returns `None`) when the process exits.
+pub type EventStream = mpsc::UnboundedReceiver<Value>;
+
+/// Starts agent processes.
+pub trait AgentBackend: Send + Sync + 'static {
+    type Session: AgentSession;
+
+    /// Start a session. Returns the control handle and the event stream.
+    /// The stream is the single subscription to the events of this process.
+    fn start(
+        &self,
+        config: &SessionConfig,
+    ) -> impl Future<Output = Result<(Self::Session, EventStream)>> + Send;
+}
+
+/// Control handle of one running agent process.
+pub trait AgentSession: Send + Sync + 'static {
+    /// Send one RPC command (a JSON object) and wait for its response record.
+    /// The backend adds an `id` when the command has none.
+    fn send(&self, command: Value) -> impl Future<Output = Result<Value>> + Send;
+
+    /// Send an `extension_ui_response` record. It has no response from the agent.
+    fn send_ui_response(&self, response: Value) -> impl Future<Output = Result<()>> + Send;
+
+    /// Stop the process. Close stdin, wait `grace`, send SIGTERM, wait `grace`, then kill.
+    fn stop(&self, grace: Duration) -> impl Future<Output = Result<()>> + Send;
+}
