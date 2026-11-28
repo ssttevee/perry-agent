@@ -33,7 +33,9 @@ wait_ready() {
 
 checks() {
     step "docker run hello-world (inner)"
-    docker exec "$NAME" docker run --rm hello-world | grep -q "Hello from Docker"
+    local out
+    out="$(docker exec "$NAME" docker run --rm hello-world)"
+    grep -q "Hello from Docker" <<<"$out"
     step "pi --version"
     docker exec "$NAME" pi --version
     step "docker compose version"
@@ -62,7 +64,7 @@ checks
 
 step "stop container (clean shutdown)"
 start=$(date +%s)
-docker stop -t 30 "$NAME" >/dev/null
+docker stop -t 60 "$NAME" >/dev/null
 code=$(docker inspect -f '{{.State.ExitCode}}' "$NAME")
 echo "exit code $code after $(( $(date +%s) - start ))s"
 test "$code" = "0"

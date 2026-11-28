@@ -5,18 +5,21 @@
 set -euo pipefail
 
 DOCKERD_TIMEOUT="${PERRY_DOCKERD_TIMEOUT:-60}"
-STOP_TIMEOUT=30
+# Total time for a clean stop, in seconds. Docker default stop time is 10s.
+STOP_TIMEOUT="${PERRY_STOP_TIMEOUT:-40}"
 log() { echo "perry-entrypoint: $*" >&2; }
 
 dockerd_pid=""
 runner_pid=""
-stopping=0
 
 # Move all processes into a child cgroup so that dockerd can manage
 # the controllers (cgroup v2 "no internal processes" rule).
 setup_cgroups() {
     if [ -f /sys/fs/cgroup/cgroup.controllers ] && [ -w /sys/fs/cgroup ]; then
-        mkdir -p /sys/fs/cgroup/init
+        if ! mkdir -p /sys/fs/cgroup/init 2>/dev/null; then
+            log "warning: cannot create a child cgroup, skip cgroup setup"
+            return 0
+        fi
         # Retry: a process can appear while the loop runs.
         local i
         for i in 1 2 3; do
@@ -38,19 +41,20 @@ clean_stale() {
     rm -f /var/lib/docker/containerd/daemon/containerd.pid 2>/dev/null || true
 }
 
+# Stop the runner first, then dockerd. All children share one deadline.
+# Keep it below the stop timeout of the container (docker stop -t).
 stop_all() {
-    stopping=1
-    local pid
+    local deadline=$((SECONDS + STOP_TIMEOUT)) pid
     for pid in "$runner_pid" "$dockerd_pid"; do
-        [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true
-        # Wait for this child before the next one (runner first, then dockerd).
-        if [ -n "$pid" ]; then
-            local n=0
-            while kill -0 "$pid" 2>/dev/null && [ "$n" -lt "$STOP_TIMEOUT" ]; do
-                sleep 1; n=$((n + 1))
-            done
-            kill -KILL "$pid" 2>/dev/null || true
-        fi
+        [ -n "$pid" ] || continue
+        kill -TERM "$pid" 2>/dev/null || true
+        # The runner gets at most half of the time. dockerd gets the rest.
+        local limit=$deadline
+        [ "$pid" = "$runner_pid" ] && limit=$((SECONDS + STOP_TIMEOUT / 2))
+        while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$limit" ]; do
+            sleep 0.5
+        done
+        kill -KILL "$pid" 2>/dev/null || true
     done
 }
 
@@ -70,7 +74,7 @@ dockerd_pid=$!
 
 log "waiting for dockerd (timeout ${DOCKERD_TIMEOUT}s)"
 elapsed=0
-until docker info >/dev/null 2>&1; do
+until DOCKER_HOST=unix:///var/run/docker.sock DOCKER_CONTEXT=default docker info >/dev/null 2>&1; do
     if ! kill -0 "$dockerd_pid" 2>/dev/null; then
         log "dockerd exited before it was ready"
         exit 1
