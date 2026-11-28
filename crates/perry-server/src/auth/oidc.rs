@@ -6,7 +6,7 @@ use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetada
 use openidconnect::{
     AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet,
     EndpointSet, IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier,
-    RedirectUrl, Scope, TokenResponse,
+    RedirectUrl, RequestTokenError, Scope, TokenResponse,
 };
 use url::Url;
 
@@ -115,7 +115,14 @@ impl OidcClient {
             .request_async(&self.http)
             .await
             .map_err(|e| {
-                tracing::warn!(error = %e, "OIDC code exchange failed");
+                // Do not log the error text. The provider can put secrets in it.
+                let kind = match e {
+                    RequestTokenError::ServerResponse(_) => "provider rejected the code",
+                    RequestTokenError::Request(_) => "request failed",
+                    RequestTokenError::Parse(..) => "answer not valid",
+                    RequestTokenError::Other(_) => "other",
+                };
+                tracing::warn!(kind, "OIDC code exchange failed");
                 AuthError::Unauthorized("the sign-in could not be completed")
             })?;
         let id_token = token

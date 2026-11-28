@@ -4,8 +4,16 @@ use axum::http::{HeaderMap, HeaderValue, header};
 
 /// The path of the cookie that binds a pending login to its browser.
 pub(crate) const BINDER_PATH: &str = "/api/v1/auth";
-/// The name of the cookie that binds a pending login to its browser.
-pub(crate) const BINDER_COOKIE: &str = "perry_login";
+/// The name of the cookie that binds one pending login to its browser. Each login has its own
+/// cookie, so two logins in two tabs do not replace each other.
+pub(crate) fn binder_cookie_name(state: &str) -> String {
+    let hash = crate::auth::token::hash_secret(state);
+    let mut name = String::from("perry_login_");
+    for b in &hash[..8] {
+        name.push_str(&format!("{b:02x}"));
+    }
+    name
+}
 
 /// Build a `Set-Cookie` value. The cookie is `HttpOnly` and `SameSite=Lax`.
 pub(crate) fn set(

@@ -71,7 +71,7 @@ Rules:
 ## 3. Web sign-in
 
 1. The browser opens `GET /api/v1/auth/login?client=web&redirect=/some/path`. `redirect` is optional. It must be a path on the server.
-2. The server stores the PKCE verifier, the nonce, the return path and a random binder. It sets the binder in the `perry_login` cookie. It redirects to Authelia.
+2. The server stores the PKCE verifier, the nonce, the return path and a random binder. It sets the binder in a `perry_login_<id>` cookie (one per login). It redirects to Authelia.
 3. Authelia sends the browser to `/api/v1/auth/callback?code=…&state=…`.
 4. The server finds the stored login by `state` and removes it. It compares the binder cookie with the stored binder. A login that started in another browser fails.
 5. The server exchanges the code (with the PKCE verifier) and checks the ID token: signature, issuer, audience, expiry and nonce.
@@ -113,4 +113,5 @@ Set `auth.mode = "dev"` for local work. The server does not call Authelia. The h
 
 - Pending sign-ins and one-time codes are in memory. A server restart cancels them. Run one server instance.
 - The server does not limit the rate of sign-ins. Put a reverse proxy in front of it.
+- Anyone can start logins. A flood fills the store (10 000 entries) until the entries expire. Limit the rate in the reverse proxy.
 - A local process that reads the loopback redirect can redeem the one-time code before the app. The `state` check does not prevent this.

@@ -128,6 +128,20 @@ fn set_cookie_line(res: &Response, name: &str) -> String {
         .unwrap_or_else(|| panic!("no Set-Cookie for {name}"))
 }
 
+fn cookie_pair_prefix(res: &Response, prefix: &str) -> Option<String> {
+    set_cookies(res)
+        .into_iter()
+        .find(|c| c.starts_with(prefix))
+        .map(|c| c.split(';').next().unwrap().to_owned())
+}
+
+fn set_cookie_prefix(res: &Response, prefix: &str) -> String {
+    set_cookies(res)
+        .into_iter()
+        .find(|c| c.starts_with(prefix))
+        .unwrap_or_else(|| panic!("no Set-Cookie for {prefix}"))
+}
+
 fn query_of(url: &str, key: &str) -> Option<String> {
     Url::parse(url)
         .unwrap()
@@ -153,7 +167,7 @@ async fn start_login(h: &Harness, query: &str) -> Started {
     assert_eq!(res.status(), StatusCode::FOUND, "login start");
     Started {
         authorize_url: location(&res),
-        binder: cookie_pair(&res, "perry_login").expect("binder cookie"),
+        binder: cookie_pair_prefix(&res, "perry_login_").expect("binder cookie"),
     }
 }
 
@@ -271,8 +285,7 @@ async fn web_login_sets_a_session_cookie() {
         Some("http://127.0.0.1:8080/api/v1/auth/callback")
     );
     // The binder cookie is HttpOnly and scoped to the auth paths.
-    let binder_line = format!("{}; ", s.binder);
-    assert!(binder_line.starts_with("perry_login="));
+    assert!(s.binder.starts_with("perry_login_"));
 
     let cb = at_provider(&h, a).await;
     let res = callback(&h, &cb, Some(&s.binder)).await;
@@ -286,7 +299,7 @@ async fn web_login_sets_a_session_cookie() {
     // http on a loopback host: no Secure flag.
     assert!(!line.contains("Secure"), "{line}");
     // The binder cookie is cleared.
-    assert!(set_cookie_line(&res, "perry_login").contains("Max-Age=0"));
+    assert!(set_cookie_prefix(&res, "perry_login_").contains("Max-Age=0"));
 
     let session = cookie_pair(&res, "perry_session").unwrap();
     let me = send(
@@ -308,7 +321,7 @@ async fn session_cookie_is_secure_with_an_https_base_url() {
     let res = web_login(&h).await;
     assert_eq!(res.status(), StatusCode::FOUND);
     assert!(set_cookie_line(&res, "perry_session").contains("; Secure"));
-    assert!(set_cookie_line(&res, "perry_login").contains("; Secure"));
+    assert!(set_cookie_prefix(&res, "perry_login_").contains("; Secure"));
 }
 
 #[tokio::test]
@@ -411,6 +424,29 @@ async fn callback_needs_the_cookie_of_the_same_browser() {
     assert_eq!(
         callback(&h, &cb, Some(&other.binder)).await.status(),
         StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn two_logins_at_once_do_not_cancel_each_other() {
+    let h = harness().await;
+    let first = start_login(&h, "client=web").await;
+    let second = start_login(&h, "client=web").await;
+    assert_ne!(
+        first.binder.split('=').next(),
+        second.binder.split('=').next()
+    );
+    // The browser sends both cookies. Each login finds its own.
+    let both = format!("{}; {}", first.binder, second.binder);
+    let cb1 = at_provider(&h, &first.authorize_url).await;
+    let cb2 = at_provider(&h, &second.authorize_url).await;
+    assert_eq!(
+        callback(&h, &cb2, Some(&both)).await.status(),
+        StatusCode::FOUND
+    );
+    assert_eq!(
+        callback(&h, &cb1, Some(&both)).await.status(),
+        StatusCode::FOUND
     );
 }
 

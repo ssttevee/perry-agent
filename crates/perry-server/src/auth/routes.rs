@@ -10,7 +10,7 @@ use perry_protocol::rest::{
 };
 use serde::Deserialize;
 
-use super::cookie::{self, BINDER_COOKIE, BINDER_PATH};
+use super::cookie::{self, BINDER_PATH, binder_cookie_name};
 use super::error::AuthError;
 use super::middleware::{AuthSession, authenticate};
 use super::redirect::{self, MAX_PARAM_LEN};
@@ -118,7 +118,7 @@ async fn login(
         svc.login_ttl(),
     )?;
     let cookie = cookie::set(
-        BINDER_COOKIE,
+        &binder_cookie_name(start.state.secret()),
         &binder,
         BINDER_PATH,
         svc.login_ttl().as_secs(),
@@ -142,7 +142,8 @@ async fn callback(
         .pending()
         .take(state.as_bytes())
         .ok_or_else(|| AuthError::BadRequest("the sign-in is unknown or expired".into()))?;
-    let binder = cookie::get(&headers, BINDER_COOKIE).unwrap_or_default();
+    let binder_name = binder_cookie_name(&state);
+    let binder = cookie::get(&headers, &binder_name).unwrap_or_default();
     if !AuthService::secrets_equal(&binder, &pending.binder) {
         return Err(AuthError::BadRequest(
             "the sign-in did not start in this browser".into(),
@@ -160,7 +161,7 @@ async fn callback(
         .complete(code, pending.verifier, &pending.nonce)
         .await?;
     let user = svc.upsert_user(login).await?;
-    let clear_binder = cookie::clear(BINDER_COOKIE, BINDER_PATH, svc.cookie_secure());
+    let clear_binder = cookie::clear(&binder_name, BINDER_PATH, svc.cookie_secure());
 
     match pending.target {
         Target::Web { return_to } => {
