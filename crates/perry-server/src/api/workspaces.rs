@@ -172,6 +172,50 @@ pub async fn delete(
     Ok(Json(Empty {}))
 }
 
+/// `POST /workspaces/{ws}/recreate` (instance admin only): replace the runner container with a
+/// new one from the current runner image. The volumes stay. A running runner is stopped and
+/// started again, so its live sessions end. Answers with the workspace.
+pub async fn recreate(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(ws): Path<WorkspaceId>,
+) -> ApiResult<Json<p::Workspace>> {
+    let ws_id = ws.to_string();
+    if !st
+        .db
+        .can(&user.user_id, Action::EditGlobalConfig, None)
+        .await?
+    {
+        return Err(ApiErr::forbidden(
+            "only an instance admin can recreate a runner",
+        ));
+    }
+    let row = st
+        .db
+        .get_workspace(&ws_id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("workspace"))?;
+    if row.archived_at.is_some() {
+        return Err(ApiErr::conflict("the workspace is archived"));
+    }
+    if let Err(err) = st.hooks.recreate(&row).await {
+        tracing::error!(workspace = %row.id, %err, "workspace recreate hook failed");
+        return Err(ApiErr::new(
+            StatusCode::BAD_GATEWAY,
+            "workspace_recreate_failed",
+            "the workspace runner could not be replaced",
+        ));
+    }
+    let row = st
+        .db
+        .get_workspace(&ws_id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("workspace"))?;
+    st.publish_workspace_updated(&row).await;
+    let role = st.db.member_role(&user.user_id, &row.id).await?;
+    Ok(Json(mapping::workspace(&row, role)?))
+}
+
 // ---- members ----
 
 async fn member_view(st: &AppState, row: &db::Member) -> ApiResult<p::Member> {

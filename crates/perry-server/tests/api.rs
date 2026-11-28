@@ -66,6 +66,7 @@ struct H {
 struct RecordingHooks {
     events: std::sync::Mutex<Vec<String>>,
     fail_delete: std::sync::atomic::AtomicBool,
+    fail_recreate: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -89,6 +90,16 @@ impl WorkspaceHooks for RecordingHooks {
             .lock()
             .unwrap()
             .push(format!("restored {}", w.slug));
+        Ok(())
+    }
+    async fn recreate(&self, w: &perry_server::db::Workspace) -> Result<(), String> {
+        if self.fail_recreate.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("docker is down".to_owned());
+        }
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("recreate {}", w.slug));
         Ok(())
     }
     async fn deleted(&self, w: &perry_server::db::Workspace) -> Result<(), String> {
@@ -1799,6 +1810,57 @@ async fn workspace_hooks_run_and_delete_removes_everything() {
             "deleted team"
         ]
     );
+}
+
+#[tokio::test]
+async fn recreate_is_for_instance_admins() {
+    let hooks = Arc::new(RecordingHooks::default());
+    let mut h = harness_hooks(ApiConfig::default(), hooks.clone()).await;
+    let alice = h.user("alice", false).await;
+    let root = h.user("root", true).await;
+    let ws = h.workspace(&alice, "team").await;
+    let path = format!("/workspaces/{ws}/recreate");
+    // The workspace owner is not enough.
+    let (st, _) = h.post(&alice, &path, json!({})).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, v) = h.post(&root, &path, json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["slug"], "team");
+    // A failing hook gives 502.
+    hooks
+        .fail_recreate
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (st, v) = h.post(&root, &path, json!({})).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    assert_eq!(v["code"], "workspace_recreate_failed");
+    // Unknown and archived workspaces.
+    let (st, _) = h
+        .post(
+            &root,
+            &format!(
+                "/workspaces/{}/recreate",
+                "01900000-0000-7000-8000-000000000000"
+            ),
+            json!({}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    h.patch(
+        &alice,
+        &format!("/workspaces/{ws}"),
+        json!({"archived": true}),
+    )
+    .await;
+    let (st, _) = h.post(&root, &path, json!({})).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let recreated = hooks
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.starts_with("recreate"))
+        .count();
+    assert_eq!(recreated, 1);
 }
 
 #[tokio::test]

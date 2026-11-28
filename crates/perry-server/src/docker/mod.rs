@@ -13,6 +13,7 @@
 
 mod api;
 mod bollard_api;
+mod cleanup;
 mod health;
 #[cfg(test)]
 mod live_tests;
@@ -26,6 +27,7 @@ pub use api::{
     ContainerInfo, ContainerSpec, DockerApi, DockerError, Labels, VolumeInfo, VolumeSpec,
 };
 pub use bollard_api::BollardDocker;
+pub use cleanup::{CleanupItem, CleanupOutcome, CleanupReport, ResourceKind, cleanup_orphans};
 pub use health::{RunnerHealth, TcpHealth};
 pub use runtime::{
     ActivityGuard, ReconcileReport, RunnerEndpoint, RunnerState, RuntimeError, WorkspaceRuntime,

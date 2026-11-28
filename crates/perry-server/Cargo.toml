@@ -25,7 +25,7 @@ perry-protocol = { path = "../perry-protocol" }
 perry-runner = { path = "../perry-runner", features = ["client"] }
 perry-scheduler = { path = "../perry-scheduler" }
 rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
@@ -42,8 +42,10 @@ uuid = { version = "1.18", features = ["v7"] }
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 axum = { version = "0.8", features = ["form"] }
+rcgen = "0.13"
 rsa = { version = "0.9", features = ["sha2", "pem"] }
 tempfile = "3.20"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tokio-tungstenite = "0.30"
 tower = { version = "0.5", features = ["util"] }
 

@@ -85,6 +85,7 @@ fn from_inspect(c: ContainerInspectResponse) -> ContainerInfo {
             .trim_start_matches('/')
             .to_owned(),
         image: config.image.unwrap_or_default(),
+        image_id: c.image.unwrap_or_default(),
         labels: from_map(config.labels),
         env: config.env.unwrap_or_default(),
         running: c.state.and_then(|s| s.running).unwrap_or(false),
@@ -102,6 +103,7 @@ fn from_summary(c: ContainerSummary) -> ContainerInfo {
             .trim_start_matches('/')
             .to_owned(),
         image: c.image.unwrap_or_default(),
+        image_id: c.image_id.unwrap_or_default(),
         labels: from_map(c.labels),
         env: Vec::new(),
         running: matches!(c.state, Some(S::RUNNING) | Some(S::RESTARTING)),
@@ -181,6 +183,16 @@ impl DockerApi for BollardDocker {
             .remove_volume(name, Some(RemoveVolumeOptions { force: false }))
             .await
             .map_err(map_err)
+    }
+
+    async fn inspect_image(&self, reference: &str) -> Result<Option<String>, DockerError> {
+        match self.docker.inspect_image(reference).await {
+            Ok(image) => Ok(image.id),
+            Err(e) => match map_err(e) {
+                DockerError::NotFound => Ok(None),
+                other => Err(other),
+            },
+        }
     }
 
     async fn create_container(&self, spec: &ContainerSpec) -> Result<String, DockerError> {

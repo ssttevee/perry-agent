@@ -4,6 +4,8 @@
 //!   for the image pull or the health check. A failure is logged. The first runner request
 //!   calls `ensure_running` again.
 //! - `archived` closes the runner connection and stops the runner.
+//! - `recreate` replaces the runner container and closes the connection
+//!   (`RunnerPool::recreate_runner`).
 //! - `deleted` removes the runner and its data, and closes the connection (`RunnerPool::remove_runner`). A failure keeps
 //!   the workspace (the API handler checks this).
 
@@ -75,6 +77,14 @@ impl WorkspaceHooks for RuntimeHooks {
         // connection. A request cannot start the runner again in between.
         let id = WorkspaceId::from_str(&workspace.id).map_err(|e| e.to_string())?;
         self.pool.remove_runner(id).await.map_err(|e| e.to_string())
+    }
+
+    async fn recreate(&self, workspace: &db::Workspace) -> Result<(), String> {
+        let id = WorkspaceId::from_str(&workspace.id).map_err(|e| e.to_string())?;
+        self.pool
+            .recreate_runner(id)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     async fn delete_failed(&self, workspace: &db::Workspace) {

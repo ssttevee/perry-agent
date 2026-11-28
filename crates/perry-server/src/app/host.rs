@@ -31,6 +31,12 @@ pub trait WorkspaceHost: Send + Sync + 'static {
     /// Remove the runner and its data.
     async fn remove(&self, workspace_id: &str) -> Result<(), HostError>;
 
+    /// Replace the runner container with a new one from the current image. The data stays.
+    /// A running runner is stopped and started again. The default body is not supported.
+    async fn recreate(&self, _workspace_id: &str) -> Result<(), HostError> {
+        Err(HostError("recreate is not supported".to_owned()))
+    }
+
     /// Bring the runners in step with the database. Called once at server start.
     /// Returns the IDs of the workspaces whose runner runs afterwards.
     async fn startup(&self) -> Result<Vec<String>, HostError>;
@@ -41,6 +47,13 @@ pub trait WorkspaceHost: Send + Sync + 'static {
 
     /// Note that the workspace is in use. It resets an idle timer.
     fn record_activity(&self, _workspace_id: &str) {}
+
+    /// Hold the workspace active until the returned value is dropped. The idle timer does not
+    /// stop a runner that has a guard. The pool takes one for each running session. The default
+    /// body gives none (the host has no idle timer).
+    fn activity_guard(&self, _workspace_id: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        None
+    }
 
     /// Stop the background tasks of the host. It does not stop any runner.
     async fn shutdown(&self) {}
@@ -79,6 +92,10 @@ impl WorkspaceHost for RuntimeHost {
 
     async fn remove(&self, id: &str) -> Result<(), HostError> {
         self.runtime.remove(id).await.map_err(err)
+    }
+
+    async fn recreate(&self, id: &str) -> Result<(), HostError> {
+        self.runtime.recreate(id).await.map(|_| ()).map_err(err)
     }
 
     async fn startup(&self) -> Result<Vec<String>, HostError> {
@@ -121,6 +138,10 @@ impl WorkspaceHost for RuntimeHost {
 
     fn record_activity(&self, id: &str) {
         self.runtime.record_activity(id);
+    }
+
+    fn activity_guard(&self, id: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        Some(Box::new(self.runtime.activity_guard(id)))
     }
 
     async fn shutdown(&self) {

@@ -49,6 +49,8 @@ async fn harness_with(base_url: &str, tweak: impl FnOnce(&mut AuthConfig)) -> Ha
     // A protected route of another module, to test the middleware.
     let protected = Router::new()
         .route("/api/v1/ping", get(ping).post(ping))
+        // Like the grant route of the proxy: it is on the main host behind this layer.
+        .route("/api/v1/proxy/authorize", get(ping))
         .route_layer(axum::middleware::from_fn_with_state(
             svc.clone(),
             authenticate,
@@ -852,6 +854,168 @@ async fn missing_credentials_give_a_protocol_error() {
         assert!(body["message"].is_string());
     }
     let res = send(&h.app, req(Method::POST, "/api/v1/auth/logout", &[])).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+const HTML: &str = "text/html,application/xhtml+xml,*/*;q=0.8";
+
+#[tokio::test]
+async fn a_browser_without_a_session_goes_to_the_login() {
+    let h = harness().await;
+    let res = send(
+        &h.app,
+        req(Method::GET, "/api/v1/ping?a=b&c=d%26e", &[("accept", HTML)]),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    let to = location(&res);
+    assert!(
+        to.starts_with("/api/v1/auth/login?client=web&redirect="),
+        "{to}"
+    );
+    assert_eq!(
+        query_of(&format!("{BASE}{to}"), "redirect").as_deref(),
+        Some("/api/v1/ping?a=b&c=d%26e")
+    );
+    assert_eq!(
+        res.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+    // HEAD works the same way.
+    let res = send(
+        &h.app,
+        req(Method::HEAD, "/api/v1/ping", &[("accept", HTML)]),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+}
+
+#[tokio::test]
+async fn the_login_redirect_leads_back_to_the_page() {
+    let h = harness().await;
+    let res = send(
+        &h.app,
+        req(
+            Method::GET,
+            "/api/v1/ping?a=b&c=d",
+            &[("accept", "text/html")],
+        ),
+    )
+    .await;
+    let to = location(&res);
+    // Follow the redirect to the login route, then the provider and the callback.
+    let started = send(&h.app, req(Method::GET, &to, &[])).await;
+    assert_eq!(started.status(), StatusCode::FOUND);
+    let binder = cookie_pair_prefix(&started, "perry_login_").expect("binder cookie");
+    let cb = at_provider(&h, &location(&started)).await;
+    let done = callback(&h, &cb, Some(&binder)).await;
+    assert_eq!(location(&done), "/api/v1/ping?a=b&c=d");
+    // The session cookie now opens the page.
+    let session = cookie_pair(&done, "perry_session").unwrap();
+    let res = send(
+        &h.app,
+        req(
+            Method::GET,
+            "/api/v1/ping?a=b&c=d",
+            &[("accept", "text/html"), ("cookie", &session)],
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_proxy_grant_route_returns_after_the_login() {
+    let h = harness().await;
+    let grant =
+        "/api/v1/proxy/authorize?host=3000--demo.apps.perry.test&return=%2Fa%3Fb%3D1&bind=abc";
+    let res = send(&h.app, req(Method::GET, grant, &[("accept", HTML)])).await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    let started = send(&h.app, req(Method::GET, &location(&res), &[])).await;
+    let binder = cookie_pair_prefix(&started, "perry_login_").expect("binder cookie");
+    let cb = at_provider(&h, &location(&started)).await;
+    let done = callback(&h, &cb, Some(&binder)).await;
+    assert_eq!(location(&done), grant);
+}
+
+#[tokio::test]
+async fn an_expired_session_cookie_goes_to_the_login_too() {
+    let h = harness().await;
+    let res = send(
+        &h.app,
+        req(
+            Method::GET,
+            "/api/v1/ping",
+            &[
+                ("accept", "text/html"),
+                ("cookie", "perry_session=pry_unknown"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+}
+
+#[tokio::test]
+async fn api_clients_get_the_json_error() {
+    let h = harness().await;
+    for accept in [
+        None,
+        Some("*/*"),
+        Some("application/json"),
+        Some("text/html;q=0"),
+        Some("text/htmlx"),
+    ] {
+        let headers: Vec<(&str, &str)> = accept.map(|a| ("accept", a)).into_iter().collect();
+        let res = send(&h.app, req(Method::GET, "/api/v1/ping", &headers)).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{accept:?}");
+        assert_eq!(json_body(res).await["code"], "unauthorized");
+    }
+    // A write, an upgrade and a bad bearer token are not page loads.
+    for (method, extra) in [
+        (Method::POST, ("accept", "text/html")),
+        (Method::GET, ("upgrade", "websocket")),
+        (Method::GET, ("authorization", "Bearer pry_unknown")),
+    ] {
+        let res = send(
+            &h.app,
+            req(method, "/api/v1/ping", &[("accept", "text/html"), extra]),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[tokio::test]
+async fn the_login_redirect_never_leaves_the_server() {
+    let h = harness().await;
+    // A request path that is not an accepted return path gets the JSON error.
+    for uri in ["//evil.example/x", "/a%5Cb"] {
+        let res = send(&h.app, req(Method::GET, uri, &[("accept", "text/html")])).await;
+        assert_ne!(res.status(), StatusCode::FOUND, "{uri}");
+    }
+    // The redirect is relative and the login route checks the return path again.
+    let res = send(
+        &h.app,
+        req(Method::GET, "/api/v1/ping", &[("accept", "text/html")]),
+    )
+    .await;
+    assert!(location(&res).starts_with('/'));
+    assert!(!location(&res).starts_with("//"));
+}
+
+#[tokio::test]
+async fn dev_mode_has_no_login_redirect() {
+    let h = harness_with(BASE, |c| {
+        c.mode = crate::auth::AuthMode::Dev;
+        c.issuer = None;
+    })
+    .await;
+    let res = send(
+        &h.app,
+        req(Method::GET, "/api/v1/ping", &[("accept", "text/html")]),
+    )
+    .await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 }
 
