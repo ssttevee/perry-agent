@@ -66,9 +66,9 @@ Web client (GPUI/wasm) ─┤  connects to one server (same origin)
 | Layers | `crates/perry-layers` | Merges the global, workspace and project config into a generated pi agent dir. |
 | Scheduler | `crates/perry-scheduler` | Cron parse, next-run calculation, overlap and catch-up rules. No I/O. |
 | Client core | `crates/perry-client-core` | Connections to many servers, a local SQLite cache, the client state. |
-| UI | `crates/perry-ui` | GPUI views. The desktop app and the web app use the same views. |
-| Desktop app | `apps/desktop` | The native entry point. |
-| Web app | `apps/web` | The wasm entry point. The server serves the files. |
+| UI | `ui/perry-ui` | GPUI views and widgets. The desktop app and the web app use the same views. |
+| Desktop app | `ui/desktop` | The native entry point. |
+| Web app | `ui/web` | The wasm entry point. The server serves the files. |
 | Runner image | `docker/runner` | The image for the workspace container. |
 
 ## 5. Data model (server SQLite)
@@ -281,13 +281,16 @@ Verified with pi 1.7.0 (WI-005):
 - Session view: message stream with tool calls, a prompt box with prompt, steer and follow-up, model and thinking controls, extension UI dialogs, and worktree status.
 - Workspace settings: members, projects, schedules, config layer files, secrets.
 - Instance admin: global config layer, users.
-- Use GPUI with `gpui-kit` components. Pin one Zed git revision for the desktop and web builds.
+- Use GPUI alone, with Perry's own small widgets (WI-008 decision). Do not use `gpui-kit`: it uses its own `gpui-pre` snapshot, so it cannot share one Zed revision with the web build.
+- Pin Zed revision `11e4141daab052916566e2f617f128b15b5b7d1c` for the desktop and web builds. It needs Rust 1.100.0.
+- The UI crates are a separate Cargo workspace in `ui/`, with its own `rust-toolchain.toml` (1.100.0) and lock file. Thus the server, the runner and the runner image do not fetch or build Zed. The UI crates use `perry-client-core` and `perry-protocol` through path dependencies.
+- GPUI static text cannot be selected. The message list needs a selectable text widget of its own.
 
 ### 13.3 Web build
 
-- The web app is the same `perry-ui` crate built for `wasm32-unknown-unknown` with the `gpui_web` platform. It connects to one server, the origin.
-- Known limits in Nov 2026: no browser accessibility tree, bundled fonts, nightly Rust for threads, a large wasm file (16–24 MB). These are acceptable for a family tool.
-- WI-008 is a spike that tests the web build before we depend on it. If the spike fails, the fallback is a web UI in Leptos on top of `perry-client-core`.
+- The web app is the same `perry-ui` crate built for `wasm32-unknown-unknown` with the `gpui_web` platform (WebGPU). It connects to one server, the origin.
+- WI-008 results (Nov 2026): stable Rust 1.100.0 is enough (no nightly, no threads, no cross-origin isolation). The spike wasm file is 7.3 MB raw, 2.0 MB with Brotli. Typing, paste, copy, scroll, resize and a simulated IME work in Chrome. There is no browser accessibility tree, and fonts must be bundled (with the `EmojiAndCjk` canvas fallback on).
+- Decision gate before WI-017: a human checks a real IME, trackpad scroll, Safari, Firefox and mobile browsers (see `spikes/gpui-web/REPORT.md`, "Human checks"). If these fail, the fallback is a web UI in Leptos on top of `perry-client-core`.
 
 ## 14. API outline
 

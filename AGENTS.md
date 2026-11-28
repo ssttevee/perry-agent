@@ -9,7 +9,7 @@ Write all prose in ASD-STE100 Simplified Technical English. This applies to docs
 ## Repository rules
 
 - The root `Cargo.toml` lists all workspace members and shared settings. Do not edit it in a work item unless the work item says so. Put dependencies in the `Cargo.toml` of your crate, with exact minor versions (for example `tokio = { version = "1.49", features = [...] }`).
-- Use the Rust 2024 edition and the stable toolchain. Only the web build (`apps/web`, `spikes/gpui-web`) can use nightly.
+- Use the Rust 2024 edition and the stable toolchain. The UI workspace in `ui/` pins Rust 1.100.0, because the pinned Zed revision needs it. `ui/` is a separate Cargo workspace; do not add UI crates to the root workspace.
 - Libraries use `thiserror`. Binaries can use `anyhow`. Use `tracing` for logs.
 - Every crate must pass `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`.
 - Tests must not need network access, an LLM key or a global `pi` install. Use a fake pi script for pi tests. Put live tests behind an env var (for example `PERRY_PI_BIN`) and mark them `#[ignore]`.
@@ -19,7 +19,7 @@ Write all prose in ASD-STE100 Simplified Technical English. This applies to docs
 
 - Commit often. Make each commit one logical change that builds.
 - Message format: `<scope>: <imperative summary>` in 72 characters or less, for example `runner: add pi process supervisor`. Add a short body only when the reason is not clear from the summary.
-- Scope is the crate name without `perry-` (`protocol`, `runner`, `server`, ...), or `docs`, `docker`, `build`.
+- Scope is the crate name without `perry-` (`protocol`, `runner`, `server`, `ui`, `desktop`, `web`, ...), or `docs`, `docker`, `build`, `spike`.
 
 ## Work items
 

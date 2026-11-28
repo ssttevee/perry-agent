@@ -1,6 +1,6 @@
 # WI-008: GPUI web spike
 
-- Status: review
+- Status: done (human checks open)
 - Wave: 1
 - Depends on: WI-001
 - Path: `spikes/gpui-web` (a separate Cargo workspace, not a member of the root workspace)
