@@ -1463,6 +1463,7 @@ async fn slow_client_is_disconnected() {
     let mut h = harness_with(ApiConfig {
         ws_queue: 3,
         ws_resync_buffer: 10,
+        ..ApiConfig::default()
     })
     .await;
     let alice = h.user("alice", false).await;

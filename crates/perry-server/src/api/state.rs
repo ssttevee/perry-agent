@@ -25,6 +25,9 @@ pub struct ApiConfig {
     pub ws_queue: usize,
     /// Most live messages that wait for one resync.
     pub ws_resync_buffer: usize,
+    /// The workspace root inside the runner (design section 8.2). It must match the
+    /// `PERRY_WS_ROOT` of the runner. Project and worktree paths start with it.
+    pub ws_root: String,
 }
 
 impl Default for ApiConfig {
@@ -33,6 +36,7 @@ impl Default for ApiConfig {
         Self {
             ws_queue: limits.queue,
             ws_resync_buffer: limits.resync_buffer,
+            ws_root: "/ws".to_owned(),
         }
     }
 }
@@ -73,6 +77,8 @@ pub struct StateInner {
     pub runner: Arc<dyn RunnerClient>,
     pub hooks: Arc<dyn WorkspaceHooks>,
     pub hub: Hub,
+    /// The workspace root inside the runner, without a trailing `/`.
+    pub ws_root: String,
 }
 
 /// The state that all handlers share. Cloning is cheap.
@@ -105,6 +111,7 @@ impl AppState {
             db,
             runner,
             hooks,
+            ws_root: config.ws_root.trim_end_matches('/').to_owned(),
             hub: Hub::new(HubLimits {
                 queue: config.ws_queue.max(1),
                 resync_buffer: config.ws_resync_buffer.max(1),

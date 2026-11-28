@@ -56,7 +56,7 @@ pub async fn create(
     {
         return Err(ApiErr::conflict("a project with this slug exists"));
     }
-    let path = format!("/ws/projects/{}", req.slug);
+    let path = format!("{}/projects/{}", st.ws_root, req.slug);
     let default_branch = match &req.git_url {
         Some(url) => {
             let op = GitOp::Clone {

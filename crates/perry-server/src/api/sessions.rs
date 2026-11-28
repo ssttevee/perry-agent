@@ -116,7 +116,7 @@ pub async fn create(
                 .clone()
                 .or_else(|| project.default_branch.clone())
                 .unwrap_or_else(|| mapping::FALLBACK_BRANCH.to_owned());
-            let path = format!("/ws/worktrees/{}/{slug}", project.slug);
+            let path = format!("{}/worktrees/{}/{slug}", st.ws_root, project.slug);
             let branch = format!("perry/{slug}");
             st.runner
                 .git(
@@ -234,7 +234,10 @@ pub async fn create(
         )
         .await
         {
+            // The session shows the error state. The client can send the prompt again
+            // (`ensure_started` starts the session again from the error state).
             tracing::warn!(session = %session.id, code = err.code, "first prompt failed");
+            st.set_status(&session, SessionStatus::Error).await;
         }
     }
     let session = st
@@ -280,7 +283,7 @@ async fn undo_worktree(
 
 /// Make sure that the pi process runs. It stops after an idle timeout (design section 9.1).
 async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
-    if row.status != SessionStatus::Stopped {
+    if !matches!(row.status, SessionStatus::Stopped | SessionStatus::Error) {
         return Ok(row.clone());
     }
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
