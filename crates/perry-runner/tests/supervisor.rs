@@ -69,6 +69,7 @@ fn cfg() -> SupervisorConfig {
         idle_check_interval: Duration::from_millis(25),
         buffer_capacity: 1000,
         stop_grace: Duration::from_secs(2),
+        ..SupervisorConfig::default()
     }
 }
 
@@ -413,6 +414,51 @@ async fn busy_session_is_not_stopped_when_idle() {
     let status = sup.status("s1").await.unwrap();
     assert!(status.running && status.busy);
     sup.send("s1", commands::abort()).await.unwrap();
+    sup.shutdown().await;
+}
+
+#[tokio::test]
+async fn hard_idle_limit_stops_a_busy_session_without_events() {
+    let fx = Fixture::new();
+    let sup = supervisor(SupervisorConfig {
+        hard_idle_timeout: Some(Duration::from_millis(300)),
+        ..cfg()
+    });
+    sup.create_session("s1", fx.config()).await.unwrap();
+    let mut rx = sup.subscribe("s1").unwrap();
+    // "long" sends agent_start and then nothing: it never settles.
+    sup.send("s1", commands::prompt("long", None))
+        .await
+        .unwrap();
+    let stopped = wait_for_type(&mut rx, SESSION_STOPPED_EVENT).await;
+    assert_eq!(stopped.event["reason"], "idle");
+    assert!(!sup.status("s1").await.unwrap().running);
+    sup.shutdown().await;
+}
+
+#[tokio::test]
+async fn hard_idle_limit_does_not_stop_a_session_that_waits_for_a_dialog() {
+    let fx = Fixture::new();
+    let sup = supervisor(SupervisorConfig {
+        hard_idle_timeout: Some(Duration::from_millis(200)),
+        ..cfg()
+    });
+    sup.create_session("s1", fx.config()).await.unwrap();
+    let mut rx = sup.subscribe("s1").unwrap();
+    sup.send("s1", commands::prompt("ui", None)).await.unwrap();
+    wait_for_type(&mut rx, "extension_ui_request").await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(sup.status("s1").await.unwrap().running);
+    sup.shutdown().await;
+}
+
+#[tokio::test]
+async fn status_has_the_pi_session_id() {
+    let fx = Fixture::new();
+    let sup = supervisor(cfg());
+    sup.create_session("s1", fx.config()).await.unwrap();
+    let status = sup.status("s1").await.unwrap();
+    assert_eq!(status.pi_session_id.as_deref(), Some("fake"));
     sup.shutdown().await;
 }
 
