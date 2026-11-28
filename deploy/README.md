@@ -58,6 +58,8 @@ Names that end in `.localhost` resolve to the loopback address in current browse
 
 Containers on the stack network cannot use the loopback rule. Caddy has the network aliases `perry.localhost` and `auth.perry.localhost`, so the server reaches Authelia with the same name and port as the browser. Because of this, Caddy listens on the same port inside the network as the host publishes (`PERRY_HTTPS_PORT`). The default is 8443.
 
+`setup.sh` refuses to write into a directory that it did not make. It also refuses a `PERRY_GEN_DIR` inside the repository (except the default), because the Docker build context would then contain the secrets.
+
 Settings for `setup.sh` (environment variables): `PERRY_DOMAIN`, `PERRY_HTTPS_PORT`, `PERRY_NETWORK`, `PERRY_PROJECT`, `PERRY_RUNNER_IMAGE`, `PERRY_SERVER_IMAGE`, `AUTHELIA_IMAGE`, `CADDY_IMAGE`. Read the header of the script.
 
 ### Stop and remove

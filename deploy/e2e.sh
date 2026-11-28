@@ -98,6 +98,7 @@ header() { # name -> value of a response header (case-insensitive)
 }
 
 WS_IDS=()
+NET_OWNED=0
 cleanup() {
     local code=$?
     trap - EXIT INT TERM
@@ -117,7 +118,8 @@ cleanup() {
         done
         # Sweep: runner containers on the network of this run, and volumes of their workspaces.
         local c
-        for c in $(docker ps -aq --filter "network=$NET" --filter label=perry.workspace); do
+        # Only when this run made the network (NET_OWNED), so a name clash cannot hit another stack.
+        for c in $([ "$NET_OWNED" = "1" ] && docker ps -aq --filter "network=$NET" --filter label=perry.workspace); do
             id="$(docker inspect -f '{{index .Config.Labels "perry.workspace"}}' "$c" 2>/dev/null)"
             [ -n "$id" ] && WS_IDS+=("$id")
             docker rm -f -v "$c" >/dev/null 2>&1
@@ -129,7 +131,7 @@ cleanup() {
         done
         "${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1
     fi
-    docker network rm "$NET" >/dev/null 2>&1
+    if [ "$NET_OWNED" = "1" ]; then docker network rm "$NET" >/dev/null 2>&1; fi
     docker rmi -f "$SERVER_IMG" "$RUNNER_IMG" >/dev/null 2>&1
     if [ "$BUILT_BASE" = "1" ]; then docker rmi -f "$RUNNER_BASE_IMG" >/dev/null 2>&1; fi
     rm -rf "$WORK"
@@ -139,7 +141,10 @@ cleanup() {
     leaks+="$(docker ps -aq --filter "network=$NET" || true)"
     leaks+="$(docker volume ls -q | grep -E "perry-$SUF|^$PROJECT" || true)"
     for id in "${WS_IDS[@]:-}"; do
-        [ -n "$id" ] && leaks+="$(docker volume ls -q --filter "label=perry.workspace=$id")"
+        [ -n "$id" ] || continue
+        leaks+="$(docker volume ls -q --filter "label=perry.workspace=$id")"
+        leaks+="$(docker ps -aq --filter "name=^perry-ws-$id\$")"
+        leaks+="$(docker volume ls -q --filter "name=^perry-ws-$id-")"
     done
     leaks+="$(docker network ls --format '{{.Name}}' | grep -E "perry-$SUF" || true)"
     leaks+="$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E "perry-$SUF" || true)"
@@ -156,11 +161,15 @@ cleanup() {
     fi
     exit "$code"
 }
-trap cleanup EXIT INT TERM
+# A signal ends the script with a non-zero status. The EXIT trap runs the clean-up.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 for tool in docker curl openssl python3; do
     command -v "$tool" >/dev/null || fail "$tool is needed"
 done
+if docker network inspect "$NET" >/dev/null 2>&1; then fail "the network $NET exists already"; fi
 mkdir -p "$WORK"
 echo "run $SUF: project $PROJECT, network $NET, URL $BASE_URL"
 
@@ -185,6 +194,7 @@ BOB_PW="$(awk '$1=="bob"{print $2}' "$GEN/passwords.txt")"
 
 # ---- 3. Start ----
 step "start the stack"
+NET_OWNED=1   # compose makes the network now. The clean-up may remove it.
 "${COMPOSE[@]}" up -d --wait --wait-timeout 180
 check "Authelia metadata through Caddy" \
     "${CURL_BASE[@]}" -fo /dev/null "$AUTH_URL/.well-known/openid-configuration"

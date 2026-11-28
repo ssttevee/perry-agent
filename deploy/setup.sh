@@ -41,7 +41,7 @@ AUTH_URL="https://$AUTH_HOST$suffix"
 
 log() { echo "setup: $*" >&2; }
 
-if [ -e "$GEN/compose.env" ] && [ "$force" -ne 1 ]; then
+if [ -e "${GEN}/compose.env" ] && [ "$force" -ne 1 ]; then
     log "$GEN exists. Use --force to make new files."
     exit 0
 fi
@@ -49,9 +49,26 @@ fi
 command -v openssl >/dev/null || { echo "openssl is needed" >&2; exit 1; }
 command -v docker >/dev/null || { echo "docker is needed" >&2; exit 1; }
 
+# Safety checks for the output directory.
+# 1. Keep secrets out of the Docker build context: refuse a directory in the repository
+#    unless git and Docker ignore it (the default and the e2e scratch directories).
+ROOT="$(cd "$HERE/.." && pwd)"
+mkdir -p "$(dirname "$GEN")"
+GEN="$(cd "$(dirname "$GEN")" && pwd)/$(basename "$GEN")"
+case "$GEN/" in
+    "$HERE/.generated/"*|"$HERE/.e2e-"*) ;;
+    "$ROOT/"*) echo "PERRY_GEN_DIR must be outside the repository (or deploy/.generated): $GEN" >&2; exit 1;;
+esac
+# 2. Never delete a directory that this script did not make.
+if [ -e "$GEN" ] && [ -n "$(ls -A "$GEN")" ] && [ ! -e "$GEN/.perry-generated" ]; then
+    echo "$GEN exists, is not empty and was not made by setup.sh. Use another directory." >&2
+    exit 1
+fi
+
 rm -rf "$GEN"
 umask 077
 mkdir -p "$GEN/tls" "$GEN/authelia"
+: > "$GEN/.perry-generated"
 
 rand() { openssl rand -hex "$1"; }
 
@@ -80,12 +97,16 @@ openssl x509 -req -in "$GEN/tls/tls.csr" -CA "$GEN/tls/ca.crt" -CAkey "$GEN/tls/
     -CAcreateserial -sha256 -days 30 -extfile "$GEN/tls/ext.cnf" -out "$GEN/tls/tls.crt" 2>/dev/null
 rm -f "$GEN/tls/tls.csr" "$GEN/tls/ext.cnf" "$GEN/tls/ca.srl"
 chmod 0644 "$GEN/tls/ca.crt" "$GEN/tls/tls.crt"
-chmod 0644 "$GEN/tls/tls.key" # Caddy runs as root in its image. Keep the directory private.
+# tls.key stays mode 0600. Caddy runs as root in its container and can read it.
 
 # --- Hashes and the signing key (Authelia image) ---
 authelia() { docker run --rm "$AUTHELIA_IMAGE" authelia "$@"; }
-hash_of() { # kind password
-    authelia crypto hash generate "$1" ${3:-} --password "$2" | sed -n 's/^Digest: //p'
+# The password goes to the container through the environment, not through the arguments
+# of `docker run`. (Authelia has no stdin or file input for this command.)
+hash_of() { # kind password [extra options]
+    PERRY_HASH_PW="$2" docker run --rm -e PERRY_HASH_PW --entrypoint sh "$AUTHELIA_IMAGE" -c \
+        "authelia crypto hash generate $1 ${3:-} --password \"\$PERRY_HASH_PW\"" \
+        | sed -n 's/^Digest: //p'
 }
 log "make password hashes with $AUTHELIA_IMAGE"
 alice_hash="$(hash_of argon2 "$alice_pw")"
