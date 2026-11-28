@@ -48,7 +48,7 @@ Create, start, stop and remove the runner container of each workspace with `boll
 - Env for the runner: `PERRY_RUNNER_TOKEN`, `PERRY_RUNNER_LISTEN=0.0.0.0:7070`, `PERRY_WORKSPACE_ID`. WI-012 must read these names (or tell us the names it uses).
 - `DockerConfig` has new fields: `runner_port`, `health_timeout_secs`, `health_interval_ms`, `idle_timeout_secs` (default off).
 - Small change outside `docker`: the doc comment of `Workspace.runner_state` in `db/models.rs`. `Cargo.lock` changed (new dependencies: `async-trait`, `bollard`, `tracing`; tokio features `sync`, `time`, `net`).
-- Tests: 44 unit tests with a fake Docker and a fake health check (spec, token, concurrency, reconcile cases, idle, errors, foreign resources). One `#[ignore]` live test (`docker::live_tests`).
+- Tests: 45 unit tests with a fake Docker and a fake health check (spec, token, concurrency, reconcile cases, idle, errors, foreign resources). One `#[ignore]` live test (`docker::live_tests`).
 - Result: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test -p perry-server` pass (65 passed, 1 ignored). The live test passes on Docker Desktop 29.8.2 with `perry-runner:dev` (stub mode). It left no container, volume or network.
 
 ### Code review (Codex `gpt-6.1-terra`) and result
