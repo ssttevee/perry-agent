@@ -46,6 +46,7 @@ pub fn redact(text: &str) -> String {
 fn git_error(e: perry_git::Error) -> OpError {
     let code = match &e {
         perry_git::Error::InvalidInput(_) => "invalid_input",
+        perry_git::Error::BaseNotCommit { .. } => "base_not_commit",
         _ => "git_failed",
     };
     // Log the kind only. The text can hold a URL.

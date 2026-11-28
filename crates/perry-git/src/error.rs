@@ -22,6 +22,16 @@ pub enum Error {
         /// The trimmed standard error text.
         stderr: String,
     },
+    /// The base of a new worktree does not name a commit.
+    ///
+    /// The user can fix this. A repository without commits is the usual cause.
+    #[error(
+        "base {base:?} does not name a commit; make a first commit in the project or choose another base branch"
+    )]
+    BaseNotCommit {
+        /// The base that the caller gave.
+        base: String,
+    },
     /// The caller gave a value that is not safe or not valid.
     #[error("invalid input: {0}")]
     InvalidInput(String),

@@ -56,10 +56,12 @@ impl Git {
         }
     }
 
-    /// Create an empty repository at `path`.
+    /// Create a repository at `path` with one empty first commit.
     ///
     /// Use `initial_branch` to name the first branch. Git picks the name if
-    /// it is `None`.
+    /// it is `None`. The first commit gives the branch a base commit, so a
+    /// worktree can start from it. The author is `Perry <perry@localhost>`.
+    /// The function does not change the git configuration.
     pub async fn init_project(&self, path: &Path, initial_branch: Option<&str>) -> Result<()> {
         tokio::fs::create_dir_all(path).await.map_err(Error::Io)?;
         match initial_branch {
@@ -72,6 +74,24 @@ impl Git {
                 self.run(None, args!["init", "-q", path]).await?;
             }
         }
+        self.run(
+            Some(path),
+            args![
+                "-c",
+                "user.name=Perry",
+                "-c",
+                "user.email=perry@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "--no-verify",
+                "-m",
+                "Initial commit",
+            ],
+        )
+        .await?;
         Ok(())
     }
 }
