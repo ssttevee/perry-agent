@@ -1118,10 +1118,14 @@ async fn project_and_schedule_crud() {
     let (st, _) = h
         .post(&alice, &format!("/schedules/{sched}/run"), json!({}))
         .await;
-    assert_eq!(st, StatusCode::NOT_IMPLEMENTED);
+    // This schedule has no project. The run starts and fails. The scheduler tests cover
+    // runs with a project.
+    assert_eq!(st, StatusCode::CONFLICT);
     let (st, v) = h.get(&alice, &format!("/schedules/{sched}/runs")).await;
     assert_eq!(st, StatusCode::OK);
-    assert!(v["items"].as_array().unwrap().is_empty());
+    let runs = v["items"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["outcome"], "failed");
     let (st, _) = h.delete(&alice, &format!("/schedules/{sched}")).await;
     assert_eq!(st, StatusCode::OK);
     let (st, _) = h.get(&alice, &format!("/schedules/{sched}")).await;

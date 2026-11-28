@@ -279,6 +279,13 @@ pub struct SchedulePlanCommit {
     pub skipped: Vec<String>,
 }
 
+/// The runs that [`Db::commit_schedule_plan`](super::Db::commit_schedule_plan) created.
+#[derive(Debug, Clone)]
+pub struct PlanCommitted {
+    pub started: Vec<ScheduleRun>,
+    pub skipped: Vec<ScheduleRun>,
+}
+
 /// Input to create a schedule.
 #[derive(Debug, Clone)]
 pub struct NewSchedule {

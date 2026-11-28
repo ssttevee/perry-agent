@@ -27,6 +27,9 @@ pub struct ServerConfig {
     /// Docker and runner settings (WI-013).
     #[serde(default)]
     pub docker: crate::docker::DockerConfig,
+    /// Scheduler settings (WI-016).
+    #[serde(default)]
+    pub scheduler: crate::scheduler::SchedulerConfig,
 }
 
 fn default_listen() -> SocketAddr {

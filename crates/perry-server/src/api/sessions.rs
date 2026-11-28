@@ -201,7 +201,7 @@ pub(crate) async fn create_session_core(
             match created {
                 Ok(row) => worktree = Some(row),
                 Err(err) => {
-                    remove_worktree_best_effort(&st, ws, project, &path, &branch, &base_branch)
+                    remove_worktree_best_effort(st, ws, project, &path, &branch, &base_branch)
                         .await;
                     return Err(err.into());
                 }
@@ -226,7 +226,7 @@ pub(crate) async fn create_session_core(
     {
         Ok(row) => row,
         Err(err) => {
-            undo_worktree(&st, ws, project, worktree.as_ref()).await;
+            undo_worktree(st, ws, project, worktree.as_ref()).await;
             return Err(err.into());
         }
     };
@@ -252,7 +252,7 @@ pub(crate) async fn create_session_core(
             if let Err(e) = st.db.delete_session(&session.id).await {
                 tracing::error!(%e, session = %session.id, "cannot roll back a session");
             }
-            undo_worktree(&st, ws, project, worktree.as_ref()).await;
+            undo_worktree(st, ws, project, worktree.as_ref()).await;
             return Err(err.into());
         }
     };
@@ -277,7 +277,7 @@ pub(crate) async fn create_session_core(
             if let Err(e) = st.db.delete_session(&session.id).await {
                 tracing::error!(%e, session = %session.id, "cannot roll back a session");
             }
-            undo_worktree(&st, ws, project, worktree.as_ref()).await;
+            undo_worktree(st, ws, project, worktree.as_ref()).await;
             return Err(err.into());
         }
     };

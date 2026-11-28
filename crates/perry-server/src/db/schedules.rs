@@ -4,8 +4,8 @@ use sqlx::QueryBuilder;
 
 use super::error::{DbError, Result};
 use super::models::{
-    NewSchedule, Schedule, ScheduleFilter, SchedulePlanCommit, ScheduleRun, UpdateSchedule,
-    UpdateScheduleRun,
+    NewSchedule, PlanCommitted, Schedule, ScheduleFilter, SchedulePlanCommit, ScheduleRun,
+    UpdateSchedule, UpdateScheduleRun,
 };
 use super::{Db, new_id, now};
 
@@ -363,12 +363,12 @@ impl Db {
     /// the expected values. On a mismatch it changes nothing and returns `None`. Otherwise it
     /// stores the new plan, bumps `revision`, creates one open run for each entry of `starts`
     /// and one finished run (outcome `skipped`) for each entry of `skipped`. It returns the
-    /// open runs in the order of `starts`.
+    /// new runs (`started` in the order of `starts`).
     pub async fn commit_schedule_plan(
         &self,
         schedule_id: &str,
         c: SchedulePlanCommit,
-    ) -> Result<Option<Vec<ScheduleRun>>> {
+    ) -> Result<Option<PlanCommitted>> {
         let mut tx = self.pool.begin().await?;
         let done = sqlx::query(
             "UPDATE schedules SET next_run_at = ?, queued_at = ?, revision = revision + 1
@@ -389,17 +389,19 @@ impl Db {
             return Ok(None);
         }
         let finished = now();
+        let mut skipped = Vec::with_capacity(c.skipped.len());
         for planned_at in &c.skipped {
-            sqlx::query(
+            let run = sqlx::query_as(
                 "INSERT INTO schedule_runs (id, schedule_id, planned_at, finished_at, outcome)
-                 VALUES (?, ?, ?, ?, 'skipped')",
+                 VALUES (?, ?, ?, ?, 'skipped') RETURNING *",
             )
             .bind(new_id())
             .bind(schedule_id)
             .bind(planned_at)
             .bind(&finished)
-            .execute(&mut *tx)
+            .fetch_one(&mut *tx)
             .await?;
+            skipped.push(run);
         }
         let mut runs = Vec::with_capacity(c.starts.len());
         for planned_at in &c.starts {
@@ -415,7 +417,10 @@ impl Db {
             runs.push(run);
         }
         tx.commit().await?;
-        Ok(Some(runs))
+        Ok(Some(PlanCommitted {
+            started: runs,
+            skipped,
+        }))
     }
 
     /// Create a manual run ("run now") in one transaction.
