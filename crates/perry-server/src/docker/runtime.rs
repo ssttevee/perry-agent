@@ -20,9 +20,9 @@ use crate::db::{Db, DbError, SecretScope, UpdateWorkspace, Workspace, WorkspaceF
 /// the secrets API (WI-018) must not let users read or write it.
 pub const RUNNER_TOKEN_SECRET: &str = "perry.runner_token";
 
-const LABEL_MANAGED: &str = "perry.managed";
-const LABEL_WORKSPACE: &str = "perry.workspace";
-const LABEL_KIND: &str = "perry.kind";
+pub(super) const LABEL_MANAGED: &str = "perry.managed";
+pub(super) const LABEL_WORKSPACE: &str = "perry.workspace";
+pub(super) const LABEL_KIND: &str = "perry.kind";
 
 /// The name of the container and the network alias of a workspace runner.
 pub fn container_name(workspace_id: &str) -> String {
@@ -825,7 +825,7 @@ impl WorkspaceRuntime {
     }
 }
 
-fn managed_labels() -> Labels {
+pub(super) fn managed_labels() -> Labels {
     Labels::from([(LABEL_MANAGED.to_owned(), "true".to_owned())])
 }
 
@@ -843,7 +843,7 @@ fn is_known(labels: &Labels, known: &std::collections::HashSet<&str>) -> bool {
         .is_some_and(|id| known.contains(id.as_str()))
 }
 
-fn ignore_not_found(r: Result<(), DockerError>) -> Result<(), RuntimeError> {
+pub(super) fn ignore_not_found(r: Result<(), DockerError>) -> Result<(), RuntimeError> {
     match r {
         Ok(()) | Err(DockerError::NotFound) => Ok(()),
         Err(e) => Err(e.into()),

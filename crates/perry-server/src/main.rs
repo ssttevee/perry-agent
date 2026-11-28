@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use perry_server::app::{self, AppDeps};
 use perry_server::config::ServerConfig;
 use perry_server::db::{Db, SecretsKey};
@@ -19,6 +19,20 @@ struct Cli {
     /// Path of the TOML config file.
     #[arg(long)]
     config: PathBuf,
+    /// Without a command, the server starts.
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// List the Docker containers and volumes of Perry that have no workspace in the
+    /// database. Remove them with `--apply`. Stop the server first.
+    CleanupOrphans {
+        /// Remove the orphans. Without this flag the command only lists them.
+        #[arg(long)]
+        apply: bool,
+    },
 }
 
 /// Read the secrets key: 64 hex characters, or exactly 32 raw bytes.
@@ -57,6 +71,53 @@ async fn shutdown_signal() {
     }
 }
 
+/// The `cleanup-orphans` command.
+async fn cleanup_orphans(config: &ServerConfig, apply: bool) -> anyhow::Result<()> {
+    use perry_server::docker::{BollardDocker, CleanupOutcome, ResourceKind};
+
+    // An empty new database would make every resource look like an orphan. So the database
+    // must exist already.
+    let db_path = config.data_dir.join("perry.db");
+    if !db_path.is_file() {
+        bail!(
+            "{} does not exist. Use the config file of the server that made the resources.",
+            db_path.display()
+        );
+    }
+    let key = read_key(&config.secrets_key_file)?;
+    let db = Db::open(db_path, key)
+        .await
+        .context("cannot open the database")?;
+    let docker = BollardDocker::connect_local().context("cannot set up Docker")?;
+    let report = perry_server::docker::cleanup_orphans(&db, &docker, apply)
+        .await
+        .context("clean-up failed")?;
+    if report.items.is_empty() {
+        println!("No orphan resources.");
+        return Ok(());
+    }
+    for item in &report.items {
+        let kind = match item.kind {
+            ResourceKind::Container => "container",
+            ResourceKind::Volume => "volume",
+        };
+        let state = match &item.outcome {
+            CleanupOutcome::Found => "orphan".to_owned(),
+            CleanupOutcome::Removed => "removed".to_owned(),
+            CleanupOutcome::Skipped(why) => format!("skipped ({why})"),
+            CleanupOutcome::Failed(why) => format!("FAILED ({why})"),
+        };
+        println!("{kind:9} {} {state}", item.name);
+    }
+    if !apply && !report.with(|o| *o == CleanupOutcome::Found).is_empty() {
+        println!("This was a dry run. Use --apply to remove the orphans.");
+    }
+    if report.has_failures() {
+        bail!("some resources were not removed");
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -69,6 +130,10 @@ async fn main() -> anyhow::Result<()> {
     let text = std::fs::read_to_string(&cli.config)
         .with_context(|| format!("cannot read {}", cli.config.display()))?;
     let config: ServerConfig = toml::from_str(&text).context("invalid config file")?;
+
+    if let Some(Command::CleanupOrphans { apply }) = cli.command {
+        return cleanup_orphans(&config, apply).await;
+    }
 
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("cannot create {}", config.data_dir.display()))?;
@@ -111,4 +176,37 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("perry-server stops");
     app.shutdown().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_starts_without_a_command() {
+        let cli = Cli::try_parse_from(["perry-server", "--config", "c.toml"]).unwrap();
+        assert!(cli.command.is_none());
+    }
+
+    #[test]
+    fn cleanup_is_a_dry_run_by_default() {
+        let cli =
+            Cli::try_parse_from(["perry-server", "--config", "c.toml", "cleanup-orphans"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::CleanupOrphans { apply: false })
+        ));
+        let cli = Cli::try_parse_from([
+            "perry-server",
+            "--config",
+            "c.toml",
+            "cleanup-orphans",
+            "--apply",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::CleanupOrphans { apply: true })
+        ));
+    }
 }
