@@ -2236,6 +2236,8 @@ dependencies = [
  "clap",
  "futures-util",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "openidconnect",
  "perry-protocol",
  "perry-scheduler",

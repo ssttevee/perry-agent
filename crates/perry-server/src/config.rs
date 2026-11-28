@@ -27,6 +27,9 @@ pub struct ServerConfig {
     /// Docker and runner settings (WI-013).
     #[serde(default)]
     pub docker: crate::docker::DockerConfig,
+    /// Workspace port proxy settings (WI-019). The proxy is off without `base_domain`.
+    #[serde(default)]
+    pub proxy: crate::proxy::ProxyConfig,
 }
 
 fn default_listen() -> SocketAddr {
