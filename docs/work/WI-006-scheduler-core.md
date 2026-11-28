@@ -1,10 +1,10 @@
 # WI-006: Scheduler core
 
-- Status: todo
+- Status: in-progress
 - Wave: 1
 - Depends on: WI-001
 - Path: `crates/perry-scheduler`
-- Branch: –
+- Branch: `ssttevee/scheduler-core`
 
 ## Goal
 
