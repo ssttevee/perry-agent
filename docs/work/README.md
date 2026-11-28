@@ -21,7 +21,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-001](WI-001-workspace-scaffold.md) | Cargo workspace scaffold | 0 | – | done |
 | [WI-002](WI-002-protocol-v0.md) | Protocol types v0 | 1 | 001 | todo |
 | [WI-003](WI-003-runner-pi-backend.md) | Runner: pi backend and event buffer | 1 | 001 | todo |
-| [WI-004](WI-004-git-worktrees.md) | Git worktree library | 1 | 001 | todo |
+| [WI-004](WI-004-git-worktrees.md) | Git worktree library | 1 | 001 | done |
 | [WI-005](WI-005-config-layers.md) | Config layer generator | 1 | 001 | todo |
 | [WI-006](WI-006-scheduler-core.md) | Scheduler core | 1 | 001 | todo |
 | [WI-007](WI-007-runner-image.md) | Runner container image (DinD) | 1 | 001 | todo |
