@@ -45,4 +45,17 @@ The app signs in through OIDC only. It does not send the dev header. Use the sta
 2. Start the app with the local CA: `SSL_CERT_FILE=../deploy/.generated/tls/ca.crt PERRY_DATA_DIR=/tmp/perry-real cargo run -p perry-desktop`.
 3. Add the server URL with "Add server", and press "Sign in". The app opens the system browser for the sign-in.
 
+## macOS app bundle for GUI checks
+
+`cargo run` starts a bare binary. Launch Services does not know it, so tools that open or find apps by name (Finder, `open -a`, computer-use agents) cannot use it. Make a bundle:
+
+```
+ui/scripts/macos-dev-app.sh            # debug build; add --release for a release build
+open -a "Perry Dev"
+```
+
+The script builds `perry-desktop`, makes `~/Applications/Perry Dev.app` (bundle id `dev.perry.desktop.dev`) and registers it. An app that Launch Services opens does not get the shell environment, so the script writes the settings into the bundle: the data directory (default `~/Library/Application Support/Perry Dev`), in-memory tokens, and the local CA of `deploy/.generated` if it exists. The log is `desktop.log` in the data directory. Run the script again after a code change. The header of the script lists the settings.
+
+## TLS
+
 The app trusts the built-in public roots and the OS roots. `SSL_CERT_FILE` replaces the OS roots with the file. You can also add the CA to the OS trust store and omit `SSL_CERT_FILE`.
