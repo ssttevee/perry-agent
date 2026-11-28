@@ -6,8 +6,8 @@
 //!
 //! DST rules (these follow the `croner` crate, and the tests check them):
 //!
-//! - A local time that does not exist (spring forward) does not run on that day.
-//!   The next day runs as normal.
+//! - A local time that does not exist (spring forward) runs at the first valid time after
+//!   the gap. For example, `30 2 * * *` in New York runs at 03:00 on the change day.
 //! - A local time that happens twice (fall back) runs once, at the first instant.
 
 use chrono::{DateTime, Utc};
