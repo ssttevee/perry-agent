@@ -79,6 +79,16 @@ pub fn copy_text(selection: &Selection, blocks: &[String]) -> String {
     parts.join("\n\n")
 }
 
+/// Does the selection still cover the same text after the blocks changed? A block may grow at
+/// the end (a stream). Other changes move the selection to other text.
+pub fn selection_survives(old: &[String], new: &[String], selection: &Selection) -> bool {
+    let (a, b) = selection.ordered();
+    (a.block..=b.block).all(|ix| match (old.get(ix), new.get(ix)) {
+        (Some(o), Some(n)) => n.starts_with(o.as_str()),
+        _ => false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +112,22 @@ mod tests {
         assert_eq!(a.range_in_block(0, 10), None);
         assert_eq!(a.range_in_block(2, 10), None);
         assert!(Selection::caret(p(0, 3)).range_in_block(0, 10).is_none());
+    }
+
+    #[test]
+    fn a_selection_survives_growth_but_not_a_shift() {
+        let old = vec!["a".to_owned(), "b".to_owned()];
+        let sel = Selection {
+            anchor: p(1, 0),
+            head: p(1, 1),
+        };
+        let grown = vec!["a".to_owned(), "bc".to_owned(), "d".to_owned()];
+        assert!(selection_survives(&old, &grown, &sel));
+        // A new block before the selection moves the text.
+        let shifted = vec!["a".to_owned(), "x".to_owned(), "b".to_owned()];
+        assert!(!selection_survives(&old, &shifted, &sel));
+        // The blocks are gone.
+        assert!(!selection_survives(&old, &old[..1], &sel));
     }
 
     #[test]

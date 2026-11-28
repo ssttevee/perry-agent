@@ -41,9 +41,30 @@ pub fn can_send(text: &str) -> bool {
     !text.trim().is_empty()
 }
 
+/// The message for a prompt that failed. A network error can mean that the server got the
+/// prompt, so the user must check the session before a second try.
+pub fn send_failure(error: &perry_client_core::Error) -> String {
+    use perry_client_core::Error;
+    match error {
+        Error::Network(_) | Error::Decode(_) => format!(
+            "The result is not known ({error}). The server may have the prompt. \
+             Check the session before you send it again."
+        ),
+        _ => format!("The prompt was not sent: {error}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_network_error_warns_about_a_second_try() {
+        let net = send_failure(&perry_client_core::Error::Network("reset".into()));
+        assert!(net.contains("not known") && net.contains("before you send it again"));
+        let api = send_failure(&perry_client_core::Error::Unauthorized);
+        assert!(api.starts_with("The prompt was not sent"));
+    }
 
     #[test]
     fn behaviors_follow_the_run_state() {

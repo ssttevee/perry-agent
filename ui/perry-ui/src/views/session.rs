@@ -3,7 +3,7 @@
 use crate::model::dialog::{self, DialogKind, UiDialog};
 use crate::model::markdown::{self, SpanStyle};
 use crate::model::prompt;
-use crate::model::selection::copy_text;
+use crate::model::selection::{copy_text, selection_survives};
 use crate::model::snapshot::{session_title, status_label};
 use crate::model::transcript::{MarkdownCache, Row, ToolState, Transcript, diff};
 use crate::theme::{CODE_FONT, theme};
@@ -173,6 +173,17 @@ impl SessionPane {
             self.list_state
                 .splice(d.start..d.start + d.removed, d.inserted);
         }
+        // Block numbers can move when the markdown of a streamed message changes. Keep the
+        // selection only if the text under it is the same, or only grew at the end.
+        let sel = self.selection.read(cx).selection;
+        if let Some(sel) = sel
+            && !selection_survives(&self.transcript.blocks, &new.blocks, &sel)
+        {
+            self.selection.update(cx, |m, _| {
+                m.selection = None;
+                m.dragging = false;
+            });
+        }
         self.transcript = new;
         cx.notify();
     }
@@ -226,12 +237,15 @@ impl SessionPane {
                 match result {
                     Ok(()) => {
                         let input = this.input.clone();
-                        input.update(cx, |i, cx| i.set_text("", window, cx));
+                        // Keep a new draft that the user typed while the request ran.
+                        if input.read(cx).text() == text {
+                            input.update(cx, |i, cx| i.set_text("", window, cx));
+                        }
                         // Follow the new messages after the user sends.
                         this.list_state.set_follow_mode(FollowMode::Tail);
                     }
-                    // Keep the text. The user can send it again.
-                    Err(e) => this.error = Some(format!("The prompt was not sent: {e}")),
+                    // Keep the text. The user decides about a second try.
+                    Err(e) => this.error = Some(prompt::send_failure(&e)),
                 }
                 cx.notify();
             });
