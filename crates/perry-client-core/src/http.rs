@@ -3,7 +3,7 @@
 use crate::error::{Error, Result};
 use perry_protocol::rest::{
     ApiError, CreateSessionRequest, Empty, EntriesQuery, EntriesResponse, List, PromptRequest,
-    UiResponseRequest, VersionResponse,
+    SetModelRequest, UiResponseRequest, UpdateSessionRequest, VersionResponse,
 };
 use perry_protocol::{Project, ProjectId, Session, SessionId, Workspace, WorkspaceId};
 use reqwest::{Method, RequestBuilder, StatusCode};
@@ -139,6 +139,33 @@ impl Api {
             .post(&format!("/sessions/{session}/prompt"), request)
             .await?;
         Ok(())
+    }
+
+    pub async fn abort(&self, session: SessionId) -> Result<()> {
+        let _: Empty = self
+            .post(&format!("/sessions/{session}/abort"), &Empty {})
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_model(
+        &self,
+        session: SessionId,
+        request: &SetModelRequest,
+    ) -> Result<Session> {
+        self.post(&format!("/sessions/{session}/model"), request)
+            .await
+    }
+
+    pub async fn update_session(
+        &self,
+        session: SessionId,
+        request: &UpdateSessionRequest,
+    ) -> Result<Session> {
+        let rb = self
+            .request(Method::PATCH, &format!("/sessions/{session}"))
+            .json(request);
+        self.send(rb).await
     }
 
     pub async fn ui_response(&self, session: SessionId, request: &UiResponseRequest) -> Result<()> {

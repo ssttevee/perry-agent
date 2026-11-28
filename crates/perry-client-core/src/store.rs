@@ -14,7 +14,8 @@ use crate::ids::{ServerId, SessionKey};
 use crate::session::{SessionView, SyncStatus};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use perry_protocol::rest::{
-    CreateSessionRequest, ImageInput, PromptRequest, UiResponse, UiResponseRequest,
+    CreateSessionRequest, ImageInput, PromptRequest, SetModelRequest, UiResponse,
+    UiResponseRequest, UpdateSessionRequest,
 };
 use perry_protocol::{
     Project, ProjectId, PromptBehavior, Session, SessionId, SessionStatus, Workspace, WorkspaceId,
@@ -627,6 +628,65 @@ impl ClientStore {
         let api = self.inner.require_api(server)?;
         let session = api.create_session(project, &request).await?;
         self.inner.upsert_session(server, session.clone());
+        Ok(session)
+    }
+
+    /// Abort the current agent run of a session.
+    pub async fn abort_session(&self, key: SessionKey) -> Result<()> {
+        self.inner.require_api(key.server)?.abort(key.id).await
+    }
+
+    /// Set the model (and the thinking level) of a session. The list gets the new session state.
+    pub async fn set_model(
+        &self,
+        key: SessionKey,
+        provider: &str,
+        model_id: &str,
+        thinking: Option<String>,
+    ) -> Result<Session> {
+        let api = self.inner.require_api(key.server)?;
+        let request = SetModelRequest {
+            provider: provider.to_owned(),
+            model_id: model_id.to_owned(),
+            thinking,
+        };
+        let session = api.set_model(key.id, &request).await?;
+        self.inner.upsert_session(key.server, session.clone());
+        Ok(session)
+    }
+
+    /// Change the title of a session. An empty title clears it.
+    pub async fn rename_session(&self, key: SessionKey, title: &str) -> Result<Session> {
+        self.update_session(
+            key,
+            UpdateSessionRequest {
+                title: Some(title.to_owned()),
+                archived: None,
+            },
+        )
+        .await
+    }
+
+    /// Archive a session, or restore it with `archived = false`.
+    pub async fn archive_session(&self, key: SessionKey, archived: bool) -> Result<Session> {
+        self.update_session(
+            key,
+            UpdateSessionRequest {
+                title: None,
+                archived: Some(archived),
+            },
+        )
+        .await
+    }
+
+    async fn update_session(
+        &self,
+        key: SessionKey,
+        request: UpdateSessionRequest,
+    ) -> Result<Session> {
+        let api = self.inner.require_api(key.server)?;
+        let session = api.update_session(key.id, &request).await?;
+        self.inner.upsert_session(key.server, session.clone());
         Ok(session)
     }
 

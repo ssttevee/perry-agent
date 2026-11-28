@@ -1,0 +1,175 @@
+//! Headless render tests. They run the real views on the GPUI test platform, with a store
+//! that has cached data and no reachable server. They check that layout and paint do not
+//! panic, and that the views show the cached sessions.
+
+use super::app::PerryApp;
+use super::dialogs::{AddServerDialog, ModelDialog, NewSessionDialog, RenameDialog};
+use super::store_model::StoreModel;
+use crate::host::{Host, HostGlobal};
+use crate::model::selection::{Pos, Selection};
+use crate::model::testutil::{project, session, workspace};
+use crate::model::transcript::Row;
+use crate::theme::Theme;
+use futures::future::LocalBoxFuture;
+use gpui::{AppContext as _, TestAppContext, VisualTestContext};
+use perry_client_core::{
+    Cache, ClientStore, MemoryCache, MemoryCredentials, Options, ServerId, SessionKey,
+};
+use serde_json::json;
+use std::rc::Rc;
+use std::sync::Arc;
+
+struct NoHost;
+
+impl Host for NoHost {
+    fn sign_in(
+        &self,
+        _: ClientStore,
+        _: ServerId,
+    ) -> LocalBoxFuture<'static, perry_client_core::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn open_url(&self, _: &str) {}
+}
+
+fn cached_store() -> (ClientStore, SessionKey) {
+    let cache = Arc::new(MemoryCache::new());
+    // Nothing listens on port 1, so the store stays offline and shows the cache.
+    let server = cache.add_server("Offline", "http://127.0.0.1:1").unwrap();
+    cache
+        .replace_workspaces(server.id, &[workspace(1, "team")])
+        .unwrap();
+    cache
+        .replace_projects(
+            server.id,
+            project(1, 1, "api").workspace_id,
+            &[project(1, 1, "api")],
+        )
+        .unwrap();
+    let s = session(10, 1, 1, "running", "2026-03-01T00:00:00Z");
+    cache
+        .replace_sessions(server.id, s.workspace_id, std::slice::from_ref(&s))
+        .unwrap();
+    let entries = vec![
+        json!({"role": "user", "text": "Please fix it", "timestamp": 1.0}),
+        json!({"role": "assistant", "model": "m", "stop_reason": "stop", "timestamp": 2.0,
+               "blocks": [
+                   {"kind": "text", "text": "# Plan\n\nRun `cargo test` and read **this**.\n\n- one\n- two\n\n```rust\nfn main() {}\n```"},
+                   {"kind": "tool_call", "id": "c1", "name": "bash", "arguments": {"command": "ls"}}]}),
+        json!({"role": "tool_result", "tool_call_id": "c1", "tool_name": "bash",
+               "text": "file.txt", "is_error": false, "timestamp": 3.0}),
+    ];
+    cache.save_entries(server.id, s.id, &entries).unwrap();
+    let store = ClientStore::new(
+        cache,
+        Arc::new(MemoryCredentials::new()),
+        Options::default(),
+    )
+    .unwrap();
+    (store, SessionKey::new(server.id, s.id))
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    // The store model collects changes for 33 ms before it tells the views.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn the_app_renders_cached_sessions_and_opens_one(cx: &mut TestAppContext) {
+    // The client store starts its actors with `tokio::spawn`.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _enter = runtime.enter();
+    let (store, key) = cached_store();
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        cx.set_global(HostGlobal(Rc::new(NoHost)));
+        crate::widgets::input::bind_keys(cx);
+    });
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let model = cx.new(|cx| StoreModel::new(store.clone(), cx));
+        PerryApp::new(model, window, cx)
+    });
+    draw(cx);
+
+    // The tree has the server, and the cache gave the session list.
+    assert!(store.connection_status(key.server).is_some());
+    assert_eq!(store.server_sessions(key.server).len(), 1);
+
+    // Open the session. The pane builds rows from the cached entries and paints them.
+    app.update_in(cx, |app, window, cx| app.select(key, window, cx));
+    draw(cx);
+    let pane = app
+        .read_with(cx, |app, _| app.pane().cloned())
+        .expect("a pane");
+    let rows = pane.read_with(cx, |p, _| p.transcript().rows.clone());
+    assert!(matches!(&rows[0], Row::User { text } if text == "Please fix it"));
+    assert!(matches!(&rows[1], Row::Assistant { blocks, .. } if blocks.len() == 5));
+    assert!(matches!(&rows[2], Row::Tool { output, .. } if output == "file.txt"));
+    assert_eq!(rows.len(), 3);
+
+    // A second draw must work with the same rows.
+    draw(cx);
+
+    // Select text from the heading to the middle of the paragraph. Paint and copy work.
+    let selection = pane.read_with(cx, |p, _| p.selection_model());
+    selection.update(cx, |m, _| {
+        m.selection = Some(Selection {
+            anchor: Pos {
+                block: 1,
+                offset: 2,
+            },
+            head: Pos {
+                block: 2,
+                offset: 7,
+            },
+        });
+    });
+    draw(cx);
+    pane.update_in(cx, |p, window, cx| p.copy_for_test(window, cx));
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert_eq!(copied, "an\n\nRun car");
+    store.shutdown();
+}
+
+#[gpui::test]
+async fn the_dialogs_render(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _enter = runtime.enter();
+    let (store, key) = cached_store();
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        crate::widgets::input::bind_keys(cx);
+    });
+    let session = session(10, 1, 1, "running", "2026-03-01T00:00:00Z");
+    let choices = {
+        let snap = crate::model::snapshot::Snapshot::read(&store);
+        crate::model::forms::project_choices(&snap)
+    };
+    assert_eq!(choices.len(), 1);
+    let s = store.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| AddServerDialog::new(s, window, cx));
+    draw(cx);
+    let s = store.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| NewSessionDialog::new(s, choices, 0, window, cx));
+    draw(cx);
+    let s = store.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| RenameDialog::new(s, key, &session, window, cx));
+    draw(cx);
+    let s = store.clone();
+    let (_, cx) = cx.add_window_view(|window, cx| ModelDialog::new(s, key, window, cx));
+    draw(cx);
+    store.shutdown();
+}

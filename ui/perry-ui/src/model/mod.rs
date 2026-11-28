@@ -1,0 +1,14 @@
+//! View model logic. These modules do not use GPUI, so unit tests run without a window.
+
+pub mod dialog;
+pub mod forms;
+pub mod markdown;
+pub mod merged;
+pub mod prompt;
+pub mod selection;
+pub mod snapshot;
+pub mod transcript;
+pub mod tree;
+
+#[cfg(test)]
+pub(crate) mod testutil;

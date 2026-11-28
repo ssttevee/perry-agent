@@ -618,3 +618,60 @@ async fn a_failed_reload_is_tried_again_and_never_shows_live() {
     .await;
     store.shutdown();
 }
+
+#[tokio::test]
+async fn abort_model_rename_and_archive_reach_the_server() {
+    let fake = fake_with_sessions(vec![session_json(
+        10,
+        1,
+        2,
+        "running",
+        "2026-03-01T00:00:00Z",
+    )])
+    .await;
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("list", || !store.server_sessions(server).is_empty()).await;
+    let key = SessionKey::new(server, sid(10));
+    let mut changes = store.subscribe();
+
+    store.abort_session(key).await.unwrap();
+    assert_eq!(fake.aborts(), vec![id(10)]);
+
+    let s = store
+        .set_model(key, "anthropic", "opus", Some("high".into()))
+        .await
+        .unwrap();
+    assert_eq!(s.model.as_deref(), Some("opus"));
+    assert_eq!(fake.models()[0].1.thinking.as_deref(), Some("high"));
+    assert_eq!(
+        store.server_sessions(server)[0].model.as_deref(),
+        Some("opus")
+    );
+
+    store.rename_session(key, "new title").await.unwrap();
+    assert_eq!(fake.updates()[0].1.title.as_deref(), Some("new title"));
+    assert_eq!(fake.updates()[0].1.archived, None);
+    assert_eq!(
+        store.server_sessions(server)[0].title.as_deref(),
+        Some("new title")
+    );
+
+    store.archive_session(key, true).await.unwrap();
+    assert_eq!(fake.updates()[1].1.archived, Some(true));
+    assert!(store.server_sessions(server)[0].archived_at.is_some());
+    store.archive_session(key, false).await.unwrap();
+    assert!(store.server_sessions(server)[0].archived_at.is_none());
+
+    // The list changed, so subscribers heard about it.
+    let mut got = false;
+    while let Ok(c) = changes.try_recv() {
+        got |= c == Change::Sessions(server);
+    }
+    assert!(got);
+
+    // A missing session is an error and changes nothing.
+    let missing = SessionKey::new(server, sid(99));
+    assert!(store.rename_session(missing, "x").await.is_err());
+    store.shutdown();
+}
