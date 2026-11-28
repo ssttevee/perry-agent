@@ -26,6 +26,10 @@ Join the server parts into one working `perry-server` binary.
 - WI-010: `GET /entries` expects the pi answer `{success, data: {entries, cursor}}` from `get_entries`. Check this against WI-012 and pi 1.7.0.
 - WI-010: a failed first prompt in session create is only logged. Return the error state on the session.
 - WI-010: pending UI requests are in memory. Ask the runner for open UI requests after a reconnect, if the runner protocol allows it.
+- Parallel items: WI-016 owns `src/scheduler/` and the schedule handlers. WI-018 owns the config and secrets handlers and the layer push. WI-021 owns `main.rs`, `src/app/` and the real `RunnerClient` adapter. A new `RunnerClient` trait method must have a default body that returns `RunnerError::Unavailable`, so that the parallel branches still build after the merge. The orchestrator connects the parts after the merges.
+- WI-012: the real client is `perry_runner::client::RunnerClient` (feature `client`). Handle its errors `Gap`, `SessionUnknown` and `Disconnected` ("outcome unknown").
+- WI-012: the runner has no `remove_session` message. An archived session stays in runner memory until the runner restarts. Add the message if archive needs it (small, additive protocol change).
+- WI-012: `session_started` has no `last_seq`. Add it if the event pump needs it.
 
 ## Acceptance criteria
 
