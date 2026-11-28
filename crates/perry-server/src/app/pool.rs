@@ -47,7 +47,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock, broadcast, mpsc, watch};
 use super::host::{HostError, WorkspaceHost};
 use crate::api::runner::{
     ReplayedEvent, ResyncOutcome, RunnerClient, RunnerError, RunnerEvent, SessionStarted,
-    StartSession,
+    StartSession, Watermark,
 };
 use crate::db::{self, Db, SessionFilter, UpdateSession};
 use crate::docker::RunnerEndpoint;
@@ -186,7 +186,11 @@ impl RunnerClient for HookRunner {
         _: WorkspaceId,
         _: SessionId,
         _: u64,
+        _: Option<String>,
     ) -> Result<ResyncOutcome, RunnerError> {
+        hook_unavailable()
+    }
+    async fn remove_session(&self, _: WorkspaceId, _: SessionId) -> Result<(), RunnerError> {
         hook_unavailable()
     }
     async fn git(&self, _: WorkspaceId, _: GitOp) -> Result<GitResult, RunnerError> {
@@ -599,8 +603,8 @@ impl RunnerPool {
                 // Ask for events in the future. The runner answers with a gap and its newest
                 // `seq` at once, or with `unknown_session`. So the client starts after the
                 // newest event, and no old event goes out as a live event.
-                match client.replay(sid, u64::MAX).await {
-                    Ok(replayed) => client.track_session(sid, replayed.last_seq),
+                match client.replay(sid, u64::MAX, None).await {
+                    Ok(replayed) => client.track_session_in(sid, replayed.last_seq, replayed.epoch),
                     Err(ClientError::Remote { code, .. }) if code == "unknown_session" => {
                         self.set_stopped_if_unchanged(row).await;
                     }
@@ -687,6 +691,7 @@ async fn pump(
             }
             ClientEvent::SessionEvent {
                 session_id,
+                epoch,
                 seq,
                 event,
                 ..
@@ -708,6 +713,7 @@ async fn pump(
                 Some(RunnerEvent::SessionEvent {
                     workspace_id: ws,
                     session_id,
+                    epoch,
                     seq,
                     event,
                 })
@@ -717,6 +723,7 @@ async fn pump(
                 status,
                 process_alive,
                 last_seq,
+                ..
             } => Some(RunnerEvent::SessionState {
                 workspace_id: ws,
                 session_id,
@@ -738,10 +745,14 @@ async fn pump(
             ClientEvent::Gap {
                 session_id,
                 last_seq,
+                ..
             } => {
-                // Events are lost. Clients see the jump in `seq` and reload the entries.
+                // Events are lost. Tell the subscribers. They resync and reload the entries.
                 tracing::warn!(workspace = %ws, session = %session_id, last_seq, "runner buffer gap");
-                None
+                Some(RunnerEvent::Gap {
+                    workspace_id: ws,
+                    session_id,
+                })
             }
             ClientEvent::SessionUnknown { session_id } => {
                 // The runner restarted. No pi process runs for this session.
@@ -793,6 +804,8 @@ impl RunnerClient for RunnerPool {
         Ok(SessionStarted {
             pi_session_id: started.pi_session_id,
             pi_session_file: started.pi_session_file,
+            epoch: started.epoch,
+            last_seq: started.last_seq,
         })
     }
 
@@ -831,6 +844,47 @@ impl RunnerClient for RunnerPool {
         }
     }
 
+    async fn rpc_marked(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        command: Value,
+    ) -> Result<(Value, Watermark), RunnerError> {
+        let client = self.client(workspace).await?;
+        match client.rpc_marked(session, command).await {
+            Ok((response, mark)) => Ok((
+                response,
+                Watermark {
+                    epoch: mark.epoch,
+                    last_seq: mark.last_seq,
+                },
+            )),
+            Err(err) => {
+                let err = map_err(err);
+                if let RunnerError::Rejected { code, .. } = &err
+                    && code == "unknown_session"
+                {
+                    self.emit(stopped_state(workspace, session));
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn remove_session(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+    ) -> Result<(), RunnerError> {
+        // A removal never starts a runner. Without a connection the runner has no state
+        // that we can reach (a stopped container has no process).
+        self.existing(workspace)
+            .await?
+            .remove_session(session)
+            .await
+            .map_err(map_err)
+    }
+
     async fn ui_response(
         &self,
         workspace: WorkspaceId,
@@ -850,11 +904,19 @@ impl RunnerClient for RunnerPool {
         workspace: WorkspaceId,
         session: SessionId,
         since_seq: u64,
+        epoch: Option<String>,
     ) -> Result<ResyncOutcome, RunnerError> {
+        // A `seq` without an epoch cannot be trusted: the runner may have restarted. Ask for
+        // a seq in the future. The runner answers with a gap, its epoch and its newest `seq`.
+        let since_seq = if epoch.is_none() && since_seq > 0 {
+            u64::MAX
+        } else {
+            since_seq
+        };
         let replayed = self
             .existing(workspace)
             .await?
-            .replay(session, since_seq)
+            .replay(session, since_seq, epoch)
             .await
             .map_err(map_err)?;
         let events = if replayed.status == ResyncStatus::Gap {
@@ -870,6 +932,7 @@ impl RunnerClient for RunnerPool {
             events,
             status: replayed.status,
             last_seq: replayed.last_seq,
+            epoch: replayed.epoch,
         })
     }
 

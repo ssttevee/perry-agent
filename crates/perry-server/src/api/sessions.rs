@@ -503,11 +503,13 @@ pub async fn entries(
     if let Some(since) = q.since {
         command["since"] = json!(since);
     }
-    let response = check_rpc(
-        st.runner
-            .rpc(mapping::id(&workspace.id)?, mapping::id(&row.id)?, command)
-            .await?,
-    )?;
+    // The runner reads the position of the event stream before pi builds the entries. Live
+    // events continue after `last_seq`.
+    let (response, mark) = st
+        .runner
+        .rpc_marked(mapping::id(&workspace.id)?, mapping::id(&row.id)?, command)
+        .await?;
+    let response = check_rpc(response)?;
     let data = response.get("data").unwrap_or(&Value::Null);
     let entries = data
         .get("entries")
@@ -518,7 +520,12 @@ pub async fn entries(
         .get("cursor")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    Ok(Json(EntriesResponse { entries, cursor }))
+    Ok(Json(EntriesResponse {
+        entries,
+        cursor,
+        epoch: mark.epoch,
+        last_seq: mark.last_seq,
+    }))
 }
 
 pub async fn ui_response(
@@ -542,13 +549,13 @@ pub async fn ui_response(
         ));
     }
     // The first answer wins. Only one caller gets the claim.
-    if !st.hub.claim_pending_ui(sid, &req.request_id) {
+    let Some(claim) = st.hub.claim_pending_ui(sid, &req.request_id) else {
         return Err(ApiErr::new(
             StatusCode::CONFLICT,
             "ui_not_pending",
             "the request is not open (it is already answered or it does not exist)",
         ));
-    }
+    };
     let ws: WorkspaceId = mapping::id(&workspace.id)?;
     match st
         .runner
@@ -561,7 +568,7 @@ pub async fn ui_response(
             return Err(err.into());
         }
         Err(err) => {
-            st.hub.restore_pending_ui(sid, &req.request_id);
+            st.hub.restore_pending_ui(sid, &req.request_id, claim);
             return Err(err.into());
         }
     }
@@ -613,7 +620,8 @@ pub async fn update(
     Ok(Json(st.session_view(&row).await?))
 }
 
-/// Stop the process, remove the worktree and archive the row. Runner failures are logged.
+/// Remove the session in the runner (stop the process and drop its events), remove the
+/// worktree and archive the row. Runner failures are logged.
 /// A failed worktree removal leaves the worktree row open, so a later cleanup can find it.
 async fn archive(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
     if row.archived_at.is_some() {
@@ -621,7 +629,7 @@ async fn archive(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
     }
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
     let sid: SessionId = mapping::id(&row.id)?;
-    match st.runner.stop_session(ws, sid).await {
+    match st.runner.remove_session(ws, sid).await {
         Ok(()) => {}
         // Without a runner connection the server cannot remove the worktree either, so the
         // worktree row stays open and a later archive can finish the work.
@@ -703,6 +711,15 @@ pub async fn delete(
         .await?;
     if row.archived_at.is_none() {
         return Err(ApiErr::conflict("archive the session before you delete it"));
+    }
+    // The archive removed the session in the runner. Try again in case the runner was not
+    // reachable then. A failure is not an error: the row goes away anyway.
+    if let (Ok(ws), Ok(sid)) = (
+        mapping::id::<WorkspaceId>(&row.workspace_id),
+        mapping::id::<SessionId>(&row.id),
+    ) && let Err(err) = st.runner.remove_session(ws, sid).await
+    {
+        tracing::debug!(%err, session = %row.id, "cannot remove the session in the runner");
     }
     st.db.delete_session(&row.id).await?;
     Ok(Json(Empty {}))

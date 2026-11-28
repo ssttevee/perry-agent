@@ -116,7 +116,8 @@ async fn handle(st: &AppState, user: &AuthenticatedUser, conn: ConnId, msg: Clie
         ClientMsg::Subscribe { topics } => {
             for topic in topics {
                 match authorize_topic(st, user, &topic).await {
-                    Ok(ws) => st.hub.subscribe(conn, topic, ws),
+                    // The hub queues the open UI requests of a session with the subscription.
+                    Ok(ws) => st.hub.subscribe_with_pending(conn, topic, ws),
                     Err(err) => st.hub.send_to(conn, error_msg(&err)),
                 }
             }
@@ -129,7 +130,8 @@ async fn handle(st: &AppState, user: &AuthenticatedUser, conn: ConnId, msg: Clie
         ClientMsg::Resync {
             session_id,
             last_seq,
-        } => resync(st, user, conn, session_id, last_seq).await,
+            epoch,
+        } => resync(st, user, conn, session_id, last_seq, epoch).await,
     }
 }
 
@@ -139,6 +141,7 @@ async fn resync(
     conn: ConnId,
     session: SessionId,
     last_seq: u64,
+    epoch: Option<String>,
 ) {
     let ws = match authorize_topic(st, user, &Topic::Session(session)).await {
         Ok(ws) => ws,
@@ -160,13 +163,14 @@ async fn resync(
     }
     let st = st.clone();
     tokio::spawn(async move {
-        match st.runner.resync(ws, session, last_seq).await {
+        match st.runner.resync(ws, session, last_seq, epoch).await {
             Ok(outcome) => {
                 let replay = outcome
                     .events
                     .into_iter()
                     .map(|e| ServerMsg::SessionEvent {
                         session_id: session,
+                        epoch: outcome.epoch.clone(),
                         seq: e.seq,
                         event: e.event,
                     })
@@ -175,14 +179,21 @@ async fn resync(
                     session_id: session,
                     status: outcome.status,
                     last_seq: outcome.last_seq,
+                    epoch: outcome.epoch.clone(),
                 };
-                st.hub
-                    .finish_resync(conn, session, replay, result, outcome.last_seq);
+                st.hub.finish_resync(
+                    conn,
+                    session,
+                    replay,
+                    result,
+                    outcome.epoch.as_deref(),
+                    outcome.last_seq,
+                );
             }
             Err(err) => {
                 let err = ApiErr::from(err);
                 st.hub
-                    .finish_resync(conn, session, Vec::new(), error_msg(&err), 0);
+                    .finish_resync(conn, session, Vec::new(), error_msg(&err), None, 0);
             }
         }
     });

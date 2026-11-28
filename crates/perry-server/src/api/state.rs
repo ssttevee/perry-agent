@@ -319,6 +319,7 @@ impl AppState {
             RunnerEvent::SessionEvent {
                 workspace_id,
                 session_id,
+                epoch,
                 seq,
                 event,
             } => {
@@ -327,11 +328,16 @@ impl AppState {
                     &[Topic::Session(session_id)],
                     &ServerMsg::SessionEvent {
                         session_id,
+                        epoch,
                         seq,
                         event,
                     },
                 );
             }
+            RunnerEvent::Gap {
+                workspace_id,
+                session_id,
+            } => self.hub.publish_gap(workspace_id, session_id),
             RunnerEvent::UiRequest {
                 workspace_id,
                 session_id,
@@ -344,7 +350,10 @@ impl AppState {
                 let Some(session) = self.runner_session(workspace_id, session_id).await else {
                     return;
                 };
-                if !self.hub.add_pending_ui(session_id, request_id) {
+                if !self
+                    .hub
+                    .add_pending_ui(workspace_id, session_id, request_id, request.clone())
+                {
                     return;
                 }
                 self.hub.publish(
@@ -427,8 +436,12 @@ async fn pump(state: Weak<StateInner>, mut events: broadcast::Receiver<RunnerEve
                 AppState(inner).handle_runner_event(event).await;
             }
             Err(RecvError::Lagged(missed)) => {
-                // Clients see the gap in the `seq` numbers and resync.
+                // The server lost runner events and does not know for which sessions. Tell
+                // all subscribers of sessions. They resync.
                 tracing::warn!(missed, "runner event pump lagged");
+                if let Some(inner) = state.upgrade() {
+                    AppState(inner).hub.publish_gap_all();
+                }
             }
             Err(RecvError::Closed) => break,
         }

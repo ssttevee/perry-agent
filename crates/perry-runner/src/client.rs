@@ -354,8 +354,15 @@ impl RunnerClient {
     /// After each reconnect the client resyncs tracked sessions from this `seq`.
     /// The client also tracks each session that it starts or sees events of.
     pub fn track_session(&self, session_id: SessionId, last_seq: u64) {
+        self.track_session_in(session_id, last_seq, None);
+    }
+
+    /// Like [`track_session`](Self::track_session). `epoch` is the epoch that `last_seq`
+    /// belongs to. With `Some`, a later event of another epoch resets the tracked `seq`.
+    pub fn track_session_in(&self, session_id: SessionId, last_seq: u64, epoch: Option<String>) {
         let mut tracked = self.shared.tracked.lock().expect("tracked lock");
         let t = tracked.entry(session_id).or_default();
+        t.epoch = epoch;
         t.last_seq = last_seq;
         t.resync = None;
     }

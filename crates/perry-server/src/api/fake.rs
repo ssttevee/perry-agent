@@ -40,6 +40,11 @@ pub enum Call {
         workspace: WorkspaceId,
         session: SessionId,
         since_seq: u64,
+        epoch: Option<String>,
+    },
+    RemoveSession {
+        workspace: WorkspaceId,
+        session: SessionId,
     },
     Git {
         workspace: WorkspaceId,
@@ -61,6 +66,8 @@ struct Inner {
     calls: Vec<Call>,
     unavailable: bool,
     resync: Option<ResyncOutcome>,
+    watermark: Watermark,
+    fail_remove: Option<RunnerError>,
     rpc_replies: HashMap<String, Value>,
     fail_ui: Option<RunnerError>,
     fail_git: Option<RunnerError>,
@@ -117,6 +124,19 @@ impl FakeRunner {
     /// Set the answer of the next resyncs.
     pub fn set_resync(&self, outcome: ResyncOutcome) {
         self.lock().resync = Some(outcome);
+    }
+
+    /// Set the position that `rpc_marked` returns.
+    pub fn set_watermark(&self, epoch: Option<&str>, last_seq: Option<u64>) {
+        self.lock().watermark = Watermark {
+            epoch: epoch.map(str::to_owned),
+            last_seq,
+        };
+    }
+
+    /// Make the next `remove_session` call fail.
+    pub fn fail_next_remove(&self, error: RunnerError) {
+        self.lock().fail_remove = Some(error);
     }
 
     /// Set the raw pi response for an RPC command type, for example `get_entries`.
@@ -185,6 +205,8 @@ impl RunnerClient for FakeRunner {
         Ok(SessionStarted {
             pi_session_id: Some(format!("pi-{session}")),
             pi_session_file: Some(format!("/ws/sessions/{session}.jsonl")),
+            epoch: None,
+            last_seq: None,
         })
     }
 
@@ -222,6 +244,28 @@ impl RunnerClient for FakeRunner {
         }))
     }
 
+    async fn rpc_marked(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        command: Value,
+    ) -> Result<(Value, Watermark), RunnerError> {
+        let response = self.rpc(workspace, session, command).await?;
+        Ok((response, self.lock().watermark.clone()))
+    }
+
+    async fn remove_session(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::RemoveSession { workspace, session })?;
+        match self.lock().fail_remove.take() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
     async fn ui_response(
         &self,
         workspace: WorkspaceId,
@@ -246,11 +290,13 @@ impl RunnerClient for FakeRunner {
         workspace: WorkspaceId,
         session: SessionId,
         since_seq: u64,
+        epoch: Option<String>,
     ) -> Result<ResyncOutcome, RunnerError> {
         self.record(Call::Resync {
             workspace,
             session,
             since_seq,
+            epoch,
         })?;
         let delay = self.lock().resync_delay;
         if !delay.is_zero() {
@@ -260,6 +306,7 @@ impl RunnerClient for FakeRunner {
             events: Vec::new(),
             status: ResyncStatus::Replayed,
             last_seq: since_seq,
+            epoch: None,
         }))
     }
 
