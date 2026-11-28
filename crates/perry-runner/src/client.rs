@@ -1,0 +1,991 @@
+//! Server-side client of the runner protocol (feature `client`).
+//!
+//! [`RunnerClient`] keeps one WebSocket connection to a runner daemon.
+//!
+//! - It connects, sends `hello`, and reconnects with capped exponential backoff and jitter.
+//! - It gives each request a unique [`RequestId`] and matches the response by that ID.
+//! - It delivers events, state changes and UI requests on one bounded channel ([`ClientEvent`]).
+//! - It tracks the last `seq` of each known session. It drops duplicate events. After a
+//!   reconnect, and after a jump in `seq`, it resyncs the session on its own.
+//!
+//! Rules for callers:
+//!
+//! - A request that a disconnect or a timeout interrupts fails with
+//!   [`ClientError::Disconnected`] or [`ClientError::Timeout`]. The runner can have done the
+//!   work. The client never repeats a request on its own. Check the state and ask again.
+//! - A [`ClientEvent::Gap`] means that the runner buffer lost events. Reload the session
+//!   entries (pi `get_entries`) and then follow the live events.
+//! - A [`ClientEvent::SessionUnknown`] means that the runner has no such session (for example
+//!   after a runner restart). Send `start_session` again. The client resets the `seq` of it.
+//! - When the event channel is full, the client drops the event. It does not advance the
+//!   `seq` of the session. The next event shows the jump, and the client resyncs.
+//!   So a slow reader gets all events, later.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use perry_protocol::client_ws::ResyncStatus;
+use perry_protocol::rest::UiResponse;
+use perry_protocol::runner::{GitOp, GitResult, LayerFile, RunnerToServer, ServerToRunner};
+use perry_protocol::{RUNNER_PROTOCOL_VERSION, RequestId, SessionId, SessionStatus};
+use serde_json::Value;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio_tungstenite::tungstenite::Message;
+
+/// Settings of a [`RunnerClient`].
+#[derive(Clone)]
+pub struct ClientConfig {
+    /// The runner URL, for example `ws://perry-ws-<id>:7070`.
+    pub url: String,
+    /// The runner token. Never logged.
+    pub token: String,
+    /// Time for the connect and the handshake.
+    pub connect_timeout: Duration,
+    /// Time to wait for the response to a request. Default 60 s.
+    pub request_timeout: Duration,
+    /// Time to wait for the response to a `git` request. Default 10 minutes.
+    pub git_timeout: Duration,
+    /// How often the client sends `ping`. Default 15 s.
+    pub ping_interval: Duration,
+    /// The client closes a connection that sent nothing for this long. Default 45 s.
+    pub idle_timeout: Duration,
+    /// The first and the largest wait between connect attempts.
+    pub backoff_min: Duration,
+    pub backoff_max: Duration,
+    /// Capacity of the event channel.
+    pub event_queue: usize,
+}
+
+impl ClientConfig {
+    /// Settings with defaults.
+    pub fn new(url: impl Into<String>, token: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            token: token.into(),
+            connect_timeout: Duration::from_secs(10),
+            request_timeout: Duration::from_secs(60),
+            git_timeout: Duration::from_secs(600),
+            ping_interval: Duration::from_secs(15),
+            idle_timeout: Duration::from_secs(45),
+            backoff_min: Duration::from_millis(250),
+            backoff_max: Duration::from_secs(10),
+            event_queue: 4096,
+        }
+    }
+}
+
+impl fmt::Debug for ClientConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientConfig")
+            .field("url", &self.url)
+            .field("token", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Errors of a request.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ClientError {
+    /// The client has no connection. The request was not sent.
+    #[error("not connected to the runner")]
+    NotConnected,
+    /// The connection ended after the request was sent. The outcome is unknown.
+    #[error("the connection ended before the response arrived (outcome unknown)")]
+    Disconnected,
+    /// No response in time. The outcome is unknown.
+    #[error("no response in time (outcome unknown)")]
+    Timeout,
+    /// The runner answered with an error.
+    #[error("runner error {code}: {message}")]
+    Remote { code: String, message: String },
+    /// The client was shut down.
+    #[error("the client is shut down")]
+    Closed,
+    /// The runner sent a response of the wrong kind.
+    #[error("unexpected response from the runner")]
+    UnexpectedResponse,
+}
+
+/// The state of the connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionState {
+    Connecting,
+    Connected { runner_version: String },
+    Disconnected,
+}
+
+/// Something that the runner told the client. Delivered in order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClientEvent {
+    /// The handshake worked. The client resyncs the tracked sessions next.
+    Connected { runner_version: String },
+    /// The connection ended. The client reconnects.
+    Disconnected,
+    /// One pi event. `replay` is true when it comes from a resync.
+    SessionEvent {
+        session_id: SessionId,
+        seq: u64,
+        event: Value,
+        replay: bool,
+    },
+    /// The process state of a session changed.
+    SessionState {
+        session_id: SessionId,
+        status: SessionStatus,
+        process_alive: bool,
+        last_seq: u64,
+    },
+    /// Raw pi `extension_ui_request`.
+    UiRequest {
+        session_id: SessionId,
+        request: Value,
+    },
+    /// The runner buffer lost events. Reload the entries of the session.
+    /// The client now follows events after `last_seq`.
+    Gap {
+        session_id: SessionId,
+        last_seq: u64,
+    },
+    /// The runner does not know the session. Send `start_session` again.
+    SessionUnknown { session_id: SessionId },
+    /// An error that no request caused (for example a rejected `hello`).
+    Error { code: String, message: String },
+}
+
+/// Parameters of [`RunnerClient::start_session`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StartSession {
+    pub session_id: Option<SessionId>,
+    pub cwd: String,
+    pub pi_session_file: Option<String>,
+    pub model: Option<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+/// The answer to `start_session`: the data for the `sessions` index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionStarted {
+    pub pi_session_id: Option<String>,
+    pub pi_session_file: Option<String>,
+}
+
+/// The answer to `resync`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResyncOutcome {
+    pub status: ResyncStatus,
+    pub last_seq: u64,
+}
+
+#[derive(Debug, Default)]
+struct Track {
+    last_seq: u64,
+    /// The `id` of the resync that runs for this session.
+    resync: Option<RequestId>,
+}
+
+type Reply = oneshot::Sender<Result<RunnerToServer, ClientError>>;
+
+enum Cmd {
+    Request {
+        id: RequestId,
+        msg: ServerToRunner,
+        reply: Reply,
+        /// For a resync: the session and the `since_seq`.
+        resync: Option<(SessionId, u64)>,
+    },
+    Forget(RequestId),
+    Shutdown,
+}
+
+struct Shared {
+    next_id: AtomicU64,
+    tracked: Mutex<HashMap<SessionId, Track>>,
+    state: watch::Sender<ConnectionState>,
+}
+
+/// A handle to the runner connection. Clone it to share it.
+#[derive(Clone)]
+pub struct RunnerClient {
+    cmds: mpsc::UnboundedSender<Cmd>,
+    shared: Arc<Shared>,
+    config: Arc<ClientConfig>,
+}
+
+impl RunnerClient {
+    /// Start the connection task and return at once. The task connects in the
+    /// background and keeps trying. Use [`wait_connected`](Self::wait_connected) to wait.
+    ///
+    /// Call it inside a Tokio runtime. The channel carries all [`ClientEvent`]s.
+    pub fn spawn(config: ClientConfig) -> (Self, mpsc::Receiver<ClientEvent>) {
+        let (events_tx, events_rx) = mpsc::channel(config.event_queue.max(1));
+        let (cmds_tx, cmds_rx) = mpsc::unbounded_channel();
+        let (state, _) = watch::channel(ConnectionState::Connecting);
+        let shared = Arc::new(Shared {
+            next_id: AtomicU64::new(1),
+            tracked: Mutex::new(HashMap::new()),
+            state,
+        });
+        let config = Arc::new(config);
+        tokio::spawn(actor(config.clone(), cmds_rx, shared.clone(), events_tx));
+        (
+            Self {
+                cmds: cmds_tx,
+                shared,
+                config,
+            },
+            events_rx,
+        )
+    }
+
+    /// [`spawn`](Self::spawn) and wait for the first connection (`connect_timeout`).
+    pub async fn connect(
+        config: ClientConfig,
+    ) -> Result<(Self, mpsc::Receiver<ClientEvent>), ClientError> {
+        let timeout = config.connect_timeout;
+        let (client, events) = Self::spawn(config);
+        client.wait_connected(timeout).await?;
+        Ok((client, events))
+    }
+
+    /// Wait until the client is connected.
+    pub async fn wait_connected(&self, timeout: Duration) -> Result<(), ClientError> {
+        let mut rx = self.shared.state.subscribe();
+        let wait = async {
+            loop {
+                if matches!(*rx.borrow_and_update(), ConnectionState::Connected { .. }) {
+                    return Ok(());
+                }
+                if rx.changed().await.is_err() {
+                    return Err(ClientError::Closed);
+                }
+            }
+        };
+        tokio::time::timeout(timeout, wait)
+            .await
+            .map_err(|_| ClientError::NotConnected)?
+    }
+
+    /// The current connection state.
+    pub fn state(&self) -> ConnectionState {
+        self.shared.state.borrow().clone()
+    }
+
+    /// Watch the connection state.
+    pub fn watch_state(&self) -> watch::Receiver<ConnectionState> {
+        self.shared.state.subscribe()
+    }
+
+    /// Tell the client the last `seq` that the server has for a session (0 for none).
+    /// After each reconnect the client resyncs tracked sessions from this `seq`.
+    /// The client also tracks each session that it starts or sees events of.
+    pub fn track_session(&self, session_id: SessionId, last_seq: u64) {
+        let mut tracked = self.shared.tracked.lock().expect("tracked lock");
+        let t = tracked.entry(session_id).or_default();
+        t.last_seq = last_seq;
+        t.resync = None;
+    }
+
+    /// Stop tracking a session (for example after the archive).
+    pub fn untrack_session(&self, session_id: SessionId) {
+        self.shared
+            .tracked
+            .lock()
+            .expect("tracked lock")
+            .remove(&session_id);
+    }
+
+    /// The last `seq` that the client delivered for a session.
+    pub fn last_seq(&self, session_id: SessionId) -> Option<u64> {
+        self.shared
+            .tracked
+            .lock()
+            .expect("tracked lock")
+            .get(&session_id)
+            .map(|t| t.last_seq)
+    }
+
+    async fn request(
+        &self,
+        build: impl FnOnce(RequestId) -> ServerToRunner,
+        timeout: Duration,
+        resync: Option<(SessionId, u64)>,
+    ) -> Result<RunnerToServer, ClientError> {
+        let id = RequestId(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
+        let (reply, rx) = oneshot::channel();
+        let msg = build(id);
+        self.cmds
+            .send(Cmd::Request {
+                id,
+                msg,
+                reply,
+                resync,
+            })
+            .map_err(|_| ClientError::Closed)?;
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(ClientError::Closed),
+            Err(_) => {
+                let _ = self.cmds.send(Cmd::Forget(id));
+                Err(ClientError::Timeout)
+            }
+        }
+    }
+
+    /// Start (or resume) a pi session.
+    pub async fn start_session(
+        &self,
+        session_id: SessionId,
+        params: StartSession,
+    ) -> Result<SessionStarted, ClientError> {
+        let StartSession {
+            cwd,
+            pi_session_file,
+            model,
+            env,
+            ..
+        } = params;
+        let resp = self
+            .request(
+                |id| ServerToRunner::StartSession {
+                    id,
+                    session_id,
+                    cwd,
+                    pi_session_file,
+                    model,
+                    env,
+                },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match resp {
+            RunnerToServer::SessionStarted {
+                pi_session_id,
+                pi_session_file,
+                ..
+            } => {
+                self.shared
+                    .tracked
+                    .lock()
+                    .expect("tracked lock")
+                    .entry(session_id)
+                    .or_default();
+                Ok(SessionStarted {
+                    pi_session_id,
+                    pi_session_file,
+                })
+            }
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Stop the pi process of a session.
+    pub async fn stop_session(&self, session_id: SessionId) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::StopSession { id, session_id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        expect_ack(r)
+    }
+
+    /// Send a pi RPC command. Returns the raw pi response record.
+    pub async fn rpc(&self, session_id: SessionId, command: Value) -> Result<Value, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::Rpc {
+                    id,
+                    session_id,
+                    command,
+                },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::RpcResult { response, .. } => Ok(response),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Answer an extension UI request.
+    pub async fn ui_response(
+        &self,
+        session_id: SessionId,
+        request_id: impl Into<String>,
+        response: UiResponse,
+    ) -> Result<(), ClientError> {
+        let request_id = request_id.into();
+        let r = self
+            .request(
+                |id| ServerToRunner::UiResponse {
+                    id,
+                    session_id,
+                    request_id,
+                    response,
+                },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        expect_ack(r)
+    }
+
+    /// Replay the events after `since_seq`. The events arrive on the event channel
+    /// (with `replay: true`) before this call returns.
+    pub async fn resync(
+        &self,
+        session_id: SessionId,
+        since_seq: u64,
+    ) -> Result<ResyncOutcome, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::Resync {
+                    id,
+                    session_id,
+                    since_seq,
+                },
+                self.config.request_timeout,
+                Some((session_id, since_seq)),
+            )
+            .await?;
+        match r {
+            RunnerToServer::ResyncResult {
+                status, last_seq, ..
+            } => Ok(ResyncOutcome { status, last_seq }),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Run a git operation.
+    pub async fn git(&self, op: GitOp) -> Result<GitResult, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::Git { id, op },
+                self.config.git_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::GitResult { result, .. } => Ok(result),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Write layer files and build the agent dir again.
+    pub async fn write_layers(&self, files: Vec<LayerFile>) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::WriteLayers { id, files },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        expect_ack(r)
+    }
+
+    /// Check the connection.
+    pub async fn ping(&self) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::Ping { id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::Pong { .. } => Ok(()),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Close the connection and stop the task. Requests in flight fail with `Disconnected`.
+    pub async fn shutdown(&self) {
+        let _ = self.cmds.send(Cmd::Shutdown);
+        let mut rx = self.shared.state.subscribe();
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            while *rx.borrow_and_update() != ConnectionState::Disconnected {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
+}
+
+fn expect_ack(r: RunnerToServer) -> Result<(), ClientError> {
+    match r {
+        RunnerToServer::Ack { .. } => Ok(()),
+        _ => Err(ClientError::UnexpectedResponse),
+    }
+}
+
+// ---- the connection task ----
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+enum Pending {
+    User(Reply),
+    Auto(SessionId),
+    Ping,
+}
+
+enum Exit {
+    Shutdown,
+    Lost,
+}
+
+fn jitter(base: Duration) -> Duration {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    // A factor from 0.75 to 1.25.
+    let factor = 750 + u64::from(nanos % 500);
+    base.mul_f64(factor as f64 / 1000.0)
+}
+
+async fn connect_and_hello(config: &ClientConfig) -> Result<(Ws, String), (String, String)> {
+    let fail = |code: &str, message: String| (code.to_owned(), message);
+    let attempt = async {
+        let (mut ws, _) = tokio_tungstenite::connect_async(config.url.as_str())
+            .await
+            .map_err(|e| fail("connect_failed", e.to_string()))?;
+        let hello = ServerToRunner::Hello {
+            token: config.token.clone(),
+            protocol: RUNNER_PROTOCOL_VERSION,
+        };
+        let text = serde_json::to_string(&hello).expect("hello serializes");
+        ws.send(Message::text(text))
+            .await
+            .map_err(|e| fail("connect_failed", e.to_string()))?;
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(t))) => {
+                    return match serde_json::from_str::<RunnerToServer>(t.as_str()) {
+                        Ok(RunnerToServer::HelloAck {
+                            runner_version,
+                            protocol,
+                        }) => {
+                            if protocol == RUNNER_PROTOCOL_VERSION {
+                                Ok((ws, runner_version))
+                            } else {
+                                Err(fail(
+                                    "protocol_mismatch",
+                                    format!("runner protocol {protocol}"),
+                                ))
+                            }
+                        }
+                        Ok(RunnerToServer::Error { code, message, .. }) => Err((code, message)),
+                        _ => Err(fail("bad_handshake", "unexpected first message".into())),
+                    };
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
+                    return Err(fail("connect_failed", "closed during the handshake".into()));
+                }
+                Some(Ok(_)) => {}
+            }
+        }
+    };
+    tokio::time::timeout(config.connect_timeout, attempt)
+        .await
+        .unwrap_or_else(|_| Err(fail("connect_timeout", "no hello_ack in time".into())))
+}
+
+async fn actor(
+    config: Arc<ClientConfig>,
+    mut cmds: mpsc::UnboundedReceiver<Cmd>,
+    shared: Arc<Shared>,
+    events: mpsc::Sender<ClientEvent>,
+) {
+    let mut backoff = config.backoff_min;
+    loop {
+        shared.state.send_replace(ConnectionState::Connecting);
+        let result = {
+            let mut connecting = Box::pin(connect_and_hello(&config));
+            loop {
+                tokio::select! {
+                    r = &mut connecting => break r,
+                    cmd = cmds.recv() => match cmd {
+                        None | Some(Cmd::Shutdown) => {
+                            shared.state.send_replace(ConnectionState::Disconnected);
+                            return;
+                        }
+                        Some(Cmd::Request { reply, .. }) => {
+                            let _ = reply.send(Err(ClientError::NotConnected));
+                        }
+                        Some(Cmd::Forget(_)) => {}
+                    },
+                }
+            }
+        };
+        match result {
+            Ok((ws, runner_version)) => {
+                backoff = config.backoff_min;
+                shared.state.send_replace(ConnectionState::Connected {
+                    runner_version: runner_version.clone(),
+                });
+                let _ = events.send(ClientEvent::Connected { runner_version }).await;
+                let exit = run_connection(ws, &config, &mut cmds, &shared, &events).await;
+                shared.state.send_replace(ConnectionState::Disconnected);
+                let _ = events.send(ClientEvent::Disconnected).await;
+                if matches!(exit, Exit::Shutdown) {
+                    return;
+                }
+            }
+            Err((code, message)) => {
+                // The message has no token. It comes from the transport or from the runner.
+                tracing::warn!(%code, %message, "cannot connect to the runner");
+                shared.state.send_replace(ConnectionState::Disconnected);
+                let _ = events.try_send(ClientEvent::Error { code, message });
+            }
+        }
+        // Wait before the next attempt. Fail requests meanwhile.
+        let wait = tokio::time::sleep(jitter(backoff));
+        tokio::pin!(wait);
+        loop {
+            tokio::select! {
+                () = &mut wait => break,
+                cmd = cmds.recv() => match cmd {
+                    None | Some(Cmd::Shutdown) => {
+                        shared.state.send_replace(ConnectionState::Disconnected);
+                        return;
+                    }
+                    Some(Cmd::Request { reply, .. }) => {
+                        let _ = reply.send(Err(ClientError::NotConnected));
+                    }
+                    Some(Cmd::Forget(_)) => {}
+                },
+            }
+        }
+        backoff = (backoff * 2).min(config.backoff_max);
+    }
+}
+
+struct Conn<'a> {
+    shared: &'a Shared,
+    events: &'a mpsc::Sender<ClientEvent>,
+    pending: HashMap<RequestId, Pending>,
+    /// Messages to send after handling a frame.
+    outbox: Vec<ServerToRunner>,
+}
+
+impl Conn<'_> {
+    fn next_id(&self) -> RequestId {
+        RequestId(self.shared.next_id.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Deliver an event. Return false when the channel is full.
+    fn emit(&self, event: ClientEvent) -> bool {
+        self.events.try_send(event).is_ok()
+    }
+
+    fn start_auto_resync(&mut self, session_id: SessionId, track: &mut Track) {
+        let id = self.next_id();
+        track.resync = Some(id);
+        self.pending.insert(id, Pending::Auto(session_id));
+        self.outbox.push(ServerToRunner::Resync {
+            id,
+            session_id,
+            since_seq: track.last_seq,
+        });
+    }
+
+    fn on_session_event(
+        &mut self,
+        session_id: SessionId,
+        seq: u64,
+        event: Value,
+        replay_of: Option<RequestId>,
+    ) {
+        let shared = self.shared;
+        let mut tracked = shared.tracked.lock().expect("tracked lock");
+        let track = tracked.entry(session_id).or_default();
+        let replay = replay_of.is_some();
+        if replay {
+            // A replay counts only while its resync runs.
+            if track.resync != replay_of {
+                return;
+            }
+        } else if track.resync.is_some() {
+            // The replay covers this event.
+            return;
+        }
+        if seq <= track.last_seq {
+            return;
+        }
+        if seq == track.last_seq + 1 {
+            let delivered = self.emit(ClientEvent::SessionEvent {
+                session_id,
+                seq,
+                event,
+                replay,
+            });
+            if delivered {
+                track.last_seq = seq;
+                return;
+            }
+        }
+        // A jump in `seq`, or a full channel: ask for the missing events.
+        if !replay && track.resync.is_none() {
+            self.start_auto_resync(session_id, track);
+        }
+    }
+
+    fn on_frame(&mut self, text: &str) {
+        let Ok(msg) = serde_json::from_str::<RunnerToServer>(text) else {
+            tracing::warn!("the runner sent a message that is not valid");
+            return;
+        };
+        match msg {
+            RunnerToServer::HelloAck { .. } => {}
+            RunnerToServer::SessionEvent {
+                session_id,
+                seq,
+                event,
+                replay_of,
+            } => self.on_session_event(session_id, seq, event, replay_of),
+            RunnerToServer::SessionState {
+                session_id,
+                status,
+                process_alive,
+                last_seq,
+            } => {
+                self.emit(ClientEvent::SessionState {
+                    session_id,
+                    status,
+                    process_alive,
+                    last_seq,
+                });
+            }
+            RunnerToServer::UiRequest {
+                session_id,
+                request,
+            } => {
+                self.emit(ClientEvent::UiRequest {
+                    session_id,
+                    request,
+                });
+            }
+            RunnerToServer::ResyncResult {
+                id,
+                session_id,
+                status,
+                last_seq,
+            } => {
+                {
+                    let shared = self.shared;
+                    let mut tracked = shared.tracked.lock().expect("tracked lock");
+                    if let Some(t) = tracked.get_mut(&session_id)
+                        && t.resync == Some(id)
+                    {
+                        t.resync = None;
+                        if status == ResyncStatus::Gap {
+                            t.last_seq = last_seq;
+                        } else if last_seq > t.last_seq && self.events.capacity() > 0 {
+                            // The channel was full and some replayed events were
+                            // dropped. Ask again for the missing events.
+                            self.start_auto_resync(session_id, t);
+                        }
+                    }
+                }
+                if status == ResyncStatus::Gap {
+                    self.emit(ClientEvent::Gap {
+                        session_id,
+                        last_seq,
+                    });
+                }
+                self.resolve(
+                    id,
+                    Ok(RunnerToServer::ResyncResult {
+                        id,
+                        session_id,
+                        status,
+                        last_seq,
+                    }),
+                );
+            }
+            RunnerToServer::Error {
+                id: None,
+                code,
+                message,
+            } => {
+                tracing::warn!(%code, "the runner sent an error without a request");
+                self.emit(ClientEvent::Error { code, message });
+            }
+            RunnerToServer::Error {
+                id: Some(id),
+                code,
+                message,
+            } => {
+                if let Some(Pending::Auto(session_id)) = self.pending.get(&id) {
+                    let session_id = *session_id;
+                    if code == "unknown_session" {
+                        if let Some(t) = self
+                            .shared
+                            .tracked
+                            .lock()
+                            .expect("tracked lock")
+                            .get_mut(&session_id)
+                        {
+                            t.last_seq = 0;
+                            t.resync = None;
+                        }
+                        self.emit(ClientEvent::SessionUnknown { session_id });
+                    } else {
+                        self.emit(ClientEvent::Error {
+                            code: code.clone(),
+                            message: message.clone(),
+                        });
+                    }
+                }
+                self.resolve(id, Err(ClientError::Remote { code, message }));
+            }
+            RunnerToServer::Ack { id }
+            | RunnerToServer::Pong { id }
+            | RunnerToServer::SessionStarted { id, .. }
+            | RunnerToServer::RpcResult { id, .. }
+            | RunnerToServer::GitResult { id, .. } => {
+                // Rebuild the message for the waiting caller.
+                let msg = serde_json::from_str::<RunnerToServer>(text).expect("parsed above");
+                self.resolve(id, Ok(msg));
+            }
+        }
+    }
+
+    fn resolve(&mut self, id: RequestId, result: Result<RunnerToServer, ClientError>) {
+        match self.pending.remove(&id) {
+            Some(Pending::User(reply)) => {
+                let _ = reply.send(result);
+            }
+            Some(Pending::Auto(session_id)) => {
+                // An auto resync that failed. Allow a new one.
+                if result.is_err()
+                    && let Some(t) = self
+                        .shared
+                        .tracked
+                        .lock()
+                        .expect("tracked lock")
+                        .get_mut(&session_id)
+                    && t.resync == Some(id)
+                {
+                    t.resync = None;
+                }
+            }
+            Some(Pending::Ping) | None => {}
+        }
+    }
+}
+
+async fn send_msg(
+    sink: &mut futures_util::stream::SplitSink<Ws, Message>,
+    msg: &ServerToRunner,
+) -> bool {
+    let text = serde_json::to_string(msg).expect("message serializes");
+    sink.send(Message::text(text)).await.is_ok()
+}
+
+async fn run_connection(
+    ws: Ws,
+    config: &ClientConfig,
+    cmds: &mut mpsc::UnboundedReceiver<Cmd>,
+    shared: &Shared,
+    events: &mpsc::Sender<ClientEvent>,
+) -> Exit {
+    let (mut sink, mut stream) = ws.split();
+    let mut conn = Conn {
+        shared,
+        events,
+        pending: HashMap::new(),
+        outbox: Vec::new(),
+    };
+
+    // Resync every tracked session from the last `seq` that we delivered.
+    {
+        let mut tracked = shared.tracked.lock().expect("tracked lock");
+        let ids: Vec<SessionId> = tracked.keys().copied().collect();
+        for sid in ids {
+            if let Some(track) = tracked.get_mut(&sid) {
+                conn.start_auto_resync(sid, track);
+            }
+        }
+    }
+
+    let mut ping = tokio::time::interval(config.ping_interval);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping.tick().await;
+    let mut last_rx = Instant::now();
+
+    let exit = 'outer: loop {
+        for msg in std::mem::take(&mut conn.outbox) {
+            if !send_msg(&mut sink, &msg).await {
+                break 'outer Exit::Lost;
+            }
+        }
+        tokio::select! {
+            frame = stream.next() => match frame {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break Exit::Lost,
+                Some(Ok(Message::Text(t))) => {
+                    last_rx = Instant::now();
+                    conn.on_frame(t.as_str());
+                }
+                Some(Ok(_)) => last_rx = Instant::now(),
+            },
+            cmd = cmds.recv() => match cmd {
+                None | Some(Cmd::Shutdown) => {
+                    let _ = sink.close().await;
+                    break Exit::Shutdown;
+                }
+                Some(Cmd::Forget(id)) => { conn.pending.remove(&id); }
+                Some(Cmd::Request { id, msg, reply, resync }) => {
+                    if let Some((sid, since)) = resync {
+                        let mut tracked = shared.tracked.lock().expect("tracked lock");
+                        let t = tracked.entry(sid).or_default();
+                        t.last_seq = since;
+                        t.resync = Some(id);
+                    }
+                    if send_msg(&mut sink, &msg).await {
+                        conn.pending.insert(id, Pending::User(reply));
+                    } else {
+                        let _ = reply.send(Err(ClientError::Disconnected));
+                        break Exit::Lost;
+                    }
+                }
+            },
+            _ = ping.tick() => {
+                if last_rx.elapsed() > config.idle_timeout {
+                    tracing::warn!("no message from the runner, closing the connection");
+                    break Exit::Lost;
+                }
+                let id = conn.next_id();
+                conn.pending.insert(id, Pending::Ping);
+                if !send_msg(&mut sink, &ServerToRunner::Ping { id }).await {
+                    break Exit::Lost;
+                }
+            }
+        }
+    };
+
+    // Fail the requests in flight. The runner may have done the work.
+    for (_, p) in conn.pending.drain() {
+        if let Pending::User(reply) = p {
+            let _ = reply.send(Err(if matches!(exit, Exit::Shutdown) {
+                ClientError::Closed
+            } else {
+                ClientError::Disconnected
+            }));
+        }
+    }
+    // No resync runs on a closed connection.
+    for t in shared.tracked.lock().expect("tracked lock").values_mut() {
+        t.resync = None;
+    }
+    exit
+}

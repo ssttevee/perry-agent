@@ -1,0 +1,485 @@
+//! One server connection: handshake, request dispatch and replies.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use futures_util::{SinkExt, StreamExt};
+use perry_protocol::rest::UiResponse;
+use perry_protocol::runner::{RunnerToServer, ServerToRunner};
+use perry_protocol::{RUNNER_PROTOCOL_VERSION, RequestId, SessionId};
+use serde_json::{Value, json};
+use subtle::ConstantTimeEq;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::forward::{self, Ctrl, Start};
+use super::{OpError, State, git_ops, layer_ops};
+use crate::backend::SessionConfig;
+use crate::commands;
+use crate::error::Error;
+
+/// Capacity of the outgoing queue of a connection.
+const OUT_QUEUE: usize = 4096;
+
+/// What the tasks of a connection share.
+struct Core {
+    state: Arc<State>,
+    out: mpsc::Sender<RunnerToServer>,
+    forwarders: Mutex<HashMap<SessionId, mpsc::UnboundedSender<Ctrl>>>,
+}
+
+enum Frame {
+    Msg(Box<ServerToRunner>),
+    Bad(String),
+    Closed,
+}
+
+async fn next_frame<S>(read: &mut S) -> Frame
+where
+    S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    loop {
+        match read.next().await {
+            None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return Frame::Closed,
+            Some(Ok(Message::Text(text))) => {
+                return match serde_json::from_str::<ServerToRunner>(text.as_str()) {
+                    Ok(m) => Frame::Msg(Box::new(m)),
+                    Err(e) => Frame::Bad(e.to_string()),
+                };
+            }
+            Some(Ok(Message::Binary(_))) => return Frame::Bad("binary frames are not used".into()),
+            // Ping and pong frames are handled by the WebSocket layer.
+            Some(Ok(_)) => {}
+        }
+    }
+}
+
+fn error_msg(id: Option<RequestId>, e: OpError) -> RunnerToServer {
+    RunnerToServer::Error {
+        id,
+        code: e.code,
+        message: e.message,
+    }
+}
+
+/// Handle one TCP connection from the first byte to the end.
+pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, peer: SocketAddr) {
+    let ws = match tokio_tungstenite::accept_async(stream).await {
+        Ok(ws) => ws,
+        Err(e) => {
+            tracing::debug!(%peer, error = %e, "WebSocket handshake failed");
+            return;
+        }
+    };
+    let (mut sink, mut read) = ws.split();
+
+    // The handshake: `hello` within the deadline.
+    let hello = tokio::time::timeout(state.config.hello_timeout, next_frame(&mut read)).await;
+    let reject = |code: &str, message: &str| {
+        serde_json::to_string(&RunnerToServer::Error {
+            id: None,
+            code: code.to_owned(),
+            message: message.to_owned(),
+        })
+        .expect("error message serializes")
+    };
+    match hello {
+        Ok(Frame::Msg(m)) => match *m {
+            ServerToRunner::Hello { token, protocol } => {
+                let ok: bool = token.as_bytes().ct_eq(state.config.token.as_bytes()).into();
+                if !ok {
+                    tracing::warn!(%peer, "connection rejected: wrong token");
+                    let _ = sink
+                        .send(Message::text(reject("unauthorized", "wrong token")))
+                        .await;
+                    return;
+                }
+                if protocol != RUNNER_PROTOCOL_VERSION {
+                    tracing::warn!(%peer, protocol, "connection rejected: protocol version");
+                    let _ = sink
+                        .send(Message::text(reject(
+                            "protocol_mismatch",
+                            &format!("this runner speaks protocol {RUNNER_PROTOCOL_VERSION}"),
+                        )))
+                        .await;
+                    return;
+                }
+            }
+            _ => {
+                let _ = sink
+                    .send(Message::text(reject("hello_required", "send hello first")))
+                    .await;
+                return;
+            }
+        },
+        Ok(Frame::Bad(_)) => {
+            let _ = sink
+                .send(Message::text(reject("bad_message", "send hello first")))
+                .await;
+            return;
+        }
+        Ok(Frame::Closed) => return,
+        Err(_) => {
+            tracing::warn!(%peer, "connection rejected: no hello in time");
+            let _ = sink
+                .send(Message::text(reject("hello_timeout", "no hello in time")))
+                .await;
+            return;
+        }
+    }
+
+    // Authenticated. This connection replaces the active one.
+    state.generation.send_modify(|g| *g += 1);
+    let my_generation = *state.generation.borrow();
+    let mut generation = state.generation.subscribe();
+    tracing::info!(%peer, "server connected");
+
+    let (out_tx, mut out_rx) = mpsc::channel::<RunnerToServer>(OUT_QUEUE);
+    let writer = tokio::spawn(async move {
+        while let Some(msg) = out_rx.recv().await {
+            let text = match serde_json::to_string(&msg) {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::error!(error = %e, "cannot serialize a message");
+                    continue;
+                }
+            };
+            if sink.send(Message::text(text)).await.is_err() {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+
+    let core = Arc::new(Core {
+        state: state.clone(),
+        out: out_tx,
+        forwarders: Mutex::new(HashMap::new()),
+    });
+    let _ = core
+        .out
+        .send(RunnerToServer::HelloAck {
+            runner_version: env!("CARGO_PKG_VERSION").to_owned(),
+            protocol: RUNNER_PROTOCOL_VERSION,
+        })
+        .await;
+    // Live sessions: send state and pending dialog requests.
+    for key in state.supervisor.session_ids() {
+        if let Ok(id) = key.parse::<SessionId>() {
+            core.ensure_forwarder(id, Start::Attach);
+        }
+    }
+
+    let mut workers: HashMap<SessionId, mpsc::UnboundedSender<ServerToRunner>> = HashMap::new();
+    loop {
+        let frame = tokio::select! {
+            f = next_frame(&mut read) => f,
+            changed = generation.changed() => {
+                if changed.is_err() || *generation.borrow() != my_generation {
+                    tracing::info!(%peer, "connection replaced by a newer one");
+                    break;
+                }
+                continue;
+            }
+        };
+        match frame {
+            Frame::Closed => break,
+            Frame::Bad(reason) => {
+                let _ = core
+                    .out
+                    .send(error_msg(None, OpError::new("bad_message", reason)))
+                    .await;
+            }
+            Frame::Msg(msg) => core.dispatch(*msg, &mut workers).await,
+        }
+    }
+    tracing::info!(%peer, "server disconnected");
+    // The workers end when their queues close. Then the forwarders end.
+    drop(workers);
+    drop(core);
+    writer.abort();
+}
+
+fn session_of(msg: &ServerToRunner) -> Option<SessionId> {
+    match msg {
+        ServerToRunner::StartSession { session_id, .. }
+        | ServerToRunner::StopSession { session_id, .. }
+        | ServerToRunner::Rpc { session_id, .. }
+        | ServerToRunner::UiResponse { session_id, .. }
+        | ServerToRunner::Resync { session_id, .. } => Some(*session_id),
+        _ => None,
+    }
+}
+
+impl Core {
+    async fn reply(&self, id: RequestId, result: Result<RunnerToServer, OpError>) {
+        let msg = result.unwrap_or_else(|e| error_msg(Some(id), e));
+        let _ = self.out.send(msg).await;
+    }
+
+    async fn dispatch(
+        self: &Arc<Self>,
+        msg: ServerToRunner,
+        workers: &mut HashMap<SessionId, mpsc::UnboundedSender<ServerToRunner>>,
+    ) {
+        if let Some(sid) = session_of(&msg) {
+            let worker = workers
+                .entry(sid)
+                .or_insert_with(|| self.clone().spawn_worker());
+            if let Err(rejected) = worker.send(msg) {
+                // The worker ended (it should not). Start a new one.
+                let worker = self.clone().spawn_worker();
+                let _ = worker.send(rejected.0);
+                workers.insert(sid, worker);
+            }
+            return;
+        }
+        match msg {
+            ServerToRunner::Hello { .. } => {
+                let e = OpError::new("unexpected_hello", "the connection is already open");
+                let _ = self.out.send(error_msg(None, e)).await;
+            }
+            ServerToRunner::Ping { id } => {
+                let _ = self.out.send(RunnerToServer::Pong { id }).await;
+            }
+            ServerToRunner::Git { id, op } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let result = git_ops::run(&core.state.git, op)
+                        .await
+                        .map(|result| RunnerToServer::GitResult { id, result });
+                    core.reply(id, result).await;
+                });
+            }
+            ServerToRunner::WriteLayers { id, files } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let _guard = core.state.layers_lock.lock().await;
+                    let root = core.state.config.ws_root.clone();
+                    let result =
+                        tokio::task::spawn_blocking(move || layer_ops::write_layers(root, files))
+                            .await
+                            .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())))
+                            .map(|()| RunnerToServer::Ack { id });
+                    core.reply(id, result).await;
+                });
+            }
+            // Session messages went to a worker above.
+            _ => {}
+        }
+    }
+
+    /// A worker runs the requests of one session in order.
+    fn spawn_worker(self: Arc<Self>) -> mpsc::UnboundedSender<ServerToRunner> {
+        let (tx, mut rx) = mpsc::unbounded_channel::<ServerToRunner>();
+        tokio::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                self.handle_session_msg(msg).await;
+            }
+        });
+        tx
+    }
+
+    /// Start a forwarder for a session unless a live one exists.
+    fn ensure_forwarder(&self, id: SessionId, start: Start) {
+        let mut map = self.forwarders.lock().expect("forwarders lock");
+        if map.get(&id).is_some_and(|tx| !tx.is_closed()) {
+            return;
+        }
+        let tx = forward::spawn(self.state.clone(), self.out.clone(), id, start);
+        map.insert(id, tx);
+    }
+
+    fn forwarder(&self, id: SessionId) -> Option<mpsc::UnboundedSender<Ctrl>> {
+        self.forwarders
+            .lock()
+            .expect("forwarders lock")
+            .get(&id)
+            .filter(|tx| !tx.is_closed())
+            .cloned()
+    }
+
+    async fn handle_session_msg(&self, msg: ServerToRunner) {
+        match msg {
+            ServerToRunner::StartSession {
+                id,
+                session_id,
+                cwd,
+                pi_session_file,
+                model,
+                env,
+            } => {
+                let r = self
+                    .start_session(id, session_id, cwd, pi_session_file, model, env)
+                    .await;
+                self.reply(id, r).await;
+            }
+            ServerToRunner::StopSession { id, session_id } => {
+                let r = self
+                    .state
+                    .supervisor
+                    .stop_session(&session_id.to_string())
+                    .await
+                    .map(|()| RunnerToServer::Ack { id })
+                    .map_err(OpError::from);
+                self.reply(id, r).await;
+            }
+            ServerToRunner::Rpc {
+                id,
+                session_id,
+                command,
+            } => {
+                let r =
+                    self.rpc(session_id, command)
+                        .await
+                        .map(|response| RunnerToServer::RpcResult {
+                            id,
+                            session_id,
+                            response,
+                        });
+                self.reply(id, r).await;
+            }
+            ServerToRunner::UiResponse {
+                id,
+                session_id,
+                request_id,
+                response,
+            } => {
+                let r = self.ui_response(session_id, &request_id, &response).await;
+                if r.is_ok()
+                    && let Some(tx) = self.forwarder(session_id)
+                {
+                    let _ = tx.send(Ctrl::Refresh);
+                }
+                self.reply(id, r.map(|()| RunnerToServer::Ack { id })).await;
+            }
+            ServerToRunner::Resync {
+                id,
+                session_id,
+                since_seq,
+            } => {
+                let known = self
+                    .state
+                    .supervisor
+                    .session_ids()
+                    .contains(&session_id.to_string());
+                if !known {
+                    let e = OpError::from(Error::UnknownSession(session_id.to_string()));
+                    self.reply(id, Err(e)).await;
+                    return;
+                }
+                self.ensure_forwarder(session_id, Start::Attach);
+                match self.forwarder(session_id) {
+                    Some(tx) if tx.send(Ctrl::Resync { id, since_seq }).is_ok() => {}
+                    _ => {
+                        let e = OpError::new("internal", "the event forwarder is not running");
+                        self.reply(id, Err(e)).await;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn start_session(
+        &self,
+        id: RequestId,
+        session_id: SessionId,
+        cwd: String,
+        pi_session_file: Option<String>,
+        model: Option<String>,
+        env: std::collections::BTreeMap<String, String>,
+    ) -> Result<RunnerToServer, OpError> {
+        let key = session_id.to_string();
+        let config = &self.state.config;
+        let mut session_env = std::collections::BTreeMap::new();
+        session_env.insert(
+            "PI_CODING_AGENT_DIR".to_owned(),
+            config.agent_dir().display().to_string(),
+        );
+        session_env.extend(env);
+        let session_config = SessionConfig {
+            cwd: PathBuf::from(cwd),
+            env: session_env,
+            session_dir: config.session_dir(),
+            session_file: pi_session_file.map(PathBuf::from),
+            model,
+        };
+        tokio::fs::create_dir_all(&session_config.session_dir)
+            .await
+            .map_err(|e| OpError::new("io_error", e.to_string()))?;
+        let sup = &self.state.supervisor;
+        match sup.create_session(&key, session_config).await {
+            Ok(()) => self.ensure_forwarder(session_id, Start::FromBeginning),
+            Err(Error::SessionExists(_)) => {
+                // The runner knows this session (for example after a stop).
+                // The new config is not used. Make sure the process runs.
+                tracing::info!(session = %key, "start_session for a known session, resuming it");
+                sup.send(&key, commands::get_state()).await?;
+                self.ensure_forwarder(session_id, Start::Attach);
+            }
+            Err(e) => return Err(e.into()),
+        }
+        let status = sup.status(&key).await?;
+        Ok(RunnerToServer::SessionStarted {
+            id,
+            session_id,
+            pi_session_id: status.pi_session_id,
+            pi_session_file: status.session_file.map(|p| p.display().to_string()),
+        })
+    }
+
+    /// Send an RPC command. A prompt for a busy agent gets `streamingBehavior`.
+    async fn rpc(&self, session_id: SessionId, mut command: Value) -> Result<Value, OpError> {
+        let key = session_id.to_string();
+        let sup = &self.state.supervisor;
+        let is_plain_prompt = command.get("type").and_then(Value::as_str) == Some("prompt")
+            && command.get("streamingBehavior").is_none_or(Value::is_null);
+        if !is_plain_prompt {
+            return Ok(sup.send(&key, command).await?);
+        }
+        if sup.status(&key).await?.busy {
+            command["streamingBehavior"] = json!("followUp");
+            return Ok(sup.send(&key, command).await?);
+        }
+        let response = sup.send(&key, command.clone()).await?;
+        // The agent can become busy between the check and the send. Pi then
+        // rejects the prompt and names `streamingBehavior`. Queue it.
+        let rejected = response.get("success").and_then(Value::as_bool) == Some(false)
+            && response
+                .get("error")
+                .and_then(Value::as_str)
+                .is_some_and(|e| e.contains("streamingBehavior"));
+        if rejected {
+            command["streamingBehavior"] = json!("followUp");
+            return Ok(sup.send(&key, command).await?);
+        }
+        Ok(response)
+    }
+
+    async fn ui_response(
+        &self,
+        session_id: SessionId,
+        request_id: &str,
+        response: &UiResponse,
+    ) -> Result<(), OpError> {
+        let value = match (&response.value, response.confirmed, response.cancelled) {
+            (_, _, Some(true)) => commands::ui_cancelled(request_id),
+            (Some(v), _, _) => commands::ui_value(request_id, v),
+            (None, Some(c), _) => commands::ui_confirmed(request_id, c),
+            _ => {
+                return Err(OpError::new(
+                    "invalid_command",
+                    "send one of value, confirmed or cancelled",
+                ));
+            }
+        };
+        self.state
+            .supervisor
+            .ui_response(&session_id.to_string(), value)
+            .await?;
+        Ok(())
+    }
+}

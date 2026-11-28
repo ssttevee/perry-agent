@@ -6,17 +6,31 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+# The server-side `RunnerClient` (module `client`) and the `hello-probe` command.
+client = []
+
 [dependencies]
+anyhow = "1.0"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 nix = { version = "0.32", features = ["signal"] }
+perry-git = { path = "../perry-git" }
+perry-layers = { path = "../perry-layers" }
+perry-protocol = { path = "../perry-protocol" }
 pi-codes = "=1.7.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+subtle = "2.6"
 thiserror = "2.0"
-tokio = { version = "1.49", features = ["process", "io-util", "sync", "time", "rt", "macros"] }
+tokio = { version = "1.49", features = ["process", "io-util", "sync", "time", "rt", "rt-multi-thread", "macros", "net", "fs", "signal"] }
+tokio-tungstenite = "0.30"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+perry-protocol = { path = "../perry-protocol", features = ["generate"] }
 tempfile = "3.23"

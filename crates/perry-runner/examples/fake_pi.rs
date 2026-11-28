@@ -140,6 +140,16 @@ fn main() {
                     "prompt" => {
                         let message = cmd["message"].as_str().unwrap_or_default().to_owned();
                         if run.is_some() {
+                            // Like pi: a plain prompt during a run is an error.
+                            if cmd.get("streamingBehavior").is_none() {
+                                let mut r = json!({"type":"response","command":"prompt","success":false,
+                                    "error":"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."});
+                                if let Some(id) = &id {
+                                    r["id"] = id.clone();
+                                }
+                                emit(r);
+                                continue;
+                            }
                             reply("prompt", true, json!({"disposition":"queued"}));
                             continue;
                         }
