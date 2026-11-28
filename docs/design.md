@@ -268,11 +268,12 @@ Verified with pi 1.7.0 (WI-005):
 
 ## 11. Projects, sessions and worktrees
 
-- Add a project with a git URL (clone) or an empty repository (init). The runner does the git work.
+- Add a project with a git URL (clone) or an empty repository (init). The runner does the git work. Init makes an empty first commit (`Perry <perry@localhost>`), so a worktree has a base.
 - Git credentials (deploy keys or tokens) are workspace secrets.
 - A new session has a mode:
   - `checkout`: the session runs in `/ws/projects/<project>/`.
   - `worktree`: the runner runs `git worktree add -b perry/<slug> /ws/worktrees/<project>/<slug> <base>`. The session runs in the worktree.
+- If the base branch has no commit (for example a clone of an empty remote), the worktree request fails with `409 base_not_commit`.
 - Pi stores the cwd in the session and never changes it. So one worktree belongs to one session.
 - To archive a session, the client calls the API. The runner removes the worktree. It keeps the branch if the branch has commits that are not merged into the base branch.
 - The client shows for each worktree session: the branch, the commits ahead and behind the base, and the uncommitted changes.
