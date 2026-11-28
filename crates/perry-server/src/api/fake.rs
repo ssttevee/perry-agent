@@ -1,0 +1,254 @@
+//! A fake runner client for tests. It records calls, returns scripted answers
+//! and lets a test emit live runner events.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use perry_protocol::client_ws::ResyncStatus;
+use perry_protocol::rest::UiResponse;
+use perry_protocol::runner::{GitOp, GitResult};
+use perry_protocol::{SessionId, WorkspaceId};
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+use super::runner::*;
+
+/// A call that the API made.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Call {
+    StartSession {
+        workspace: WorkspaceId,
+        request: StartSession,
+    },
+    StopSession {
+        workspace: WorkspaceId,
+        session: SessionId,
+    },
+    Rpc {
+        workspace: WorkspaceId,
+        session: SessionId,
+        command: Value,
+    },
+    UiResponse {
+        workspace: WorkspaceId,
+        session: SessionId,
+        request_id: String,
+        response: UiResponse,
+    },
+    Resync {
+        workspace: WorkspaceId,
+        session: SessionId,
+        since_seq: u64,
+    },
+    Git {
+        workspace: WorkspaceId,
+        op: GitOp,
+    },
+}
+
+#[derive(Default)]
+struct Inner {
+    calls: Vec<Call>,
+    unavailable: bool,
+    resync: Option<ResyncOutcome>,
+    rpc_replies: HashMap<String, Value>,
+    fail_ui: Option<RunnerError>,
+    fail_git: Option<RunnerError>,
+    fail_start: Option<RunnerError>,
+}
+
+/// The fake runner.
+pub struct FakeRunner {
+    inner: Mutex<Inner>,
+    events: broadcast::Sender<RunnerEvent>,
+}
+
+impl Default for FakeRunner {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::default(),
+            events: broadcast::channel(256).0,
+        }
+    }
+}
+
+impl FakeRunner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn record(&self, call: Call) -> Result<(), RunnerError> {
+        let mut inner = self.lock();
+        inner.calls.push(call);
+        if inner.unavailable {
+            return Err(RunnerError::Unavailable("fake runner is down".to_owned()));
+        }
+        Ok(())
+    }
+
+    /// All calls so far.
+    pub fn calls(&self) -> Vec<Call> {
+        self.lock().calls.clone()
+    }
+
+    /// Make every call fail with `Unavailable`.
+    pub fn set_unavailable(&self, unavailable: bool) {
+        self.lock().unavailable = unavailable;
+    }
+
+    /// Set the answer of the next resyncs.
+    pub fn set_resync(&self, outcome: ResyncOutcome) {
+        self.lock().resync = Some(outcome);
+    }
+
+    /// Set the raw pi response for an RPC command type, for example `get_entries`.
+    pub fn set_rpc_reply(&self, command_type: &str, reply: Value) {
+        self.lock()
+            .rpc_replies
+            .insert(command_type.to_owned(), reply);
+    }
+
+    /// Make the next `ui_response` call fail.
+    pub fn fail_next_ui_response(&self, error: RunnerError) {
+        self.lock().fail_ui = Some(error);
+    }
+
+    /// Make the next git call fail.
+    pub fn fail_next_git(&self, error: RunnerError) {
+        self.lock().fail_git = Some(error);
+    }
+
+    /// Make the next `start_session` call fail.
+    pub fn fail_next_start(&self, error: RunnerError) {
+        self.lock().fail_start = Some(error);
+    }
+
+    /// Send a live runner event to the API.
+    pub fn emit(&self, event: RunnerEvent) {
+        let _ = self.events.send(event);
+    }
+}
+
+#[async_trait]
+impl RunnerClient for FakeRunner {
+    async fn start_session(
+        &self,
+        workspace: WorkspaceId,
+        request: StartSession,
+    ) -> Result<SessionStarted, RunnerError> {
+        let session = request.session_id;
+        self.record(Call::StartSession {
+            workspace,
+            request: request.clone(),
+        })?;
+        if let Some(err) = self.lock().fail_start.take() {
+            return Err(err);
+        }
+        Ok(SessionStarted {
+            pi_session_id: Some(format!("pi-{session}")),
+            pi_session_file: Some(format!("/ws/sessions/{session}.jsonl")),
+        })
+    }
+
+    async fn stop_session(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::StopSession { workspace, session })
+    }
+
+    async fn rpc(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        command: Value,
+    ) -> Result<Value, RunnerError> {
+        self.record(Call::Rpc {
+            workspace,
+            session,
+            command: command.clone(),
+        })?;
+        let kind = command
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let reply = self.lock().rpc_replies.get(kind).cloned();
+        Ok(reply.unwrap_or_else(|| match kind {
+            "get_entries" => json!({"type": "response", "success": true, "data": {"entries": [], "cursor": null}}),
+            _ => json!({"type": "response", "command": kind, "success": true}),
+        }))
+    }
+
+    async fn ui_response(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        request_id: &str,
+        response: UiResponse,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::UiResponse {
+            workspace,
+            session,
+            request_id: request_id.to_owned(),
+            response,
+        })?;
+        match self.lock().fail_ui.take() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    async fn resync(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        since_seq: u64,
+    ) -> Result<ResyncOutcome, RunnerError> {
+        self.record(Call::Resync {
+            workspace,
+            session,
+            since_seq,
+        })?;
+        Ok(self.lock().resync.clone().unwrap_or(ResyncOutcome {
+            events: Vec::new(),
+            status: ResyncStatus::Replayed,
+            last_seq: since_seq,
+        }))
+    }
+
+    async fn git(&self, workspace: WorkspaceId, op: GitOp) -> Result<GitResult, RunnerError> {
+        self.record(Call::Git {
+            workspace,
+            op: op.clone(),
+        })?;
+        if let Some(err) = self.lock().fail_git.take() {
+            return Err(err);
+        }
+        Ok(match op {
+            GitOp::Clone { .. } => GitResult::Clone {
+                default_branch: "main".to_owned(),
+            },
+            GitOp::Init { .. } => GitResult::Init,
+            GitOp::WorktreeAdd { .. } => GitResult::WorktreeAdd,
+            GitOp::WorktreeRemove { .. } => GitResult::WorktreeRemove { branch_kept: false },
+            GitOp::Status { .. } => GitResult::Status {
+                status: perry_protocol::runner::WorktreeStatus {
+                    branch: "main".to_owned(),
+                    ahead: 0,
+                    behind: 0,
+                    changed_files: 0,
+                },
+            },
+        })
+    }
+
+    fn events(&self) -> broadcast::Receiver<RunnerEvent> {
+        self.events.subscribe()
+    }
+}

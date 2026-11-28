@@ -1,1 +1,128 @@
 //! REST API, client WebSocket hub and server state (WI-010).
+//!
+//! Use [`router`] to get the axum router for all `/api/v1` paths of this module. The caller
+//! applies the auth layer (WI-011) on the returned router. The layer must put an
+//! [`crate::identity::AuthenticatedUser`] into the request extensions. A handler that needs a
+//! user returns 401 when the extension is missing. So the layer can pass requests without
+//! credentials, and the `/version` path stays public.
+//!
+//! The router has no fallback handler, so the caller can merge it with other routers.
+//!
+//! Modules:
+//!
+//! - `state`: [`AppState`], access checks, publishing, the runner event pump.
+//! - `runner`: the [`RunnerClient`] trait. `fake` has a fake for tests.
+//! - `hub`: WebSocket connections, subscriptions, resync order, pending UI requests.
+//! - `workspaces`, `projects`, `sessions`, `schedules`, `meta`, `ws`: the handlers.
+//! - `mapping`: `db` rows to `perry-protocol` types.
+//! - `error`, `extract`: the error body and the request extractors.
+
+mod error;
+mod extract;
+pub mod fake;
+mod hub;
+mod mapping;
+mod meta;
+mod projects;
+pub mod runner;
+mod schedules;
+mod sessions;
+mod state;
+mod workspaces;
+mod ws;
+
+use axum::Router;
+use axum::routing::{get, post};
+
+pub use error::{ApiErr, ApiResult};
+pub use hub::HubLimits;
+pub use runner::{RunnerClient, RunnerError, RunnerEvent, UnavailableRunner};
+pub use state::{ApiConfig, AppState};
+
+use error::ApiErr as Err_;
+
+/// Check a slug: 1 to 64 characters of `a-z`, `0-9` and `-`. No `-` at the start or the end.
+pub(crate) fn validate_slug(slug: &str) -> Result<(), Err_> {
+    let ok = (1..=64).contains(&slug.len())
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !slug.starts_with('-')
+        && !slug.ends_with('-');
+    if ok {
+        Ok(())
+    } else {
+        Err(Err_::bad_request(
+            "slug must have 1 to 64 characters of a-z, 0-9 and -, and not start or end with -",
+        ))
+    }
+}
+
+/// Check a value that goes to git (a URL or a branch). It must not look like a git option.
+pub(crate) fn validate_ref(field: &str, value: &str) -> Result<(), Err_> {
+    if value.is_empty() || value.starts_with('-') || value.chars().any(char::is_control) {
+        return Err(Err_::bad_request(format!("{field} is not valid")));
+    }
+    Ok(())
+}
+
+/// The router of all REST paths and the WebSocket, under `/api/v1`.
+pub fn router(state: AppState) -> Router {
+    let api = Router::new()
+        .route("/version", get(meta::version))
+        .route(
+            "/workspaces",
+            get(workspaces::list).post(workspaces::create),
+        )
+        .route(
+            "/workspaces/{ws}",
+            get(workspaces::get)
+                .patch(workspaces::update)
+                .delete(workspaces::delete),
+        )
+        .route(
+            "/workspaces/{ws}/members",
+            get(workspaces::list_members).post(workspaces::add_member),
+        )
+        .route(
+            "/workspaces/{ws}/members/{user}",
+            axum::routing::patch(workspaces::update_member).delete(workspaces::remove_member),
+        )
+        .route(
+            "/workspaces/{ws}/projects",
+            get(projects::list).post(projects::create),
+        )
+        .route(
+            "/projects/{p}",
+            get(projects::get)
+                .patch(projects::update)
+                .delete(projects::delete),
+        )
+        .route("/workspaces/{ws}/sessions", get(sessions::list))
+        .route("/projects/{p}/sessions", post(sessions::create))
+        .route(
+            "/sessions/{s}",
+            get(sessions::get)
+                .patch(sessions::update)
+                .delete(sessions::delete),
+        )
+        .route("/sessions/{s}/entries", get(sessions::entries))
+        .route("/sessions/{s}/prompt", post(sessions::prompt))
+        .route("/sessions/{s}/abort", post(sessions::abort))
+        .route("/sessions/{s}/model", post(sessions::set_model))
+        .route("/sessions/{s}/ui-response", post(sessions::ui_response))
+        .route(
+            "/workspaces/{ws}/schedules",
+            get(schedules::list).post(schedules::create),
+        )
+        .route(
+            "/schedules/{id}",
+            get(schedules::get)
+                .patch(schedules::update)
+                .delete(schedules::delete),
+        )
+        .route("/schedules/{id}/run", post(schedules::run_now))
+        .route("/schedules/{id}/runs", get(schedules::runs))
+        .route("/ws", get(ws::handler));
+    Router::new().nest("/api/v1", api).with_state(state)
+}

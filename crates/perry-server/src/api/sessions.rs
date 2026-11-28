@@ -1,0 +1,638 @@
+//! Sessions: create, read, update, prompt, abort, model, entries and UI responses.
+//!
+//! Rules:
+//!
+//! - The server never holds a database transaction across a runner call.
+//! - The server never retries a runner call that timed out. The outcome is not known.
+//! - Prompts go to pi as the `prompt` RPC command. Pi takes `streamingBehavior` for
+//!   `steer` and `follow_up` (design section 9.3).
+//! - `GET /sessions/{s}/entries` sends the pi command `get_entries` with the cursor as `since`
+//!   and expects `{"success": true, "data": {"entries": [...], "cursor": "..."}}`.
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use perry_protocol::client_ws::ServerMsg;
+use perry_protocol::rest::*;
+use perry_protocol::{self as p, ProjectId, SessionId, Topic, WorkspaceId};
+use serde_json::{Value, json};
+
+use super::error::{ApiErr, ApiResult};
+use super::extract::{Auth, Body, Path, Query};
+use super::mapping;
+use super::runner::StartSession;
+use super::state::AppState;
+use crate::db::{
+    self, Action, NewSession, NewWorktree, SessionFilter, SessionStatus, UpdateSession,
+};
+
+/// The most sessions that a list returns.
+const LIST_LIMIT: i64 = 500;
+
+pub async fn list(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(ws): Path<WorkspaceId>,
+    Query(q): Query<ListSessionsQuery>,
+) -> ApiResult<Json<List<p::Session>>> {
+    let ws_id = ws.to_string();
+    st.authorize(&user, &ws_id, Action::View).await?;
+    let rows = st
+        .db
+        .list_sessions(SessionFilter {
+            workspace_id: Some(ws_id),
+            project_id: q.project.map(|p| p.to_string()),
+            status: q.status.map(mapping::status_to_db),
+            trigger: q.trigger.map(mapping::trigger_to_db),
+            archived: q.archived,
+            limit: Some(LIST_LIMIT),
+            offset: None,
+        })
+        .await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in &rows {
+        items.push(st.session_view(row).await?);
+    }
+    Ok(Json(List { items }))
+}
+
+pub async fn get(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(sid): Path<SessionId>,
+) -> ApiResult<Json<p::Session>> {
+    let (row, _) = st
+        .session_access(&user, &sid.to_string(), Action::View, false)
+        .await?;
+    Ok(Json(st.session_view(&row).await?))
+}
+
+/// Check a pi RPC answer. `success: false` is a refusal by the agent.
+fn check_rpc(response: Value) -> ApiResult<Value> {
+    if response.get("success").and_then(Value::as_bool) == Some(false) {
+        let message = response
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("the agent refused the command");
+        return Err(ApiErr::new(StatusCode::CONFLICT, "agent_rejected", message));
+    }
+    Ok(response)
+}
+
+/// Make a short name that is safe in a branch and in a path.
+fn new_slug() -> String {
+    let id = db::new_id().replace('-', "");
+    format!("s-{}", &id[id.len() - 8..])
+}
+
+pub async fn create(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(pid): Path<ProjectId>,
+    Body(req): Body<CreateSessionRequest>,
+) -> ApiResult<(StatusCode, Json<p::Session>)> {
+    let (project, workspace) = st
+        .project_access(&user, &pid.to_string(), Action::UseSessions, true)
+        .await?;
+    if project.archived_at.is_some() {
+        return Err(ApiErr::conflict("the project is archived"));
+    }
+    if let Some(base) = &req.base_branch {
+        super::validate_ref("base_branch", base)?;
+    }
+    if req.prompt.as_deref().is_some_and(|t| t.trim().is_empty()) {
+        return Err(ApiErr::bad_request("prompt must not be empty"));
+    }
+    let ws: WorkspaceId = mapping::id(&workspace.id)?;
+
+    // Worktree mode: make the worktree first. Nothing is in the database yet.
+    let mut worktree: Option<db::Worktree> = None;
+    let cwd = match req.mode {
+        p::SessionMode::Checkout => project.path.clone(),
+        p::SessionMode::Worktree => {
+            let slug = new_slug();
+            let base_branch = req
+                .base_branch
+                .clone()
+                .or_else(|| project.default_branch.clone())
+                .unwrap_or_else(|| mapping::FALLBACK_BRANCH.to_owned());
+            let path = format!("/ws/worktrees/{}/{slug}", project.slug);
+            let branch = format!("perry/{slug}");
+            st.runner
+                .git(
+                    ws,
+                    perry_protocol::runner::GitOp::WorktreeAdd {
+                        repo_path: project.path.clone(),
+                        worktree_path: path.clone(),
+                        branch: branch.clone(),
+                        base_branch: base_branch.clone(),
+                    },
+                )
+                .await?;
+            let created = st
+                .db
+                .create_worktree(NewWorktree {
+                    project_id: project.id.clone(),
+                    path: path.clone(),
+                    branch: branch.clone(),
+                    base_branch: base_branch.clone(),
+                })
+                .await;
+            match created {
+                Ok(row) => worktree = Some(row),
+                Err(err) => {
+                    remove_worktree_best_effort(&st, ws, &project, &path, &branch, &base_branch)
+                        .await;
+                    return Err(err.into());
+                }
+            }
+            path
+        }
+    };
+
+    let session = match st
+        .db
+        .create_session(NewSession {
+            project_id: project.id.clone(),
+            title: req.title.clone(),
+            cwd: cwd.clone(),
+            worktree_id: worktree.as_ref().map(|w| w.id.clone()),
+            model: req.model.clone(),
+            trigger: db::SessionTrigger::Manual,
+            schedule_run_id: None,
+            created_by: user.user_id.clone(),
+        })
+        .await
+    {
+        Ok(row) => row,
+        Err(err) => {
+            undo_worktree(&st, ws, &project, worktree.as_ref()).await;
+            return Err(err.into());
+        }
+    };
+    let sid: SessionId = mapping::id(&session.id)?;
+
+    let started = st
+        .runner
+        .start_session(
+            ws,
+            StartSession {
+                session_id: sid,
+                cwd,
+                pi_session_file: None,
+                model: req.model.clone(),
+                env: Default::default(),
+            },
+        )
+        .await;
+    let started = match started {
+        Ok(started) => started,
+        Err(err) => {
+            // Roll back: the client gets an error and has no session ID to use.
+            if let Err(e) = st.db.delete_session(&session.id).await {
+                tracing::error!(%e, session = %session.id, "cannot roll back a session");
+            }
+            undo_worktree(&st, ws, &project, worktree.as_ref()).await;
+            return Err(err.into());
+        }
+    };
+    let session = st
+        .db
+        .update_session(
+            &session.id,
+            UpdateSession {
+                pi_session_id: Some(started.pi_session_id),
+                pi_session_file: Some(started.pi_session_file),
+                ..Default::default()
+            },
+        )
+        .await?;
+
+    if let Some(text) = req.prompt {
+        // The session exists now. A failed first prompt is logged. The client can send it again.
+        if let Err(err) = send_prompt(
+            &st,
+            &user.user_id,
+            &session,
+            &text,
+            p::PromptBehavior::Prompt,
+            &[],
+        )
+        .await
+        {
+            tracing::warn!(session = %session.id, code = err.code, "first prompt failed");
+        }
+    }
+    let session = st
+        .db
+        .get_session(&session.id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("session"))?;
+    st.publish_session_updated(&session).await;
+    Ok((StatusCode::CREATED, Json(st.session_view(&session).await?)))
+}
+
+async fn remove_worktree_best_effort(
+    st: &AppState,
+    ws: WorkspaceId,
+    project: &db::Project,
+    path: &str,
+    branch: &str,
+    base: &str,
+) {
+    let op = perry_protocol::runner::GitOp::WorktreeRemove {
+        repo_path: project.path.clone(),
+        worktree_path: path.to_owned(),
+        branch: branch.to_owned(),
+        base_branch: base.to_owned(),
+    };
+    if let Err(err) = st.runner.git(ws, op).await {
+        tracing::warn!(%err, path, "cannot remove a worktree");
+    }
+}
+
+async fn undo_worktree(
+    st: &AppState,
+    ws: WorkspaceId,
+    project: &db::Project,
+    worktree: Option<&db::Worktree>,
+) {
+    let Some(wt) = worktree else { return };
+    remove_worktree_best_effort(st, ws, project, &wt.path, &wt.branch, &wt.base_branch).await;
+    if let Err(err) = st.db.mark_worktree_removed(&wt.id).await {
+        tracing::warn!(%err, "cannot mark a worktree as removed");
+    }
+}
+
+/// Make sure that the pi process runs. It stops after an idle timeout (design section 9.1).
+async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
+    if row.status != SessionStatus::Stopped {
+        return Ok(row.clone());
+    }
+    let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
+    let started = st
+        .runner
+        .start_session(
+            ws,
+            StartSession {
+                session_id: mapping::id(&row.id)?,
+                cwd: row.cwd.clone(),
+                pi_session_file: row.pi_session_file.clone(),
+                model: row.model.clone(),
+                env: Default::default(),
+            },
+        )
+        .await?;
+    Ok(st
+        .db
+        .update_session(
+            &row.id,
+            UpdateSession {
+                pi_session_id: Some(started.pi_session_id),
+                pi_session_file: Some(started.pi_session_file),
+                status: Some(SessionStatus::Idle),
+                ..Default::default()
+            },
+        )
+        .await?)
+}
+
+/// Send a prompt to pi and record who sent it.
+async fn send_prompt(
+    st: &AppState,
+    user_id: &str,
+    row: &db::Session,
+    text: &str,
+    behavior: p::PromptBehavior,
+    images: &[ImageInput],
+) -> ApiResult<()> {
+    let row = ensure_started(st, row).await?;
+    let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
+    let sid: SessionId = mapping::id(&row.id)?;
+    let mut command = json!({"type": "prompt", "message": text});
+    match behavior {
+        p::PromptBehavior::Prompt => {}
+        p::PromptBehavior::Steer => command["streamingBehavior"] = json!("steer"),
+        p::PromptBehavior::FollowUp => command["streamingBehavior"] = json!("followUp"),
+    }
+    if !images.is_empty() {
+        command["images"] = images
+            .iter()
+            .map(|i| json!({"type": "image", "data": i.data, "mimeType": i.mime_type}))
+            .collect();
+    }
+    check_rpc(st.runner.rpc(ws, sid, command).await?)?;
+    st.db
+        .add_session_prompt(&row.id, user_id, mapping::prompt_kind_to_db(behavior), text)
+        .await?;
+    Ok(())
+}
+
+pub async fn prompt(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(sid): Path<SessionId>,
+    Body(req): Body<PromptRequest>,
+) -> ApiResult<Json<Empty>> {
+    let (row, _) = st
+        .session_access(&user, &sid.to_string(), Action::UseSessions, true)
+        .await?;
+    if row.archived_at.is_some() {
+        return Err(ApiErr::conflict("the session is archived"));
+    }
+    if req.text.trim().is_empty() && req.images.is_empty() {
+        return Err(ApiErr::bad_request("text must not be empty"));
+    }
+    send_prompt(
+        &st,
+        &user.user_id,
+        &row,
+        &req.text,
+        req.behavior,
+        &req.images,
+    )
+    .await?;
+    if let Some(row) = st.db.get_session(&row.id).await? {
+        st.publish_session_updated(&row).await;
+    }
+    Ok(Json(Empty {}))
+}
+
+pub async fn abort(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(sid): Path<SessionId>,
+) -> ApiResult<Json<Empty>> {
+    let (row, workspace) = st
+        .session_access(&user, &sid.to_string(), Action::UseSessions, true)
+        .await?;
+    if row.archived_at.is_some() {
+        return Err(ApiErr::conflict("the session is archived"));
+    }
+    check_rpc(
+        st.runner
+            .rpc(mapping::id(&workspace.id)?, sid, json!({"type": "abort"}))
+            .await?,
+    )?;
+    Ok(Json(Empty {}))
+}
+
+pub async fn set_model(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(sid): Path<SessionId>,
+    Body(req): Body<SetModelRequest>,
+) -> ApiResult<Json<p::Session>> {
+    let (row, workspace) = st
+        .session_access(&user, &sid.to_string(), Action::UseSessions, true)
+        .await?;
+    if row.archived_at.is_some() {
+        return Err(ApiErr::conflict("the session is archived"));
+    }
+    if req.provider.is_empty() || req.model_id.is_empty() {
+        return Err(ApiErr::bad_request("provider and model_id are required"));
+    }
+    let ws: WorkspaceId = mapping::id(&workspace.id)?;
+    let row = ensure_started(&st, &row).await?;
+    check_rpc(
+        st.runner
+            .rpc(
+                ws,
+                sid,
+                json!({"type": "set_model", "provider": req.provider, "modelId": req.model_id}),
+            )
+            .await?,
+    )?;
+    if let Some(level) = &req.thinking {
+        check_rpc(
+            st.runner
+                .rpc(
+                    ws,
+                    sid,
+                    json!({"type": "set_thinking_level", "level": level}),
+                )
+                .await?,
+        )?;
+    }
+    let row = st
+        .db
+        .update_session(
+            &row.id,
+            UpdateSession {
+                model: Some(Some(req.model_id)),
+                ..Default::default()
+            },
+        )
+        .await?;
+    st.publish_session_updated(&row).await;
+    Ok(Json(st.session_view(&row).await?))
+}
+
+pub async fn entries(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(sid): Path<SessionId>,
+    Query(q): Query<EntriesQuery>,
+) -> ApiResult<Json<EntriesResponse>> {
+    let (row, workspace) = st
+        .session_access(&user, &sid.to_string(), Action::View, false)
+        .await?;
+    let row = ensure_started(&st, &row).await?;
+    let mut command = json!({"type": "get_entries"});
+    if let Some(since) = q.since {
+        command["since"] = json!(since);
+    }
+    let response = check_rpc(
+        st.runner
+            .rpc(mapping::id(&workspace.id)?, mapping::id(&row.id)?, command)
+            .await?,
+    )?;
+    let data = response.get("data").unwrap_or(&Value::Null);
+    let entries = data
+        .get("entries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let cursor = data
+        .get("cursor")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(Json(EntriesResponse { entries, cursor }))
+}
+
+pub async fn ui_response(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(sid): Path<SessionId>,
+    Body(req): Body<UiResponseRequest>,
+) -> ApiResult<Json<Empty>> {
+    let (row, workspace) = st
+        .session_access(&user, &sid.to_string(), Action::UseSessions, true)
+        .await?;
+    let r = &req.response;
+    let given = [
+        r.value.is_some(),
+        r.confirmed.is_some(),
+        r.cancelled.is_some(),
+    ];
+    if given.into_iter().filter(|g| *g).count() != 1 {
+        return Err(ApiErr::bad_request(
+            "send exactly one of value, confirmed or cancelled",
+        ));
+    }
+    // The first answer wins. Only one caller gets the claim.
+    if !st.hub.claim_pending_ui(sid, &req.request_id) {
+        return Err(ApiErr::new(
+            StatusCode::CONFLICT,
+            "ui_not_pending",
+            "the request is not open (it is already answered or it does not exist)",
+        ));
+    }
+    let ws: WorkspaceId = mapping::id(&workspace.id)?;
+    match st
+        .runner
+        .ui_response(ws, sid, &req.request_id, req.response.clone())
+        .await
+    {
+        Ok(()) => {}
+        Err(err @ super::runner::RunnerError::Timeout) => {
+            // The runner may have forwarded the answer. Do not open the request again.
+            return Err(err.into());
+        }
+        Err(err) => {
+            st.hub.restore_pending_ui(sid, &req.request_id);
+            return Err(err.into());
+        }
+    }
+    st.hub.publish(
+        ws,
+        &[Topic::Session(sid)],
+        &ServerMsg::UiResolved {
+            session_id: sid,
+            request_id: req.request_id,
+        },
+    );
+    if !st.hub.has_pending_ui(sid)
+        && let Some(current) = st.db.get_session(&row.id).await?
+        && current.status == SessionStatus::WaitingUi
+    {
+        st.set_status(&current, SessionStatus::Running).await;
+    }
+    Ok(Json(Empty {}))
+}
+
+pub async fn update(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(sid): Path<SessionId>,
+    Body(req): Body<UpdateSessionRequest>,
+) -> ApiResult<Json<p::Session>> {
+    let (mut row, _) = st
+        .session_access(&user, &sid.to_string(), Action::UseSessions, true)
+        .await?;
+    if let Some(title) = req.title {
+        let title = (!title.trim().is_empty()).then_some(title);
+        row = st
+            .db
+            .update_session(
+                &row.id,
+                UpdateSession {
+                    title: Some(title),
+                    ..Default::default()
+                },
+            )
+            .await?;
+    }
+    match req.archived {
+        Some(true) => row = archive(&st, &row).await?,
+        Some(false) => row = unarchive(&st, &row).await?,
+        None => {}
+    }
+    st.publish_session_updated(&row).await;
+    Ok(Json(st.session_view(&row).await?))
+}
+
+/// Stop the process, remove the worktree and archive the row. Runner failures are logged.
+/// A failed worktree removal leaves the worktree row open, so a later cleanup can find it.
+async fn archive(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
+    if row.archived_at.is_some() {
+        return Ok(row.clone());
+    }
+    let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
+    let sid: SessionId = mapping::id(&row.id)?;
+    if let Err(err) = st.runner.stop_session(ws, sid).await {
+        tracing::warn!(%err, session = %row.id, "cannot stop a session at archive");
+    }
+    for request_id in st.hub.take_session_pending_ui(sid) {
+        st.hub.publish(
+            ws,
+            &[Topic::Session(sid)],
+            &ServerMsg::UiResolved {
+                session_id: sid,
+                request_id,
+            },
+        );
+    }
+    if let Some(worktree_id) = &row.worktree_id
+        && let Some(wt) = st.db.get_worktree(worktree_id).await?
+        && wt.removed_at.is_none()
+        && let Some(project) = st.db.get_project(&row.project_id).await?
+    {
+        let op = perry_protocol::runner::GitOp::WorktreeRemove {
+            repo_path: project.path,
+            worktree_path: wt.path.clone(),
+            branch: wt.branch.clone(),
+            base_branch: wt.base_branch.clone(),
+        };
+        match st.runner.git(ws, op).await {
+            Ok(_) => {
+                st.db.mark_worktree_removed(&wt.id).await?;
+            }
+            Err(err) => tracing::warn!(%err, session = %row.id, "cannot remove the worktree"),
+        }
+    }
+    st.db
+        .update_session(
+            &row.id,
+            UpdateSession {
+                status: Some(SessionStatus::Stopped),
+                ..Default::default()
+            },
+        )
+        .await?;
+    Ok(st.db.archive_session(&row.id).await?)
+}
+
+async fn unarchive(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
+    if row.archived_at.is_none() {
+        return Ok(row.clone());
+    }
+    if let Some(worktree_id) = &row.worktree_id
+        && st
+            .db
+            .get_worktree(worktree_id)
+            .await?
+            .is_some_and(|wt| wt.removed_at.is_some())
+    {
+        return Err(ApiErr::conflict(
+            "the worktree of this session was removed, so the session cannot be restored",
+        ));
+    }
+    Ok(st.db.unarchive_session(&row.id).await?)
+}
+
+/// `DELETE` removes the row of an archived session.
+pub async fn delete(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(sid): Path<SessionId>,
+) -> ApiResult<Json<Empty>> {
+    let (row, _) = st
+        .session_access(&user, &sid.to_string(), Action::UseSessions, true)
+        .await?;
+    if row.archived_at.is_none() {
+        return Err(ApiErr::conflict("archive the session before you delete it"));
+    }
+    st.db.delete_session(&row.id).await?;
+    Ok(Json(Empty {}))
+}

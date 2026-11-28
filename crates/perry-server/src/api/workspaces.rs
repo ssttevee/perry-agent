@@ -1,0 +1,248 @@
+//! Workspaces and members.
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use perry_protocol::rest::*;
+use perry_protocol::{self as p, UserId, WorkspaceId};
+
+use super::error::{ApiErr, ApiResult};
+use super::extract::{Auth, Body, Path};
+use super::mapping;
+use super::state::AppState;
+use super::validate_slug;
+use crate::db::{self, Action, NewWorkspace, UpdateWorkspace, WorkspaceFilter};
+
+pub async fn list(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+) -> ApiResult<Json<List<p::Workspace>>> {
+    let is_admin = st
+        .db
+        .can(&user.user_id, Action::EditGlobalConfig, None)
+        .await?;
+    let rows = st
+        .db
+        .list_workspaces(WorkspaceFilter {
+            member_user_id: (!is_admin).then(|| user.user_id.clone()),
+            include_archived: false,
+        })
+        .await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let role = st.db.member_role(&user.user_id, &row.id).await?;
+        items.push(mapping::workspace(row, role)?);
+    }
+    Ok(Json(List { items }))
+}
+
+pub async fn create(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Body(req): Body<CreateWorkspaceRequest>,
+) -> ApiResult<(StatusCode, Json<p::Workspace>)> {
+    validate_slug(&req.slug)?;
+    if req.name.trim().is_empty() {
+        return Err(ApiErr::bad_request("name must not be empty"));
+    }
+    let owner_id = match req.owner_id {
+        Some(owner) if owner.to_string() != user.user_id => {
+            if !st
+                .db
+                .can(&user.user_id, Action::CreateWorkspaceForOthers, None)
+                .await?
+            {
+                return Err(ApiErr::forbidden(
+                    "only an instance admin can create a workspace for another user",
+                ));
+            }
+            let owner = owner.to_string();
+            if st.db.get_user(&owner).await?.is_none() {
+                return Err(ApiErr::bad_request("the owner does not exist"));
+            }
+            owner
+        }
+        _ => user.user_id.clone(),
+    };
+    let row = st
+        .db
+        .create_workspace(NewWorkspace {
+            slug: req.slug,
+            name: req.name,
+            owner_id,
+            runner_image: req.runner_image,
+        })
+        .await?;
+    let role = st.db.member_role(&user.user_id, &row.id).await?;
+    Ok((StatusCode::CREATED, Json(mapping::workspace(&row, role)?)))
+}
+
+pub async fn get(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(ws): Path<WorkspaceId>,
+) -> ApiResult<Json<p::Workspace>> {
+    let row = st.authorize(&user, &ws.to_string(), Action::View).await?;
+    let role = st.db.member_role(&user.user_id, &row.id).await?;
+    Ok(Json(mapping::workspace(&row, role)?))
+}
+
+/// Owners (and instance admins) change settings and archive. See the role table in design section 7.
+pub async fn update(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(ws): Path<WorkspaceId>,
+    Body(req): Body<UpdateWorkspaceRequest>,
+) -> ApiResult<Json<p::Workspace>> {
+    let ws_id = ws.to_string();
+    let action = if req.archived.is_some() {
+        Action::DeleteWorkspace
+    } else {
+        Action::ManageMembers
+    };
+    let mut row = st.authorize(&user, &ws_id, action).await?;
+    let restoring = req.archived == Some(false);
+    if (req.name.is_some() || req.runner_image.is_some()) && row.archived_at.is_some() && !restoring
+    {
+        return Err(ApiErr::conflict("the workspace is archived"));
+    }
+    if req.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
+        return Err(ApiErr::bad_request("name must not be empty"));
+    }
+    if req.name.is_some() || req.runner_image.is_some() {
+        row = st
+            .db
+            .update_workspace(
+                &ws_id,
+                UpdateWorkspace {
+                    name: req.name,
+                    runner_image: req.runner_image.map(Some),
+                    ..Default::default()
+                },
+            )
+            .await?;
+    }
+    match req.archived {
+        Some(true) => row = st.db.archive_workspace(&ws_id).await?,
+        Some(false) => row = st.db.unarchive_workspace(&ws_id).await?,
+        None => {}
+    }
+    st.publish_workspace_updated(&row).await;
+    let role = st.db.member_role(&user.user_id, &row.id).await?;
+    Ok(Json(mapping::workspace(&row, role)?))
+}
+
+/// `DELETE` archives the workspace. WI-013 removes the runner container and the volumes.
+pub async fn delete(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(ws): Path<WorkspaceId>,
+) -> ApiResult<Json<Empty>> {
+    let ws_id = ws.to_string();
+    st.authorize(&user, &ws_id, Action::DeleteWorkspace).await?;
+    let row = st.db.archive_workspace(&ws_id).await?;
+    st.publish_workspace_updated(&row).await;
+    Ok(Json(Empty {}))
+}
+
+// ---- members ----
+
+async fn member_view(st: &AppState, row: &db::Member) -> ApiResult<p::Member> {
+    let user = st
+        .db
+        .get_user(&row.user_id)
+        .await?
+        .ok_or_else(|| ApiErr::internal("member without a user row"))?;
+    mapping::member(row, &user)
+}
+
+pub async fn list_members(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(ws): Path<WorkspaceId>,
+) -> ApiResult<Json<List<p::Member>>> {
+    let ws_id = ws.to_string();
+    st.authorize(&user, &ws_id, Action::View).await?;
+    let rows = st.db.list_members(&ws_id).await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in &rows {
+        items.push(member_view(&st, row).await?);
+    }
+    Ok(Json(List { items }))
+}
+
+pub async fn add_member(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(ws): Path<WorkspaceId>,
+    Body(req): Body<AddMemberRequest>,
+) -> ApiResult<(StatusCode, Json<p::Member>)> {
+    let ws_id = ws.to_string();
+    st.authorize_write(&user, &ws_id, Action::ManageMembers)
+        .await?;
+    let target = req.user_id.to_string();
+    if st.db.get_user(&target).await?.is_none() {
+        return Err(ApiErr::not_found("user"));
+    }
+    let row = st
+        .db
+        .add_member(
+            &ws_id,
+            &target,
+            mapping::role_to_db(req.role),
+            &user.user_id,
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(member_view(&st, &row).await?)))
+}
+
+pub async fn update_member(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path((ws, target)): Path<(WorkspaceId, UserId)>,
+    Body(req): Body<UpdateMemberRequest>,
+) -> ApiResult<Json<p::Member>> {
+    let ws_id = ws.to_string();
+    let workspace = st
+        .authorize_write(&user, &ws_id, Action::ManageMembers)
+        .await?;
+    let row = st
+        .db
+        .update_member_role(&ws_id, &target.to_string(), mapping::role_to_db(req.role))
+        .await
+        .map_err(|e| match e {
+            db::DbError::NotFound => ApiErr::not_found("member"),
+            other => other.into(),
+        })?;
+    st.publish_workspace_updated(&workspace).await;
+    Ok(Json(member_view(&st, &row).await?))
+}
+
+/// An owner removes a member. Any member can remove themselves (leave).
+/// The database refuses to remove the last owner.
+pub async fn remove_member(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path((ws, target)): Path<(WorkspaceId, UserId)>,
+) -> ApiResult<Json<Empty>> {
+    let ws_id = ws.to_string();
+    let target_id = target.to_string();
+    let action = if target_id == user.user_id {
+        Action::View
+    } else {
+        Action::ManageMembers
+    };
+    st.authorize(&user, &ws_id, action).await?;
+    st.db
+        .remove_member(&ws_id, &target_id)
+        .await
+        .map_err(|e| match e {
+            db::DbError::NotFound => ApiErr::not_found("member"),
+            other => other.into(),
+        })?;
+    // An instance admin can still see the workspace, so keep their subscriptions.
+    if !st.db.can(&target_id, Action::View, Some(&ws_id)).await? {
+        st.hub.revoke(&target_id, ws);
+    }
+    Ok(Json(Empty {}))
+}

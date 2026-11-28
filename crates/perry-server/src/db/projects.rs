@@ -97,6 +97,15 @@ impl Db {
         .ok_or(DbError::NotFound)
     }
 
+    /// Restore an archived project (idempotent).
+    pub async fn unarchive_project(&self, id: &str) -> Result<Project> {
+        sqlx::query_as("UPDATE projects SET archived_at = NULL WHERE id = ? RETURNING *")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(DbError::NotFound)
+    }
+
     /// Delete a project with its worktrees, sessions and schedules.
     pub async fn delete_project(&self, id: &str) -> Result<()> {
         let done = sqlx::query("DELETE FROM projects WHERE id = ?")

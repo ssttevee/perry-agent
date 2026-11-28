@@ -1,0 +1,384 @@
+//! Shared state of the API, access checks and the runner event pump.
+
+use std::ops::Deref;
+use std::sync::{Arc, Weak};
+
+use perry_protocol::client_ws::ServerMsg;
+use perry_protocol::{SessionId, Topic, WorkspaceId};
+use serde::Deserialize;
+use tokio::sync::broadcast;
+use tokio::sync::broadcast::error::RecvError;
+
+use super::error::{ApiErr, ApiResult};
+use super::hub::{Hub, HubLimits};
+use super::mapping;
+use super::runner::{RunnerClient, RunnerEvent};
+use crate::db::{self, Action, Db, DbError, SessionStatus, UpdateSession};
+use crate::identity::AuthenticatedUser;
+
+/// Settings of the API (the `[api]` section of the config file).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ApiConfig {
+    /// Most queued messages for one WebSocket client. A slower client is disconnected.
+    pub ws_queue: usize,
+    /// Most live messages that wait for one resync.
+    pub ws_resync_buffer: usize,
+}
+
+impl Default for ApiConfig {
+    fn default() -> Self {
+        let limits = HubLimits::default();
+        Self {
+            ws_queue: limits.queue,
+            ws_resync_buffer: limits.resync_buffer,
+        }
+    }
+}
+
+/// The inside of [`AppState`].
+pub struct StateInner {
+    pub db: Db,
+    pub runner: Arc<dyn RunnerClient>,
+    pub hub: Hub,
+}
+
+/// The state that all handlers share. Cloning is cheap.
+#[derive(Clone)]
+pub struct AppState(Arc<StateInner>);
+
+impl Deref for AppState {
+    type Target = StateInner;
+    fn deref(&self) -> &StateInner {
+        &self.0
+    }
+}
+
+impl AppState {
+    /// Make the state and start the task that reads the live runner events.
+    /// Call it inside a tokio runtime.
+    pub fn new(db: Db, runner: Arc<dyn RunnerClient>, config: &ApiConfig) -> Self {
+        let events = runner.events();
+        let inner = Arc::new(StateInner {
+            db,
+            runner,
+            hub: Hub::new(HubLimits {
+                queue: config.ws_queue.max(1),
+                resync_buffer: config.ws_resync_buffer.max(1),
+            }),
+        });
+        tokio::spawn(pump(Arc::downgrade(&inner), events));
+        Self(inner)
+    }
+
+    // ---- access checks ----
+
+    /// Check that `user` can do `action` in a workspace. Returns the workspace row.
+    ///
+    /// - A missing workspace, or a user who cannot see it, gets 404. The API does not tell a
+    ///   stranger that the workspace exists.
+    /// - A user who can see it but lacks the role gets 403.
+    pub async fn authorize(
+        &self,
+        user: &AuthenticatedUser,
+        workspace_id: &str,
+        action: Action,
+    ) -> ApiResult<db::Workspace> {
+        let workspace = self.db.get_workspace(workspace_id).await?;
+        let visible = match &workspace {
+            Some(_) => {
+                self.db
+                    .can(&user.user_id, Action::View, Some(workspace_id))
+                    .await?
+            }
+            None => false,
+        };
+        let Some(workspace) = workspace.filter(|_| visible) else {
+            return Err(ApiErr::not_found("workspace"));
+        };
+        if action != Action::View
+            && !self
+                .db
+                .can(&user.user_id, action, Some(workspace_id))
+                .await?
+        {
+            return Err(ApiErr::forbidden("your role does not allow this action"));
+        }
+        Ok(workspace)
+    }
+
+    /// Like [`AppState::authorize`], but the workspace must not be archived.
+    pub async fn authorize_write(
+        &self,
+        user: &AuthenticatedUser,
+        workspace_id: &str,
+        action: Action,
+    ) -> ApiResult<db::Workspace> {
+        let workspace = self.authorize(user, workspace_id, action).await?;
+        if workspace.archived_at.is_some() {
+            return Err(ApiErr::conflict("the workspace is archived"));
+        }
+        Ok(workspace)
+    }
+
+    /// Load a project and check the access to its workspace.
+    pub async fn project_access(
+        &self,
+        user: &AuthenticatedUser,
+        project_id: &str,
+        action: Action,
+        write: bool,
+    ) -> ApiResult<(db::Project, db::Workspace)> {
+        let project = self
+            .db
+            .get_project(project_id)
+            .await?
+            .ok_or_else(|| ApiErr::not_found("project"))?;
+        let workspace = if write {
+            self.authorize_write(user, &project.workspace_id, action)
+                .await
+        } else {
+            self.authorize(user, &project.workspace_id, action).await
+        }
+        .map_err(|e| {
+            if e.code == "not_found" {
+                ApiErr::not_found("project")
+            } else {
+                e
+            }
+        })?;
+        Ok((project, workspace))
+    }
+
+    /// Load a session and check the access to its workspace.
+    pub async fn session_access(
+        &self,
+        user: &AuthenticatedUser,
+        session_id: &str,
+        action: Action,
+        write: bool,
+    ) -> ApiResult<(db::Session, db::Workspace)> {
+        let session = self
+            .db
+            .get_session(session_id)
+            .await?
+            .ok_or_else(|| ApiErr::not_found("session"))?;
+        let workspace = if write {
+            self.authorize_write(user, &session.workspace_id, action)
+                .await
+        } else {
+            self.authorize(user, &session.workspace_id, action).await
+        }
+        .map_err(|e| {
+            if e.code == "not_found" {
+                ApiErr::not_found("session")
+            } else {
+                e
+            }
+        })?;
+        Ok((session, workspace))
+    }
+
+    /// Load a schedule and check the access to its workspace.
+    pub async fn schedule_access(
+        &self,
+        user: &AuthenticatedUser,
+        schedule_id: &str,
+        action: Action,
+        write: bool,
+    ) -> ApiResult<(db::Schedule, db::Workspace)> {
+        let schedule = self
+            .db
+            .get_schedule(schedule_id)
+            .await?
+            .ok_or_else(|| ApiErr::not_found("schedule"))?;
+        let workspace = if write {
+            self.authorize_write(user, &schedule.workspace_id, action)
+                .await
+        } else {
+            self.authorize(user, &schedule.workspace_id, action).await
+        }
+        .map_err(|e| {
+            if e.code == "not_found" {
+                ApiErr::not_found("schedule")
+            } else {
+                e
+            }
+        })?;
+        Ok((schedule, workspace))
+    }
+
+    // ---- publishing ----
+
+    /// The protocol view of a session row.
+    pub async fn session_view(&self, row: &db::Session) -> ApiResult<perry_protocol::Session> {
+        let worktree = match &row.worktree_id {
+            Some(id) => self.db.get_worktree(id).await?,
+            None => None,
+        };
+        mapping::session(row, worktree.as_ref())
+    }
+
+    /// Send `session_updated` to the subscribers of the session and of its workspace.
+    pub async fn publish_session_updated(&self, row: &db::Session) {
+        let view = match self.session_view(row).await {
+            Ok(view) => view,
+            Err(err) => {
+                tracing::error!(session = %row.id, code = err.code, "cannot map session");
+                return;
+            }
+        };
+        let topics = [Topic::Session(view.id), Topic::Workspace(view.workspace_id)];
+        let workspace = view.workspace_id;
+        self.hub.publish(
+            workspace,
+            &topics,
+            &ServerMsg::SessionUpdated { session: view },
+        );
+    }
+
+    /// Send `workspace_updated`. Each subscriber gets its own `my_role`.
+    pub async fn publish_workspace_updated(&self, row: &db::Workspace) {
+        let Ok(workspace_id) = mapping::id::<WorkspaceId>(&row.id) else {
+            return;
+        };
+        let recipients = self
+            .hub
+            .recipients(workspace_id, &[Topic::Workspace(workspace_id)]);
+        for (conn, user_id) in recipients {
+            let role = match self.db.member_role(&user_id, &row.id).await {
+                Ok(role) => role,
+                Err(err) => {
+                    tracing::error!(%err, "cannot read member role");
+                    continue;
+                }
+            };
+            if let Ok(view) = mapping::workspace(row, role) {
+                self.hub
+                    .send_to(conn, ServerMsg::WorkspaceUpdated { workspace: view });
+            }
+        }
+    }
+
+    // ---- runner events ----
+
+    async fn handle_runner_event(&self, event: RunnerEvent) {
+        match event {
+            RunnerEvent::SessionEvent {
+                workspace_id,
+                session_id,
+                seq,
+                event,
+            } => {
+                self.hub.publish(
+                    workspace_id,
+                    &[Topic::Session(session_id)],
+                    &ServerMsg::SessionEvent {
+                        session_id,
+                        seq,
+                        event,
+                    },
+                );
+            }
+            RunnerEvent::UiRequest {
+                workspace_id,
+                session_id,
+                request,
+            } => {
+                let Some(request_id) = request.get("id").and_then(|v| v.as_str()) else {
+                    tracing::warn!(%session_id, "ui_request without a string id");
+                    return;
+                };
+                let Some(session) = self.runner_session(workspace_id, session_id).await else {
+                    return;
+                };
+                if !self.hub.add_pending_ui(session_id, request_id) {
+                    return;
+                }
+                self.hub.publish(
+                    workspace_id,
+                    &[Topic::Session(session_id)],
+                    &ServerMsg::UiRequest {
+                        session_id,
+                        request,
+                    },
+                );
+                self.set_status(&session, SessionStatus::WaitingUi).await;
+            }
+            RunnerEvent::SessionState {
+                workspace_id,
+                session_id,
+                status,
+                ..
+            } => {
+                let Some(session) = self.runner_session(workspace_id, session_id).await else {
+                    return;
+                };
+                let status = mapping::status_to_db(status);
+                if status != SessionStatus::WaitingUi {
+                    for request_id in self.hub.take_session_pending_ui(session_id) {
+                        self.hub.publish(
+                            workspace_id,
+                            &[Topic::Session(session_id)],
+                            &ServerMsg::UiResolved {
+                                session_id,
+                                request_id,
+                            },
+                        );
+                    }
+                }
+                self.set_status(&session, status).await;
+            }
+        }
+    }
+
+    /// Load the session of a runner message. The session must belong to the workspace of the runner.
+    async fn runner_session(
+        &self,
+        workspace_id: WorkspaceId,
+        session_id: SessionId,
+    ) -> Option<db::Session> {
+        match self.db.get_session(&session_id.to_string()).await {
+            Ok(Some(row)) if row.workspace_id == workspace_id.to_string() => Some(row),
+            Ok(_) => {
+                tracing::warn!(%workspace_id, %session_id, "runner message for an unknown session");
+                None
+            }
+            Err(err) => {
+                tracing::error!(%err, "cannot load session");
+                None
+            }
+        }
+    }
+
+    /// Save a new status and tell the clients.
+    pub async fn set_status(&self, session: &db::Session, status: SessionStatus) {
+        let update = UpdateSession {
+            status: Some(status),
+            last_activity_at: Some(db::now()),
+            ..Default::default()
+        };
+        match self.db.update_session(&session.id, update).await {
+            Ok(row) => self.publish_session_updated(&row).await,
+            Err(DbError::NotFound) => {}
+            Err(err) => tracing::error!(%err, "cannot update session status"),
+        }
+    }
+}
+
+/// Read the live runner events until the state is gone.
+async fn pump(state: Weak<StateInner>, mut events: broadcast::Receiver<RunnerEvent>) {
+    loop {
+        match events.recv().await {
+            Ok(event) => {
+                let Some(inner) = state.upgrade() else { break };
+                AppState(inner).handle_runner_event(event).await;
+            }
+            Err(RecvError::Lagged(missed)) => {
+                // Clients see the gap in the `seq` numbers and resync.
+                tracing::warn!(missed, "runner event pump lagged");
+            }
+            Err(RecvError::Closed) => break,
+        }
+    }
+}
