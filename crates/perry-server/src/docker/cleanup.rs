@@ -13,6 +13,8 @@
 //! - The call checks the workspace row and the labels again right before each removal.
 //! - Containers go first. A volume that a container still uses is not removed (no force).
 //! - A database error or a Docker list error stops the call before any removal.
+//! - With `apply`, a database that has no workspace row is refused when orphans exist. The
+//!   caller must pass `allow_empty_database` to remove them.
 //! - Without `apply` the call changes nothing.
 
 use std::collections::HashSet;
@@ -86,6 +88,7 @@ pub async fn cleanup_orphans(
     db: &Db,
     docker: &dyn DockerApi,
     apply: bool,
+    allow_empty_database: bool,
 ) -> Result<CleanupReport, RuntimeError> {
     let known: HashSet<String> = db
         .list_workspaces(WorkspaceFilter {
@@ -123,6 +126,15 @@ pub async fn cleanup_orphans(
                     .push(skipped(ResourceKind::Volume, &v.name, &v.labels, reason))
             }
         }
+    }
+    // A database without any workspace can belong to another instance (a wrong config
+    // file). Then every resource would look like an orphan.
+    if apply && known.is_empty() && !candidates.is_empty() && !allow_empty_database {
+        return Err(RuntimeError::Conflict(
+            "the database has no workspace, but Docker has Perry resources. \
+             Check that the config file belongs to the server that made them"
+                .to_owned(),
+        ));
     }
     // Containers first, so that the volumes are free.
     candidates.sort_by_key(|(kind, name, _)| (*kind == ResourceKind::Volume, name.clone()));

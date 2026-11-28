@@ -544,9 +544,12 @@ impl RunnerPool {
         if *deleted {
             return Err(HostError("the workspace is deleted".to_owned()));
         }
+        // Only after a success: if the stop failed, the old runner still works and keeps its
+        // sessions. If the start failed, the next request starts the runner again.
         let result = self.host.recreate(&ws.to_string()).await;
-        // Also after a failure: the old container can be gone.
-        self.evict(ws).await;
+        if result.is_ok() {
+            self.evict(ws).await;
+        }
         drop(deleted);
         result
     }
@@ -839,6 +842,9 @@ async fn pump(
             }
             ClientEvent::Disconnected => {
                 tracing::warn!(workspace = %ws, "runner connection lost");
+                // A session can end while the connection is down, and its "idle" event is
+                // lost. So release all guards. The next state event holds the runner again.
+                guards.clear();
                 None
             }
             ClientEvent::SessionEvent {

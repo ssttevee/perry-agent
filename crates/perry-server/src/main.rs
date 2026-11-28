@@ -32,6 +32,10 @@ enum Command {
         /// Remove the orphans. Without this flag the command only lists them.
         #[arg(long)]
         apply: bool,
+        /// Remove the orphans even if the database has no workspace at all. Use it only if
+        /// you are sure that the config file belongs to the server that made the resources.
+        #[arg(long)]
+        allow_empty_database: bool,
     },
 }
 
@@ -72,7 +76,11 @@ async fn shutdown_signal() {
 }
 
 /// The `cleanup-orphans` command.
-async fn cleanup_orphans(config: &ServerConfig, apply: bool) -> anyhow::Result<()> {
+async fn cleanup_orphans(
+    config: &ServerConfig,
+    apply: bool,
+    allow_empty_database: bool,
+) -> anyhow::Result<()> {
     use perry_server::docker::{BollardDocker, CleanupOutcome, ResourceKind};
 
     // An empty new database would make every resource look like an orphan. So the database
@@ -89,7 +97,7 @@ async fn cleanup_orphans(config: &ServerConfig, apply: bool) -> anyhow::Result<(
         .await
         .context("cannot open the database")?;
     let docker = BollardDocker::connect_local().context("cannot set up Docker")?;
-    let report = perry_server::docker::cleanup_orphans(&db, &docker, apply)
+    let report = perry_server::docker::cleanup_orphans(&db, &docker, apply, allow_empty_database)
         .await
         .context("clean-up failed")?;
     if report.items.is_empty() {
@@ -131,8 +139,12 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("cannot read {}", cli.config.display()))?;
     let config: ServerConfig = toml::from_str(&text).context("invalid config file")?;
 
-    if let Some(Command::CleanupOrphans { apply }) = cli.command {
-        return cleanup_orphans(&config, apply).await;
+    if let Some(Command::CleanupOrphans {
+        apply,
+        allow_empty_database,
+    }) = cli.command
+    {
+        return cleanup_orphans(&config, apply, allow_empty_database).await;
     }
 
     std::fs::create_dir_all(&config.data_dir)
@@ -194,7 +206,10 @@ mod tests {
             Cli::try_parse_from(["perry-server", "--config", "c.toml", "cleanup-orphans"]).unwrap();
         assert!(matches!(
             cli.command,
-            Some(Command::CleanupOrphans { apply: false })
+            Some(Command::CleanupOrphans {
+                apply: false,
+                allow_empty_database: false
+            })
         ));
         let cli = Cli::try_parse_from([
             "perry-server",
@@ -206,7 +221,10 @@ mod tests {
         .unwrap();
         assert!(matches!(
             cli.command,
-            Some(Command::CleanupOrphans { apply: true })
+            Some(Command::CleanupOrphans {
+                apply: true,
+                allow_empty_database: false
+            })
         ));
     }
 }

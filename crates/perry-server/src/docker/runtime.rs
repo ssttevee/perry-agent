@@ -250,13 +250,24 @@ impl WorkspaceRuntime {
         self.check_owner(&c.labels, id)?;
         if c.running {
             self.set_state(id, RunnerState::Stopping, None).await?;
-            ignore_not_found(
+            // A failure here must not leave the intent `stopping`: reconcile would not start
+            // the runner again after a server restart. The state `error` means "should run".
+            let stopped = ignore_not_found(
                 self.docker
                     .stop_container(&c.id, self.config.stop_timeout_secs)
                     .await,
-            )?;
+            );
+            if let Err(e) = stopped {
+                self.mark_error(id).await;
+                return Err(e);
+            }
         }
-        ignore_not_found(self.docker.remove_container(&c.id).await)?;
+        if let Err(e) = ignore_not_found(self.docker.remove_container(&c.id).await) {
+            if c.running {
+                self.mark_error(id).await;
+            }
+            return Err(e);
+        }
         if c.running {
             self.start_locked(&ws).await.map(Some)
         } else {

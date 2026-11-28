@@ -1341,7 +1341,7 @@ async fn add_orphans(e: &Env, ws: &str) {
 async fn a_dry_run_reports_the_orphans_and_changes_nothing() {
     let e = env().await;
     add_orphans(&e, GHOST).await;
-    let report = cleanup_orphans(&e.db, e.docker.as_ref(), false)
+    let report = cleanup_orphans(&e.db, e.docker.as_ref(), false, false)
         .await
         .unwrap();
     assert_eq!(report.items.len(), 3);
@@ -1368,7 +1368,7 @@ async fn apply_removes_the_orphans_and_keeps_live_workspaces() {
     add_orphans(&e, GHOST).await;
     add_orphans(&e, GHOST2).await;
 
-    let report = cleanup_orphans(&e.db, e.docker.as_ref(), true)
+    let report = cleanup_orphans(&e.db, e.docker.as_ref(), true, false)
         .await
         .unwrap();
     assert_eq!(report.items.len(), 6);
@@ -1399,7 +1399,7 @@ async fn apply_removes_the_orphans_and_keeps_live_workspaces() {
     );
     // An archived workspace has a row. Its resources are not orphans.
     e.db.archive_workspace(&live).await.unwrap();
-    let again = cleanup_orphans(&e.db, e.docker.as_ref(), true)
+    let again = cleanup_orphans(&e.db, e.docker.as_ref(), true, false)
         .await
         .unwrap();
     assert!(again.items.is_empty());
@@ -1436,7 +1436,7 @@ async fn resources_with_foreign_or_bad_labels_are_skipped() {
     foreign.remove("perry.managed");
     e.docker.add_volume("foreign", foreign).await;
 
-    let report = cleanup_orphans(&e.db, e.docker.as_ref(), true)
+    let report = cleanup_orphans(&e.db, e.docker.as_ref(), true, false)
         .await
         .unwrap();
     assert_eq!(report.items.len(), 5);
@@ -1455,10 +1455,11 @@ async fn resources_with_foreign_or_bad_labels_are_skipped() {
 #[tokio::test]
 async fn a_volume_in_use_is_not_removed_and_others_go_on() {
     let e = env().await;
+    e.workspace("live").await; // a database with a workspace
     add_orphans(&e, GHOST).await;
     add_orphans(&e, GHOST2).await;
     e.docker.mark_in_use(&format!("perry-ws-{GHOST}-data"));
-    let report = cleanup_orphans(&e.db, e.docker.as_ref(), true)
+    let report = cleanup_orphans(&e.db, e.docker.as_ref(), true, false)
         .await
         .unwrap();
     assert!(report.has_failures());
@@ -1475,9 +1476,10 @@ async fn a_volume_in_use_is_not_removed_and_others_go_on() {
 #[tokio::test]
 async fn a_failed_container_stop_does_not_stop_the_run() {
     let e = env().await;
+    e.workspace("live").await; // a database with a workspace
     add_orphans(&e, GHOST).await;
     e.docker.fail_stop.store(true, Ordering::SeqCst);
-    let report = cleanup_orphans(&e.db, e.docker.as_ref(), true)
+    let report = cleanup_orphans(&e.db, e.docker.as_ref(), true, false)
         .await
         .unwrap();
     let failed = report.with(|o| matches!(o, CleanupOutcome::Failed(_)));
@@ -1493,7 +1495,7 @@ async fn a_list_error_stops_before_any_removal() {
     let e = env().await;
     add_orphans(&e, GHOST).await;
     e.docker.down.store(true, Ordering::SeqCst);
-    let err = cleanup_orphans(&e.db, e.docker.as_ref(), true)
+    let err = cleanup_orphans(&e.db, e.docker.as_ref(), true, false)
         .await
         .unwrap_err();
     assert!(matches!(err, RuntimeError::Docker(_)), "{err}");
@@ -1522,7 +1524,7 @@ async fn the_row_is_checked_again_before_a_removal() {
     assert_eq!(e.docker.count("remove_container"), 0);
     assert_eq!(e.docker.count("remove_volume"), 0);
     // The full run sees the row too.
-    let report = cleanup_orphans(&e.db, e.docker.as_ref(), true)
+    let report = cleanup_orphans(&e.db, e.docker.as_ref(), true, false)
         .await
         .unwrap();
     assert!(report.items.is_empty());
@@ -1554,4 +1556,40 @@ async fn the_labels_are_checked_again_before_a_removal() {
     .unwrap();
     assert!(matches!(outcome, CleanupOutcome::Skipped(_)), "{outcome:?}");
     assert_eq!(e.docker.count("remove_container"), 0);
+}
+
+#[tokio::test]
+async fn an_empty_database_does_not_clean_up_unless_allowed() {
+    let e = env().await;
+    add_orphans(&e, GHOST).await;
+    let err = cleanup_orphans(&e.db, e.docker.as_ref(), true, false)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RuntimeError::Conflict(_)), "{err}");
+    assert_eq!(e.docker.count("remove_container"), 0);
+    assert_eq!(e.docker.count("remove_volume"), 0);
+    // A dry run still lists them.
+    let report = cleanup_orphans(&e.db, e.docker.as_ref(), false, false)
+        .await
+        .unwrap();
+    assert_eq!(report.items.len(), 3);
+    // The flag allows the removal.
+    let report = cleanup_orphans(&e.db, e.docker.as_ref(), true, true)
+        .await
+        .unwrap();
+    assert_eq!(report.with(|o| *o == CleanupOutcome::Removed).len(), 3);
+}
+
+#[tokio::test]
+async fn a_failed_recreate_stop_keeps_the_intent_to_run() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.docker.fail_stop.store(true, Ordering::SeqCst);
+    assert!(e.rt.recreate(&id).await.is_err());
+    // `error` means "should run", so a reconcile starts the runner again.
+    assert_eq!(e.state(&id).await.0, "error");
+    e.docker.fail_stop.store(false, Ordering::SeqCst);
+    let report = e.rt.reconcile().await.unwrap();
+    assert_eq!(report.running, vec![id.clone()]);
 }
