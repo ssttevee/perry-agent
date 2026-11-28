@@ -1,10 +1,10 @@
 # WI-004: Git worktree library
 
-- Status: todo
+- Status: in-progress
 - Wave: 1
 - Depends on: WI-001
 - Path: `crates/perry-git`
-- Branch: –
+- Branch: ssttevee/git-worktree-library
 
 ## Goal
 
