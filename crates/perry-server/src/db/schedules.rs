@@ -1,0 +1,266 @@
+//! Repositories for `schedules` and `schedule_runs`.
+
+use sqlx::QueryBuilder;
+
+use super::error::{DbError, Result};
+use super::models::{
+    NewSchedule, Schedule, ScheduleFilter, ScheduleRun, UpdateSchedule, UpdateScheduleRun,
+};
+use super::{Db, new_id, now};
+
+impl Db {
+    /// Create a schedule. A project must belong to the same workspace.
+    pub async fn create_schedule(&self, new: NewSchedule) -> Result<Schedule> {
+        if let Some(project_id) = &new.project_id {
+            self.ensure_project_in_workspace(project_id, &new.workspace_id)
+                .await?;
+        }
+        Ok(sqlx::query_as(
+            "INSERT INTO schedules (id, workspace_id, project_id, name, cron, timezone, prompt,
+                                    model, worktree_mode, branch, overlap, catch_up, enabled,
+                                    next_run_at, created_by, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        )
+        .bind(new_id())
+        .bind(&new.workspace_id)
+        .bind(&new.project_id)
+        .bind(&new.name)
+        .bind(&new.cron)
+        .bind(&new.timezone)
+        .bind(&new.prompt)
+        .bind(&new.model)
+        .bind(new.worktree_mode)
+        .bind(&new.branch)
+        .bind(new.overlap)
+        .bind(new.catch_up)
+        .bind(new.enabled)
+        .bind(&new.next_run_at)
+        .bind(&new.created_by)
+        .bind(now())
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    async fn ensure_project_in_workspace(
+        &self,
+        project_id: &str,
+        workspace_id: &str,
+    ) -> Result<()> {
+        let ok: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM projects WHERE id = ? AND workspace_id = ?")
+                .bind(project_id)
+                .bind(workspace_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        if ok.is_none() {
+            return Err(DbError::Conflict(
+                "the project does not belong to the workspace".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Get a schedule by ID.
+    pub async fn get_schedule(&self, id: &str) -> Result<Option<Schedule>> {
+        Ok(sqlx::query_as("SELECT * FROM schedules WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// List schedules. See [`ScheduleFilter`]. Order: `next_run_at` (empty last), then `id`.
+    pub async fn list_schedules(&self, filter: ScheduleFilter) -> Result<Vec<Schedule>> {
+        let mut q = QueryBuilder::new("SELECT * FROM schedules WHERE 1 = 1");
+        if let Some(v) = &filter.workspace_id {
+            q.push(" AND workspace_id = ").push_bind(v.clone());
+        }
+        if let Some(v) = &filter.project_id {
+            q.push(" AND project_id = ").push_bind(v.clone());
+        }
+        if let Some(v) = filter.enabled {
+            q.push(" AND enabled = ").push_bind(v);
+        }
+        if let Some(v) = &filter.due_before {
+            q.push(" AND next_run_at IS NOT NULL AND next_run_at <= ")
+                .push_bind(v.clone());
+        }
+        q.push(" ORDER BY next_run_at IS NULL, next_run_at, id");
+        Ok(q.build_query_as().fetch_all(&self.pool).await?)
+    }
+
+    /// Update a schedule. A `None` field keeps its value.
+    pub async fn update_schedule(&self, id: &str, u: UpdateSchedule) -> Result<Schedule> {
+        let mut tx = self.pool.begin().await?;
+        if let Some(Some(project_id)) = &u.project_id {
+            let ok: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM projects p JOIN schedules s ON s.workspace_id = p.workspace_id
+                 WHERE p.id = ? AND s.id = ?",
+            )
+            .bind(project_id)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if ok.is_none() {
+                return Err(DbError::Conflict(
+                    "the project does not belong to the workspace".into(),
+                ));
+            }
+        }
+        let schedule = sqlx::query_as(
+            "UPDATE schedules SET
+                project_id = CASE WHEN ? THEN ? ELSE project_id END,
+                name = COALESCE(?, name),
+                cron = COALESCE(?, cron),
+                timezone = COALESCE(?, timezone),
+                prompt = COALESCE(?, prompt),
+                model = CASE WHEN ? THEN ? ELSE model END,
+                worktree_mode = COALESCE(?, worktree_mode),
+                branch = CASE WHEN ? THEN ? ELSE branch END,
+                overlap = COALESCE(?, overlap),
+                catch_up = COALESCE(?, catch_up),
+                enabled = COALESCE(?, enabled),
+                next_run_at = CASE WHEN ? THEN ? ELSE next_run_at END
+             WHERE id = ? RETURNING *",
+        )
+        .bind(u.project_id.is_some())
+        .bind(u.project_id.flatten())
+        .bind(&u.name)
+        .bind(&u.cron)
+        .bind(&u.timezone)
+        .bind(&u.prompt)
+        .bind(u.model.is_some())
+        .bind(u.model.flatten())
+        .bind(u.worktree_mode)
+        .bind(u.branch.is_some())
+        .bind(u.branch.flatten())
+        .bind(u.overlap)
+        .bind(u.catch_up)
+        .bind(u.enabled)
+        .bind(u.next_run_at.is_some())
+        .bind(u.next_run_at.flatten())
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(DbError::NotFound)?;
+        tx.commit().await?;
+        Ok(schedule)
+    }
+
+    /// Delete a schedule and its runs. The sessions of the runs stay.
+    pub async fn delete_schedule(&self, id: &str) -> Result<()> {
+        let done = sqlx::query("DELETE FROM schedules WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if done.rows_affected() == 0 {
+            return Err(DbError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Claim one due run in one atomic step (for the scheduler loop, WI-016).
+    ///
+    /// The schedule must still have `next_run_at == expected_next_run_at` and be enabled.
+    /// Then the function sets `next_run_at` to `new_next_run_at` and creates a run with
+    /// `planned_at = expected_next_run_at`. It returns `None` when another caller was first.
+    ///
+    /// To link a session and its run: create the run here, create the session with
+    /// `schedule_run_id`, then call [`Db::update_schedule_run`] with the `session_id`.
+    pub async fn claim_schedule_run(
+        &self,
+        schedule_id: &str,
+        expected_next_run_at: &str,
+        new_next_run_at: Option<&str>,
+    ) -> Result<Option<ScheduleRun>> {
+        let mut tx = self.pool.begin().await?;
+        let done = sqlx::query(
+            "UPDATE schedules SET next_run_at = ?
+             WHERE id = ? AND enabled = 1 AND next_run_at = ?",
+        )
+        .bind(new_next_run_at)
+        .bind(schedule_id)
+        .bind(expected_next_run_at)
+        .execute(&mut *tx)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Ok(None);
+        }
+        let run = sqlx::query_as(
+            "INSERT INTO schedule_runs (id, schedule_id, planned_at) VALUES (?, ?, ?) RETURNING *",
+        )
+        .bind(new_id())
+        .bind(schedule_id)
+        .bind(expected_next_run_at)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Some(run))
+    }
+
+    /// Create a run without the claim step (for "run now" and tests).
+    pub async fn create_schedule_run(
+        &self,
+        schedule_id: &str,
+        planned_at: &str,
+    ) -> Result<ScheduleRun> {
+        Ok(sqlx::query_as(
+            "INSERT INTO schedule_runs (id, schedule_id, planned_at) VALUES (?, ?, ?) RETURNING *",
+        )
+        .bind(new_id())
+        .bind(schedule_id)
+        .bind(planned_at)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Get a run by ID.
+    pub async fn get_schedule_run(&self, id: &str) -> Result<Option<ScheduleRun>> {
+        Ok(sqlx::query_as("SELECT * FROM schedule_runs WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// List the runs of a schedule, newest first. `open_only` keeps runs with no `finished_at`.
+    pub async fn list_schedule_runs(
+        &self,
+        schedule_id: &str,
+        open_only: bool,
+        limit: Option<i64>,
+    ) -> Result<Vec<ScheduleRun>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM schedule_runs
+             WHERE schedule_id = ? AND (NOT ? OR finished_at IS NULL)
+             ORDER BY planned_at DESC, id DESC LIMIT ?",
+        )
+        .bind(schedule_id)
+        .bind(open_only)
+        .bind(limit.unwrap_or(-1))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Update a run. A `None` field keeps its value.
+    pub async fn update_schedule_run(&self, id: &str, u: UpdateScheduleRun) -> Result<ScheduleRun> {
+        sqlx::query_as(
+            "UPDATE schedule_runs SET
+                session_id = CASE WHEN ? THEN ? ELSE session_id END,
+                started_at = CASE WHEN ? THEN ? ELSE started_at END,
+                finished_at = CASE WHEN ? THEN ? ELSE finished_at END,
+                outcome = CASE WHEN ? THEN ? ELSE outcome END
+             WHERE id = ? RETURNING *",
+        )
+        .bind(u.session_id.is_some())
+        .bind(u.session_id.flatten())
+        .bind(u.started_at.is_some())
+        .bind(u.started_at.flatten())
+        .bind(u.finished_at.is_some())
+        .bind(u.finished_at.flatten())
+        .bind(u.outcome.is_some())
+        .bind(u.outcome.flatten())
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(DbError::NotFound)
+    }
+}
