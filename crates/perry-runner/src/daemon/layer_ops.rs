@@ -4,17 +4,21 @@
 //! disk, in `<root>/.config/global` and `<root>/.config/workspace`. The runner
 //! reads both trees, applies the changes in memory and builds a new plan.
 //!
-//! The message has no secrets. The runner reads the existing `auth.json` back
-//! into the secrets, so a layer update does not remove the provider keys.
+//! The message has no secrets. The runner keeps the provider keys that it owns and all other
+//! `auth.json` entries as they are.
+//!
+//! `sync_config` replaces both layers and the secrets in one plan.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use perry_layers::{LayerFiles, Layout, Secrets, build_plan};
 use perry_protocol::ConfigScope;
-use perry_protocol::runner::LayerFile;
+use perry_protocol::runner::{GitCredential, LayerFile, RunnerSecrets};
+use serde_json::Value;
 
 use super::OpError;
+use super::secret_ops;
 
 type Tree = BTreeMap<String, Vec<u8>>;
 
@@ -51,25 +55,41 @@ fn read_tree(dir: &Path) -> std::io::Result<Tree> {
     Ok(tree)
 }
 
-/// Read `auth.json` of the agent dir into secrets. A missing file gives no secrets.
-fn read_auth(root: &Path) -> Result<Secrets, OpError> {
+/// Read `auth.json` of the agent dir. A missing file gives an empty map.
+/// A file that is not a JSON object is an error. Perry does not replace it.
+fn read_auth(root: &Path) -> Result<serde_json::Map<String, Value>, OpError> {
     let path = root.join(Layout::AGENT_DIR).join("auth.json");
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Secrets::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(e) => return Err(layers_error(format!("cannot read auth.json: {e}"))),
     };
-    let value: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|_| layers_error("auth.json is not valid JSON, refusing to replace it"))?;
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Object(map)) => Ok(map),
+        _ => Err(layers_error(
+            "auth.json is not a JSON object, refusing to replace it",
+        )),
+    }
+}
+
+/// Split the entries of `auth.json`.
+///
+/// Perry owns the entries with a provider name in `owned`. It keeps their API keys in
+/// `secrets.workspace`. All other entries (for example OAuth logins) go to `secrets.preserved`.
+fn secrets_from_auth(auth: serde_json::Map<String, Value>, owned: &BTreeSet<String>) -> Secrets {
     let mut secrets = Secrets::default();
-    if let Some(map) = value.as_object() {
-        for (name, entry) in map {
-            if let Some(key) = entry.get("key").and_then(|k| k.as_str()) {
-                secrets.workspace.insert(name.clone(), key.to_owned());
+    for (name, entry) in auth {
+        let key = entry.get("key").and_then(Value::as_str).map(str::to_owned);
+        match key {
+            Some(key) if owned.contains(&name) => {
+                secrets.workspace.insert(name, key);
+            }
+            _ => {
+                secrets.preserved.insert(name, entry);
             }
         }
     }
-    Ok(secrets)
+    secrets
 }
 
 fn to_layer_files(tree: Tree) -> Result<LayerFiles, OpError> {
@@ -93,8 +113,22 @@ fn apply_changes(tree: &mut Tree, changes: &[&LayerFile]) {
     }
 }
 
+/// Reject a layer path that the runner does not accept.
+fn check_layer_path(path: &str) -> Result<(), OpError> {
+    if path.rsplit('/').next() == Some("auth.json") {
+        return Err(OpError::new(
+            "invalid_input",
+            "auth.json is generated from the secrets and is not a layer file",
+        ));
+    }
+    Ok(())
+}
+
 /// Write the changes and build the agent dir. Run it in a blocking thread.
 pub fn write_layers(root: PathBuf, files: Vec<LayerFile>) -> Result<(), OpError> {
+    for f in &files {
+        check_layer_path(&f.path)?;
+    }
     let global_dir = root.join(Layout::GLOBAL_DIR);
     let workspace_dir = root.join(Layout::WORKSPACE_DIR);
     let mut global = read_tree(&global_dir).map_err(layers_error)?;
@@ -106,7 +140,8 @@ pub fn write_layers(root: PathBuf, files: Vec<LayerFile>) -> Result<(), OpError>
         let changes: Vec<&LayerFile> = files.iter().filter(|f| f.scope == scope).collect();
         apply_changes(tree, &changes);
     }
-    let secrets = read_auth(&root)?;
+    let owned = secret_ops::read_owned(&root)?;
+    let secrets = secrets_from_auth(read_auth(&root)?, &owned);
     let plan = build_plan(
         &root,
         &to_layer_files(global)?,
@@ -115,5 +150,75 @@ pub fn write_layers(root: PathBuf, files: Vec<LayerFile>) -> Result<(), OpError>
     )
     .map_err(layers_error)?;
     plan.apply().map_err(layers_error)?;
+    Ok(())
+}
+
+/// Replace both layers and the secrets, and build the agent dir. Run it in a blocking thread.
+///
+/// - `layers` is the full state. Each file needs `content`.
+/// - The provider keys replace the entries that Perry owned before. Other entries stay.
+/// - The git credential file is written after the agent dir.
+pub fn sync_config(
+    root: PathBuf,
+    layers: Vec<LayerFile>,
+    secrets: RunnerSecrets,
+) -> Result<(), OpError> {
+    let mut global = Tree::new();
+    let mut workspace = Tree::new();
+    for f in layers {
+        check_layer_path(&f.path)?;
+        let Some(content) = f.content else {
+            return Err(OpError::new(
+                "invalid_input",
+                "a sync_config layer file needs content",
+            ));
+        };
+        let tree = match f.scope {
+            ConfigScope::Global => &mut global,
+            ConfigScope::Workspace => &mut workspace,
+        };
+        tree.insert(f.path, content.into_bytes());
+    }
+    for name in secrets.provider_keys.keys() {
+        secret_ops::check_provider(name)?;
+    }
+    for value in secrets.provider_keys.values() {
+        if value.is_empty() || value.contains('\0') {
+            return Err(OpError::new("invalid_input", "a provider key is not valid"));
+        }
+    }
+    let credentials: Vec<GitCredential> = secrets.git_credentials;
+    for c in &credentials {
+        secret_ops::check_credential(c)?;
+    }
+
+    let old_owned = secret_ops::read_owned(&root)?;
+    let mut auth = read_auth(&root)?;
+    // Remove the entries that Perry wrote before. Keep all others.
+    for name in &old_owned {
+        auth.remove(name);
+    }
+    let mut new_secrets = secrets_from_auth(auth, &BTreeSet::new());
+    new_secrets.workspace = secrets.provider_keys;
+    let new_owned: BTreeSet<String> = new_secrets.workspace.keys().cloned().collect();
+
+    let plan = build_plan(
+        &root,
+        &to_layer_files(global)?,
+        &to_layer_files(workspace)?,
+        &new_secrets,
+    )
+    .map_err(layers_error)?;
+    // Record the union first. A failed apply then does not lose the owner of an old key.
+    let union: BTreeSet<String> = old_owned.union(&new_owned).cloned().collect();
+    secret_ops::write_owned(&root, &union)?;
+    plan.apply().map_err(layers_error)?;
+    secret_ops::write_owned(&root, &new_owned)?;
+    secret_ops::write_file(
+        &root,
+        secret_ops::GIT_CREDENTIALS,
+        secret_ops::render_git_credentials(&credentials).as_bytes(),
+        0o600,
+    )?;
     Ok(())
 }

@@ -1,0 +1,202 @@
+//! Tests of `sync_config` and the secret files. No network, no pi.
+
+use std::path::Path;
+
+use perry_protocol::ConfigScope;
+use perry_protocol::runner::{GitCredential, LayerFile, RunnerSecrets};
+use perry_runner::daemon::layer_ops::{sync_config, write_layers};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+fn layer(scope: ConfigScope, path: &str, content: Option<&str>) -> LayerFile {
+    LayerFile {
+        scope,
+        path: path.into(),
+        content: content.map(str::to_owned),
+    }
+}
+
+fn keys(pairs: &[(&str, &str)]) -> RunnerSecrets {
+    RunnerSecrets {
+        provider_keys: pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+        git_credentials: Vec::new(),
+    }
+}
+
+fn auth(root: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(root.join(".agent/auth.json")).unwrap()).unwrap()
+}
+
+fn oauth_auth_json(root: &Path) {
+    std::fs::create_dir_all(root.join(".agent")).unwrap();
+    std::fs::write(
+        root.join(".agent/auth.json"),
+        r#"{"github-copilot":{"type":"oauth","refresh":"r"}}"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn sync_writes_keys_and_keeps_oauth_entries() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_owned();
+    oauth_auth_json(&root);
+    sync_config(root.clone(), vec![], keys(&[("anthropic", "k1")])).unwrap();
+    let a = auth(&root);
+    assert_eq!(a["anthropic"], json!({"type":"api_key","key":"k1"}));
+    assert_eq!(a["github-copilot"]["type"], "oauth");
+
+    // A layer update keeps both kinds of entries.
+    write_layers(
+        root.clone(),
+        vec![layer(ConfigScope::Global, "AGENTS.md", Some("# g"))],
+    )
+    .unwrap();
+    let a = auth(&root);
+    assert_eq!(a["anthropic"]["key"], "k1");
+    assert_eq!(a["github-copilot"]["type"], "oauth");
+    assert_eq!(
+        std::fs::read_to_string(root.join(".agent/AGENTS.md")).unwrap(),
+        "# g"
+    );
+
+    // A key that the server no longer sends goes away. The OAuth entry stays.
+    sync_config(root.clone(), vec![], keys(&[("openai", "k2")])).unwrap();
+    let a = auth(&root);
+    assert!(a.get("anthropic").is_none());
+    assert_eq!(a["openai"]["key"], "k2");
+    assert_eq!(a["github-copilot"]["type"], "oauth");
+
+    sync_config(root.clone(), vec![], keys(&[])).unwrap();
+    let a = auth(&root);
+    assert_eq!(a, json!({"github-copilot":{"type":"oauth","refresh":"r"}}));
+}
+
+#[cfg(unix)]
+#[test]
+fn secret_files_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let mut s = keys(&[("anthropic", "k")]);
+    s.git_credentials.push(GitCredential {
+        host: "GitHub.com".into(),
+        username: "x-access-token".into(),
+        password: "p@ss:w/rd".into(),
+    });
+    sync_config(root.to_owned(), vec![], s).unwrap();
+    for rel in [
+        ".agent/auth.json",
+        ".config/git-credentials",
+        ".config/.perry-auth-owned.json",
+    ] {
+        let mode = std::fs::metadata(root.join(rel))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{rel}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join(".config/git-credentials")).unwrap(),
+        "https://x-access-token:p%40ss%3Aw%2Frd@github.com\n"
+    );
+    // The credentials go away with the next sync.
+    sync_config(root.to_owned(), vec![], keys(&[])).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join(".config/git-credentials")).unwrap(),
+        ""
+    );
+}
+
+#[test]
+fn sync_replaces_the_layers_and_removes_stale_files() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_owned();
+    sync_config(
+        root.clone(),
+        vec![
+            layer(ConfigScope::Global, "AGENTS.md", Some("# g")),
+            layer(ConfigScope::Workspace, "AGENTS.md", Some("# w")),
+            layer(ConfigScope::Workspace, "skills/a/SKILL.md", Some("a")),
+        ],
+        keys(&[]),
+    )
+    .unwrap();
+    assert!(root.join(".config/workspace/skills/a/SKILL.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+        "# w"
+    );
+    sync_config(
+        root.clone(),
+        vec![layer(ConfigScope::Global, "AGENTS.md", Some("# g2"))],
+        keys(&[]),
+    )
+    .unwrap();
+    assert!(!root.join(".config/workspace/skills/a/SKILL.md").exists());
+    assert!(!root.join("AGENTS.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join(".agent/AGENTS.md")).unwrap(),
+        "# g2"
+    );
+}
+
+#[test]
+fn bad_input_is_rejected_and_auth_json_is_not_replaced() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_owned();
+    for bad in [
+        layer(ConfigScope::Global, "auth.json", Some("{}")),
+        layer(ConfigScope::Workspace, "dir/auth.json", Some("{}")),
+        layer(ConfigScope::Global, "../x", Some("x")),
+        layer(ConfigScope::Global, "/abs", Some("x")),
+        layer(ConfigScope::Global, "gone.md", None),
+    ] {
+        assert!(
+            sync_config(root.clone(), vec![bad.clone()], keys(&[])).is_err(),
+            "{bad:?}"
+        );
+    }
+    assert!(
+        write_layers(
+            root.clone(),
+            vec![layer(ConfigScope::Global, "auth.json", Some("{}"))]
+        )
+        .is_err()
+    );
+    assert!(sync_config(root.clone(), vec![], keys(&[("bad name", "k")])).is_err());
+    assert!(sync_config(root.clone(), vec![], keys(&[("a", "")])).is_err());
+    let mut s = keys(&[]);
+    s.git_credentials.push(GitCredential {
+        host: "bad host/x".into(),
+        username: "u".into(),
+        password: "p".into(),
+    });
+    assert!(sync_config(root.clone(), vec![], s).is_err());
+
+    std::fs::create_dir_all(root.join(".agent")).unwrap();
+    std::fs::write(root.join(".agent/auth.json"), "not json").unwrap();
+    assert!(sync_config(root.clone(), vec![], keys(&[("a", "k")])).is_err());
+    assert_eq!(
+        std::fs::read_to_string(root.join(".agent/auth.json")).unwrap(),
+        "not json"
+    );
+    std::fs::write(root.join(".agent/auth.json"), "[1]").unwrap();
+    assert!(write_layers(root.clone(), vec![]).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symbolic_link_at_a_secret_path_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().to_owned();
+    let victim = dir.path().join("victim");
+    std::fs::write(&victim, "keep").unwrap();
+    std::fs::create_dir_all(root.join(".config")).unwrap();
+    std::os::unix::fs::symlink(&victim, root.join(".config/git-credentials")).unwrap();
+    assert!(sync_config(root.clone(), vec![], keys(&[])).is_err());
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+}
