@@ -188,6 +188,8 @@ The server can expose a port of a workspace service through a reverse proxy, for
 
 - The runner gives each pi event a session sequence number (`seq`). It keeps the recent events in a ring buffer for each session.
 - The event payload in the Perry protocol is the raw pi event JSON (`serde_json::Value`). The server does not parse it. The client decodes it with the `pi-codes` models. Thus a new pi event type does not need a Perry protocol change.
+- The first `seq` of a session is 1. A request for events `since` a `seq` is exclusive: it returns the events after that `seq`.
+- The runner adds one event of its own, `perry_session_stopped`, with the reason `idle`, `requested` or `exited`. The server maps it to the session status.
 - The server forwards events to subscribed clients. The server does not store events.
 - A client that reconnects sends its last `seq`. If the ring buffer still has that `seq`, the runner replays the gap. If not, the client reloads entries with pi `get_entries` (with the `since` cursor) and then follows live events.
 - The durable source of a session is the pi JSONL file.
