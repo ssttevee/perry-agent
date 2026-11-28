@@ -1,0 +1,1005 @@
+//! Unit tests with a fake Docker and a fake health check. No Docker, no network.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+
+use super::*;
+use crate::db::{Db, NewWorkspace, OidcLogin, SecretScope, SecretsKey, UpdateWorkspace};
+
+#[derive(Default)]
+struct FakeState {
+    networks: Vec<String>,
+    volumes: BTreeMap<String, VolumeInfo>,
+    containers: BTreeMap<String, (ContainerInfo, ContainerSpec)>,
+    calls: Vec<String>,
+    next_id: u32,
+}
+
+#[derive(Default)]
+struct FakeDocker {
+    state: Mutex<FakeState>,
+    /// Make `list_containers` fail, as if the daemon were down.
+    down: AtomicBool,
+    fail_start: AtomicBool,
+    fail_stop: AtomicBool,
+}
+
+impl FakeDocker {
+    fn count(&self, call: &str) -> usize {
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|c| c.starts_with(call))
+            .count()
+    }
+    fn container(&self, name: &str) -> Option<(ContainerInfo, ContainerSpec)> {
+        self.state.lock().unwrap().containers.get(name).cloned()
+    }
+    fn set_running(&self, name: &str, running: bool) {
+        self.state
+            .lock()
+            .unwrap()
+            .containers
+            .get_mut(name)
+            .unwrap()
+            .0
+            .running = running;
+    }
+    fn log(&self, call: String) {
+        self.state.lock().unwrap().calls.push(call);
+    }
+}
+
+fn matches(have: &Labels, want: &Labels) -> bool {
+    want.iter().all(|(k, v)| have.get(k) == Some(v))
+}
+
+#[async_trait]
+impl DockerApi for FakeDocker {
+    async fn ensure_network(&self, name: &str) -> Result<(), DockerError> {
+        self.log(format!("ensure_network {name}"));
+        let mut s = self.state.lock().unwrap();
+        if !s.networks.iter().any(|n| n == name) {
+            s.networks.push(name.to_owned());
+        }
+        Ok(())
+    }
+    async fn create_volume(&self, spec: &VolumeSpec) -> Result<(), DockerError> {
+        self.log(format!("create_volume {}", spec.name));
+        self.state.lock().unwrap().volumes.insert(
+            spec.name.clone(),
+            VolumeInfo {
+                name: spec.name.clone(),
+                labels: spec.labels.clone(),
+            },
+        );
+        Ok(())
+    }
+    async fn inspect_volume(&self, name: &str) -> Result<Option<VolumeInfo>, DockerError> {
+        Ok(self.state.lock().unwrap().volumes.get(name).cloned())
+    }
+    async fn list_volumes(&self, labels: &Labels) -> Result<Vec<VolumeInfo>, DockerError> {
+        let s = self.state.lock().unwrap();
+        Ok(s.volumes
+            .values()
+            .filter(|v| matches(&v.labels, labels))
+            .cloned()
+            .collect())
+    }
+    async fn remove_volume(&self, name: &str) -> Result<(), DockerError> {
+        self.log(format!("remove_volume {name}"));
+        match self.state.lock().unwrap().volumes.remove(name) {
+            Some(_) => Ok(()),
+            None => Err(DockerError::NotFound),
+        }
+    }
+    async fn create_container(&self, spec: &ContainerSpec) -> Result<String, DockerError> {
+        self.log(format!("create_container {}", spec.name));
+        // Give other tasks a chance to run. This exposes races.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let mut s = self.state.lock().unwrap();
+        if s.containers.contains_key(&spec.name) {
+            return Err(DockerError::Conflict("name in use".into()));
+        }
+        s.next_id += 1;
+        let id = format!("cid{}", s.next_id);
+        let info = ContainerInfo {
+            id: id.clone(),
+            name: spec.name.clone(),
+            image: spec.image.clone(),
+            labels: spec.labels.clone(),
+            env: spec.env.clone(),
+            running: false,
+        };
+        s.containers.insert(spec.name.clone(), (info, spec.clone()));
+        Ok(id)
+    }
+    async fn inspect_container(
+        &self,
+        name_or_id: &str,
+    ) -> Result<Option<ContainerInfo>, DockerError> {
+        let s = self.state.lock().unwrap();
+        Ok(s.containers
+            .values()
+            .find(|(c, _)| c.name == name_or_id || c.id == name_or_id)
+            .map(|(c, _)| c.clone()))
+    }
+    async fn list_containers(&self, labels: &Labels) -> Result<Vec<ContainerInfo>, DockerError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(DockerError::Unavailable("down".into()));
+        }
+        let s = self.state.lock().unwrap();
+        // A list call does not return the env.
+        Ok(s.containers
+            .values()
+            .filter(|(c, _)| matches(&c.labels, labels))
+            .map(|(c, _)| ContainerInfo {
+                env: Vec::new(),
+                ..c.clone()
+            })
+            .collect())
+    }
+    async fn start_container(&self, id: &str) -> Result<(), DockerError> {
+        self.log(format!("start_container {id}"));
+        if self.fail_start.load(Ordering::SeqCst) {
+            return Err(DockerError::Other("cannot start".into()));
+        }
+        let mut s = self.state.lock().unwrap();
+        for (c, _) in s.containers.values_mut() {
+            if c.id == id {
+                c.running = true;
+                return Ok(());
+            }
+        }
+        Err(DockerError::NotFound)
+    }
+    async fn stop_container(&self, id: &str, timeout_secs: u64) -> Result<(), DockerError> {
+        self.log(format!("stop_container {id} {timeout_secs}"));
+        if self.fail_stop.load(Ordering::SeqCst) {
+            return Err(DockerError::Unavailable("lost".into()));
+        }
+        let mut s = self.state.lock().unwrap();
+        for (c, _) in s.containers.values_mut() {
+            if c.id == id {
+                c.running = false;
+                return Ok(());
+            }
+        }
+        Err(DockerError::NotFound)
+    }
+    async fn remove_container(&self, id: &str) -> Result<(), DockerError> {
+        self.log(format!("remove_container {id}"));
+        let mut s = self.state.lock().unwrap();
+        let name = s
+            .containers
+            .iter()
+            .find(|(_, (c, _))| c.id == id)
+            .map(|(n, _)| n.clone());
+        match name {
+            Some(n) => {
+                s.containers.remove(&n);
+                Ok(())
+            }
+            None => Err(DockerError::NotFound),
+        }
+    }
+}
+
+/// A health check that fails the first `fail_times` calls.
+#[derive(Default)]
+struct FakeHealth {
+    fail_times: AtomicUsize,
+    calls: AtomicUsize,
+    always_fail: AtomicBool,
+}
+
+#[async_trait]
+impl RunnerHealth for FakeHealth {
+    async fn check(&self, _host: &str, _port: u16) -> Result<(), String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.always_fail.load(Ordering::SeqCst) {
+            return Err("refused".into());
+        }
+        let left = self.fail_times.load(Ordering::SeqCst);
+        if left > 0 {
+            self.fail_times.store(left - 1, Ordering::SeqCst);
+            return Err("not ready".into());
+        }
+        Ok(())
+    }
+}
+
+struct Env {
+    db: Db,
+    docker: Arc<FakeDocker>,
+    health: Arc<FakeHealth>,
+    rt: Arc<WorkspaceRuntime>,
+    user: String,
+}
+
+fn config() -> DockerConfig {
+    DockerConfig {
+        health_timeout_secs: 1,
+        health_interval_ms: 100,
+        ..Default::default()
+    }
+}
+
+async fn env_with(config: DockerConfig) -> Env {
+    let db = Db::open_memory(SecretsKey::from_slice(&[7u8; 32]).unwrap())
+        .await
+        .unwrap();
+    db.migrate().await.unwrap();
+    let user = db
+        .upsert_user_from_oidc(OidcLogin {
+            issuer: "i".into(),
+            sub: "s".into(),
+            email: None,
+            display_name: None,
+            is_admin: false,
+        })
+        .await
+        .unwrap();
+    let docker = Arc::new(FakeDocker::default());
+    let health = Arc::new(FakeHealth::default());
+    let rt = Arc::new(
+        WorkspaceRuntime::new(db.clone(), docker.clone(), health.clone(), config).unwrap(),
+    );
+    Env {
+        db,
+        docker,
+        health,
+        rt,
+        user: user.id,
+    }
+}
+
+async fn env() -> Env {
+    env_with(config()).await
+}
+
+impl Env {
+    async fn workspace(&self, slug: &str) -> String {
+        self.db
+            .create_workspace(NewWorkspace {
+                slug: slug.into(),
+                name: slug.into(),
+                owner_id: self.user.clone(),
+                runner_image: None,
+            })
+            .await
+            .unwrap()
+            .id
+    }
+    async fn state(&self, id: &str) -> (String, Option<String>) {
+        let w = self.db.get_workspace(id).await.unwrap().unwrap();
+        (w.runner_state, w.runner_container_id)
+    }
+    async fn set_state(&self, id: &str, state: &str) {
+        self.db
+            .update_workspace(
+                id,
+                UpdateWorkspace {
+                    runner_state: Some(state.into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    /// A second runtime on the same db and docker, as after a server restart.
+    fn restarted(&self) -> WorkspaceRuntime {
+        WorkspaceRuntime::new(
+            self.db.clone(),
+            self.docker.clone(),
+            self.health.clone(),
+            config(),
+        )
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn ensure_running_creates_the_container_with_the_expected_spec() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    let ep = e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(ep.url, format!("ws://perry-ws-{id}:7070"));
+    assert_eq!(ep.token.len(), 64);
+
+    let (info, spec) = e.docker.container(&format!("perry-ws-{id}")).unwrap();
+    assert!(info.running);
+    assert!(spec.privileged);
+    assert_eq!(spec.image, "perry-runner:dev");
+    assert_eq!(spec.network, "perry-net");
+    assert_eq!(spec.network_alias, format!("perry-ws-{id}"));
+    assert_eq!(spec.stop_timeout_secs, 45);
+    assert_eq!(
+        spec.binds,
+        vec![
+            format!("perry-ws-{id}-data:/ws"),
+            format!("perry-ws-{id}-docker:/var/lib/docker")
+        ]
+    );
+    assert!(
+        spec.env
+            .contains(&format!("PERRY_RUNNER_TOKEN={}", ep.token))
+    );
+    assert_eq!(spec.labels["perry.managed"], "true");
+    assert_eq!(spec.labels["perry.workspace"], id);
+    assert_eq!(spec.labels["perry.kind"], "runner");
+    {
+        let s = e.docker.state.lock().unwrap();
+        assert_eq!(s.networks, vec!["perry-net"]);
+        assert_eq!(s.volumes.len(), 2);
+        assert_eq!(
+            s.volumes[&format!("perry-ws-{id}-data")].labels["perry.kind"],
+            "data"
+        );
+        assert_eq!(
+            s.volumes[&format!("perry-ws-{id}-docker")].labels["perry.kind"],
+            "docker"
+        );
+    }
+
+    let ws = e.db.get_workspace(&id).await.unwrap().unwrap();
+    assert_eq!(ws.runner_state, "running");
+    assert_eq!(ws.runner_container_id.as_deref(), Some(info.id.as_str()));
+    assert_eq!(ws.runner_image.as_deref(), Some("perry-runner:dev"));
+}
+
+#[tokio::test]
+async fn token_is_stored_encrypted_and_survives_a_restart() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    let ep = e.rt.ensure_running(&id).await.unwrap();
+    let stored =
+        e.db.get_secret_value(SecretScope::Workspace, Some(&id), "perry.runner_token")
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(stored, ep.token.as_bytes());
+
+    let rt2 = e.restarted();
+    assert_eq!(rt2.runner_endpoint(&id).await.unwrap(), ep);
+    assert_eq!(rt2.ensure_running(&id).await.unwrap(), ep);
+    assert_eq!(e.docker.count("create_container"), 1);
+}
+
+#[tokio::test]
+async fn each_workspace_gets_its_own_token() {
+    let e = env().await;
+    let a = e.workspace("a").await;
+    let b = e.workspace("b").await;
+    let ta = e.rt.ensure_running(&a).await.unwrap().token;
+    let tb = e.rt.ensure_running(&b).await.unwrap().token;
+    assert_ne!(ta, tb);
+}
+
+#[tokio::test]
+async fn debug_output_hides_the_token() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    let ep = e.rt.ensure_running(&id).await.unwrap();
+    assert!(!format!("{ep:?}").contains(&ep.token));
+    let (_, spec) = e.docker.container(&format!("perry-ws-{id}")).unwrap();
+    assert!(!format!("{spec:?}").contains(&ep.token));
+}
+
+#[tokio::test]
+async fn ensure_running_twice_is_idempotent() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    let a = e.rt.ensure_running(&id).await.unwrap();
+    let b = e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(a, b);
+    assert_eq!(e.docker.count("create_container"), 1);
+    assert_eq!(e.docker.count("start_container"), 1);
+}
+
+#[tokio::test]
+async fn concurrent_ensure_running_creates_one_container() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    let (a, b, c) = tokio::join!(
+        e.rt.ensure_running(&id),
+        e.rt.ensure_running(&id),
+        e.rt.ensure_running(&id)
+    );
+    let (a, b, c) = (a.unwrap(), b.unwrap(), c.unwrap());
+    assert_eq!(a, b);
+    assert_eq!(b, c);
+    assert_eq!(e.docker.count("create_container"), 1);
+    assert_eq!(e.docker.count("start_container"), 1);
+}
+
+#[tokio::test]
+async fn ensure_running_waits_for_the_health_check() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.health.fail_times.store(3, Ordering::SeqCst);
+    e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(e.health.calls.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn health_timeout_sets_state_error() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.health.always_fail.store(true, Ordering::SeqCst);
+    let err = e.rt.ensure_running(&id).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::Unhealthy(_)), "{err}");
+    assert_eq!(e.state(&id).await.0, "error");
+    // The container stays. A later call can succeed without a second create.
+    e.health.always_fail.store(false, Ordering::SeqCst);
+    e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(e.state(&id).await.0, "running");
+    assert_eq!(e.docker.count("create_container"), 1);
+}
+
+#[tokio::test]
+async fn start_failure_sets_state_error() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.docker.fail_start.store(true, Ordering::SeqCst);
+    assert!(e.rt.ensure_running(&id).await.is_err());
+    assert_eq!(e.state(&id).await.0, "error");
+}
+
+#[tokio::test]
+async fn ensure_running_restarts_a_stopped_container() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.rt.stop(&id).await.unwrap();
+    assert!(
+        !e.docker
+            .container(&format!("perry-ws-{id}"))
+            .unwrap()
+            .0
+            .running
+    );
+    e.rt.ensure_running(&id).await.unwrap();
+    assert!(
+        e.docker
+            .container(&format!("perry-ws-{id}"))
+            .unwrap()
+            .0
+            .running
+    );
+    assert_eq!(e.docker.count("create_container"), 1);
+}
+
+#[tokio::test]
+async fn ensure_running_recreates_a_missing_container_and_keeps_the_token() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    let ep = e.rt.ensure_running(&id).await.unwrap();
+    e.docker.state.lock().unwrap().containers.clear();
+    let ep2 = e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(ep, ep2);
+    assert_eq!(e.docker.count("create_container"), 2);
+}
+
+#[tokio::test]
+async fn existing_container_without_stored_token_is_an_error() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.db.delete_secret(SecretScope::Workspace, Some(&id), "perry.runner_token")
+        .await
+        .unwrap();
+    let err = e.rt.ensure_running(&id).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::TokenMissing), "{err}");
+    assert_eq!(e.docker.count("create_container"), 1);
+}
+
+#[tokio::test]
+async fn token_that_differs_from_the_container_is_an_error() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.db.put_secret(
+        SecretScope::Workspace,
+        Some(&id),
+        "perry.runner_token",
+        b"other",
+    )
+    .await
+    .unwrap();
+    let err = e.rt.ensure_running(&id).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::TokenMismatch), "{err}");
+}
+
+#[tokio::test]
+async fn container_with_foreign_labels_is_not_adopted_or_removed() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    let name = format!("perry-ws-{id}");
+    e.docker
+        .create_container(&ContainerSpec {
+            name: name.clone(),
+            image: "x".into(),
+            env: vec![],
+            labels: Labels::new(),
+            network: "n".into(),
+            network_alias: name.clone(),
+            binds: vec![],
+            privileged: false,
+            stop_timeout_secs: 1,
+        })
+        .await
+        .unwrap();
+    let err = e.rt.ensure_running(&id).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::Conflict(_)), "{err}");
+    assert!(e.rt.remove(&id).await.is_err());
+    assert!(e.docker.container(&name).is_some());
+}
+
+#[tokio::test]
+async fn unknown_and_archived_workspaces_do_not_start() {
+    let e = env().await;
+    assert!(matches!(
+        e.rt.ensure_running("nope").await.unwrap_err(),
+        RuntimeError::WorkspaceNotFound
+    ));
+    let id = e.workspace("a").await;
+    e.db.archive_workspace(&id).await.unwrap();
+    assert!(matches!(
+        e.rt.ensure_running(&id).await.unwrap_err(),
+        RuntimeError::Archived
+    ));
+    assert_eq!(e.docker.count("create_container"), 0);
+}
+
+#[tokio::test]
+async fn stop_keeps_volumes_and_uses_the_configured_timeout() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.rt.stop(&id).await.unwrap();
+    assert_eq!(e.docker.count("stop_container cid1 45"), 1);
+    assert_eq!(e.docker.state.lock().unwrap().volumes.len(), 2);
+    let (state, cid) = e.state(&id).await;
+    assert_eq!(state, "stopped");
+    assert_eq!(cid.as_deref(), Some("cid1"));
+    // A second stop is fine and does not call Docker stop again.
+    e.rt.stop(&id).await.unwrap();
+    assert_eq!(e.docker.count("stop_container"), 1);
+}
+
+#[tokio::test]
+async fn stop_without_container_is_fine() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.stop(&id).await.unwrap();
+    assert_eq!(e.state(&id).await, ("none".to_owned(), None));
+}
+
+#[tokio::test]
+async fn remove_deletes_container_volumes_and_token() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.rt.remove(&id).await.unwrap();
+    {
+        let s = e.docker.state.lock().unwrap();
+        assert!(s.containers.is_empty());
+        assert!(s.volumes.is_empty());
+    }
+    assert!(
+        e.db.get_secret_value(SecretScope::Workspace, Some(&id), "perry.runner_token")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(e.state(&id).await, ("none".to_owned(), None));
+    // Idempotent. Also works after the row is gone.
+    e.rt.remove(&id).await.unwrap();
+    e.db.delete_workspace(&id).await.unwrap();
+    e.rt.remove(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn remove_works_when_the_row_is_already_deleted() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.db.delete_workspace(&id).await.unwrap();
+    e.rt.remove(&id).await.unwrap();
+    let s = e.docker.state.lock().unwrap();
+    assert!(s.containers.is_empty() && s.volumes.is_empty());
+}
+
+#[tokio::test]
+async fn stop_and_ensure_running_are_serialized() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    let (a, b) = tokio::join!(e.rt.stop(&id), e.rt.ensure_running(&id));
+    a.unwrap();
+    b.unwrap();
+    // Each call ran to its end. The last one (ensure_running) leaves it running.
+    assert_eq!(e.state(&id).await.0, "running");
+    assert!(
+        e.docker
+            .container(&format!("perry-ws-{id}"))
+            .unwrap()
+            .0
+            .running
+    );
+}
+
+#[tokio::test]
+async fn reconcile_starts_workspaces_that_should_run() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    // The container died while the server was down.
+    e.docker.set_running(&format!("perry-ws-{id}"), false);
+    let rt2 = e.restarted();
+    let report = rt2.reconcile().await.unwrap();
+    assert_eq!(report.running, vec![id.clone()]);
+    assert!(
+        e.docker
+            .container(&format!("perry-ws-{id}"))
+            .unwrap()
+            .0
+            .running
+    );
+    assert_eq!(e.docker.count("create_container"), 1);
+}
+
+#[tokio::test]
+async fn reconcile_keeps_a_running_container() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    let report = e.restarted().reconcile().await.unwrap();
+    assert_eq!(report.running, vec![id]);
+    assert_eq!(e.docker.count("start_container"), 1);
+    assert_eq!(e.docker.count("stop_container"), 0);
+}
+
+#[tokio::test]
+async fn reconcile_recreates_a_missing_container_for_state_running() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.docker.state.lock().unwrap().containers.clear();
+    let report = e.restarted().reconcile().await.unwrap();
+    assert_eq!(report.running, vec![id.clone()]);
+    assert_eq!(e.docker.count("create_container"), 2);
+    assert_eq!(e.state(&id).await.0, "running");
+}
+
+#[tokio::test]
+async fn reconcile_does_not_start_stopped_or_new_workspaces() {
+    let e = env().await;
+    let stopped = e.workspace("a").await;
+    let fresh = e.workspace("b").await;
+    e.rt.ensure_running(&stopped).await.unwrap();
+    e.rt.stop(&stopped).await.unwrap();
+    let report = e.restarted().reconcile().await.unwrap();
+    assert!(report.running.is_empty());
+    assert_eq!(report.stopped, vec![stopped.clone()]);
+    assert!(
+        !e.docker
+            .container(&format!("perry-ws-{stopped}"))
+            .unwrap()
+            .0
+            .running
+    );
+    assert!(e.docker.container(&format!("perry-ws-{fresh}")).is_none());
+    assert_eq!(e.state(&fresh).await.0, "none");
+}
+
+#[tokio::test]
+async fn reconcile_stops_a_container_that_runs_in_state_stopped() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    // The server stopped before it wrote the end of a stop.
+    e.set_state(&id, "stopping").await;
+    let report = e.restarted().reconcile().await.unwrap();
+    assert_eq!(report.stopped, vec![id.clone()]);
+    assert!(
+        !e.docker
+            .container(&format!("perry-ws-{id}"))
+            .unwrap()
+            .0
+            .running
+    );
+    assert_eq!(e.state(&id).await.0, "stopped");
+}
+
+#[tokio::test]
+async fn reconcile_stops_archived_workspaces_and_keeps_volumes() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.db.archive_workspace(&id).await.unwrap();
+    let report = e.restarted().reconcile().await.unwrap();
+    assert_eq!(report.stopped, vec![id.clone()]);
+    assert!(
+        !e.docker
+            .container(&format!("perry-ws-{id}"))
+            .unwrap()
+            .0
+            .running
+    );
+    assert_eq!(e.docker.state.lock().unwrap().volumes.len(), 2);
+}
+
+#[tokio::test]
+async fn reconcile_retries_workspaces_in_state_error() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.docker.fail_start.store(true, Ordering::SeqCst);
+    assert!(e.rt.ensure_running(&id).await.is_err());
+    e.docker.fail_start.store(false, Ordering::SeqCst);
+    let report = e.restarted().reconcile().await.unwrap();
+    assert_eq!(report.running, vec![id.clone()]);
+    assert_eq!(e.state(&id).await.0, "running");
+}
+
+#[tokio::test]
+async fn reconcile_reports_failures_and_goes_on() {
+    let e = env().await;
+    let bad = e.workspace("a").await;
+    let good = e.workspace("b").await;
+    e.rt.ensure_running(&bad).await.unwrap();
+    e.rt.ensure_running(&good).await.unwrap();
+    e.db.delete_secret(SecretScope::Workspace, Some(&bad), "perry.runner_token")
+        .await
+        .unwrap();
+    let report = e.restarted().reconcile().await.unwrap();
+    assert_eq!(report.running, vec![good]);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0, bad);
+    assert_eq!(e.state(&bad).await.0, "error");
+}
+
+#[tokio::test]
+async fn reconcile_reports_orphans_and_does_not_remove_them() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    // A workspace whose row is gone but whose resources stay.
+    let gone = e.workspace("b").await;
+    e.rt.ensure_running(&gone).await.unwrap();
+    e.db.delete_workspace(&gone).await.unwrap();
+    let report = e.restarted().reconcile().await.unwrap();
+    assert_eq!(report.orphan_containers, vec![format!("perry-ws-{gone}")]);
+    let mut vols = report.orphan_volumes.clone();
+    vols.sort();
+    assert_eq!(
+        vols,
+        vec![
+            format!("perry-ws-{gone}-data"),
+            format!("perry-ws-{gone}-docker")
+        ]
+    );
+    assert!(e.docker.container(&format!("perry-ws-{gone}")).is_some());
+}
+
+#[tokio::test]
+async fn reconcile_with_docker_down_changes_no_state() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.docker.down.store(true, Ordering::SeqCst);
+    let err = e.restarted().reconcile().await.unwrap_err();
+    assert!(matches!(
+        err,
+        RuntimeError::Docker(DockerError::Unavailable(_))
+    ));
+    assert_eq!(e.state(&id).await.0, "running");
+}
+
+#[tokio::test]
+async fn reconcile_creates_the_network() {
+    let e = env().await;
+    e.rt.reconcile().await.unwrap();
+    assert_eq!(e.docker.state.lock().unwrap().networks, vec!["perry-net"]);
+}
+
+const LIMIT: Duration = Duration::from_millis(300);
+
+async fn pause(ms: u64) {
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+}
+
+#[tokio::test]
+async fn idle_stop_is_off_by_default() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    pause(50).await;
+    assert!(e.rt.stop_idle().await.unwrap().is_empty());
+    assert_eq!(e.state(&id).await.0, "running");
+}
+
+#[tokio::test]
+async fn idle_stop_stops_after_the_timeout() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    assert!(e.rt.stop_idle_after(LIMIT).await.unwrap().is_empty());
+    pause(350).await;
+    assert_eq!(e.rt.stop_idle_after(LIMIT).await.unwrap(), vec![id.clone()]);
+    assert_eq!(e.state(&id).await.0, "stopped");
+}
+
+#[tokio::test]
+async fn activity_resets_the_idle_timer() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    pause(200).await;
+    e.rt.record_activity(&id);
+    pause(200).await;
+    assert!(e.rt.stop_idle_after(LIMIT).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_activity_guard_blocks_idle_stop() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    let guard = e.rt.activity_guard(&id);
+    pause(350).await;
+    assert!(e.rt.stop_idle_after(LIMIT).await.unwrap().is_empty());
+    drop(guard);
+    // The idle time starts at the drop.
+    assert!(e.rt.stop_idle_after(LIMIT).await.unwrap().is_empty());
+    pause(350).await;
+    assert_eq!(e.rt.stop_idle_after(LIMIT).await.unwrap(), vec![id]);
+}
+
+#[tokio::test]
+async fn idle_clock_starts_at_the_first_check_after_a_restart() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    // A new runtime has no activity record. It must not stop the workspace at once.
+    let rt2 = e.restarted();
+    pause(350).await;
+    assert!(rt2.stop_idle_after(LIMIT).await.unwrap().is_empty());
+    pause(350).await;
+    assert_eq!(rt2.stop_idle_after(LIMIT).await.unwrap(), vec![id]);
+}
+
+#[tokio::test]
+async fn idle_stop_only_looks_at_running_workspaces() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.rt.stop(&id).await.unwrap();
+    pause(350).await;
+    assert!(e.rt.stop_idle_after(LIMIT).await.unwrap().is_empty());
+    assert_eq!(e.docker.count("stop_container"), 1);
+}
+
+#[tokio::test]
+async fn a_short_stop_timeout_is_rejected() {
+    let e = env().await;
+    let r = WorkspaceRuntime::new(
+        e.db.clone(),
+        e.docker.clone(),
+        e.health.clone(),
+        DockerConfig {
+            stop_timeout_secs: 10,
+            ..config()
+        },
+    );
+    assert!(matches!(r, Err(RuntimeError::InvalidConfig(_))));
+}
+
+#[test]
+fn runner_state_text_round_trips() {
+    for s in [
+        RunnerState::None,
+        RunnerState::Starting,
+        RunnerState::Running,
+        RunnerState::Stopping,
+        RunnerState::Stopped,
+        RunnerState::Removing,
+        RunnerState::Error,
+    ] {
+        assert_eq!(RunnerState::parse(s.as_str()), Some(s));
+    }
+    assert_eq!(RunnerState::parse("bogus"), None);
+}
+
+#[test]
+fn names_follow_the_design() {
+    assert_eq!(container_name("x"), "perry-ws-x");
+    assert_eq!(data_volume_name("x"), "perry-ws-x-data");
+    assert_eq!(docker_volume_name("x"), "perry-ws-x-docker");
+}
+
+fn foreign_volume(name: &str) -> VolumeSpec {
+    VolumeSpec {
+        name: name.to_owned(),
+        labels: Labels::from([("app".to_owned(), "other".to_owned())]),
+    }
+}
+
+#[tokio::test]
+async fn a_foreign_volume_is_not_mounted() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.docker
+        .create_volume(&foreign_volume(&format!("perry-ws-{id}-data")))
+        .await
+        .unwrap();
+    let err = e.rt.ensure_running(&id).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::Conflict(_)), "{err}");
+    assert_eq!(e.docker.count("create_container"), 0);
+}
+
+#[tokio::test]
+async fn a_foreign_volume_is_not_removed() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.docker
+        .create_volume(&foreign_volume(&format!("perry-ws-{id}-docker")))
+        .await
+        .unwrap();
+    let err = e.rt.remove(&id).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::Conflict(_)), "{err}");
+    assert_eq!(e.docker.count("remove_volume"), 0);
+}
+
+#[tokio::test]
+async fn a_failed_stop_keeps_state_stopping_and_reconcile_stops_again() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.docker.fail_stop.store(true, Ordering::SeqCst);
+    assert!(e.rt.stop(&id).await.is_err());
+    assert_eq!(e.state(&id).await.0, "stopping");
+    e.docker.fail_stop.store(false, Ordering::SeqCst);
+    let report = e.restarted().reconcile().await.unwrap();
+    assert_eq!(report.stopped, vec![id.clone()]);
+    assert_eq!(e.state(&id).await.0, "stopped");
+    assert!(
+        !e.docker
+            .container(&format!("perry-ws-{id}"))
+            .unwrap()
+            .0
+            .running
+    );
+}
+
+#[tokio::test]
+async fn reconcile_finishes_an_interrupted_removal() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.set_state(&id, "removing").await;
+    let report = e.restarted().reconcile().await.unwrap();
+    assert_eq!(report.removed, vec![id.clone()]);
+    {
+        let s = e.docker.state.lock().unwrap();
+        assert!(s.containers.is_empty() && s.volumes.is_empty());
+    }
+    assert_eq!(e.state(&id).await, ("none".to_owned(), None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn startup_reconciles() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    let (report, handle) = e.rt.startup().await.unwrap();
+    assert_eq!(report.running, vec![id]);
+    assert!(handle.is_none());
+}

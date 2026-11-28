@@ -30,7 +30,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-010](WI-010-server-api.md) | Server REST API and client WebSocket | 2 | 002, 009 | in-progress |
 | [WI-011](WI-011-oidc-auth.md) | OIDC auth and API tokens | 2 | 009 | in-progress |
 | [WI-012](WI-012-runner-daemon.md) | Runner daemon and runner protocol | 2 | 002, 003, 004, 005 | in-progress |
-| [WI-013](WI-013-workspace-lifecycle.md) | Workspace container lifecycle | 2 | 007, 009 | in-progress |
+| [WI-013](WI-013-workspace-lifecycle.md) | Workspace container lifecycle | 2 | 007, 009 | done |
 | [WI-014](WI-014-client-core.md) | Client core (many servers, cache) | 2 | 002 | in-progress |
 | [WI-015](WI-015-desktop-ui.md) | Desktop UI | 3 | 008, 014 | todo |
 | [WI-016](WI-016-scheduler-integration.md) | Scheduler in the server | 3 | 006, 010, 012 | todo |

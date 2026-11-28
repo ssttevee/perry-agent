@@ -1,0 +1,278 @@
+//! The [`DockerApi`] implementation on `bollard`.
+
+use std::collections::HashMap;
+
+use async_trait::async_trait;
+use bollard::Docker;
+use bollard::errors::Error;
+use bollard::models::{
+    ContainerCreateBody, ContainerInspectResponse, ContainerSummary, EndpointSettings, HostConfig,
+    NetworkCreateRequest, NetworkingConfig, VolumeCreateRequest,
+};
+use bollard::query_parameters::{
+    ListContainersOptions, ListVolumesOptions, RemoveContainerOptions, RemoveVolumeOptions,
+    StopContainerOptions,
+};
+
+use super::api::{
+    ContainerInfo, ContainerSpec, DockerApi, DockerError, Labels, VolumeInfo, VolumeSpec,
+};
+
+/// Docker access through the local socket (or `DOCKER_HOST`).
+#[derive(Clone)]
+pub struct BollardDocker {
+    docker: Docker,
+}
+
+impl BollardDocker {
+    /// Connect with the local defaults. This does not contact the daemon yet.
+    pub fn connect_local() -> Result<Self, DockerError> {
+        Ok(Self {
+            docker: Docker::connect_with_local_defaults().map_err(map_err)?,
+        })
+    }
+
+    pub fn new(docker: Docker) -> Self {
+        Self { docker }
+    }
+}
+
+fn map_err(e: Error) -> DockerError {
+    match e {
+        Error::DockerResponseServerError {
+            status_code: 404, ..
+        } => DockerError::NotFound,
+        Error::DockerResponseServerError {
+            status_code: 304, ..
+        } => DockerError::NotModified,
+        Error::DockerResponseServerError {
+            status_code: 409,
+            message,
+        } => DockerError::Conflict(message),
+        Error::IOError { err } => DockerError::Unavailable(err.to_string()),
+        other => DockerError::Other(other.to_string()),
+    }
+}
+
+/// Docker answers 304 when the container is already started or stopped. That is success.
+fn not_modified_ok(r: Result<(), DockerError>) -> Result<(), DockerError> {
+    match r {
+        Err(DockerError::NotModified) => Ok(()),
+        other => other,
+    }
+}
+
+fn label_filter(labels: &Labels) -> HashMap<String, Vec<String>> {
+    let list = labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    HashMap::from([("label".to_owned(), list)])
+}
+
+fn to_map(labels: &Labels) -> HashMap<String, String> {
+    labels.clone().into_iter().collect()
+}
+
+fn from_map(labels: Option<HashMap<String, String>>) -> Labels {
+    labels.unwrap_or_default().into_iter().collect()
+}
+
+fn from_inspect(c: ContainerInspectResponse) -> ContainerInfo {
+    let config = c.config.unwrap_or_default();
+    ContainerInfo {
+        id: c.id.unwrap_or_default(),
+        name: c
+            .name
+            .unwrap_or_default()
+            .trim_start_matches('/')
+            .to_owned(),
+        image: config.image.unwrap_or_default(),
+        labels: from_map(config.labels),
+        env: config.env.unwrap_or_default(),
+        running: c.state.and_then(|s| s.running).unwrap_or(false),
+    }
+}
+
+fn from_summary(c: ContainerSummary) -> ContainerInfo {
+    use bollard::models::ContainerSummaryStateEnum as S;
+    ContainerInfo {
+        id: c.id.unwrap_or_default(),
+        name: c
+            .names
+            .and_then(|n| n.into_iter().next())
+            .unwrap_or_default()
+            .trim_start_matches('/')
+            .to_owned(),
+        image: c.image.unwrap_or_default(),
+        labels: from_map(c.labels),
+        env: Vec::new(),
+        running: matches!(c.state, Some(S::RUNNING) | Some(S::RESTARTING)),
+    }
+}
+
+#[async_trait]
+impl DockerApi for BollardDocker {
+    async fn ensure_network(&self, name: &str) -> Result<(), DockerError> {
+        match self.docker.inspect_network(name, None).await {
+            Ok(_) => return Ok(()),
+            Err(e) => match map_err(e) {
+                DockerError::NotFound => {}
+                other => return Err(other),
+            },
+        }
+        let req = NetworkCreateRequest {
+            name: name.to_owned(),
+            driver: Some("bridge".to_owned()),
+            ..Default::default()
+        };
+        match self.docker.create_network(req).await {
+            Ok(_) => Ok(()),
+            // Another caller created it between the two calls.
+            Err(e) => match map_err(e) {
+                DockerError::Conflict(_) => Ok(()),
+                other => Err(other),
+            },
+        }
+    }
+
+    async fn create_volume(&self, spec: &VolumeSpec) -> Result<(), DockerError> {
+        let req = VolumeCreateRequest {
+            name: Some(spec.name.clone()),
+            labels: Some(to_map(&spec.labels)),
+            ..Default::default()
+        };
+        self.docker.create_volume(req).await.map_err(map_err)?;
+        Ok(())
+    }
+
+    async fn inspect_volume(&self, name: &str) -> Result<Option<VolumeInfo>, DockerError> {
+        match self.docker.inspect_volume(name).await {
+            Ok(v) => Ok(Some(VolumeInfo {
+                name: v.name,
+                labels: v.labels.into_iter().collect(),
+            })),
+            Err(e) => match map_err(e) {
+                DockerError::NotFound => Ok(None),
+                other => Err(other),
+            },
+        }
+    }
+
+    async fn list_volumes(&self, labels: &Labels) -> Result<Vec<VolumeInfo>, DockerError> {
+        let options = ListVolumesOptions {
+            filters: Some(label_filter(labels)),
+        };
+        let res = self
+            .docker
+            .list_volumes(Some(options))
+            .await
+            .map_err(map_err)?;
+        Ok(res
+            .volumes
+            .unwrap_or_default()
+            .into_iter()
+            .map(|v| VolumeInfo {
+                name: v.name,
+                labels: v.labels.into_iter().collect(),
+            })
+            .collect())
+    }
+
+    async fn remove_volume(&self, name: &str) -> Result<(), DockerError> {
+        self.docker
+            .remove_volume(name, Some(RemoveVolumeOptions { force: false }))
+            .await
+            .map_err(map_err)
+    }
+
+    async fn create_container(&self, spec: &ContainerSpec) -> Result<String, DockerError> {
+        let host_config = HostConfig {
+            privileged: Some(spec.privileged),
+            binds: Some(spec.binds.clone()),
+            network_mode: Some(spec.network.clone()),
+            ..Default::default()
+        };
+        let networking = NetworkingConfig {
+            endpoints_config: Some(HashMap::from([(
+                spec.network.clone(),
+                EndpointSettings {
+                    aliases: Some(vec![spec.network_alias.clone()]),
+                    ..Default::default()
+                },
+            )])),
+        };
+        let body = ContainerCreateBody {
+            image: Some(spec.image.clone()),
+            env: Some(spec.env.clone()),
+            labels: Some(to_map(&spec.labels)),
+            stop_timeout: Some(spec.stop_timeout_secs as i64),
+            host_config: Some(host_config),
+            networking_config: Some(networking),
+            ..Default::default()
+        };
+        let options = bollard::query_parameters::CreateContainerOptions {
+            name: Some(spec.name.clone()),
+            platform: String::new(),
+        };
+        let res = self
+            .docker
+            .create_container(Some(options), body)
+            .await
+            .map_err(map_err)?;
+        Ok(res.id)
+    }
+
+    async fn inspect_container(
+        &self,
+        name_or_id: &str,
+    ) -> Result<Option<ContainerInfo>, DockerError> {
+        match self.docker.inspect_container(name_or_id, None).await {
+            Ok(c) => Ok(Some(from_inspect(c))),
+            Err(e) => match map_err(e) {
+                DockerError::NotFound => Ok(None),
+                other => Err(other),
+            },
+        }
+    }
+
+    async fn list_containers(&self, labels: &Labels) -> Result<Vec<ContainerInfo>, DockerError> {
+        let options = ListContainersOptions {
+            all: true,
+            filters: Some(label_filter(labels)),
+            ..Default::default()
+        };
+        let list = self
+            .docker
+            .list_containers(Some(options))
+            .await
+            .map_err(map_err)?;
+        Ok(list.into_iter().map(from_summary).collect())
+    }
+
+    async fn start_container(&self, id: &str) -> Result<(), DockerError> {
+        self.docker.start_container(id, None).await.map_err(map_err)
+    }
+
+    async fn stop_container(&self, id: &str, timeout_secs: u64) -> Result<(), DockerError> {
+        let options = StopContainerOptions {
+            signal: None,
+            t: Some(timeout_secs as i32),
+        };
+        let r = self
+            .docker
+            .stop_container(id, Some(options))
+            .await
+            .map_err(map_err);
+        not_modified_ok(r)
+    }
+
+    async fn remove_container(&self, id: &str) -> Result<(), DockerError> {
+        let options = RemoveContainerOptions {
+            v: false,
+            force: true,
+            link: false,
+        };
+        self.docker
+            .remove_container(id, Some(options))
+            .await
+            .map_err(map_err)
+    }
+}

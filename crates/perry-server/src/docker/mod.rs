@@ -1,6 +1,39 @@
-//! Workspace container lifecycle (WI-013).
+//! Workspace container lifecycle (WI-013, design section 8.1).
+//!
+//! [`WorkspaceRuntime`] is the service for the rest of the server. It creates, starts,
+//! stops and removes the runner container of a workspace, and it keeps
+//! `workspaces.runner_state` in step with Docker.
+//!
+//! - [`DockerApi`] is the Docker boundary. [`BollardDocker`] is the real one.
+//! - [`RunnerHealth`] checks that a runner is ready. [`TcpHealth`] is the first one.
+//! - Names: container and network alias `perry-ws-<id>`, volumes `perry-ws-<id>-data`
+//!   and `perry-ws-<id>-docker`.
+//! - Labels on every container and volume: `perry.managed=true`,
+//!   `perry.workspace=<id>`, `perry.kind=runner|data|docker`.
+
+mod api;
+mod bollard_api;
+mod health;
+#[cfg(test)]
+mod live_tests;
+mod runtime;
+#[cfg(test)]
+mod tests;
 
 use serde::Deserialize;
+
+pub use api::{
+    ContainerInfo, ContainerSpec, DockerApi, DockerError, Labels, VolumeInfo, VolumeSpec,
+};
+pub use bollard_api::BollardDocker;
+pub use health::{RunnerHealth, TcpHealth};
+pub use runtime::{
+    ActivityGuard, ReconcileReport, RunnerEndpoint, RunnerState, RuntimeError, WorkspaceRuntime,
+    container_name, data_volume_name, docker_volume_name,
+};
+
+/// The minimum stop timeout. The runner entrypoint needs up to 40 s to stop cleanly.
+pub const MIN_STOP_TIMEOUT_SECS: u64 = 45;
 
 /// Docker and runner settings.
 #[derive(Debug, Clone, Deserialize)]
@@ -10,8 +43,16 @@ pub struct DockerConfig {
     pub runner_image: String,
     /// The Docker network for the server and the runners.
     pub network: String,
-    /// The stop timeout for runner containers, in seconds.
+    /// The stop timeout for runner containers, in seconds. At least 45.
     pub stop_timeout_secs: u64,
+    /// The port of the runner WebSocket inside the container.
+    pub runner_port: u16,
+    /// How long `ensure_running` waits for the runner to become healthy, in seconds.
+    pub health_timeout_secs: u64,
+    /// The time between two health checks, in milliseconds.
+    pub health_interval_ms: u64,
+    /// Stop a runner after this many idle seconds. `None` (the default) turns it off.
+    pub idle_timeout_secs: Option<u64>,
 }
 
 impl Default for DockerConfig {
@@ -19,7 +60,11 @@ impl Default for DockerConfig {
         Self {
             runner_image: "perry-runner:dev".to_owned(),
             network: "perry-net".to_owned(),
-            stop_timeout_secs: 45,
+            stop_timeout_secs: MIN_STOP_TIMEOUT_SECS,
+            runner_port: 7070,
+            health_timeout_secs: 120,
+            health_interval_ms: 500,
+            idle_timeout_secs: None,
         }
     }
 }
