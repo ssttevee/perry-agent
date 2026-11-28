@@ -24,4 +24,10 @@ Fix the desktop problems that the computer-use GUI check (Codex, 2026-11-28) fou
 
 ## Log
 
+### Plan (from codex/gpt-6.1-terra, design review)
+
+- Copy: add a focus handle to the session pane. Track it on an element that holds the key context. Focus it on a mouse down in the transcript. Keep the input out of that element, so the input keeps its focus and its own copy binding. Test with real mouse and key events.
+- Dialog: limit the modal card to the window. Scroll the body. Keep the action buttons in a footer that stays visible. Test the footer bounds at a small window size for every dialog.
+- Repaint: trace the tab click path. Add `cx.notify()` only where it is missing. If there is no cause, record what was checked.
+
 ## Follow-ups
