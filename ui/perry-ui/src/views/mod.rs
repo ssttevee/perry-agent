@@ -4,6 +4,7 @@ pub mod app;
 pub mod dialogs;
 pub mod modal;
 pub mod session;
+pub mod settings;
 pub mod store_model;
 
 use crate::host::{Host, HostGlobal};

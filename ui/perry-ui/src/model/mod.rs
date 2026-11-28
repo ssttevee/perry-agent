@@ -6,6 +6,7 @@ pub mod markdown;
 pub mod merged;
 pub mod prompt;
 pub mod selection;
+pub mod settings;
 pub mod snapshot;
 pub mod transcript;
 pub mod tree;

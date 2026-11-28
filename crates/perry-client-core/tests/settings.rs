@@ -1,0 +1,410 @@
+//! The settings calls against a small in-process server that records each request.
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use perry_client_core::{
+    ClientStore, ConfigTarget, MemoryCache, MemoryCredentials, Options, ServerId, SyncState,
+};
+use perry_protocol::rest::{CreateProjectRequest, UpdateScheduleRequest};
+use perry_protocol::{Role, ScheduleId, WorkspaceId};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+
+fn id(n: u64) -> String {
+    format!("018f6b2e-7c3a-7b1e-8a4d-{n:012x}")
+}
+
+#[derive(Default)]
+struct Recorded {
+    /// Method, URI (as sent, with the encoding) and body.
+    requests: Vec<(String, String, String)>,
+    /// What to answer. The key is `METHOD path`.
+    answers: Vec<(String, u16, Option<&'static str>, Value)>,
+}
+
+type Shared = Arc<Mutex<Recorded>>;
+
+async fn any(
+    State(sh): State<Shared>,
+    method: Method,
+    uri: Uri,
+    _h: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let key = format!("{method} {}", uri.path());
+    let mut rec = sh.lock().unwrap();
+    rec.requests.push((
+        method.to_string(),
+        uri.path().to_owned(),
+        String::from_utf8_lossy(&body).into_owned(),
+    ));
+    let Some((_, status, sync, json)) = rec.answers.iter().find(|a| a.0 == key).cloned() else {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({"code": "not_found", "message": "no answer"})),
+        )
+            .into_response();
+    };
+    let mut response = if status == 204 {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        (StatusCode::from_u16(status).unwrap(), axum::Json(json)).into_response()
+    };
+    if let Some(sync) = sync {
+        response
+            .headers_mut()
+            .insert("x-perry-sync", HeaderValue::from_static(sync));
+    }
+    response
+}
+
+struct Setup {
+    store: ClientStore,
+    server: ServerId,
+    shared: Shared,
+    _task: tokio::task::JoinHandle<()>,
+}
+
+async fn setup(answers: Vec<(&str, u16, Option<&'static str>, Value)>) -> Setup {
+    let shared: Shared = Arc::new(Mutex::new(Recorded {
+        requests: vec![],
+        answers: answers
+            .into_iter()
+            .map(|(k, s, h, v)| (k.to_owned(), s, h, v))
+            .collect(),
+    }));
+    let app = Router::new().fallback(any).with_state(shared.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let cache = Arc::new(MemoryCache::new());
+    let config = cache_add(&cache, addr);
+    let store = ClientStore::new(
+        cache,
+        Arc::new(MemoryCredentials::new()),
+        Options::default(),
+    )
+    .unwrap();
+    Setup {
+        store,
+        server: config,
+        shared,
+        _task: task,
+    }
+}
+
+fn cache_add(cache: &MemoryCache, addr: std::net::SocketAddr) -> ServerId {
+    use perry_client_core::Cache;
+    cache.add_server("T", &format!("http://{addr}")).unwrap().id
+}
+
+fn ws() -> WorkspaceId {
+    id(1).parse().unwrap()
+}
+
+fn user_id() -> perry_protocol::UserId {
+    id(7).parse().unwrap()
+}
+
+fn last(s: &Setup) -> (String, String, String) {
+    s.shared.lock().unwrap().requests.last().cloned().unwrap()
+}
+
+fn config_file(path: &str, content: &str) -> Value {
+    json!({"scope": "workspace", "workspace_id": id(1), "path": path, "content": content,
+           "updated_by": id(7), "updated_at": "2026-01-01T00:00:00Z"})
+}
+
+#[tokio::test]
+async fn config_put_keeps_the_sync_header_and_encodes_the_path() {
+    let path = format!(
+        "PUT /api/v1/workspaces/{}/config/files/skills/a%20b/SKILL.md",
+        id(1)
+    );
+    let s = setup(vec![(
+        &path,
+        200,
+        Some("pending"),
+        config_file("skills/a b/SKILL.md", "hi"),
+    )])
+    .await;
+    let saved = s
+        .store
+        .put_config_file(
+            s.server,
+            ConfigTarget::Workspace(ws()),
+            "skills/a b/SKILL.md",
+            "hi",
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved.sync, SyncState::Pending);
+    assert_eq!(saved.value.content, "hi");
+    let (method, uri, body) = last(&s);
+    assert_eq!(method, "PUT");
+    assert!(
+        uri.ends_with("/config/files/skills/a%20b/SKILL.md"),
+        "{uri}"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"content": "hi"})
+    );
+}
+
+#[tokio::test]
+async fn config_delete_accepts_204_and_reads_the_header() {
+    let s = setup(vec![
+        (
+            "DELETE /api/v1/config/global/files/AGENTS.md",
+            204,
+            Some("ok"),
+            Value::Null,
+        ),
+        (
+            "DELETE /api/v1/config/global/files/x.md",
+            204,
+            None,
+            Value::Null,
+        ),
+    ])
+    .await;
+    let sync = s
+        .store
+        .delete_config_file(s.server, ConfigTarget::Global, "AGENTS.md")
+        .await
+        .unwrap();
+    assert_eq!(sync, SyncState::Ok);
+    let sync = s
+        .store
+        .delete_config_file(s.server, ConfigTarget::Global, "x.md")
+        .await
+        .unwrap();
+    assert_eq!(sync, SyncState::Unknown);
+}
+
+#[tokio::test]
+async fn a_bad_layer_returns_the_400_message() {
+    let s = setup(vec![(
+        "PUT /api/v1/config/global/files/settings.json",
+        400,
+        None,
+        json!({"code": "bad_request", "message": "settings.json is not valid JSON"}),
+    )])
+    .await;
+    let err = s
+        .store
+        .put_config_file(s.server, ConfigTarget::Global, "settings.json", "{")
+        .await
+        .unwrap_err();
+    match err {
+        perry_client_core::Error::Api {
+            status, message, ..
+        } => {
+            assert_eq!(status, 400);
+            assert_eq!(message, "settings.json is not valid JSON");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn secrets_send_only_the_value_in_the_body_and_list_names() {
+    let list = format!("GET /api/v1/workspaces/{}/secrets", id(1));
+    let put = format!("PUT /api/v1/workspaces/{}/secrets/provider.openai", id(1));
+    let s = setup(vec![
+        (
+            &list,
+            200,
+            None,
+            json!({"items": [{"scope": "workspace", "name": "provider.openai", "updated_at": "2026-01-01T00:00:00Z"}]}),
+        ),
+        (
+            &put,
+            200,
+            Some("ok"),
+            json!({"scope": "workspace", "name": "provider.openai", "updated_at": "2026-01-02T00:00:00Z"}),
+        ),
+    ])
+    .await;
+    let saved = s
+        .store
+        .put_secret(s.server, ws(), "provider.openai", "sk-test")
+        .await
+        .unwrap();
+    assert_eq!(saved.sync, SyncState::Ok);
+    assert_eq!(saved.value.name, "provider.openai");
+    let (_, _, body) = last(&s);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"value": "sk-test"})
+    );
+    // The info type has no value field, so a value cannot leak through the list.
+    let names = s.store.secrets(s.server, ws()).await.unwrap();
+    assert_eq!(names.len(), 1);
+    assert!(!format!("{names:?}").contains("sk-test"));
+}
+
+fn schedule_id() -> ScheduleId {
+    id(5).parse().unwrap()
+}
+
+fn run_json() -> Value {
+    json!({"id": id(6), "schedule_id": id(5), "session_id": null,
+           "planned_at": "2026-01-01T00:00:00Z", "started_at": null, "finished_at": null,
+           "outcome": null})
+}
+
+#[tokio::test]
+async fn run_now_returns_the_run_and_a_409_is_an_api_error() {
+    let ok = format!("POST /api/v1/schedules/{}/run", id(5));
+    let s = setup(vec![(&ok, 200, None, json!({"run": run_json()}))]).await;
+    let run = s.store.run_schedule(s.server, schedule_id()).await.unwrap();
+    assert!(run.outcome.is_none());
+
+    let s = setup(vec![(
+        &ok,
+        409,
+        None,
+        json!({"code": "conflict", "message": "a run is open"}),
+    )])
+    .await;
+    let err = s
+        .store
+        .run_schedule(s.server, schedule_id())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        perry_client_core::Error::Api { status: 409, .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_schedule_patch_sends_null_to_clear_and_leaves_other_fields_out() {
+    let path = format!("PATCH /api/v1/schedules/{}", id(5));
+    let s = setup(vec![(
+        &path,
+        200,
+        None,
+        json!({"id": id(5), "workspace_id": id(1), "project_id": id(2), "name": "n",
+               "cron": "0 3 * * *", "timezone": "UTC", "prompt": "p", "model": null,
+               "worktree_mode": "checkout", "branch": null, "overlap": "skip",
+               "catch_up": "skip", "enabled": true, "next_run_at": null, "created_by": null,
+               "created_at": "2026-01-01T00:00:00Z"}),
+    )])
+    .await;
+    let request = UpdateScheduleRequest {
+        model: Some(None),
+        enabled: Some(false),
+        ..Default::default()
+    };
+    s.store
+        .update_schedule(s.server, schedule_id(), request)
+        .await
+        .unwrap();
+    let (_, _, body) = last(&s);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"model": null, "enabled": false})
+    );
+}
+
+#[tokio::test]
+async fn a_new_project_updates_the_project_list_of_the_store() {
+    let create = format!("POST /api/v1/workspaces/{}/projects", id(1));
+    let list = format!("GET /api/v1/workspaces/{}/projects", id(1));
+    let project = perry_client_core_project(2, "api");
+    let s = setup(vec![
+        (&create, 201, None, project.clone()),
+        (&list, 200, None, json!({"items": [project]})),
+    ])
+    .await;
+    assert!(s.store.projects(s.server).is_empty());
+    let created = s
+        .store
+        .create_project(
+            s.server,
+            ws(),
+            CreateProjectRequest {
+                slug: "api".into(),
+                name: "api".into(),
+                git_url: Some("https://git.example/api.git".into()),
+                default_branch: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.slug, "api");
+    assert_eq!(s.store.projects(s.server).len(), 1);
+    let (_, _, _) = last(&s);
+    let sent: Value = {
+        let rec = s.shared.lock().unwrap();
+        let post = rec.requests.iter().find(|r| r.0 == "POST").unwrap();
+        serde_json::from_str(&post.2).unwrap()
+    };
+    assert_eq!(
+        sent,
+        json!({"slug": "api", "name": "api", "git_url": "https://git.example/api.git"})
+    );
+}
+
+fn perry_client_core_project(n: u64, name: &str) -> Value {
+    json!({"id": id(n), "workspace_id": id(1), "slug": name, "name": name, "git_url": null,
+           "default_branch": "main", "path": format!("/ws/projects/{name}"),
+           "created_at": "2026-01-01T00:00:00Z", "archived_at": null})
+}
+
+#[tokio::test]
+async fn a_role_change_reloads_the_workspaces_and_me_reads_the_admin_flag() {
+    let patch = format!("PATCH /api/v1/workspaces/{}/members/{}", id(1), id(7));
+    let s = setup(vec![
+        (
+            &patch,
+            200,
+            None,
+            json!({"workspace_id": id(1),
+                   "user": {"id": id(7), "email": null, "display_name": "Sam", "is_admin": false,
+                            "created_at": "2026-01-01T00:00:00Z", "last_seen_at": null},
+                   "role": "viewer", "added_by": null, "added_at": "2026-01-01T00:00:00Z"}),
+        ),
+        (
+            "GET /api/v1/workspaces",
+            200,
+            None,
+            json!({"items": [{"id": id(1), "slug": "w", "name": "w", "owner_id": id(900),
+                              "runner_state": "running", "runner_image": null,
+                              "created_at": "2026-01-01T00:00:00Z", "archived_at": null,
+                              "my_role": "viewer"}]}),
+        ),
+        (
+            "GET /api/v1/me",
+            200,
+            None,
+            json!({"user": {"id": id(7), "email": null, "display_name": "Sam", "is_admin": true,
+                            "created_at": "2026-01-01T00:00:00Z", "last_seen_at": null}}),
+        ),
+    ])
+    .await;
+    let member = s
+        .store
+        .set_member_role(s.server, ws(), user_id(), Role::Viewer)
+        .await
+        .unwrap();
+    assert_eq!(member.role, Role::Viewer);
+    let workspaces = s.store.workspaces(s.server);
+    assert_eq!(workspaces[0].my_role, Some(Role::Viewer));
+    assert!(s.store.me(s.server).await.unwrap().is_admin);
+}
+
+#[tokio::test]
+async fn calls_on_an_unknown_server_fail() {
+    let s = setup(vec![]).await;
+    let err = s.store.me(ServerId(999)).await.unwrap_err();
+    assert!(matches!(err, perry_client_core::Error::UnknownServer(_)));
+}

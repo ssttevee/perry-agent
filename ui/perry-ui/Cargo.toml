@@ -22,5 +22,6 @@ perry-client-core = { workspace = true, features = ["native"] }
 perry-client-core.workspace = true
 
 [dev-dependencies]
+perry-fixture = { path = "../fixture" }
 gpui = { workspace = true, features = ["test-support"] }
 tokio = { version = "1.49", features = ["rt-multi-thread", "time", "net", "macros"] }

@@ -12,13 +12,17 @@ use crate::error::{Error, Result};
 use crate::http::Api;
 use crate::ids::{ServerId, SessionKey};
 use crate::session::{SessionView, SyncStatus};
+use crate::settings::{ConfigTarget, SyncState, Synced};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use perry_protocol::rest::{
-    CreateSessionRequest, ImageInput, PromptRequest, SetModelRequest, UiResponse,
-    UiResponseRequest, UpdateSessionRequest,
+    AddMemberRequest, CreateProjectRequest, CreateScheduleRequest, CreateSessionRequest,
+    ImageInput, PromptRequest, SetModelRequest, UiResponse, UiResponseRequest, UpdateMemberRequest,
+    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
 };
 use perry_protocol::{
-    Project, ProjectId, PromptBehavior, Session, SessionId, SessionStatus, Workspace, WorkspaceId,
+    ConfigFile, Member, Project, ProjectId, PromptBehavior, Role, Schedule, ScheduleId,
+    ScheduleRun, SecretInfo, Session, SessionId, SessionStatus, User, UserId, Workspace,
+    WorkspaceId,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -152,6 +156,8 @@ pub(crate) struct Inner {
     pub opts: Options,
     http: reqwest::Client,
     servers: Mutex<BTreeMap<ServerId, ServerState>>,
+    /// Project reloads: the last ticket that was given and the last that was applied.
+    project_tickets: Mutex<HashMap<(ServerId, WorkspaceId), (u64, u64)>>,
     subscribers: Mutex<Vec<UnboundedSender<Change>>>,
 }
 
@@ -237,6 +243,55 @@ impl Inner {
             .unwrap_or(false);
         self.notify(Change::Workspaces(server));
         is_new
+    }
+
+    /// Take a ticket before a project request starts. A reload result is applied only if no
+    /// newer ticket was applied before it. So a slow old answer cannot replace a newer list.
+    pub fn project_ticket(&self, server: ServerId, workspace: WorkspaceId) -> u64 {
+        let mut map = self.project_tickets.lock().unwrap();
+        let entry = map.entry((server, workspace)).or_insert((0, 0));
+        entry.0 += 1;
+        entry.0
+    }
+
+    /// Apply a project list that was requested with `ticket`. Returns `false` if it is stale.
+    pub fn apply_projects(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        ticket: u64,
+        items: Vec<Project>,
+    ) -> bool {
+        {
+            let mut map = self.project_tickets.lock().unwrap();
+            let entry = map.entry((server, workspace)).or_insert((0, 0));
+            if ticket <= entry.1 {
+                return false;
+            }
+            entry.1 = ticket;
+        }
+        self.set_projects(server, workspace, items);
+        true
+    }
+
+    /// Change the cached projects of one workspace with a function.
+    pub fn patch_projects(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        f: impl FnOnce(&mut Vec<Project>),
+    ) {
+        let mut items: Vec<Project> = self
+            .with(server, |s| {
+                s.projects
+                    .iter()
+                    .filter(|p| p.workspace_id == workspace)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        f(&mut items);
+        self.set_projects(server, workspace, items);
     }
 
     pub fn set_projects(&self, server: ServerId, workspace: WorkspaceId, items: Vec<Project>) {
@@ -386,6 +441,7 @@ impl ClientStore {
             opts: options,
             http,
             servers: Mutex::new(BTreeMap::new()),
+            project_tickets: Mutex::new(HashMap::new()),
             subscribers: Mutex::new(Vec::new()),
         });
         for config in inner.cache.list_servers()? {
@@ -690,6 +746,278 @@ impl ClientStore {
         Ok(session)
     }
 
+    // ---- settings (WI-022) ----
+    //
+    // These calls do not cache their results. The settings views read the data when they open
+    // and after each change, so they never show an old copy. Projects and workspaces are
+    // in the cache. A project change updates the cache and sends `Change::Projects`.
+
+    /// The signed-in user of a server (`GET /me`). `is_admin` tells if the user is an instance
+    /// admin.
+    pub async fn me(&self, server: ServerId) -> Result<User> {
+        self.inner.require_api(server)?.me().await
+    }
+
+    pub async fn members(&self, server: ServerId, workspace: WorkspaceId) -> Result<Vec<Member>> {
+        self.inner.require_api(server)?.members(workspace).await
+    }
+
+    /// Add a member by user ID.
+    pub async fn add_member(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        user: UserId,
+        role: Role,
+    ) -> Result<Member> {
+        let api = self.inner.require_api(server)?;
+        api.add_member(
+            workspace,
+            &AddMemberRequest {
+                user_id: user,
+                role,
+            },
+        )
+        .await
+    }
+
+    /// Change the role of a member. The workspace list reloads, because `my_role` can change.
+    pub async fn set_member_role(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        user: UserId,
+        role: Role,
+    ) -> Result<Member> {
+        let api = self.inner.require_api(server)?;
+        let member = api
+            .update_member(workspace, user, &UpdateMemberRequest { role })
+            .await?;
+        self.reload_workspaces(&api, server).await;
+        Ok(member)
+    }
+
+    /// Remove a member, or leave the workspace. The workspace list reloads.
+    pub async fn remove_member(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        user: UserId,
+    ) -> Result<()> {
+        let api = self.inner.require_api(server)?;
+        api.remove_member(workspace, user).await?;
+        self.reload_workspaces(&api, server).await;
+        Ok(())
+    }
+
+    /// Reload the workspace list after a role change. A failure is not an error of the command.
+    async fn reload_workspaces(&self, api: &Api, server: ServerId) {
+        match api.workspaces().await {
+            Ok(items) => self.inner.set_workspaces(server, items),
+            Err(e) => tracing::warn!("workspace reload failed: {e}"),
+        }
+    }
+
+    /// Reload the projects of one workspace into the state and the cache.
+    pub async fn reload_projects(&self, server: ServerId, workspace: WorkspaceId) -> Result<()> {
+        let api = self.inner.require_api(server)?;
+        let ticket = self.inner.project_ticket(server, workspace);
+        let items = api.projects(workspace).await?;
+        self.inner.apply_projects(server, workspace, ticket, items);
+        Ok(())
+    }
+
+    /// Create a project (a clone with `git_url`, else `git init`). The project list updates.
+    pub async fn create_project(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        request: CreateProjectRequest,
+    ) -> Result<Project> {
+        let api = self.inner.require_api(server)?;
+        let project = api.create_project(workspace, &request).await?;
+        let created = project.clone();
+        self.refresh_projects(&api, server, workspace, move |items| {
+            if !items.iter().any(|p| p.id == created.id) {
+                items.push(created);
+            }
+        })
+        .await;
+        Ok(project)
+    }
+
+    pub async fn update_project(
+        &self,
+        server: ServerId,
+        project: &Project,
+        request: UpdateProjectRequest,
+    ) -> Result<Project> {
+        let api = self.inner.require_api(server)?;
+        let updated = api.update_project(project.id, &request).await?;
+        let new = updated.clone();
+        self.refresh_projects(&api, server, project.workspace_id, move |items| match items
+            .iter_mut()
+            .find(|p| p.id == new.id)
+        {
+            Some(p) => *p = new,
+            None => items.push(new),
+        })
+        .await;
+        Ok(updated)
+    }
+
+    /// Archive a project. The files stay in the runner.
+    pub async fn archive_project(&self, server: ServerId, project: &Project) -> Result<()> {
+        let api = self.inner.require_api(server)?;
+        api.archive_project(project.id).await?;
+        let id = project.id;
+        self.refresh_projects(&api, server, project.workspace_id, move |items| {
+            items.retain(|p| p.id != id)
+        })
+        .await;
+        Ok(())
+    }
+
+    /// After a successful project change: reload the list. If the reload fails, apply the
+    /// change to the list that we have, so the list is not stale.
+    async fn refresh_projects(
+        &self,
+        api: &Api,
+        server: ServerId,
+        workspace: WorkspaceId,
+        local: impl FnOnce(&mut Vec<Project>),
+    ) {
+        let ticket = self.inner.project_ticket(server, workspace);
+        match api.projects(workspace).await {
+            Ok(items) => {
+                self.inner.apply_projects(server, workspace, ticket, items);
+            }
+            Err(e) => {
+                tracing::warn!("project reload failed: {e}");
+                self.inner.patch_projects(server, workspace, local);
+            }
+        }
+    }
+
+    pub async fn schedules(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<Schedule>> {
+        self.inner.require_api(server)?.schedules(workspace).await
+    }
+
+    pub async fn create_schedule(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        request: CreateScheduleRequest,
+    ) -> Result<Schedule> {
+        let api = self.inner.require_api(server)?;
+        api.create_schedule(workspace, &request).await
+    }
+
+    pub async fn update_schedule(
+        &self,
+        server: ServerId,
+        schedule: ScheduleId,
+        request: UpdateScheduleRequest,
+    ) -> Result<Schedule> {
+        let api = self.inner.require_api(server)?;
+        api.update_schedule(schedule, &request).await
+    }
+
+    pub async fn delete_schedule(&self, server: ServerId, schedule: ScheduleId) -> Result<()> {
+        self.inner
+            .require_api(server)?
+            .delete_schedule(schedule)
+            .await
+    }
+
+    /// The run history of a schedule. Newest first, at most 100 runs.
+    pub async fn schedule_runs(
+        &self,
+        server: ServerId,
+        schedule: ScheduleId,
+    ) -> Result<Vec<ScheduleRun>> {
+        self.inner
+            .require_api(server)?
+            .schedule_runs(schedule)
+            .await
+    }
+
+    /// Start a run now. The server answers 409 for `skip` and `queue` while a run is open.
+    pub async fn run_schedule(
+        &self,
+        server: ServerId,
+        schedule: ScheduleId,
+    ) -> Result<ScheduleRun> {
+        self.inner.require_api(server)?.run_schedule(schedule).await
+    }
+
+    /// The files of a config layer, with their content.
+    pub async fn config_files(
+        &self,
+        server: ServerId,
+        target: ConfigTarget,
+    ) -> Result<Vec<ConfigFile>> {
+        self.inner.require_api(server)?.config_files(target).await
+    }
+
+    /// Save a config file. The result has the sync state. `Pending` means that the runner does
+    /// not have the change yet.
+    pub async fn put_config_file(
+        &self,
+        server: ServerId,
+        target: ConfigTarget,
+        path: &str,
+        content: &str,
+    ) -> Result<Synced<ConfigFile>> {
+        let api = self.inner.require_api(server)?;
+        api.put_config_file(target, path, content).await
+    }
+
+    pub async fn delete_config_file(
+        &self,
+        server: ServerId,
+        target: ConfigTarget,
+        path: &str,
+    ) -> Result<SyncState> {
+        let api = self.inner.require_api(server)?;
+        api.delete_config_file(target, path).await
+    }
+
+    /// The names of the secrets of a workspace. There is no call that reads a value.
+    pub async fn secrets(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<SecretInfo>> {
+        self.inner.require_api(server)?.secrets(workspace).await
+    }
+
+    /// Set a secret. The store does not keep the value.
+    pub async fn put_secret(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        name: &str,
+        value: &str,
+    ) -> Result<Synced<SecretInfo>> {
+        let api = self.inner.require_api(server)?;
+        api.put_secret(workspace, name, value).await
+    }
+
+    pub async fn delete_secret(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        name: &str,
+    ) -> Result<SyncState> {
+        let api = self.inner.require_api(server)?;
+        api.delete_secret(workspace, name).await
+    }
+
     /// Sign in to a server with the desktop flow and store the token (design section 6.2).
     #[cfg(feature = "native")]
     pub async fn sign_in(
@@ -711,5 +1039,32 @@ impl ClientStore {
         for s in servers.values() {
             let _ = s.cmd.unbounded_send(ActorCmd::Stop);
         }
+    }
+}
+
+#[cfg(test)]
+mod project_ticket_tests {
+    use super::*;
+    use crate::cache::MemoryCache;
+    use crate::credentials::MemoryCredentials;
+
+    #[tokio::test]
+    async fn an_old_project_answer_cannot_replace_a_newer_one() {
+        let cache = Arc::new(MemoryCache::new());
+        let config = cache.add_server("T", "http://127.0.0.1:1").unwrap();
+        let store = ClientStore::new(
+            cache,
+            Arc::new(MemoryCredentials::new()),
+            Options::default(),
+        )
+        .unwrap();
+        let ws: WorkspaceId = "018f6b2e-7c3a-7b1e-8a4d-000000000001".parse().unwrap();
+        let inner = &store.inner;
+        let old = inner.project_ticket(config.id, ws);
+        let new = inner.project_ticket(config.id, ws);
+        // The newer answer arrives first. The older answer is then dropped.
+        assert!(inner.apply_projects(config.id, ws, new, vec![]));
+        assert!(!inner.apply_projects(config.id, ws, old, vec![]));
+        store.shutdown();
     }
 }

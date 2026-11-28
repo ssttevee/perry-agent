@@ -8,6 +8,7 @@ This directory is a separate Cargo workspace. The root workspace does not list i
   - `model/`: view model logic with unit tests. It does not use GPUI.
   - `widgets/`: the text input, selectable text and buttons.
   - `views/`: the root view, the session view, the dialogs and the bridge to the client store (`store_model`).
+  - `views/settings/`: the settings pane. It has one view for each section: members, projects, schedules, config files and secrets. `model/settings.rs` has the logic without GPUI (rights, request building, the config editor state, error text).
 - `desktop`: the native entry point. It owns the tokio runtime, the SQLite cache and the OS keychain.
 - `fixture`: a fake Perry server for tests and manual runs.
 
@@ -27,6 +28,10 @@ The tests do not need a network other than 127.0.0.1. The first `cargo test` fet
 2. Seed a data directory: `PERRY_DATA_DIR=/tmp/perry cargo run -p perry-desktop --example seed_servers -- "A=http://127.0.0.1:7701" "B=http://127.0.0.1:7702"`.
 3. Start the app: `PERRY_DATA_DIR=/tmp/perry PERRY_CREDENTIALS=memory cargo run -p perry-desktop`.
 4. Open the Servers tab. Press "Sign in" for each server. The fixture signs in at once.
+
+Open the settings with the "Settings" button of a workspace in the Tree tab. The "Global config" button of a server (Servers tab) opens the global config layer. It needs an instance admin.
+
+The fixture knows the roles of the server. In a test, call `FixtureServer::set_role(Some("editor"))` (`owner`, `editor`, `viewer`, or `None` for an admin who is not a member), `set_admin(true)` and `set_sync_pending(true)`. The fixture follows the rules of the real server: 400 messages for a bad `settings.json`, path or secret name, 409 for "Run now" while a run is open, `x-perry-sync` headers, and hidden `perry.*` secrets. It has no call that returns a secret value.
 
 You can also add the servers in the app with "Add server". A prompt with the word `tool` runs a fake tool call. A prompt with the word `ask` sends a confirm request.
 

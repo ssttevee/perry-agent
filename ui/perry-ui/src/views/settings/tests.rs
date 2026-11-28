@@ -1,0 +1,609 @@
+//! Headless tests of the settings screens. They run the real views on the GPUI test platform
+//! with the real client store against the fixture server on 127.0.0.1.
+
+use super::common::Flash;
+use super::{Section, SettingsPane, SettingsTarget};
+use crate::host::{Host, HostGlobal};
+use crate::theme::Theme;
+use crate::views::app::PerryApp;
+use crate::views::store_model::StoreModel;
+use futures::future::LocalBoxFuture;
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use perry_client_core::{ClientStore, MemoryCache, MemoryCredentials, Options, ServerId};
+use perry_fixture::{FixtureServer, TOKEN};
+use perry_protocol::{Role, WorkspaceId};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+struct NoHost;
+
+impl Host for NoHost {
+    fn sign_in(
+        &self,
+        _: ClientStore,
+        _: ServerId,
+    ) -> LocalBoxFuture<'static, perry_client_core::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn open_url(&self, _: &str) {}
+}
+
+const WS: &str = "0190b000-0000-7000-8000-000000000001";
+
+fn ws_id() -> WorkspaceId {
+    WS.parse().unwrap()
+}
+
+struct Env {
+    fixture: FixtureServer,
+    store: ClientStore,
+    server: ServerId,
+    app: Entity<PerryApp>,
+}
+
+/// A tokio runtime that lives to the end of the process. The thread of the test keeps it entered,
+/// because the harness still polls pending requests after the test body ends.
+fn runtime() -> &'static tokio::runtime::Runtime {
+    let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap(),
+    ));
+    std::mem::forget(rt.enter());
+    rt
+}
+
+/// Draw, and give the real network a moment. The loop ends when `cond` is true.
+fn wait_for(
+    cx: &mut VisualTestContext,
+    what: &str,
+    mut cond: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    for _ in 0..600 {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        if cond(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timeout: {what}");
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+}
+
+/// Start a fixture with a role, connect a store and open the app. Wait for the workspace.
+fn start<'a>(
+    rt: &tokio::runtime::Runtime,
+    cx: &'a mut TestAppContext,
+    setup: impl FnOnce(&FixtureServer),
+) -> (Env, &'a mut VisualTestContext) {
+    // The store talks to the fixture on real sockets, so tasks wake up from other threads.
+    cx.executor().allow_parking();
+    let fixture = rt.block_on(FixtureServer::start("T", 0));
+    setup(&fixture);
+    let store = ClientStore::new(
+        Arc::new(MemoryCache::new()),
+        Arc::new(MemoryCredentials::new()),
+        Options::default(),
+    )
+    .unwrap();
+    let server = rt
+        .block_on(store.add_server("T", &fixture.url(), Some(TOKEN)))
+        .unwrap();
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        cx.set_global(HostGlobal(Rc::new(NoHost)));
+        crate::widgets::input::bind_keys(cx);
+    });
+    let s = store.clone();
+    let (app, cx) = cx.add_window_view(move |window, cx| {
+        let model = cx.new(|cx| StoreModel::new(s, cx));
+        PerryApp::new(model, window, cx)
+    });
+    let st = store.clone();
+    wait_for(cx, "the workspace", move |_| {
+        !st.workspaces(server).is_empty() && !st.projects(server).is_empty()
+    });
+    (
+        Env {
+            fixture,
+            store,
+            server,
+            app,
+        },
+        cx,
+    )
+}
+
+fn open(env: &Env, target: SettingsTarget, cx: &mut VisualTestContext) -> Entity<SettingsPane> {
+    env.app
+        .update_in(cx, |app, window, cx| app.open_settings(target, window, cx));
+    draw(cx);
+    env.app
+        .read_with(cx, |app, _| app.settings().cloned())
+        .expect("a settings pane")
+}
+
+fn ws_target(env: &Env) -> SettingsTarget {
+    SettingsTarget::Workspace(env.server, ws_id())
+}
+
+fn show(pane: &Entity<SettingsPane>, section: Section, cx: &mut VisualTestContext) {
+    pane.update_in(cx, |p, window, cx| p.show_section(section, window, cx));
+    draw(cx);
+}
+
+#[gpui::test]
+async fn an_owner_sees_every_section_with_data(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+
+    let members = pane.read_with(cx, |p, _| p.test_members()).unwrap();
+    wait_for(cx, "members", |cx| {
+        members.read_with(cx, |m, _| m.test_members().len() == 3)
+    });
+    assert!(pane.read_with(cx, |p, cx| p.caps(cx)).manage_secrets);
+
+    show(&pane, Section::Projects, cx);
+    show(&pane, Section::Schedules, cx);
+    let schedules = pane.read_with(cx, |p, _| p.test_schedules()).unwrap();
+    wait_for(cx, "schedules", |cx| {
+        schedules.read_with(cx, |s, _| s.test_names() == ["Nightly tests"])
+    });
+    schedules.update_in(cx, |s, window, cx| s.test_select_first(window, cx));
+    // The history is newest first.
+    wait_for(cx, "runs", |cx| {
+        schedules.read_with(cx, |s, _| s.test_runs() == ["skipped", "failed", "success"])
+    });
+
+    show(&pane, Section::Config, cx);
+    let config = pane.read_with(cx, |p, _| p.test_config()).unwrap();
+    wait_for(cx, "files", |cx| {
+        config.read_with(cx, |c, _| {
+            c.test_files() == ["AGENTS.md", "settings.json", "skills/review/SKILL.md"]
+        })
+    });
+
+    show(&pane, Section::Secrets, cx);
+    let secrets = pane.read_with(cx, |p, _| p.test_secrets()).unwrap();
+    // The reserved name is hidden.
+    wait_for(cx, "secrets", |cx| {
+        secrets.read_with(cx, |s, _| s.test_names() == ["provider.openai"])
+    });
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn an_editor_has_no_secrets_and_no_member_rights(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_role(Some("editor")));
+    let pane = open(&env, ws_target(&env), cx);
+    let caps = pane.read_with(cx, |p, cx| p.caps(cx));
+    assert!(caps.manage_content && !caps.manage_members && !caps.manage_secrets);
+    show(&pane, Section::Secrets, cx);
+    // The tab is not offered, and the view is not built, so the server never sees the call.
+    assert_eq!(pane.read_with(cx, |p, _| p.section()), Section::Members);
+    assert!(pane.read_with(cx, |p, _| p.test_secrets()).is_none());
+    // An editor writes config files.
+    show(&pane, Section::Config, cx);
+    let config = pane.read_with(cx, |p, _| p.test_config()).unwrap();
+    wait_for(cx, "files", |cx| {
+        config.read_with(cx, |c, _| !c.test_files().is_empty())
+    });
+    config.update_in(cx, |c, window, cx| c.test_select("AGENTS.md", window, cx));
+    config.update_in(cx, |c, window, cx| c.test_type("editor text", window, cx));
+    assert!(config.read_with(cx, |c, cx| c.is_dirty(cx)));
+    // The text stays protected when the role loses the write right.
+    config.update(cx, |c, cx| c.set_can_write(false, cx));
+    assert!(config.read_with(cx, |c, cx| c.is_dirty(cx)));
+    config.update(cx, |c, cx| c.set_can_write(true, cx));
+    // An editor cannot add a member. The check is in the view, and the server also says no.
+    let members = {
+        show(&pane, Section::Members, cx);
+        pane.read_with(cx, |p, _| p.test_members()).unwrap()
+    };
+    wait_for(cx, "members", |cx| {
+        members.read_with(cx, |m, _| !m.test_members().is_empty())
+    });
+    members.update_in(cx, |m, window, cx| {
+        m.test_add("0190b000-0000-7000-8000-000000000903", window, cx)
+    });
+    draw(cx);
+    assert_eq!(members.read_with(cx, |m, _| m.test_members().len()), 3);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_viewer_reads_but_cannot_write(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_role(Some("viewer")));
+    let pane = open(&env, ws_target(&env), cx);
+    assert_eq!(
+        pane.read_with(cx, |p, cx| p.caps(cx)),
+        crate::model::settings::Caps::NONE
+    );
+    show(&pane, Section::Config, cx);
+    let config = pane.read_with(cx, |p, _| p.test_config()).unwrap();
+    wait_for(cx, "files", |cx| {
+        config.read_with(cx, |c, _| !c.test_files().is_empty())
+    });
+    config.update_in(cx, |c, window, cx| c.test_select("AGENTS.md", window, cx));
+    draw(cx);
+    // The text is shown, and it is never dirty, because it cannot change.
+    assert!(
+        config
+            .read_with(cx, |c, cx| c.test_text(cx))
+            .contains("Workspace rules")
+    );
+    assert!(!config.read_with(cx, |c, cx| c.is_dirty(cx)));
+    // A save does nothing for a viewer.
+    config.update_in(cx, |c, window, cx| c.test_save(window, cx));
+    draw(cx);
+    assert!(!config.read_with(cx, |c, _| c.test_busy()));
+    assert_eq!(
+        env.fixture.config_file("workspace", "AGENTS.md").as_deref(),
+        Some("# Workspace rules\n\nBe brief.\n")
+    );
+    show(&pane, Section::Schedules, cx);
+    show(&pane, Section::Projects, cx);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn an_instance_admin_who_is_not_a_member_has_all_rights_and_the_global_layer(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| {
+        f.set_role(None);
+        f.set_admin(true);
+    });
+    let pane = open(&env, ws_target(&env), cx);
+    wait_for(cx, "me", |cx| {
+        pane.read_with(cx, |p, _| p.test_admin() == Some(true))
+    });
+    let caps = pane.read_with(cx, |p, cx| p.caps(cx));
+    assert!(caps.manage_content && caps.manage_members && caps.manage_secrets);
+
+    let global = open(&env, SettingsTarget::Global(env.server), cx);
+    wait_for(cx, "global files", |cx| {
+        global.read_with(cx, |p, _| {
+            p.test_admin() == Some(true) && p.test_config().is_some()
+        })
+    });
+    let config = global.read_with(cx, |p, _| p.test_config()).unwrap();
+    wait_for(cx, "global list", |cx| {
+        config.read_with(cx, |c, _| c.test_files() == ["AGENTS.md"])
+    });
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_user_who_is_not_an_admin_does_not_load_the_global_layer(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, SettingsTarget::Global(env.server), cx);
+    wait_for(cx, "me", |cx| {
+        pane.read_with(cx, |p, _| p.test_admin() == Some(false))
+    });
+    assert!(pane.read_with(cx, |p, _| p.test_config()).is_none());
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_editor_keeps_text_on_a_switch_a_failed_save_and_a_reload(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Config, cx);
+    let config = pane.read_with(cx, |p, _| p.test_config()).unwrap();
+    wait_for(cx, "files", |cx| {
+        config.read_with(cx, |c, _| !c.test_files().is_empty())
+    });
+
+    config.update_in(cx, |c, window, cx| c.test_select("AGENTS.md", window, cx));
+    assert!(!config.read_with(cx, |c, cx| c.is_dirty(cx)));
+    config.update_in(cx, |c, window, cx| c.test_type("my draft", window, cx));
+    assert!(pane.read_with(cx, |p, cx| p.has_unsaved(cx)));
+
+    // A switch asks first, and the text stays.
+    config.update_in(cx, |c, window, cx| {
+        c.test_select("settings.json", window, cx)
+    });
+    draw(cx);
+    assert!(config.read_with(cx, |c, _| c.test_pending()));
+    assert_eq!(config.read_with(cx, |c, cx| c.test_text(cx)), "my draft");
+    // The app also asks before it leaves the settings.
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_settings(SettingsTarget::Global(env.server), window, cx)
+    });
+    draw(cx);
+    assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
+    assert_eq!(
+        env.app
+            .read_with(cx, |app, cx| app.settings().unwrap().read(cx).target()),
+        ws_target(&env)
+    );
+
+    // A discard opens the other file.
+    config.update_in(cx, |c, window, cx| c.test_discard(window, cx));
+    assert!(
+        config
+            .read_with(cx, |c, cx| c.test_text(cx))
+            .contains("\"theme\"")
+    );
+    assert!(!config.read_with(cx, |c, cx| c.is_dirty(cx)));
+
+    // A bad settings.json fails with the message of the server. The text stays.
+    config.update_in(cx, |c, window, cx| c.test_type("{ not json", window, cx));
+    config.update_in(cx, |c, window, cx| c.test_save(window, cx));
+    wait_for(cx, "400", |cx| {
+        config.read_with(cx, |c, _| c.test_error().is_some())
+    });
+    assert_eq!(
+        config
+            .read_with(cx, |c, _| c.test_error().map(str::to_owned))
+            .as_deref(),
+        Some("settings.json is not valid JSON")
+    );
+    assert_eq!(config.read_with(cx, |c, cx| c.test_text(cx)), "{ not json");
+    assert!(config.read_with(cx, |c, cx| c.is_dirty(cx)));
+    assert_eq!(
+        env.fixture
+            .config_file("workspace", "settings.json")
+            .as_deref(),
+        Some("{\n  \"theme\": \"dark\"\n}\n")
+    );
+
+    // Another user changes the file. A reload keeps the text and warns.
+    rt.block_on(env.store.put_config_file(
+        env.server,
+        perry_client_core::ConfigTarget::Workspace(ws_id()),
+        "settings.json",
+        "{\"other\": 1}",
+    ))
+    .unwrap();
+    config.update_in(cx, |c, window, cx| c.test_reload(window, cx));
+    wait_for(cx, "warning", |cx| {
+        config.read_with(cx, |c, _| c.test_server_changed())
+    });
+    assert_eq!(config.read_with(cx, |c, cx| c.test_text(cx)), "{ not json");
+
+    // A good save writes the file, and the editor is clean.
+    config.update_in(cx, |c, window, cx| {
+        c.test_type("{\"fixed\": true}", window, cx)
+    });
+    config.update_in(cx, |c, window, cx| c.test_save(window, cx));
+    wait_for(cx, "saved", |cx| {
+        config.read_with(cx, |c, cx| !c.test_busy() && !c.is_dirty(cx))
+    });
+    assert_eq!(
+        env.fixture
+            .config_file("workspace", "settings.json")
+            .as_deref(),
+        Some("{\"fixed\": true}")
+    );
+    assert!(matches!(
+        pane.read_with(cx, |p, _| p.test_flash()),
+        Some(Flash::Info(_))
+    ));
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_new_file_and_a_pending_runner_sync(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_sync_pending(true));
+    let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Config, cx);
+    let config = pane.read_with(cx, |p, _| p.test_config()).unwrap();
+    wait_for(cx, "files", |cx| {
+        config.read_with(cx, |c, _| !c.test_files().is_empty())
+    });
+    config.update_in(cx, |c, window, cx| {
+        c.test_new_file("prompts/fix.md", window, cx)
+    });
+    config.update_in(cx, |c, window, cx| c.test_type("Fix it.", window, cx));
+    config.update_in(cx, |c, window, cx| c.test_save(window, cx));
+    wait_for(cx, "saved", |cx| {
+        config.read_with(cx, |c, _| {
+            c.test_files().contains(&"prompts/fix.md".to_owned())
+        })
+    });
+    assert_eq!(
+        env.fixture
+            .config_file("workspace", "prompts/fix.md")
+            .as_deref(),
+        Some("Fix it.")
+    );
+    // The runner sync is pending. The user sees it.
+    match pane.read_with(cx, |p, _| p.test_flash()) {
+        Some(Flash::Warn(text)) => assert!(text.contains("pending"), "{text}"),
+        other => panic!("{other:?}"),
+    }
+    // A bad path fails in the view, with no request.
+    config.update_in(cx, |c, window, cx| c.test_new_file("../x", window, cx));
+    config.update_in(cx, |c, window, cx| c.test_type("x", window, cx));
+    config.update_in(cx, |c, window, cx| c.test_save(window, cx));
+    assert!(config.read_with(cx, |c, _| c.test_error().is_some() && !c.test_busy()));
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn secrets_clear_the_value_and_show_names_only(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Secrets, cx);
+    let secrets = pane.read_with(cx, |p, _| p.test_secrets()).unwrap();
+    wait_for(cx, "secrets", |cx| {
+        secrets.read_with(cx, |s, _| !s.test_names().is_empty())
+    });
+
+    secrets.update_in(cx, |s, window, cx| {
+        s.test_fill("anthropic", "sk-ant-secret", window, cx)
+    });
+    secrets.update_in(cx, |s, window, cx| s.test_save(window, cx));
+    // The input is empty at once, before the server answers.
+    assert_eq!(secrets.read_with(cx, |s, cx| s.test_value_text(cx)), "");
+    wait_for(cx, "saved", |cx| {
+        secrets.read_with(cx, |s, _| {
+            s.test_names().contains(&"provider.anthropic".to_owned())
+        })
+    });
+    assert!(
+        env.fixture
+            .secret_equals("provider.anthropic", "sk-ant-secret")
+    );
+    assert_eq!(secrets.read_with(cx, |s, cx| s.test_value_text(cx)), "");
+
+    // The value is stored as typed, with the spaces at both ends.
+    secrets.update_in(cx, |s, window, cx| {
+        s.test_fill("padded", "  v a l  ", window, cx)
+    });
+    secrets.update_in(cx, |s, window, cx| s.test_save(window, cx));
+    wait_for(cx, "padded", |cx| {
+        secrets.read_with(cx, |s, _| {
+            s.test_names().contains(&"provider.padded".to_owned())
+        })
+    });
+    assert!(env.fixture.secret_equals("provider.padded", "  v a l  "));
+
+    // A reserved name fails in the view.
+    secrets.update_in(cx, |s, window, cx| s.test_fill("perry.x", "v", window, cx));
+    secrets.update_in(cx, |s, window, cx| s.test_save(window, cx));
+    assert!(secrets.read_with(cx, |s, _| s.test_error().is_some()));
+    assert!(
+        !env.fixture
+            .secret_names()
+            .contains(&"provider.perry.x".to_owned())
+    );
+
+    // A delete removes the name.
+    secrets.update_in(cx, |s, window, cx| {
+        s.test_delete("provider.anthropic", window, cx)
+    });
+    wait_for(cx, "deleted", |cx| {
+        secrets.read_with(cx, |s, _| {
+            !s.test_names().contains(&"provider.anthropic".to_owned())
+        })
+    });
+    assert!(
+        !env.fixture
+            .secret_names()
+            .contains(&"provider.anthropic".to_owned())
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn schedules_run_now_a_conflict_and_a_form_error(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Schedules, cx);
+    let schedules = pane.read_with(cx, |p, _| p.test_schedules()).unwrap();
+    wait_for(cx, "schedules", |cx| {
+        schedules.read_with(cx, |s, _| !s.test_names().is_empty())
+    });
+    schedules.update_in(cx, |s, window, cx| s.test_select_first(window, cx));
+    wait_for(cx, "runs", |cx| {
+        schedules.read_with(cx, |s, _| s.test_runs().len() == 3)
+    });
+
+    schedules.update_in(cx, |s, window, cx| s.test_run_now(window, cx));
+    wait_for(cx, "the new run", |cx| {
+        schedules.read_with(cx, |s, _| {
+            s.test_runs().first().map(String::as_str) == Some("open")
+        })
+    });
+    // The first run is still open, so the second request gets 409.
+    schedules.update_in(cx, |s, window, cx| s.test_run_now(window, cx));
+    wait_for(cx, "409", |cx| {
+        schedules.read_with(cx, |s, _| s.test_error().is_some())
+    });
+    let message = schedules.read_with(cx, |s, _| s.test_error().unwrap().to_owned());
+    assert!(message.contains("still open"), "{message}");
+
+    // A form without a project fails in the view. The form stays open.
+    schedules.update_in(cx, |s, window, cx| s.test_create("Weekly", window, cx));
+    draw(cx);
+    assert!(schedules.read_with(cx, |s, _| s.test_form_open()));
+    assert!(
+        schedules
+            .read_with(cx, |s, _| s.test_error().unwrap().to_owned())
+            .contains("project")
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn projects_and_members_show_server_errors(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+
+    let members = pane.read_with(cx, |p, _| p.test_members()).unwrap();
+    wait_for(cx, "members", |cx| {
+        members.read_with(cx, |m, _| m.test_members().len() == 3)
+    });
+    members.update_in(cx, |m, window, cx| {
+        m.test_add("0190b000-0000-7000-8000-000000000999", window, cx)
+    });
+    wait_for(cx, "404", |cx| {
+        members.read_with(cx, |m, _| m.test_error().is_some())
+    });
+    assert_eq!(
+        members.read_with(cx, |m, _| m.test_error().unwrap().to_owned()),
+        "The server answered 404: user not found"
+    );
+    members.update_in(cx, |m, window, cx| {
+        m.test_add("0190b000-0000-7000-8000-000000000903", window, cx)
+    });
+    wait_for(cx, "added", |cx| {
+        members.read_with(cx, |m, _| m.test_members().len() == 4)
+    });
+    assert!(members.read_with(cx, |m, _| {
+        m.test_members()
+            .contains(&("Vera".to_owned(), Role::Editor))
+    }));
+
+    show(&pane, Section::Projects, cx);
+    let projects = pane.read_with(cx, |p, _| p.test_projects()).unwrap();
+    projects.update_in(cx, |p, window, cx| {
+        p.test_add("https://h/o/unreachable.git", "", window, cx)
+    });
+    wait_for(cx, "clone error", |cx| {
+        projects.read_with(cx, |p, _| p.test_error().is_some())
+    });
+    assert!(
+        projects
+            .read_with(cx, |p, _| p.test_error().unwrap().to_owned())
+            .contains("git clone failed")
+    );
+    // A duplicate slug is a conflict.
+    projects.update_in(cx, |p, window, cx| p.test_add("", "app", window, cx));
+    wait_for(cx, "409", |cx| {
+        projects.read_with(cx, |p, _| {
+            p.test_error().is_some_and(|e| e.starts_with("Conflict"))
+        })
+    });
+    // A new project shows in the project list of the store.
+    projects.update_in(cx, |p, window, cx| p.test_add("", "tools", window, cx));
+    let (store, server) = (env.store.clone(), env.server);
+    wait_for(cx, "project", move |_| store.projects(server).len() == 3);
+    env.store.shutdown();
+}
