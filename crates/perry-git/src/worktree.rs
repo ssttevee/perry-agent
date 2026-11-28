@@ -218,7 +218,7 @@ impl Git {
     }
 
     /// Resolve a revision to a commit ID. Return `None` if it does not exist.
-    async fn resolve_commit(&self, project: &Path, rev: &str) -> Result<Option<String>> {
+    pub(crate) async fn resolve_commit(&self, project: &Path, rev: &str) -> Result<Option<String>> {
         let spec = format!("{rev}^{{commit}}");
         let out = self
             .output(

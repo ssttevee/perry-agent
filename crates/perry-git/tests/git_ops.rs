@@ -108,6 +108,59 @@ async fn init_works_without_a_git_identity() {
 }
 
 #[tokio::test]
+async fn init_ignores_identity_env_hooks_and_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let tpl = dir.path().join("tpl/hooks");
+    std::fs::create_dir_all(&tpl).unwrap();
+    for hook in ["prepare-commit-msg", "commit-msg", "pre-commit"] {
+        let f = tpl.join(hook);
+        std::fs::write(&f, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let git = Git::new()
+        .with_env("HOME", dir.path())
+        .with_env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .with_env("GIT_CONFIG_NOSYSTEM", "1")
+        .with_env("GIT_TEMPLATE_DIR", dir.path().join("tpl"))
+        .with_env("GIT_AUTHOR_NAME", "Other")
+        .with_env("GIT_AUTHOR_EMAIL", "other@example.invalid");
+    let p = dir.path().join("p");
+    git.init_project(&p, Some("main")).await.unwrap();
+    let log = tokio::process::Command::new("git")
+        .args(["log", "--format=%an|%cn|%s"])
+        .current_dir(&p)
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&log.stdout).trim(),
+        "Perry|Perry|Initial commit"
+    );
+}
+
+#[tokio::test]
+async fn init_adds_no_commit_to_an_existing_repository() {
+    let env = Env::new();
+    let p = env.project().await;
+    std::fs::write(p.join("staged.txt"), "s").unwrap();
+    env.sh(&p, &["add", "staged.txt"]).await;
+    let before = env.sh(&p, &["rev-list", "--count", "HEAD"]).await;
+    env.git.init_project(&p, Some("main")).await.unwrap();
+    assert_eq!(env.sh(&p, &["rev-list", "--count", "HEAD"]).await, before);
+    // An unborn repository with a staged file gets an empty commit.
+    let q = env.path("unborn");
+    env.sh(
+        &env.path(""),
+        &["init", "-q", "--initial-branch=main", "unborn"],
+    )
+    .await;
+    std::fs::write(q.join("f.txt"), "f").unwrap();
+    env.sh(&q, &["add", "f.txt"]).await;
+    env.git.init_project(&q, Some("main")).await.unwrap();
+    assert_eq!(env.sh(&q, &["ls-tree", "-r", "HEAD"]).await, "");
+}
+
+#[tokio::test]
 async fn worktree_works_in_a_new_project() {
     let env = Env::new();
     let p = env.path("fresh");
