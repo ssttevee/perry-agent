@@ -1,10 +1,10 @@
 # WI-018: Config layer and secrets API
 
-- Status: todo
+- Status: in-progress
 - Wave: 3
 - Depends on: WI-005, WI-010, WI-012
 - Path: `crates/perry-server`, `crates/perry-ui`
-- Branch: –
+- Branch: `ssttevee/config-secrets-api`
 
 ## Goal
 
