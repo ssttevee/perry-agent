@@ -48,6 +48,7 @@ struct State_ {
     pending: HashMap<String, oneshot::Sender<Value>>,
     next: u64,
     prompts: Vec<(String, String)>,
+    settings: settings::Settings,
 }
 
 struct Shared {
@@ -99,6 +100,7 @@ impl FixtureServer {
         let (tx, _) = broadcast::channel(1024);
         let mut st = State_ {
             next: 100,
+            settings: settings::Settings::new(),
             ..Default::default()
         };
         st.workspaces = vec![
@@ -156,6 +158,7 @@ impl FixtureServer {
             .route("/api/v1/sessions/{s}", patch(update_session))
             .route("/api/v1/auth/login", get(login))
             .route("/api/v1/auth/token", post(token))
+            .merge(settings_routes())
             .route("/api/v1/ws", get(ws_handler))
             .with_state(shared.clone());
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
@@ -177,10 +180,106 @@ impl FixtureServer {
         self.shared.state.lock().unwrap().prompts.clone()
     }
 
+    /// Change the role of the signed-in user in the fixture workspace: `owner`, `editor`,
+    /// `viewer`, or `None` for an admin who is not a member.
+    pub fn set_role(&self, role: Option<&str>) {
+        let mut st = self.shared.state.lock().unwrap();
+        st.settings.role = role.map(str::to_owned);
+        settings::apply_role(&mut st);
+    }
+
+    /// Make the signed-in user an instance admin, or not.
+    pub fn set_admin(&self, admin: bool) {
+        self.shared.state.lock().unwrap().settings.is_admin = admin;
+    }
+
+    /// Make config and secret writes answer `x-perry-sync: pending`.
+    pub fn set_sync_pending(&self, pending: bool) {
+        self.shared.state.lock().unwrap().settings.sync_pending = pending;
+    }
+
+    /// The content of a config file. `scope` is `global` or `workspace`.
+    pub fn config_file(&self, scope: &str, path: &str) -> Option<String> {
+        let st = self.shared.state.lock().unwrap();
+        st.settings
+            .files
+            .iter()
+            .find(|(s, p, _)| s == scope && p == path)
+            .map(|(_, _, c)| c.clone())
+    }
+
+    /// The visible names of the workspace secrets. A name that starts with `perry.` is hidden.
+    /// The fixture has no accessor that returns a value.
+    pub fn secret_names(&self) -> Vec<String> {
+        let st = self.shared.state.lock().unwrap();
+        st.settings
+            .secrets
+            .iter()
+            .map(|(n, _)| n.clone())
+            .filter(|n| !n.starts_with("perry."))
+            .collect()
+    }
+
+    /// `true` if the stored value of a secret is `value`. It does not reveal the value.
+    pub fn secret_equals(&self, name: &str, value: &str) -> bool {
+        let st = self.shared.state.lock().unwrap();
+        st.settings
+            .secrets
+            .iter()
+            .any(|(n, v)| n == name && v == value)
+    }
+
     /// The ID of a fixture session by its number (10, 11 or 12).
     pub fn session_id(n: u64) -> String {
         id(n)
     }
+}
+
+fn settings_routes() -> Router<Arc<Shared>> {
+    use settings::*;
+    Router::new()
+        .route("/api/v1/me", get(me))
+        .route(
+            "/api/v1/workspaces/{ws}/members",
+            get(list_members).post(add_member),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/members/{user}",
+            patch(update_member).delete(remove_member),
+        )
+        .route("/api/v1/workspaces/{ws}/projects", post(create_project))
+        .route(
+            "/api/v1/projects/{p}",
+            patch(update_project).delete(archive_project),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/schedules",
+            get(list_schedules).post(create_schedule),
+        )
+        .route(
+            "/api/v1/schedules/{id}",
+            patch(update_schedule).delete(delete_schedule),
+        )
+        .route("/api/v1/schedules/{id}/run", post(run_now))
+        .route("/api/v1/schedules/{id}/runs", get(list_runs))
+        .route("/api/v1/config/global/files", get(list_global_files))
+        .route(
+            "/api/v1/config/global/files/{*path}",
+            axum::routing::put(put_global_file).delete(delete_global_file),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/config/files",
+            get(list_workspace_files),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/config/files/{*path}",
+            axum::routing::put(put_workspace_file).delete(delete_workspace_file),
+        )
+        .route("/api/v1/workspaces/{ws}/secrets", get(list_secrets))
+        .route(
+            "/api/v1/workspaces/{ws}/secrets/{name}",
+            axum::routing::put(put_secret).delete(delete_secret),
+        )
 }
 
 fn authorized(headers: &HeaderMap) -> bool {
@@ -201,6 +300,8 @@ macro_rules! auth {
         }
     };
 }
+
+mod settings;
 
 fn not_found() -> Response {
     (
