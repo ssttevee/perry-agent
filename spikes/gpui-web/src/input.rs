@@ -132,6 +132,23 @@ impl Layout {
         self.text.len()
     }
 
+    /// One rectangle for each visual row that the byte range touches.
+    /// The rectangles are relative to the top-left of the text area (no scroll).
+    fn row_rects(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        let a = self.position_for_index(range.start);
+        let b = self.position_for_index(range.end);
+        let rows = ((b.y - a.y) / self.line_height).round() as i32;
+        let width = self.bounds.size.width;
+        (0..=rows)
+            .map(|r| {
+                let y = a.y + self.line_height * r as f32;
+                let x0 = if r == 0 { a.x } else { Pixels::ZERO };
+                let x1 = if r == rows { b.x } else { width };
+                Bounds::new(point(x0, y), size((x1 - x0).max(px(1.)), self.line_height))
+            })
+            .collect()
+    }
+
     fn total_height(&self) -> Pixels {
         self.lines
             .iter()
@@ -538,24 +555,31 @@ impl EntityInputHandler for PromptInput {
             return None;
         }
         let range = self.range_from_utf16(&range_utf16);
-        let a = layout.position_for_index(range.start);
-        let b = layout.position_for_index(range.end);
+        // One rectangle: the first row of the range. Use `selection_bounds_for_range` for all rows.
         let origin = bounds.origin - point(Pixels::ZERO, self.scroll_y);
-        Some(Bounds::from_corners(
-            origin + a,
-            origin + point(b.x.max(a.x + px(1.)), b.y + layout.line_height),
-        ))
+        let first = layout.row_rects(range).into_iter().next()?;
+        Some(Bounds::new(origin + first.origin, first.size))
     }
 
     fn selection_bounds_for_range(
         &mut self,
         range_utf16: Range<usize>,
         bounds: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
     ) -> Vec<Bounds<Pixels>> {
-        self.bounds_for_range(range_utf16, bounds, window, cx)
+        let Some(layout) = self.layout.as_ref() else {
+            return Vec::new();
+        };
+        if layout.text != self.content {
+            return Vec::new();
+        }
+        let range = self.range_from_utf16(&range_utf16);
+        let origin = bounds.origin - point(Pixels::ZERO, self.scroll_y);
+        layout
+            .row_rects(range)
             .into_iter()
+            .map(|r| Bounds::new(origin + r.origin, r.size))
             .collect()
     }
 
@@ -721,21 +745,19 @@ impl Element for TextElement {
                 ));
             } else {
                 // One quad for each visual row that the selection touches.
-                let a = layout.position_for_index(selected_range.start);
-                let b = layout.position_for_index(selected_range.end);
-                let rows = ((b.y - a.y) / line_height).round() as i32;
-                for r in 0..=rows {
-                    let y = a.y + line_height * r as f32;
-                    let x0 = if r == 0 { a.x } else { Pixels::ZERO };
-                    let x1 = if r == rows { b.x } else { bounds.size.width };
-                    selections.push(fill(
-                        Bounds::new(
-                            origin + point(x0, y),
-                            size((x1 - x0).max(px(2.)), line_height),
-                        ),
-                        rgba(0x3311ff30),
-                    ));
-                }
+                selections = layout
+                    .row_rects(selected_range.clone())
+                    .into_iter()
+                    .map(|r| {
+                        fill(
+                            Bounds::new(
+                                origin + r.origin,
+                                size(r.size.width.max(px(2.)), r.size.height),
+                            ),
+                            rgba(0x3311ff30),
+                        )
+                    })
+                    .collect();
             }
         } else {
             cursor_quad = Some(fill(

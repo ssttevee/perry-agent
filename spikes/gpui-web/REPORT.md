@@ -4,12 +4,12 @@ Date of the tests: 2026-11-28. Host: Apple Silicon Mac, macOS 26, Chrome 157, di
 
 ## Recommendation
 
-**GO, with conditions.** GPUI can be the Perry web UI.
+**Conditional GO.** The evidence supports a go for the next step (WI-015 and WI-017 planning). It does not yet support a final commitment. The human checks below are a **decision gate**: complete them before WI-017 starts.
 
 - The same view code builds and runs on desktop (macOS) and in the browser (WebGPU).
 - The web build needs **stable Rust 1.100.0**. It does not need nightly, threads or cross-origin isolation.
-- The wasm file is **7.3 MB** (2.0 MB with Brotli, 2.8 MB with gzip). This is much smaller than the claimed 16-24 MB.
-- Scroll, stream, typing, paste, copy, resize and a simulated IME all work in Chrome. No frame was longer than 12 ms in any test.
+- The wasm file of this small app is **7.3 MB** (2.0 MB with Brotli, 2.8 MB with gzip). This is smaller than the claimed 16-24 MB for the same kind of build. The real UI will be larger.
+- Scroll, stream, typing, paste, copy, resize and a simulated IME all work in Chrome. In the script test, no `requestAnimationFrame` interval was longer than 12 ms (see "Frame timing" for what this does and does not show).
 
 The conditions:
 
@@ -52,7 +52,7 @@ Important details about the toolchain:
 - Rust **1.99.1 does not build** the pinned revision (`trim_prefix` is unstable). Rust 1.100.0 is needed.
 - `gpui_platform` and `gpui_web` run with `default-features = false`. This turns off the `multithreaded` feature, and the browser platform is then single-threaded (`WebPlatform::new(false)`). No nightly is needed.
 - On macOS, `gpui_platform` needs the `runtime_shaders` feature when the Xcode Metal compiler is not installed. Without it the `gpui_apple` build script fails.
-- Cargo reads `~/.gitconfig` with `insteadOf` rules. In this environment they rewrite GitHub URLs to SSH. The build script sets `GIT_CONFIG_GLOBAL=/dev/null` and `CARGO_NET_GIT_FETCH_WITH_CLI=true`. A normal developer machine may not need this.
+- Cargo reads `~/.gitconfig` with `insteadOf` rules. In this environment they rewrite GitHub URLs to SSH. `build-web.sh` sets `GIT_CONFIG_GLOBAL=/dev/null` and `CARGO_NET_GIT_FETCH_WITH_CLI=true` only when `PERRY_SPIKE_GIT_WORKAROUND=1`. A normal developer machine may not need this.
 - `wasm-opt` must not get `--all-features`. That flag writes compact imports, and Chrome rejects the file (`Invalid import kind 127`). `build-web.sh` lists the features it needs.
 - Zed's own Trunk setup was not used. A plain `cargo build` + `wasm-bindgen` + static page is simpler and gives full control. `trunk 0.16` on this machine is too old anyway.
 
@@ -79,7 +79,7 @@ Measured on the release build (`opt-level = "z"`, fat LTO, `panic = "abort"`). T
 | after `wasm-opt -Oz` (shipped) | **7.33 MB** | **2.85 MB** | **2.04 MB** |
 | JS glue `perry_gpui_spike.js` | 156 KB | 23 KB | 19 KB |
 
-The claim "16-24 MB" is true only for an unoptimised build. With size options, `wasm-opt` and compression, the transfer size is about 2-3 MB. The app here is small. The real Perry UI will add code. Expect a multiple of this, not ten times.
+The claim "16-24 MB" matches an unoptimised build of a small app (15.5-17 MB here). With size options and `wasm-opt`, this app is 7.3 MB raw and 2-3 MB compressed. The real Perry UI will add code, so these numbers are a lower bound.
 
 ## Frame timing
 
@@ -101,7 +101,8 @@ Other numbers:
 
 Limits of this measurement. Read them before you trust the numbers:
 
-- The `requestAnimationFrame` interval shows that the main thread stays free and the page keeps the display rate. It does **not** show GPU time or visual smoothness.
+- The numbers are `requestAnimationFrame` callback intervals. They do **not** measure frame duration, GPU time, presentation or visual smoothness. They only show that callbacks ran at the display rate. A browser performance trace was not recorded.
+- The script does not check that the list moved or the stream ran in each sample. A separate run confirmed that the wheel scrolls the list (to message #1553). The HUD showed the delta counter rising with the stream on.
 - The input was a mouse wheel from a script. A trackpad with inertia was not tested.
 - The messages are plain text and a few code blocks. There are no images, tables or syntax colours.
 - The list is virtual (`gpui::list`). A non-virtual list of 2,000 messages was not tested.
@@ -113,17 +114,17 @@ Chrome 157 on macOS, WebGPU. "Auto" means a script drove the test with the DevTo
 
 | Test | Result | How |
 |---|---|---|
-| Both builds run | pass | Desktop window opened (checked with a window list). Web page rendered (screenshots). |
+| Both builds run | partial | Web: rendered and interactive (screenshots). Desktop: the process started and a window of the right size opened (checked with a window list). Nobody looked at the desktop window or used it. |
 | Render, WebGPU | pass | `selected=BrowserWebGpu`. WebGL2 fallback was not forced. |
 | Typing | pass | Auto. The hidden mirror textarea holds the typed text. |
 | Multi-line input (Shift+Enter) | pass | Auto. |
-| Soft wrap and scroll in the prompt | not tested | Code exists. Not exercised with long text. |
+| Soft wrap and scroll in the prompt | not tested | Code exists. Not exercised with long text. The prompt scrolls only to keep the cursor visible. It has no wheel handler and no auto-scroll during drag selection. |
 | Paste (Cmd+V) | pass | Auto, with a real `paste` event (`commands: ["Paste"]`). |
 | Select all and copy | pass | Auto. The clipboard text matched. |
 | Submit with Enter | pass | A new message appeared at the end of the list. |
 | Mouse wheel scroll | pass | Auto. The list moved to message #1553 from the end. |
 | Window resize | pass | Auto. Canvas size followed the window. At DPR 2 the pixel size was 2x. |
-| IME composition (Japanese) | partial | Auto, with `Input.imeSetComposition`. Composition text and the commit showed correctly. This is **not** a real IME. |
+| IME composition (Japanese) | partial | Auto, with `Input.imeSetComposition` and `Input.insertText`. Composition text and the commit showed correctly. This is **not** a real IME. Enter during composition, cancel and candidate selection were **not** tested. |
 | CJK and emoji display | pass, after a fix | The bundled fonts have no CJK glyphs, so text showed as boxes. The `EmojiAndCjk` canvas fallback fixes this (the browser draws the glyphs). |
 | Select text in the message list | **fail** | Drag then Cmd+C copied nothing. GPUI text elements are not selectable. |
 | Accessibility tree | **none** | The tree has the canvas and one hidden textarea. No message text. |
@@ -136,15 +137,15 @@ Chrome 157 on macOS, WebGPU. "Auto" means a script drove the test with the DevTo
 Findings from the tests:
 
 1. **Paste.** On the web, `cx.read_from_clipboard()` always returns `None`. The browser delivers paste as a DOM event, and GPUI calls `EntityInputHandler::paste`. A key binding for paste hides the event. The prompt box does not bind paste on wasm. Copy and cut work through `write_to_clipboard`.
-2. **IME Enter.** The prompt ignores Enter while text is marked (an IME composition). This was not tested with a real IME.
-3. **DPR emulation.** Chrome's `Emulation.setDeviceMetricsOverride` breaks the layout (the app drew at 2x size). With a real DPR 2 (`--force-device-scale-factor=2`) the layout was right. This is a test artifact, not a GPUI bug.
+2. **IME Enter.** The prompt ignores Enter while text is marked (an IME composition). This was not tested. A return from the action may also consume the key event.
+3. **DPR.** With Chrome's `Emulation.setDeviceMetricsOverride` the app drew at 2x size. With `--force-device-scale-factor=2` the canvas had 2x pixels and the layout was right. We think the first case is an emulation artifact, but we did not find the cause. A **physical Retina display** was not tested.
 4. **Fonts.** The web platform has no system fonts. The app must bundle the UI font and the code font. The family `IBM Plex Sans` must be loaded before the first window, because the default text style uses it.
 5. **Icons in gpui-kit.** On wasm, `gpui-kit`'s `Assets` downloads icon SVG files from an endpoint on demand. A self-hosted Perry must serve them.
 6. **Message text is static.** There is no text selection, so a user cannot copy a part of a reply. This matters for a coding-agent UI.
 
 ## Desktop
 
-- It builds and starts. The window opened at 1078x779 points. No panic or log output.
+- It builds and starts. A window of 1078x779 points opened. No panic or log output. This is all that was established.
 - Release RSS after 8 s: 68 MB. Debug RSS: 75 MB.
 - A screenshot could not be taken (no screen capture permission in this session). **A human must look at the desktop window.** The desktop code path uses the same views, so the web screenshots show the layout.
 - No desktop interaction test was run.
@@ -157,7 +158,7 @@ Findings from the tests:
 | Does crates.io `gpui-kit` 0.11.0 build on stable? | **No.** It pulls `wasm_thread`, which needs nightly (`#![feature]`). The published version has no `gpui-pre` or `web-threads` feature. |
 | Does `gpui-kit` from git (`5aedca6`) build on stable? | **Yes**, with `default-features = false, features = ["gpui-pre", "component", "assets"]`. This turns off `web-threads`. It builds for wasm32 with Rust 1.100.0. |
 | Does it use our Zed revision? | **No.** It uses the crates.io package `gpui-pre` (a snapshot of Zed), a different package from `gpui`. Types from the two are not interchangeable. A `[patch]` cannot unify them (the package names differ). One app can use only one of the two. |
-| Size cost | The probe (one `Input` only): 28.0 MB after `wasm-bindgen`, **11.3 MB** after `wasm-opt`, 4.4 MB gzip, 3.1 MB Brotli. This is about 4 MB more than the app here (7.3 MB). |
+| Size | The probe (one `Input` only): 28.0 MB after `wasm-bindgen`, **11.3 MB** after `wasm-opt`, 4.4 MB gzip, 3.1 MB Brotli. The probe and the app have different code and dependencies. The difference (about 4 MB) is **not** the exact cost of kit. A matched build was not made. |
 | Does it run? | Not tested. The probe only compiles and measures size. Fonts and icons need setup (see finding 5). |
 
 Design section 13.2 says "Use GPUI with gpui-kit components. Pin one Zed git revision". This is not possible as written. Choose one:
@@ -165,7 +166,7 @@ Design section 13.2 says "Use GPUI with gpui-kit components. Pin one Zed git rev
 - **A. GPUI from the Zed git revision** (this spike). Our own small widgets: prompt box (done here), list, buttons. Full control of the revision. More work for widgets such as dialogs, menus and a markdown view.
 - **B. gpui-kit with `gpui-pre`.** More ready widgets. Tied to the snapshot that kit pins. Larger wasm. Kit itself says wasm is "showcase-only" and not validated for full apps.
 
-This spike recommends A for the first version and a re-check of B when WI-015 needs more widgets.
+This spike leans to A for the first version and a re-check of B when WI-015 needs more widgets. This is a judgment, not a measured result. A third option, a fork of kit on the pinned Zed revision, was not tested.
 
 ## Risks
 
@@ -175,7 +176,7 @@ This spike recommends A for the first version and a re-check of B when WI-015 ne
 4. **Rust version.** The pinned Zed revision needs Rust 1.100.0. The root workspace uses `stable`. The two toolchains may diverge. The spike has its own `rust-toolchain.toml`.
 5. **Accessibility.** None. This also blocks screen readers and some browser tools and tests. Accepted in the design.
 6. **Browser support.** WebGPU with a WebGL2 fallback. Older browsers may fail. Only WebGPU was tested.
-7. **Size growth.** The real UI will add markdown, diff, settings and dialog code. Expect 10-15 MB raw and 4-6 MB compressed. Serve with Brotli.
+7. **Size growth.** The real UI will add markdown, diff, settings and dialog code. The final size is unknown. This spike has no data for a good estimate. Measure it again in WI-015. Serve with Brotli.
 8. **macOS build needs Metal or `runtime_shaders`.** `runtime_shaders` compiles shaders when the app starts. This costs some start time and was not measured.
 9. **A single window.** The web platform supports one top-level window. Dialogs must be drawn inside it.
 
@@ -193,10 +194,12 @@ This spike recommends A for the first version and a re-check of B when WI-015 ne
 
 ```sh
 cd spikes/gpui-web
-# one time
+# one time (these install tools in ~/.cargo/bin; use `--root <dir>` to keep them local)
 cargo install wasm-bindgen-cli --version 0.2.129 --locked
 cargo install wasm-opt --locked          # then use WASM_OPT_BIN=~/.cargo/bin/wasm-opt
 (cd tools && npm install)
+# if ~/.gitconfig rewrites GitHub URLs to SSH, set PERRY_SPIKE_GIT_WORKAROUND=1 for build-web.sh
+# and run cargo with GIT_CONFIG_GLOBAL=/dev/null CARGO_NET_GIT_FETCH_WITH_CLI=true
 # desktop
 cargo run --release
 # web
@@ -207,3 +210,14 @@ node tools/select-test.mjs               # text selection check
 ```
 
 Note: the `cargo install wasm-bindgen-cli` step replaces an older `wasm-bindgen` in `~/.cargo/bin`.
+
+## Review notes
+
+A second model reviewed the code and this report. Fixed after the review:
+
+- `selection_bounds_for_range` and `bounds_for_range` in `src/input.rs` now return one rectangle for each visual row (they returned one wrong rectangle for ranges over several rows).
+- The frame timing text now says what `requestAnimationFrame` intervals show and what they do not.
+- The size, gpui-kit, DPR and desktop statements are narrower. The recommendation is a conditional GO with the human checks as a gate.
+- `build-web.sh` no longer changes the git config unless asked.
+
+Not fixed (follow-up): no wheel scroll and no drag auto-scroll in the prompt box; Enter during a real IME composition is untested; no browser performance trace; no matched size comparison of kit; no test on a physical Retina display.
