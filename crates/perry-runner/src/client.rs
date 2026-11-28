@@ -223,6 +223,8 @@ struct Shared {
     next_id: AtomicU64,
     tracked: Mutex<HashMap<SessionId, Track>>,
     state: watch::Sender<ConnectionState>,
+    /// Counts the connections that reached `Connected`. It grows before the state changes.
+    generation: AtomicU64,
 }
 
 /// A handle to the runner connection. Clone it to share it.
@@ -246,6 +248,7 @@ impl RunnerClient {
             next_id: AtomicU64::new(1),
             tracked: Mutex::new(HashMap::new()),
             state,
+            generation: AtomicU64::new(0),
         });
         let config = Arc::new(config);
         tokio::spawn(actor(config.clone(), cmds_rx, shared.clone(), events_tx));
@@ -285,6 +288,15 @@ impl RunnerClient {
         tokio::time::timeout(timeout, wait)
             .await
             .map_err(|_| ClientError::NotConnected)?
+    }
+
+    /// The number of connections that reached `Connected` so far (1 for the first).
+    ///
+    /// The client raises it before it sets the state to `Connected`. A caller that sees the
+    /// state `Connected` and then reads the generation gets the generation of that connection,
+    /// or of a newer one.
+    pub fn generation(&self) -> u64 {
+        self.shared.generation.load(Ordering::SeqCst)
     }
 
     /// The current connection state.
@@ -702,6 +714,7 @@ async fn actor(
         match result {
             Ok((ws, runner_version)) => {
                 backoff = config.backoff_min;
+                shared.generation.fetch_add(1, Ordering::SeqCst);
                 shared.state.send_replace(ConnectionState::Connected {
                     runner_version: runner_version.clone(),
                 });
