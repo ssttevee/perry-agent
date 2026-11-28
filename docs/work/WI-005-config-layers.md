@@ -1,10 +1,10 @@
 # WI-005: Config layer generator
 
-- Status: todo
+- Status: in-progress
 - Wave: 1
 - Depends on: WI-001
 - Path: `crates/perry-layers`
-- Branch: –
+- Branch: ssttevee/config-layer-generator
 
 ## Goal
 
