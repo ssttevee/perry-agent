@@ -1,10 +1,10 @@
 # WI-024: Session epoch and protocol gaps
 
-- Status: todo
+- Status: in-progress
 - Wave: 4
 - Depends on: WI-023
 - Path: `crates/perry-protocol`, `crates/perry-runner`, `crates/perry-server`, `crates/perry-client-core`
-- Branch: –
+- Branch: ssttevee/session-epoch-protocol-gaps
 
 ## Goal
 
