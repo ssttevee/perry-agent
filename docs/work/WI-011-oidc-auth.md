@@ -1,10 +1,10 @@
 # WI-011: OIDC auth and API tokens
 
-- Status: todo
+- Status: in-progress
 - Wave: 2
 - Depends on: WI-009
 - Path: `crates/perry-server` (module `auth`)
-- Branch: –
+- Branch: `ssttevee/oidc-auth-api-tokens`
 
 ## Goal
 
