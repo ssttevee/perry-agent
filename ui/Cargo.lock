@@ -3974,6 +3974,7 @@ dependencies = [
  "futures",
  "gpui",
  "perry-client-core",
+ "perry-fixture",
  "perry-protocol",
  "serde_json",
  "tokio",

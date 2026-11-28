@@ -153,11 +153,10 @@ fn allowed(s: &Settings, need: Need) -> bool {
     if s.is_admin {
         return true;
     }
-    match (s.role.as_deref(), need) {
-        (Some("owner"), _) => true,
-        (Some("editor"), Need::Content) => true,
-        _ => false,
-    }
+    matches!(
+        (s.role.as_deref(), need),
+        (Some("owner"), _) | (Some("editor"), Need::Content)
+    )
 }
 
 fn archived(st: &super::State_) -> bool {

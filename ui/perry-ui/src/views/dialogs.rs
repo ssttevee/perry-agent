@@ -19,11 +19,13 @@ use perry_protocol::SessionMode;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialogEvent {
     Close,
+    /// The user confirmed a `ConfirmDialog`.
+    Confirmed,
     ServerAdded(ServerId),
     SessionCreated(SessionKey),
 }
 
-fn error_line(error: &Option<String>, cx: &App) -> Option<AnyElement> {
+pub(crate) fn error_line(error: &Option<String>, cx: &App) -> Option<AnyElement> {
     error.as_ref().map(|e| {
         div()
             .text_color(theme(cx).error)
@@ -33,7 +35,7 @@ fn error_line(error: &Option<String>, cx: &App) -> Option<AnyElement> {
     })
 }
 
-fn field(label: &str, input: &Entity<TextInput>, cx: &App) -> AnyElement {
+pub(crate) fn field(label: &str, input: &Entity<TextInput>, cx: &App) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -46,6 +48,53 @@ fn field(label: &str, input: &Entity<TextInput>, cx: &App) -> AnyElement {
         )
         .child(input.clone())
         .into_any_element()
+}
+
+// ---- confirm ----
+
+/// A question with a confirm button. It sends `Confirmed` or `Close`.
+pub struct ConfirmDialog {
+    title: String,
+    message: String,
+    confirm_label: String,
+}
+
+impl EventEmitter<DialogEvent> for ConfirmDialog {}
+
+impl ConfirmDialog {
+    pub fn new(title: &str, message: &str, confirm_label: &str) -> Self {
+        Self {
+            title: title.to_owned(),
+            message: message.to_owned(),
+            confirm_label: confirm_label.to_owned(),
+        }
+    }
+}
+
+impl Render for ConfirmDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.message.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        button("confirm-cancel", "Keep editing", Kind::Plain, cx)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Close))),
+                    )
+                    .child(
+                        button("confirm-ok", self.confirm_label.clone(), Kind::Danger, cx)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Confirmed))),
+                    ),
+            );
+        modal(&self.title, body, cx)
+    }
 }
 
 // ---- add a server ----

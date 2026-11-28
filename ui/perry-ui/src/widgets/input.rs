@@ -97,6 +97,8 @@ pub struct TextInput {
     scroll_y: Pixels,
     is_selecting: bool,
     multiline: bool,
+    /// Enter adds a line (a text editor). Without it, Enter sends `Submitted`.
+    enter_newline: bool,
     rows: usize,
 }
 
@@ -174,6 +176,13 @@ impl TextInput {
         Self::build(placeholder, true, rows.max(1), cx)
     }
 
+    /// A multi-line text editor. Enter adds a line. It never sends `Submitted`.
+    pub fn editor(placeholder: &str, rows: usize, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::build(placeholder, true, rows.max(1), cx);
+        input.enter_newline = true;
+        input
+    }
+
     /// A single-line input.
     pub fn single_line(placeholder: &str, cx: &mut Context<Self>) -> Self {
         Self::build(placeholder, false, 1, cx)
@@ -182,6 +191,7 @@ impl TextInput {
     fn build(placeholder: &str, multiline: bool, rows: usize, cx: &mut Context<Self>) -> Self {
         Self {
             multiline,
+            enter_newline: false,
             rows,
             focus_handle: cx.focus_handle(),
             content: "".into(),
@@ -326,7 +336,10 @@ impl TextInput {
         if self.marked_range.is_some() {
             return;
         }
-        let _ = window;
+        if self.enter_newline {
+            self.replace_text_in_range(None, "\n", window, cx);
+            return;
+        }
         let text = self.content.to_string();
         if text.trim().is_empty() {
             return;

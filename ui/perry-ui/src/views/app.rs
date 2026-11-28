@@ -7,9 +7,10 @@ use crate::model::snapshot::status_label;
 use crate::model::tree::{NodeId, build_tree, toggle};
 use crate::theme::theme;
 use crate::views::dialogs::{
-    AddServerDialog, DialogEvent, ModelDialog, NewSessionDialog, RenameDialog,
+    AddServerDialog, ConfirmDialog, DialogEvent, ModelDialog, NewSessionDialog, RenameDialog,
 };
 use crate::views::session::{PaneEvent, SessionPane};
+use crate::views::settings::{SettingsEvent, SettingsPane, SettingsTarget};
 use crate::views::store_model::{ModelEvent, StoreModel};
 use crate::widgets::{Kind, button};
 use gpui::{
@@ -17,7 +18,7 @@ use gpui::{
     Render, Rgba, Subscription, Window, div, prelude::*, px,
 };
 use perry_client_core::{ConnectionStatus, ServerId, SessionKey};
-use perry_protocol::{ProjectId, SessionStatus};
+use perry_protocol::{ProjectId, SessionStatus, WorkspaceId};
 use std::collections::HashSet;
 
 const RECENT_LIMIT: usize = 50;
@@ -35,6 +36,13 @@ struct ModalState {
     _subscription: Subscription,
 }
 
+/// A move to another main view. It waits for the answer when the settings pane has unsaved text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Nav {
+    Session(SessionKey),
+    Settings(SettingsTarget),
+}
+
 enum Notice {
     Info(String),
     Error(String),
@@ -46,6 +54,8 @@ pub struct PerryApp {
     collapsed: HashSet<NodeId>,
     selected: Option<SessionKey>,
     pane: Option<(Entity<SessionPane>, Subscription)>,
+    settings: Option<(Entity<SettingsPane>, Subscription)>,
+    pending_nav: Option<Nav>,
     modal: Option<ModalState>,
     notice: Option<Notice>,
     signing_in: HashSet<ServerId>,
@@ -89,6 +99,7 @@ impl PerryApp {
                         this.selected = None;
                         this.pane = None;
                     }
+                    this.close_settings_if_gone(cx);
                 }
                 cx.notify();
             },
@@ -100,11 +111,42 @@ impl PerryApp {
             collapsed: HashSet::new(),
             selected: None,
             pane: None,
+            settings: None,
+            pending_nav: None,
             modal: None,
             notice: None,
             signing_in: HashSet::new(),
             confirm_remove: None,
             _subscriptions: vec![sub],
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_has_modal(&self) -> bool {
+        self.modal.is_some()
+    }
+
+    /// The settings pane, if it is open.
+    pub fn settings(&self) -> Option<&Entity<SettingsPane>> {
+        self.settings.as_ref().map(|(p, _)| p)
+    }
+
+    /// Close the settings pane when its server or workspace is gone from the lists.
+    fn close_settings_if_gone(&mut self, cx: &mut Context<Self>) {
+        let Some((pane, _)) = &self.settings else {
+            return;
+        };
+        let target = pane.read(cx).target();
+        let snap = &self.model.read(cx).snapshot;
+        let gone = match target {
+            SettingsTarget::Global(server) => snap.server(server).is_none(),
+            SettingsTarget::Workspace(server, ws) => snap
+                .server(server)
+                .is_none_or(|s| !s.workspaces.iter().any(|w| w.id == ws)),
+        };
+        if gone {
+            self.settings = None;
+            cx.notify();
         }
     }
 
@@ -117,11 +159,84 @@ impl PerryApp {
         self.model.read(cx).store.clone()
     }
 
-    /// Open a session in the main area.
-    pub fn select(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected == Some(key) {
+    /// Go to a session or to the settings. Ask first if the settings have unsaved text.
+    fn navigate(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
+        let leaves_settings = match (&self.settings, nav) {
+            (Some((pane, _)), Nav::Settings(target)) => pane.read(cx).target() != target,
+            (Some(_), Nav::Session(_)) => true,
+            (None, _) => false,
+        };
+        let unsaved = self
+            .settings
+            .as_ref()
+            .is_some_and(|(pane, _)| pane.read(cx).has_unsaved(cx));
+        if leaves_settings && unsaved {
+            self.pending_nav = Some(nav);
+            let dialog = cx.new(|_| {
+                ConfirmDialog::new(
+                    "Unsaved changes",
+                    "The config editor has changes that are not saved. Discard them?",
+                    "Discard changes",
+                )
+            });
+            self.show_dialog(dialog, window, cx);
             return;
         }
+        self.go(nav, window, cx);
+    }
+
+    fn go(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
+        match nav {
+            Nav::Session(key) => self.select(key, window, cx),
+            Nav::Settings(target) => self.open_settings_now(target, window, cx),
+        }
+    }
+
+    /// Open the settings of a workspace, or the global config of a server.
+    pub fn open_settings(
+        &mut self,
+        target: SettingsTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(Nav::Settings(target), window, cx);
+    }
+
+    fn open_settings_now(
+        &mut self,
+        target: SettingsTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|(p, _)| p.read(cx).target() == target)
+        {
+            return;
+        }
+        // Dropping the old pane closes its session view.
+        self.pane = None;
+        self.selected = None;
+        let model = self.model.clone();
+        let pane = cx.new(|cx| SettingsPane::new(model, target, window, cx));
+        let sub = cx.subscribe_in(
+            &pane,
+            window,
+            |this, _, event: &SettingsEvent, window, cx| match event {
+                SettingsEvent::OpenSession(key) => this.navigate(Nav::Session(*key), window, cx),
+            },
+        );
+        self.settings = Some((pane, sub));
+        cx.notify();
+    }
+
+    /// Open a session in the main area.
+    pub fn select(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected == Some(key) && self.settings.is_none() {
+            return;
+        }
+        self.settings = None;
         // Dropping the old pane closes its session.
         self.pane = None;
         let model = self.model.clone();
@@ -161,7 +276,14 @@ impl PerryApp {
     ) {
         self.modal = None;
         match event {
-            DialogEvent::Close => {}
+            DialogEvent::Close => self.pending_nav = None,
+            DialogEvent::Confirmed => {
+                if let Some(nav) = self.pending_nav.take() {
+                    // The user chose to discard the text. Close the pane at once.
+                    self.settings = None;
+                    self.go(nav, window, cx);
+                }
+            }
             DialogEvent::ServerAdded(id) => {
                 self.tab = Tab::Servers;
                 self.start_sign_in(*id, cx);
@@ -332,6 +454,10 @@ impl PerryApp {
                     NodeId::Project(s, p) => Some((s, p)),
                     _ => None,
                 };
+                let workspace: Option<(ServerId, WorkspaceId)> = match node {
+                    NodeId::Workspace(s, w) => Some((s, w)),
+                    _ => None,
+                };
                 div()
                     .id(("tree", i))
                     .flex()
@@ -383,8 +509,16 @@ impl PerryApp {
                             )),
                         )
                     })
+                    .when_some(workspace, |d, (s, w)| {
+                        d.child(button(("wsset", i), "Settings", Kind::Plain, cx).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_settings(SettingsTarget::Workspace(s, w), window, cx);
+                            }),
+                        ))
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| match node {
-                        NodeId::Session(key) => this.select(key, window, cx),
+                        NodeId::Session(key) => this.navigate(Nav::Session(key), window, cx),
                         other => {
                             toggle(&mut this.collapsed, other);
                             cx.notify();
@@ -455,7 +589,9 @@ impl PerryApp {
                             .text_color(t.muted)
                             .child(row.context),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| this.select(key, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.navigate(Nav::Session(key), window, cx)
+                    }))
                     .into_any_element()
             })
             .collect()
@@ -544,6 +680,12 @@ impl PerryApp {
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.start_sign_in(id, cx)),
                                 ),
+                            )
+                            .child(
+                                button(("globalcfg", i), "Global config", Kind::Plain, cx)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_settings(SettingsTarget::Global(id), window, cx)
+                                    })),
                             )
                             .child(
                                 button(("reconnect", i), "Reconnect", Kind::Plain, cx).on_click(
@@ -677,9 +819,10 @@ impl Render for PerryApp {
             Notice::Info(s) => (s.clone(), t.muted),
             Notice::Error(s) => (s.clone(), t.error),
         });
-        let main = match &self.pane {
-            Some((pane, _)) => pane.clone().into_any_element(),
-            None => self.render_empty(cx),
+        let main = match (&self.settings, &self.pane) {
+            (Some((settings, _)), _) => settings.clone().into_any_element(),
+            (None, Some((pane, _))) => pane.clone().into_any_element(),
+            (None, None) => self.render_empty(cx),
         };
         div()
             .relative()
