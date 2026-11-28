@@ -1,6 +1,6 @@
 # Perry: design
 
-Status: draft v0.2 (2026-11-28)
+Status: draft v0.3 (2026-11-28)
 
 Perry is a self-hosted manager for coding agents. It wraps the [pi](https://github.com/earendil-works/pi) coding agent. It targets home labs. Many users can use one instance. They sign in with OIDC (Authelia). Perry groups repositories into projects, and projects into workspaces.
 
@@ -201,8 +201,12 @@ The server can expose a port of a workspace service through its port proxy (WI-0
 - The event payload in the Perry protocol is the raw pi event JSON (`serde_json::Value`). The server does not parse it. The client decodes it with the `pi-codes` models. Thus a new pi event type does not need a Perry protocol change.
 - The first `seq` of a session is 1. A request for events `since` a `seq` is exclusive: it returns the events after that `seq`.
 - The runner adds one event of its own, `perry_session_stopped`, with the reason `idle`, `requested` or `exited`. The server maps it to the session status.
+- Each session event stream has an `epoch`, an opaque string. The runner makes it when it creates the session entry. It stays the same for idle stops and process restarts. A new runner process, or a session that was removed and created again, has a new epoch, and `seq` starts at 1. A `seq` is only valid inside one epoch.
+- `GET /sessions/{s}/entries` returns the `epoch` and a `last_seq` that the runner reads just before it asks pi for the entries. Live events continue after `last_seq`. The entries can already contain some later events, so a client applies replayed events by message identity.
 - The server forwards events to subscribed clients. The server does not store events.
-- A client that reconnects sends its last `seq`. If the ring buffer still has that `seq`, the runner replays the gap. If not, the client reloads entries with pi `get_entries` (with the `since` cursor) and then follows live events.
+- A client that reconnects sends its last `epoch` and `seq`. If the epoch is the current one and the ring buffer still has that `seq`, the runner replays the gap. Otherwise the answer is `gap`: the client reloads the entries, takes the `epoch` and `last_seq` from the response, and then follows live events. A client that sees a new epoch in a live event reloads in the same way.
+- The server sends `gap {session_id}` when it dropped events for a connection. The client then sends `resync`.
+- When a session is archived or deleted, the server sends `remove_session` to the runner. The runner stops the pi process and drops the event buffer.
 - The durable source of a session is the pi JSONL file.
 
 ### 9.3 Prompts from many users
@@ -218,6 +222,7 @@ The server can expose a port of a workspace service through its port proxy (WI-0
 - The first `extension_ui_response` from an `editor` wins. The runner sends it to pi.
 - A request with a `timeout` resolves in pi itself.
 - Fire-and-forget methods (`notify`, `setStatus`, `setWidget`, `setTitle`) go to clients as events.
+- When a client subscribes to a session, the server sends the UI requests that still wait for an answer.
 
 ## 10. Config layers
 
@@ -367,16 +372,17 @@ GET  /ws                               client WebSocket
 
 Client WebSocket messages:
 
-- Client to server: `subscribe {topics}`, `unsubscribe {topics}`, `resync {session_id, last_seq}`, `ping`.
-- Server to client: `session_event {session_id, seq, event}`, `session_updated {session}`, `workspace_updated {workspace}`, `ui_request {session_id, request}`, `ui_resolved {session_id, request_id}`, `schedule_run {run}`, `pong`.
+- Client to server: `subscribe {topics}`, `unsubscribe {topics}`, `resync {session_id, epoch, last_seq}`, `ping`.
+- Server to client: `session_event {session_id, epoch, seq, event}`, `resync_result {session_id, epoch, status, last_seq}`, `gap {session_id}`, `session_updated {session}`, `workspace_updated {workspace}`, `ui_request {session_id, request}`, `ui_resolved {session_id, request_id}`, `schedule_run {run}`, `pong`.
 - Topics: `workspace:<id>`, `session:<id>`.
 
 Runner protocol (server to runner WebSocket, JSON):
 
-- Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `write_layers {files}`, `sync_config {layers, secrets}`, `ping`.
+- Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `write_layers {files}`, `sync_config {layers, secrets}`, `remove_session {session_id}`, `ping`.
 - `sync_config` carries the full layers and the merged secrets in one message, so that layers and secrets do not get out of step. The server sends it when a runner connects and after each change.
-- Runner to server: `hello_ack {runner_version, protocol}`, `session_event {session_id, seq, event}`, `session_state`, `ui_request`, `git_result`, `error`, `pong`.
+- Runner to server: `hello_ack {runner_version, protocol}`, `session_event {session_id, epoch, seq, event}`, `session_state`, `ui_request`, `git_result`, `error`, `pong`.
 - Each request has an `id`. Each response echoes it.
+- `session_started`, `session_state`, `resync`, `resync_result` and `rpc_result` also carry the `epoch`.
 
 ## 15. Technology choices
 
