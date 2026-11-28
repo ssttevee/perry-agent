@@ -30,6 +30,7 @@ Join the server parts into one working `perry-server` binary.
 - WI-012: the real client is `perry_runner::client::RunnerClient` (feature `client`). Handle its errors `Gap`, `SessionUnknown` and `Disconnected` ("outcome unknown").
 - WI-012: the runner has no `remove_session` message. An archived session stays in runner memory until the runner restarts. Add the message if archive needs it (small, additive protocol change).
 - WI-012: `session_started` has no `last_seq`. Add it if the event pump needs it.
+- WI-019 merged after this item started. The orchestrator wires the proxy after the merge: `ProxyService::new(ProxyDeps{..})`, `authorize_router()` behind the auth layer, `proxy::dispatch` as the outermost layer, and `into_make_service_with_connect_info::<SocketAddr>()`. See the WI-019 Log.
 
 ## Acceptance criteria
 

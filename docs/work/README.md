@@ -36,7 +36,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-016](WI-016-scheduler-integration.md) | Scheduler in the server | 3 | 006, 010, 012 | in-progress |
 | [WI-017](WI-017-web-app.md) | Web app build (gate: WI-008 human checks) | 3 | 008, 015 | todo |
 | [WI-018](WI-018-config-secrets-api.md) | Config layer and secrets API | 3 | 005, 010, 012 | in-progress |
-| [WI-019](WI-019-port-proxy.md) | Workspace port proxy | 3 | 010, 013 | in-progress |
+| [WI-019](WI-019-port-proxy.md) | Workspace port proxy | 3 | 010, 013 | done |
 | [WI-020](WI-020-e2e-stack.md) | End-to-end stack with Authelia | 3 | 010, 011, 012, 013, 021 | todo |
 | [WI-021](WI-021-server-wiring.md) | Server wiring | 3 | 010, 011, 012, 013 | in-progress |
 | [WI-022](WI-022-settings-ui.md) | Settings UI | 4 | 015, 016, 018 | todo |
@@ -50,3 +50,4 @@ These come from the follow-ups of done items. The orchestrator makes them work i
 - Auth: PKCE between the desktop app and the server for the loopback code (`code_challenge`, `code_verifier`) (WI-011).
 - Auth: API to list and revoke tokens, `cli` tokens, and a clean-up timer for expired tokens (WI-011).
 - Storage: key rotation for `secrets_key`. More list pagination (WI-009).
+- Proxy: end proxy sessions on logout and on member removal; start a stopped workspace from a proxy request; a login page in place of the JSON 401 on the authorize route (WI-019).

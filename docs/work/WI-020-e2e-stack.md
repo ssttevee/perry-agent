@@ -19,6 +19,7 @@ Give a `docker compose` stack for a home lab: perry-server, Authelia (file users
 - WI-011: login state and desktop codes are in memory. A restart cancels sign-ins in progress. Run one server instance.
 - WI-011: rate limit `/api/v1/auth/login` at the reverse proxy (see `docs/authelia.md`).
 - WI-014: test that the client resyncs and shows the pending UI requests after a server restart.
+- WI-019: the stack needs wildcard DNS and a wildcard TLS certificate for the proxy base domain, for example `*.apps.lab.example`. Test one proxied dev server through the stack.
 
 ## Acceptance criteria
 

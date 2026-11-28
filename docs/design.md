@@ -169,7 +169,14 @@ Any user can create a workspace. The creator becomes its owner.
 
 Each workspace has its own Docker daemon. Agents can use `docker` and `docker compose`, and the containers of one workspace do not show in another workspace. To remove a workspace, remove its container and its two volumes.
 
-The server can expose a port of a workspace service through a reverse proxy, for example `https://<port>--<workspace>.<base-domain>`. This is work item WI-019.
+The server can expose a port of a workspace service through its port proxy (WI-019):
+
+- The host name is `<port>--<workspace-slug>.<proxy-base-domain>`. The upstream is always `perry-ws-<id>:<port>`. The proxy blocks ports 7070, 2375 and 2376 by default.
+- The Perry session cookie never goes to a proxy host. The main origin issues a single-use grant (`GET /api/v1/proxy/authorize`). The proxy host exchanges the grant for a host-only proxy cookie. A per-browser nonce cookie stops login CSRF.
+- Each request checks the proxy session, the host, the workspace and the `View` right of the user.
+- The proxy does not start a stopped workspace. It answers 503.
+- Deployment needs a wildcard DNS name and a wildcard TLS certificate for the proxy base domain. The proxy base domain must not be a parent of the main host. The `[proxy]` config section sets `base_domain`; without it, the proxy is off.
+- Dev servers that check the `Host` header (for example Vite `allowedHosts`) need the public proxy host name in their config.
 
 ### 8.4 Hardening path (later)
 
