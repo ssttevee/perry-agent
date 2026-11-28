@@ -1,14 +1,23 @@
 //! REST client for one server. It uses `reqwest`. On wasm, `reqwest` uses browser `fetch`.
 
 use crate::error::{Error, Result};
+use crate::settings::{ConfigTarget, SyncState, Synced, encode_path};
 use perry_protocol::rest::{
-    ApiError, CreateSessionRequest, Empty, EntriesQuery, EntriesResponse, List, PromptRequest,
-    SetModelRequest, UiResponseRequest, UpdateSessionRequest, VersionResponse,
+    AddMemberRequest, ApiError, CreateProjectRequest, CreateScheduleRequest, CreateSessionRequest,
+    Empty, EntriesQuery, EntriesResponse, List, MeResponse, PromptRequest, PutConfigFileRequest,
+    PutSecretRequest, RunScheduleResponse, SetModelRequest, UiResponseRequest, UpdateMemberRequest,
+    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest, VersionResponse,
 };
-use perry_protocol::{Project, ProjectId, Session, SessionId, Workspace, WorkspaceId};
+use perry_protocol::{
+    ConfigFile, Member, Project, ProjectId, Schedule, ScheduleId, ScheduleRun, SecretInfo, Session,
+    SessionId, User, UserId, Workspace, WorkspaceId,
+};
 use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+
+/// The response header that tells if the runner has a config change (design section 10).
+const SYNC_HEADER: &str = "x-perry-sync";
 
 /// REST client for one server. It is cheap to clone.
 #[derive(Debug, Clone)]
@@ -61,9 +70,16 @@ impl Api {
         rb
     }
 
-    async fn send<T: DeserializeOwned>(&self, rb: RequestBuilder) -> Result<T> {
+    /// Send a request. Return the status, the sync state and the body of a success.
+    async fn send_raw(&self, rb: RequestBuilder) -> Result<(SyncState, Vec<u8>)> {
         let response = rb.send().await.map_err(|e| Error::Network(e.to_string()))?;
         let status = response.status();
+        let sync = SyncState::from_header(
+            response
+                .headers()
+                .get(SYNC_HEADER)
+                .and_then(|v| v.to_str().ok()),
+        );
         let body = response
             .bytes()
             .await
@@ -85,7 +101,19 @@ impl Api {
                 },
             });
         }
+        Ok((sync, body.to_vec()))
+    }
+
+    async fn send<T: DeserializeOwned>(&self, rb: RequestBuilder) -> Result<T> {
+        let (_, body) = self.send_raw(rb).await?;
         serde_json::from_slice(&body).map_err(|e| Error::Decode(e.to_string()))
+    }
+
+    /// Like `send`, but keep the sync state of the response.
+    async fn send_synced<T: DeserializeOwned>(&self, rb: RequestBuilder) -> Result<Synced<T>> {
+        let (sync, body) = self.send_raw(rb).await?;
+        let value = serde_json::from_slice(&body).map_err(|e| Error::Decode(e.to_string()))?;
+        Ok(Synced { value, sync })
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
@@ -181,5 +209,185 @@ impl Api {
         request: &perry_protocol::rest::TokenRequest,
     ) -> Result<perry_protocol::rest::TokenResponse> {
         self.post("/auth/token", request).await
+    }
+
+    // ---- settings (WI-022) ----
+
+    pub async fn me(&self) -> Result<User> {
+        Ok(self.get::<MeResponse>("/me").await?.user)
+    }
+
+    pub async fn members(&self, workspace: WorkspaceId) -> Result<Vec<Member>> {
+        let path = format!("/workspaces/{workspace}/members");
+        Ok(self.get::<List<Member>>(&path).await?.items)
+    }
+
+    pub async fn add_member(
+        &self,
+        workspace: WorkspaceId,
+        request: &AddMemberRequest,
+    ) -> Result<Member> {
+        self.post(&format!("/workspaces/{workspace}/members"), request)
+            .await
+    }
+
+    pub async fn update_member(
+        &self,
+        workspace: WorkspaceId,
+        user: UserId,
+        request: &UpdateMemberRequest,
+    ) -> Result<Member> {
+        let rb = self
+            .request(
+                Method::PATCH,
+                &format!("/workspaces/{workspace}/members/{user}"),
+            )
+            .json(request);
+        self.send(rb).await
+    }
+
+    pub async fn remove_member(&self, workspace: WorkspaceId, user: UserId) -> Result<()> {
+        let rb = self.request(
+            Method::DELETE,
+            &format!("/workspaces/{workspace}/members/{user}"),
+        );
+        let _: Empty = self.send(rb).await?;
+        Ok(())
+    }
+
+    pub async fn create_project(
+        &self,
+        workspace: WorkspaceId,
+        request: &CreateProjectRequest,
+    ) -> Result<Project> {
+        self.post(&format!("/workspaces/{workspace}/projects"), request)
+            .await
+    }
+
+    pub async fn update_project(
+        &self,
+        project: ProjectId,
+        request: &UpdateProjectRequest,
+    ) -> Result<Project> {
+        let rb = self
+            .request(Method::PATCH, &format!("/projects/{project}"))
+            .json(request);
+        self.send(rb).await
+    }
+
+    /// Archive a project. The files stay in the runner.
+    pub async fn archive_project(&self, project: ProjectId) -> Result<()> {
+        let rb = self.request(Method::DELETE, &format!("/projects/{project}"));
+        let _: Empty = self.send(rb).await?;
+        Ok(())
+    }
+
+    pub async fn schedules(&self, workspace: WorkspaceId) -> Result<Vec<Schedule>> {
+        let path = format!("/workspaces/{workspace}/schedules");
+        Ok(self.get::<List<Schedule>>(&path).await?.items)
+    }
+
+    pub async fn create_schedule(
+        &self,
+        workspace: WorkspaceId,
+        request: &CreateScheduleRequest,
+    ) -> Result<Schedule> {
+        self.post(&format!("/workspaces/{workspace}/schedules"), request)
+            .await
+    }
+
+    pub async fn update_schedule(
+        &self,
+        schedule: ScheduleId,
+        request: &UpdateScheduleRequest,
+    ) -> Result<Schedule> {
+        let rb = self
+            .request(Method::PATCH, &format!("/schedules/{schedule}"))
+            .json(request);
+        self.send(rb).await
+    }
+
+    pub async fn delete_schedule(&self, schedule: ScheduleId) -> Result<()> {
+        let rb = self.request(Method::DELETE, &format!("/schedules/{schedule}"));
+        let _: Empty = self.send(rb).await?;
+        Ok(())
+    }
+
+    pub async fn schedule_runs(&self, schedule: ScheduleId) -> Result<Vec<ScheduleRun>> {
+        let path = format!("/schedules/{schedule}/runs");
+        Ok(self.get::<List<ScheduleRun>>(&path).await?.items)
+    }
+
+    pub async fn run_schedule(&self, schedule: ScheduleId) -> Result<ScheduleRun> {
+        let response: RunScheduleResponse = self
+            .post(&format!("/schedules/{schedule}/run"), &Empty {})
+            .await?;
+        Ok(response.run)
+    }
+
+    pub async fn config_files(&self, target: ConfigTarget) -> Result<Vec<ConfigFile>> {
+        let path = format!("{}/files", target.base());
+        Ok(self.get::<List<ConfigFile>>(&path).await?.items)
+    }
+
+    pub async fn config_file(&self, target: ConfigTarget, file: &str) -> Result<ConfigFile> {
+        self.get(&format!("{}/files/{}", target.base(), encode_path(file)))
+            .await
+    }
+
+    pub async fn put_config_file(
+        &self,
+        target: ConfigTarget,
+        file: &str,
+        content: &str,
+    ) -> Result<Synced<ConfigFile>> {
+        let rb = self
+            .request(
+                Method::PUT,
+                &format!("{}/files/{}", target.base(), encode_path(file)),
+            )
+            .json(&PutConfigFileRequest {
+                content: content.to_owned(),
+            });
+        self.send_synced(rb).await
+    }
+
+    pub async fn delete_config_file(&self, target: ConfigTarget, file: &str) -> Result<SyncState> {
+        let rb = self.request(
+            Method::DELETE,
+            &format!("{}/files/{}", target.base(), encode_path(file)),
+        );
+        Ok(self.send_raw(rb).await?.0)
+    }
+
+    /// The names of the secrets of a workspace. The server never sends a value.
+    pub async fn secrets(&self, workspace: WorkspaceId) -> Result<Vec<SecretInfo>> {
+        let path = format!("/workspaces/{workspace}/secrets");
+        Ok(self.get::<List<SecretInfo>>(&path).await?.items)
+    }
+
+    pub async fn put_secret(
+        &self,
+        workspace: WorkspaceId,
+        name: &str,
+        value: &str,
+    ) -> Result<Synced<SecretInfo>> {
+        let rb = self
+            .request(
+                Method::PUT,
+                &format!("/workspaces/{workspace}/secrets/{}", encode_path(name)),
+            )
+            .json(&PutSecretRequest {
+                value: value.to_owned(),
+            });
+        self.send_synced(rb).await
+    }
+
+    pub async fn delete_secret(&self, workspace: WorkspaceId, name: &str) -> Result<SyncState> {
+        let rb = self.request(
+            Method::DELETE,
+            &format!("/workspaces/{workspace}/secrets/{}", encode_path(name)),
+        );
+        Ok(self.send_raw(rb).await?.0)
     }
 }

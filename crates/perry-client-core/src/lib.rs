@@ -31,6 +31,7 @@ pub mod error;
 pub mod http;
 pub mod ids;
 pub mod session;
+pub mod settings;
 pub mod store;
 
 mod actor;
@@ -47,6 +48,7 @@ pub use credentials::{CredentialStore, MemoryCredentials};
 pub use error::{Error, Result};
 pub use ids::{Scoped, ServerId, SessionKey};
 pub use session::SessionView;
+pub use settings::{ConfigTarget, SyncState, Synced};
 pub use store::{
     Backoff, Change, ClientStore, ConnectionStatus, MergedSession, Options, ServerInfo,
     SessionFilter,

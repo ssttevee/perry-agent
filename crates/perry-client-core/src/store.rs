@@ -12,13 +12,17 @@ use crate::error::{Error, Result};
 use crate::http::Api;
 use crate::ids::{ServerId, SessionKey};
 use crate::session::{SessionView, SyncStatus};
+use crate::settings::{ConfigTarget, SyncState, Synced};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use perry_protocol::rest::{
-    CreateSessionRequest, ImageInput, PromptRequest, SetModelRequest, UiResponse,
-    UiResponseRequest, UpdateSessionRequest,
+    AddMemberRequest, CreateProjectRequest, CreateScheduleRequest, CreateSessionRequest,
+    ImageInput, PromptRequest, SetModelRequest, UiResponse, UiResponseRequest, UpdateMemberRequest,
+    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
 };
 use perry_protocol::{
-    Project, ProjectId, PromptBehavior, Session, SessionId, SessionStatus, Workspace, WorkspaceId,
+    ConfigFile, Member, Project, ProjectId, PromptBehavior, Role, Schedule, ScheduleId,
+    ScheduleRun, SecretInfo, Session, SessionId, SessionStatus, User, UserId, Workspace,
+    WorkspaceId,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -688,6 +692,247 @@ impl ClientStore {
         let session = api.update_session(key.id, &request).await?;
         self.inner.upsert_session(key.server, session.clone());
         Ok(session)
+    }
+
+    // ---- settings (WI-022) ----
+    //
+    // These calls do not cache their results. The settings views read the data when they open
+    // and after each change, so they never show an old copy. Projects and workspaces are
+    // in the cache. A project change updates the cache and sends `Change::Projects`.
+
+    /// The signed-in user of a server (`GET /me`). `is_admin` tells if the user is an instance
+    /// admin.
+    pub async fn me(&self, server: ServerId) -> Result<User> {
+        self.inner.require_api(server)?.me().await
+    }
+
+    pub async fn members(&self, server: ServerId, workspace: WorkspaceId) -> Result<Vec<Member>> {
+        self.inner.require_api(server)?.members(workspace).await
+    }
+
+    /// Add a member by user ID.
+    pub async fn add_member(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        user: UserId,
+        role: Role,
+    ) -> Result<Member> {
+        let api = self.inner.require_api(server)?;
+        api.add_member(
+            workspace,
+            &AddMemberRequest {
+                user_id: user,
+                role,
+            },
+        )
+        .await
+    }
+
+    /// Change the role of a member. The workspace list reloads, because `my_role` can change.
+    pub async fn set_member_role(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        user: UserId,
+        role: Role,
+    ) -> Result<Member> {
+        let api = self.inner.require_api(server)?;
+        let member = api
+            .update_member(workspace, user, &UpdateMemberRequest { role })
+            .await?;
+        self.reload_workspaces(&api, server).await;
+        Ok(member)
+    }
+
+    /// Remove a member, or leave the workspace. The workspace list reloads.
+    pub async fn remove_member(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        user: UserId,
+    ) -> Result<()> {
+        let api = self.inner.require_api(server)?;
+        api.remove_member(workspace, user).await?;
+        self.reload_workspaces(&api, server).await;
+        Ok(())
+    }
+
+    /// Reload the workspace list after a role change. A failure is not an error of the command.
+    async fn reload_workspaces(&self, api: &Api, server: ServerId) {
+        match api.workspaces().await {
+            Ok(items) => self.inner.set_workspaces(server, items),
+            Err(e) => tracing::warn!("workspace reload failed: {e}"),
+        }
+    }
+
+    /// Reload the projects of one workspace into the state and the cache.
+    pub async fn reload_projects(&self, server: ServerId, workspace: WorkspaceId) -> Result<()> {
+        let api = self.inner.require_api(server)?;
+        let items = api.projects(workspace).await?;
+        self.inner.set_projects(server, workspace, items);
+        Ok(())
+    }
+
+    /// Create a project (a clone with `git_url`, else `git init`). The project list updates.
+    pub async fn create_project(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        request: CreateProjectRequest,
+    ) -> Result<Project> {
+        let api = self.inner.require_api(server)?;
+        let project = api.create_project(workspace, &request).await?;
+        self.reload_projects_quiet(&api, server, workspace).await;
+        Ok(project)
+    }
+
+    pub async fn update_project(
+        &self,
+        server: ServerId,
+        project: &Project,
+        request: UpdateProjectRequest,
+    ) -> Result<Project> {
+        let api = self.inner.require_api(server)?;
+        let updated = api.update_project(project.id, &request).await?;
+        self.reload_projects_quiet(&api, server, project.workspace_id)
+            .await;
+        Ok(updated)
+    }
+
+    /// Archive a project. The files stay in the runner.
+    pub async fn archive_project(&self, server: ServerId, project: &Project) -> Result<()> {
+        let api = self.inner.require_api(server)?;
+        api.archive_project(project.id).await?;
+        self.reload_projects_quiet(&api, server, project.workspace_id)
+            .await;
+        Ok(())
+    }
+
+    async fn reload_projects_quiet(&self, api: &Api, server: ServerId, workspace: WorkspaceId) {
+        match api.projects(workspace).await {
+            Ok(items) => self.inner.set_projects(server, workspace, items),
+            Err(e) => tracing::warn!("project reload failed: {e}"),
+        }
+    }
+
+    pub async fn schedules(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<Schedule>> {
+        self.inner.require_api(server)?.schedules(workspace).await
+    }
+
+    pub async fn create_schedule(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        request: CreateScheduleRequest,
+    ) -> Result<Schedule> {
+        let api = self.inner.require_api(server)?;
+        api.create_schedule(workspace, &request).await
+    }
+
+    pub async fn update_schedule(
+        &self,
+        server: ServerId,
+        schedule: ScheduleId,
+        request: UpdateScheduleRequest,
+    ) -> Result<Schedule> {
+        let api = self.inner.require_api(server)?;
+        api.update_schedule(schedule, &request).await
+    }
+
+    pub async fn delete_schedule(&self, server: ServerId, schedule: ScheduleId) -> Result<()> {
+        self.inner
+            .require_api(server)?
+            .delete_schedule(schedule)
+            .await
+    }
+
+    /// The run history of a schedule. Newest first, at most 100 runs.
+    pub async fn schedule_runs(
+        &self,
+        server: ServerId,
+        schedule: ScheduleId,
+    ) -> Result<Vec<ScheduleRun>> {
+        self.inner
+            .require_api(server)?
+            .schedule_runs(schedule)
+            .await
+    }
+
+    /// Start a run now. The server answers 409 for `skip` and `queue` while a run is open.
+    pub async fn run_schedule(
+        &self,
+        server: ServerId,
+        schedule: ScheduleId,
+    ) -> Result<ScheduleRun> {
+        self.inner.require_api(server)?.run_schedule(schedule).await
+    }
+
+    /// The files of a config layer, with their content.
+    pub async fn config_files(
+        &self,
+        server: ServerId,
+        target: ConfigTarget,
+    ) -> Result<Vec<ConfigFile>> {
+        self.inner.require_api(server)?.config_files(target).await
+    }
+
+    /// Save a config file. The result has the sync state. `Pending` means that the runner does
+    /// not have the change yet.
+    pub async fn put_config_file(
+        &self,
+        server: ServerId,
+        target: ConfigTarget,
+        path: &str,
+        content: &str,
+    ) -> Result<Synced<ConfigFile>> {
+        let api = self.inner.require_api(server)?;
+        api.put_config_file(target, path, content).await
+    }
+
+    pub async fn delete_config_file(
+        &self,
+        server: ServerId,
+        target: ConfigTarget,
+        path: &str,
+    ) -> Result<SyncState> {
+        let api = self.inner.require_api(server)?;
+        api.delete_config_file(target, path).await
+    }
+
+    /// The names of the secrets of a workspace. There is no call that reads a value.
+    pub async fn secrets(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<SecretInfo>> {
+        self.inner.require_api(server)?.secrets(workspace).await
+    }
+
+    /// Set a secret. The store does not keep the value.
+    pub async fn put_secret(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        name: &str,
+        value: &str,
+    ) -> Result<Synced<SecretInfo>> {
+        let api = self.inner.require_api(server)?;
+        api.put_secret(workspace, name, value).await
+    }
+
+    pub async fn delete_secret(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        name: &str,
+    ) -> Result<SyncState> {
+        let api = self.inner.require_api(server)?;
+        api.delete_secret(workspace, name).await
     }
 
     /// Sign in to a server with the desktop flow and store the token (design section 6.2).
