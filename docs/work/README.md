@@ -25,7 +25,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-005](WI-005-config-layers.md) | Config layer generator | 1 | 001 | todo |
 | [WI-006](WI-006-scheduler-core.md) | Scheduler core | 1 | 001 | todo |
 | [WI-007](WI-007-runner-image.md) | Runner container image (DinD) | 1 | 001 | todo |
-| [WI-008](WI-008-gpui-web-spike.md) | GPUI web spike | 1 | 001 | review |
+| [WI-008](WI-008-gpui-web-spike.md) | GPUI web spike | 1 | 001 | todo |
 | [WI-009](WI-009-server-storage.md) | Server SQLite storage | 1 | 001 | todo |
 | [WI-010](WI-010-server-api.md) | Server REST API and client WebSocket | 2 | 002, 009 | todo |
 | [WI-011](WI-011-oidc-auth.md) | OIDC auth and API tokens | 2 | 009 | todo |
