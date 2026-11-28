@@ -1,0 +1,198 @@
+//! The runner boundary of the API.
+//!
+//! The API talks to the workspace runners through the [`RunnerClient`] trait. WI-012 builds
+//! the real client (one WebSocket for each workspace runner). Tests use the fake in
+//! [`super::fake`]. The trait uses the message data of `perry-protocol::runner`, but it hides
+//! the request IDs and the connection handling.
+//!
+//! Rules for an implementation:
+//!
+//! - A method returns when the runner answers, or fails with [`RunnerError`].
+//! - [`RunnerError::Timeout`] means the outcome is not known. The API does not retry it.
+//! - `resync` returns the replayed events in `seq` order. It never sends them as live events.
+//! - `events` returns the live events of all workspaces. A replayed event is not live.
+
+use std::collections::BTreeMap;
+
+use async_trait::async_trait;
+use perry_protocol::client_ws::ResyncStatus;
+use perry_protocol::rest::UiResponse;
+use perry_protocol::runner::{GitOp, GitResult};
+use perry_protocol::{SessionId, SessionStatus, WorkspaceId};
+use serde_json::Value;
+use tokio::sync::broadcast;
+
+/// Error from a runner call.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RunnerError {
+    /// There is no connection to the runner of the workspace.
+    #[error("runner is not available: {0}")]
+    Unavailable(String),
+    /// The runner did not answer in time. The runner may or may not have done the work.
+    #[error("runner request timed out")]
+    Timeout,
+    /// The runner answered with an `error` message.
+    #[error("runner error `{code}`: {message}")]
+    Rejected { code: String, message: String },
+}
+
+/// Arguments to start or resume a pi process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartSession {
+    pub session_id: SessionId,
+    pub cwd: String,
+    pub pi_session_file: Option<String>,
+    pub model: Option<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+/// The answer to `start_session`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionStarted {
+    pub pi_session_id: Option<String>,
+    pub pi_session_file: Option<String>,
+}
+
+/// One replayed event.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplayedEvent {
+    pub seq: u64,
+    pub event: Value,
+}
+
+/// The answer to `resync`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResyncOutcome {
+    /// The events after `since_seq`, in `seq` order. Empty for a gap.
+    pub events: Vec<ReplayedEvent>,
+    pub status: ResyncStatus,
+    pub last_seq: u64,
+}
+
+/// A live message from a runner. It is not an answer to a request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RunnerEvent {
+    SessionEvent {
+        workspace_id: WorkspaceId,
+        session_id: SessionId,
+        seq: u64,
+        event: Value,
+    },
+    SessionState {
+        workspace_id: WorkspaceId,
+        session_id: SessionId,
+        status: SessionStatus,
+        process_alive: bool,
+        last_seq: u64,
+    },
+    UiRequest {
+        workspace_id: WorkspaceId,
+        session_id: SessionId,
+        request: Value,
+    },
+}
+
+/// The API view of the runners of all workspaces.
+#[async_trait]
+pub trait RunnerClient: Send + Sync + 'static {
+    async fn start_session(
+        &self,
+        workspace: WorkspaceId,
+        request: StartSession,
+    ) -> Result<SessionStarted, RunnerError>;
+
+    async fn stop_session(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+    ) -> Result<(), RunnerError>;
+
+    /// Send a pi RPC command and return the raw pi response.
+    async fn rpc(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        command: Value,
+    ) -> Result<Value, RunnerError>;
+
+    async fn ui_response(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        request_id: &str,
+        response: UiResponse,
+    ) -> Result<(), RunnerError>;
+
+    async fn resync(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        since_seq: u64,
+    ) -> Result<ResyncOutcome, RunnerError>;
+
+    async fn git(&self, workspace: WorkspaceId, op: GitOp) -> Result<GitResult, RunnerError>;
+
+    /// Subscribe to the live messages of all runners. A slow receiver can lose messages
+    /// (`RecvError::Lagged`). Clients find the gap with the `seq` numbers.
+    fn events(&self) -> broadcast::Receiver<RunnerEvent>;
+}
+
+/// A runner client that fails every call. The server uses it until the real client exists.
+#[derive(Debug)]
+pub struct UnavailableRunner {
+    events: broadcast::Sender<RunnerEvent>,
+}
+
+impl Default for UnavailableRunner {
+    fn default() -> Self {
+        Self {
+            events: broadcast::channel(16).0,
+        }
+    }
+}
+
+fn unavailable<T>() -> Result<T, RunnerError> {
+    Err(RunnerError::Unavailable(
+        "no runner client is configured".to_owned(),
+    ))
+}
+
+#[async_trait]
+impl RunnerClient for UnavailableRunner {
+    async fn start_session(
+        &self,
+        _: WorkspaceId,
+        _: StartSession,
+    ) -> Result<SessionStarted, RunnerError> {
+        unavailable()
+    }
+    async fn stop_session(&self, _: WorkspaceId, _: SessionId) -> Result<(), RunnerError> {
+        unavailable()
+    }
+    async fn rpc(&self, _: WorkspaceId, _: SessionId, _: Value) -> Result<Value, RunnerError> {
+        unavailable()
+    }
+    async fn ui_response(
+        &self,
+        _: WorkspaceId,
+        _: SessionId,
+        _: &str,
+        _: UiResponse,
+    ) -> Result<(), RunnerError> {
+        unavailable()
+    }
+    async fn resync(
+        &self,
+        _: WorkspaceId,
+        _: SessionId,
+        _: u64,
+    ) -> Result<ResyncOutcome, RunnerError> {
+        unavailable()
+    }
+    async fn git(&self, _: WorkspaceId, _: GitOp) -> Result<GitResult, RunnerError> {
+        unavailable()
+    }
+    fn events(&self) -> broadcast::Receiver<RunnerEvent> {
+        self.events.subscribe()
+    }
+}

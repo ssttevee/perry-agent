@@ -103,6 +103,15 @@ impl Db {
         .ok_or(DbError::NotFound)
     }
 
+    /// Restore an archived workspace (idempotent).
+    pub async fn unarchive_workspace(&self, id: &str) -> Result<Workspace> {
+        sqlx::query_as("UPDATE workspaces SET archived_at = NULL WHERE id = ? RETURNING *")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(DbError::NotFound)
+    }
+
     /// Delete a workspace and everything inside it (projects, sessions, schedules,
     /// members, config files and secrets). Use [`Db::archive_workspace`] in normal use.
     pub async fn delete_workspace(&self, id: &str) -> Result<()> {

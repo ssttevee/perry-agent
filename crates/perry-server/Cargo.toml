@@ -7,33 +7,40 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow = "1.0"
 async-trait = "0.1"
-bollard = "0.21"
-axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query", "macros"] }
+axum = { version = "0.8", features = ["ws", "macros"] }
 base64 = "0.22"
+bollard = "0.21"
+chacha20poly1305 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4.5", features = ["derive"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 openidconnect = "4.0"
 perry-protocol = { path = "../perry-protocol" }
+perry-scheduler = { path = "../perry-scheduler" }
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
-subtle = "2.6"
-tracing = "0.1"
-url = "2.5"
-chacha20poly1305 = "0.10"
-serde = { version = "1.0", features = ["derive"] }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "derive"] }
+subtle = "2.6"
 thiserror = "2.0"
-tokio = { version = "1.49", features = ["rt", "macros", "sync", "time", "net"] }
+tokio = { version = "1.49", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+toml = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2.5"
 uuid = { version = "1.18", features = ["v7"] }
 
 [dev-dependencies]
-axum = { version = "0.8", default-features = false, features = ["form"] }
+axum = { version = "0.8", features = ["form"] }
+http-body-util = "0.1"
 rsa = { version = "0.9", features = ["sha2", "pem"] }
-tower = { version = "0.5", features = ["util"] }
 tempfile = "3.20"
-tokio = { version = "1.49", features = ["rt-multi-thread", "macros"] }
+tokio-tungstenite = "0.30"
+tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true

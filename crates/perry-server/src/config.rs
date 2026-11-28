@@ -18,6 +18,9 @@ pub struct ServerConfig {
     pub data_dir: PathBuf,
     /// A file that holds the 32-byte secrets key (design section 5).
     pub secrets_key_file: PathBuf,
+    /// API settings (WI-010).
+    #[serde(default)]
+    pub api: crate::api::ApiConfig,
     /// Auth settings (WI-011).
     #[serde(default)]
     pub auth: crate::auth::AuthConfig,
