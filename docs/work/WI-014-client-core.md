@@ -1,10 +1,10 @@
 # WI-014: Client core (many servers, cache)
 
-- Status: todo
+- Status: in-progress
 - Wave: 2
 - Depends on: WI-002
 - Path: `crates/perry-client-core`
-- Branch: –
+- Branch: ssttevee/client-core-cache
 
 ## Goal
 
