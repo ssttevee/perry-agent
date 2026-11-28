@@ -180,9 +180,8 @@ if [ "$BUILT_BASE" = "1" ]; then
 fi
 docker build -q -f "$ROOT/deploy/e2e/Dockerfile.runner" --build-arg "RUNNER_BASE=$RUNNER_BASE_IMG" \
     -t "$RUNNER_IMG" "$ROOT" >/dev/null
-# The test CA needs the native roots switch (see docker/server/Dockerfile).
-docker build -q -f "$ROOT/docker/server/Dockerfile" --build-arg SERVER_NATIVE_ROOTS=1 \
-    -t "$SERVER_IMG" "$ROOT" >/dev/null
+# The server trusts the test CA through `auth.ca_file` (made by deploy/setup.sh).
+docker build -q -f "$ROOT/docker/server/Dockerfile" -t "$SERVER_IMG" "$ROOT" >/dev/null
 
 # ---- 2. Config ----
 step "make keys and config"

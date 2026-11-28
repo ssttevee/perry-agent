@@ -12,19 +12,16 @@ services:
     build:
       context: ..
       dockerfile: docker/server/Dockerfile
-      args:
-        SERVER_NATIVE_ROOTS: ${PERRY_SERVER_NATIVE_ROOTS:-0}
     restart: unless-stopped
     # Root is needed to use the Docker socket. The socket gives full control of
     # the Docker host to this container. See the security notes in the README.
     user: "0:0"
     environment:
       RUST_LOG: ${RUST_LOG:-info}
-      # The CA file that signed the Authelia certificate (local CA stack only).
-      SSL_CERT_FILE: ${PERRY_SERVER_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}
     volumes:
       - perry-data:/data
       - ${PERRY_GEN_DIR:-./.generated}/perry-server.toml:/etc/perry/perry-server.toml:ro
+      # The CA of the local stack. `auth.ca_file` in perry-server.toml points to it.
       - ${PERRY_GEN_DIR:-./.generated}/tls/ca.crt:/etc/perry/ca.crt:ro
       - ${PERRY_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
     secrets:

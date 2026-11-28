@@ -36,7 +36,7 @@ You need Docker with Compose v2, `openssl` and `curl`. Run all commands from the
 
    The script makes `deploy/.generated`. The directory has the secrets key, the OIDC client secret, a local CA, the certificates, the Authelia config and the sample users `alice` (admin) and `bob`. The passwords are in `deploy/.generated/passwords.txt`. Git ignores the directory.
 
-3. Build and start the stack. `compose.env` sets `PERRY_SERVER_NATIVE_ROOTS=1` for the local CA (section 4):
+3. Build and start the stack. The generated `perry-server.toml` sets `auth.ca_file` to the local CA:
 
    ```sh
    docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env up -d --build
@@ -130,7 +130,7 @@ The proxy needs a certificate for the three names, including the wildcard. A wil
 }
 ```
 
-Remove the `PERRY_SERVER_CA_FILE` and `PERRY_SERVER_NATIVE_ROOTS` lines from `compose.env`. Then the server uses the system CA store, which holds the public CAs. Keep `PERRY_HTTPS_PORT=443`. Set `PERRY_BIND_ADDR=0.0.0.0` (or a LAN address) to publish the port beyond loopback.
+Remove the `ca_file` line from the `[auth]` section of `perry-server.toml`. Then the server trusts only the system CA store, which holds the public CAs. If Authelia has a certificate from a private CA, set `auth.ca_file` to a PEM file with that CA. The server trusts the system roots and this file. Only the OIDC client uses the file. Keep `PERRY_HTTPS_PORT=443`. Set `PERRY_BIND_ADDR=0.0.0.0` (or a LAN address) to publish the port beyond loopback.
 
 An alternative is another proxy (Traefik, nginx) with a wildcard certificate. The proxy must keep the `Host` header, pass WebSocket upgrades, and set `X-Forwarded-For`. Perry sets the `Secure` cookie flag from the scheme of `base_url`.
 
@@ -185,11 +185,10 @@ Use the same method for the workspace data volumes (`perry-ws-<id>-data`). Stop 
 
 1. Build a new server image and runner image.
 2. Run `docker compose … up -d --build`. The server starts the runners of workspaces that were running.
-3. A workspace keeps its old runner image until the container is created again. There is no `recreate` operation yet (see the follow-ups of WI-013).
+3. A stopped runner container uses the new image at its next start. The server compares the image ID of the container with the image ID of `docker.runner_image`. A running runner keeps its old image until it stops. An admin can call `POST /api/v1/workspaces/{id}/recreate` to replace the container at once. The volumes stay.
 
 ## 4. Known limits
 
-- The server trusts only the built-in public CA roots (crate `reqwest` with `rustls-tls`). It cannot trust a private CA through `SSL_CERT_FILE`. The sample uses a build switch: `docker/server/Dockerfile` with `SERVER_NATIVE_ROOTS=1` changes the feature in the build stage and builds without `--locked`. Public certificates need no switch. Work item WI-020 lists the proper change in the server as a follow-up.
-- The proxy does not start a stopped workspace, and a request without a Perry session gets a JSON 401 on the grant route when you open it directly.
+- The proxy does not start a stopped workspace.
 - Dev servers that check the `Host` header (for example Vite `allowedHosts`) need the public proxy host name.
 - The stack was tested on Docker Desktop for macOS (arm64). It was not tested on amd64 or on a native Linux host.

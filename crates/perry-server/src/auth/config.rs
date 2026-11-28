@@ -24,6 +24,10 @@ pub struct AuthConfig {
     /// A file that holds the OIDC client secret. Use this or `client_secret`.
     #[serde(default)]
     pub client_secret_file: Option<PathBuf>,
+    /// A PEM file with extra CA certificates for the OIDC provider. The server trusts these
+    /// certificates and the system roots. Only the OIDC client uses the file.
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
     /// Scopes to request in addition to `openid`.
     #[serde(default = "default_scopes")]
     pub scopes: Vec<String>,
@@ -81,6 +85,7 @@ impl Default for AuthConfig {
             client_id: None,
             client_secret: None,
             client_secret_file: None,
+            ca_file: None,
             scopes: default_scopes(),
             admin_group: None,
             cookie_name: default_cookie_name(),
@@ -106,6 +111,7 @@ impl fmt::Debug for AuthConfig {
                 &self.client_secret.as_ref().map(|_| "<redacted>"),
             )
             .field("client_secret_file", &self.client_secret_file)
+            .field("ca_file", &self.ca_file)
             .field("scopes", &self.scopes)
             .field("admin_group", &self.admin_group)
             .field("cookie_name", &self.cookie_name)

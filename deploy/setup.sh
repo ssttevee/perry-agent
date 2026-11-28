@@ -152,6 +152,9 @@ mode = "oidc"
 issuer = "$AUTH_URL"
 client_id = "perry"
 client_secret_file = "/run/secrets/perry_oidc_secret"
+# The CA of this stack signed the Authelia certificate. Remove this line when Authelia
+# has a certificate from a public CA.
+ca_file = "/etc/perry/ca.crt"
 admin_group = "perry-admins"
 
 [docker]
@@ -173,10 +176,6 @@ PERRY_SERVER_IMAGE=$SERVER_IMAGE
 AUTHELIA_IMAGE=$AUTHELIA_IMAGE
 CADDY_IMAGE=$CADDY_IMAGE
 PERRY_GEN_DIR=$GEN
-# The server trusts the local CA of this stack. Remove these two lines when Authelia
-# has a certificate from a public CA.
-PERRY_SERVER_CA_FILE=/etc/perry/ca.crt
-PERRY_SERVER_NATIVE_ROOTS=1
 ENV
 log "done. Files are in $GEN"
 log "sample users: alice (admin) and bob. Passwords: $GEN/passwords.txt"
