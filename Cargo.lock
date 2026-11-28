@@ -2201,14 +2201,22 @@ dependencies = [
 name = "perry-runner"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "futures-util",
  "nix",
+ "perry-git",
+ "perry-layers",
+ "perry-protocol",
  "pi-codes",
  "serde",
  "serde_json",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

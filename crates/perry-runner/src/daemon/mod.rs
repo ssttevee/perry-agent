@@ -1,0 +1,137 @@
+//! The runner daemon: a WebSocket server for the runner protocol (design sections 9 and 14).
+//!
+//! - [`Daemon::new`] makes the daemon. [`Daemon::serve`] accepts connections.
+//! - The first frame of a connection is `hello` with the token. A wrong token closes the connection.
+//! - One server connection is active. A new valid `hello` replaces the old connection.
+//!   Pi processes and event buffers stay alive when a connection ends.
+//! - Requests of one session run in order. Git and layer requests run in their own tasks.
+
+mod config;
+mod conn;
+mod forward;
+pub mod git_ops;
+pub mod layer_ops;
+
+use std::sync::Arc;
+
+use perry_git::Git;
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex, watch};
+
+pub use config::{ConfigError, DEFAULT_LISTEN, DEFAULT_WS_ROOT, DaemonConfig};
+
+use crate::error::Error;
+use crate::pi::PiBackend;
+use crate::supervisor::SessionSupervisor;
+
+/// An error answer for one request. It becomes a runner `error` message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpError {
+    pub code: String,
+    pub message: String,
+}
+
+impl OpError {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+/// The error code on the wire for a supervisor error.
+pub(crate) fn code_of(e: &Error) -> &'static str {
+    match e {
+        Error::Spawn(_) => "spawn_failed",
+        Error::Io(_) => "io_error",
+        Error::Json(_) => "invalid_json",
+        Error::InvalidCommand(_) => "invalid_command",
+        Error::DuplicateCommandId(_) => "duplicate_command_id",
+        Error::ProcessExited(_) => "process_exited",
+        Error::Timeout(_) => "timeout",
+        Error::NotRunning(_) => "not_running",
+        Error::UnknownSession(_) => "unknown_session",
+        Error::SessionExists(_) => "session_exists",
+        Error::UiRequestNotPending(_) => "ui_request_not_pending",
+        Error::Gap(_) => "gap",
+    }
+}
+
+impl From<Error> for OpError {
+    fn from(e: Error) -> Self {
+        OpError::new(code_of(&e), e.to_string())
+    }
+}
+
+/// State that all connections share.
+pub(crate) struct State {
+    pub config: DaemonConfig,
+    pub supervisor: SessionSupervisor<PiBackend>,
+    pub git: Git,
+    /// Serializes `write_layers`.
+    pub layers_lock: Mutex<()>,
+    /// Grows with each authenticated connection. An older connection closes itself.
+    pub generation: watch::Sender<u64>,
+    /// One lock for each session. A request of a session holds it while it runs.
+    /// So requests of an old and a new connection do not run at the same time.
+    session_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
+}
+
+impl State {
+    /// The lock of a session.
+    pub fn session_lock(&self, key: &str) -> Arc<Mutex<()>> {
+        self.session_locks
+            .lock()
+            .expect("session locks")
+            .entry(key.to_owned())
+            .or_default()
+            .clone()
+    }
+}
+
+/// The runner daemon.
+#[derive(Clone)]
+pub struct Daemon {
+    state: Arc<State>,
+}
+
+impl Daemon {
+    /// Make the daemon. Call it inside a Tokio runtime.
+    pub fn new(config: DaemonConfig) -> Self {
+        let backend = PiBackend::new(config.pi_bin.clone());
+        let supervisor = SessionSupervisor::new(backend, config.supervisor.clone());
+        let (generation, _) = watch::channel(0);
+        Self {
+            state: Arc::new(State {
+                supervisor,
+                config,
+                git: Git::new(),
+                layers_lock: Mutex::new(()),
+                generation,
+                session_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
+            }),
+        }
+    }
+
+    /// The session supervisor (for tests and for the shutdown).
+    pub fn supervisor(&self) -> &SessionSupervisor<PiBackend> {
+        &self.state.supervisor
+    }
+
+    /// Accept connections until the future is dropped.
+    pub async fn serve(&self, listener: TcpListener) -> std::io::Result<()> {
+        loop {
+            let (stream, peer) = listener.accept().await?;
+            let state = self.state.clone();
+            tokio::spawn(async move {
+                conn::handle(state, stream, peer).await;
+            });
+        }
+    }
+
+    /// Stop all pi processes.
+    pub async fn shutdown(&self) {
+        self.state.supervisor.shutdown().await;
+    }
+}

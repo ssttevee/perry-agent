@@ -1,0 +1,937 @@
+//! Integration tests: the daemon runs in-process with the fake pi, and the
+//! `RunnerClient` talks to it over a real WebSocket. No network, no LLM key.
+#![cfg(feature = "client")]
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use perry_protocol::client_ws::ResyncStatus;
+use perry_protocol::rest::UiResponse;
+use perry_protocol::runner::{GitOp, GitResult, LayerFile, RunnerToServer, ServerToRunner};
+use perry_protocol::{ConfigScope, RUNNER_PROTOCOL_VERSION, RequestId, SessionId, SessionStatus};
+use perry_runner::client::{ClientConfig, ClientError, ClientEvent, RunnerClient, StartSession};
+use perry_runner::{Daemon, DaemonConfig};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::sync::mpsc::Receiver;
+use tokio_tungstenite::tungstenite::Message;
+
+const TOKEN: &str = "test-token-123";
+
+fn fake_pi() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().unwrap().parent().unwrap().join("examples");
+    let path = dir.join(format!("fake_pi{}", std::env::consts::EXE_SUFFIX));
+    assert!(path.exists(), "build the fake pi first: {}", path.display());
+    path
+}
+
+struct Fixture {
+    dir: TempDir,
+    addr: std::net::SocketAddr,
+    daemon: Daemon,
+    serve: tokio::task::JoinHandle<()>,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        Self::with(|_| {}).await
+    }
+
+    async fn with(tweak: impl FnOnce(&mut DaemonConfig)) -> Self {
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let mut config = DaemonConfig::new(TOKEN, &ws);
+        config.pi_bin = fake_pi();
+        config.supervisor.stop_grace = Duration::from_secs(2);
+        tweak(&mut config);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let daemon = Daemon::new(config);
+        let d = daemon.clone();
+        let serve = tokio::spawn(async move {
+            let _ = d.serve(listener).await;
+        });
+        Self {
+            dir,
+            addr,
+            daemon,
+            serve,
+        }
+    }
+
+    fn ws(&self) -> PathBuf {
+        self.dir.path().join("ws")
+    }
+
+    fn url(&self) -> String {
+        format!("ws://{}", self.addr)
+    }
+
+    fn client_config(&self) -> ClientConfig {
+        let mut c = ClientConfig::new(self.url(), TOKEN);
+        c.backoff_min = Duration::from_millis(50);
+        c.backoff_max = Duration::from_millis(200);
+        c.connect_timeout = Duration::from_secs(5);
+        c
+    }
+
+    async fn client(&self) -> (RunnerClient, Receiver<ClientEvent>) {
+        let (client, mut rx) = RunnerClient::connect(self.client_config()).await.unwrap();
+        assert!(matches!(next(&mut rx).await, ClientEvent::Connected { .. }));
+        (client, rx)
+    }
+
+    async fn finish(self) {
+        self.serve.abort();
+        self.daemon.shutdown().await;
+    }
+}
+
+async fn next(rx: &mut Receiver<ClientEvent>) -> ClientEvent {
+    tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("timeout while waiting for a client event")
+        .expect("event channel closed")
+}
+
+/// Collect events until one matches. The matching event is the last item.
+async fn until(
+    rx: &mut Receiver<ClientEvent>,
+    pred: impl Fn(&ClientEvent) -> bool,
+) -> Vec<ClientEvent> {
+    let mut all = Vec::new();
+    loop {
+        let e = next(rx).await;
+        let done = pred(&e);
+        all.push(e);
+        if done {
+            return all;
+        }
+    }
+}
+
+fn event_type(e: &ClientEvent) -> Option<&str> {
+    match e {
+        ClientEvent::SessionEvent { event, .. } => event["type"].as_str(),
+        _ => None,
+    }
+}
+
+fn is_settled(e: &ClientEvent) -> bool {
+    event_type(e) == Some("agent_settled")
+}
+
+fn seqs(events: &[ClientEvent]) -> Vec<u64> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ClientEvent::SessionEvent { seq, .. } => Some(*seq),
+            _ => None,
+        })
+        .collect()
+}
+
+fn states(events: &[ClientEvent]) -> Vec<(SessionStatus, bool)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ClientEvent::SessionState {
+                status,
+                process_alive,
+                ..
+            } => Some((*status, *process_alive)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn git(cwd: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A source repository with one commit on `main`.
+fn source_repo(dir: &Path) -> PathBuf {
+    let p = dir.join("source");
+    std::fs::create_dir_all(&p).unwrap();
+    git(&p, &["init", "-q", "-b", "main"]);
+    std::fs::write(p.join("a.txt"), "a\n").unwrap();
+    git(&p, &["add", "."]);
+    git(&p, &["commit", "-q", "-m", "first"]);
+    p
+}
+
+fn layer(scope: ConfigScope, path: &str, content: Option<&str>) -> LayerFile {
+    LayerFile {
+        scope,
+        path: path.to_owned(),
+        content: content.map(str::to_owned),
+    }
+}
+
+fn prompt(text: &str) -> Value {
+    json!({"type": "prompt", "message": text})
+}
+
+async fn start(client: &RunnerClient, cwd: &Path) -> SessionId {
+    let sid = SessionId::new();
+    client
+        .start_session(
+            sid,
+            StartSession {
+                cwd: cwd.display().to_string(),
+                model: Some("fake-model".into()),
+                ..StartSession::default()
+            },
+        )
+        .await
+        .unwrap();
+    sid
+}
+
+/// The acceptance flow: layers, clone, worktree, session, prompt, events,
+/// resync, UI request, archive.
+#[tokio::test]
+async fn full_flow() {
+    let fx = Fixture::new().await;
+    let (client, mut rx) = fx.client().await;
+    let ws = fx.ws();
+
+    // Write layers. A second message with only one file keeps the other files.
+    client
+        .write_layers(vec![
+            layer(ConfigScope::Global, "AGENTS.md", Some("# global")),
+            layer(ConfigScope::Workspace, "AGENTS.md", Some("# workspace")),
+            layer(ConfigScope::Workspace, "settings.json", Some("{\"a\":1}")),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(ws.join(".agent/AGENTS.md")).unwrap(),
+        "# global"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.join("AGENTS.md")).unwrap(),
+        "# workspace"
+    );
+    // A provider key that is already in auth.json survives a layer update.
+    std::fs::write(
+        ws.join(".agent/auth.json"),
+        r#"{"openai":{"type":"api_key","key":"sk-keep"}}"#,
+    )
+    .unwrap();
+    client
+        .write_layers(vec![layer(
+            ConfigScope::Workspace,
+            "settings.json",
+            Some("{\"a\":2}"),
+        )])
+        .await
+        .unwrap();
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(ws.join(".agent/settings.json")).unwrap()).unwrap();
+    assert_eq!(settings["a"], 2);
+    assert_eq!(
+        std::fs::read_to_string(ws.join(".agent/AGENTS.md")).unwrap(),
+        "# global",
+        "the global layer stays"
+    );
+    let auth: Value =
+        serde_json::from_slice(&std::fs::read(ws.join(".agent/auth.json")).unwrap()).unwrap();
+    assert_eq!(auth["openai"]["key"], "sk-keep");
+    // A delete removes the file and the generated output.
+    client
+        .write_layers(vec![layer(ConfigScope::Workspace, "AGENTS.md", None)])
+        .await
+        .unwrap();
+    assert!(!ws.join("AGENTS.md").exists());
+
+    // Clone a local repository and make a worktree.
+    let source = source_repo(fx.dir.path());
+    let project = ws.join("projects/app");
+    let cloned = client
+        .git(GitOp::Clone {
+            url: source.display().to_string(),
+            path: project.display().to_string(),
+            branch: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        cloned,
+        GitResult::Clone {
+            default_branch: "main".into()
+        }
+    );
+    let wt = ws.join("worktrees/app/fix");
+    client
+        .git(GitOp::WorktreeAdd {
+            repo_path: project.display().to_string(),
+            worktree_path: wt.display().to_string(),
+            branch: "perry/fix".into(),
+            base_branch: "main".into(),
+        })
+        .await
+        .unwrap();
+    let status = client
+        .git(GitOp::Status {
+            worktree_path: wt.display().to_string(),
+            base_branch: "main".into(),
+        })
+        .await
+        .unwrap();
+    match status {
+        GitResult::Status { status } => {
+            assert_eq!(status.branch, "perry/fix");
+            assert_eq!(
+                (status.ahead, status.behind, status.changed_files),
+                (0, 0, 0)
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    // Start a session in the worktree. The index data comes back.
+    let sid = SessionId::new();
+    let started = client
+        .start_session(
+            sid,
+            StartSession {
+                cwd: wt.display().to_string(),
+                model: Some("fake-model".into()),
+                ..StartSession::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(started.pi_session_id.as_deref(), Some("fake"));
+    let file = PathBuf::from(started.pi_session_file.expect("session file"));
+    assert!(file.starts_with(ws.join("sessions")) && file.exists());
+
+    // Prompt and stream events. The seq numbers are 1, 2, 3 ... with no gap.
+    let resp = client.rpc(sid, prompt("hello")).await.unwrap();
+    assert_eq!(resp["success"], true);
+    let events = until(&mut rx, is_settled).await;
+    let all = seqs(&events);
+    assert_eq!(all, (1..=all.len() as u64).collect::<Vec<_>>());
+    assert!(all.len() >= 5);
+    let st = states(&events);
+    assert!(st.contains(&(SessionStatus::Running, true)), "{st:?}");
+    // Wait for the state change to idle (it follows agent_settled).
+    let tail = until(&mut rx, |e| {
+        matches!(
+            e,
+            ClientEvent::SessionState {
+                status: SessionStatus::Idle,
+                ..
+            }
+        )
+    })
+    .await;
+    assert!(!tail.is_empty());
+    let last = *all.last().unwrap();
+
+    // Resync from seq 2: the events 3..=last come back as replay, in order.
+    let outcome = client.resync(sid, 2).await.unwrap();
+    assert_eq!(outcome.status, ResyncStatus::Replayed);
+    assert_eq!(outcome.last_seq, last);
+    let replay = until(
+        &mut rx,
+        |e| matches!(e, ClientEvent::SessionEvent { seq, .. } if *seq == last),
+    )
+    .await;
+    assert_eq!(seqs(&replay), (3..=last).collect::<Vec<_>>());
+    assert!(
+        replay
+            .iter()
+            .all(|e| matches!(e, ClientEvent::SessionEvent { replay: true, .. }))
+    );
+
+    // UI request: the dialog goes to the client, the answer goes to pi.
+    client.rpc(sid, prompt("ui")).await.unwrap();
+    let got = until(&mut rx, |e| matches!(e, ClientEvent::UiRequest { .. })).await;
+    let request_id = match got.last().unwrap() {
+        ClientEvent::UiRequest { request, .. } => request["id"].as_str().unwrap().to_owned(),
+        _ => unreachable!(),
+    };
+    // The state can come before or after the request. Both orders are right.
+    if !states(&got).contains(&(SessionStatus::WaitingUi, true)) {
+        until(&mut rx, |e| {
+            matches!(
+                e,
+                ClientEvent::SessionState {
+                    status: SessionStatus::WaitingUi,
+                    ..
+                }
+            )
+        })
+        .await;
+    }
+    client
+        .ui_response(
+            sid,
+            request_id.clone(),
+            UiResponse {
+                confirmed: Some(true),
+                ..UiResponse::default()
+            },
+        )
+        .await
+        .unwrap();
+    let done = until(&mut rx, is_settled).await;
+    assert!(done.iter().any(|e| matches!(e,
+        ClientEvent::SessionEvent { event, .. } if event.to_string().contains("confirmed:true"))));
+    // A second answer fails: the first answer wins.
+    let again = client
+        .ui_response(
+            sid,
+            request_id,
+            UiResponse {
+                confirmed: Some(false),
+                ..UiResponse::default()
+            },
+        )
+        .await;
+    assert!(
+        matches!(again, Err(ClientError::Remote { ref code, .. }) if code == "ui_request_not_pending")
+    );
+
+    // Archive: stop the process, then remove the worktree. The branch has no
+    // new commits, so it is deleted.
+    client.stop_session(sid).await.unwrap();
+    let stopped = until(&mut rx, |e| {
+        matches!(
+            e,
+            ClientEvent::SessionState {
+                status: SessionStatus::Stopped,
+                ..
+            }
+        )
+    })
+    .await;
+    assert!(
+        stopped
+            .iter()
+            .any(|e| event_type(e) == Some("perry_session_stopped"))
+    );
+    let removed = client
+        .git(GitOp::WorktreeRemove {
+            repo_path: project.display().to_string(),
+            worktree_path: wt.display().to_string(),
+            branch: "perry/fix".into(),
+            base_branch: "main".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(removed, GitResult::WorktreeRemove { branch_kept: false });
+    assert!(!wt.exists());
+    // A second removal is safe.
+    let again = client
+        .git(GitOp::WorktreeRemove {
+            repo_path: project.display().to_string(),
+            worktree_path: wt.display().to_string(),
+            branch: "perry/fix".into(),
+            base_branch: "main".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(again, GitResult::WorktreeRemove { branch_kept: false });
+
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn a_wrong_token_is_rejected() {
+    let fx = Fixture::new().await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(fx.url()).await.unwrap();
+    let hello = ServerToRunner::Hello {
+        token: "wrong".into(),
+        protocol: RUNNER_PROTOCOL_VERSION,
+    };
+    ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    let frame = ws.next().await.unwrap().unwrap();
+    let msg: RunnerToServer = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+    assert!(
+        matches!(msg, RunnerToServer::Error { id: None, ref code, .. } if code == "unauthorized")
+    );
+    // The runner closes the connection.
+    loop {
+        match ws.next().await {
+            None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+            Some(Ok(_)) => {}
+        }
+    }
+    // The client does not connect with a wrong token.
+    let mut config = fx.client_config();
+    config.token = "wrong".into();
+    config.connect_timeout = Duration::from_millis(600);
+    let r = RunnerClient::connect(config).await;
+    assert!(matches!(r, Err(ClientError::NotConnected)));
+    // A request before the hello is rejected as well.
+    let (mut ws, _) = tokio_tungstenite::connect_async(fx.url()).await.unwrap();
+    ws.send(Message::text(
+        serde_json::to_string(&ServerToRunner::Ping { id: RequestId(1) }).unwrap(),
+    ))
+    .await
+    .unwrap();
+    let frame = ws.next().await.unwrap().unwrap();
+    assert!(frame.to_text().unwrap().contains("hello_required"));
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn a_protocol_mismatch_is_rejected() {
+    let fx = Fixture::new().await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(fx.url()).await.unwrap();
+    let hello = ServerToRunner::Hello {
+        token: TOKEN.into(),
+        protocol: RUNNER_PROTOCOL_VERSION + 1,
+    };
+    ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    let frame = ws.next().await.unwrap().unwrap();
+    assert!(frame.to_text().unwrap().contains("protocol_mismatch"));
+    fx.finish().await;
+}
+
+/// Open a raw WebSocket and do the handshake.
+async fn raw(
+    fx: &Fixture,
+) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
+    let (mut ws, _) = tokio_tungstenite::connect_async(fx.url()).await.unwrap();
+    let hello = ServerToRunner::Hello {
+        token: TOKEN.into(),
+        protocol: RUNNER_PROTOCOL_VERSION,
+    };
+    ws.send(Message::text(serde_json::to_string(&hello).unwrap()))
+        .await
+        .unwrap();
+    let msg = raw_next(&mut ws).await;
+    assert!(matches!(msg, RunnerToServer::HelloAck { .. }), "{msg:?}");
+    ws
+}
+
+async fn raw_next(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> RunnerToServer {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("timeout")
+            .expect("closed")
+            .expect("error");
+        if let Message::Text(t) = frame {
+            return serde_json::from_str(t.as_str()).unwrap();
+        }
+    }
+}
+
+async fn raw_send(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    msg: ServerToRunner,
+) {
+    ws.send(Message::text(serde_json::to_string(&msg).unwrap()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_new_connection_replaces_the_old_one() {
+    let fx = Fixture::new().await;
+    let mut first = raw(&fx).await;
+    let mut second = raw(&fx).await;
+    // The first connection ends.
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), first.next())
+            .await
+            .expect("the old connection must close")
+        {
+            None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+            Some(Ok(_)) => {}
+        }
+    }
+    // The second one works.
+    raw_send(&mut second, ServerToRunner::Ping { id: RequestId(7) }).await;
+    assert!(matches!(
+        raw_next(&mut second).await,
+        RunnerToServer::Pong { id: RequestId(7) }
+    ));
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn concurrent_requests_get_their_own_responses() {
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    let source = source_repo(fx.dir.path());
+    let sid = start(&client, fx.dir.path()).await;
+    let mut tasks = Vec::new();
+    for i in 0..20 {
+        let c = client.clone();
+        let source = source.clone();
+        tasks.push(tokio::spawn(async move {
+            match i % 3 {
+                0 => {
+                    c.ping().await.unwrap();
+                }
+                1 => {
+                    let r = c.rpc(sid, json!({"type": "get_state"})).await.unwrap();
+                    assert_eq!(r["command"], "get_state");
+                }
+                _ => {
+                    // A git request that fails: the error must reach this caller.
+                    let r = c
+                        .git(GitOp::Status {
+                            worktree_path: source.join("missing").display().to_string(),
+                            base_branch: "main".into(),
+                        })
+                        .await;
+                    assert!(matches!(r, Err(ClientError::Remote { .. })));
+                }
+            }
+        }));
+    }
+    for t in tasks {
+        t.await.unwrap();
+    }
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn unknown_session_and_bad_input_give_errors() {
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    let r = client.rpc(SessionId::new(), prompt("x")).await;
+    assert!(matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "unknown_session"));
+    let r = client.resync(SessionId::new(), 0).await;
+    assert!(matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "unknown_session"));
+    let r = client
+        .git(GitOp::Init {
+            path: "relative/path".into(),
+            default_branch: "main".into(),
+        })
+        .await;
+    assert!(matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "invalid_input"));
+    let r = client
+        .write_layers(vec![layer(ConfigScope::Global, "../evil", Some("x"))])
+        .await;
+    assert!(matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "layers_failed"));
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn git_errors_do_not_leak_a_token() {
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    let r = client
+        .git(GitOp::Clone {
+            url: "http://user:s3cr3t-token@127.0.0.1:1/x.git".into(),
+            path: fx.ws().join("projects/x").display().to_string(),
+            branch: None,
+        })
+        .await;
+    match r {
+        Err(ClientError::Remote { code, message }) => {
+            assert_eq!(code, "git_failed");
+            assert!(!message.contains("s3cr3t-token"), "{message}");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn a_prompt_for_a_busy_session_is_queued() {
+    let fx = Fixture::new().await;
+    let (client, mut rx) = fx.client().await;
+    let sid = start(&client, fx.dir.path()).await;
+    client.rpc(sid, prompt("long")).await.unwrap();
+    until(&mut rx, |e| event_type(e) == Some("agent_start")).await;
+    // A plain prompt during the run: the runner adds streamingBehavior.
+    let r = client.rpc(sid, prompt("more")).await.unwrap();
+    assert_eq!(r["success"], true, "{r}");
+    assert_eq!(r["data"]["disposition"], "queued");
+    // An explicit steer is kept as it is.
+    let r = client
+        .rpc(
+            sid,
+            json!({"type": "prompt", "message": "s", "streamingBehavior": "steer"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r["success"], true);
+    client.rpc(sid, json!({"type": "abort"})).await.unwrap();
+    until(&mut rx, is_settled).await;
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn a_small_buffer_gives_a_gap() {
+    let fx = Fixture::with(|c| c.supervisor.buffer_capacity = 4).await;
+    let (client, mut rx) = fx.client().await;
+    let sid = start(&client, fx.dir.path()).await;
+    client.rpc(sid, prompt("hello")).await.unwrap();
+    until(&mut rx, is_settled).await;
+    let outcome = client.resync(sid, 0).await.unwrap();
+    assert_eq!(outcome.status, ResyncStatus::Gap);
+    let got = until(&mut rx, |e| matches!(e, ClientEvent::Gap { .. })).await;
+    assert!(
+        matches!(got.last(), Some(ClientEvent::Gap { last_seq, .. }) if *last_seq == outcome.last_seq)
+    );
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+/// The client loses its connection, and the runner makes events meanwhile.
+/// After the reconnect the client gets each event once and in order.
+#[tokio::test]
+async fn reconnect_resyncs_without_loss_or_duplicates() {
+    let fx = Fixture::new().await;
+    let mut config = fx.client_config();
+    config.backoff_min = Duration::from_millis(800);
+    config.backoff_max = Duration::from_millis(800);
+    let (client, mut rx) = RunnerClient::connect(config).await.unwrap();
+    assert!(matches!(next(&mut rx).await, ClientEvent::Connected { .. }));
+    let sid = start(&client, fx.dir.path()).await;
+    client.rpc(sid, prompt("one")).await.unwrap();
+    let first = until(&mut rx, is_settled).await;
+
+    // Another connection takes over. The client sees the disconnect.
+    let mut other = raw(&fx).await;
+    let gone = until(&mut rx, |e| matches!(e, ClientEvent::Disconnected)).await;
+    assert!(!gone.is_empty());
+    // While the client is away, the other connection runs a prompt.
+    raw_send(
+        &mut other,
+        ServerToRunner::Rpc {
+            id: RequestId(1),
+            session_id: sid,
+            command: prompt("two"),
+        },
+    )
+    .await;
+    loop {
+        if let RunnerToServer::SessionEvent { event, .. } = raw_next(&mut other).await
+            && event["type"] == "agent_settled"
+        {
+            break;
+        }
+    }
+    drop(other);
+
+    // The client reconnects, resyncs and gets the missed events.
+    let second = until(&mut rx, |e| {
+        is_settled(e) && matches!(e, ClientEvent::SessionEvent { replay: true, .. })
+    })
+    .await;
+    let first_seqs = seqs(&first);
+    let second_seqs = seqs(&second);
+    let start_second = *first_seqs.last().unwrap() + 1;
+    assert_eq!(
+        second_seqs,
+        (start_second..start_second + second_seqs.len() as u64).collect::<Vec<_>>(),
+        "no loss and no duplicate"
+    );
+    assert!(
+        second
+            .iter()
+            .any(|e| matches!(e, ClientEvent::Connected { .. }))
+    );
+
+    // Requests work again.
+    client.ping().await.unwrap();
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+/// A dialog that waits for an answer is sent again after a reconnect.
+#[tokio::test]
+async fn pending_ui_request_comes_again_after_a_reconnect() {
+    let fx = Fixture::new().await;
+    let (client, mut rx) = fx.client().await;
+    let sid = start(&client, fx.dir.path()).await;
+    client.rpc(sid, prompt("ui")).await.unwrap();
+    until(&mut rx, |e| matches!(e, ClientEvent::UiRequest { .. })).await;
+
+    // A raw connection takes over. It gets the pending request and the state.
+    let mut other = raw(&fx).await;
+    let mut got_request = false;
+    let mut got_state = false;
+    while !(got_request && got_state) {
+        match raw_next(&mut other).await {
+            RunnerToServer::UiRequest { session_id, .. } => {
+                assert_eq!(session_id, sid);
+                got_request = true;
+            }
+            RunnerToServer::SessionState { status, .. } => {
+                assert_eq!(status, SessionStatus::WaitingUi);
+                got_state = true;
+            }
+            _ => {}
+        }
+    }
+    drop(other);
+    // The client comes back and gets it as well.
+    let again = until(&mut rx, |e| matches!(e, ClientEvent::UiRequest { .. })).await;
+    assert!(!again.is_empty());
+    client
+        .ui_response(
+            sid,
+            match again.last().unwrap() {
+                ClientEvent::UiRequest { request, .. } => {
+                    request["id"].as_str().unwrap().to_owned()
+                }
+                _ => unreachable!(),
+            },
+            UiResponse {
+                cancelled: Some(true),
+                ..UiResponse::default()
+            },
+        )
+        .await
+        .unwrap();
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn a_session_survives_the_connection_and_resumes_after_stop() {
+    let fx = Fixture::new().await;
+    let (client, mut rx) = fx.client().await;
+    let sid = start(&client, fx.dir.path()).await;
+    client.rpc(sid, prompt("one")).await.unwrap();
+    until(&mut rx, is_settled).await;
+    client.stop_session(sid).await.unwrap();
+    // start_session for a known session resumes it and keeps the seq numbers.
+    let again = client
+        .start_session(
+            sid,
+            StartSession {
+                cwd: fx.dir.path().display().to_string(),
+                ..StartSession::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(again.pi_session_id.as_deref(), Some("fake"));
+    client.rpc(sid, prompt("two")).await.unwrap();
+    let more = until(&mut rx, |e| {
+        is_settled(e) && client.last_seq(sid).unwrap_or(0) > 10
+    })
+    .await;
+    assert!(!seqs(&more).is_empty());
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn healthz_answers_with_plain_http() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let fx = Fixture::new().await;
+    let mut stream = tokio::net::TcpStream::connect(fx.addr).await.unwrap();
+    stream
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut text = String::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut text))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(text.starts_with("HTTP/1.1 200 OK"), "{text}");
+    assert!(text.ends_with("ok\n"));
+    // A WebSocket client still works on the same port.
+    let (client, _rx) = fx.client().await;
+    client.ping().await.unwrap();
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+/// A pi process that exits on its own gives the state `error`, also for a
+/// connection that opens after the exit.
+#[tokio::test]
+async fn a_crashed_session_is_an_error_for_a_later_connection() {
+    let fx = Fixture::new().await;
+    let mut first = raw(&fx).await;
+    let sid = SessionId::new();
+    raw_send(
+        &mut first,
+        ServerToRunner::StartSession {
+            id: RequestId(1),
+            session_id: sid,
+            cwd: fx.dir.path().display().to_string(),
+            pi_session_file: None,
+            model: None,
+            env: Default::default(),
+        },
+    )
+    .await;
+    loop {
+        if matches!(
+            raw_next(&mut first).await,
+            RunnerToServer::SessionStarted { .. }
+        ) {
+            break;
+        }
+    }
+    raw_send(
+        &mut first,
+        ServerToRunner::Rpc {
+            id: RequestId(2),
+            session_id: sid,
+            command: prompt("exit"),
+        },
+    )
+    .await;
+    loop {
+        if let RunnerToServer::SessionState { status, .. } = raw_next(&mut first).await
+            && status == SessionStatus::Error
+        {
+            break;
+        }
+    }
+    // A new connection learns the state from the supervisor.
+    let mut second = raw(&fx).await;
+    loop {
+        if let RunnerToServer::SessionState {
+            status,
+            process_alive,
+            ..
+        } = raw_next(&mut second).await
+        {
+            assert_eq!(status, SessionStatus::Error);
+            assert!(!process_alive);
+            break;
+        }
+    }
+    fx.finish().await;
+}

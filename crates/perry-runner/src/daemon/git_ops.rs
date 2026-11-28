@@ -1,0 +1,185 @@
+//! Git operations (`git` messages). They run through `perry-git`.
+//!
+//! Git error text can contain a clone URL with a token. [`redact`] removes the
+//! user info and the query of every URL in a text. The runner never logs the
+//! URL of a clone.
+
+use std::path::Path;
+
+use perry_git::Git;
+use perry_protocol::runner::{GitOp, GitResult, WorktreeStatus};
+
+use super::OpError;
+
+/// Replace the user info and the query of each URL in `text`.
+///
+/// `https://user:token@host/path?x=1` becomes `https://***@host/path?***`.
+pub fn redact(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut first = true;
+    for word in text.split(' ') {
+        if !first {
+            out.push(' ');
+        }
+        first = false;
+        match word.find("://") {
+            Some(scheme_end) => {
+                let (scheme, rest) = word.split_at(scheme_end + 3);
+                let rest = rest
+                    .split_once('?')
+                    .map_or_else(|| rest.to_owned(), |(before, _)| format!("{before}?***"));
+                // User info ends at the last `@` before the first `/`.
+                let authority_end = rest.find('/').unwrap_or(rest.len());
+                let rest = match rest[..authority_end].rfind('@') {
+                    Some(at) => format!("***{}", &rest[at..]),
+                    None => rest,
+                };
+                out.push_str(scheme);
+                out.push_str(&rest);
+            }
+            None => out.push_str(word),
+        }
+    }
+    out
+}
+
+fn git_error(e: perry_git::Error) -> OpError {
+    let code = match &e {
+        perry_git::Error::InvalidInput(_) => "invalid_input",
+        _ => "git_failed",
+    };
+    // Log the kind only. The text can hold a URL.
+    tracing::warn!(code, "git operation failed");
+    OpError::new(code, redact(&e.to_string()))
+}
+
+fn absolute(path: &str, what: &str) -> Result<std::path::PathBuf, OpError> {
+    let p = Path::new(path);
+    if p.is_absolute() {
+        Ok(p.to_owned())
+    } else {
+        Err(OpError::new(
+            "invalid_input",
+            format!("{what} must be an absolute path"),
+        ))
+    }
+}
+
+/// Run one git operation.
+pub async fn run(git: &Git, op: GitOp) -> Result<GitResult, OpError> {
+    match op {
+        GitOp::Clone { url, path, branch } => {
+            let dest = absolute(&path, "path")?;
+            tracing::info!(path = %dest.display(), "git clone");
+            git.clone_branch(&url, &dest, branch.as_deref())
+                .await
+                .map_err(git_error)?;
+            let default_branch = git
+                .current_branch(&dest)
+                .await
+                .map_err(git_error)?
+                .unwrap_or_default();
+            Ok(GitResult::Clone { default_branch })
+        }
+        GitOp::Init {
+            path,
+            default_branch,
+        } => {
+            let dest = absolute(&path, "path")?;
+            tracing::info!(path = %dest.display(), "git init");
+            git.init_project(&dest, Some(&default_branch))
+                .await
+                .map_err(git_error)?;
+            Ok(GitResult::Init)
+        }
+        GitOp::WorktreeAdd {
+            repo_path,
+            worktree_path,
+            branch,
+            base_branch,
+        } => {
+            let repo = absolute(&repo_path, "repo_path")?;
+            let wt = absolute(&worktree_path, "worktree_path")?;
+            tracing::info!(path = %wt.display(), "git worktree add");
+            git.add_worktree(&repo, &wt, &branch, &base_branch)
+                .await
+                .map_err(git_error)?;
+            Ok(GitResult::WorktreeAdd)
+        }
+        GitOp::WorktreeRemove {
+            repo_path,
+            worktree_path,
+            branch,
+            base_branch,
+        } => {
+            let repo = absolute(&repo_path, "repo_path")?;
+            let wt = absolute(&worktree_path, "worktree_path")?;
+            tracing::info!(path = %wt.display(), "git worktree remove");
+            let first = git
+                .remove_worktree(&repo, &wt, &branch, &base_branch, false)
+                .await;
+            let outcome = match first {
+                Ok(o) => o,
+                Err(e) => {
+                    // The call can fail after git removed the worktree (for example
+                    // when the branch update fails). A second call is safe and
+                    // finishes the job. Do not retry when the worktree still exists:
+                    // then the first step failed (for example a dirty worktree).
+                    if tokio::fs::try_exists(&wt).await.unwrap_or(true) {
+                        return Err(git_error(e));
+                    }
+                    tracing::info!("worktree is gone after an error, calling remove again");
+                    git.remove_worktree(&repo, &wt, &branch, &base_branch, false)
+                        .await
+                        .map_err(git_error)?
+                }
+            };
+            Ok(GitResult::WorktreeRemove {
+                branch_kept: outcome.branch == perry_git::BranchOutcome::KeptUnmerged,
+            })
+        }
+        GitOp::Status {
+            worktree_path,
+            base_branch,
+        } => {
+            let wt = absolute(&worktree_path, "worktree_path")?;
+            let s = git
+                .worktree_status(&wt, &base_branch)
+                .await
+                .map_err(git_error)?;
+            let clamp = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+            Ok(GitResult::Status {
+                status: WorktreeStatus {
+                    branch: s.branch.unwrap_or_else(|| "HEAD".to_owned()),
+                    ahead: clamp(s.ahead),
+                    behind: clamp(s.behind),
+                    changed_files: u32::try_from(s.changed_files).unwrap_or(u32::MAX),
+                },
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_removes_user_info_and_query() {
+        assert_eq!(
+            redact("fatal: unable to access 'https://user:tok3n@example.com/a/b.git/': denied"),
+            "fatal: unable to access 'https://***@example.com/a/b.git/': denied"
+        );
+        assert_eq!(
+            redact("https://example.com/a?token=abc and more"),
+            "https://example.com/a?*** and more"
+        );
+        assert_eq!(
+            redact("ssh://git@host/x"),
+            "ssh://***@host/x",
+            "user info of ssh URLs is removed too"
+        );
+        assert_eq!(redact("no url here"), "no url here");
+        assert_eq!(redact("https://example.com/a"), "https://example.com/a");
+    }
+}

@@ -5,17 +5,24 @@
 //! - [`SessionSupervisor`] owns one process per session, the idle timeout
 //!   and the per-session [`EventBuffer`].
 //!
+//! - [`Daemon`] serves the runner protocol over WebSocket (module `daemon`).
+//! - Module `client` (feature `client`) has the server-side `RunnerClient`.
+//!
 //! Event payloads are raw `serde_json::Value`.
 
 pub mod backend;
 pub mod buffer;
+#[cfg(feature = "client")]
+pub mod client;
 pub mod commands;
+pub mod daemon;
 pub mod error;
 pub mod pi;
 pub mod supervisor;
 
 pub use backend::{AgentBackend, AgentSession, EventStream, SessionConfig};
 pub use buffer::{EventBuffer, SeqEvent};
+pub use daemon::{Daemon, DaemonConfig};
 pub use error::{Error, Gap, Result};
 pub use pi::{PiBackend, PiSession};
 pub use supervisor::{

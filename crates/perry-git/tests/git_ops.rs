@@ -432,3 +432,68 @@ async fn create_worktree_with_relative_dir_uses_caller_path() {
     assert!(out.worktree_removed);
     std::fs::remove_dir_all(rel).ok();
 }
+
+#[tokio::test]
+async fn clone_branch_and_current_branch() {
+    let env = Env::new();
+    let src = env.project().await;
+    env.sh(&src, &["branch", "dev"]).await;
+    let dest = env.path("clone-dev");
+    env.git
+        .clone_branch(src.to_str().unwrap(), &dest, Some("dev"))
+        .await
+        .unwrap();
+    assert_eq!(
+        env.git.current_branch(&dest).await.unwrap().as_deref(),
+        Some("dev")
+    );
+    let default = env.path("clone-default");
+    env.git
+        .clone_branch(src.to_str().unwrap(), &default, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        env.git.current_branch(&default).await.unwrap().as_deref(),
+        Some("main")
+    );
+}
+
+#[tokio::test]
+async fn current_branch_of_empty_repository_is_the_unborn_branch() {
+    let env = Env::new();
+    let p = env.path("empty");
+    env.git.init_project(&p, Some("trunk")).await.unwrap();
+    assert_eq!(
+        env.git.current_branch(&p).await.unwrap().as_deref(),
+        Some("trunk")
+    );
+}
+
+#[tokio::test]
+async fn add_worktree_uses_the_given_path_and_branch() {
+    let env = Env::new();
+    let p = env.project().await;
+    let wt = env.path("wts/app/fix");
+    env.git
+        .add_worktree(&p, &wt, "perry/fix", "main")
+        .await
+        .unwrap();
+    assert!(wt.join("a.txt").exists());
+    assert_eq!(
+        env.git.current_branch(&wt).await.unwrap().as_deref(),
+        Some("perry/fix")
+    );
+    // A second call with the same path fails and changes nothing.
+    assert!(
+        env.git
+            .add_worktree(&p, &wt, "perry/other", "main")
+            .await
+            .is_err()
+    );
+    assert!(
+        env.git
+            .add_worktree(&p, &env.path("x"), "-bad", "main")
+            .await
+            .is_err()
+    );
+}

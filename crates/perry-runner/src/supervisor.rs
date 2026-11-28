@@ -50,6 +50,11 @@ pub struct SupervisorConfig {
     pub buffer_capacity: usize,
     /// Wait time for each step of the shutdown (stdin close, SIGTERM). Default 5 seconds.
     pub stop_grace: Duration,
+    /// Stop a process that sent no event for this long, also when it is busy or has a
+    /// command in flight. This catches a stuck process that never sends `agent_settled`.
+    /// A process that waits for a dialog answer is not stopped. `None` turns the limit off.
+    /// Default 2 hours.
+    pub hard_idle_timeout: Option<Duration>,
 }
 
 impl Default for SupervisorConfig {
@@ -59,6 +64,7 @@ impl Default for SupervisorConfig {
             idle_check_interval: Duration::from_secs(15),
             buffer_capacity: 10_000,
             stop_grace: Duration::from_secs(5),
+            hard_idle_timeout: Some(Duration::from_secs(2 * 60 * 60)),
         }
     }
 }
@@ -76,6 +82,11 @@ pub struct SessionStatus {
     pub last_seq: u64,
     /// The pi session file, when known. A restart resumes it.
     pub session_file: Option<PathBuf>,
+    /// The pi session id (`sessionId` of `get_state`), when known.
+    pub pi_session_id: Option<String>,
+    /// The last process stop was not asked for (the process exited on its own).
+    /// It is false while a process runs.
+    pub crashed: bool,
 }
 
 const DIALOG_METHODS: [&str; 4] = ["select", "confirm", "input", "editor"];
@@ -100,13 +111,19 @@ struct Shared {
     pending_ui: BTreeMap<String, PendingUi>,
     inflight: usize,
     last_activity: Instant,
+    /// Time of the last event from the process.
+    last_event: Instant,
     session_file: Option<PathBuf>,
+    pi_session_id: Option<String>,
+    /// The last process stop had the reason `exited`.
+    crashed: bool,
 }
 
 impl Shared {
     fn publish(&mut self, event: Value) {
         let now = Instant::now();
         self.last_activity = now;
+        self.last_event = now;
         match event.get("type").and_then(Value::as_str) {
             Some("agent_start") => self.busy = true,
             Some("agent_settled") => self.busy = false,
@@ -139,6 +156,11 @@ impl Shared {
     fn waiting_ui(&self) -> bool {
         let now = Instant::now();
         self.pending_ui.values().any(|p| p.live(now))
+    }
+
+    /// True when the process sent no event for `limit`, and no dialog waits.
+    fn is_stuck(&self, limit: Duration) -> bool {
+        !self.waiting_ui() && self.last_event.elapsed() >= limit
     }
 
     fn is_idle(&self, timeout: Duration) -> bool {
@@ -245,7 +267,10 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             pending_ui: BTreeMap::new(),
             inflight: 0,
             last_activity: Instant::now(),
+            last_event: Instant::now(),
             session_file: config.session_file.clone(),
+            pi_session_id: None,
+            crashed: false,
         }));
         let entry = Arc::new(Entry {
             id: id.clone(),
@@ -283,6 +308,8 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             let mut shared = entry.shared.lock().expect("shared lock");
             shared.busy = false;
             shared.last_activity = Instant::now();
+            shared.last_event = Instant::now();
+            shared.crashed = false;
         }
         let pump = {
             let shared = entry.shared.clone();
@@ -300,6 +327,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
                 let mut shared = shared.lock().expect("shared lock");
                 shared.busy = false;
                 shared.pending_ui.clear();
+                shared.crashed = reason == StopReason::Exited;
                 shared.publish(json!({
                     "type": SESSION_STOPPED_EVENT,
                     "reason": reason.as_str(),
@@ -486,6 +514,8 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             waiting_ui: shared.waiting_ui(),
             last_seq: shared.buffer.last_seq(),
             session_file: shared.session_file.clone(),
+            pi_session_id: shared.pi_session_id.clone(),
+            crashed: !running && shared.crashed,
         })
     }
 
@@ -565,12 +595,20 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             if live.exited.load(Ordering::Acquire) {
                 continue;
             }
-            let idle = entry
-                .shared
-                .lock()
-                .expect("shared lock")
-                .is_idle(self.inner.config.idle_timeout);
-            if idle {
+            let (idle, stuck) = {
+                let shared = entry.shared.lock().expect("shared lock");
+                (
+                    shared.is_idle(self.inner.config.idle_timeout),
+                    self.inner
+                        .config
+                        .hard_idle_timeout
+                        .is_some_and(|limit| shared.is_stuck(limit)),
+                )
+            };
+            if stuck && !idle {
+                tracing::warn!(session = %entry.id, "stopping a process that sent no event for the hard idle limit");
+                self.stop_locked(&mut slot, StopReason::Idle).await;
+            } else if idle {
                 tracing::info!(session = %entry.id, "stopping idle agent process");
                 self.stop_locked(&mut slot, StopReason::Idle).await;
             }
@@ -590,6 +628,13 @@ async fn idle_monitor<B: AgentBackend>(inner: Weak<Inner<B>>, interval: Duration
 }
 
 fn record_session_file(shared: &Mutex<Shared>, config: &Mutex<SessionConfig>, response: &Value) {
+    if let Some(id) = response
+        .pointer("/data/sessionId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        shared.lock().expect("shared lock").pi_session_id = Some(id.to_owned());
+    }
     let Some(file) = response
         .pointer("/data/sessionFile")
         .and_then(Value::as_str)

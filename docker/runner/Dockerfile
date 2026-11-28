@@ -17,7 +17,7 @@ COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
-    cargo build --locked --release -p perry-runner \
+    cargo build --locked --release -p perry-runner --features client \
     && install -D target/release/perry-runner /out/perry-runner
 
 # ---- Runtime stage ----
@@ -49,10 +49,12 @@ COPY --from=build /out/perry-runner /usr/local/bin/perry-runner
 COPY docker/runner/entrypoint.sh /usr/local/bin/perry-entrypoint
 RUN chmod 0755 /usr/local/bin/perry-entrypoint
 
-# PERRY_RUNNER_STUB=1 runs `sleep infinity` in place of perry-runner.
-# Remove this default when the runner daemon exists (WI-012).
+# The runner daemon needs PERRY_RUNNER_TOKEN at run time. The server sets it
+# when it creates the container (WI-013). PERRY_RUNNER_STUB=1 runs
+# `sleep infinity` in place of the daemon. Use it only to debug the image.
 ENV PI_CODING_AGENT_DIR=/ws/.agent \
-    PERRY_RUNNER_STUB=1
+    PERRY_WS_ROOT=/ws \
+    PERRY_RUNNER_LISTEN=0.0.0.0:7070
 
 VOLUME ["/ws", "/var/lib/docker"]
 WORKDIR /ws
