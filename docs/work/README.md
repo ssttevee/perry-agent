@@ -58,3 +58,4 @@ These come from the follow-ups of done items. The orchestrator makes them work i
 - Protocol: `remove_session`, `last_seq` on `session_started`, a runner epoch (after a runner restart `seq` starts at 1 again and clients with a higher `seq` drop new events), and a gap message to subscribers (WI-021). The runner epoch is important for correct clients.
 - Pi: check the `get_entries` answer shape against a real pi 1.7.0 (WI-010, WI-021).
 - API and UI: worktree status (ahead, behind, changed files) through the API; a model list endpoint; sender names on user messages; prompt images; selectable tool output; clickable links; Escape and focus order in dialogs (WI-015).
+- Runtime: an `ActivityGuard` for running sessions, so that the idle stop does not stop a runner during a quiet long tool call (idle stop is off by default); one shared lifecycle lock for `WorkspaceRuntime` and the pool; barrier tests for the delete race (WI-023).

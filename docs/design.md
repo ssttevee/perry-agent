@@ -175,7 +175,7 @@ The server can expose a port of a workspace service through its port proxy (WI-0
 - The Perry session cookie never goes to a proxy host. The main origin issues a single-use grant (`GET /api/v1/proxy/authorize`). The proxy host exchanges the grant for a host-only proxy cookie. A per-browser nonce cookie stops login CSRF.
 - Each request checks the proxy session, the host, the workspace and the `View` right of the user.
 - The proxy does not start a stopped workspace. It answers 503.
-- Deployment needs a wildcard DNS name and a wildcard TLS certificate for the proxy base domain. The proxy base domain must not be a parent of the main host. The `[proxy]` config section sets `base_domain`; without it, the proxy is off.
+- Deployment needs a wildcard DNS name and a wildcard TLS certificate for the proxy base domain. The proxy base domain must not be a parent of the main host. The `[proxy]` config section sets `base_domain` (see `docs/perry-server.example.toml`); without it, the proxy is off.
 - Dev servers that check the `Host` header (for example Vite `allowedHosts`) need the public proxy host name in their config.
 
 ### 8.4 Hardening path (later)
@@ -315,7 +315,7 @@ Verified with pi 1.7.0 (WI-005):
 
 ## 14. API outline
 
-All REST paths start with `/api/v1`. The exact types live in `perry-protocol`. The crate README (`crates/perry-protocol/README.md`) is the reference for the wire format. If this section and the README do not agree, the README is correct.
+All REST paths start with `/api/v1`. The exact types live in `perry-protocol`. Config and secret writes return the header `x-perry-sync: ok|pending` (section 10). The crate README (`crates/perry-protocol/README.md`) is the reference for the wire format. If this section and the README do not agree, the README is correct.
 
 Common shapes:
 
@@ -359,6 +359,8 @@ GET             /workspaces/{ws}/config/files
 GET|PUT|DELETE  /workspaces/{ws}/config/files/{path}
 GET             /workspaces/{ws}/secrets            names only, never values
 GET|PUT|DELETE  /workspaces/{ws}/secrets/{name}
+
+GET  /proxy/authorize?host=…           issues a single-use grant for a proxy host (section 8.3)
 
 GET  /ws                               client WebSocket
 ```

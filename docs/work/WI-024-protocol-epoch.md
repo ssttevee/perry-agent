@@ -18,6 +18,11 @@ Make the event stream correct across runner restarts and fill the small protocol
 - A `gap` message to WebSocket subscribers when the server drops events for a slow or lagged subscriber.
 - Resend pending UI requests to a client after it reconnects or subscribes.
 
+## Notes from earlier items
+
+- WI-022 changes `crates/perry-client-core` in parallel (settings REST calls). Keep client core changes in the connection actor, the session view model and resync code, and keep them small, so the merge stays easy.
+- WI-023: `perry_runner::client::RunnerClient::generation()` counts connections. The pool gates work on the push of the current connection. A runner epoch is a different thing: it changes when the runner process (and so the event `seq`) starts again.
+
 ## Acceptance criteria
 
 - Tests: a runner restart during a live session gives a new epoch, and the client reloads and shows the new events; an archived session is removed from the runner; a lagged subscriber gets a `gap` and resyncs; a reconnecting client gets the open UI request.

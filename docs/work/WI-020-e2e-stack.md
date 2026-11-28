@@ -20,6 +20,9 @@ Give a `docker compose` stack for a home lab: perry-server, Authelia (file users
 - WI-011: rate limit `/api/v1/auth/login` at the reverse proxy (see `docs/authelia.md`).
 - WI-014: test that the client resyncs and shows the pending UI requests after a server restart.
 - WI-019: the stack needs wildcard DNS and a wildcard TLS certificate for the proxy base domain, for example `*.apps.lab.example`. Test one proxied dev server through the stack.
+- WI-021 and WI-023: run the server with `docs/perry-server.example.toml` as a base. `[proxy]` needs a resolver for Docker (`DockerResolver`) when `base_domain` is set.
+- WI-023: test the `[proxy]` section through the real binary in the stack. No test did this yet.
+- Add a server image (`docker/server/Dockerfile`), so that the server runs on `perry-net` and can reach `perry-ws-<id>` (WI-013 note). The server needs the Docker socket of the host to manage runner containers.
 
 ## Acceptance criteria
 
