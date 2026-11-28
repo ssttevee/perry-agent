@@ -2,7 +2,7 @@
 # fetch or build Zed. The pinned toolchain is in `rust-toolchain.toml`.
 [workspace]
 resolver = "3"
-members = ["perry-ui", "desktop"]
+members = ["perry-ui", "desktop", "fixture"]
 
 [workspace.package]
 version = "0.1.0"

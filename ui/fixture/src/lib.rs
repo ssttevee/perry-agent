@@ -1,0 +1,707 @@
+//! A fake Perry server. It has the REST routes and the client WebSocket that the desktop app
+//! uses, with deterministic data and a scripted agent. It needs no pi, no keys and no network
+//! other than 127.0.0.1.
+//!
+//! The scripted agent answers each prompt with a streamed markdown reply. A prompt with the
+//! word `tool` also runs a fake tool call. A prompt with the word `ask` also sends an extension
+//! UI `confirm` request and waits for the answer. An abort ends the turn.
+//!
+//! Both servers of the CLI use the same IDs on purpose: the client must keep them apart.
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post};
+use perry_protocol::client_ws::{ClientMsg, ResyncStatus, ServerMsg};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{broadcast, oneshot};
+
+/// The token that the sign-in flow hands out.
+pub const TOKEN: &str = "fixture-token";
+const RING: usize = 500;
+
+fn id(n: u64) -> String {
+    format!("0190b000-0000-7000-8000-{n:012}")
+}
+
+fn clock() -> f64 {
+    static T: AtomicU64 = AtomicU64::new(1_800_000_000_000);
+    T.fetch_add(1000, Ordering::SeqCst) as f64
+}
+
+#[derive(Default)]
+struct State_ {
+    workspaces: Vec<Value>,
+    projects: Vec<Value>,
+    sessions: Vec<Value>,
+    entries: HashMap<String, Vec<Value>>,
+    events: HashMap<String, Vec<(u64, Value)>>,
+    aborted: HashSet<String>,
+    pending: HashMap<String, oneshot::Sender<Value>>,
+    next: u64,
+    prompts: Vec<(String, String)>,
+}
+
+struct Shared {
+    name: String,
+    state: Mutex<State_>,
+    tx: broadcast::Sender<ServerMsg>,
+}
+
+type St = State<Arc<Shared>>;
+
+pub struct FixtureServer {
+    pub addr: SocketAddr,
+    shared: Arc<Shared>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FixtureServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn session_json(n: u64, project: u64, title: &str, status: &str, activity: &str) -> Value {
+    json!({"id": id(n), "workspace_id": id(1), "project_id": id(project), "pi_session_id": null,
+           "title": title, "cwd": "/ws/projects/app", "worktree": null, "model": "fixture-model",
+           "status": status, "trigger": "manual", "schedule_run_id": null, "created_by": null,
+           "created_at": "2026-01-01T00:00:00Z", "last_activity_at": activity, "archived_at": null,
+           "cost_usd": 0.0123, "tokens_in": 1200, "tokens_out": 340})
+}
+
+fn user_entry(text: &str) -> Value {
+    json!({"type": "message", "message": {"role": "user", "content": text, "timestamp": clock()}})
+}
+
+fn assistant_entry(text: &str) -> Value {
+    json!({"type": "message", "message": assistant_message(text)})
+}
+
+fn assistant_message(text: &str) -> Value {
+    json!({"role": "assistant", "content": [{"type": "text", "text": text}],
+           "model": "fixture-model", "stopReason": "stop", "timestamp": clock()})
+}
+
+const REPLY: &str = "Here is a short plan.\n\n## Steps\n\n- Read the **config** file\n- Run `cargo test`\n- Fix the failing case\n\n```rust\nfn main() {\n    println!(\"hello from the fixture\");\n}\n```\n\nSee [the docs](https://example.invalid/docs) for more. 日本語 and 😀 work too.";
+
+impl FixtureServer {
+    /// Start a server on 127.0.0.1. Port 0 picks a free port.
+    pub async fn start(name: &str, port: u16) -> Self {
+        let (tx, _) = broadcast::channel(1024);
+        let mut st = State_ {
+            next: 100,
+            ..Default::default()
+        };
+        st.workspaces = vec![
+            json!({"id": id(1), "slug": "demo", "name": format!("{name} workspace"),
+            "owner_id": id(900), "runner_state": "running", "runner_image": null,
+            "created_at": "2026-01-01T00:00:00Z", "archived_at": null, "my_role": "owner"}),
+        ];
+        let project = |n: u64, slug: &str| {
+            json!({"id": id(n), "workspace_id": id(1), "slug": slug, "name": slug, "git_url": null,
+                   "default_branch": "main", "path": format!("/ws/projects/{slug}"),
+                   "created_at": "2026-01-01T00:00:00Z", "archived_at": null})
+        };
+        st.projects = vec![project(1, "app"), project(2, "docs")];
+        st.sessions = vec![
+            session_json(10, 1, "Fix the build", "idle", "2026-03-01T10:00:00Z"),
+            session_json(11, 1, "Long session", "idle", "2026-03-02T10:00:00Z"),
+            session_json(12, 2, "Write the guide", "idle", "2026-03-03T10:00:00Z"),
+        ];
+        st.entries.insert(
+            id(10),
+            vec![
+                user_entry("The build fails. Please look."),
+                assistant_entry(REPLY),
+            ],
+        );
+        let mut long = Vec::new();
+        for i in 0..400 {
+            long.push(user_entry(&format!("Question {i}")));
+            long.push(assistant_entry(&format!(
+                "Answer {i}. This text is a bit longer, so that the row has more than one line when the window is narrow. `code {i}`"
+            )));
+        }
+        st.entries.insert(id(11), long);
+        let shared = Arc::new(Shared {
+            name: name.to_owned(),
+            state: Mutex::new(st),
+            tx,
+        });
+        let app = Router::new()
+            .route(
+                "/api/v1/version",
+                get(|| async {
+                    axum::Json(json!({"service": "perry", "version": "0.1.0", "protocol": 1}))
+                }),
+            )
+            .route("/api/v1/workspaces", get(workspaces))
+            .route("/api/v1/workspaces/{ws}/projects", get(projects))
+            .route("/api/v1/workspaces/{ws}/sessions", get(sessions))
+            .route("/api/v1/projects/{p}/sessions", post(create_session))
+            .route("/api/v1/sessions/{s}/entries", get(entries))
+            .route("/api/v1/sessions/{s}/prompt", post(prompt))
+            .route("/api/v1/sessions/{s}/ui-response", post(ui_response))
+            .route("/api/v1/sessions/{s}/abort", post(abort))
+            .route("/api/v1/sessions/{s}/model", post(set_model))
+            .route("/api/v1/sessions/{s}", patch(update_session))
+            .route("/api/v1/auth/login", get(login))
+            .route("/api/v1/auth/token", post(token))
+            .route("/api/v1/ws", get(ws_handler))
+            .with_state(shared.clone());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .expect("cannot listen");
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        FixtureServer { addr, shared, task }
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// The prompts that the server got: `(session ID, text)`.
+    pub fn prompts(&self) -> Vec<(String, String)> {
+        self.shared.state.lock().unwrap().prompts.clone()
+    }
+
+    /// The ID of a fixture session by its number (10, 11 or 12).
+    pub fn session_id(n: u64) -> String {
+        id(n)
+    }
+}
+
+fn authorized(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        == Some(format!("Bearer {TOKEN}").as_str())
+}
+
+macro_rules! auth {
+    ($headers:expr) => {
+        if !authorized(&$headers) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                r#"{"code":"unauthorized","message":"sign in first"}"#,
+            )
+                .into_response();
+        }
+    };
+}
+
+fn not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        r#"{"code":"not_found","message":"no such session"}"#,
+    )
+        .into_response()
+}
+
+fn list(items: Vec<Value>) -> Response {
+    axum::Json(json!({ "items": items })).into_response()
+}
+
+async fn workspaces(State(sh): St, h: HeaderMap) -> Response {
+    auth!(h);
+    list(sh.state.lock().unwrap().workspaces.clone())
+}
+
+async fn projects(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Response {
+    auth!(h);
+    let items = sh
+        .state
+        .lock()
+        .unwrap()
+        .projects
+        .iter()
+        .filter(|p| p["workspace_id"] == ws.as_str())
+        .cloned()
+        .collect();
+    list(items)
+}
+
+async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Response {
+    auth!(h);
+    let items = sh
+        .state
+        .lock()
+        .unwrap()
+        .sessions
+        .iter()
+        .filter(|p| p["workspace_id"] == ws.as_str())
+        .cloned()
+        .collect();
+    list(items)
+}
+
+async fn entries(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {
+    auth!(h);
+    let st = sh.state.lock().unwrap();
+    let entries = st.entries.get(&s).cloned().unwrap_or_default();
+    axum::Json(json!({"entries": entries, "cursor": "c"})).into_response()
+}
+
+fn publish_session(sh: &Shared, session: &Value) {
+    if let Ok(session) = serde_json::from_value(session.clone()) {
+        let _ = sh.tx.send(ServerMsg::SessionUpdated { session });
+    }
+}
+
+fn set_status(sh: &Shared, sid: &str, status: &str) {
+    let updated = {
+        let mut st = sh.state.lock().unwrap();
+        st.sessions.iter_mut().find(|x| x["id"] == sid).map(|s| {
+            s["status"] = json!(status);
+            s.clone()
+        })
+    };
+    if let Some(s) = updated {
+        publish_session(sh, &s);
+    }
+}
+
+fn emit(sh: &Shared, sid: &str, event: Value) {
+    let seq = {
+        let mut st = sh.state.lock().unwrap();
+        let log = st.events.entry(sid.to_owned()).or_default();
+        let seq = log.last().map_or(1, |(s, _)| s + 1);
+        log.push((seq, event.clone()));
+        if log.len() > RING {
+            log.remove(0);
+        }
+        seq
+    };
+    if let Ok(session_id) = sid.parse() {
+        let _ = sh.tx.send(ServerMsg::SessionEvent {
+            session_id,
+            seq,
+            event,
+        });
+    }
+}
+
+async fn pause(ms: u64) {
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+}
+
+fn is_aborted(sh: &Shared, sid: &str) -> bool {
+    sh.state.lock().unwrap().aborted.contains(sid)
+}
+
+/// The scripted agent turn.
+async fn run_turn(sh: Arc<Shared>, sid: String, text: String) {
+    sh.state.lock().unwrap().aborted.remove(&sid);
+    set_status(&sh, &sid, "running");
+    emit(&sh, &sid, json!({"type": "agent_start"}));
+    emit(
+        &sh,
+        &sid,
+        json!({"type": "message_end",
+        "message": {"role": "user", "content": text, "timestamp": clock()}}),
+    );
+    let wants_tool = text.contains("tool");
+    let wants_ask = text.contains("ask");
+    let mut reply = format!("You said: {text}\n\n");
+    stream_text(&sh, &sid, &mut reply, REPLY).await;
+    if wants_tool && !is_aborted(&sh, &sid) {
+        emit(
+            &sh,
+            &sid,
+            json!({"type": "message_end", "message": {"role": "assistant",
+            "content": [{"type": "text", "text": reply},
+                {"type": "toolCall", "id": "call-1", "name": "bash", "arguments": {"command": "ls -la"}}],
+            "model": "fixture-model", "stopReason": "toolUse", "timestamp": clock()}}),
+        );
+        emit(
+            &sh,
+            &sid,
+            json!({"type": "tool_execution_start", "toolCallId": "call-1",
+            "toolName": "bash", "args": {"command": "ls -la"}}),
+        );
+        pause(400).await;
+        emit(
+            &sh,
+            &sid,
+            json!({"type": "tool_execution_update", "toolCallId": "call-1",
+            "toolName": "bash", "args": {"command": "ls -la"}, "partialResult": "total 8\n"}),
+        );
+        pause(400).await;
+        emit(
+            &sh,
+            &sid,
+            json!({"type": "tool_execution_end", "toolCallId": "call-1",
+            "toolName": "bash", "result": "total 8\ndrwxr-xr-x  3 user  staff  96 Mar  1 build\n-rw-r--r--  1 user  staff  12 Mar  1 Cargo.toml\n",
+            "isError": false}),
+        );
+        emit(
+            &sh,
+            &sid,
+            json!({"type": "message_end", "message": {"role": "toolResult",
+            "toolCallId": "call-1", "toolName": "bash",
+            "content": [{"type": "text", "text": "total 8\ndrwxr-xr-x  3 user  staff  96 Mar  1 build\n-rw-r--r--  1 user  staff  12 Mar  1 Cargo.toml\n"}],
+            "isError": false, "timestamp": clock()}}),
+        );
+        reply = String::new();
+    }
+    let mut ask_result = None;
+    if wants_ask && !is_aborted(&sh, &sid) {
+        let (tx, rx) = oneshot::channel();
+        let req_id = format!("req-{}", clock() as u64);
+        sh.state.lock().unwrap().pending.insert(sid.clone(), tx);
+        set_status(&sh, &sid, "waiting_ui");
+        if let Ok(session_id) = sid.parse() {
+            let _ = sh.tx.send(ServerMsg::UiRequest {
+                session_id,
+                request: json!({"type": "extension_ui_request", "id": req_id, "method": "confirm",
+                    "title": "Run the build?", "message": "The agent wants to run `rm -rf build`."}),
+            });
+        }
+        // Wait for the answer, or for an abort.
+        let answer = tokio::select! {
+            a = rx => a.ok(),
+            _ = async { while !is_aborted(&sh, &sid) { pause(50).await } } => None,
+        };
+        sh.state.lock().unwrap().pending.remove(&sid);
+        if let Ok(session_id) = sid.parse() {
+            let _ = sh.tx.send(ServerMsg::UiResolved {
+                session_id,
+                request_id: req_id,
+            });
+        }
+        set_status(&sh, &sid, "running");
+        ask_result = answer;
+    }
+    if let Some(a) = ask_result {
+        let yes = a["confirmed"] == json!(true);
+        stream_text(
+            &sh,
+            &sid,
+            &mut reply,
+            if yes {
+                "You said yes."
+            } else {
+                "You said no or cancelled."
+            },
+        )
+        .await;
+    }
+    if is_aborted(&sh, &sid) {
+        reply.push_str("\n\n(aborted)");
+    }
+    if !reply.is_empty() {
+        emit(
+            &sh,
+            &sid,
+            json!({"type": "message_end", "message": assistant_message(&reply)}),
+        );
+    }
+    emit(&sh, &sid, json!({"type": "agent_end", "messages": []}));
+    // Keep the transcript for a later open.
+    {
+        let mut st = sh.state.lock().unwrap();
+        let log = st.entries.entry(sid.clone()).or_default();
+        log.push(user_entry(&text));
+        if !reply.is_empty() {
+            log.push(assistant_entry(&reply));
+        }
+    }
+    set_status(&sh, &sid, "idle");
+}
+
+/// Stream `text` word by word, and append it to `into`.
+async fn stream_text(sh: &Arc<Shared>, sid: &str, into: &mut String, text: &str) {
+    emit(
+        sh,
+        sid,
+        json!({"type": "message_start", "message": {"role": "assistant", "content": [],
+        "model": "fixture-model", "stopReason": "stop", "timestamp": clock()}}),
+    );
+    let mut first = true;
+    for word in text.split_inclusive(' ') {
+        if is_aborted(sh, sid) {
+            break;
+        }
+        emit(
+            sh,
+            sid,
+            json!({"type": "message_update",
+            "assistantMessageEvent": {"type": if first { "text_start" } else { "text_delta" }, "delta": ""}}),
+        );
+        first = false;
+        emit(
+            sh,
+            sid,
+            json!({"type": "message_update",
+            "assistantMessageEvent": {"type": "text_delta", "delta": word}}),
+        );
+        into.push_str(word);
+        pause(30).await;
+    }
+}
+
+async fn prompt(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    axum::Json(req): axum::Json<Value>,
+) -> Response {
+    auth!(h);
+    let text = req["text"].as_str().unwrap_or("").to_owned();
+    let running = {
+        let mut st = sh.state.lock().unwrap();
+        st.prompts.push((s.clone(), text.clone()));
+        st.sessions
+            .iter()
+            .find(|x| x["id"] == s.as_str())
+            .map(|x| x["status"] != "idle")
+    };
+    match running {
+        None => return not_found(),
+        Some(false) => {
+            tokio::spawn(run_turn(sh.clone(), s, text));
+        }
+        // A busy session takes the text as a queued message. The fixture only records it.
+        Some(true) => {}
+    }
+    axum::Json(json!({})).into_response()
+}
+
+async fn abort(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {
+    auth!(h);
+    sh.state.lock().unwrap().aborted.insert(s);
+    axum::Json(json!({})).into_response()
+}
+
+async fn ui_response(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    axum::Json(req): axum::Json<Value>,
+) -> Response {
+    auth!(h);
+    let sender = sh.state.lock().unwrap().pending.remove(&s);
+    match sender {
+        Some(tx) => {
+            let _ = tx.send(req);
+            axum::Json(json!({})).into_response()
+        }
+        None => (
+            StatusCode::CONFLICT,
+            r#"{"code":"conflict","message":"no request waits for an answer"}"#,
+        )
+            .into_response(),
+    }
+}
+
+async fn set_model(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    axum::Json(req): axum::Json<Value>,
+) -> Response {
+    auth!(h);
+    let updated = {
+        let mut st = sh.state.lock().unwrap();
+        st.sessions
+            .iter_mut()
+            .find(|x| x["id"] == s.as_str())
+            .map(|x| {
+                x["model"] = req["model_id"].clone();
+                x.clone()
+            })
+    };
+    match updated {
+        Some(session) => {
+            publish_session(&sh, &session);
+            axum::Json(session).into_response()
+        }
+        None => not_found(),
+    }
+}
+
+async fn update_session(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    axum::Json(req): axum::Json<Value>,
+) -> Response {
+    auth!(h);
+    let updated = {
+        let mut st = sh.state.lock().unwrap();
+        st.sessions
+            .iter_mut()
+            .find(|x| x["id"] == s.as_str())
+            .map(|x| {
+                if let Some(t) = req["title"].as_str() {
+                    x["title"] = if t.is_empty() { Value::Null } else { json!(t) };
+                }
+                match req["archived"].as_bool() {
+                    Some(true) => x["archived_at"] = json!("2026-07-01T00:00:00Z"),
+                    Some(false) => x["archived_at"] = Value::Null,
+                    None => {}
+                }
+                x.clone()
+            })
+    };
+    match updated {
+        Some(session) => {
+            publish_session(&sh, &session);
+            axum::Json(session).into_response()
+        }
+        None => not_found(),
+    }
+}
+
+async fn create_session(
+    State(sh): St,
+    h: HeaderMap,
+    Path(p): Path<String>,
+    axum::Json(req): axum::Json<Value>,
+) -> Response {
+    auth!(h);
+    let (session, text) = {
+        let mut st = sh.state.lock().unwrap();
+        if !st.projects.iter().any(|x| x["id"] == p.as_str()) {
+            return not_found();
+        }
+        st.next += 1;
+        let n = st.next;
+        let mut session = session_json(
+            n,
+            0,
+            req["title"].as_str().unwrap_or(""),
+            "idle",
+            "2026-06-01T00:00:00Z",
+        );
+        session["project_id"] = json!(p);
+        if req["title"].as_str().is_none_or(str::is_empty) {
+            session["title"] = Value::Null;
+        }
+        if let Some(m) = req["model"].as_str() {
+            session["model"] = json!(m);
+        }
+        if req["mode"] == "worktree" {
+            let base = req["base_branch"].as_str().unwrap_or("main");
+            session["worktree"] = json!({"id": id(n + 5000), "project_id": p,
+                "path": format!("/ws/worktrees/s{n}"), "branch": format!("perry/s{n}"),
+                "base_branch": base, "created_at": "2026-06-01T00:00:00Z", "removed_at": null});
+        }
+        st.sessions.push(session.clone());
+        (session, req["prompt"].as_str().map(str::to_owned))
+    };
+    publish_session(&sh, &session);
+    if let Some(text) = text {
+        tokio::spawn(run_turn(
+            sh.clone(),
+            session["id"].as_str().unwrap().to_owned(),
+            text,
+        ));
+    }
+    axum::Json(session).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct LoginQ {
+    client: String,
+    redirect: String,
+    state: String,
+}
+
+async fn login(Query(q): Query<LoginQ>) -> Response {
+    if q.client != "desktop" {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    Response::builder()
+        .status(StatusCode::FOUND)
+        .header(
+            header::LOCATION,
+            format!("{}?code=one-time&state={}", q.redirect, q.state),
+        )
+        .body(Body::empty())
+        .unwrap()
+}
+
+async fn token(axum::Json(req): axum::Json<Value>) -> Response {
+    if req["code"] != "one-time" {
+        return (
+            StatusCode::BAD_REQUEST,
+            r#"{"code":"invalid_code","message":"bad code"}"#,
+        )
+            .into_response();
+    }
+    axum::Json(json!({"token": TOKEN, "expires_at": null,
+        "user": {"id": id(900), "email": null, "display_name": "Fixture user", "is_admin": false,
+                 "created_at": "2026-01-01T00:00:00Z", "last_seen_at": null}}))
+    .into_response()
+}
+
+async fn ws_handler(State(sh): St, h: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    auth!(h);
+    ws.on_upgrade(move |socket| serve_ws(sh, socket))
+}
+
+async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
+    tracing::debug!("{}: client connected", sh.name);
+    let mut rx = sh.tx.subscribe();
+    let mut topics: HashSet<String> = HashSet::new();
+    loop {
+        let mut out: Vec<ServerMsg> = Vec::new();
+        tokio::select! {
+            incoming = socket.recv() => {
+                let Some(Ok(msg)) = incoming else { return };
+                let Message::Text(text) = msg else { continue };
+                let Ok(msg) = serde_json::from_str::<ClientMsg>(text.as_str()) else { continue };
+                match msg {
+                    ClientMsg::Subscribe { topics: t } => topics.extend(t.iter().map(|t| t.to_string())),
+                    ClientMsg::Unsubscribe { topics: t } => {
+                        for t in t { topics.remove(&t.to_string()); }
+                    }
+                    ClientMsg::Ping => out.push(ServerMsg::Pong),
+                    ClientMsg::Resync { session_id, last_seq } => {
+                        let st = sh.state.lock().unwrap();
+                        let log = st.events.get(&session_id.to_string()).cloned().unwrap_or_default();
+                        let newest = log.last().map_or(0, |(s, _)| *s);
+                        let oldest = log.first().map_or(1, |(s, _)| *s);
+                        if oldest <= last_seq + 1 {
+                            for (seq, event) in log.into_iter().filter(|(s, _)| *s > last_seq) {
+                                out.push(ServerMsg::SessionEvent { session_id, seq, event });
+                            }
+                            out.push(ServerMsg::ResyncResult { session_id, status: ResyncStatus::Replayed, last_seq: newest });
+                        } else {
+                            out.push(ServerMsg::ResyncResult { session_id, status: ResyncStatus::Gap, last_seq: newest });
+                        }
+                    }
+                }
+            }
+            push = rx.recv() => match push {
+                Err(broadcast::error::RecvError::Closed) => return,
+                Err(_) => continue,
+                Ok(ServerMsg::SessionEvent { session_id, .. })
+                    if !topics.contains(&format!("session:{session_id}")) => {}
+                Ok(other) => out.push(other),
+            },
+        }
+        // Workspace pushes and session updates go to every client. Events go to subscribers.
+        for msg in out {
+            let Ok(text) = serde_json::to_string(&msg) else {
+                continue;
+            };
+            if socket.send(Message::Text(text.into())).await.is_err() {
+                return;
+            }
+        }
+    }
+}

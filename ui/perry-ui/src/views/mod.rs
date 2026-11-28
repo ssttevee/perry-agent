@@ -10,8 +10,8 @@ use crate::host::{Host, HostGlobal};
 use crate::theme::Theme;
 use app::PerryApp;
 use gpui::{
-    App, AppContext as _, Bounds, KeyBinding, SharedString, TitlebarOptions, WindowBounds,
-    WindowOptions, actions, px, size,
+    App, AppContext as _, Bounds, KeyBinding, KeyBindingContextPredicate, SharedString,
+    TitlebarOptions, WindowBounds, WindowOptions, actions, px, size,
 };
 use perry_client_core::ClientStore;
 use std::borrow::Cow;
@@ -44,10 +44,25 @@ pub fn install(host: Rc<dyn Host>, cx: &mut App) -> bool {
     cx.set_global(Theme::light());
     cx.set_global(HostGlobal(host));
     crate::widgets::input::bind_keys(cx);
-    cx.bind_keys([
-        KeyBinding::new("secondary-c", session::CopySelection, Some("SessionPane")),
-        KeyBinding::new("secondary-q", Quit, None),
-    ]);
+    // `load` resolves `secondary-` with the host OS: Cmd on macOS, Ctrl elsewhere.
+    let pane = Rc::new(KeyBindingContextPredicate::parse("SessionPane").unwrap());
+    let bindings = [
+        KeyBinding::load(
+            "secondary-c",
+            Box::new(session::CopySelection),
+            Some(pane),
+            false,
+            None,
+            cx,
+        ),
+        KeyBinding::load("secondary-q", Box::new(Quit), None, false, None, cx),
+    ]
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>();
+    match bindings {
+        Ok(b) => cx.bind_keys(b),
+        Err(e) => tracing::error!("bad key binding: {e}"),
+    }
     cx.on_action(|_: &Quit, cx| cx.quit());
     true
 }
