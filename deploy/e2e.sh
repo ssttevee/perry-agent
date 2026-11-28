@@ -233,8 +233,10 @@ for _ in $(seq 1 180); do
 done
 [ -n "$running" ] || fail "the runner did not reach running (state: $state)"
 CONTAINER="$(docker ps --filter "label=perry.workspace=$WS_ID" --format '{{.Names}}' | head -1)"
-check "runner container exists on $NET" docker inspect -f '{{json .NetworkSettings.Networks}}' "$CONTAINER"
-docker inspect -f '{{json .NetworkSettings.Networks}}' "$CONTAINER" | grep -q "\"$NET\"" || fail "the runner is not on $NET"
+[ -n "$CONTAINER" ] || fail "no runner container has the label perry.workspace=$WS_ID"
+docker inspect -f '{{json .NetworkSettings.Networks}}' "$CONTAINER" | grep -q "\"$NET\"" \
+    || fail "the runner is not on $NET"
+echo "    ok: runner container $CONTAINER is on $NET"
 
 step "create a project (git init)"
 http POST "/workspaces/$WS_ID/projects" '{"slug":"app","name":"App"}'

@@ -45,7 +45,7 @@ services:
       - ${PERRY_GEN_DIR:-./.generated}/authelia:/config
       - authelia-data:/data
     healthcheck:
-      test: ["CMD", "authelia", "healthcheck"]
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9091/api/health"]
       interval: 5s
       timeout: 5s
       retries: 20
