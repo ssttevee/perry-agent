@@ -13,10 +13,11 @@
 //! - `state`: [`AppState`], access checks, publishing, the runner event pump.
 //! - `runner`: the [`RunnerClient`] trait. `fake` has a fake for tests.
 //! - `hub`: WebSocket connections, subscriptions, resync order, pending UI requests.
-//! - `workspaces`, `projects`, `sessions`, `schedules`, `meta`, `ws`: the handlers.
+//! - `workspaces`, `projects`, `sessions`, `schedules`, `config`, `secrets`, `meta`, `ws`: the handlers.
 //! - `mapping`: `db` rows to `perry-protocol` types.
 //! - `error`, `extract`: the error body and the request extractors.
 
+mod config;
 mod error;
 mod extract;
 pub mod fake;
@@ -26,6 +27,7 @@ mod meta;
 mod projects;
 pub mod runner;
 mod schedules;
+mod secrets;
 mod sessions;
 mod state;
 mod workspaces;
@@ -123,6 +125,25 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/schedules/{id}/run", post(schedules::run_now))
         .route("/schedules/{id}/runs", get(schedules::runs))
+        .route("/config/global/files", get(config::list_global))
+        .route(
+            "/config/global/files/{*path}",
+            get(config::get_global)
+                .put(config::put_global)
+                .delete(config::delete_global),
+        )
+        .route("/workspaces/{ws}/config/files", get(config::list_workspace))
+        .route(
+            "/workspaces/{ws}/config/files/{*path}",
+            get(config::get_workspace)
+                .put(config::put_workspace)
+                .delete(config::delete_workspace),
+        )
+        .route("/workspaces/{ws}/secrets", get(secrets::list))
+        .route(
+            "/workspaces/{ws}/secrets/{name}",
+            get(secrets::get).put(secrets::put).delete(secrets::delete),
+        )
         .route("/ws", get(ws::handler));
     Router::new().nest("/api/v1", api).with_state(state)
 }
