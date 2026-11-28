@@ -137,6 +137,11 @@ fn main() {
                             "isStreaming": run.is_some(),
                         }),
                     ),
+                    "get_entries" => reply(
+                        "get_entries",
+                        true,
+                        json!({"entries": [{"type": "fake_entry"}], "cursor": "c1"}),
+                    ),
                     "prompt" => {
                         let message = cmd["message"].as_str().unwrap_or_default().to_owned();
                         if run.is_some() {
