@@ -75,8 +75,11 @@ Server to runner:
 {"type": "resync", "id": 6, "session_id": "…", "since_seq": 12}
 {"type": "git", "id": 7, "op": {"op": "worktree_add", "repo_path": "/ws/projects/app", "worktree_path": "/ws/worktrees/app/fix", "branch": "perry/fix", "base_branch": "main"}}
 {"type": "write_layers", "id": 8, "files": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}, {"scope": "workspace", "path": "old.md", "content": null}]}
+{"type": "sync_config", "id": 10, "layers": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}], "secrets": {"provider_keys": {"anthropic": "k"}, "git_credentials": [{"host": "github.com", "username": "x-access-token", "password": "t"}]}}
 {"type": "ping", "id": 9}
 ```
+
+`sync_config` replaces both layers and the secrets. `layers` is the full state (the runner removes the files that it does not list). The runner owns `auth.json` entries only for the providers in `provider_keys`. It keeps other entries, for example OAuth logins. It writes `git_credentials` to a private file for the git credential store. A `write_layers` message changes only the listed files and keeps the secrets as they are.
 
 Runner to server:
 
@@ -100,7 +103,7 @@ Response map:
 | Request | Response |
 |---|---|
 | `start_session` | `session_started` |
-| `stop_session`, `ui_response`, `write_layers` | `ack` |
+| `stop_session`, `ui_response`, `write_layers`, `sync_config` | `ack` |
 | `rpc` | `rpc_result` |
 | `resync` | replayed `session_event` messages, then `resync_result` |
 | `git` | `git_result` |
