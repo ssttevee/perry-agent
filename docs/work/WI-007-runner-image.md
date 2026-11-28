@@ -1,10 +1,10 @@
 # WI-007: Runner container image (DinD)
 
-- Status: todo
+- Status: in-progress
 - Wave: 1
 - Depends on: WI-001
 - Path: `docker/runner`
-- Branch: –
+- Branch: `ssttevee/runner-container-image`
 
 ## Goal
 
