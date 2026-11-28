@@ -1,10 +1,10 @@
 # WI-016: Scheduler in the server
 
-- Status: todo
+- Status: in-progress
 - Wave: 3
 - Depends on: WI-006, WI-010, WI-012
 - Path: `crates/perry-server`
-- Branch: –
+- Branch: ssttevee/scheduler-integration
 
 ## Goal
 
