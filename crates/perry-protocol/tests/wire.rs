@@ -1,0 +1,819 @@
+//! Wire format tests. Each case has one JSON fixture. The test checks both directions:
+//! the value serializes to the fixture, and the fixture parses back to the value.
+
+use perry_protocol::client_ws::*;
+use perry_protocol::rest::*;
+use perry_protocol::runner::*;
+use perry_protocol::*;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+const WS: &str = "018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8a";
+const PROJECT: &str = "018f6b2e-7c3b-7000-8000-000000000001";
+const SESSION: &str = "018f6b2e-7c3c-7000-8000-000000000002";
+const USER: &str = "018f6b2e-7c3d-7000-8000-000000000003";
+const SCHEDULE: &str = "018f6b2e-7c3e-7000-8000-000000000004";
+const RUN: &str = "018f6b2e-7c3f-7000-8000-000000000005";
+const WORKTREE: &str = "018f6b2e-7c40-7000-8000-000000000006";
+
+fn ws() -> WorkspaceId {
+    WS.parse().unwrap()
+}
+fn project() -> ProjectId {
+    PROJECT.parse().unwrap()
+}
+fn session() -> SessionId {
+    SESSION.parse().unwrap()
+}
+fn user() -> UserId {
+    USER.parse().unwrap()
+}
+
+/// Check one value against one fixture, both ways.
+#[track_caller]
+fn check<T>(value: T, fixture: Value)
+where
+    T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    assert_eq!(serde_json::to_value(&value).unwrap(), fixture, "serialize");
+    let parsed: T = serde_json::from_value(fixture).expect("deserialize");
+    assert_eq!(parsed, value, "deserialize");
+}
+
+fn test_user() -> User {
+    User {
+        id: user(),
+        email: Some("a@example.org".into()),
+        display_name: Some("Ada".into()),
+        is_admin: false,
+        created_at: "2026-11-28T10:00:00Z".into(),
+        last_seen_at: None,
+    }
+}
+
+fn test_user_json() -> Value {
+    json!({"id": USER, "email": "a@example.org", "display_name": "Ada", "is_admin": false,
+           "created_at": "2026-11-28T10:00:00Z", "last_seen_at": null})
+}
+
+fn test_workspace() -> Workspace {
+    Workspace {
+        id: ws(),
+        slug: "home".into(),
+        name: "Home".into(),
+        owner_id: user(),
+        runner_state: RunnerState::Running,
+        runner_image: None,
+        created_at: "2026-11-28T10:00:00Z".into(),
+        archived_at: None,
+        my_role: Some(Role::Owner),
+    }
+}
+
+fn test_workspace_json() -> Value {
+    json!({"id": WS, "slug": "home", "name": "Home", "owner_id": USER, "runner_state": "running",
+           "runner_image": null, "created_at": "2026-11-28T10:00:00Z", "archived_at": null,
+           "my_role": "owner"})
+}
+
+fn test_worktree() -> Worktree {
+    Worktree {
+        id: WORKTREE.parse().unwrap(),
+        project_id: project(),
+        path: "/ws/worktrees/app/fix".into(),
+        branch: "perry/fix".into(),
+        base_branch: "main".into(),
+        created_at: "2026-11-28T10:00:00Z".into(),
+        removed_at: None,
+    }
+}
+
+fn test_session() -> Session {
+    Session {
+        id: session(),
+        workspace_id: ws(),
+        project_id: project(),
+        pi_session_id: Some("pi-1".into()),
+        title: Some("Fix bug".into()),
+        cwd: "/ws/worktrees/app/fix".into(),
+        worktree: Some(test_worktree()),
+        model: None,
+        status: SessionStatus::WaitingUi,
+        trigger: SessionTrigger::Schedule,
+        schedule_run_id: Some(RUN.parse().unwrap()),
+        created_by: Some(user()),
+        created_at: "2026-11-28T10:00:00Z".into(),
+        last_activity_at: None,
+        archived_at: None,
+        cost_usd: 0.5,
+        tokens_in: 10,
+        tokens_out: 20,
+    }
+}
+
+fn test_session_json() -> Value {
+    json!({"id": SESSION, "workspace_id": WS, "project_id": PROJECT, "pi_session_id": "pi-1",
+           "title": "Fix bug", "cwd": "/ws/worktrees/app/fix",
+           "worktree": {"id": WORKTREE, "project_id": PROJECT, "path": "/ws/worktrees/app/fix",
+                        "branch": "perry/fix", "base_branch": "main",
+                        "created_at": "2026-11-28T10:00:00Z", "removed_at": null},
+           "model": null, "status": "waiting_ui", "trigger": "schedule", "schedule_run_id": RUN,
+           "created_by": USER, "created_at": "2026-11-28T10:00:00Z", "last_activity_at": null,
+           "archived_at": null, "cost_usd": 0.5, "tokens_in": 10, "tokens_out": 20})
+}
+
+fn test_run() -> ScheduleRun {
+    ScheduleRun {
+        id: RUN.parse().unwrap(),
+        schedule_id: SCHEDULE.parse().unwrap(),
+        session_id: Some(session()),
+        planned_at: "2026-11-29T03:00:00Z".into(),
+        started_at: None,
+        finished_at: None,
+        outcome: Some("started".into()),
+    }
+}
+
+fn test_run_json() -> Value {
+    json!({"id": RUN, "schedule_id": SCHEDULE, "session_id": SESSION,
+           "planned_at": "2026-11-29T03:00:00Z", "started_at": null, "finished_at": null,
+           "outcome": "started"})
+}
+
+// ---- IDs and topics ----
+
+#[test]
+fn id_is_a_plain_string() {
+    check(ws(), json!(WS));
+}
+
+#[test]
+fn id_rejects_other_uuid_versions() {
+    // Version 4 UUID.
+    let v4 = json!("550e8400-e29b-41d4-a716-446655440000");
+    assert!(serde_json::from_value::<WorkspaceId>(v4).is_err());
+    assert!(serde_json::from_value::<WorkspaceId>(json!("not-a-uuid")).is_err());
+    assert!(
+        "550e8400-e29b-41d4-a716-446655440000"
+            .parse::<SessionId>()
+            .is_err()
+    );
+}
+
+#[test]
+fn id_rejects_wrong_variant() {
+    // Version nibble is 7, but the variant bits are `110` (not RFC 4122).
+    let bad = "018f6b2e-7c3a-7b1e-ca4d-3f2e1d0c9b8a";
+    assert!(bad.parse::<WorkspaceId>().is_err());
+    assert!(serde_json::from_value::<WorkspaceId>(json!(bad)).is_err());
+}
+
+#[test]
+fn topic_wire_format() {
+    check(Topic::Workspace(ws()), json!(format!("workspace:{WS}")));
+    check(
+        Topic::Session(session()),
+        json!(format!("session:{SESSION}")),
+    );
+    assert!(serde_json::from_value::<Topic>(json!("project:x")).is_err());
+    assert!(serde_json::from_value::<Topic>(json!("session:bad")).is_err());
+}
+
+#[test]
+fn enum_wire_names() {
+    check(SessionMode::Checkout, json!("checkout"));
+    check(PromptBehavior::FollowUp, json!("follow_up"));
+    check(WorktreeMode::FreshWorktree, json!("fresh_worktree"));
+    check(WorktreeMode::FixedBranch, json!("fixed_branch"));
+    check(CatchUpPolicy::RunOnce, json!("run_once"));
+    check(SessionStatus::WaitingUi, json!("waiting_ui"));
+    check(OverlapPolicy::Queue, json!("queue"));
+    check(Role::Viewer, json!("viewer"));
+    check(SessionTrigger::Manual, json!("manual"));
+}
+
+#[test]
+fn constants() {
+    assert_eq!(PROTOCOL_VERSION, 1);
+    assert_eq!(RUNNER_PROTOCOL_VERSION, 1);
+}
+
+// ---- client WebSocket ----
+
+#[test]
+fn client_msg_all_variants() {
+    let topics = vec![Topic::Workspace(ws()), Topic::Session(session())];
+    let topics_json = json!([format!("workspace:{WS}"), format!("session:{SESSION}")]);
+    check(
+        ClientMsg::Subscribe {
+            topics: topics.clone(),
+        },
+        json!({"type": "subscribe", "topics": topics_json}),
+    );
+    check(
+        ClientMsg::Unsubscribe { topics },
+        json!({"type": "unsubscribe", "topics": topics_json}),
+    );
+    check(
+        ClientMsg::Resync {
+            session_id: session(),
+            last_seq: 41,
+        },
+        json!({"type": "resync", "session_id": SESSION, "last_seq": 41}),
+    );
+    check(ClientMsg::Ping, json!({"type": "ping"}));
+}
+
+#[test]
+fn server_msg_all_variants() {
+    let event = json!({"type": "message_update", "delta": "hi"});
+    check(
+        ServerMsg::SessionEvent {
+            session_id: session(),
+            seq: 7,
+            event: event.clone(),
+        },
+        json!({"type": "session_event", "session_id": SESSION, "seq": 7, "event": event}),
+    );
+    check(
+        ServerMsg::SessionUpdated {
+            session: test_session(),
+        },
+        json!({"type": "session_updated", "session": test_session_json()}),
+    );
+    check(
+        ServerMsg::WorkspaceUpdated {
+            workspace: test_workspace(),
+        },
+        json!({"type": "workspace_updated", "workspace": test_workspace_json()}),
+    );
+    let request = json!({"type": "extension_ui_request", "id": "r1", "method": "confirm"});
+    check(
+        ServerMsg::UiRequest {
+            session_id: session(),
+            request: request.clone(),
+        },
+        json!({"type": "ui_request", "session_id": SESSION, "request": request}),
+    );
+    check(
+        ServerMsg::UiResolved {
+            session_id: session(),
+            request_id: "r1".into(),
+        },
+        json!({"type": "ui_resolved", "session_id": SESSION, "request_id": "r1"}),
+    );
+    check(
+        ServerMsg::ScheduleRun { run: test_run() },
+        json!({"type": "schedule_run", "run": test_run_json()}),
+    );
+    check(
+        ServerMsg::ResyncResult {
+            session_id: session(),
+            status: ResyncStatus::Gap,
+            last_seq: 90,
+        },
+        json!({"type": "resync_result", "session_id": SESSION, "status": "gap", "last_seq": 90}),
+    );
+    check(
+        ServerMsg::Error {
+            code: "forbidden".into(),
+            message: "no access".into(),
+        },
+        json!({"type": "error", "code": "forbidden", "message": "no access"}),
+    );
+    check(ServerMsg::Pong, json!({"type": "pong"}));
+}
+
+#[test]
+fn unknown_message_type_is_an_error() {
+    assert!(serde_json::from_value::<ClientMsg>(json!({"type": "nope"})).is_err());
+}
+
+// ---- runner protocol ----
+
+#[test]
+fn server_to_runner_all_variants() {
+    check(
+        ServerToRunner::Hello {
+            token: "secret".into(),
+            protocol: 1,
+        },
+        json!({"type": "hello", "token": "secret", "protocol": 1}),
+    );
+    check(
+        ServerToRunner::StartSession {
+            id: RequestId(1),
+            session_id: session(),
+            cwd: "/ws/projects/app".into(),
+            pi_session_file: None,
+            model: Some("m".into()),
+            env: BTreeMap::from([("KEY".to_owned(), "v".to_owned())]),
+        },
+        json!({"type": "start_session", "id": 1, "session_id": SESSION, "cwd": "/ws/projects/app",
+               "model": "m", "env": {"KEY": "v"}}),
+    );
+    check(
+        ServerToRunner::StartSession {
+            id: RequestId(2),
+            session_id: session(),
+            cwd: "/x".into(),
+            pi_session_file: Some("/ws/sessions/a.jsonl".into()),
+            model: None,
+            env: BTreeMap::new(),
+        },
+        json!({"type": "start_session", "id": 2, "session_id": SESSION, "cwd": "/x",
+               "pi_session_file": "/ws/sessions/a.jsonl"}),
+    );
+    check(
+        ServerToRunner::StopSession {
+            id: RequestId(3),
+            session_id: session(),
+        },
+        json!({"type": "stop_session", "id": 3, "session_id": SESSION}),
+    );
+    check(
+        ServerToRunner::Rpc {
+            id: RequestId(4),
+            session_id: session(),
+            command: json!({"type": "prompt", "message": "hi"}),
+        },
+        json!({"type": "rpc", "id": 4, "session_id": SESSION,
+               "command": {"type": "prompt", "message": "hi"}}),
+    );
+    check(
+        ServerToRunner::UiResponse {
+            id: RequestId(5),
+            session_id: session(),
+            request_id: "r1".into(),
+            response: UiResponse {
+                confirmed: Some(true),
+                ..Default::default()
+            },
+        },
+        json!({"type": "ui_response", "id": 5, "session_id": SESSION, "request_id": "r1",
+               "response": {"confirmed": true}}),
+    );
+    check(
+        ServerToRunner::Resync {
+            id: RequestId(6),
+            session_id: session(),
+            since_seq: 12,
+        },
+        json!({"type": "resync", "id": 6, "session_id": SESSION, "since_seq": 12}),
+    );
+    check(
+        ServerToRunner::Git {
+            id: RequestId(7),
+            op: GitOp::Clone {
+                url: "https://example.org/a.git".into(),
+                path: "/ws/projects/a".into(),
+                branch: None,
+            },
+        },
+        json!({"type": "git", "id": 7,
+               "op": {"op": "clone", "url": "https://example.org/a.git", "path": "/ws/projects/a"}}),
+    );
+    check(
+        ServerToRunner::WriteLayers {
+            id: RequestId(8),
+            files: vec![
+                LayerFile {
+                    scope: ConfigScope::Global,
+                    path: "AGENTS.md".into(),
+                    content: Some("# hi".into()),
+                },
+                LayerFile {
+                    scope: ConfigScope::Workspace,
+                    path: "old.md".into(),
+                    content: None,
+                },
+            ],
+        },
+        json!({"type": "write_layers", "id": 8, "files": [
+            {"scope": "global", "path": "AGENTS.md", "content": "# hi"},
+            {"scope": "workspace", "path": "old.md", "content": null}]}),
+    );
+    check(
+        ServerToRunner::Ping { id: RequestId(9) },
+        json!({"type": "ping", "id": 9}),
+    );
+}
+
+#[test]
+fn runner_to_server_all_variants() {
+    check(
+        RunnerToServer::HelloAck {
+            runner_version: "0.1.0".into(),
+            protocol: 1,
+        },
+        json!({"type": "hello_ack", "runner_version": "0.1.0", "protocol": 1}),
+    );
+    check(
+        RunnerToServer::Ack { id: RequestId(3) },
+        json!({"type": "ack", "id": 3}),
+    );
+    check(
+        RunnerToServer::SessionStarted {
+            id: RequestId(1),
+            session_id: session(),
+            pi_session_id: Some("pi-1".into()),
+            pi_session_file: Some("/ws/sessions/a.jsonl".into()),
+        },
+        json!({"type": "session_started", "id": 1, "session_id": SESSION,
+               "pi_session_id": "pi-1", "pi_session_file": "/ws/sessions/a.jsonl"}),
+    );
+    check(
+        RunnerToServer::RpcResult {
+            id: RequestId(4),
+            session_id: session(),
+            response: json!({"type": "response", "success": true}),
+        },
+        json!({"type": "rpc_result", "id": 4, "session_id": SESSION,
+               "response": {"type": "response", "success": true}}),
+    );
+    check(
+        RunnerToServer::SessionEvent {
+            session_id: session(),
+            seq: 3,
+            event: json!({"type": "agent_end"}),
+            replay_of: None,
+        },
+        json!({"type": "session_event", "session_id": SESSION, "seq": 3, "event": {"type": "agent_end"}}),
+    );
+    check(
+        RunnerToServer::SessionEvent {
+            session_id: session(),
+            seq: 4,
+            event: json!({"type": "agent_start"}),
+            replay_of: Some(RequestId(6)),
+        },
+        json!({"type": "session_event", "session_id": SESSION, "seq": 4,
+               "event": {"type": "agent_start"}, "replay_of": 6}),
+    );
+    check(
+        RunnerToServer::SessionState {
+            session_id: session(),
+            status: SessionStatus::Running,
+            process_alive: true,
+            last_seq: 3,
+        },
+        json!({"type": "session_state", "session_id": SESSION, "status": "running",
+               "process_alive": true, "last_seq": 3}),
+    );
+    check(
+        RunnerToServer::UiRequest {
+            session_id: session(),
+            request: json!({"id": "r1"}),
+        },
+        json!({"type": "ui_request", "session_id": SESSION, "request": {"id": "r1"}}),
+    );
+    check(
+        RunnerToServer::ResyncResult {
+            id: RequestId(6),
+            session_id: session(),
+            status: ResyncStatus::Replayed,
+            last_seq: 20,
+        },
+        json!({"type": "resync_result", "id": 6, "session_id": SESSION, "status": "replayed", "last_seq": 20}),
+    );
+    check(
+        RunnerToServer::GitResult {
+            id: RequestId(7),
+            result: GitResult::Status {
+                status: WorktreeStatus {
+                    branch: "perry/fix".into(),
+                    ahead: 2,
+                    behind: 0,
+                    changed_files: 1,
+                },
+            },
+        },
+        json!({"type": "git_result", "id": 7, "result": {"op": "status",
+               "status": {"branch": "perry/fix", "ahead": 2, "behind": 0, "changed_files": 1}}}),
+    );
+    check(
+        RunnerToServer::Error {
+            id: Some(RequestId(2)),
+            code: "spawn_failed".into(),
+            message: "no pi".into(),
+        },
+        json!({"type": "error", "id": 2, "code": "spawn_failed", "message": "no pi"}),
+    );
+    check(
+        RunnerToServer::Error {
+            id: None,
+            code: "internal".into(),
+            message: "x".into(),
+        },
+        json!({"type": "error", "code": "internal", "message": "x"}),
+    );
+    check(
+        RunnerToServer::Pong { id: RequestId(9) },
+        json!({"type": "pong", "id": 9}),
+    );
+}
+
+#[test]
+fn git_ops_and_results() {
+    check(
+        GitOp::Init {
+            path: "/ws/projects/a".into(),
+            default_branch: "main".into(),
+        },
+        json!({"op": "init", "path": "/ws/projects/a", "default_branch": "main"}),
+    );
+    check(
+        GitOp::WorktreeAdd {
+            repo_path: "/r".into(),
+            worktree_path: "/w".into(),
+            branch: "perry/x".into(),
+            base_branch: "main".into(),
+        },
+        json!({"op": "worktree_add", "repo_path": "/r", "worktree_path": "/w",
+               "branch": "perry/x", "base_branch": "main"}),
+    );
+    check(
+        GitOp::WorktreeRemove {
+            repo_path: "/r".into(),
+            worktree_path: "/w".into(),
+            branch: "perry/x".into(),
+            base_branch: "main".into(),
+        },
+        json!({"op": "worktree_remove", "repo_path": "/r", "worktree_path": "/w",
+               "branch": "perry/x", "base_branch": "main"}),
+    );
+    check(
+        GitOp::Status {
+            worktree_path: "/w".into(),
+            base_branch: "main".into(),
+        },
+        json!({"op": "status", "worktree_path": "/w", "base_branch": "main"}),
+    );
+    check(
+        GitResult::Clone {
+            default_branch: "main".into(),
+        },
+        json!({"op": "clone", "default_branch": "main"}),
+    );
+    check(GitResult::Init, json!({"op": "init"}));
+    check(GitResult::WorktreeAdd, json!({"op": "worktree_add"}));
+    check(
+        GitResult::WorktreeRemove { branch_kept: true },
+        json!({"op": "worktree_remove", "branch_kept": true}),
+    );
+}
+
+// ---- REST ----
+
+#[test]
+fn rest_requests() {
+    check(
+        CreateSessionRequest {
+            mode: SessionMode::Worktree,
+            base_branch: Some("main".into()),
+            title: None,
+            model: None,
+            prompt: Some("Fix it".into()),
+        },
+        json!({"mode": "worktree", "base_branch": "main", "prompt": "Fix it"}),
+    );
+    check(
+        PromptRequest {
+            text: "go".into(),
+            behavior: PromptBehavior::Steer,
+            images: vec![],
+        },
+        json!({"text": "go", "behavior": "steer"}),
+    );
+    check(
+        PromptRequest {
+            text: "see".into(),
+            behavior: PromptBehavior::Prompt,
+            images: vec![ImageInput {
+                mime_type: "image/png".into(),
+                data: "AAAA".into(),
+            }],
+        },
+        json!({"text": "see", "behavior": "prompt", "images": [{"mime_type": "image/png", "data": "AAAA"}]}),
+    );
+    check(
+        SetModelRequest {
+            provider: "anthropic".into(),
+            model_id: "m".into(),
+            thinking: Some("high".into()),
+        },
+        json!({"provider": "anthropic", "model_id": "m", "thinking": "high"}),
+    );
+    check(
+        UiResponseRequest {
+            request_id: "r1".into(),
+            response: UiResponse {
+                value: Some("yes".into()),
+                ..Default::default()
+            },
+        },
+        json!({"request_id": "r1", "value": "yes"}),
+    );
+    check(
+        UiResponseRequest {
+            request_id: "r2".into(),
+            response: UiResponse {
+                cancelled: Some(true),
+                ..Default::default()
+            },
+        },
+        json!({"request_id": "r2", "cancelled": true}),
+    );
+    check(
+        ListSessionsQuery {
+            project: Some(project()),
+            status: Some(SessionStatus::Idle),
+            trigger: None,
+            archived: Some(false),
+        },
+        json!({"project": PROJECT, "status": "idle", "archived": false}),
+    );
+    check(
+        CreateProjectRequest {
+            slug: "app".into(),
+            name: "App".into(),
+            git_url: None,
+            default_branch: None,
+        },
+        json!({"slug": "app", "name": "App"}),
+    );
+    check(
+        AddMemberRequest {
+            user_id: user(),
+            role: Role::Editor,
+        },
+        json!({"user_id": USER, "role": "editor"}),
+    );
+    check(
+        TokenRequest {
+            code: "abc".into(),
+            name: None,
+        },
+        json!({"code": "abc"}),
+    );
+}
+
+#[test]
+fn create_schedule_defaults_enabled() {
+    let body = json!({"name": "Nightly", "cron": "0 3 * * *", "timezone": "UTC", "prompt": "Run tests",
+                      "worktree_mode": "fresh_worktree", "overlap": "skip", "catch_up": "run_once"});
+    let req: CreateScheduleRequest = serde_json::from_value(body).unwrap();
+    assert!(req.enabled);
+    assert_eq!(req.project_id, None);
+}
+
+#[test]
+fn patch_distinguishes_missing_and_null() {
+    let missing: UpdateScheduleRequest = serde_json::from_value(json!({"name": "x"})).unwrap();
+    assert_eq!(missing.model, None);
+    assert_eq!(
+        serde_json::to_value(&missing).unwrap(),
+        json!({"name": "x"})
+    );
+
+    let cleared: UpdateScheduleRequest = serde_json::from_value(json!({"model": null})).unwrap();
+    assert_eq!(cleared.model, Some(None));
+    assert_eq!(
+        serde_json::to_value(&cleared).unwrap(),
+        json!({"model": null})
+    );
+
+    let set: UpdateScheduleRequest =
+        serde_json::from_value(json!({"project_id": PROJECT})).unwrap();
+    assert_eq!(set.project_id, Some(Some(project())));
+    assert_eq!(
+        serde_json::to_value(&set).unwrap(),
+        json!({"project_id": PROJECT})
+    );
+}
+
+#[test]
+fn rest_responses() {
+    check(
+        TokenResponse {
+            token: "t".into(),
+            expires_at: None,
+            user: test_user(),
+        },
+        json!({"token": "t", "expires_at": null, "user": test_user_json()}),
+    );
+    check(
+        MeResponse { user: test_user() },
+        json!({"user": test_user_json()}),
+    );
+    check(
+        VersionResponse::new("0.1.0"),
+        json!({"service": "perry", "version": "0.1.0", "protocol": PROTOCOL_VERSION}),
+    );
+    check(
+        EntriesResponse {
+            entries: vec![json!({"id": "e1"})],
+            cursor: Some("e1".into()),
+        },
+        json!({"entries": [{"id": "e1"}], "cursor": "e1"}),
+    );
+    check(
+        List {
+            items: vec![test_workspace()],
+        },
+        json!({"items": [test_workspace_json()]}),
+    );
+    check(
+        ApiError {
+            code: "not_found".into(),
+            message: "gone".into(),
+        },
+        json!({"code": "not_found", "message": "gone"}),
+    );
+    check(Empty {}, json!({}));
+    check(
+        RunScheduleResponse { run: test_run() },
+        json!({"run": test_run_json()}),
+    );
+    check(
+        SecretInfo {
+            scope: SecretScope::Workspace,
+            name: "GH_TOKEN".into(),
+            updated_at: "2026-11-28T10:00:00Z".into(),
+        },
+        json!({"scope": "workspace", "name": "GH_TOKEN", "updated_at": "2026-11-28T10:00:00Z"}),
+    );
+}
+
+#[test]
+fn schedule_entity() {
+    check(
+        Schedule {
+            id: SCHEDULE.parse().unwrap(),
+            workspace_id: ws(),
+            project_id: None,
+            name: "Nightly".into(),
+            cron: "0 3 * * *".into(),
+            timezone: "UTC".into(),
+            prompt: "Run".into(),
+            model: None,
+            worktree_mode: WorktreeMode::Checkout,
+            branch: None,
+            overlap: OverlapPolicy::Skip,
+            catch_up: CatchUpPolicy::Skip,
+            enabled: true,
+            next_run_at: Some("2026-11-29T03:00:00Z".into()),
+            created_by: Some(user()),
+            created_at: "2026-11-28T10:00:00Z".into(),
+        },
+        json!({"id": SCHEDULE, "workspace_id": WS, "project_id": null, "name": "Nightly",
+               "cron": "0 3 * * *", "timezone": "UTC", "prompt": "Run", "model": null,
+               "worktree_mode": "checkout", "branch": null, "overlap": "skip", "catch_up": "skip",
+               "enabled": true, "next_run_at": "2026-11-29T03:00:00Z", "created_by": USER,
+               "created_at": "2026-11-28T10:00:00Z"}),
+    );
+}
+
+#[test]
+fn project_member_config_entities() {
+    check(
+        Project {
+            id: project(),
+            workspace_id: ws(),
+            slug: "app".into(),
+            name: "App".into(),
+            git_url: Some("https://example.org/a.git".into()),
+            default_branch: "main".into(),
+            path: "/ws/projects/app".into(),
+            created_at: "2026-11-28T10:00:00Z".into(),
+            archived_at: None,
+        },
+        json!({"id": PROJECT, "workspace_id": WS, "slug": "app", "name": "App",
+               "git_url": "https://example.org/a.git", "default_branch": "main",
+               "path": "/ws/projects/app", "created_at": "2026-11-28T10:00:00Z", "archived_at": null}),
+    );
+    check(
+        Member {
+            workspace_id: ws(),
+            user: test_user(),
+            role: Role::Owner,
+            added_by: None,
+            added_at: "2026-11-28T10:00:00Z".into(),
+        },
+        json!({"workspace_id": WS, "user": test_user_json(), "role": "owner", "added_by": null,
+               "added_at": "2026-11-28T10:00:00Z"}),
+    );
+    check(
+        ConfigFile {
+            scope: ConfigScope::Workspace,
+            workspace_id: Some(ws()),
+            path: "AGENTS.md".into(),
+            content: "# hi".into(),
+            updated_by: None,
+            updated_at: "2026-11-28T10:00:00Z".into(),
+        },
+        json!({"scope": "workspace", "workspace_id": WS, "path": "AGENTS.md", "content": "# hi",
+               "updated_by": null, "updated_at": "2026-11-28T10:00:00Z"}),
+    );
+}

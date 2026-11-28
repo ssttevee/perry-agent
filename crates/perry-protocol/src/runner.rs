@@ -1,0 +1,213 @@
+//! Runner protocol: the WebSocket from the server to a workspace runner (design sections 9 and 14).
+//!
+//! Each message is one JSON text frame with a `type` field.
+//!
+//! - Every server request has an `id` ([`RequestId`]). The server makes it unique per connection.
+//! - Each response to a request echoes the `id`.
+//! - `hello` and `hello_ack` are the handshake. They have no `id`.
+//! - `session_event`, `session_state` and `ui_request` are not responses. They have no `id`.
+//! - A `session_event` that the runner sends for a `resync` has `replay_of` set to the `id` of that request.
+//! - `error` has an optional `id`. It is set when the error answers a request.
+//!
+//! Pi commands, pi events and pi UI requests are raw JSON ([`serde_json::Value`]).
+
+use crate::ids::*;
+use crate::model::*;
+use crate::rest::UiResponse;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Message from server to runner.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerToRunner {
+    /// The first message. The runner closes the connection if the token is wrong.
+    /// Response: `hello_ack`.
+    Hello { token: String, protocol: u32 },
+    /// Start or resume a pi process. Response: `session_started`.
+    StartSession {
+        id: RequestId,
+        session_id: SessionId,
+        /// Working directory (project checkout or worktree).
+        cwd: String,
+        /// Pi session file to resume. `None` starts a new pi session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pi_session_file: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// Extra environment for the pi process (provider keys from secrets).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+    },
+    /// Stop the pi process of a session. Response: `ack`.
+    StopSession {
+        id: RequestId,
+        session_id: SessionId,
+    },
+    /// Send a pi RPC command. `command` is the raw pi JSON. Response: `rpc_result`.
+    Rpc {
+        id: RequestId,
+        session_id: SessionId,
+        command: Value,
+    },
+    /// Answer an extension UI request. Response: `ack`.
+    UiResponse {
+        id: RequestId,
+        session_id: SessionId,
+        request_id: String,
+        response: UiResponse,
+    },
+    /// Replay the events after `since_seq`. The runner sends them as `session_event` messages
+    /// with `replay_of` set. Response: `resync_result`, after the replayed events.
+    Resync {
+        id: RequestId,
+        session_id: SessionId,
+        since_seq: u64,
+    },
+    /// Run a git operation. Response: `git_result`.
+    Git { id: RequestId, op: GitOp },
+    /// Write layer files and build the agent dir again. Response: `ack`.
+    WriteLayers {
+        id: RequestId,
+        files: Vec<LayerFile>,
+    },
+    /// Response: `pong`.
+    Ping { id: RequestId },
+}
+
+/// Message from runner to server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RunnerToServer {
+    HelloAck {
+        runner_version: String,
+        protocol: u32,
+    },
+    /// A request finished and has no data to return.
+    Ack {
+        id: RequestId,
+    },
+    SessionStarted {
+        id: RequestId,
+        session_id: SessionId,
+        pi_session_id: Option<String>,
+        pi_session_file: Option<String>,
+    },
+    /// The raw pi response to an `rpc` command.
+    RpcResult {
+        id: RequestId,
+        session_id: SessionId,
+        response: Value,
+    },
+    /// Not a response. One pi event with its session sequence number.
+    ///
+    /// `replay_of` is set when the runner sends the event as part of a `resync`.
+    /// It holds the `id` of that `resync` request. Live events do not have it.
+    SessionEvent {
+        session_id: SessionId,
+        seq: u64,
+        event: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replay_of: Option<RequestId>,
+    },
+    /// Not a response. The process state of a session changed.
+    SessionState {
+        session_id: SessionId,
+        status: SessionStatus,
+        /// `true` when a pi process is alive for this session.
+        process_alive: bool,
+        /// Newest `seq` in the ring buffer.
+        last_seq: u64,
+    },
+    /// Not a response. Raw pi `extension_ui_request`.
+    UiRequest {
+        session_id: SessionId,
+        request: Value,
+    },
+    /// The end of a resync. The runner sent all replayed events first.
+    ResyncResult {
+        id: RequestId,
+        session_id: SessionId,
+        status: crate::client_ws::ResyncStatus,
+        last_seq: u64,
+    },
+    GitResult {
+        id: RequestId,
+        result: GitResult,
+    },
+    Error {
+        /// Set when the error answers a request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<RequestId>,
+        code: String,
+        message: String,
+    },
+    Pong {
+        id: RequestId,
+    },
+}
+
+/// A git operation for the runner. The `op` field selects the operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum GitOp {
+    Clone {
+        url: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+    },
+    Init {
+        path: String,
+        default_branch: String,
+    },
+    WorktreeAdd {
+        repo_path: String,
+        worktree_path: String,
+        branch: String,
+        base_branch: String,
+    },
+    /// The runner keeps the branch if it has commits that are not in the base branch.
+    WorktreeRemove {
+        repo_path: String,
+        worktree_path: String,
+        branch: String,
+        base_branch: String,
+    },
+    Status {
+        worktree_path: String,
+        base_branch: String,
+    },
+}
+
+/// Result of a git operation. The `op` field names the operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum GitResult {
+    Clone { default_branch: String },
+    Init,
+    WorktreeAdd,
+    WorktreeRemove { branch_kept: bool },
+    Status { status: WorktreeStatus },
+}
+
+/// Git state of a worktree (design section 11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeStatus {
+    pub branch: String,
+    pub ahead: u32,
+    pub behind: u32,
+    /// Number of files with uncommitted changes.
+    pub changed_files: u32,
+}
+
+/// One file of a config layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayerFile {
+    pub scope: ConfigScope,
+    /// Path relative to the layer root.
+    pub path: String,
+    /// File content. `None` deletes the file.
+    pub content: Option<String>,
+}

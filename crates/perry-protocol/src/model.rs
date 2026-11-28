@@ -1,0 +1,240 @@
+//! Enums and entity types. They follow the data model in design section 5.
+//!
+//! Entity types are the public view. They leave out secret fields such as
+//! token hashes and encrypted secret values.
+
+use crate::Timestamp;
+use crate::ids::*;
+use serde::{Deserialize, Serialize};
+
+/// Role of a member in a workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Owner,
+    Editor,
+    Viewer,
+}
+
+/// Status of a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStatus {
+    Idle,
+    Running,
+    WaitingUi,
+    Error,
+    Stopped,
+}
+
+/// What started a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionTrigger {
+    Manual,
+    Schedule,
+}
+
+/// Where a new session runs (design section 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMode {
+    /// In the main checkout of the project.
+    Checkout,
+    /// In a new git worktree.
+    Worktree,
+}
+
+/// How a prompt reaches the agent (design section 9.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptBehavior {
+    Prompt,
+    Steer,
+    FollowUp,
+}
+
+/// Worktree rule of a schedule (design section 12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeMode {
+    FreshWorktree,
+    FixedBranch,
+    Checkout,
+}
+
+/// What a schedule does when the last run is still open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlapPolicy {
+    Skip,
+    Queue,
+    Parallel,
+}
+
+/// What a schedule does for runs missed during downtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatchUpPolicy {
+    Skip,
+    RunOnce,
+}
+
+/// State of the runner container of a workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunnerState {
+    Stopped,
+    Starting,
+    Running,
+    Error,
+}
+
+/// Scope of a config file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigScope {
+    Global,
+    Workspace,
+}
+
+/// Scope of a secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretScope {
+    Global,
+    Workspace,
+    User,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct User {
+    pub id: UserId,
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+    pub is_admin: bool,
+    pub created_at: Timestamp,
+    pub last_seen_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: WorkspaceId,
+    pub slug: String,
+    pub name: String,
+    pub owner_id: UserId,
+    pub runner_state: RunnerState,
+    pub runner_image: Option<String>,
+    pub created_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
+    /// The role of the calling user in this workspace. `None` for an instance admin who is not a member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub my_role: Option<Role>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub workspace_id: WorkspaceId,
+    pub user: User,
+    pub role: Role,
+    pub added_by: Option<UserId>,
+    pub added_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    pub id: ProjectId,
+    pub workspace_id: WorkspaceId,
+    pub slug: String,
+    pub name: String,
+    pub git_url: Option<String>,
+    pub default_branch: String,
+    /// Path of the main checkout inside the runner.
+    pub path: String,
+    pub created_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worktree {
+    pub id: WorktreeId,
+    pub project_id: ProjectId,
+    pub path: String,
+    pub branch: String,
+    pub base_branch: String,
+    pub created_at: Timestamp,
+    pub removed_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub project_id: ProjectId,
+    pub pi_session_id: Option<String>,
+    pub title: Option<String>,
+    pub cwd: String,
+    pub worktree: Option<Worktree>,
+    pub model: Option<String>,
+    pub status: SessionStatus,
+    pub trigger: SessionTrigger,
+    pub schedule_run_id: Option<ScheduleRunId>,
+    pub created_by: Option<UserId>,
+    pub created_at: Timestamp,
+    pub last_activity_at: Option<Timestamp>,
+    pub archived_at: Option<Timestamp>,
+    pub cost_usd: f64,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    pub id: ScheduleId,
+    pub workspace_id: WorkspaceId,
+    pub project_id: Option<ProjectId>,
+    pub name: String,
+    pub cron: String,
+    /// IANA time zone name, for example `Europe/Berlin`.
+    pub timezone: String,
+    pub prompt: String,
+    pub model: Option<String>,
+    pub worktree_mode: WorktreeMode,
+    pub branch: Option<String>,
+    pub overlap: OverlapPolicy,
+    pub catch_up: CatchUpPolicy,
+    pub enabled: bool,
+    pub next_run_at: Option<Timestamp>,
+    pub created_by: Option<UserId>,
+    pub created_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleRun {
+    pub id: ScheduleRunId,
+    pub schedule_id: ScheduleId,
+    pub session_id: Option<SessionId>,
+    pub planned_at: Timestamp,
+    pub started_at: Option<Timestamp>,
+    pub finished_at: Option<Timestamp>,
+    /// Free text outcome, for example `started`, `skipped` or `failed`.
+    pub outcome: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigFile {
+    pub scope: ConfigScope,
+    pub workspace_id: Option<WorkspaceId>,
+    pub path: String,
+    pub content: String,
+    pub updated_by: Option<UserId>,
+    pub updated_at: Timestamp,
+}
+
+/// Public view of a secret. It never has the value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretInfo {
+    pub scope: SecretScope,
+    pub name: String,
+    pub updated_at: Timestamp,
+}
