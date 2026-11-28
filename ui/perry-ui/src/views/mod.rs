@@ -44,6 +44,13 @@ pub fn install(host: Rc<dyn Host>, cx: &mut App) -> bool {
     }
     cx.set_global(Theme::light());
     cx.set_global(HostGlobal(host));
+    bind_keys(cx);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    true
+}
+
+/// Bind the keys of the session pane and the app.
+pub(crate) fn bind_keys(cx: &mut App) {
     crate::widgets::input::bind_keys(cx);
     // `load` resolves `secondary-` with the host OS: Cmd on macOS, Ctrl elsewhere.
     let pane = Rc::new(KeyBindingContextPredicate::parse("SessionPane").unwrap());
@@ -64,8 +71,6 @@ pub fn install(host: Rc<dyn Host>, cx: &mut App) -> bool {
         Ok(b) => cx.bind_keys(b),
         Err(e) => tracing::error!("bad key binding: {e}"),
     }
-    cx.on_action(|_: &Quit, cx| cx.quit());
-    true
 }
 
 /// Open the main window.

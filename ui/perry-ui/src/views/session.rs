@@ -7,14 +7,14 @@ use crate::model::selection::{copy_text, selection_survives};
 use crate::model::snapshot::{session_title, status_label};
 use crate::model::transcript::{MarkdownCache, Row, ToolState, Transcript, diff};
 use crate::theme::{CODE_FONT, theme};
-use crate::views::modal::modal;
+use crate::views::modal::modal_with_footer;
 use crate::views::store_model::{ModelEvent, StoreModel};
 use crate::widgets::input::focus_input;
 use crate::widgets::{Kind, SelectableText, SelectionModel, Submitted, TextInput, button};
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FollowMode, FontWeight,
-    HighlightStyle, IntoElement, ListAlignment, ListState, Render, SharedString, Subscription,
-    UnderlineStyle, Window, actions, div, list, prelude::*, px, rgba,
+    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FollowMode,
+    FontWeight, HighlightStyle, IntoElement, ListAlignment, ListState, Render, SharedString,
+    Subscription, UnderlineStyle, Window, actions, div, list, prelude::*, px, rgba,
 };
 use perry_client_core::session::SyncStatus;
 use perry_client_core::{ClientStore, SessionKey, SessionView};
@@ -49,6 +49,7 @@ pub struct SessionPane {
     list_state: ListState,
     selection: Entity<SelectionModel>,
     input: Entity<TextInput>,
+    focus: FocusHandle,
     behavior: PromptBehavior,
     sending: bool,
     error: Option<String>,
@@ -106,6 +107,7 @@ impl SessionPane {
             list_state,
             selection,
             input,
+            focus: cx.focus_handle(),
             behavior: PromptBehavior::Prompt,
             sending: false,
             error: None,
@@ -143,6 +145,14 @@ impl SessionPane {
     #[cfg(test)]
     pub(crate) fn copy_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.copy_selection(&CopySelection, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn focus_for_test(&self, window: &Window, cx: &App) -> (bool, bool) {
+        (
+            self.focus.is_focused(window),
+            self.input.read(cx).focus_handle.is_focused(window),
+        )
     }
 
     pub fn key(&self) -> SessionKey {
@@ -756,7 +766,7 @@ impl SessionPane {
                     .child("Sending…"),
             );
         }
-        Some(modal(&title, body.child(actions), cx))
+        Some(modal_with_footer(&title, body, actions, cx))
     }
 }
 
@@ -789,8 +799,6 @@ impl Render for SessionPane {
         let send_label = prompt::label(behavior);
         let input = self.input.clone();
         div()
-            .key_context("SessionPane")
-            .on_action(cx.listener(Self::copy_selection))
             .relative()
             .flex_1()
             .min_w_0()
@@ -811,12 +819,25 @@ impl Render for SessionPane {
                 )
             })
             .child(
-                list(
-                    self.list_state.clone(),
-                    cx.processor(|this: &mut Self, ix, _window, cx| this.render_row(ix, cx)),
-                )
-                .flex_1()
-                .w_full(),
+                // The transcript takes the focus on a mouse down, so the copy key reaches
+                // this action. The prompt input is outside this element and keeps its own
+                // focus and its own copy binding.
+                div()
+                    .key_context("SessionPane")
+                    .track_focus(&self.focus)
+                    .on_action(cx.listener(Self::copy_selection))
+                    .flex_1()
+                    .w_full()
+                    .min_h_0()
+                    .child(
+                        list(
+                            self.list_state.clone(),
+                            cx.processor(|this: &mut Self, ix, _window, cx| {
+                                this.render_row(ix, cx)
+                            }),
+                        )
+                        .size_full(),
+                    ),
             )
             .child(
                 div()
