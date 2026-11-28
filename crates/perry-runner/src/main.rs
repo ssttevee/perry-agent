@@ -35,6 +35,7 @@ async fn run() -> anyhow::Result<()> {
         version = env!("CARGO_PKG_VERSION"),
         listen = %config.listen,
         ws_root = %config.ws_root.display(),
+        workspace = config.workspace_id.as_deref().unwrap_or("-"),
         "perry-runner starts"
     );
     let daemon = Daemon::new(config);

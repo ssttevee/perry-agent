@@ -852,3 +852,26 @@ async fn a_session_survives_the_connection_and_resumes_after_stop() {
     client.shutdown().await;
     fx.finish().await;
 }
+
+#[tokio::test]
+async fn healthz_answers_with_plain_http() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let fx = Fixture::new().await;
+    let mut stream = tokio::net::TcpStream::connect(fx.addr).await.unwrap();
+    stream
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut text = String::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut text))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(text.starts_with("HTTP/1.1 200 OK"), "{text}");
+    assert!(text.ends_with("ok\n"));
+    // A WebSocket client still works on the same port.
+    let (client, _rx) = fx.client().await;
+    client.ping().await.unwrap();
+    client.shutdown().await;
+    fx.finish().await;
+}

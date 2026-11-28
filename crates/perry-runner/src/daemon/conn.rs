@@ -66,6 +66,9 @@ fn error_msg(id: Option<RequestId>, e: OpError) -> RunnerToServer {
 
 /// Handle one TCP connection from the first byte to the end.
 pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, peer: SocketAddr) {
+    if serve_healthz(&stream, state.config.hello_timeout).await {
+        return;
+    }
     let ws = match tokio_tungstenite::accept_async(stream).await {
         Ok(ws) => ws,
         Err(e) => {
@@ -482,4 +485,64 @@ impl Core {
             .await?;
         Ok(())
     }
+}
+
+/// Answer `GET /healthz` with a plain HTTP 200. Return true when the request was a health check.
+///
+/// The check peeks at the first bytes, so that a WebSocket handshake is not consumed.
+async fn serve_healthz(stream: &tokio::net::TcpStream, wait: std::time::Duration) -> bool {
+    const PREFIX: &[u8] = b"GET /healthz";
+    let mut buf = [0u8; PREFIX.len()];
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        match stream.peek(&mut buf).await {
+            Ok(n) if n >= PREFIX.len() => break,
+            Ok(0) | Err(_) => return false,
+            Ok(n) if buf[..n] != PREFIX[..n] => return false,
+            Ok(_) => {
+                if tokio::time::Instant::now() >= deadline {
+                    return false;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+    }
+    if buf != PREFIX {
+        return false;
+    }
+    // Read the request, so that closing the socket does not reset the connection.
+    let mut request = Vec::new();
+    let mut chunk = [0u8; 1024];
+    let read_all = async {
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") && request.len() < 8192 {
+            if stream.readable().await.is_err() {
+                break;
+            }
+            match stream.try_read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => request.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) => break,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(wait, read_all).await;
+    let body = "ok\n";
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut written = 0;
+    let bytes = response.as_bytes();
+    while written < bytes.len() {
+        if stream.writable().await.is_err() {
+            break;
+        }
+        match stream.try_write(&bytes[written..]) {
+            Ok(n) => written += n,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => break,
+        }
+    }
+    true
 }

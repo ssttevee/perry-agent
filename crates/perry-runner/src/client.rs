@@ -21,7 +21,7 @@
 //!   `seq` of the session. The next event shows the jump, and the client resyncs.
 //!   So a slow reader gets all events, later.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -675,6 +675,8 @@ struct Conn<'a> {
     pending: HashMap<RequestId, Pending>,
     /// Messages to send after handling a frame.
     outbox: Vec<ServerToRunner>,
+    /// Sessions with missing events that wait for room in the event channel.
+    dirty: HashSet<SessionId>,
 }
 
 impl Conn<'_> {
@@ -730,12 +732,19 @@ impl Conn<'_> {
             });
             if delivered {
                 track.last_seq = seq;
-                return;
+            } else {
+                // The channel is full. The event stays in the runner buffer.
+                self.dirty.insert(session_id);
             }
+            return;
         }
-        // A jump in `seq`, or a full channel: ask for the missing events.
+        // A jump in `seq`: ask for the missing events.
         if !replay && track.resync.is_none() {
-            self.start_auto_resync(session_id, track);
+            if self.events.capacity() > 0 {
+                self.start_auto_resync(session_id, track);
+            } else {
+                self.dirty.insert(session_id);
+            }
         }
     }
 
@@ -789,10 +798,10 @@ impl Conn<'_> {
                         t.resync = None;
                         if status == ResyncStatus::Gap {
                             t.last_seq = last_seq;
-                        } else if last_seq > t.last_seq && self.events.capacity() > 0 {
+                        } else if last_seq > t.last_seq {
                             // The channel was full and some replayed events were
-                            // dropped. Ask again for the missing events.
-                            self.start_auto_resync(session_id, t);
+                            // dropped. Ask again when there is room.
+                            self.dirty.insert(session_id);
                         }
                     }
                 }
@@ -905,6 +914,7 @@ async fn run_connection(
         events,
         pending: HashMap::new(),
         outbox: Vec::new(),
+        dirty: HashSet::new(),
     };
 
     // Resync every tracked session from the last `seq` that we delivered.
@@ -922,6 +932,8 @@ async fn run_connection(
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ping.tick().await;
     let mut last_rx = Instant::now();
+    let mut retry = tokio::time::interval(Duration::from_millis(100));
+    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let exit = 'outer: loop {
         for msg in std::mem::take(&mut conn.outbox) {
@@ -959,6 +971,19 @@ async fn run_connection(
                     }
                 }
             },
+            _ = retry.tick(), if !conn.dirty.is_empty() => {
+                if events.capacity() > 0 {
+                    let ids: Vec<SessionId> = conn.dirty.drain().collect();
+                    let mut tracked = shared.tracked.lock().expect("tracked lock");
+                    for sid in ids {
+                        if let Some(track) = tracked.get_mut(&sid)
+                            && track.resync.is_none()
+                        {
+                            conn.start_auto_resync(sid, track);
+                        }
+                    }
+                }
+            }
             _ = ping.tick() => {
                 if last_rx.elapsed() > config.idle_timeout {
                     tracing::warn!("no message from the runner, closing the connection");

@@ -27,6 +27,8 @@ pub struct DaemonConfig {
     pub supervisor: SupervisorConfig,
     /// Time that a new connection has to send a valid `hello`.
     pub hello_timeout: Duration,
+    /// The workspace ID (`PERRY_WORKSPACE_ID`). Used in logs only.
+    pub workspace_id: Option<String>,
 }
 
 impl fmt::Debug for DaemonConfig {
@@ -38,6 +40,7 @@ impl fmt::Debug for DaemonConfig {
             .field("pi_bin", &self.pi_bin)
             .field("supervisor", &self.supervisor)
             .field("hello_timeout", &self.hello_timeout)
+            .field("workspace_id", &self.workspace_id)
             .finish()
     }
 }
@@ -61,6 +64,7 @@ impl DaemonConfig {
             pi_bin: "pi".into(),
             supervisor: SupervisorConfig::default(),
             hello_timeout: Duration::from_secs(10),
+            workspace_id: None,
         }
     }
 
@@ -71,6 +75,7 @@ impl DaemonConfig {
     /// | `PERRY_RUNNER_TOKEN` | required | Token for `hello`. |
     /// | `PERRY_RUNNER_LISTEN` | `0.0.0.0:7070` | Listen address. |
     /// | `PERRY_WS_ROOT` | `/ws` | Workspace root. |
+    /// | `PERRY_WORKSPACE_ID` | none | Workspace ID, for logs. |
     /// | `PERRY_PI_BIN` | `pi` | Pi executable. |
     /// | `PERRY_IDLE_TIMEOUT_SECS` | `1800` | Idle stop of a pi process. |
     /// | `PERRY_HARD_IDLE_TIMEOUT_SECS` | `7200` | Stop after no event at all. `0` turns it off. |
@@ -86,6 +91,7 @@ impl DaemonConfig {
                 reason: format!("{e}"),
             })?;
         }
+        config.workspace_id = get("PERRY_WORKSPACE_ID");
         if let Some(v) = get("PERRY_PI_BIN") {
             config.pi_bin = v.into();
         }
