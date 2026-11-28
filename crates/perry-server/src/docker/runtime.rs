@@ -1,0 +1,719 @@
+//! The workspace runtime service.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use chacha20poly1305::aead::OsRng;
+use chacha20poly1305::aead::rand_core::RngCore;
+use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::time::Instant;
+
+use super::api::{ContainerInfo, ContainerSpec, DockerApi, DockerError, Labels, VolumeSpec};
+use super::health::RunnerHealth;
+use super::{DockerConfig, MIN_STOP_TIMEOUT_SECS};
+use crate::db::{Db, DbError, SecretScope, UpdateWorkspace, Workspace, WorkspaceFilter};
+
+/// The name of the workspace secret that holds the runner token. The name is reserved:
+/// the secrets API (WI-018) must not let users read or write it.
+pub const RUNNER_TOKEN_SECRET: &str = "perry.runner_token";
+
+const LABEL_MANAGED: &str = "perry.managed";
+const LABEL_WORKSPACE: &str = "perry.workspace";
+const LABEL_KIND: &str = "perry.kind";
+
+/// The name of the container and the network alias of a workspace runner.
+pub fn container_name(workspace_id: &str) -> String {
+    format!("perry-ws-{workspace_id}")
+}
+
+/// The name of the volume mounted at `/ws`.
+pub fn data_volume_name(workspace_id: &str) -> String {
+    format!("perry-ws-{workspace_id}-data")
+}
+
+/// The name of the volume mounted at `/var/lib/docker`.
+pub fn docker_volume_name(workspace_id: &str) -> String {
+    format!("perry-ws-{workspace_id}-docker")
+}
+
+/// Values of `workspaces.runner_state`.
+///
+/// - `none`: no container was ever started.
+/// - `starting`, `running`: the workspace should run. Reconcile starts it again.
+/// - `error`: the last operation failed. Reconcile tries to start it again.
+/// - `stopping`, `stopped`: stopped on request or by the idle timer. Reconcile does not start it.
+/// - `removing`: removal started and did not finish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunnerState {
+    None,
+    Starting,
+    Running,
+    Stopping,
+    Stopped,
+    Removing,
+    Error,
+}
+
+impl RunnerState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Starting => "starting",
+            Self::Running => "running",
+            Self::Stopping => "stopping",
+            Self::Stopped => "stopped",
+            Self::Removing => "removing",
+            Self::Error => "error",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "none" => Self::None,
+            "starting" => Self::Starting,
+            "running" => Self::Running,
+            "stopping" => Self::Stopping,
+            "stopped" => Self::Stopped,
+            "removing" => Self::Removing,
+            "error" => Self::Error,
+            _ => return None,
+        })
+    }
+}
+
+/// An error of the runtime.
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeError {
+    #[error(transparent)]
+    Db(#[from] DbError),
+    #[error(transparent)]
+    Docker(#[from] DockerError),
+    #[error("workspace not found")]
+    WorkspaceNotFound,
+    #[error("workspace is archived")]
+    Archived,
+    #[error("the runner is not healthy: {0}")]
+    Unhealthy(String),
+    /// A container exists, but the stored token does not. Recreate the container.
+    #[error("the runner token is missing for an existing container")]
+    TokenMissing,
+    /// The token in the container differs from the stored token. Recreate the container.
+    #[error("the runner token does not match the container")]
+    TokenMismatch,
+    /// A resource with the expected name has no matching Perry labels.
+    #[error("conflict: {0}")]
+    Conflict(String),
+    #[error("invalid docker config: {0}")]
+    InvalidConfig(String),
+}
+
+/// Where and how to connect to a runner.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RunnerEndpoint {
+    /// For example `ws://perry-ws-<id>:7070`.
+    pub url: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for RunnerEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunnerEndpoint")
+            .field("url", &self.url)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The result of [`WorkspaceRuntime::reconcile`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ReconcileReport {
+    /// Workspaces that run after the call.
+    pub running: Vec<String>,
+    /// Workspaces that the call stopped.
+    pub stopped: Vec<String>,
+    /// Workspaces that failed, with the error text.
+    pub failed: Vec<(String, String)>,
+    /// Labeled containers with no workspace row. They are not removed.
+    pub orphan_containers: Vec<String>,
+    /// Labeled volumes with no workspace row. They are not removed.
+    pub orphan_volumes: Vec<String>,
+}
+
+#[derive(Default)]
+struct Activity {
+    last: Option<Instant>,
+    active: u32,
+}
+
+type ActivityMap = Arc<StdMutex<HashMap<String, Activity>>>;
+
+/// While a guard lives, the idle timer does not stop the workspace.
+/// Create one for each open client connection or running session.
+pub struct ActivityGuard {
+    map: ActivityMap,
+    id: String,
+}
+
+impl Drop for ActivityGuard {
+    fn drop(&mut self) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        let a = map.entry(self.id.clone()).or_default();
+        a.active = a.active.saturating_sub(1);
+        a.last = Some(Instant::now());
+    }
+}
+
+/// Create, start, stop and remove workspace runner containers.
+///
+/// One server process must own the Docker resources of its workspaces. The runtime
+/// serializes all operations of one workspace with a lock in this process.
+pub struct WorkspaceRuntime {
+    db: Db,
+    docker: Arc<dyn DockerApi>,
+    health: Arc<dyn RunnerHealth>,
+    config: DockerConfig,
+    locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
+    activity: ActivityMap,
+}
+
+impl WorkspaceRuntime {
+    pub fn new(
+        db: Db,
+        docker: Arc<dyn DockerApi>,
+        health: Arc<dyn RunnerHealth>,
+        config: DockerConfig,
+    ) -> Result<Self, RuntimeError> {
+        if config.stop_timeout_secs < MIN_STOP_TIMEOUT_SECS {
+            return Err(RuntimeError::InvalidConfig(format!(
+                "stop_timeout_secs must be at least {MIN_STOP_TIMEOUT_SECS}"
+            )));
+        }
+        Ok(Self {
+            db,
+            docker,
+            health,
+            config,
+            locks: StdMutex::default(),
+            activity: ActivityMap::default(),
+        })
+    }
+
+    /// Start the runner of a workspace if needed, wait until it is healthy and return
+    /// its endpoint. Call it when a workspace is created and before each runner request.
+    /// It is safe to call at the same time from many tasks.
+    pub async fn ensure_running(&self, id: &str) -> Result<RunnerEndpoint, RuntimeError> {
+        let _guard = self.lock(id).await;
+        let ws = self.load(id).await?;
+        if ws.archived_at.is_some() {
+            return Err(RuntimeError::Archived);
+        }
+        self.start_locked(&ws).await
+    }
+
+    /// Stop the runner container and keep its volumes. A missing or stopped container is fine.
+    pub async fn stop(&self, id: &str) -> Result<(), RuntimeError> {
+        let _guard = self.lock(id).await;
+        let ws = self.load(id).await?;
+        self.stop_locked(&ws).await
+    }
+
+    /// Remove the container and the two volumes, and delete the runner token.
+    /// The workspace row stays. The caller deletes or archives it. The call also
+    /// works after the row is deleted. It is safe to call again after a failure.
+    pub async fn remove(&self, id: &str) -> Result<(), RuntimeError> {
+        let _guard = self.lock(id).await;
+        let ws = self.db.get_workspace(id).await?;
+        if ws.is_some() {
+            self.set_state(id, RunnerState::Removing, None).await?;
+        }
+        let name = container_name(id);
+        if let Some(c) = self.docker.inspect_container(&name).await? {
+            self.check_owner(&c.labels, id)?;
+            if c.running {
+                ignore_not_found(
+                    self.docker
+                        .stop_container(&c.id, self.config.stop_timeout_secs)
+                        .await,
+                )?;
+            }
+            ignore_not_found(self.docker.remove_container(&c.id).await)?;
+        }
+        ignore_not_found(self.docker.remove_volume(&data_volume_name(id)).await)?;
+        ignore_not_found(self.docker.remove_volume(&docker_volume_name(id)).await)?;
+        if ws.is_some() {
+            ignore_db_not_found(
+                self.db
+                    .delete_secret(SecretScope::Workspace, Some(id), RUNNER_TOKEN_SECRET)
+                    .await,
+            )?;
+            self.set_state(id, RunnerState::None, Some(None)).await?;
+        }
+        self.activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        Ok(())
+    }
+
+    /// The URL and token of a runner. It does not start the runner and it does not
+    /// check that the runner works. Call [`WorkspaceRuntime::ensure_running`] first.
+    pub async fn runner_endpoint(&self, id: &str) -> Result<RunnerEndpoint, RuntimeError> {
+        self.load(id).await?;
+        let token = self
+            .read_token(id)
+            .await?
+            .ok_or(RuntimeError::TokenMissing)?;
+        Ok(self.endpoint(id, token))
+    }
+
+    /// Bring Docker and the database in step after a server start.
+    ///
+    /// - A workspace in state `starting`, `running` or `error` that is not archived is started.
+    /// - A workspace in any other state, and each archived workspace, is stopped if its
+    ///   container runs.
+    /// - Labeled containers and volumes without a workspace row are only reported.
+    ///
+    /// One failing workspace does not stop the others. When Docker is not reachable the
+    /// call returns the error and changes no state.
+    pub async fn reconcile(&self) -> Result<ReconcileReport, RuntimeError> {
+        self.docker.ensure_network(&self.config.network).await?;
+        let workspaces = self
+            .db
+            .list_workspaces(WorkspaceFilter {
+                member_user_id: None,
+                include_archived: true,
+            })
+            .await?;
+        let managed = managed_labels();
+        let containers = self.docker.list_containers(&managed).await?;
+        let volumes = self.docker.list_volumes(&managed).await?;
+
+        let mut report = ReconcileReport::default();
+        for ws in &workspaces {
+            let _guard = self.lock(&ws.id).await;
+            // Read the row again: it can change while we wait for the lock.
+            let Some(ws) = self.db.get_workspace(&ws.id).await? else {
+                continue;
+            };
+            let state = RunnerState::parse(&ws.runner_state).unwrap_or(RunnerState::Error);
+            let should_run = ws.archived_at.is_none()
+                && matches!(
+                    state,
+                    RunnerState::Starting | RunnerState::Running | RunnerState::Error
+                );
+            let result = if should_run {
+                self.start_locked(&ws).await.map(|_| true)
+            } else if state == RunnerState::None && ws.archived_at.is_none() {
+                continue;
+            } else {
+                self.stop_if_running(&ws).await.map(|_| false)
+            };
+            match result {
+                Ok(true) => report.running.push(ws.id.clone()),
+                Ok(false) => report.stopped.push(ws.id.clone()),
+                Err(e) => {
+                    tracing::warn!(workspace = %ws.id, error = %e, "reconcile failed");
+                    report.failed.push((ws.id.clone(), e.to_string()));
+                }
+            }
+        }
+
+        let known: std::collections::HashSet<&str> =
+            workspaces.iter().map(|w| w.id.as_str()).collect();
+        for c in containers {
+            if !is_known(&c.labels, &known) {
+                report.orphan_containers.push(c.name);
+            }
+        }
+        for v in volumes {
+            if !is_known(&v.labels, &known) {
+                report.orphan_volumes.push(v.name);
+            }
+        }
+        for orphan in report
+            .orphan_containers
+            .iter()
+            .chain(&report.orphan_volumes)
+        {
+            tracing::warn!(resource = %orphan, "orphan perry resource, not removed");
+        }
+        Ok(report)
+    }
+
+    /// Mark a workspace as active now. This resets its idle timer.
+    pub fn record_activity(&self, id: &str) {
+        let mut map = self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(id.to_owned()).or_default().last = Some(Instant::now());
+    }
+
+    /// Hold the workspace active until the guard is dropped.
+    pub fn activity_guard(&self, id: &str) -> ActivityGuard {
+        let mut map = self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        let a = map.entry(id.to_owned()).or_default();
+        a.active += 1;
+        a.last = Some(Instant::now());
+        ActivityGuard {
+            map: Arc::clone(&self.activity),
+            id: id.to_owned(),
+        }
+    }
+
+    /// Stop each running workspace that has no activity for `idle_timeout_secs`.
+    /// Returns the stopped IDs. It does nothing when the timeout is off. A workspace
+    /// with no recorded activity (for example after a server start) starts its idle
+    /// time at the first call.
+    pub async fn stop_idle(&self) -> Result<Vec<String>, RuntimeError> {
+        match self.config.idle_timeout_secs {
+            Some(secs) => self.stop_idle_after(Duration::from_secs(secs)).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Like [`WorkspaceRuntime::stop_idle`] with an explicit limit.
+    pub async fn stop_idle_after(&self, limit: Duration) -> Result<Vec<String>, RuntimeError> {
+        let workspaces = self.db.list_workspaces(WorkspaceFilter::default()).await?;
+        let mut stopped = Vec::new();
+        for ws in workspaces {
+            if ws.runner_state != RunnerState::Running.as_str() || !self.is_idle(&ws.id, limit) {
+                continue;
+            }
+            let _guard = self.lock(&ws.id).await;
+            // Check again under the lock: a start or a new activity can have happened.
+            let Some(ws) = self.db.get_workspace(&ws.id).await? else {
+                continue;
+            };
+            if ws.runner_state != RunnerState::Running.as_str() || !self.is_idle(&ws.id, limit) {
+                continue;
+            }
+            match self.stop_locked(&ws).await {
+                Ok(()) => stopped.push(ws.id),
+                Err(e) => tracing::warn!(workspace = %ws.id, error = %e, "idle stop failed"),
+            }
+        }
+        Ok(stopped)
+    }
+
+    /// Run [`WorkspaceRuntime::stop_idle`] every `interval` in a background task.
+    pub fn spawn_idle_loop(self: &Arc<Self>, interval: Duration) -> tokio::task::JoinHandle<()> {
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(interval).await;
+                if let Err(e) = this.stop_idle().await {
+                    tracing::warn!(error = %e, "idle check failed");
+                }
+            }
+        })
+    }
+
+    // ---- internals ----
+
+    /// True if the workspace has no guard and its last activity is older than `limit`.
+    /// A workspace with no record gets one now and is not idle yet.
+    fn is_idle(&self, id: &str, limit: Duration) -> bool {
+        let mut map = self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        let a = map.entry(id.to_owned()).or_default();
+        match a.last {
+            None => {
+                a.last = Some(Instant::now());
+                false
+            }
+            Some(last) => a.active == 0 && last.elapsed() >= limit,
+        }
+    }
+
+    async fn lock(&self, id: &str) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(locks.entry(id.to_owned()).or_default())
+        };
+        lock.lock_owned().await
+    }
+
+    async fn load(&self, id: &str) -> Result<Workspace, RuntimeError> {
+        self.db
+            .get_workspace(id)
+            .await?
+            .ok_or(RuntimeError::WorkspaceNotFound)
+    }
+
+    fn endpoint(&self, id: &str, token: String) -> RunnerEndpoint {
+        RunnerEndpoint {
+            url: format!("ws://{}:{}", container_name(id), self.config.runner_port),
+            token,
+        }
+    }
+
+    async fn read_token(&self, id: &str) -> Result<Option<String>, RuntimeError> {
+        let value = self
+            .db
+            .get_secret_value(SecretScope::Workspace, Some(id), RUNNER_TOKEN_SECRET)
+            .await?;
+        Ok(value.map(|v| String::from_utf8_lossy(&v).into_owned()))
+    }
+
+    async fn set_state(
+        &self,
+        id: &str,
+        state: RunnerState,
+        container_id: Option<Option<String>>,
+    ) -> Result<(), RuntimeError> {
+        self.db
+            .update_workspace(
+                id,
+                UpdateWorkspace {
+                    runner_state: Some(state.as_str().to_owned()),
+                    runner_container_id: container_id,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Set state `error` after a failure. A failure of this write only gets logged.
+    async fn mark_error(&self, id: &str) {
+        if let Err(e) = self.set_state(id, RunnerState::Error, None).await {
+            tracing::warn!(workspace = %id, error = %e, "could not record the error state");
+        }
+    }
+
+    fn check_owner(&self, labels: &Labels, id: &str) -> Result<(), RuntimeError> {
+        let ok = labels.get(LABEL_MANAGED).map(String::as_str) == Some("true")
+            && labels.get(LABEL_WORKSPACE).map(String::as_str) == Some(id);
+        if ok {
+            Ok(())
+        } else {
+            Err(RuntimeError::Conflict(format!(
+                "container {} exists and is not a Perry container of this workspace",
+                container_name(id)
+            )))
+        }
+    }
+
+    async fn start_locked(&self, ws: &Workspace) -> Result<RunnerEndpoint, RuntimeError> {
+        match self.try_start(ws).await {
+            Ok(endpoint) => Ok(endpoint),
+            Err(e) => {
+                self.mark_error(&ws.id).await;
+                Err(e)
+            }
+        }
+    }
+
+    async fn try_start(&self, ws: &Workspace) -> Result<RunnerEndpoint, RuntimeError> {
+        let id = ws.id.as_str();
+        let name = container_name(id);
+        let existing = self.docker.inspect_container(&name).await?;
+        if let Some(c) = &existing {
+            self.check_owner(&c.labels, id)?;
+        }
+        // Save the token before the container exists. A crash then cannot lose it.
+        let token = match (self.read_token(id).await?, &existing) {
+            (Some(token), _) => token,
+            (None, None) => {
+                let token = new_token();
+                self.db
+                    .put_secret(
+                        SecretScope::Workspace,
+                        Some(id),
+                        RUNNER_TOKEN_SECRET,
+                        token.as_bytes(),
+                    )
+                    .await?;
+                token
+            }
+            (None, Some(_)) => return Err(RuntimeError::TokenMissing),
+        };
+        if let Some(c) = &existing {
+            let want = format!("PERRY_RUNNER_TOKEN={token}");
+            if !c.env.contains(&want) {
+                return Err(RuntimeError::TokenMismatch);
+            }
+            if c.image != self.config.runner_image {
+                tracing::warn!(workspace = %id, have = %c.image, want = %self.config.runner_image,
+                    "the runner uses another image; remove the container to change it");
+            }
+        }
+
+        self.set_state(id, RunnerState::Starting, None).await?;
+        let container_id = match existing {
+            Some(c) => c,
+            None => self.create(id, &token).await?,
+        };
+        self.set_state(
+            id,
+            RunnerState::Starting,
+            Some(Some(container_id.id.clone())),
+        )
+        .await?;
+        if !container_id.running {
+            self.docker.start_container(&container_id.id).await?;
+        }
+        self.wait_healthy(&name).await?;
+        self.set_state(id, RunnerState::Running, None).await?;
+        self.record_activity(id);
+        Ok(self.endpoint(id, token))
+    }
+
+    /// Create the network, the volumes and the container.
+    async fn create(&self, id: &str, token: &str) -> Result<ContainerInfo, RuntimeError> {
+        self.docker.ensure_network(&self.config.network).await?;
+        let data = data_volume_name(id);
+        let docker_vol = docker_volume_name(id);
+        for (name, kind) in [(&data, "data"), (&docker_vol, "docker")] {
+            self.docker
+                .create_volume(&VolumeSpec {
+                    name: name.clone(),
+                    labels: labels(id, kind),
+                })
+                .await?;
+        }
+        let spec = ContainerSpec {
+            name: container_name(id),
+            image: self.config.runner_image.clone(),
+            env: vec![
+                format!("PERRY_RUNNER_TOKEN={token}"),
+                format!("PERRY_RUNNER_LISTEN=0.0.0.0:{}", self.config.runner_port),
+                format!("PERRY_WORKSPACE_ID={id}"),
+            ],
+            labels: labels(id, "runner"),
+            network: self.config.network.clone(),
+            network_alias: container_name(id),
+            binds: vec![
+                format!("{data}:/ws"),
+                format!("{docker_vol}:/var/lib/docker"),
+            ],
+            privileged: true,
+            stop_timeout_secs: self.config.stop_timeout_secs,
+        };
+        let container_id = self.docker.create_container(&spec).await?;
+        self.db
+            .update_workspace(
+                id,
+                UpdateWorkspace {
+                    runner_image: Some(Some(spec.image.clone())),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        Ok(ContainerInfo {
+            id: container_id,
+            name: spec.name,
+            image: spec.image,
+            labels: spec.labels,
+            env: spec.env,
+            running: false,
+        })
+    }
+
+    async fn wait_healthy(&self, host: &str) -> Result<(), RuntimeError> {
+        let deadline = Instant::now() + Duration::from_secs(self.config.health_timeout_secs);
+        let interval = Duration::from_millis(self.config.health_interval_ms);
+        loop {
+            match self.health.check(host, self.config.runner_port).await {
+                Ok(()) => return Ok(()),
+                Err(e) if Instant::now() + interval >= deadline => {
+                    return Err(RuntimeError::Unhealthy(e));
+                }
+                Err(_) => tokio::time::sleep(interval).await,
+            }
+        }
+    }
+
+    async fn stop_locked(&self, ws: &Workspace) -> Result<(), RuntimeError> {
+        match self.try_stop(ws).await {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                self.mark_error(&ws.id).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Stop only if the container runs. Used by reconcile.
+    async fn stop_if_running(&self, ws: &Workspace) -> Result<(), RuntimeError> {
+        let found = self
+            .docker
+            .inspect_container(&container_name(&ws.id))
+            .await?;
+        match found {
+            Some(c) if c.running => self.stop_locked(ws).await,
+            Some(c) => {
+                self.check_owner(&c.labels, &ws.id)?;
+                self.set_stopped(ws, Some(c.id)).await
+            }
+            None => self.set_stopped(ws, None).await,
+        }
+    }
+
+    async fn set_stopped(
+        &self,
+        ws: &Workspace,
+        container_id: Option<String>,
+    ) -> Result<(), RuntimeError> {
+        if ws.runner_state != RunnerState::None.as_str() || container_id.is_some() {
+            self.set_state(&ws.id, RunnerState::Stopped, Some(container_id))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn try_stop(&self, ws: &Workspace) -> Result<(), RuntimeError> {
+        let id = ws.id.as_str();
+        let found = self.docker.inspect_container(&container_name(id)).await?;
+        let Some(c) = found else {
+            return self.set_stopped(ws, None).await;
+        };
+        self.check_owner(&c.labels, id)?;
+        if c.running {
+            self.set_state(id, RunnerState::Stopping, None).await?;
+            ignore_not_found(
+                self.docker
+                    .stop_container(&c.id, self.config.stop_timeout_secs)
+                    .await,
+            )?;
+        }
+        self.set_stopped(ws, Some(c.id)).await
+    }
+}
+
+fn managed_labels() -> Labels {
+    Labels::from([(LABEL_MANAGED.to_owned(), "true".to_owned())])
+}
+
+fn labels(workspace_id: &str, kind: &str) -> Labels {
+    Labels::from([
+        (LABEL_MANAGED.to_owned(), "true".to_owned()),
+        (LABEL_WORKSPACE.to_owned(), workspace_id.to_owned()),
+        (LABEL_KIND.to_owned(), kind.to_owned()),
+    ])
+}
+
+fn is_known(labels: &Labels, known: &std::collections::HashSet<&str>) -> bool {
+    labels
+        .get(LABEL_WORKSPACE)
+        .is_some_and(|id| known.contains(id.as_str()))
+}
+
+fn ignore_not_found(r: Result<(), DockerError>) -> Result<(), RuntimeError> {
+    match r {
+        Ok(()) | Err(DockerError::NotFound) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn ignore_db_not_found(r: Result<(), DbError>) -> Result<(), RuntimeError> {
+    match r {
+        Ok(()) | Err(DbError::NotFound) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// A random 256-bit token as 64 hex characters.
+fn new_token() -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}

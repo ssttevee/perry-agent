@@ -7,12 +7,15 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait = "0.1"
+bollard = "0.21"
 chacha20poly1305 = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "derive"] }
 thiserror = "2.0"
-tokio = { version = "1.49", features = ["rt", "macros"] }
+tokio = { version = "1.49", features = ["rt", "macros", "sync", "time", "net"] }
+tracing = "0.1"
 uuid = { version = "1.18", features = ["v7"] }
 
 [dev-dependencies]
