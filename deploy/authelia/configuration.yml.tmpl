@@ -1,0 +1,68 @@
+# Authelia configuration for the Perry stack. setup.sh fills in the @NAME@ values.
+# This is a sample for tests and small home labs. Read deploy/README.md before real use.
+server:
+  address: 'tcp://0.0.0.0:9091/'
+
+log:
+  level: 'info'
+
+theme: 'auto'
+
+session:
+  secret: '@SESSION_SECRET@'
+  cookies:
+    # The cookie domain is the Authelia host. It must not be a parent of the
+    # workspace proxy domain: workspace code could then read the Authelia cookie.
+    - domain: '@AUTH_HOST@'
+      authelia_url: '@AUTH_URL@'
+
+storage:
+  encryption_key: '@STORAGE_KEY@'
+  local:
+    path: '/data/db.sqlite3'
+
+notifier:
+  filesystem:
+    filename: '/data/notification.txt'
+
+authentication_backend:
+  file:
+    path: '/config/users_database.yml'
+
+access_control:
+  default_policy: 'one_factor'
+
+identity_validation:
+  reset_password:
+    jwt_secret: '@RESET_SECRET@'
+
+identity_providers:
+  oidc:
+    hmac_secret: '@HMAC_SECRET@'
+    jwks:
+      - algorithm: 'RS256'
+        use: 'sig'
+        key: |
+@JWKS_KEY@
+    claims_policies:
+      perry:
+        # Put these claims into the ID token. Perry reads them from there.
+        id_token: ['email', 'preferred_username', 'name', 'groups']
+    clients:
+      - client_id: 'perry'
+        client_name: 'Perry'
+        client_secret: '@CLIENT_SECRET_HASH@'
+        public: false
+        # Sample only: one factor. Use 'two_factor' for real use.
+        authorization_policy: 'one_factor'
+        # Sample only: no consent screen. This makes the scripted sign-in simple.
+        consent_mode: 'implicit'
+        claims_policy: 'perry'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+        redirect_uris:
+          - '@PERRY_URL@/api/v1/auth/callback'
+        scopes: ['openid', 'profile', 'email', 'groups']
+        response_types: ['code']
+        grant_types: ['authorization_code']
+        token_endpoint_auth_method: 'client_secret_basic'

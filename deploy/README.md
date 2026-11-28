@@ -1,0 +1,195 @@
+# Perry stack
+
+This directory holds a `docker compose` stack for a home lab. It has three services:
+
+- `perry-server`: the Perry server. It manages the runner containers through the Docker socket of the host.
+- `authelia`: the OIDC provider. Users are in a file.
+- `caddy`: the reverse proxy. It ends TLS for the main host, the Authelia host and the wildcard proxy hosts.
+
+Perry creates the runner containers itself. They are not in the compose file. They join the Docker network of the stack. The server reaches them as `perry-ws-<id>:7070`.
+
+| File | Use |
+|---|---|
+| `compose.yaml` | The three services, the network, the volumes and the secrets. |
+| `Caddyfile` | The routes of the reverse proxy. |
+| `setup.sh` | Makes keys, a local CA, certificates and the config files in `deploy/.generated`. |
+| `authelia/*.tmpl` | Templates for the Authelia config and the sample users. |
+| `e2e.sh` | The end-to-end test. It starts its own copy of the stack, and removes it. |
+| `e2e/` | Test-only files: the runner image with the fake pi, and the WebSocket probe. |
+| `../docker/server/Dockerfile` | The server image. |
+
+## 1. Try it on one machine
+
+You need Docker with Compose v2, `openssl` and `curl`. Run all commands from the repository root.
+
+1. Build the runner image (about 1.6 GB):
+
+   ```sh
+   docker build -f docker/runner/Dockerfile -t perry-runner:dev .
+   ```
+
+2. Make the keys and config. Do not run this step twice by mistake: it keeps the existing files unless you use `--force`.
+
+   ```sh
+   deploy/setup.sh
+   ```
+
+   The script makes `deploy/.generated`. The directory has the secrets key, the OIDC client secret, a local CA, the certificates, the Authelia config and the sample users `alice` (admin) and `bob`. The passwords are in `deploy/.generated/passwords.txt`. Git ignores the directory.
+
+3. Build and start the stack. `compose.env` sets `PERRY_SERVER_NATIVE_ROOTS=1` for the local CA (section 4):
+
+   ```sh
+   docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env up -d --build
+   ```
+
+4. Open `https://perry.localhost:8443`. Your browser warns about the certificate. Trust `deploy/.generated/tls/ca.crt` or accept the warning. Sign in as `alice` with the password from `passwords.txt`.
+
+### Host names without DNS changes
+
+The test domain is `perry.localhost`. These names are in use:
+
+| Name | Use |
+|---|---|
+| `perry.localhost` | Perry (web, API, WebSocket). |
+| `auth.perry.localhost` | Authelia. |
+| `<port>--<workspace-slug>.apps.perry.localhost` | A dev server of a workspace (the port proxy). |
+
+Names that end in `.localhost` resolve to the loopback address in current browsers and in current `curl`. You do not edit `/etc/hosts`. If your tool does not resolve them, use `curl --resolve` (the test script does this) or add the names to `/etc/hosts` yourself.
+
+Containers on the stack network cannot use the loopback rule. Caddy has the network aliases `perry.localhost` and `auth.perry.localhost`, so the server reaches Authelia with the same name and port as the browser. Because of this, Caddy listens on the same port inside the network as the host publishes (`PERRY_HTTPS_PORT`). The default is 8443.
+
+`setup.sh` refuses to write into a directory that it did not make. It also refuses a `PERRY_GEN_DIR` inside the repository (except the default), because the Docker build context would then contain the secrets.
+
+Settings for `setup.sh` (environment variables): `PERRY_DOMAIN`, `PERRY_HTTPS_PORT`, `PERRY_NETWORK`, `PERRY_PROJECT`, `PERRY_RUNNER_IMAGE`, `PERRY_SERVER_IMAGE`, `AUTHELIA_IMAGE`, `CADDY_IMAGE`. Read the header of the script.
+
+### Stop and remove
+
+```sh
+docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env down       # keep the data
+docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env down -v    # remove the stack volumes
+```
+
+`down` does not remove the runner containers or the workspace volumes. Compose does not know them. Delete a workspace in Perry to remove its container and its volumes. To find what is left:
+
+```sh
+docker ps -a --filter label=perry.workspace
+docker volume ls --filter label=perry.workspace
+```
+
+Remove the runner containers before you remove the network (`docker rm -f -v <name>`).
+
+## 2. The end-to-end test
+
+```sh
+deploy/e2e.sh
+```
+
+The script uses a free port from 18443, a new network and a new compose project. It does not touch your own stack. It does these steps:
+
+1. Builds three images: the server (with the local CA switch), the runner, and the runner with the fake pi (`deploy/e2e/Dockerfile.runner`). The fake pi is the example `fake_pi` of `perry-runner`. The test needs no model key.
+2. Runs `setup.sh` into a scratch directory, and starts the stack.
+3. Signs in as `alice` through Authelia: Perry redirect, Authelia flow id, first factor, authorization, callback. It checks the `perry_session` cookie and `/me`.
+4. Creates a workspace (the server starts a runner container), a project (`git init` in the runner) and a session. It sends a prompt.
+5. Reads the events over the client WebSocket (a Node probe in a container) and the entries over REST.
+6. Writes a workspace config file and checks `x-perry-sync: ok` and the file in the runner.
+7. Starts `python3 -m http.server 3000` in the runner and opens it through the proxy host. It checks that a request without a cookie gets no content.
+8. Checks that a second user (`bob`) cannot see the workspace.
+9. Deletes the workspace through the API, then removes the stack, the network and the images that it built. It checks that nothing is left.
+
+Environment variables:
+
+| Variable | Use |
+|---|---|
+| `PERRY_E2E_PORT` | HTTPS port on 127.0.0.1. |
+| `PERRY_E2E_DOMAIN` | Main host name. Default `perry.localhost`. |
+| `PERRY_E2E_RUNNER_BASE` | An existing runner image (for example `perry-runner:dev`) as the base. This skips the runner build. |
+| `PERRY_E2E_KEEP=1` | Keep the stack for debugging. You must remove it by hand. |
+
+The test needs network access (image pulls and crates). The script leaves the pulled Authelia and Caddy images in the local cache. It removes the images that it built.
+
+## 3. Real use in a home lab
+
+The generated files are for tests and trials. For a real lab, change these points.
+
+### Domain and DNS
+
+- Pick a base domain, for example `lab.example.org`. Make three DNS names that point to the host: `perry.lab.example.org`, `auth.lab.example.org` and the wildcard `*.apps.lab.example.org`.
+- Run `PERRY_DOMAIN=lab.example.org PERRY_HTTPS_PORT=443 deploy/setup.sh` to get a start, and then edit the files. Or write the files yourself: use the `.tmpl` files and `docs/authelia.md` as the guide.
+- Keep the proxy domain (`apps.…`) out of the cookie domain of Authelia. The sample sets the Authelia cookie domain to the Authelia host only. If the cookie domain is a parent of the proxy domain, the browser sends the Authelia session cookie to the dev servers of the workspaces. Workspace code could then read it.
+- Keep the proxy domain a separate branch from the main host. The server rejects a proxy domain that is the main host or a parent of it.
+
+### TLS
+
+The proxy needs a certificate for the three names, including the wildcard. A wildcard certificate needs the DNS challenge. Build Caddy with the DNS module of your DNS provider, and replace the `tls` snippet in `Caddyfile`:
+
+```
+(tls) {
+	tls {
+		dns <your-provider> {env.DNS_API_TOKEN}
+	}
+}
+```
+
+Remove the `PERRY_SERVER_CA_FILE` and `PERRY_SERVER_NATIVE_ROOTS` lines from `compose.env`. Then the server uses the system CA store, which holds the public CAs. Keep `PERRY_HTTPS_PORT=443`. Set `PERRY_BIND_ADDR=0.0.0.0` (or a LAN address) to publish the port beyond loopback.
+
+An alternative is another proxy (Traefik, nginx) with a wildcard certificate. The proxy must keep the `Host` header, pass WebSocket upgrades, and set `X-Forwarded-For`. Perry sets the `Secure` cookie flag from the scheme of `base_url`.
+
+### Secrets
+
+| File in `.generated` | Content | Note |
+|---|---|---|
+| `perry-secrets.key` | 32-byte key that encrypts workspace secrets in the database. | If you lose it, Perry cannot read the stored secrets. Back it up apart from the database. |
+| `oidc-client-secret` | The OIDC client secret of Perry. Authelia holds only its hash. | Change both together. |
+| `authelia/configuration.yml` | Session, storage and OIDC secrets of Authelia, and the signing key. | Keep it private (mode 0600). |
+| `authelia/users_database.yml` | Users and password hashes. | Make a hash with `authelia crypto hash generate argon2`. |
+| `tls/ca.key` | Key of the local CA. | For tests only. Delete it, or keep it private. |
+
+Use real secret management if you have it. Do not commit these files.
+
+### Authelia settings to tighten
+
+- Set `authorization_policy: 'two_factor'` for the Perry client, and set up a notifier (SMTP) and a second factor. The sample uses `one_factor` and a file notifier so that a script can sign in.
+- Remove `consent_mode: 'implicit'` if you want a consent screen. The scripted login needs `implicit`.
+- Add users to the file. Put the admins in the group `perry-admins` (`admin_group` in the server config).
+- Rate-limit `/api/v1/auth/login` in front of Perry. Caddy needs a rate limit module for this. Perry has no rate limit.
+
+### Docker socket
+
+The server container mounts `/var/run/docker.sock`. Any process that can use this socket controls the Docker host. The server needs it to create runner containers. Runner containers are privileged (Docker in Docker). Use a dedicated host for Perry, or use Sysbox later (design section 8.4). On a Linux host with a non-root image, add the Docker group to `group_add`. `PERRY_DOCKER_SOCKET` sets another socket path.
+
+### Run one server
+
+Run one `perry-server`. Sign-in state, proxy sessions and desktop codes are in memory. A restart of the server ends the sign-ins in progress and the proxy sessions. Runner containers and their sessions continue to run.
+
+### Backups
+
+State is in these places:
+
+- Volume `<project>_perry-data`: `perry.db` (the SQLite database).
+- Volume `<project>_authelia-data`: the Authelia database (sessions, 2FA devices).
+- Workspace volumes `perry-ws-<id>-data` (repositories, sessions) and `perry-ws-<id>-docker` (inner Docker state).
+- The files in `.generated` (keys, config, users).
+
+A copy of a running SQLite file can be wrong. Stop the server first:
+
+```sh
+docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env stop perry-server
+docker run --rm -v perry_perry-data:/data:ro -v "$PWD:/backup" debian:bookworm-slim \
+  tar czf /backup/perry-data.tgz -C /data .
+docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env start perry-server
+```
+
+Use the same method for the workspace data volumes (`perry-ws-<id>-data`). Stop the workspace first. The inner Docker volume is a cache. You can usually skip it.
+
+### Upgrade
+
+1. Build a new server image and runner image.
+2. Run `docker compose … up -d --build`. The server starts the runners of workspaces that were running.
+3. A workspace keeps its old runner image until the container is created again. There is no `recreate` operation yet (see the follow-ups of WI-013).
+
+## 4. Known limits
+
+- The server trusts only the built-in public CA roots (crate `reqwest` with `rustls-tls`). It cannot trust a private CA through `SSL_CERT_FILE`. The sample uses a build switch: `docker/server/Dockerfile` with `SERVER_NATIVE_ROOTS=1` changes the feature in the build stage and builds without `--locked`. Public certificates need no switch. Work item WI-020 lists the proper change in the server as a follow-up.
+- The proxy does not start a stopped workspace, and a request without a Perry session gets a JSON 401 on the grant route when you open it directly.
+- Dev servers that check the `Host` header (for example Vite `allowedHosts`) need the public proxy host name.
+- The stack was tested on Docker Desktop for macOS (arm64). It was not tested on amd64 or on a native Linux host.
