@@ -575,3 +575,31 @@ fn stage_failure_keeps_old_files() {
     );
     assert!(!root.join(".agent/.AGENTS.md.perry-tmp").exists());
 }
+
+#[test]
+fn auth_json_keeps_preserved_entries_and_secrets_replace_them() {
+    let mut secrets = Secrets::default();
+    secrets.preserved.insert(
+        "github-copilot".into(),
+        json!({"type":"oauth","refresh":"r","access":"a","expires":1}),
+    );
+    secrets
+        .preserved
+        .insert("openai".into(), json!({"type":"oauth","refresh":"x"}));
+    secrets.workspace.insert("openai".into(), "o-key".into());
+    let p = build_plan(
+        Path::new("/ws"),
+        &LayerFiles::new(),
+        &LayerFiles::new(),
+        &secrets,
+    )
+    .unwrap();
+    let auth: Value = serde_json::from_slice(p.get(".agent/auth.json").unwrap()).unwrap();
+    assert_eq!(
+        auth,
+        json!({
+            "github-copilot": {"type":"oauth","refresh":"r","access":"a","expires":1},
+            "openai": {"type":"api_key","key":"o-key"}
+        })
+    );
+}

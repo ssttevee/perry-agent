@@ -162,8 +162,13 @@ pub(crate) fn validate_rel_path(path: &str) -> Result<(), LayerError> {
 /// Secrets for `auth.json`: provider name to API key.
 ///
 /// A workspace secret replaces the global secret with the same provider name.
+///
+/// `preserved` holds entries of an existing `auth.json` that Perry does not own, for example
+/// OAuth logins. The plan writes them without change. A secret with the same provider name
+/// replaces a preserved entry.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Secrets {
     pub global: BTreeMap<String, String>,
     pub workspace: BTreeMap<String, String>,
+    pub preserved: BTreeMap<String, serde_json::Value>,
 }
