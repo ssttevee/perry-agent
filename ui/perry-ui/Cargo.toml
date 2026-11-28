@@ -20,3 +20,7 @@ perry-client-core = { workspace = true, features = ["native"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 perry-client-core.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tokio = { version = "1.49", features = ["rt-multi-thread", "time", "net", "macros"] }

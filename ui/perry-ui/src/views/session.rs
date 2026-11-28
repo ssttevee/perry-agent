@@ -130,6 +130,21 @@ impl SessionPane {
         pane
     }
 
+    /// The rows that the list shows now.
+    pub fn transcript(&self) -> &Transcript {
+        &self.transcript
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selection_model(&self) -> Entity<SelectionModel> {
+        self.selection.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn copy_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.copy_selection(&CopySelection, window, cx);
+    }
+
     pub fn key(&self) -> SessionKey {
         self.key
     }

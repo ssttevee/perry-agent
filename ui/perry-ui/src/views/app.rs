@@ -108,11 +108,17 @@ impl PerryApp {
         }
     }
 
+    /// The session pane, if a session is open.
+    pub fn pane(&self) -> Option<&Entity<SessionPane>> {
+        self.pane.as_ref().map(|(p, _)| p)
+    }
+
     fn store(&self, cx: &gpui::App) -> perry_client_core::ClientStore {
         self.model.read(cx).store.clone()
     }
 
-    fn select(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open a session in the main area.
+    pub fn select(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected == Some(key) {
             return;
         }
