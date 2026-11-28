@@ -82,6 +82,7 @@ pub fn router(state: AppState) -> Router {
                 .patch(workspaces::update)
                 .delete(workspaces::delete),
         )
+        .route("/workspaces/{ws}/recreate", post(workspaces::recreate))
         .route(
             "/workspaces/{ws}/members",
             get(workspaces::list_members).post(workspaces::add_member),

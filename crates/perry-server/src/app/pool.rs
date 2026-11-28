@@ -439,6 +439,24 @@ impl RunnerPool {
         Ok(())
     }
 
+    /// Replace the runner container of a workspace (the `recreate` hook).
+    ///
+    /// It holds the lifecycle lock for writing, so a request cannot start or use the runner
+    /// while the container is replaced. After that it closes the old connection and marks the
+    /// live sessions `stopped`, because the new runner has none of them.
+    pub async fn recreate_runner(&self, ws: WorkspaceId) -> Result<(), HostError> {
+        let lifecycle = self.lifecycle(ws);
+        let deleted = lifecycle.write().await;
+        if *deleted {
+            return Err(HostError("the workspace is deleted".to_owned()));
+        }
+        let result = self.host.recreate(&ws.to_string()).await;
+        // Also after a failure: the old container can be gone.
+        self.evict(ws).await;
+        drop(deleted);
+        result
+    }
+
     /// The host stopped the runner of a workspace (the idle timer). Drop the connection and
     /// mark the live sessions `stopped`. A request can have started the runner again at once.
     /// Then the connection works, and the pool keeps it.

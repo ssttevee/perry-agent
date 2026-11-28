@@ -62,6 +62,11 @@ pub trait WorkspaceHooks: Send + Sync + 'static {
     async fn deleted(&self, _workspace: &db::Workspace) -> Result<(), String> {
         Ok(())
     }
+    /// Replace the runner container with a new one from the current image (admin operation).
+    /// The data stays. Live sessions of the workspace end.
+    async fn recreate(&self, _workspace: &db::Workspace) -> Result<(), String> {
+        Ok(())
+    }
     /// The `deleted` hook worked, but the row delete failed. The workspace stays.
     async fn delete_failed(&self, _workspace: &db::Workspace) {}
 }

@@ -31,6 +31,12 @@ pub trait WorkspaceHost: Send + Sync + 'static {
     /// Remove the runner and its data.
     async fn remove(&self, workspace_id: &str) -> Result<(), HostError>;
 
+    /// Replace the runner container with a new one from the current image. The data stays.
+    /// A running runner is stopped and started again. The default body is not supported.
+    async fn recreate(&self, _workspace_id: &str) -> Result<(), HostError> {
+        Err(HostError("recreate is not supported".to_owned()))
+    }
+
     /// Bring the runners in step with the database. Called once at server start.
     /// Returns the IDs of the workspaces whose runner runs afterwards.
     async fn startup(&self) -> Result<Vec<String>, HostError>;
@@ -79,6 +85,10 @@ impl WorkspaceHost for RuntimeHost {
 
     async fn remove(&self, id: &str) -> Result<(), HostError> {
         self.runtime.remove(id).await.map_err(err)
+    }
+
+    async fn recreate(&self, id: &str) -> Result<(), HostError> {
+        self.runtime.recreate(id).await.map(|_| ()).map_err(err)
     }
 
     async fn startup(&self) -> Result<Vec<String>, HostError> {

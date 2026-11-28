@@ -230,6 +230,41 @@ impl WorkspaceRuntime {
         self.remove_locked(id).await
     }
 
+    /// Replace the runner container with a new one from the current image. The two volumes and
+    /// the runner token stay. A running runner is stopped first (this ends its sessions) and
+    /// started again. A stopped runner stays stopped: its container is removed, and the next
+    /// start creates the new one. Returns the endpoint if the runner runs afterwards.
+    ///
+    /// If the start fails after the removal, the state is `error`. The data is safe in the
+    /// volumes, and the next start or the reconcile at the server start tries again.
+    pub async fn recreate(&self, id: &str) -> Result<Option<RunnerEndpoint>, RuntimeError> {
+        let _guard = self.lock(id).await;
+        let ws = self.load(id).await?;
+        if ws.archived_at.is_some() {
+            return Err(RuntimeError::Archived);
+        }
+        let Some(c) = self.docker.inspect_container(&container_name(id)).await? else {
+            // No container. A start creates it from the current image.
+            return Ok(None);
+        };
+        self.check_owner(&c.labels, id)?;
+        if c.running {
+            self.set_state(id, RunnerState::Stopping, None).await?;
+            ignore_not_found(
+                self.docker
+                    .stop_container(&c.id, self.config.stop_timeout_secs)
+                    .await,
+            )?;
+        }
+        ignore_not_found(self.docker.remove_container(&c.id).await)?;
+        if c.running {
+            self.start_locked(&ws).await.map(Some)
+        } else {
+            self.set_stopped(&ws, None).await?;
+            Ok(None)
+        }
+    }
+
     async fn remove_locked(&self, id: &str) -> Result<(), RuntimeError> {
         let ws = self.db.get_workspace(id).await?;
         if ws.is_some() {
@@ -569,7 +604,7 @@ impl WorkspaceRuntime {
     async fn try_start(&self, ws: &Workspace) -> Result<RunnerEndpoint, RuntimeError> {
         let id = ws.id.as_str();
         let name = container_name(id);
-        let existing = self.docker.inspect_container(&name).await?;
+        let mut existing = self.docker.inspect_container(&name).await?;
         if let Some(c) = &existing {
             self.check_owner(&c.labels, id)?;
         }
@@ -595,10 +630,18 @@ impl WorkspaceRuntime {
             if !c.env.contains(&want) {
                 return Err(RuntimeError::TokenMismatch);
             }
-            if c.image != self.config.runner_image {
-                tracing::warn!(workspace = %id, have = %c.image, want = %self.config.runner_image,
-                    "the runner uses another image; remove the container to change it");
-            }
+        }
+        // A stopped container with an old image is replaced. The volumes and the token stay.
+        // A running container is never replaced here: the replacement would end its sessions.
+        // Use `recreate` for that.
+        if let Some(c) = &existing
+            && !c.running
+            && self.image_changed(c).await == Some(true)
+        {
+            tracing::info!(workspace = %id, image = %self.config.runner_image,
+                "the runner image changed; the container is created again");
+            ignore_not_found(self.docker.remove_container(&c.id).await)?;
+            existing = None;
         }
 
         self.set_state(id, RunnerState::Starting, None).await?;
@@ -619,6 +662,34 @@ impl WorkspaceRuntime {
         self.set_state(id, RunnerState::Running, None).await?;
         self.record_activity(id);
         Ok(self.endpoint(id, token))
+    }
+
+    /// True if the image of the container is not the local image of `docker.runner_image`.
+    /// The container keeps the ID of the image from its creation. A tag that points to a new
+    /// build gets a new ID. `None` if this cannot be checked (the image is not present, the
+    /// container has no image ID, or Docker failed). Then the container stays as it is.
+    async fn image_changed(&self, c: &ContainerInfo) -> Option<bool> {
+        let want = match self.docker.inspect_image(&self.config.runner_image).await {
+            Ok(Some(id)) => id,
+            Ok(None) => {
+                tracing::warn!(image = %self.config.runner_image,
+                    "the runner image is not present; the runner keeps its container");
+                return None;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot read the runner image");
+                return None;
+            }
+        };
+        if c.image_id.is_empty() {
+            return None;
+        }
+        let changed = c.image_id != want;
+        if changed && c.running {
+            tracing::warn!(have = %c.image, want = %self.config.runner_image,
+                "the runner uses an old image; use recreate or stop the runner to change it");
+        }
+        Some(changed)
     }
 
     /// Create the network, the volumes and the container.
@@ -658,6 +729,13 @@ impl WorkspaceRuntime {
             stop_timeout_secs: self.config.stop_timeout_secs,
         };
         let container_id = self.docker.create_container(&spec).await?;
+        let image_id = self
+            .docker
+            .inspect_image(&spec.image)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         self.db
             .update_workspace(
                 id,
@@ -671,6 +749,7 @@ impl WorkspaceRuntime {
             id: container_id,
             name: spec.name,
             image: spec.image,
+            image_id,
             labels: spec.labels,
             env: spec.env,
             running: false,

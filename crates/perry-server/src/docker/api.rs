@@ -77,7 +77,11 @@ impl std::fmt::Debug for ContainerSpec {
 pub struct ContainerInfo {
     pub id: String,
     pub name: String,
+    /// The image reference of the container config (a tag such as `perry-runner:dev`).
     pub image: String,
+    /// The ID of the image that the container was created from (`sha256:...`). It changes
+    /// when the tag points to a new build, so compare this value to detect a new image.
+    pub image_id: String,
     pub labels: Labels,
     /// `KEY=value` entries. Empty when the source does not give them (list calls).
     pub env: Vec<String>,
@@ -90,6 +94,7 @@ impl std::fmt::Debug for ContainerInfo {
             .field("id", &self.id)
             .field("name", &self.name)
             .field("image", &self.image)
+            .field("image_id", &self.image_id)
             .field("labels", &self.labels)
             .field("running", &self.running)
             .finish_non_exhaustive()
@@ -111,6 +116,8 @@ pub trait DockerApi: Send + Sync {
     async fn inspect_volume(&self, name: &str) -> Result<Option<VolumeInfo>, DockerError>;
     async fn list_volumes(&self, labels: &Labels) -> Result<Vec<VolumeInfo>, DockerError>;
     async fn remove_volume(&self, name: &str) -> Result<(), DockerError>;
+    /// The ID of a local image, by reference (tag or ID). `None` if the image is not present.
+    async fn inspect_image(&self, reference: &str) -> Result<Option<String>, DockerError>;
     /// Create a container (not started). Returns its ID.
     async fn create_container(&self, spec: &ContainerSpec) -> Result<String, DockerError>;
     /// Inspect by name or ID. `None` if it does not exist.

@@ -17,6 +17,10 @@ struct FakeState {
     containers: BTreeMap<String, (ContainerInfo, ContainerSpec)>,
     calls: Vec<String>,
     next_id: u32,
+    /// Local images: reference -> ID. A reference that is not here has the ID `id:<reference>`,
+    /// unless it is in `missing_images`.
+    images: BTreeMap<String, String>,
+    missing_images: Vec<String>,
 }
 
 #[derive(Default)]
@@ -50,6 +54,30 @@ impl FakeDocker {
             .unwrap()
             .0
             .running = running;
+    }
+    /// Point an image reference to a new image ID (a new build of the tag).
+    fn set_image(&self, reference: &str, id: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .images
+            .insert(reference.to_owned(), id.to_owned());
+    }
+    fn remove_image(&self, reference: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .missing_images
+            .push(reference.to_owned());
+    }
+    fn names(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap()
+            .containers
+            .keys()
+            .cloned()
+            .collect()
     }
     fn log(&self, call: String) {
         self.state.lock().unwrap().calls.push(call);
@@ -99,6 +127,18 @@ impl DockerApi for FakeDocker {
             None => Err(DockerError::NotFound),
         }
     }
+    async fn inspect_image(&self, reference: &str) -> Result<Option<String>, DockerError> {
+        let s = self.state.lock().unwrap();
+        if s.missing_images.iter().any(|m| m == reference) {
+            return Ok(None);
+        }
+        Ok(Some(
+            s.images
+                .get(reference)
+                .cloned()
+                .unwrap_or_else(|| format!("id:{reference}")),
+        ))
+    }
     async fn create_container(&self, spec: &ContainerSpec) -> Result<String, DockerError> {
         self.log(format!("create_container {}", spec.name));
         // Give other tasks a chance to run. This exposes races.
@@ -113,6 +153,11 @@ impl DockerApi for FakeDocker {
             id: id.clone(),
             name: spec.name.clone(),
             image: spec.image.clone(),
+            image_id: s
+                .images
+                .get(&spec.image)
+                .cloned()
+                .unwrap_or_else(|| format!("id:{}", spec.image)),
             labels: spec.labels.clone(),
             env: spec.env.clone(),
             running: false,
@@ -1002,4 +1047,214 @@ async fn startup_reconciles() {
     let (report, handle) = e.rt.startup().await.unwrap();
     assert_eq!(report.running, vec![id]);
     assert!(handle.is_none());
+}
+
+// ---- image change and recreate ----
+
+#[tokio::test]
+async fn a_stopped_container_with_an_old_image_is_created_again() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    let ep = e.rt.ensure_running(&id).await.unwrap();
+    e.rt.stop(&id).await.unwrap();
+    let name = format!("perry-ws-{id}");
+    let old_cid = e.docker.container(&name).unwrap().0.id;
+
+    // The tag points to a new build.
+    e.docker.set_image("perry-runner:dev", "id:new");
+    let ep2 = e.rt.ensure_running(&id).await.unwrap();
+
+    let (info, _) = e.docker.container(&name).unwrap();
+    assert_ne!(info.id, old_cid, "a new container");
+    assert_eq!(info.image_id, "id:new");
+    assert!(info.running);
+    // The token stays, and the volumes are not touched.
+    assert_eq!(ep.token, ep2.token);
+    assert_eq!(e.docker.count("remove_container"), 1);
+    assert_eq!(e.docker.count("remove_volume"), 0);
+    assert_eq!(e.docker.count("create_volume"), 2);
+    assert_eq!(e.state(&id).await.0, "running");
+}
+
+#[tokio::test]
+async fn an_unchanged_image_keeps_the_container() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.rt.stop(&id).await.unwrap();
+    e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(e.docker.count("create_container"), 1);
+    assert_eq!(e.docker.count("remove_container"), 0);
+}
+
+#[tokio::test]
+async fn a_running_container_with_an_old_image_is_not_replaced() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.docker.set_image("perry-runner:dev", "id:new");
+    e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(e.docker.count("remove_container"), 0);
+    assert_eq!(e.docker.count("create_container"), 1);
+}
+
+#[tokio::test]
+async fn a_missing_image_keeps_the_container() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.rt.stop(&id).await.unwrap();
+    e.docker.remove_image("perry-runner:dev");
+    e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(e.docker.count("remove_container"), 0);
+    assert_eq!(e.docker.count("create_container"), 1);
+}
+
+#[tokio::test]
+async fn a_changed_image_config_is_detected_by_id_not_by_tag() {
+    // The tag in the config is the same, only the ID differs. A second runtime with another
+    // tag whose image ID is the same does not replace the container.
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.rt.stop(&id).await.unwrap();
+    e.docker
+        .set_image("perry-runner:other", "id:perry-runner:dev");
+    let rt = WorkspaceRuntime::new(
+        e.db.clone(),
+        e.docker.clone(),
+        e.health.clone(),
+        DockerConfig {
+            runner_image: "perry-runner:other".into(),
+            ..config()
+        },
+    )
+    .unwrap();
+    rt.ensure_running(&id).await.unwrap();
+    assert_eq!(e.docker.count("remove_container"), 0);
+}
+
+#[tokio::test]
+async fn a_failed_start_after_the_replacement_keeps_the_volumes() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.rt.stop(&id).await.unwrap();
+    e.docker.set_image("perry-runner:dev", "id:new");
+    e.docker.fail_start.store(true, Ordering::SeqCst);
+    assert!(e.rt.ensure_running(&id).await.is_err());
+    assert_eq!(e.state(&id).await.0, "error");
+    assert_eq!(e.docker.count("remove_volume"), 0);
+    // The next start works.
+    e.docker.fail_start.store(false, Ordering::SeqCst);
+    e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(e.state(&id).await.0, "running");
+}
+
+#[tokio::test]
+async fn recreate_replaces_a_running_container_and_keeps_the_volumes() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    let ep = e.rt.ensure_running(&id).await.unwrap();
+    let name = format!("perry-ws-{id}");
+    let old_cid = e.docker.container(&name).unwrap().0.id;
+    e.docker.set_image("perry-runner:dev", "id:new");
+
+    let ep2 = e.rt.recreate(&id).await.unwrap().expect("runs again");
+    let (info, _) = e.docker.container(&name).unwrap();
+    assert_ne!(info.id, old_cid);
+    assert_eq!(info.image_id, "id:new");
+    assert!(info.running);
+    assert_eq!(ep.token, ep2.token);
+    assert_eq!(e.docker.count("stop_container"), 1);
+    assert_eq!(e.docker.count("remove_volume"), 0);
+    assert_eq!(e.state(&id).await.0, "running");
+    let ws = e.db.get_workspace(&id).await.unwrap().unwrap();
+    assert_eq!(ws.runner_container_id.as_deref(), Some(info.id.as_str()));
+}
+
+#[tokio::test]
+async fn recreate_keeps_a_stopped_runner_stopped() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.rt.stop(&id).await.unwrap();
+    assert!(e.rt.recreate(&id).await.unwrap().is_none());
+    assert!(e.docker.names().is_empty());
+    assert_eq!(e.state(&id).await.0, "stopped");
+    assert_eq!(e.docker.count("remove_volume"), 0);
+    // The next start creates the container with the same volumes and token.
+    e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(e.docker.names().len(), 1);
+}
+
+#[tokio::test]
+async fn recreate_without_a_container_or_for_an_archived_workspace() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    assert!(e.rt.recreate(&id).await.unwrap().is_none());
+    assert_eq!(e.docker.count("create_container"), 0);
+    assert!(matches!(
+        e.rt.recreate("missing").await.unwrap_err(),
+        RuntimeError::WorkspaceNotFound
+    ));
+    e.db.archive_workspace(&id).await.unwrap();
+    assert!(matches!(
+        e.rt.recreate(&id).await.unwrap_err(),
+        RuntimeError::Archived
+    ));
+}
+
+#[tokio::test]
+async fn recreate_failures_keep_the_data() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    // The stop fails: the container stays, nothing is removed.
+    e.docker.fail_stop.store(true, Ordering::SeqCst);
+    assert!(e.rt.recreate(&id).await.is_err());
+    assert_eq!(e.docker.count("remove_container"), 0);
+    e.docker.fail_stop.store(false, Ordering::SeqCst);
+    // The start fails: the state is `error`, the volumes stay.
+    e.docker.fail_start.store(true, Ordering::SeqCst);
+    assert!(e.rt.recreate(&id).await.is_err());
+    assert_eq!(e.state(&id).await.0, "error");
+    assert_eq!(e.docker.count("remove_volume"), 0);
+}
+
+#[tokio::test]
+async fn recreate_does_not_touch_a_foreign_container() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    let name = format!("perry-ws-{id}");
+    {
+        let mut s = e.docker.state.lock().unwrap();
+        let info = ContainerInfo {
+            id: "foreign".into(),
+            name: name.clone(),
+            image: "x".into(),
+            image_id: "id:x".into(),
+            labels: Labels::new(),
+            env: vec![],
+            running: true,
+        };
+        let spec = ContainerSpec {
+            name: name.clone(),
+            image: "x".into(),
+            env: vec![],
+            labels: Labels::new(),
+            network: "n".into(),
+            network_alias: name.clone(),
+            binds: vec![],
+            privileged: false,
+            stop_timeout_secs: 1,
+        };
+        s.containers.insert(name.clone(), (info, spec));
+    }
+    assert!(matches!(
+        e.rt.recreate(&id).await.unwrap_err(),
+        RuntimeError::Conflict(_)
+    ));
+    assert_eq!(e.docker.count("remove_container"), 0);
+    assert_eq!(e.docker.count("stop_container"), 0);
 }
