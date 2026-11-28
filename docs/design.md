@@ -278,6 +278,12 @@ Verified with pi 1.7.0 (WI-005):
 - A scheduled run is a normal session. It shows in the session list, and users can continue it.
 - `POST /schedules/{id}/run` starts a run now.
 - Notifications: a client event in v1. An ntfy or Gotify target can come later.
+- Run outcomes: empty while the run is open, then `success`, `failed`, `skipped` or `cancelled`.
+- A run ends when its session settles. If the scheduler never saw the session run, the run ends as `success` after `unseen_run_timeout_secs` (default 300), so that a lost event cannot block the `skip` and `queue` rules for ever.
+- Each claimed run records the server process token (`claimed_by`). At startup, the server ends open runs of other processes as `failed`. It does not start them again, because pi can already have the prompt.
+- "Run now" follows the `overlap` rule. With `skip` or `queue` it returns 409 while a run is open. It does not change `next_run_at`.
+- v1 decision: a schedule must have a project. The API rejects a schedule without a project.
+- The `[scheduler]` config section sets `enabled`, `tick_interval_secs` (15), `catch_up_grace_secs` (60) and `unseen_run_timeout_secs` (300).
 
 ## 13. Clients
 

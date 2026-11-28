@@ -37,9 +37,10 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-017](WI-017-web-app.md) | Web app build (gate: WI-008 human checks) | 3 | 008, 015 | todo |
 | [WI-018](WI-018-config-secrets-api.md) | Config layer and secrets API | 3 | 005, 010, 012 | done |
 | [WI-019](WI-019-port-proxy.md) | Workspace port proxy | 3 | 010, 013 | done |
-| [WI-020](WI-020-e2e-stack.md) | End-to-end stack with Authelia | 3 | 010, 011, 012, 013, 021 | todo |
+| [WI-020](WI-020-e2e-stack.md) | End-to-end stack with Authelia | 4 | 021, 023 | todo |
 | [WI-021](WI-021-server-wiring.md) | Server wiring | 3 | 010, 011, 012, 013 | in-progress |
 | [WI-022](WI-022-settings-ui.md) | Settings UI | 4 | 015, 016, 018 | todo |
+| [WI-023](WI-023-app-integration.md) | App integration of proxy, scheduler and config push | 4 | 016, 018, 019, 021 | todo |
 
 ## Backlog (not yet in a wave)
 
@@ -52,3 +53,4 @@ These come from the follow-ups of done items. The orchestrator makes them work i
 - Storage: key rotation for `secrets_key`. More list pagination (WI-009).
 - Proxy: end proxy sessions on logout and on member removal; start a stopped workspace from a proxy request; a login page in place of the JSON 401 on the authorize route (WI-019).
 - Secrets: a global secrets API (admin only); git credentials for git that pi sessions run (`GIT_CONFIG_*` env); SSH deploy keys; a retry timer or stored "pending" flag for config sync; an admin report for a secret that cannot be decrypted (WI-018).
+- Scheduler: `GitOp::Checkout` so that `fixed_branch` runs work; optimistic locking for schedule `PATCH`; an async reply for "run now" with `overlap = queue` (WI-016).
