@@ -939,6 +939,7 @@ fn old_messages_without_epoch_still_parse() {
             ..
         }
     ));
-    let e: EntriesResponse = serde_json::from_value(json!({"entries": [], "cursor": null})).unwrap();
+    let e: EntriesResponse =
+        serde_json::from_value(json!({"entries": [], "cursor": null})).unwrap();
     assert_eq!((e.epoch, e.last_seq), (None, None));
 }

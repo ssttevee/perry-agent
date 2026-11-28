@@ -72,6 +72,8 @@ impl Default for SupervisorConfig {
 /// A snapshot of one session.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionStatus {
+    /// The epoch of the event stream. See [`Shared::epoch`].
+    pub epoch: String,
     /// A process is running.
     pub running: bool,
     /// The agent runs a prompt (between `agent_start` and `agent_settled`).
@@ -105,6 +107,11 @@ impl PendingUi {
 }
 
 struct Shared {
+    /// Names the event stream. The supervisor makes it when it creates the session entry. It
+    /// stays the same for idle stops and process restarts, because the buffer and `seq` stay.
+    /// A new entry (a new runner process, or a session removed and created again) gets a new
+    /// epoch, and its `seq` starts at 1.
+    epoch: String,
     buffer: EventBuffer,
     tx: broadcast::Sender<SeqEvent>,
     busy: bool,
@@ -261,6 +268,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
         let id = id.into();
         let (tx, _) = broadcast::channel(self.inner.config.buffer_capacity.clamp(16, 65_536));
         let shared = Arc::new(Mutex::new(Shared {
+            epoch: new_epoch(),
             buffer: EventBuffer::new(self.inner.config.buffer_capacity),
             tx,
             busy: false,
@@ -499,6 +507,18 @@ impl<B: AgentBackend> SessionSupervisor<B> {
         Ok(shared.tx.subscribe())
     }
 
+    /// The epoch and the newest `seq` of a session, read in one step.
+    pub fn watermark(&self, id: &str) -> Result<(String, u64)> {
+        let entry = self.entry(id)?;
+        let shared = entry.shared.lock().expect("shared lock");
+        Ok((shared.epoch.clone(), shared.buffer.last_seq()))
+    }
+
+    /// The epoch of a session.
+    pub fn epoch(&self, id: &str) -> Result<String> {
+        Ok(self.watermark(id)?.0)
+    }
+
     /// A snapshot of the session state.
     pub async fn status(&self, id: &str) -> Result<SessionStatus> {
         let entry = self.entry(id)?;
@@ -509,6 +529,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
         };
         let shared = entry.shared.lock().expect("shared lock");
         Ok(SessionStatus {
+            epoch: shared.epoch.clone(),
             running,
             busy: shared.busy,
             waiting_ui: shared.waiting_ui(),
@@ -645,4 +666,17 @@ fn record_session_file(shared: &Mutex<Shared>, config: &Mutex<SessionConfig>, re
     let path = PathBuf::from(file);
     shared.lock().expect("shared lock").session_file = Some(path.clone());
     config.lock().expect("config lock").session_file = Some(path);
+}
+
+/// Make an epoch: unlikely to repeat across runner processes and sessions.
+fn new_epoch() -> String {
+    use std::sync::atomic::AtomicU64;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = u128::from(std::process::id());
+    format!("{:x}-{:x}-{:x}", nanos, pid, n)
 }

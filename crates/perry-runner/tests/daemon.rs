@@ -722,7 +722,7 @@ async fn replay_returns_events_without_the_event_channel() {
     let last = *seqs(&events).last().unwrap();
     assert_eq!(client.last_seq(sid), Some(last));
 
-    let got = client.replay(sid, 2).await.unwrap();
+    let got = client.replay(sid, 2, None).await.unwrap();
     assert_eq!(got.status, ResyncStatus::Replayed);
     assert_eq!(got.last_seq, last);
     let replayed: Vec<u64> = got.events.iter().map(|(s, _)| *s).collect();
@@ -742,7 +742,7 @@ async fn replay_returns_events_without_the_event_channel() {
         .is_err()
     );
     // An unknown session gives an error.
-    let err = client.replay(SessionId::new(), 0).await.unwrap_err();
+    let err = client.replay(SessionId::new(), 0, None).await.unwrap_err();
     assert!(matches!(err, ClientError::Remote { ref code, .. } if code == "unknown_session"));
     client.shutdown().await;
     fx.finish().await;
@@ -755,7 +755,7 @@ async fn replay_of_a_small_buffer_is_a_gap() {
     let sid = start(&client, fx.dir.path()).await;
     client.rpc(sid, prompt("hello")).await.unwrap();
     until(&mut rx, is_settled).await;
-    let got = client.replay(sid, 0).await.unwrap();
+    let got = client.replay(sid, 0, None).await.unwrap();
     assert_eq!(got.status, ResyncStatus::Gap);
     assert!(got.events.is_empty());
     client.shutdown().await;
@@ -1016,6 +1016,116 @@ async fn sync_config_over_the_wire() {
         )
         .await;
     assert!(matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "invalid_input"));
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+fn event_epochs(events: &[ClientEvent]) -> Vec<Option<String>> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ClientEvent::SessionEvent { epoch, .. } => Some(epoch.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A session keeps its epoch for its whole life in the runner, also across a process stop.
+/// `remove_session` ends the life. A new session with the same ID has a new epoch and `seq` 1.
+#[tokio::test]
+async fn epoch_lives_with_the_session_entry_and_changes_after_remove() {
+    let fx = Fixture::new().await;
+    let (client, mut rx) = fx.client().await;
+    let sid = SessionId::new();
+    let started = client
+        .start_session(
+            sid,
+            StartSession {
+                cwd: fx.dir.path().display().to_string(),
+                ..StartSession::default()
+            },
+        )
+        .await
+        .unwrap();
+    let e1 = started.epoch.clone().expect("the runner sends an epoch");
+    assert!(started.last_seq.is_some());
+
+    client.rpc(sid, prompt("hello")).await.unwrap();
+    let events = until(&mut rx, is_settled).await;
+    assert!(
+        event_epochs(&events)
+            .iter()
+            .all(|e| e.as_deref() == Some(e1.as_str()))
+    );
+    let last = *seqs(&events).last().unwrap();
+
+    // A process stop and a restart keep the epoch and the numbers.
+    client.stop_session(sid).await.unwrap();
+    client.rpc(sid, prompt("again")).await.unwrap();
+    let events = until(&mut rx, is_settled).await;
+    assert!(
+        event_epochs(&events)
+            .iter()
+            .all(|e| e.as_deref() == Some(e1.as_str()))
+    );
+    assert!(*seqs(&events).first().unwrap() > last);
+
+    // The rpc answer has the position of the stream before the command.
+    let (_, mark) = client
+        .rpc_marked(sid, json!({"type": "get_state"}))
+        .await
+        .unwrap();
+    assert_eq!(mark.epoch.as_deref(), Some(e1.as_str()));
+    assert!(mark.last_seq.unwrap() >= last);
+
+    // A resync with a foreign epoch is a gap. The runner does not replay foreign numbers.
+    let got = client
+        .replay(sid, 1, Some("foreign".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(got.status, ResyncStatus::Gap);
+    assert!(got.events.is_empty());
+    assert_eq!(got.epoch.as_deref(), Some(e1.as_str()));
+    // The right epoch replays.
+    let got = client.replay(sid, 1, Some(e1.clone())).await.unwrap();
+    assert_eq!(got.status, ResyncStatus::Replayed);
+
+    // Remove: the runner forgets the session. A second remove is not an error.
+    client.remove_session(sid).await.unwrap();
+    client.remove_session(sid).await.unwrap();
+    client.remove_session(SessionId::new()).await.unwrap();
+    assert_eq!(client.last_seq(sid), None);
+    let err = client.replay(sid, 0, None).await.unwrap_err();
+    assert!(matches!(err, ClientError::Remote { ref code, .. } if code == "unknown_session"));
+    assert!(
+        !fx.daemon
+            .supervisor()
+            .session_ids()
+            .contains(&sid.to_string())
+    );
+
+    // The same ID again is a new entry with a new epoch, and `seq` starts at 1.
+    let started = client
+        .start_session(
+            sid,
+            StartSession {
+                cwd: fx.dir.path().display().to_string(),
+                ..StartSession::default()
+            },
+        )
+        .await
+        .unwrap();
+    let e2 = started.epoch.expect("epoch");
+    assert_ne!(e1, e2);
+    client.rpc(sid, prompt("new")).await.unwrap();
+    let events = until(&mut rx, is_settled).await;
+    assert_eq!(*seqs(&events).first().unwrap(), 1);
+    assert!(
+        event_epochs(&events)
+            .iter()
+            .all(|e| e.as_deref() == Some(e2.as_str()))
+    );
+    assert_eq!(client.tracked_epoch(sid).as_deref(), Some(e2.as_str()));
     client.shutdown().await;
     fx.finish().await;
 }
