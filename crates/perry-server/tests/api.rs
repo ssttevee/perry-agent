@@ -1470,10 +1470,20 @@ async fn ui_response_forward_failure_keeps_the_request_open() {
         session_id: sid(&s),
         request: json!({"id": "r10"}),
     });
-    let mut got_request = false;
-    while !got_request {
-        got_request = matches!(a.next().await, ServerMsg::UiRequest { .. });
+    // The failed forward sent r9 again to the subscribers (a client that subscribed during
+    // the forward must see it). Skip that copy and the ui_resolved of r9.
+    let mut saw_restore = false;
+    loop {
+        match a.next().await {
+            ServerMsg::UiRequest { request, .. } if request["id"] == "r9" => saw_restore = true,
+            ServerMsg::UiRequest { request, .. } if request["id"] == "r10" => break,
+            _ => {}
+        }
     }
+    assert!(
+        saw_restore,
+        "the restored request must go to the subscribers"
+    );
     h.runner.emit(RunnerEvent::SessionState {
         workspace_id: wid(&ws),
         session_id: sid(&s),
