@@ -240,9 +240,31 @@ impl Db {
         .await?)
     }
 
-    /// Update a run. A `None` field keeps its value.
+    /// Update a run. A `None` field keeps its value. A new `session_id` must belong to the
+    /// same workspace as the schedule, and the session must not link to another run.
     pub async fn update_schedule_run(&self, id: &str, u: UpdateScheduleRun) -> Result<ScheduleRun> {
-        sqlx::query_as(
+        let mut tx = self.pool.begin().await?;
+        if let Some(Some(session_id)) = &u.session_id {
+            let linked_run: Option<Option<String>> =
+                sqlx::query_scalar("SELECT schedule_run_id FROM sessions WHERE id = ?")
+                    .bind(session_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let linked_run = linked_run.ok_or(DbError::NotFound)?;
+            if linked_run.as_deref().is_some_and(|r| r != id) {
+                return Err(DbError::Conflict(
+                    "the session links to another schedule run".into(),
+                ));
+            }
+            let session_ws: Option<(String, String)> =
+                sqlx::query_as("SELECT workspace_id, project_id FROM sessions WHERE id = ?")
+                    .bind(session_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let (ws, project) = session_ws.ok_or(DbError::NotFound)?;
+            super::sessions::check_run_matches(&mut tx, id, &ws, Some(&project)).await?;
+        }
+        let run = sqlx::query_as(
             "UPDATE schedule_runs SET
                 session_id = CASE WHEN ? THEN ? ELSE session_id END,
                 started_at = CASE WHEN ? THEN ? ELSE started_at END,
@@ -259,8 +281,22 @@ impl Db {
         .bind(u.outcome.is_some())
         .bind(u.outcome.flatten())
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?
-        .ok_or(DbError::NotFound)
+        .ok_or(DbError::NotFound)?;
+        tx.commit().await?;
+        Ok(run)
+    }
+
+    /// Delete a run. The session of the run stays.
+    pub async fn delete_schedule_run(&self, id: &str) -> Result<()> {
+        let done = sqlx::query("DELETE FROM schedule_runs WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if done.rows_affected() == 0 {
+            return Err(DbError::NotFound);
+        }
+        Ok(())
     }
 }

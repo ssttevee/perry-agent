@@ -86,15 +86,34 @@ impl Db {
     }
 
     /// Delete a user and its tokens. It fails with `Conflict` while the user owns a
-    /// workspace or is the creator of sessions, schedules, members or files.
+    /// workspace (`owner_id`), is the last owner member of a workspace, or is the creator
+    /// of sessions, schedules, members or files.
     pub async fn delete_user(&self, id: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let sole_owner: Option<String> = sqlx::query_scalar(
+            "SELECT m.workspace_id FROM workspace_members m
+             WHERE m.user_id = ? AND m.role = 'owner'
+               AND NOT EXISTS (SELECT 1 FROM workspace_members o
+                               WHERE o.workspace_id = m.workspace_id AND o.role = 'owner'
+                                 AND o.user_id <> m.user_id)
+             LIMIT 1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if sole_owner.is_some() {
+            return Err(DbError::Conflict(
+                "the user is the last owner of a workspace".into(),
+            ));
+        }
         let done = sqlx::query("DELETE FROM users WHERE id = ?")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         if done.rows_affected() == 0 {
             return Err(DbError::NotFound);
         }
+        tx.commit().await?;
         Ok(())
     }
 

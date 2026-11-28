@@ -70,10 +70,10 @@ impl Db {
     /// Check if a user can do an action.
     ///
     /// - An unknown user can do nothing.
-    /// - An instance admin can do everything.
+    /// - An instance admin can do every action.
     /// - Other users need a role that allows the action. Actions without a workspace
     ///   (`EditGlobalConfig`, `CreateWorkspaceForOthers`) are for admins only.
-    /// - A workspace action with `workspace_id = None` returns `false`.
+    /// - A workspace action with `workspace_id = None` returns `false`, also for an admin.
     pub async fn can(
         &self,
         user_id: &str,
@@ -87,15 +87,16 @@ impl Db {
         let Some(is_admin) = is_admin else {
             return Ok(false);
         };
+        if action.is_workspace_action() && workspace_id.is_none() {
+            return Ok(false);
+        }
         if is_admin {
             return Ok(true);
         }
         if !action.is_workspace_action() {
             return Ok(false);
         }
-        let Some(workspace_id) = workspace_id else {
-            return Ok(false);
-        };
+        let workspace_id = workspace_id.unwrap_or_default();
         Ok(self
             .member_role(user_id, workspace_id)
             .await?

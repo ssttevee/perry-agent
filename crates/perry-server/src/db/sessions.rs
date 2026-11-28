@@ -31,6 +31,9 @@ impl Db {
                 ));
             }
         }
+        if let Some(run_id) = &new.schedule_run_id {
+            check_run_matches(&mut tx, run_id, &workspace_id, Some(&new.project_id)).await?;
+        }
         let now = now();
         let session = sqlx::query_as(
             "INSERT INTO sessions (id, workspace_id, project_id, title, cwd, worktree_id, model,
@@ -134,19 +137,31 @@ impl Db {
         .ok_or(DbError::NotFound)
     }
 
-    /// Set the schedule run of a session. This closes the session/run link (see
-    /// [`Db::claim_schedule_run`]).
+    /// Set the schedule run of a session. The run must belong to a schedule of the same
+    /// workspace (and the same project, when the schedule has one). Pass `None` to clear.
     pub async fn set_session_schedule_run(
         &self,
         session_id: &str,
         run_id: Option<&str>,
     ) -> Result<Session> {
-        sqlx::query_as("UPDATE sessions SET schedule_run_id = ? WHERE id = ? RETURNING *")
-            .bind(run_id)
-            .bind(session_id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(DbError::NotFound)
+        let mut tx = self.pool.begin().await?;
+        let (workspace_id, project_id): (String, String) =
+            sqlx::query_as("SELECT workspace_id, project_id FROM sessions WHERE id = ?")
+                .bind(session_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(DbError::NotFound)?;
+        if let Some(run_id) = run_id {
+            check_run_matches(&mut tx, run_id, &workspace_id, Some(&project_id)).await?;
+        }
+        let session =
+            sqlx::query_as("UPDATE sessions SET schedule_run_id = ? WHERE id = ? RETURNING *")
+                .bind(run_id)
+                .bind(session_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        tx.commit().await?;
+        Ok(session)
     }
 
     /// Add usage to the counters of a session and set `last_activity_at` to now.
@@ -236,6 +251,14 @@ impl Db {
         Ok(prompt)
     }
 
+    /// Get one prompt by ID.
+    pub async fn get_session_prompt(&self, id: &str) -> Result<Option<SessionPrompt>> {
+        Ok(sqlx::query_as("SELECT * FROM session_prompts WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
     /// List the prompts of a session, oldest first.
     pub async fn list_session_prompts(&self, session_id: &str) -> Result<Vec<SessionPrompt>> {
         Ok(sqlx::query_as(
@@ -245,4 +268,37 @@ impl Db {
         .fetch_all(&self.pool)
         .await?)
     }
+}
+
+/// Check that a schedule run fits a session: same workspace, and same project when the
+/// schedule is bound to a project.
+pub(super) async fn check_run_matches(
+    tx: &mut sqlx::SqliteConnection,
+    run_id: &str,
+    workspace_id: &str,
+    project_id: Option<&str>,
+) -> Result<()> {
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT s.workspace_id, s.project_id FROM schedule_runs r
+         JOIN schedules s ON s.id = r.schedule_id WHERE r.id = ?",
+    )
+    .bind(run_id)
+    .fetch_optional(tx)
+    .await?;
+    let Some((run_ws, run_project)) = row else {
+        return Err(DbError::Conflict("the schedule run does not exist".into()));
+    };
+    if run_ws != workspace_id {
+        return Err(DbError::Conflict(
+            "the schedule run belongs to another workspace".into(),
+        ));
+    }
+    if let (Some(run_project), Some(project_id)) = (run_project, project_id)
+        && run_project != project_id
+    {
+        return Err(DbError::Conflict(
+            "the schedule run belongs to another project".into(),
+        ));
+    }
+    Ok(())
 }

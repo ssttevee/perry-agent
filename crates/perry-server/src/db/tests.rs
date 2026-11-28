@@ -1294,9 +1294,9 @@ async fn access_rules() {
             let got = db.can(&who.id, action, Some(&ws.id)).await.unwrap();
             assert_eq!(got, want, "{:?} for {}", action, who.id);
         }
-        // Without a workspace only the admin passes.
+        // Without a workspace nobody passes a workspace action.
         assert!(!db.can(&owner.id, action, None).await.unwrap());
-        assert!(db.can(&admin.id, action, None).await.unwrap());
+        assert!(!db.can(&admin.id, action, None).await.unwrap());
     }
     // Instance-level actions: admin only, even for a workspace owner.
     for action in [EditGlobalConfig, CreateWorkspaceForOthers] {
@@ -1343,4 +1343,179 @@ fn time_format_is_fixed() {
     assert_eq!(t.len(), 24);
     assert!(t.ends_with('Z'));
     assert_eq!(new_id().len(), 36);
+}
+
+#[tokio::test]
+async fn last_owner_cannot_be_deleted() {
+    let db = db().await;
+    let a = user(&db, "a", false).await;
+    let b = user(&db, "b", false).await;
+    let ws = workspace(&db, "home", &a).await;
+    db.add_member(&ws.id, &b.id, Role::Owner, &a.id)
+        .await
+        .unwrap();
+    db.update_member_role(&ws.id, &a.id, Role::Viewer)
+        .await
+        .unwrap();
+    // `b` is now the only owner member. `a` stays in `owner_id`.
+    assert!(matches!(
+        db.delete_user(&b.id).await,
+        Err(DbError::Conflict(_))
+    ));
+    assert_eq!(
+        db.member_role(&b.id, &ws.id).await.unwrap(),
+        Some(Role::Owner)
+    );
+    // A non-owner member can leave.
+    let c = user(&db, "c", false).await;
+    db.add_member(&ws.id, &c.id, Role::Editor, &a.id)
+        .await
+        .unwrap();
+    db.delete_user(&c.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn runs_and_sessions_must_match_workspace() {
+    let db = db().await;
+    let a = user(&db, "a", false).await;
+    let ws1 = workspace(&db, "one", &a).await;
+    let ws2 = workspace(&db, "two", &a).await;
+    let p1 = project(&db, &ws1, "app").await;
+    let p1b = project(&db, &ws1, "lib").await;
+    let p2 = project(&db, &ws2, "app").await;
+    let sched = db
+        .create_schedule(new_schedule(&ws1, Some(&p1), &a))
+        .await
+        .unwrap();
+    let run = db
+        .create_schedule_run(&sched.id, "2026-11-29T03:00:00.000Z")
+        .await
+        .unwrap();
+
+    // A session of another workspace or project cannot use the run.
+    for bad in [&p2, &p1b] {
+        let r = db
+            .create_session(NewSession {
+                schedule_run_id: Some(run.id.clone()),
+                ..new_session(bad, &a)
+            })
+            .await;
+        assert!(matches!(r, Err(DbError::Conflict(_))));
+    }
+    assert!(matches!(
+        db.create_session(NewSession {
+            schedule_run_id: Some("ghost".into()),
+            ..new_session(&p1, &a)
+        })
+        .await,
+        Err(DbError::Conflict(_))
+    ));
+    let s1 = db
+        .create_session(NewSession {
+            trigger: SessionTrigger::Schedule,
+            schedule_run_id: Some(run.id.clone()),
+            ..new_session(&p1, &a)
+        })
+        .await
+        .unwrap();
+    let other = db.create_session(new_session(&p2, &a)).await.unwrap();
+    let same_ws = db.create_session(new_session(&p1b, &a)).await.unwrap();
+    for bad in [&other, &same_ws] {
+        assert!(matches!(
+            db.set_session_schedule_run(&bad.id, Some(&run.id)).await,
+            Err(DbError::Conflict(_))
+        ));
+        assert!(matches!(
+            db.update_schedule_run(
+                &run.id,
+                UpdateScheduleRun {
+                    session_id: Some(Some(bad.id.clone())),
+                    ..Default::default()
+                }
+            )
+            .await,
+            Err(DbError::Conflict(_))
+        ));
+    }
+    // A session that links to another run is refused.
+    let run2 = db
+        .create_schedule_run(&sched.id, "2026-11-30T03:00:00.000Z")
+        .await
+        .unwrap();
+    assert!(matches!(
+        db.update_schedule_run(
+            &run2.id,
+            UpdateScheduleRun {
+                session_id: Some(Some(s1.id.clone())),
+                ..Default::default()
+            }
+        )
+        .await,
+        Err(DbError::Conflict(_))
+    ));
+    // The matching link works.
+    db.update_schedule_run(
+        &run.id,
+        UpdateScheduleRun {
+            session_id: Some(Some(s1.id.clone())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    // Clear the link of a session.
+    assert_eq!(
+        db.set_session_schedule_run(&s1.id, None)
+            .await
+            .unwrap()
+            .schedule_run_id,
+        None
+    );
+    db.delete_schedule_run(&run2.id).await.unwrap();
+    assert!(matches!(
+        db.delete_schedule_run(&run2.id).await,
+        Err(DbError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn admin_needs_a_workspace_for_workspace_actions() {
+    let db = db().await;
+    let admin = user(&db, "root", true).await;
+    for action in [
+        Action::View,
+        Action::UseSessions,
+        Action::ManageProjects,
+        Action::ManageSchedules,
+        Action::ManageWorkspaceConfig,
+        Action::ManageMembers,
+        Action::ManageSecrets,
+        Action::DeleteWorkspace,
+    ] {
+        assert!(
+            !db.can(&admin.id, action, None).await.unwrap(),
+            "{action:?}"
+        );
+    }
+    assert!(
+        db.can(&admin.id, Action::EditGlobalConfig, None)
+            .await
+            .unwrap()
+    );
+    assert!(db.can(&admin.id, Action::View, Some("any")).await.unwrap());
+}
+
+#[tokio::test]
+async fn prompt_lookup() {
+    let db = db().await;
+    let a = user(&db, "a", false).await;
+    let ws = workspace(&db, "home", &a).await;
+    let p = project(&db, &ws, "app").await;
+    let s = db.create_session(new_session(&p, &a)).await.unwrap();
+    let pr = db
+        .add_session_prompt(&s.id, &a.id, PromptKind::FollowUp, "hi")
+        .await
+        .unwrap();
+    assert_eq!(db.get_session_prompt(&pr.id).await.unwrap().unwrap(), pr);
+    assert!(db.get_session_prompt("ghost").await.unwrap().is_none());
 }

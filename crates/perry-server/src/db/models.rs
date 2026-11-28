@@ -65,6 +65,7 @@ pub struct Workspace {
     pub id: String,
     pub slug: String,
     pub name: String,
+    /// The creating owner. It never changes. Current owners are the members with role `owner`.
     pub owner_id: String,
     /// Free text. WI-013 defines the values. The default is `none`.
     pub runner_state: String,
