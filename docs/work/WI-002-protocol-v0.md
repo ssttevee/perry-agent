@@ -1,10 +1,10 @@
 # WI-002: Protocol types v0
 
-- Status: todo
+- Status: in-progress
 - Wave: 1
 - Depends on: WI-001
 - Path: `crates/perry-protocol`
-- Branch: –
+- Branch: `ssttevee/protocol-types-v0`
 
 ## Goal
 
