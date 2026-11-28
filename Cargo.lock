@@ -393,6 +393,11 @@ dependencies = [
 [[package]]
 name = "perry-layers"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "perry-protocol"
