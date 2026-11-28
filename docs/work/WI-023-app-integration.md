@@ -31,4 +31,15 @@ Connect the parts that merged after WI-021 started, so that one `perry-server` b
 
 ## Log
 
+### Plan review (codex gpt-6.1-terra) and decisions
+
+- Proxy: `AppDeps.proxy_resolver` (a `UpstreamResolver`). `AppDeps::docker` builds a `DockerResolver` from the same runtime as the host. `authorize_router` joins the router that has the auth gate. `proxy::dispatch` is the outermost layer, outside `json_errors`. `main.rs` serves with connect info.
+- Scheduler: starts after the startup restore ends. `App::shutdown` asks it to stop between ticks and aborts it after 5 s. `enabled = false` starts nothing.
+- Config push: `RunnerPool` forwards `write_layers` and `sync_config`. The app always runs a default hook (`layers::push_workspace`). An explicit hook from `AppDeps` runs after it.
+- First push: a readiness gate for each connection generation. The runner client gets a small counter `generation()` (set before the state turns `Connected`), so a request knows which connection it uses even when the pump lags. The pump runs the hook in a spawned task for each `Connected` event, and then marks that generation ready. A request waits (30 s limit) until a generation at least as new as its own is ready. The hook gets an adapter that is bound to the raw client, so it cannot wait for its own gate. I chose to open the gate after a failed push too: a push that always fails (for example a bad secret) must not block all sessions. The header `x-perry-sync` already tells the user.
+- Idle stop: `WorkspaceHost::set_stop_listener`. `RuntimeHost` runs its own idle loop and calls the listener with the stopped ids. The pool evicts the client only when it is not connected (a racing start keeps its new connection), and publishes `stopped` states. No change of `WorkspaceRuntime` locks. Running sessions still hold no `ActivityGuard` (follow-up).
+- Delete race: a per-workspace lifecycle `RwLock` in the pool. A request holds the read side from before `ensure_running` until it has the client. The `deleted` hook takes the write side, sets a deleted flag, and removes the runner. A failed removal clears the flag.
+- Schedules: create needs a project. PATCH rejects `project_id: null`.
+- Declined from the review: a task-local bypass (replaced by the adapter), unready gate after a failed push (see above), a lifecycle lock shared with `WorkspaceRuntime` (too large for this item).
+
 ## Follow-ups
