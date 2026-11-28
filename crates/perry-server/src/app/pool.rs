@@ -56,6 +56,11 @@ use crate::docker::RunnerEndpoint;
 const ACTIVITY_WRITE_EVERY: Duration = Duration::from_secs(15);
 
 /// Capacity of the live event broadcast channel.
+/// A session that sends no event for this long does not hold its runner any more. This
+/// protects against a lost "idle" event (a guard that would keep the runner up for ever).
+/// A tool call can be quiet for a long time, so the limit is long.
+pub const SESSION_HOLD_MAX_QUIET: Duration = Duration::from_secs(6 * 3600);
+
 const EVENT_CHANNEL: usize = 4096;
 
 /// Called each time a runner connection is up. This is the place for work that must happen on
@@ -222,6 +227,86 @@ struct Entry {
     client: Client,
     endpoint: RunnerEndpoint,
     gate: Arc<Gate>,
+    guards: Arc<SessionGuards>,
+}
+
+/// The activity guards of the running sessions of one workspace connection.
+///
+/// While a session runs (`running` or `waiting_ui`), the host does not stop the runner for
+/// idle time. This covers a long tool call that sends no event. A guard goes away when the
+/// session state is not "running" any more, when the runner forgets the session, when the
+/// session sends no event for [`SESSION_HOLD_MAX_QUIET`], and when the connection ends (the
+/// pump drops all guards).
+type HeldGuard = Box<dyn std::any::Any + Send + Sync>;
+
+struct SessionGuards {
+    host: Arc<dyn WorkspaceHost>,
+    workspace: String,
+    held: Mutex<HashMap<SessionId, (HeldGuard, Instant)>>,
+}
+
+impl SessionGuards {
+    fn new(host: Arc<dyn WorkspaceHost>, workspace: String) -> Arc<Self> {
+        Arc::new(Self {
+            host,
+            workspace,
+            held: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Hold (`true`) or release (`false`) the guard of a session. A second hold only
+    /// renews the time of the last event.
+    fn set(&self, session: SessionId, running: bool) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if !running {
+            held.remove(&session);
+        } else if let Some(entry) = held.get_mut(&session) {
+            entry.1 = Instant::now();
+        } else if let Some(guard) = self.host.activity_guard(&self.workspace) {
+            held.insert(session, (guard, Instant::now()));
+        }
+    }
+
+    /// Note an event of a session that holds a guard.
+    fn touch(&self, session: SessionId) {
+        if let Some(entry) = self
+            .held
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&session)
+        {
+            entry.1 = Instant::now();
+        }
+    }
+
+    /// Drop the guards of sessions with no event for `max_quiet`.
+    fn sweep(&self, max_quiet: Duration) {
+        self.held
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|session, (_, last)| {
+                let keep = last.elapsed() < max_quiet;
+                if !keep {
+                    tracing::warn!(workspace = %self.workspace, %session,
+                        "no event from a running session for a long time; the runner is not held any more");
+                }
+                keep
+            });
+    }
+
+    fn clear(&self) {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+/// True for the session states in which the session works.
+fn holds_runner(status: SessionStatus) -> bool {
+    matches!(status, SessionStatus::Running | SessionStatus::WaitingUi)
 }
 
 type Slot = Arc<AsyncMutex<Option<Entry>>>;
@@ -235,6 +320,8 @@ pub struct RunnerPool {
     connect_timeout: Duration,
     on_connect: Option<Arc<dyn RunnerConnectHook>>,
     ready_timeout: Duration,
+    /// See [`SESSION_HOLD_MAX_QUIET`].
+    hold_max_quiet: Duration,
     /// For each workspace: `true` after the runner was removed for a delete.
     lifecycle: Mutex<HashMap<WorkspaceId, Arc<RwLock<bool>>>>,
 }
@@ -269,6 +356,7 @@ impl RunnerPool {
             connect_timeout: Duration::from_secs(10),
             on_connect,
             ready_timeout: READY_TIMEOUT,
+            hold_max_quiet: SESSION_HOLD_MAX_QUIET,
             lifecycle: Mutex::new(HashMap::new()),
         })
     }
@@ -336,15 +424,19 @@ impl RunnerPool {
                 }
                 _ => {
                     if let Some(old) = guard.take() {
+                        old.guards.clear();
                         tokio::spawn(async move { old.client.shutdown().await });
                     }
                     let (client, events) = Client::spawn(self.client_config(&endpoint));
                     let gate = Gate::new();
+                    let guards = SessionGuards::new(self.host.clone(), ws.to_string());
                     tokio::spawn(pump(
                         ws,
                         events,
                         client.clone(),
                         gate.clone(),
+                        guards.clone(),
+                        self.hold_max_quiet,
                         self.events.clone(),
                         self.db.clone(),
                         self.host.clone(),
@@ -354,6 +446,7 @@ impl RunnerPool {
                         client: client.clone(),
                         endpoint,
                         gate: gate.clone(),
+                        guards,
                     });
                     (client, gate)
                 }
@@ -396,6 +489,7 @@ impl RunnerPool {
     pub async fn evict(&self, ws: WorkspaceId) {
         let slot = self.slot(ws);
         if let Some(entry) = slot.lock().await.take() {
+            entry.guards.clear();
             entry.client.shutdown().await;
         }
         self.mark_stopped(&[ws.to_string()]).await;
@@ -485,6 +579,7 @@ impl RunnerPool {
         // again needs this lock. So no session of the new connection is in the list.
         let rows = self.live_sessions(&ws.to_string()).await;
         drop(guard);
+        entry.guards.clear();
         entry.client.shutdown().await;
         for row in &rows {
             self.set_stopped_if_unchanged(row).await;
@@ -622,7 +717,17 @@ impl RunnerPool {
                 // `seq` at once, or with `unknown_session`. So the client starts after the
                 // newest event, and no old event goes out as a live event.
                 match client.replay(sid, u64::MAX, None).await {
-                    Ok(replayed) => client.track_session_in(sid, replayed.last_seq, replayed.epoch),
+                    Ok(replayed) => {
+                        client.track_session_in(sid, replayed.last_seq, replayed.epoch);
+                        // The runner knows the session. If the index says that it works, hold
+                        // the runner. The next state event of the session corrects a stale row.
+                        if matches!(
+                            row.status,
+                            db::SessionStatus::Running | db::SessionStatus::WaitingUi
+                        ) {
+                            self.hold_session(ws, sid).await;
+                        }
+                    }
                     Err(ClientError::Remote { code, .. }) if code == "unknown_session" => {
                         self.set_stopped_if_unchanged(row).await;
                     }
@@ -631,6 +736,19 @@ impl RunnerPool {
                     }
                 }
             }
+        }
+    }
+
+    /// Hold the runner of a workspace for a session that works. It needs a connection.
+    async fn hold_session(&self, ws: WorkspaceId, session: SessionId) {
+        let guards = self
+            .slot(ws)
+            .lock()
+            .await
+            .as_ref()
+            .map(|entry| entry.guards.clone());
+        if let Some(guards) = guards {
+            guards.set(session, true);
         }
     }
 
@@ -645,6 +763,7 @@ impl RunnerPool {
             .collect();
         for slot in slots {
             if let Some(entry) = slot.lock().await.take() {
+                entry.guards.clear();
                 entry.client.shutdown().await;
             }
         }
@@ -671,6 +790,8 @@ async fn pump(
     mut events: mpsc::Receiver<ClientEvent>,
     client: Client,
     gate: Arc<Gate>,
+    guards: Arc<SessionGuards>,
+    hold_max_quiet: Duration,
     out: broadcast::Sender<RunnerEvent>,
     db: Db,
     host: Arc<dyn WorkspaceHost>,
@@ -679,7 +800,20 @@ async fn pump(
     let mut connects = 0u64;
     let mut last_write: HashMap<SessionId, Instant> = HashMap::new();
     let workspace = ws.to_string();
-    while let Some(event) = events.recv().await {
+    let mut sweep = tokio::time::interval(
+        (hold_max_quiet / 4).clamp(Duration::from_millis(10), Duration::from_secs(60)),
+    );
+    loop {
+        let event = tokio::select! {
+            event = events.recv() => match event {
+                Some(event) => event,
+                None => break,
+            },
+            _ = sweep.tick() => {
+                guards.sweep(hold_max_quiet);
+                continue;
+            }
+        };
         let live = match event {
             ClientEvent::Connected { runner_version } => {
                 tracing::info!(workspace = %ws, runner_version, "runner connected");
@@ -715,6 +849,7 @@ async fn pump(
                 ..
             } => {
                 host.record_activity(&workspace);
+                guards.touch(session_id);
                 let due = last_write
                     .get(&session_id)
                     .is_none_or(|t| t.elapsed() >= ACTIVITY_WRITE_EVERY);
@@ -742,18 +877,24 @@ async fn pump(
                 process_alive,
                 last_seq,
                 ..
-            } => Some(RunnerEvent::SessionState {
-                workspace_id: ws,
-                session_id,
-                status,
-                process_alive,
-                last_seq,
-            }),
+            } => {
+                // A running session holds its runner. The idle timer must not stop the runner
+                // during a long tool call that sends no event.
+                guards.set(session_id, process_alive && holds_runner(status));
+                Some(RunnerEvent::SessionState {
+                    workspace_id: ws,
+                    session_id,
+                    status,
+                    process_alive,
+                    last_seq,
+                })
+            }
             ClientEvent::UiRequest {
                 session_id,
                 request,
             } => {
                 host.record_activity(&workspace);
+                guards.touch(session_id);
                 Some(RunnerEvent::UiRequest {
                     workspace_id: ws,
                     session_id,
@@ -775,6 +916,7 @@ async fn pump(
             ClientEvent::SessionUnknown { session_id } => {
                 // The runner restarted. No pi process runs for this session.
                 tracing::warn!(workspace = %ws, session = %session_id, "runner does not know the session");
+                guards.set(session_id, false);
                 Some(stopped_state(ws, session_id))
             }
             ClientEvent::Error { code, message } => {
@@ -786,6 +928,8 @@ async fn pump(
             let _ = out.send(live);
         }
     }
+    // The connection ended (evict, stop, shutdown). No session holds the runner any more.
+    guards.clear();
 }
 
 fn stopped_state(ws: WorkspaceId, session_id: SessionId) -> RunnerEvent {
@@ -986,5 +1130,132 @@ impl RunnerClient for RunnerPool {
 
     fn events(&self) -> broadcast::Receiver<RunnerEvent> {
         self.events.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// A host that counts its live guards.
+    #[derive(Default)]
+    struct CountingHost {
+        live: Arc<AtomicUsize>,
+    }
+
+    struct Held(Arc<AtomicUsize>);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait]
+    impl WorkspaceHost for CountingHost {
+        async fn ensure_running(&self, _: &str) -> Result<RunnerEndpoint, HostError> {
+            Err(HostError("not used".into()))
+        }
+        async fn stop(&self, _: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+        async fn remove(&self, _: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+        async fn startup(&self) -> Result<Vec<String>, HostError> {
+            Ok(Vec::new())
+        }
+        fn activity_guard(&self, _: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+            self.live.fetch_add(1, Ordering::SeqCst);
+            Some(Box::new(Held(self.live.clone())))
+        }
+    }
+
+    fn guards() -> (Arc<SessionGuards>, Arc<AtomicUsize>) {
+        let host = CountingHost::default();
+        let live = host.live.clone();
+        (SessionGuards::new(Arc::new(host), "ws".to_owned()), live)
+    }
+
+    fn sid() -> SessionId {
+        uuid::Uuid::now_v7().to_string().parse().unwrap()
+    }
+
+    #[test]
+    fn a_running_session_holds_one_guard_until_it_is_released() {
+        let (g, live) = guards();
+        let s = sid();
+        g.set(s, true);
+        g.set(s, true); // a second state event does not take a second guard
+        assert_eq!((g.len(), live.load(Ordering::SeqCst)), (1, 1));
+        g.set(s, false);
+        assert_eq!((g.len(), live.load(Ordering::SeqCst)), (0, 0));
+        g.set(s, false); // releasing twice is fine
+    }
+
+    #[test]
+    fn each_running_session_holds_a_guard_and_clear_drops_all() {
+        let (g, live) = guards();
+        let (a, b) = (sid(), sid());
+        g.set(a, true);
+        g.set(b, true);
+        assert_eq!(live.load(Ordering::SeqCst), 2);
+        g.set(a, false);
+        assert_eq!(live.load(Ordering::SeqCst), 1);
+        g.clear();
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn only_working_states_hold_the_runner() {
+        assert!(holds_runner(SessionStatus::Running));
+        assert!(holds_runner(SessionStatus::WaitingUi));
+        for s in [
+            SessionStatus::Idle,
+            SessionStatus::Error,
+            SessionStatus::Stopped,
+        ] {
+            assert!(!holds_runner(s), "{s:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quiet_session_loses_its_guard_after_the_limit_and_events_renew_it() {
+        let (g, live) = guards();
+        let (quiet, busy) = (sid(), sid());
+        g.set(quiet, true);
+        g.set(busy, true);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        g.touch(busy);
+        g.sweep(Duration::from_millis(40));
+        assert_eq!(live.load(Ordering::SeqCst), 1);
+        assert_eq!(g.len(), 1);
+        // A session without a guard is not created by `touch`.
+        g.touch(quiet);
+        assert_eq!(g.len(), 1);
+    }
+
+    #[test]
+    fn a_host_without_guards_is_fine() {
+        struct NoGuards;
+        #[async_trait]
+        impl WorkspaceHost for NoGuards {
+            async fn ensure_running(&self, _: &str) -> Result<RunnerEndpoint, HostError> {
+                Err(HostError("not used".into()))
+            }
+            async fn stop(&self, _: &str) -> Result<(), HostError> {
+                Ok(())
+            }
+            async fn remove(&self, _: &str) -> Result<(), HostError> {
+                Ok(())
+            }
+            async fn startup(&self) -> Result<Vec<String>, HostError> {
+                Ok(Vec::new())
+            }
+        }
+        let g = SessionGuards::new(Arc::new(NoGuards), "ws".to_owned());
+        g.set(sid(), true);
+        assert_eq!(g.len(), 0);
     }
 }

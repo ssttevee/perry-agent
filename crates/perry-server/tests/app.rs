@@ -97,6 +97,16 @@ struct FakeHost {
     /// Set to put a forwarder between the client and each daemon.
     forward: std::sync::atomic::AtomicBool,
     forwarders: Mutex<HashMap<String, Arc<Forwarder>>>,
+    /// The number of live activity guards.
+    guards: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct HeldGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for HeldGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl FakeHost {
@@ -109,6 +119,7 @@ impl FakeHost {
             listener: Mutex::new(None),
             forward: std::sync::atomic::AtomicBool::new(false),
             forwarders: Mutex::new(HashMap::new()),
+            guards: Arc::default(),
         })
     }
 
@@ -206,6 +217,12 @@ impl WorkspaceHost for FakeHost {
 
     fn set_stop_listener(&self, listener: StopListener) {
         *self.listener.lock().unwrap() = Some(listener);
+    }
+
+    fn activity_guard(&self, _id: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.guards
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(Box::new(HeldGuard(self.guards.clone())))
     }
 
     async fn startup(&self) -> Result<Vec<String>, HostError> {
@@ -750,6 +767,107 @@ async fn full_flow_with_a_runner() {
         .await;
     assert_eq!(st, StatusCode::OK);
     assert!(s.host.log().contains(&format!("remove {ws}")));
+    s.app.shutdown().await;
+}
+
+/// Wait until the number of activity guards is `want`.
+async fn wait_guards(host: &FakeHost, want: usize) {
+    for _ in 0..200 {
+        if host.guards.load(std::sync::atomic::Ordering::SeqCst) == want {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!(
+        "expected {want} guards, have {}",
+        host.guards.load(std::sync::atomic::Ordering::SeqCst)
+    );
+}
+
+#[tokio::test]
+async fn a_running_session_holds_the_runner_and_the_end_releases_it() {
+    let s = Server::new().await;
+    let ws = s.workspace("alice", "team").await;
+    let mut sessions = Vec::new();
+    for slug in ["one", "two"] {
+        let project = s.project("alice", &ws, slug).await;
+        let session = s
+            .session("alice", &project, json!({"mode": "checkout"}))
+            .await;
+        sessions.push(session["id"].as_str().unwrap().to_owned());
+    }
+    // An idle session holds nothing.
+    wait_guards(&s.host, 0).await;
+
+    // The fake pi starts a run for the prompt `long`. The run sends no event after the start,
+    // like a long tool call.
+    for sid in &sessions {
+        let (st, _) = s
+            .post(
+                "alice",
+                &format!("/sessions/{sid}/prompt"),
+                json!({"text": "long", "behavior": "prompt"}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK);
+        s.wait_status("alice", sid, "running").await;
+    }
+    wait_guards(&s.host, 2).await;
+    // The guards stay while the runs are quiet.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.host.guards.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    // The end of one run releases its guard only.
+    let (st, _) = s
+        .post(
+            "alice",
+            &format!("/sessions/{}/abort", sessions[0]),
+            json!({}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    s.wait_status("alice", &sessions[0], "idle").await;
+    wait_guards(&s.host, 1).await;
+
+    // Closing the connection (the workspace is archived) releases the rest.
+    let (st, _) = s
+        .patch(
+            "alice",
+            &format!("/workspaces/{ws}"),
+            json!({"archived": true}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    wait_guards(&s.host, 0).await;
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_runner_that_goes_away_releases_the_guards() {
+    let s = Server::new().await;
+    s.host
+        .forward
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let ws = s.workspace("alice", "team").await;
+    let project = s.project("alice", &ws, "app").await;
+    let session = s
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let sid = session["id"].as_str().unwrap().to_owned();
+    let (st, _) = s
+        .post(
+            "alice",
+            &format!("/sessions/{sid}/prompt"),
+            json!({"text": "long", "behavior": "prompt"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    wait_guards(&s.host, 1).await;
+    // The runner restarts and forgets the session. The pool learns it and marks the session.
+    s.host.restart(&ws).await;
+    s.host.forwarders.lock().unwrap().get(&ws).unwrap().cut();
+    s.wait_status("alice", &sid, "stopped").await;
+    wait_guards(&s.host, 0).await;
     s.app.shutdown().await;
 }
 
