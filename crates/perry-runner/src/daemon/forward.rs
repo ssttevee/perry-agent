@@ -57,6 +57,10 @@ struct Forwarder {
     key: String,
     last_sent: u64,
     last_state: Option<(SessionStatus, bool)>,
+    /// The agent runs a prompt. Derived from the events, in order.
+    busy: bool,
+    /// A process is alive. Derived from the events, in order.
+    alive: bool,
     /// The last process stop was a crash or an unexpected exit.
     exited: bool,
 }
@@ -77,6 +81,8 @@ pub fn spawn(
         session_id,
         last_sent: 0,
         last_state: None,
+        busy: false,
+        alive: true,
         exited: false,
     };
     // Subscribe before the task starts, so that no event is missed.
@@ -109,6 +115,11 @@ impl Forwarder {
         mut ctrl: mpsc::UnboundedReceiver<Ctrl>,
         resend_pending: bool,
     ) {
+        // Start from the supervisor state. Later, the events update it in order.
+        if let Ok(s) = self.state.supervisor.status(&self.key).await {
+            self.busy = s.busy;
+            self.alive = s.running;
+        }
         for e in replay {
             if !self.live_event(e).await {
                 return;
@@ -205,24 +216,25 @@ impl Forwarder {
         }
         match kind.as_str() {
             SESSION_STOPPED_EVENT => {
-                let reason = stopped_reason.unwrap_or_default();
-                self.exited = reason == "exited";
-                self.set_state(
-                    if self.exited {
-                        SessionStatus::Error
-                    } else {
-                        SessionStatus::Stopped
-                    },
-                    false,
-                    seq,
-                )
-                .await
-            }
-            "agent_start" | "agent_settled" | "extension_ui_request" => {
-                self.exited = false;
+                self.exited = stopped_reason.as_deref().unwrap_or_default() == "exited";
+                self.alive = false;
+                self.busy = false;
                 self.refresh_state(Some(seq)).await
             }
-            _ => true,
+            "agent_start" | "agent_settled" | "extension_ui_request" => {
+                self.alive = true;
+                self.exited = false;
+                match kind.as_str() {
+                    "agent_start" => self.busy = true,
+                    "agent_settled" => self.busy = false,
+                    _ => {}
+                }
+                self.refresh_state(Some(seq)).await
+            }
+            _ => {
+                self.alive = true;
+                true
+            }
         }
     }
 
@@ -240,26 +252,30 @@ impl Forwarder {
         .await
     }
 
-    /// Read the supervisor state and send `session_state` when it changed.
+    /// Compute the state and send `session_state` when it changed.
+    ///
+    /// `busy` and `alive` come from the events. Only the dialog list is read now.
     async fn refresh_state(&mut self, seq: Option<u64>) -> bool {
-        let Ok(s) = self.state.supervisor.status(&self.key).await else {
-            return true;
-        };
-        let status = if !s.running {
+        let waiting = self
+            .state
+            .supervisor
+            .pending_ui_requests(&self.key)
+            .is_ok_and(|p| !p.is_empty());
+        let status = if !self.alive {
             if self.exited {
                 SessionStatus::Error
             } else {
                 SessionStatus::Stopped
             }
-        } else if s.waiting_ui {
+        } else if waiting {
             SessionStatus::WaitingUi
-        } else if s.busy {
+        } else if self.busy {
             SessionStatus::Running
         } else {
             SessionStatus::Idle
         };
-        self.set_state(status, s.running, seq.unwrap_or(s.last_seq))
-            .await
+        let last_seq = seq.unwrap_or(self.last_sent);
+        self.set_state(status, self.alive, last_seq).await
     }
 
     /// Run a resync. Return the new live receiver, or `None` when the connection is gone.
@@ -335,6 +351,11 @@ impl Forwarder {
                 let last = sup.status(&self.key).await.ok()?.last_seq;
                 tracing::warn!(session = %self.key, "event receiver lagged beyond the buffer");
                 self.last_sent = last;
+                // The events in between are lost. Read the state again.
+                if let Ok(s) = sup.status(&self.key).await {
+                    self.busy = s.busy;
+                    self.alive = s.running;
+                }
                 self.last_state = None;
                 self.refresh_state(Some(last)).await.then_some(rx)
             }
