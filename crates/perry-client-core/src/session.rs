@@ -38,12 +38,24 @@ pub enum Block {
     },
 }
 
+/// An image in a user message. The data is shared, so a copy of the message is cheap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserImage {
+    /// For example `image/png`.
+    pub mime_type: String,
+    /// Base64 data, with no `data:` prefix.
+    pub data: std::sync::Arc<str>,
+}
+
 /// A message in the transcript.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
 pub enum Message {
     User {
         text: String,
+        /// The images of the prompt (WI-062).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<UserImage>,
         timestamp: f64,
         /// The pi entry id, for a user message on the active branch that came from the session
         /// entries. A message from a live event has none. A fork needs this id (WI-064).
@@ -109,6 +121,7 @@ impl Message {
                 content, timestamp, ..
             } => Message::User {
                 text: content_text(content),
+                images: content_images(content),
                 timestamp: *timestamp,
                 entry_id: None,
             },
@@ -279,6 +292,25 @@ pub(crate) fn content_text(content: &Value) -> String {
             .join("\n"),
         _ => String::new(),
     }
+}
+
+/// The image blocks of a pi content value (`{"type":"image","data","mimeType"}`).
+pub(crate) fn content_images(content: &Value) -> Vec<UserImage> {
+    let Value::Array(blocks) = content else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .filter(|b| b.get("type").and_then(Value::as_str) == Some("image"))
+        .filter_map(|b| {
+            let data = b.get("data").and_then(Value::as_str)?;
+            let mime = b.get("mimeType").and_then(Value::as_str)?;
+            Some(UserImage {
+                mime_type: mime.to_owned(),
+                data: data.into(),
+            })
+        })
+        .collect()
 }
 
 fn blocks_from_pi(content: &[ContentBlock]) -> Vec<Block> {
@@ -758,6 +790,25 @@ mod tests {
     }
 
     #[test]
+    fn a_user_message_keeps_its_images() {
+        let content = json!([
+            {"type": "text", "text": "look"},
+            {"type": "image", "data": "AAAA", "mimeType": "image/png"},
+            {"type": "image", "mimeType": "image/png"}
+        ]);
+        let images = content_images(&content);
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].mime_type, "image/png");
+        assert_eq!(&*images[0].data, "AAAA");
+        assert_eq!(content_text(&content), "look");
+        assert!(content_images(&json!("plain")).is_empty());
+        // An old cached message has no `images`.
+        let old: Message =
+            serde_json::from_value(json!({"role": "user", "text": "a", "timestamp": 1.0})).unwrap();
+        assert!(matches!(old, Message::User { images, .. } if images.is_empty()));
+    }
+
+    #[test]
     fn the_bash_answer_ends_the_live_output_and_adds_the_message() {
         let mut v = SessionView::default();
         v.apply_event(1, &bash_update("b1", "a\n"));
@@ -951,6 +1002,7 @@ mod tests {
     fn live_user_messages_adopt_the_entry_ids_of_the_server() {
         let live = |text: &str| Message::User {
             text: text.into(),
+            images: vec![],
             timestamp: 1.0,
             entry_id: None,
         };

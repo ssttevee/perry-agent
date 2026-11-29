@@ -7,6 +7,9 @@ use gpui::{App, Global};
 use perry_client_core::{ClientStore, ServerId};
 use std::rc::Rc;
 
+/// A file that the user chose: its name and its bytes.
+pub type PickedFile = (String, Vec<u8>);
+
 pub trait Host: 'static {
     /// Sign in to a server. The future ends when the token is stored, or when it fails.
     fn sign_in(
@@ -59,6 +62,14 @@ pub trait Host: 'static {
     ) -> Result<String, String> {
         let _ = (file_name, mime_type, bytes);
         Err("This app cannot save files.".to_owned())
+    }
+
+    /// Let the user choose image files for a prompt (WI-062). The call must start the chooser
+    /// at once, inside the click that asked for it (a browser needs this). The future gives the
+    /// file names and bytes, or an empty list when the user cancels. `None` means that the host
+    /// has no chooser: the view then uses the GPUI path prompt (desktop).
+    fn pick_images(&self) -> Option<LocalBoxFuture<'static, Result<Vec<PickedFile>, String>>> {
+        None
     }
 
     /// The storage for the local settings (see `model::local_settings`). The app asks once, in

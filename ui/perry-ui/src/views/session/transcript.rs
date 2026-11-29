@@ -306,6 +306,7 @@ impl SessionPane {
         match row {
             Row::User {
                 text,
+                images,
                 time,
                 entry_id,
             } => {
@@ -326,23 +327,28 @@ impl SessionPane {
                     cx,
                 );
                 let toggle_key = key.clone();
+                let pictures = self.user_images(&images, ix, cx);
+                let has_text = !text.trim().is_empty();
                 outer(
                     div()
                         .group(group.clone())
                         .flex()
                         .flex_col()
                         .items_end()
-                        .child(
-                            div()
-                                .max_w(relative(0.8))
-                                .rounded(px(16.))
-                                .bg(t.user_bg)
-                                .p(px(12.))
-                                .text_size(px(14.))
-                                .line_height(relative(1.5))
-                                .when(clipped, |d| d.max_h(px(USER_CLIP)).overflow_hidden())
-                                .child(self.text_block(first_block, &text, &[], cx)),
-                        )
+                        .children(pictures)
+                        .when(has_text, |d| {
+                            d.child(
+                                div()
+                                    .max_w(relative(0.8))
+                                    .rounded(px(16.))
+                                    .bg(t.user_bg)
+                                    .p(px(12.))
+                                    .text_size(px(14.))
+                                    .line_height(relative(1.5))
+                                    .when(clipped, |d| d.max_h(px(USER_CLIP)).overflow_hidden())
+                                    .child(self.text_block(first_block, &text, &[], cx)),
+                            )
+                        })
                         .when(long, |d| {
                             d.child(
                                 div()

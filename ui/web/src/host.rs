@@ -4,6 +4,7 @@ use crate::LOGIN_PATH;
 use futures::FutureExt as _;
 use futures::future::LocalBoxFuture;
 use perry_client_core::{ClientStore, ServerId};
+use perry_ui::model::attachments::{MAX_IMAGE_BYTES, MAX_IMAGES, size_label};
 use perry_ui::model::local_settings::LocalSettingsBackend;
 use std::rc::Rc;
 
@@ -113,6 +114,79 @@ impl perry_ui::Host for WebHost {
         link.click();
         let _ = web_sys::Url::revoke_object_url(&url);
         Ok(format!("The browser downloads {file_name}."))
+    }
+
+    fn pick_images(
+        &self,
+    ) -> Option<LocalBoxFuture<'static, Result<Vec<perry_ui::host::PickedFile>, String>>> {
+        use wasm_bindgen::JsCast as _;
+        use wasm_bindgen::closure::Closure;
+        let document = web_sys::window()?.document()?;
+        let input = document
+            .create_element("input")
+            .ok()?
+            .dyn_into::<web_sys::HtmlInputElement>()
+            .ok()?;
+        input.set_type("file");
+        input.set_accept("image/png,image/jpeg,image/gif,image/webp");
+        input.set_multiple(true);
+        let (tx, rx) = futures::channel::oneshot::channel::<Vec<web_sys::File>>();
+        let tx = Rc::new(std::cell::RefCell::new(Some(tx)));
+        let finish = {
+            let tx = tx.clone();
+            let input = input.clone();
+            move |chosen: bool| {
+                let mut files = Vec::new();
+                if let Some(list) = chosen.then(|| input.files()).flatten() {
+                    files.extend((0..list.length()).filter_map(|i| list.get(i)));
+                }
+                if let Some(tx) = tx.borrow_mut().take() {
+                    let _ = tx.send(files);
+                }
+            }
+        };
+        // The closures live until the future ends. The future runs after the event handler
+        // has returned, so dropping them there is safe.
+        let on_change = {
+            let finish = finish.clone();
+            Closure::<dyn FnMut()>::new(move || finish(true))
+        };
+        let on_cancel = Closure::<dyn FnMut()>::new(move || finish(false));
+        let _ =
+            input.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref());
+        let _ =
+            input.add_event_listener_with_callback("cancel", on_cancel.as_ref().unchecked_ref());
+        // The click opens the chooser. It runs inside the click of the user.
+        input.click();
+        Some(
+            async move {
+                let _keep = (on_change, on_cancel, input);
+                let files = rx
+                    .await
+                    .map_err(|_| "The file chooser closed.".to_owned())?;
+                // Check the count and the sizes before reading any file into memory.
+                if files.len() > MAX_IMAGES {
+                    return Err(format!("A prompt can have {MAX_IMAGES} images at most."));
+                }
+                if let Some(big) = files.iter().find(|f| f.size() > MAX_IMAGE_BYTES as f64) {
+                    return Err(format!(
+                        "{} is {}. An image can have {} at most.",
+                        big.name(),
+                        size_label(big.size() as usize),
+                        size_label(MAX_IMAGE_BYTES)
+                    ));
+                }
+                let mut out = Vec::new();
+                for file in files {
+                    let buffer = wasm_bindgen_futures::JsFuture::from(file.array_buffer())
+                        .await
+                        .map_err(|e| format!("Cannot read {}: {e:?}", file.name()))?;
+                    out.push((file.name(), js_sys::Uint8Array::new(&buffer).to_vec()));
+                }
+                Ok(out)
+            }
+            .boxed_local(),
+        )
     }
 
     fn local_settings(&self) -> Rc<dyn LocalSettingsBackend> {

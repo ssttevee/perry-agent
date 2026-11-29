@@ -117,6 +117,10 @@ pub struct Submitted(pub String);
 /// The text changed.
 pub struct Changed;
 
+/// The user pasted images (a clipboard item with image entries). The input does not keep them:
+/// the owner decides. The text of the same item goes into the input.
+pub struct PastedImages(pub Vec<std::sync::Arc<gpui::Image>>);
+
 /// A key that the owner of the input asked for with [`TextInput::set_capture`], or Alt+Enter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavKey {
@@ -225,6 +229,7 @@ impl Layout {
 
 impl EventEmitter<Submitted> for TextInput {}
 impl EventEmitter<Changed> for TextInput {}
+impl EventEmitter<PastedImages> for TextInput {}
 impl EventEmitter<Nav> for TextInput {}
 
 impl TextInput {
@@ -520,8 +525,31 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        if let Some(item) = cx.read_from_clipboard() {
+            self.paste_item(item, window, cx);
+        }
+    }
+
+    /// Paste a clipboard item: the text goes into the input and the images go to the owner.
+    pub fn paste_item(
+        &mut self,
+        item: gpui::ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let images: Vec<_> = item
+            .entries()
+            .iter()
+            .filter_map(|e| match e {
+                gpui::ClipboardEntry::Image(image) => Some(std::sync::Arc::new(image.clone())),
+                _ => None,
+            })
+            .collect();
+        if let Some(text) = item.text() {
             self.replace_text_in_range(None, &text, window, cx);
+        }
+        if !images.is_empty() {
+            cx.emit(PastedImages(images));
         }
     }
 
@@ -645,6 +673,10 @@ impl TextInput {
 }
 
 impl EntityInputHandler for TextInput {
+    fn paste(&mut self, item: gpui::ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_item(item, window, cx);
+    }
+
     fn text_for_range(
         &mut self,
         range_utf16: Range<usize>,

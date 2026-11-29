@@ -693,8 +693,7 @@ impl WebWindowInner {
     /// filesystem paths, so no `FileDrop` input can be synthesized: GPUI's
     /// `ExternalPaths` consumers would try to read paths that don't exist.
     /// The events are still intercepted so the browser doesn't navigate to
-    /// the dropped file. Delivering actual file drops would require plumbing
-    /// `File` contents through a web-specific channel.
+    /// the dropped file.
     fn register_dragover(self: &Rc<Self>) -> EventListenerHandle {
         self.listen("dragover", move |event: JsValue| {
             let event: web_sys::DragEvent = event.unchecked_into();
@@ -702,10 +701,54 @@ impl WebWindowInner {
         })
     }
 
+    /// Perry: dropped image files reach the focused input handler like a paste of the same
+    /// images (see `register_paste`), because the file bytes are only readable through
+    /// asynchronous blob reads. Other files are ignored. Without a focused input the drop does
+    /// nothing.
     fn register_drop(self: &Rc<Self>) -> EventListenerHandle {
+        let this = Rc::clone(self);
         self.listen("drop", move |event: JsValue| {
             let event: web_sys::DragEvent = event.unchecked_into();
             event.prevent_default();
+            let Some(files) = event.data_transfer().and_then(|data| data.files()) else {
+                return;
+            };
+            // `File` handles stay readable after the handler returns.
+            let mut image_files = Vec::new();
+            for index in 0..files.length() {
+                let Some(file) = files.get(index) else {
+                    continue;
+                };
+                if let Some(format) = ImageFormat::from_mime_type(&file.type_()) {
+                    image_files.push((format, file));
+                }
+            }
+            if image_files.is_empty() {
+                return;
+            }
+            let this = Rc::clone(&this);
+            wasm_bindgen_futures::spawn_local(async move {
+                let mut entries = Vec::new();
+                for (format, file) in image_files {
+                    match crate::platform::read_blob_bytes(&file).await {
+                        Ok(bytes) => {
+                            entries.push(ClipboardEntry::Image(Image::from_bytes(format, bytes)));
+                        }
+                        Err(error) => {
+                            log::error!(
+                                "failed to read dropped image: {}",
+                                crate::platform::js_error_message(&error)
+                            );
+                        }
+                    }
+                }
+                if entries.is_empty() {
+                    return;
+                }
+                this.with_input_handler(|handler| {
+                    handler.paste(ClipboardItem { entries });
+                });
+            });
         })
     }
 

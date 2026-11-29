@@ -1,5 +1,6 @@
 //! View model logic. These modules do not use GPUI, so unit tests run without a window.
 
+pub mod attachments;
 pub mod children;
 pub mod command_menu;
 pub mod dialog;

@@ -437,6 +437,29 @@ async fn acceptance_flow_with_websocket() {
         carol_ws.next().await,
         ServerMsg::SessionUpdated { .. }
     ));
+    // A prompt with a large image (4 MB of base64) is more than the default body limit of 2 MB.
+    let big = "A".repeat(4 * 1024 * 1024);
+    let (st, _) = h
+        .post(
+            &bob,
+            &format!("/sessions/{s}/prompt"),
+            json!({"text": "", "behavior": "follow_up",
+                   "images": [{"mime_type": "image/png", "data": big}]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        h.runner
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::Rpc { command, .. }
+        if command["images"][0]["mimeType"] == "image/png"
+            && command["images"][0]["data"].as_str().is_some_and(|d| d.len() == 4 * 1024 * 1024)))
+    );
+    assert!(matches!(
+        carol_ws.next().await,
+        ServerMsg::SessionUpdated { .. }
+    ));
 
     // The viewer cannot prompt.
     let (st, v) = h

@@ -8,7 +8,7 @@
 
 use super::markdown;
 use perry_client_core::SessionView;
-use perry_client_core::session::{Block, Message, ToolStatus};
+use perry_client_core::session::{Block, Message, ToolStatus, UserImage};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -162,6 +162,8 @@ pub enum WorkKind {
 pub enum Row {
     User {
         text: String,
+        /// The images of the prompt (WI-062).
+        images: Vec<UserImage>,
         /// Milliseconds since the epoch.
         time: Option<f64>,
         /// The pi entry id of a message on the active branch. A fork starts from it. `None` for
@@ -393,6 +395,7 @@ pub fn args_summary(name: &str, args: &Value) -> String {
 enum Piece {
     User {
         text: String,
+        images: Vec<UserImage>,
         time: Option<f64>,
         entry_id: Option<String>,
     },
@@ -503,11 +506,13 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
         match m {
             Message::User {
                 text,
+                images,
                 timestamp: ts,
                 entry_id,
             } => {
                 pieces.push(Piece::User {
                     text: text.clone(),
+                    images: images.clone(),
                     time: timestamp(*ts),
                     entry_id: entry_id.clone(),
                 });
@@ -837,10 +842,12 @@ fn push_piece(rows: &mut Vec<Row>, piece: Piece) {
     match piece {
         Piece::User {
             text,
+            images,
             time,
             entry_id,
         } => rows.push(Row::User {
             text,
+            images,
             time,
             entry_id,
         }),
@@ -1017,6 +1024,7 @@ mod tests {
     fn user_at(t: &str, ts: f64) -> Message {
         Message::User {
             text: t.into(),
+            images: vec![],
             timestamp: ts,
             entry_id: None,
         }
@@ -1477,10 +1485,31 @@ mod tests {
     }
 
     #[test]
+    fn a_user_row_has_the_images_of_the_message() {
+        let image = UserImage {
+            mime_type: "image/png".into(),
+            data: "AAAA".into(),
+        };
+        let view = SessionView {
+            messages: vec![Message::User {
+                text: String::new(),
+                images: vec![image.clone()],
+                entry_id: None,
+                timestamp: 1.0,
+            }],
+            ..Default::default()
+        };
+        let t = Transcript::build(&view);
+        assert!(matches!(&t.rows[0], Row::User { text, images, .. }
+            if text.is_empty() && images == &vec![image]));
+    }
+
+    #[test]
     fn selection_blocks_follow_row_order() {
         let t = Transcript::from_rows(vec![
             Row::User {
                 text: "q".into(),
+                images: vec![],
                 time: None,
                 entry_id: None,
             },
