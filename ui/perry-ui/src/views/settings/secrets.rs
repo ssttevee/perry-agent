@@ -441,10 +441,6 @@ impl SecretsView {
         self.toggle_value(cx);
     }
 
-    pub(crate) fn test_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_value(window, cx);
-    }
-
     pub(crate) fn test_error(&self) -> Option<&str> {
         self.error.as_deref()
     }

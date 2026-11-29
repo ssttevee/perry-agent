@@ -626,6 +626,9 @@ async fn the_router_moves_between_views_and_guards_unsaved_text(cx: &mut TestApp
     let (env, cx) = start(rt, cx, |_| {});
     let main_view = |cx: &mut VisualTestContext| env.app.read_with(cx, |app, cx| app.main_view(cx));
     assert_eq!(main_view(cx), None);
+    // The store has the workspace, but the model may not have read the snapshot yet. A section
+    // of the workspace is only allowed after that.
+    draw(cx);
 
     // Settings with a section.
     env.app.update_in(cx, |app, window, cx| {

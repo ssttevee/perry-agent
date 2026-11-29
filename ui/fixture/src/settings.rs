@@ -138,7 +138,7 @@ fn changed_by_someone_else() -> Response {
 }
 
 /// The revision of an `If-Match` header. A header that is not a number gives a 400.
-fn header_revision(headers: &HeaderMap) -> Result<Option<u64>, Response> {
+fn header_revision(headers: &HeaderMap) -> Result<Option<u64>, &'static str> {
     let Some(value) = headers.get("if-match") else {
         return Ok(None);
     };
@@ -147,7 +147,7 @@ fn header_revision(headers: &HeaderMap) -> Result<Option<u64>, Response> {
         .ok()
         .and_then(|v| v.trim().trim_matches('"').parse().ok())
         .map(Some)
-        .ok_or_else(|| bad("If-Match must be a revision number"))
+        .ok_or("If-Match must be a revision number")
 }
 
 fn bad(message: &str) -> Response {
@@ -573,7 +573,7 @@ pub(crate) async fn update_schedule(
     }
     let if_match = match header_revision(&h) {
         Ok(v) => v,
-        Err(e) => return e,
+        Err(m) => return bad(m),
     };
     let Some(s) = st
         .settings
@@ -753,7 +753,7 @@ fn put_layer(
     // `If-None-Match: *` needs a new file.
     let if_match = match header_revision(headers) {
         Ok(v) => v,
-        Err(e) => return e,
+        Err(m) => return bad(m),
     };
     let create_only = headers
         .get("if-none-match")
