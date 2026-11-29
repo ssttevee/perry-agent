@@ -2,7 +2,7 @@
 
 - Status: todo
 - Wave: 9
-- Depends on: WI-031
+- Depends on: WI-042
 - Path: `ui/perry-ui` (`views/settings/`, `model/settings.rs`)
 - Branch:
 
@@ -13,7 +13,7 @@ Make the settings a full window view with a left navigation, in the T3 Code styl
 ## Scope
 
 - Navigation groups App (General, Servers), Workspace (General, Members, Projects, Schedules, Config files, Secrets) and Instance (Global config, admins only).
-- App General: the theme choice of WI-031.
+- App General: the theme choice of WI-042.
 - Servers: move the server list, add, rename, remove, sign in and sign out from the old Servers tab of the sidebar.
 - Workspace General: name, runner state, "Recreate runner" for admins.
 - Restyle the current section views with the section card and row layout. Keep the logic in `model/settings.rs`.

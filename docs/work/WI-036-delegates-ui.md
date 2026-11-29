@@ -2,7 +2,7 @@
 
 - Status: todo
 - Wave: 10
-- Depends on: WI-034, WI-035
+- Depends on: WI-032, WI-034, WI-035
 - Path: `ui/perry-ui` (`views/session/`, `views/panel/`)
 - Branch:
 

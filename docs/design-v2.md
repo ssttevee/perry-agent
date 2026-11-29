@@ -109,13 +109,23 @@ The list shows the top-level sessions of the current workspace that are not arch
 
 Settle and seen are per user. A family member who settles a session does not change the list of another member.
 
-- Table `session_marks(user_id, session_id, settled_at NULL, seen_at NULL)`, primary key `(user_id, session_id)`.
-- A session is settled for a user when `settled_at` is set and `settled_at >= last_activity_at`. So new activity unsettles a session without a write. The client applies the 7-day auto-settle rule; the server does not store it.
-- "Done" (unread) shows when `last_activity_at > seen_at` (or `seen_at` is empty) and the session is not running.
+`last_activity_at` is not a good signal for the mailbox: the server writes it for each throttled runner event, for status changes (also for an idle stop) and for usage updates. So the mailbox uses a separate counter that only "meaningful activity" changes.
+
+- New session columns (server-owned):
+  - `activity_rev INTEGER NOT NULL DEFAULT 0`. The server adds 1 when a prompt is recorded (user, schedule or delegate), when an agent run ends (`agent_end`), when a UI request starts, and when the session goes to `error`. Nothing else changes it (not idle stop, not usage, not tool events).
+  - `last_prompt_at NULL` and `last_run_ended_at NULL`: the times of the last two kinds of activity.
+  - The protocol `Session` gets these three fields.
+- Table `session_marks(user_id, session_id, settled_rev NULL, settled_at NULL, unsettled_at NULL, seen_rev NULL)`, primary key `(user_id, session_id)`, cascade on delete.
+- Rules (the client calculates them; the client-core helper is the one place for them):
+  - Settled: `settled_rev` is set and `settled_rev >= activity_rev`. New activity unsettles the session without a write.
+  - Auto-settled: no `settled_rev`, the session is not running and not `waiting_ui`, and the latest of `last_prompt_at`, `last_run_ended_at`, `unsettled_at` and `created_at` is more than 7 days ago.
+  - Done (unread): `activity_rev > seen_rev` (or no `seen_rev` and `activity_rev > 0`), and the session is not running.
+  - Group order of precedence: Working, then Active for `waiting_ui` and `error` (always, also when settled or auto-settled), then Settled, then Active.
+  - The Active "return time" is the latest of `created_at`, `unsettled_at`, `last_prompt_at` and `last_run_ended_at`.
 - API:
-  - `GET /workspaces/{ws}/session-marks` → `{items: [{session_id, settled_at, seen_at}]}` for the caller.
-  - `PUT /sessions/{s}/marks {settled?: bool, seen?: bool}` → the new marks. `settled: true` sets `settled_at = now`; `false` clears it. `seen: true` sets `seen_at = now`. The `View` right is enough.
-- Client WebSocket: `session_marks {session_id, settled_at, seen_at}` goes only to the connections of the same user.
+  - `GET /workspaces/{ws}/session-marks` → `{items: [SessionMarks]}` for the caller.
+  - `PUT /sessions/{s}/marks {settled?: bool, seen?: bool}` → the new `SessionMarks`. In one transaction: `settled: true` sets `settled_rev = activity_rev` and `settled_at = now`; `settled: false` clears both and sets `unsettled_at = now`; `seen: true` sets `seen_rev = activity_rev`; `seen: false` clears `seen_rev`. The `View` right is enough.
+- Client WebSocket: `session_marks {SessionMarks}` goes only to the connections of the same user.
 - The client cache stores the marks with the sessions.
 
 ## 5. Settings view
@@ -161,7 +171,13 @@ Settle and seen are per user. A family member who settles a session does not cha
 ### 6.3 Draft session
 
 - "New session" opens a draft in the main column: an empty transcript and the prompt box. The prompt box footer has more controls at the left: the project picker, the mode (`Local` = checkout, `Worktree`) and, for a worktree, the base branch.
-- The session is made when the user sends the first prompt: the client calls `POST /projects/{p}/sessions` with the prompt. The `base_not_commit` repair of WI-028 shows in the draft (message and "Make first commit" button).
+- The session is made when the user sends the first prompt: the client calls `POST /projects/{p}/sessions` with the prompt, the model, the thinking level and a `client_request_id` (a UUID that the draft makes once). The `base_not_commit` repair of WI-028 shows in the draft (message and "Make first commit" button).
+- Idempotency: the server keeps `client_request_id` with the session (unique for each user). A second request with the same id returns the same session, and it does not send the prompt again. A retry after a lost answer is thus safe.
+- Failure cases:
+  - The request fails before the server makes a session (for example `base_not_commit`): the draft keeps the text and shows the error.
+  - The server made the session, but the start or the first prompt failed: the answer is the session with `prompt_error`. The app opens the session, puts the text back into the prompt box and shows the error.
+  - No answer: the draft keeps the text, shows the error, and the next send uses the same `client_request_id`.
+- `CreateSessionRequest` gets `thinking` and `client_request_id`. The response gets `prompt_error`.
 - The old New session dialog is removed.
 
 ## 7. Delegates
@@ -187,9 +203,35 @@ A delegate is a child session that a session starts to do a part of its task. Pi
 8. `execute` returns `content: [{type: "text", text}]` and `details: {session_id, status, usage}`. A failed delegate gives `isError: true`.
 9. Abort: when the tool `signal` fires, the extension sends `POST /delegates/{session_id}/abort`. The runner aborts the delegate pi run.
 
-- The runner listens for the delegate HTTP API on loopback only. It checks the token of each pi process and that the parent session id belongs to that token.
+- The runner listens for the delegate HTTP API on loopback only. It checks the token of each pi process and that the parent session id belongs to that token. `result` and `abort` check that the delegate belongs to the parent of the token. The runner makes a new token at each pi process start and drops it when the process exits.
 - A user can send prompts to a delegate session (it is a normal session), but the delegate result goes to the parent only from the first run.
 - Pi can run more than one `delegate` call of one turn at the same time. The runner allows 4 open delegates for each parent; more calls wait.
+
+### 7.2.1 Runner-initiated requests
+
+The runner protocol has only server requests today. `create_delegate` is the first runner request.
+
+- New messages: `RunnerToServer::Request {rid, body}` and `ServerToRunner::Response {rid, result}`. `rid` is a runner-made id in its own id space (a `r-` prefix), so it cannot clash with server request ids.
+- The server handles a runner request in a separate task. It never blocks the reader of the runner connection, because the handler itself sends `start_session` to the same runner and waits for its answer.
+- Timeout: the runner waits 30 s for the response. If the connection drops, all open runner requests fail with `disconnected`.
+- Idempotency: `create_delegate` carries `delegate_key = <parent_session_id>/<toolCallId>`. The server keeps it with the session (unique). A second request with the same key returns the same session and does not start it again. The extension uses the same key when it retries after an error. Thus a runner or server restart between the row insert and the answer does not make a second delegate.
+
+### 7.2.2 First-run state machine (runner)
+
+For each delegate, the runner keeps `starting → running → done | failed | aborted`:
+
+- `starting`: the server answered with the session id. `running`: the runner saw the first `agent_start`.
+- The first `agent_end` ends the first run. The status comes from the last assistant message: `stopReason` `aborted` → `aborted`, `error` → `failed`, else `done`.
+- The pi process exits before the first `agent_end` → `failed` ("process exited").
+- Prompts of users to the delegate before the first `agent_end` are follow-ups of the same run. Later runs do not change the result.
+- The long poll returns after at most 25 s with `{status: "running"}`; the extension asks again. It stops when the tool `signal` fires.
+- After a runner restart, the runner does not know the delegate: `result` answers `{status: "failed", text: "runner restarted"}`.
+- A delegate is a normal session for the activity guard and the idle stop.
+
+### 7.2.3 Archive
+
+- To archive a parent, the server first marks the parent archived (so that `create_delegate` now fails), then archives and stops its delegates, and then removes the parent worktree. One lock for each parent session serializes `create_delegate` and the archive.
+- A schedule run with a parent that waits for delegates stays open, because the parent is still running.
 
 ### 7.3 API
 
@@ -225,13 +267,26 @@ A delegate is a child session that a session starts to do a part of its task. Pi
   - `GET /sessions/{s}/files/content?path=<file>` → `{path, size, binary, too_large, text}`.
   - `GET /sessions/{s}/changes` → `{items: [{path, status, additions, deletions}]}`.
   - `GET /sessions/{s}/changes/diff?path=<file>` → `{path, diff}` (unified diff against `HEAD`; an untracked file gets a diff from empty).
-- Runner protocol: `fs {op}` with the ops `list`, `read`, `changes` and `diff`, and the answer `fs_result`. The runner rejects paths that leave the `cwd` (`..`, absolute paths, symlinks that point out of `/ws`).
+- Runner protocol: `fs {op}` with the ops `list`, `read`, `changes` and `diff`, and the answer `fs_result`.
+- Path rules: the root is the canonical session `cwd`. The runner rejects absolute paths and `..` components, resolves the path (with all symlinks) and rejects the result if it is not under the root. A symlink in a list shows as `symlink`; the runner follows it only when the target is under the root. `diff` of a deleted file uses Git only and does not touch the file system path.
+- Git (worktree-aware: run Git with `-C <cwd>`):
+  - `changes` = staged and unstaged changes against `HEAD` plus untracked files: `git status --porcelain=v2 -z --untracked-files=all` for the list and `git diff HEAD --numstat -z` for the counts. Renames show the new path and `old_path`. Binary files have `binary: true` and no counts.
+  - With an unborn `HEAD`, compare against the empty tree.
+  - `diff` = `git diff HEAD -- <path>` (or `--no-index /dev/null <path>` for an untracked file).
+- Limits: a list has at most 5000 entries (`truncated: true` above that), a file at most 1 MiB, a diff at most 1 MiB (`truncated: true`).
 
 ### 8.3 Terminal
 
 - A terminal is a shell in the runner container, in the `cwd` of a session. A session can have more than one terminal. All members with the `Edit` right can type in a terminal; members with `View` can watch.
-- Runner: it starts the shell (`$SHELL` or `/bin/bash -l`) on a PTY. It keeps the last 512 KiB of output for each terminal for a replay. The terminal stays open when no client watches. The runner ends it on `terminal_close`, when the shell exits, when the session is archived, and after 24 h without a watcher.
-- Size: the last client that sends a size wins.
+- Runner: it starts the shell (`$SHELL` or `/bin/bash -l`) on a PTY. It keeps the last 512 KiB of output for each terminal for a replay. The terminal stays open when no client watches. The runner ends it on `terminal_close`, when the shell exits, when the session is archived, and after 24 h without a watcher. Terminals do not live through a runner restart or a runner stop.
+- Offsets: each output byte has an offset (0 at the start of the terminal). `terminal_output {terminal_id, offset, data}` carries the offset of its first byte. `terminal_replay {terminal_id, offset, data}` carries the kept bytes from `offset` to the current end.
+- Replay start: when the buffer drops old bytes, the replay starts after the next `\n` in the kept bytes (so it does not start inside a UTF-8 character or most escape sequences). The client resets its terminal and then feeds the replay. Full-screen programs (for example `vim`) can show a wrong screen after a replay. To fix this, the runner sends a size change (`SIGWINCH`) to the shell after each replay, so that the program draws its screen again. A runner-side terminal snapshot with libghostty is a later step.
+- Handoff: the runner makes the replay and adds the subscriber under one lock, so that no byte is lost or sent twice between replay and live output.
+- Gaps: a client that sees an offset that is not the next expected offset subscribes again (new replay). The server does not queue without limit: when a client connection is too slow, the server drops its terminal output and sends `terminal_gap {terminal_id}`; the client subscribes again.
+- After a runner restart, the server sends `terminal_exited {terminal_id, code: null, reason: "runner_restarted"}` for the terminals it knew.
+- Activity guard: a terminal with at least one watcher holds an activity guard for its runner (with the same cap as the session guard). A terminal without a watcher holds no guard; the idle stop can stop the runner, and that ends the terminal.
+- Size: only a client with the `Edit` right and a visible terminal tab sends sizes. The server applies the last size that such a client sent. The limits are 2 to 500 columns and 1 to 200 rows; other values get an error.
+- PTY crate: the implementer selects it and checks that it builds and runs in the runner image (Linux, the image target).
 - REST:
   - `POST /sessions/{s}/terminals {cols, rows}` → `Terminal {id, session_id, title, created_by, created_at, exited}` (`Edit` right).
   - `GET /sessions/{s}/terminals` → the open terminals.
@@ -239,8 +294,9 @@ A delegate is a child session that a session starts to do a part of its task. Pi
 - Client WebSocket:
   - Topic `terminal:<id>`. On `subscribe`, the server first sends `terminal_replay {terminal_id, data, seq}` with the kept output, then live `terminal_output {terminal_id, seq, data}`.
   - `terminal_input {terminal_id, data}` and `terminal_resize {terminal_id, cols, rows}` from the client (`Edit` right).
-  - `terminal_exited {terminal_id, code}`.
+  - `terminal_exited {terminal_id, code, reason}` and `terminal_gap {terminal_id}`.
   - `data` is base64 text in the JSON messages.
+  - Client core delivers terminal events to the UI on the same path as session events (the store event stream that the GPUI model reads on the desktop and on the web). It does not emulate the terminal.
 - Runner protocol: `terminal_open`, `terminal_input`, `terminal_resize`, `terminal_close`, `terminal_subscribe {since_seq}`, and from the runner `terminal_output`, `terminal_exited`, `terminal_replay`.
 - Client: a crate `ui/terminal` (`perry-terminal`) wraps libghostty-vt (section 8.4) and a GPUI view that draws the grid. The view:
   - feeds output bytes, and resets and feeds the replay on a new subscribe;
@@ -320,21 +376,30 @@ Fonts: system sans (`-apple-system`, Inter on the web) and a system monospace (S
 | Item | Title | Wave | Depends on |
 |---|---|---|---|
 | WI-030 | Session marks (settle and seen) | 8 | — |
-| WI-031 | UI shell v2: theme, icons, layout, right panel frame | 8 | — |
+| WI-031 | UI module split and interfaces (no visible change) | 8 | — |
 | WI-035 | Delegates: extension, runner, server | 8 | — |
 | WI-037 | Files API: runner and server | 8 | — |
 | WI-039 | Terminal backend: runner PTY and relay | 8 | — |
 | WI-040 | libghostty terminal view (spike and gate) | 8 | — |
-| WI-032 | Sidebar mailbox and workspace switcher | 9 | 030, 031 |
-| WI-033 | Settings view | 9 | 031 |
-| WI-034 | Transcript, prompt box and draft session | 9 | 031 |
-| WI-038 | Files tab | 9 | 031, 037 |
-| WI-041 | Terminal tab | 9 | 031, 039, 040 |
-| WI-036 | Delegates tab and transcript rows | 10 | 034, 035 |
+| WI-042 | UI shell v2: theme, icons, layout, right panel frame | 8b | 031 |
+| WI-032 | Sidebar mailbox and workspace switcher | 9 | 030, 042 |
+| WI-033 | Settings view | 9 | 042 |
+| WI-034 | Transcript, prompt box and draft session | 9 | 042 |
+| WI-038 | Files tab | 9 | 037, 042 |
+| WI-041 | Terminal tab | 9 | 039, 040, 042 |
+| WI-036 | Delegates tab and transcript rows | 10 | 032, 034, 035 |
 
-Rules for the parallel items:
+### 10.1 Integration rules
 
-- Wave 8 backend items (030, 035, 037, 039) all add to `perry-protocol`, the server router and `perry-client-core`. Add new code in new modules where possible (for example `api/marks.rs`, `api/files.rs`, `api/terminals.rs`) and keep the edits of shared files small, so that the merges stay simple.
+- The orchestrator is the integrator. It merges the items of a wave in a fixed order. Before a merge, the item branch is rebased on `main`, and the full checks run (`scripts/check-all.sh`, with `--docker` when the item changes an image). The order in wave 8: WI-031, WI-040, WI-030, WI-037, WI-039, WI-035.
+- Migration numbers are fixed now: `0003` WI-030, `0004` WI-035, `0005` WI-034.
+- The backend items of wave 8 all add to `perry-protocol`, the server router and dispatch, `perry-client-core` and the UI fixture. Put new code in new modules (`api/marks.rs`, `api/files.rs`, `api/terminals.rs`, `api/delegates.rs`, runner `fs.rs`, `terminal.rs`, `delegates.rs`, fixture modules). Keep the edits of shared files to the registration lines.
 - Do not change the protocol version constants. The orchestrator changes them once after each wave.
 - Each backend item adds its calls to the UI fixture server (`ui/fixture`), so that the UI items of wave 9 can test without a real server.
-- WI-031 makes the module layout for the UI items of wave 9 (separate files for the sidebar, the settings view, the session view and each right panel tab), so that these items do not edit the same file.
+- WI-031 is the gate for the UI work. It splits the views into modules without a visible change, and it defines the interfaces that the later UI items use:
+  - the main view router (`Session`, `Draft`, `Settings`) and the calls `open_session`, `open_draft`, `open_settings(section)`;
+  - the right panel tab model (tab kinds, the tab list for each session) and one render entry for each tab kind, each in its own file;
+  - a local settings store (desktop: the client cache; web: `localStorage`) with typed keys;
+  - the sidebar module with one entry point.
+- WI-042 then makes the visible shell on these interfaces. The wave 9 items edit only their own modules and the registration lines of these interfaces.
+

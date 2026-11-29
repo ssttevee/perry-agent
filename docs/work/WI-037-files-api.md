@@ -12,7 +12,7 @@ Let clients list and read the files of a session `cwd`, and get the changed file
 
 ## Scope
 
-- Runner: the `fs` request with the ops `list`, `read` (1 MiB limit, binary check), `changes` (`git status` with the added and deleted line counts) and `diff` (unified diff against `HEAD`; untracked files from empty). Path checks: reject `..`, absolute paths, and symlinks that point out of `/ws`.
+- Runner: the `fs` request with the ops `list`, `read`, `changes` and `diff`, with the path rules, the Git rules and the limits of `docs/design-v2.md` section 8.2.
 - Protocol: the runner messages and the REST types.
 - Server: the four endpoints of section 8.2 (`View` right) in a new module `api/files.rs`.
 - Client core: the four calls.
@@ -21,7 +21,7 @@ Let clients list and read the files of a session `cwd`, and get the changed file
 
 ## Acceptance criteria
 
-- Runner tests with a temp git repository: list, read, too large, binary, changes with counts, diff of a changed and an untracked file, path escape rejected (`..`, absolute, symlink out).
+- Runner tests with a temp git repository and a real linked worktree: list (with `truncated`), read, too large, binary, changes (staged plus unstaged, rename, deleted, untracked, binary), unborn `HEAD`, diff of a changed, a deleted and an untracked file, diff `truncated`, path escape rejected (`..`, absolute, a symlink to another project under `/ws`, a symlinked parent directory).
 - Server tests: rights, error mapping, a session that is not running (the runner is up).
 - Root and `ui/` pass fmt, clippy and tests.
 

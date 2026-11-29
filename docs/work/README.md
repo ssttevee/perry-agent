@@ -53,17 +53,18 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | Item | Title | Wave | Depends on | Status |
 |---|---|---|---|---|
 | [WI-030](WI-030-session-marks.md) | Session marks (settle and seen) | 8 | — | todo |
-| [WI-031](WI-031-ui-shell-v2.md) | UI shell v2: theme, icons, layout, right panel frame | 8 | — | todo |
+| [WI-031](WI-031-ui-module-split.md) | UI module split and interfaces | 8 | — | todo |
 | [WI-035](WI-035-delegates-backend.md) | Delegates: extension, runner, server | 8 | — | todo |
 | [WI-037](WI-037-files-api.md) | Files API: runner and server | 8 | — | todo |
 | [WI-039](WI-039-terminal-backend.md) | Terminal backend: runner PTY and relay | 8 | — | todo |
 | [WI-040](WI-040-libghostty-terminal-view.md) | libghostty terminal view (spike and gate) | 8 | — | todo |
-| [WI-032](WI-032-sidebar-mailbox.md) | Sidebar mailbox and workspace switcher | 9 | 030, 031 | todo |
-| [WI-033](WI-033-settings-view.md) | Settings view | 9 | 031 | todo |
-| [WI-034](WI-034-transcript-prompt.md) | Transcript, prompt box and draft session | 9 | 031 | todo |
-| [WI-038](WI-038-files-tab.md) | Files tab | 9 | 031, 037 | todo |
-| [WI-041](WI-041-terminal-tab.md) | Terminal tab | 9 | 031, 039, 040 | todo |
-| [WI-036](WI-036-delegates-ui.md) | Delegates tab and transcript rows | 10 | 034, 035 | todo |
+| [WI-042](WI-042-ui-shell-v2.md) | UI shell v2: theme, icons, layout, right panel frame | 8b | 031 | todo |
+| [WI-032](WI-032-sidebar-mailbox.md) | Sidebar mailbox and workspace switcher | 9 | 030, 042 | todo |
+| [WI-033](WI-033-settings-view.md) | Settings view | 9 | 042 | todo |
+| [WI-034](WI-034-transcript-prompt.md) | Transcript, prompt box and draft session | 9 | 042 | todo |
+| [WI-038](WI-038-files-tab.md) | Files tab | 9 | 037, 042 | todo |
+| [WI-041](WI-041-terminal-tab.md) | Terminal tab | 9 | 039, 040, 042 | todo |
+| [WI-036](WI-036-delegates-ui.md) | Delegates tab and transcript rows | 10 | 032, 034, 035 | todo |
 
 ## Backlog (not yet in a wave)
 

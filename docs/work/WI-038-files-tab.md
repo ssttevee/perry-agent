@@ -2,7 +2,7 @@
 
 - Status: todo
 - Wave: 9
-- Depends on: WI-031, WI-037
+- Depends on: WI-037, WI-042
 - Path: `ui/perry-ui` (`views/panel/files.rs`, `model/`)
 - Branch:
 

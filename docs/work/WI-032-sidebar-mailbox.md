@@ -2,7 +2,7 @@
 
 - Status: todo
 - Wave: 9
-- Depends on: WI-030, WI-031
+- Depends on: WI-030, WI-042
 - Path: `ui/perry-ui` (`views/sidebar/`, `model/`)
 - Branch:
 

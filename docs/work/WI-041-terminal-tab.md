@@ -2,7 +2,7 @@
 
 - Status: todo
 - Wave: 9
-- Depends on: WI-031, WI-039, WI-040
+- Depends on: WI-039, WI-040, WI-042
 - Path: `ui/perry-ui` (`views/panel/terminal.rs`), `ui/perry-ui/Cargo.toml`
 - Branch:
 
@@ -13,7 +13,7 @@ Connect the terminal view of WI-040 to the terminal backend of WI-039 in a right
 ## Scope
 
 - "Terminal" in the "+" menu and `mod+j` make a terminal for the open session and open its tab. The tab title is the terminal title.
-- Subscribe on open, replay then live output, input and resize to the server, close with the tab "x" (it asks first when the shell runs), the exited state.
+- Subscribe on open, reset and feed the replay, then live output by offset; subscribe again on an offset gap or `terminal_gap`; input and resize (only while the tab is visible) to the server; close with the tab "x" (it asks first when the shell runs); the exited state.
 - Read-only for viewers.
 - Reopen: the open terminals of a session show in the "+" menu.
 
