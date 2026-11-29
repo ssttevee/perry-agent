@@ -48,6 +48,16 @@ echo "macos-dev-app: build perry-desktop ($PROFILE)"
 (cd "$UI_DIR" && cargo build "${CARGO_FLAGS[@]}" -p perry-desktop)
 
 APP="$APP_DIR/$APP_NAME.app"
+# Stop a running copy first. A process whose bundle was replaced keeps running
+# without a usable window, and GUI tools then cannot find it.
+if pgrep -f "$APP/Contents/MacOS/perry-desktop" >/dev/null; then
+    echo "macos-dev-app: stop the running copy of $APP_NAME"
+    pkill -f "$APP/Contents/MacOS/perry-desktop" || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -f "$APP/Contents/MacOS/perry-desktop" >/dev/null || break
+        sleep 0.5
+    done
+fi
 # Remove only a bundle that this script made (it has our marker file).
 if [ -e "$APP" ]; then
     [ -f "$APP/Contents/Resources/perry-dev-app" ] \
