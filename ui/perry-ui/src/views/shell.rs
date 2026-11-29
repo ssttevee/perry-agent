@@ -13,7 +13,9 @@ use crate::views::session::{PaneEvent, SessionPane};
 use crate::views::settings::{Section, SettingsEvent, SettingsPane, SettingsTarget};
 use crate::views::sidebar;
 use crate::views::store_model::{ModelEvent, StoreModel};
-use crate::views::{CloseSettings, NewSession, OpenSettings, SettleSession, ToggleRightPanel};
+use crate::views::{
+    CloseSettings, NewSession, OpenSettings, SettleSession, ShowTerminal, ToggleRightPanel,
+};
 use crate::widgets::{Kind, button, icon};
 use gpui::{
     AnyElement, AnyView, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -106,6 +108,10 @@ impl PerryApp {
                     }
                     this.sync_sidebar(cx);
                     this.mark_open_seen(cx);
+                    this.on_terminal_lists(cx);
+                }
+                if let ModelEvent::Terminal(key) = event {
+                    this.on_terminal_change(*key, cx);
                 }
                 cx.notify();
             },
@@ -809,6 +815,9 @@ impl Render for PerryApp {
             })
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| this.toggle_panel(cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowTerminal, window, cx| this.show_terminal(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_default_settings(window, cx)
             }))

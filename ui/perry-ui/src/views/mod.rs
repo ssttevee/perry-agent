@@ -33,7 +33,8 @@ actions!(
         OpenSettings,
         CloseSettings,
         NewSession,
-        SettleSession
+        SettleSession,
+        ShowTerminal
     ]
 );
 
@@ -76,6 +77,7 @@ pub fn set_theme_choice(choice: ThemeChoice, window: &Window, cx: &mut App) {
 /// Bind the keys of the session pane and the app.
 pub(crate) fn bind_keys(cx: &mut App) {
     crate::widgets::input::bind_keys(cx);
+    perry_terminal::bind_keys(cx);
     // `load` resolves `secondary-` with the host OS: Cmd on macOS, Ctrl elsewhere.
     let pane = Rc::new(KeyBindingContextPredicate::parse("SessionPane").unwrap());
     let settings = Rc::new(KeyBindingContextPredicate::parse("Settings").unwrap());
@@ -107,6 +109,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
             None,
             cx,
         ),
+        KeyBinding::load("secondary-j", Box::new(ShowTerminal), None, false, None, cx),
         KeyBinding::load(
             "escape",
             Box::new(CloseSettings),

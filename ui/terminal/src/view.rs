@@ -155,6 +155,15 @@ impl TerminalView {
         self.after_feed(cx);
     }
 
+    /// Reset the terminal and feed a replay. The replies of the terminal to queries in the
+    /// replay are dropped: the program got them when the bytes were new.
+    pub fn replay(&mut self, data: &[u8], cx: &mut Context<Self>) {
+        self.model.reset();
+        self.model.feed(data);
+        let _ = self.model.take_output();
+        self.after_feed(cx);
+    }
+
     fn after_feed(&mut self, cx: &mut Context<Self>) {
         let reply = self.model.take_output();
         if !reply.is_empty() {

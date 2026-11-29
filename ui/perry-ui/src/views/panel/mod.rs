@@ -61,9 +61,10 @@ pub(crate) struct PanelUi {
     pub(crate) width: f32,
     drag: Option<Drag>,
     menu_open: bool,
-    next_terminal: u32,
     /// The state of the Files and File tabs (WI-038). It is made when a tab needs it.
     files: Option<Entity<FilesPanel>>,
+    /// The terminal tabs (WI-041).
+    pub(crate) terminals: terminal::Terminals,
 }
 
 impl PanelUi {
@@ -72,9 +73,13 @@ impl PanelUi {
             width: local_settings(cx).get::<PanelWidthSetting>(),
             drag: None,
             menu_open: false,
-            next_terminal: 1,
             files: None,
+            terminals: terminal::Terminals::default(),
         }
+    }
+
+    pub(crate) fn close_menu(&mut self) {
+        self.menu_open = false;
     }
 }
 
@@ -162,6 +167,9 @@ impl PerryApp {
         self.panel_mut().set_open(open);
         self.panel_ui.menu_open = false;
         self.panel_ui.drag = None;
+        if !open {
+            self.panel_ui.terminals.hide();
+        }
         local_settings(cx).set::<PanelOpenSetting>(&open);
         cx.notify();
     }
@@ -231,7 +239,7 @@ impl PerryApp {
                 .map(session_title)
                 .unwrap_or_else(|| "Delegate".to_owned())
                 .into(),
-            PanelTab::Terminal(_) => "Terminal".into(),
+            PanelTab::Terminal(id) => self.panel_ui.terminals.label(id),
         }
     }
 
@@ -305,11 +313,7 @@ impl PerryApp {
                                     .child(icon("x"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        if let Some(key) = this.panel_session(cx) {
-                                            this.panel_mut().close_tab(key, &close_tab);
-                                            this.forget_file_state(key, &close_tab, cx);
-                                        }
-                                        cx.notify();
+                                        this.close_tab_request(close_tab.clone(), cx);
                                     })),
                             ),
                     )
@@ -352,6 +356,11 @@ impl PerryApp {
             .child(
                 icon_button("panel-add", "plus").on_click(cx.listener(|this, _, _, cx| {
                     this.panel_ui.menu_open = !this.panel_ui.menu_open;
+                    if this.panel_ui.menu_open
+                        && let Some(key) = this.panel_session(cx)
+                    {
+                        this.refresh_terminals(key, cx);
+                    }
                     cx.notify();
                 })),
             )
@@ -400,17 +409,32 @@ impl PerryApp {
                 item(("panel-menu-item", 0), "folder", "Files".into()).on_click(
                     cx.listener(|this, _, _, cx| this.open_panel_tab(PanelTab::Files, cx)),
                 ),
-            )
-            .child(
-                item(("panel-menu-item", 1), "terminal", "Terminal".into()).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        // A local id until the terminal backend (WI-041) gives real ones.
-                        let id = format!("local-{}", this.panel_ui.next_terminal);
-                        this.panel_ui.next_terminal += 1;
-                        this.open_panel_tab(PanelTab::Terminal(id), cx);
-                    },
+            );
+        if self.can_edit_terminal(key, cx) {
+            menu = menu.child(
+                item(("panel-menu-item", 1), "terminal", "Terminal".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
+            );
+        }
+        let open = self
+            .panel()
+            .session(key)
+            .map(|s| s.tabs.clone())
+            .unwrap_or_default();
+        for (i, term) in self
+            .panel_ui
+            .terminals
+            .reopenable(key, &open)
+            .into_iter()
+            .enumerate()
+        {
+            let label: SharedString = term.title.clone().into();
+            menu = menu.child(
+                item(("panel-menu-terminal", i), "terminal", label).on_click(cx.listener(
+                    move |this, _, window, cx| this.reopen_terminal(term.clone(), window, cx),
                 )),
             );
+        }
         for (i, delegate) in delegates_of(key, cx).into_iter().enumerate() {
             let label = self.tab_label(&PanelTab::Delegate(delegate), cx);
             menu = menu.child(item(("panel-menu-delegate", i), "bot", label).on_click(
@@ -454,6 +478,11 @@ impl PerryApp {
         let active = self.panel().session(key).and_then(|s| s.active.clone());
         let files = self.files_panel(cx);
         let content = match &active {
+            Some(PanelTab::Terminal(id)) => div()
+                .id("panel-content")
+                .flex_1()
+                .min_h_0()
+                .child(terminal::render_tab_view(self, id, cx)),
             Some(tab) => div()
                 .id("panel-content")
                 .flex_1()
@@ -465,6 +494,12 @@ impl PerryApp {
                 .min_h_0()
                 .child(placeholder("Press + to open Files or a terminal.", cx)),
         };
+        let active_terminal = match &active {
+            Some(PanelTab::Terminal(id)) => Some(id.as_str()),
+            _ => None,
+        };
+        terminal::after_render(self, active_terminal, cx);
+        let overlay = terminal::render_overlay(self, cx);
         Some(
             div()
                 .debug_selector(|| "right-panel".to_owned())
@@ -507,6 +542,7 @@ impl PerryApp {
                 .when(self.panel_ui.menu_open, |d| {
                     d.child(self.render_plus_menu(key, cx))
                 })
+                .children(overlay)
                 .into_any_element(),
         )
     }

@@ -191,6 +191,12 @@ impl FixtureServer {
         self.shared.state.lock().unwrap().prompts.clone()
     }
 
+    /// The open terminals of the fixture: `(terminal ID, cols, rows)` of the last size that a
+    /// client sent (or the size at creation).
+    pub fn terminals(&self) -> Vec<(String, u16, u16)> {
+        self.shared.state.lock().unwrap().terminals.sizes()
+    }
+
     /// Make project number `n` a project without a first commit (or repair it).
     ///
     /// A worktree session there answers `409 base_not_commit`.
