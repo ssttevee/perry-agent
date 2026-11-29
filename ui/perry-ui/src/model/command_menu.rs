@@ -170,6 +170,10 @@ impl CommandMenu {
                 if !self.open || self.query != q {
                     self.selected = 0;
                 }
+                // A failed request is tried again when the menu opens again.
+                if !self.open && matches!(self.load, Load::Failed(_)) {
+                    self.load = Load::NotLoaded;
+                }
                 self.open = true;
                 self.query = q.to_owned();
                 if self.load == Load::NotLoaded {
@@ -323,8 +327,13 @@ mod tests {
         m.sync("/");
         m.loaded(Err("no server".into()));
         assert_eq!(m.load, Load::Failed("no server".into()));
+        // The menu is open, so a new letter does not ask again and again.
+        assert!(!m.sync("/ab"));
+        // Closed and open again: it asks again.
+        m.sync("x");
+        assert!(m.sync("/a"), "it asks again");
+        m.loaded(Err("again".into()));
         m.forget();
         assert_eq!(m.load, Load::NotLoaded);
-        assert!(m.sync("/a"), "it asks again");
     }
 }

@@ -11,7 +11,8 @@ use crate::model::stats::{MeterLevel, cost_label, meter_level, percent_label, to
 use crate::theme::{CODE_FONT, theme};
 use crate::widgets::{chevron, icon};
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px, relative,
+    AnyElement, Context, FontWeight, IntoElement, MouseButton, SharedString, div, prelude::*, px,
+    relative,
 };
 use perry_client_core::pi_parity::{NoticeLevel, WidgetPlacement};
 use serde_json::Value;
@@ -322,6 +323,29 @@ impl SessionPane {
             .child(icon("chevron-down", t.muted).size(px(12.)))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_session_menu(cx)))
             .into_any_element()
+    }
+
+    /// A layer under an open popover. A click on it closes the popover.
+    pub(super) fn render_popover_backdrop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !(self.parity.stats_open || self.parity.session_menu) {
+            return None;
+        }
+        Some(
+            div()
+                .debug_selector(|| "popover-backdrop".to_owned())
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_popovers(cx);
+                    }),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The popover of the meter: tokens, cost and the context window.

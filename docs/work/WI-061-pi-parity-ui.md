@@ -42,4 +42,12 @@ Codex made the plan. I changed three points (the reasons are in "Done").
 - Fixture and GPUI tests with the `Rig` pattern of `side_chat_tests.rs`.
 
 
+### Review
+
+Codex reviewed the diff. It found one P1 and two P2 problems. I fixed all three and added a test for the third.
+
+- P1: `refresh` ran before `init_parity`. An old `set_editor_text` request or an old notice from a cached view could show again, and an old editor text could replace a new draft. Fix: `init_parity` runs first.
+- P2: a failed command request stayed failed. Now the menu asks again when it opens again.
+- P2: a popover (stats or session menu) had no click-outside close. Now a transparent layer under the popover closes it on a click.
+
 ## Follow-ups

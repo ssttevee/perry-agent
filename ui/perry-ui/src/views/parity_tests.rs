@@ -361,6 +361,19 @@ async fn the_meter_shows_after_a_turn_and_opens_a_popover(cx: &mut TestAppContex
         assert!(p.dismiss_dialog(cx));
     });
     assert!(!s.pane.read_with(cx, |p, _| p.test_stats_open()));
+    // A click outside the popover closes it.
+    click(cx, "context-meter");
+    assert!(cx.debug_bounds("popover-backdrop").is_some());
+    let backdrop = cx.debug_bounds("popover-backdrop").unwrap();
+    cx.simulate_click(
+        gpui::point(
+            backdrop.left() + gpui::px(20.),
+            backdrop.bottom() - gpui::px(20.),
+        ),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(!s.pane.read_with(cx, |p, _| p.test_stats_open()));
     // A stats event without a percent keeps the meter and shows "unknown".
     send(&s, cx, "nopercent");
     wait_for(cx, "stats without a percent", |_| {

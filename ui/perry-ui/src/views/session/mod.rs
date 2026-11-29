@@ -249,8 +249,9 @@ impl SessionPane {
             }
         })
         .detach();
-        pane.refresh(cx);
+        // Read the old notices before the first refresh, so they do not show again.
         pane.init_parity(cx);
+        pane.refresh(cx);
         if !read_only {
             pane.sync_dialog(window, cx);
             focus_input(&pane.input, window, cx);
@@ -1051,6 +1052,7 @@ impl Render for SessionPane {
                 d.child(self.render_prompt_box(running, cx))
             })
             .when(self.in_panel, |d| d.child(self.render_delegate_bar(cx)))
+            .children(self.render_popover_backdrop(cx))
             .children(self.render_stats_popover(cx))
             .children(self.render_session_menu(compact, cx))
             .children(self.render_toasts(cx))
