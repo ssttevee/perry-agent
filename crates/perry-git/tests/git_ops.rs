@@ -828,3 +828,105 @@ async fn restore_fails_for_a_used_path_and_a_missing_base() {
     assert!(matches!(err, perry_git::Error::BaseMissing { .. }), "{err}");
     assert!(!env.path("wts/y").exists());
 }
+
+#[tokio::test]
+async fn checkout_uses_a_local_branch_and_is_repeatable() {
+    let env = Env::new();
+    let p = env.project().await;
+    env.sh(&p, &["branch", "release"]).await;
+    let release = env.sh(&p, &["rev-parse", "release"]).await;
+    let commit = env.git.checkout_branch(&p, "release").await.unwrap();
+    assert_eq!(commit, release);
+    assert_eq!(
+        env.sh(&p, &["symbolic-ref", "--short", "HEAD"]).await,
+        "release"
+    );
+    // A second call changes nothing.
+    assert_eq!(
+        env.git.checkout_branch(&p, "release").await.unwrap(),
+        release
+    );
+    // Back to main.
+    env.git.checkout_branch(&p, "main").await.unwrap();
+    assert_eq!(
+        env.sh(&p, &["symbolic-ref", "--short", "HEAD"]).await,
+        "main"
+    );
+}
+
+#[tokio::test]
+async fn checkout_fetches_a_branch_that_only_origin_has() {
+    let env = Env::new();
+    let origin = env.project().await;
+    env.sh(&origin, &["branch", "feature"]).await;
+    env.sh(&origin, &["checkout", "-q", "feature"]).await;
+    env.commit_file(&origin, "f.txt").await;
+    env.sh(&origin, &["checkout", "-q", "main"]).await;
+    let feature = env.sh(&origin, &["rev-parse", "feature"]).await;
+    let clone = env.path("clone");
+    env.git
+        .clone_project(origin.to_str().unwrap(), &clone)
+        .await
+        .unwrap();
+    // A branch made on origin after the clone is fetched on demand.
+    env.sh(&origin, &["branch", "later", "feature"]).await;
+    let commit = env.git.checkout_branch(&clone, "later").await.unwrap();
+    assert_eq!(commit, feature);
+    assert_eq!(
+        env.sh(&clone, &["rev-parse", "--abbrev-ref", "later@{upstream}"])
+            .await,
+        "origin/later"
+    );
+}
+
+#[tokio::test]
+async fn checkout_errors() {
+    use perry_git::Error;
+    let env = Env::new();
+    let p = env.project().await;
+    // No origin and no local branch.
+    assert!(matches!(
+        env.git.checkout_branch(&p, "nope").await,
+        Err(Error::BranchMissing { .. })
+    ));
+    // Bad names.
+    assert!(matches!(
+        env.git.checkout_branch(&p, "-x").await,
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        env.git.checkout_branch(&p, "a..b").await,
+        Err(Error::InvalidInput(_))
+    ));
+    // The origin has no such branch.
+    let clone = env.path("clone");
+    env.git
+        .clone_project(p.to_str().unwrap(), &clone)
+        .await
+        .unwrap();
+    assert!(matches!(
+        env.git.checkout_branch(&clone, "nope").await,
+        Err(Error::BranchMissing { .. })
+    ));
+    // A dirty tracked file blocks a change. An untracked file does not.
+    env.sh(&p, &["branch", "other"]).await;
+    std::fs::write(p.join("a.txt"), "changed\n").unwrap();
+    assert!(matches!(
+        env.git.checkout_branch(&p, "other").await,
+        Err(Error::DirtyTree)
+    ));
+    env.sh(&p, &["checkout", "--", "a.txt"]).await;
+    std::fs::write(p.join("untracked.txt"), "u").unwrap();
+    env.git.checkout_branch(&p, "other").await.unwrap();
+    // A branch of another worktree is refused.
+    let wt = env.path("wt");
+    env.sh(
+        &p,
+        &["worktree", "add", "-q", "-b", "busy", wt.to_str().unwrap()],
+    )
+    .await;
+    assert!(matches!(
+        env.git.checkout_branch(&p, "busy").await,
+        Err(Error::BranchInUse { .. })
+    ));
+}
