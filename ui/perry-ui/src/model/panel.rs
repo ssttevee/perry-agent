@@ -90,6 +90,10 @@ pub enum PanelTab {
     Delegate(SessionKey),
     /// One terminal, by the terminal id of the server.
     Terminal(String),
+    /// A side chat: its transcript and a prompt box (`chat:<id>`, WI-051).
+    Chat(SessionKey),
+    /// The list of the children (delegates and side chats) of the session (`children`).
+    Children,
 }
 
 /// The tabs of one session.

@@ -5,6 +5,9 @@
 //! - `file.rs`: `PanelTab::File(path)` (WI-038)
 //! - `delegate.rs`: `PanelTab::Delegate(session)` (WI-036). It shows a read-only session pane.
 //! - `terminal.rs`: `PanelTab::Terminal(id)` (WI-041)
+//! - `chat.rs`: `PanelTab::Chat(session)` (WI-051). A side chat with a prompt box. It also has
+//!   the "Side chat" action.
+//! - `children.rs`: `PanelTab::Children` (WI-051). The list of delegates and side chats.
 //!
 //! The entries show a placeholder text now. This file is the frame (WI-042): the tab bar, the
 //! "+" menu, the resize handle and the sheets. It calls `render_tab` for the active tab. The
@@ -15,6 +18,8 @@
 //! `PanelOpenSetting`). The layout of the panel depends on the window width
 //! (`model::panel::PanelLayout`): docked column, overlay sheet or full-screen sheet.
 
+mod chat;
+mod children;
 mod delegate;
 mod file;
 mod files;
@@ -23,6 +28,7 @@ mod terminal;
 mod tests;
 
 use crate::host::local_settings;
+use crate::model::children::ChildKind;
 use crate::model::panel::{
     PanelLayout, PanelOpenSetting, PanelTab, PanelWidthSetting, clamp_width,
 };
@@ -44,6 +50,8 @@ const TAB_BAR_HEIGHT: f32 = 40.;
 const TAB_HEIGHT: f32 = 24.;
 /// The widest tab.
 const TAB_MAX_WIDTH: f32 = 144.;
+/// The most children that the "+" menu lists (the running ones first).
+const MENU_CHILDREN: usize = 5;
 /// The width of the drag handle on the left edge.
 const HANDLE_WIDTH: f32 = 4.;
 
@@ -67,6 +75,12 @@ pub(crate) struct PanelUi {
     pub(crate) terminals: terminal::Terminals,
     /// The panes of the delegate tabs (WI-036).
     pub(crate) delegates: delegate::DelegatePanes,
+    /// The panes of the side chat tabs (WI-051).
+    pub(crate) chats: delegate::DelegatePanes,
+    /// A "Side chat" call runs.
+    pub(crate) side_chat_pending: bool,
+    /// The last children call failed (the text of the error). The children tab shows it.
+    pub(crate) children_error: Option<String>,
 }
 
 impl PanelUi {
@@ -78,6 +92,9 @@ impl PanelUi {
             files: None,
             terminals: terminal::Terminals::default(),
             delegates: delegate::DelegatePanes::default(),
+            chats: delegate::DelegatePanes::default(),
+            side_chat_pending: false,
+            children_error: None,
         }
     }
 
@@ -114,20 +131,9 @@ pub(crate) fn render_tab(
         PanelTab::File(path) => files.update(cx, |files, cx| files.render_file(key, path, cx)),
         PanelTab::Delegate(session) => delegate::render(*session, app, cx),
         PanelTab::Terminal(id) => terminal::render(id, cx),
+        PanelTab::Chat(session) => chat::render(*session, app, cx),
+        PanelTab::Children => children::render(key, app, cx),
     }
-}
-
-/// The delegate sessions of a session, for the "+" menu. The client store keeps them. The
-/// list call of the workspace loads them, and `session_updated` events keep them current.
-pub(crate) fn delegates_of(app: &PerryApp, session: SessionKey, cx: &App) -> Vec<SessionKey> {
-    app.model
-        .read(cx)
-        .snapshot
-        .delegates_of(session)
-        .into_iter()
-        .filter(|d| d.archived_at.is_none())
-        .map(|d| SessionKey::new(session.server, d.id))
-        .collect()
 }
 
 impl PerryApp {
@@ -237,13 +243,18 @@ impl PerryApp {
         cx.notify();
     }
 
-    /// Ask the server for the delegates of a session. The list can miss a delegate that started
+    /// Ask the server for the children of a session. The list can miss a child that started
     /// while the client was offline. The store puts the answer into the snapshot.
-    fn refresh_delegates(&mut self, session: SessionKey, cx: &mut Context<Self>) {
+    fn refresh_children(&mut self, session: SessionKey, cx: &mut Context<Self>) {
+        self.panel_ui.children_error = None;
         let store = self.store(cx);
-        cx.spawn(async move |_, _| {
-            // An error is not shown: the menu keeps the delegates that the client knows.
-            let _ = store.load_delegates(session).await;
+        cx.spawn(async move |this, cx| {
+            let result = store.load_children(session, false).await;
+            let _ = this.update(cx, |this, cx| {
+                // The menu keeps the children that the client knows. The tab shows the error.
+                this.panel_ui.children_error = result.err().map(|e| e.to_string());
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -262,6 +273,18 @@ impl PerryApp {
                 .unwrap_or_else(|| "Delegate".to_owned())
                 .into(),
             PanelTab::Terminal(id) => self.panel_ui.terminals.label(id),
+            PanelTab::Chat(key) => self
+                .model
+                .read(cx)
+                .snapshot
+                .any_session(*key)
+                .map(|s| match s.title.as_deref().map(str::trim) {
+                    Some(t) if !t.is_empty() => t.to_owned(),
+                    _ => "Side chat".to_owned(),
+                })
+                .unwrap_or_else(|| "Side chat".to_owned())
+                .into(),
+            PanelTab::Children => "Children".into(),
         }
     }
 
@@ -294,6 +317,8 @@ impl PerryApp {
                 PanelTab::File(_) => "file",
                 PanelTab::Delegate(_) => "bot",
                 PanelTab::Terminal(_) => "terminal",
+                PanelTab::Chat(_) => "messages-square",
+                PanelTab::Children => "git-fork",
             };
             let group: SharedString = format!("panel-tab-{i}").into();
             let (open_tab, close_tab) = (tab.clone(), tab.clone());
@@ -400,7 +425,7 @@ impl PerryApp {
                         && let Some(key) = this.panel_session(cx)
                     {
                         this.refresh_terminals(key, cx);
-                        this.refresh_delegates(key, cx);
+                        this.refresh_children(key, cx);
                     }
                     cx.notify();
                 })),
@@ -477,14 +502,63 @@ impl PerryApp {
                 )),
             );
         }
-        for (i, delegate) in delegates_of(self, key, cx).into_iter().enumerate() {
-            let label = self.tab_label(&PanelTab::Delegate(delegate), cx);
+        if self.can_start_side_chat(key, cx) {
             menu = menu.child(
-                item(("panel-menu-delegate", i), "bot", label)
-                    .debug_selector(move || format!("panel-menu-delegate-{i}"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_panel_tab(PanelTab::Delegate(delegate), cx)
-                    })),
+                item(
+                    ("panel-menu-item", 2),
+                    "messages-square",
+                    "Side chat".into(),
+                )
+                .debug_selector(|| "panel-menu-side-chat".to_owned())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.panel_ui.menu_open = false;
+                    this.start_side_chat(key, cx);
+                })),
+            );
+        }
+        menu = menu.child(
+            item(("panel-menu-item", 3), "git-fork", "Children".into())
+                .debug_selector(|| "panel-menu-children".to_owned())
+                .on_click(cx.listener(|this, _, _, cx| this.open_children_tab(cx))),
+        );
+        // The short list of the newest children that are not archived.
+        let snapshot = &self.model.read(cx).snapshot;
+        let children: Vec<_> = snapshot
+            .children_of(key)
+            .into_iter()
+            .filter(|c| c.archived_at.is_none())
+            .collect::<Vec<_>>();
+        // The running children come first, so finished ones do not push them out of the list.
+        let mut children = children;
+        children.sort_by_key(|c| {
+            !matches!(
+                c.status,
+                perry_protocol::SessionStatus::Running | perry_protocol::SessionStatus::WaitingUi
+            )
+        });
+        let children: Vec<_> = children
+            .into_iter()
+            .take(MENU_CHILDREN)
+            .map(|c| {
+                let kind = match c.trigger {
+                    perry_protocol::SessionTrigger::SideChat => ChildKind::SideChat,
+                    _ => ChildKind::Delegate,
+                };
+                (kind, SessionKey::new(key.server, c.id))
+            })
+            .collect();
+        for (i, (kind, child)) in children.into_iter().enumerate() {
+            let tab = match kind {
+                ChildKind::Delegate => PanelTab::Delegate(child),
+                ChildKind::SideChat => PanelTab::Chat(child),
+            };
+            let label = self.tab_label(&tab, cx);
+            menu = menu.child(
+                item(("panel-menu-child", i), kind.icon(), label)
+                    .debug_selector(move || format!("panel-menu-child-{i}"))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.open_panel_tab(tab.clone(), cx)),
+                    ),
             );
         }
         div()
@@ -522,8 +596,10 @@ impl PerryApp {
         };
         let active = self.panel().session(key).and_then(|s| s.active.clone());
         let files = self.files_panel(cx);
-        if let Some(PanelTab::Delegate(delegate)) = &active {
-            self.ensure_delegate_pane(*delegate, window, cx);
+        match &active {
+            Some(PanelTab::Delegate(delegate)) => self.ensure_delegate_pane(*delegate, window, cx),
+            Some(PanelTab::Chat(chat)) => self.ensure_chat_pane(*chat, window, cx),
+            _ => {}
         }
         let content = match &active {
             Some(PanelTab::Terminal(id)) => div()

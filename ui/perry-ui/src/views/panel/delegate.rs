@@ -14,7 +14,7 @@ use gpui::{
 use perry_client_core::SessionKey;
 use std::collections::HashMap;
 
-/// The panes of the open delegate tabs.
+/// The panes of the open delegate tabs (and of the side chat tabs, see `chat.rs`).
 #[derive(Default)]
 pub(crate) struct DelegatePanes {
     panes: HashMap<SessionKey, (Entity<SessionPane>, Subscription)>,
@@ -29,6 +29,10 @@ impl std::fmt::Debug for DelegatePanes {
 impl DelegatePanes {
     pub(crate) fn get(&self, key: SessionKey) -> Option<&Entity<SessionPane>> {
         self.panes.get(&key).map(|(pane, _)| pane)
+    }
+
+    pub(super) fn insert(&mut self, key: SessionKey, pane: Entity<SessionPane>, sub: Subscription) {
+        self.panes.insert(key, (pane, sub));
     }
 
     /// Drop the pane of a tab that the user closed. The pane closes its session when no other
@@ -64,7 +68,7 @@ impl PerryApp {
                 this.open_session(*key, window, cx);
             }
         });
-        self.panel_ui.delegates.panes.insert(delegate, (pane, sub));
+        self.panel_ui.delegates.insert(delegate, pane, sub);
     }
 }
 

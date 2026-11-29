@@ -245,8 +245,8 @@ impl PerryApp {
                     ),
             );
         }
-        // The slot for the delegates (WI-036 fills `delegates`).
-        if row.delegates > 0 {
+        // The children of the session: delegates and side chats (the server count).
+        if row.children > 0 {
             meta = meta.child(
                 div()
                     .flex_none()
@@ -254,8 +254,8 @@ impl PerryApp {
                     .flex_row()
                     .items_center()
                     .gap_1()
-                    .child(icon("bot", t.muted).size(px(12.)))
-                    .child(row.delegates.to_string()),
+                    .child(icon("git-fork", t.muted).size(px(12.)))
+                    .child(row.children.to_string()),
             );
         }
         if row.scheduled {

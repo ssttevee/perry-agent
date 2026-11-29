@@ -618,14 +618,14 @@ impl PerryApp {
         self.selected = Some(key);
         self.worktree_status
             .update(cx, |status, cx| status.watch_session(key, cx));
-        // The list of the workspace has no delegates. Load those of the opened session. A test
+        // The list of the workspace has no children. Load those of the opened session. A test
         // build skips this: the answer would wake the GPUI test scheduler from a tokio thread
-        // (see `store_model.rs`). The tests get delegates from the live events.
+        // (see `store_model.rs`). The tests get children from the live events.
         #[cfg(not(test))]
         {
             let store = self.store(cx);
             cx.spawn(async move |_, _| {
-                let _ = store.load_delegates(key).await;
+                let _ = store.load_children(key, false).await;
             })
             .detach();
         }
@@ -903,6 +903,9 @@ impl PerryApp {
         }
         let open = self.panel().is_open();
         let toggle = self.panel_session(cx).is_some();
+        let side_chat = self
+            .panel_session(cx)
+            .filter(|key| self.can_start_side_chat(*key, cx));
         div()
             .debug_selector(|| "top-bar".to_owned())
             .id("top-bar")
@@ -917,6 +920,28 @@ impl PerryApp {
             .border_color(t.border)
             .bg(t.bg)
             .child(left)
+            .when_some(side_chat, |d, key| {
+                d.child(
+                    div()
+                        .debug_selector(|| "side-chat-button".to_owned())
+                        .id("side-chat-button")
+                        .flex_none()
+                        .h(px(28.))
+                        .px_2()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(t.secondary)
+                        .hover(|d| d.bg(t.hover))
+                        .child(icon("messages-square", t.secondary))
+                        .when(!narrow, |d| d.child("Side chat"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.start_side_chat(key, cx))),
+                )
+            })
             .when(toggle, |d| {
                 d.child(
                     div()

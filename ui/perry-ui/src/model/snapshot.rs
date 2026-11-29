@@ -1,7 +1,7 @@
 //! A plain copy of the store state for the views. The views read a snapshot, not the store.
 
 use perry_client_core::{ClientStore, ConnectionStatus, ServerId, SessionKey};
-use perry_protocol::{Project, Session, SessionId, SessionMarks, Workspace};
+use perry_protocol::{Project, Session, SessionId, SessionMarks, SessionTrigger, Workspace};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -15,8 +15,9 @@ pub struct ServerSnapshot {
     pub workspaces: Vec<Workspace>,
     pub projects: Vec<Project>,
     pub sessions: Vec<Session>,
-    /// The delegate sessions that the client knows (any parent). They are not in `sessions`.
-    pub delegates: Vec<Session>,
+    /// The child sessions (delegates and side chats) that the client knows, any parent. They
+    /// are not in `sessions`.
+    pub children: Vec<Session>,
     /// The marks (settle and seen) of the signed-in user. A session with no entry has none.
     pub marks: HashMap<SessionId, SessionMarks>,
 }
@@ -43,7 +44,7 @@ impl Snapshot {
                     workspaces: store.workspaces(id),
                     projects: store.projects(id),
                     sessions: store.server_sessions(id),
-                    delegates: store.server_delegates(id),
+                    children: store.server_children(id),
                     marks: store.session_marks(id),
                 }
             })
@@ -55,7 +56,7 @@ impl Snapshot {
         self.servers.iter().find(|s| s.id == id)
     }
 
-    /// A top-level session. A delegate is not here: see [`Snapshot::delegate`].
+    /// A top-level session. A child is not here: see [`Snapshot::child`].
     pub fn session(&self, key: SessionKey) -> Option<&Session> {
         self.server(key.server)?
             .sessions
@@ -63,17 +64,17 @@ impl Snapshot {
             .find(|s| s.id == key.id)
     }
 
-    /// A delegate session.
-    pub fn delegate(&self, key: SessionKey) -> Option<&Session> {
+    /// A child session (a delegate or a side chat).
+    pub fn child(&self, key: SessionKey) -> Option<&Session> {
         self.server(key.server)?
-            .delegates
+            .children
             .iter()
             .find(|s| s.id == key.id)
     }
 
-    /// A top-level session or a delegate session.
+    /// A top-level session or a child session.
     pub fn any_session(&self, key: SessionKey) -> Option<&Session> {
-        self.session(key).or_else(|| self.delegate(key))
+        self.session(key).or_else(|| self.child(key))
     }
 
     /// The model of a session for display. A session with no model of its own (it uses the
@@ -96,15 +97,26 @@ impl Snapshot {
 
     /// The delegates of a session, oldest first.
     pub fn delegates_of(&self, parent: SessionKey) -> Vec<&Session> {
+        let mut out: Vec<&Session> = self
+            .children_of(parent)
+            .into_iter()
+            .filter(|s| s.trigger == SessionTrigger::Delegate)
+            .collect();
+        out.reverse();
+        out
+    }
+
+    /// The children of a session (delegates and side chats, archived ones too), newest first.
+    pub fn children_of(&self, parent: SessionKey) -> Vec<&Session> {
         let Some(server) = self.server(parent.server) else {
             return Vec::new();
         };
         let mut out: Vec<&Session> = server
-            .delegates
+            .children
             .iter()
             .filter(|s| s.parent_session_id == Some(parent.id))
             .collect();
-        out.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+        out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
         out
     }
 
@@ -162,7 +174,7 @@ mod tests {
         if with_parent {
             srv.sessions = vec![parent];
         }
-        srv.delegates = vec![child];
+        srv.children = vec![child];
         Snapshot { servers: vec![srv] }
     }
 
