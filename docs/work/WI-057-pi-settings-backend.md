@@ -80,6 +80,13 @@ Orchestrator checks on the local stack (after the merge and the rebuild):
 3. `PUT` an `mcp.json` in the workspace layer, then check `/ws/.agent/mcp.json` in the runner.
 4. The runner finds the pi package from `pi_bin`. In the image `pi` is a symbolic link into `/usr/local/lib/node_modules/@earendil-works/pi-coding-agent`. The unit test uses the same layout, but only the live check shows it for the real image.
 
+### Orchestrator live check (2026-11-29)
+
+- Runner recreated from the new image. `GET /workspaces/{ws}/pi/settings-schema` gave `pi_version` 1.7.0 and 61 annotations (the runner found the package through the real `pi` symlink).
+- `GET /workspaces/{ws}/pi/settings` as owner: `defaultProvider` and `defaultModel` from the global layer, `defaultProjectTrust.merged = "always"`. `GET /pi/settings` gave the global layer.
+- A workspace `mcp.json` PUT showed as `/ws/.agent/mcp.json` in the runner, and the DELETE removed it.
+- Not checked live: the 501 from an old runner and the viewer 403 (server tests cover them).
+
 ## Follow-ups
 
 For WI-058 (settings form UI):
