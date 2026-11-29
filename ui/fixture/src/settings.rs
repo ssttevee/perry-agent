@@ -26,6 +26,8 @@ pub(crate) struct Settings {
     pub secrets: Vec<(String, String)>,
     pub schedules: Vec<Value>,
     pub runs: Vec<Value>,
+    /// How many times an admin recreated the runner.
+    pub recreated: u32,
 }
 
 impl Default for Settings {
@@ -77,6 +79,7 @@ impl Settings {
                 run_json(2, 1, Some("failed")),
                 run_json(3, 1, Some("skipped")),
             ],
+            recreated: 0,
         }
     }
 }
@@ -170,6 +173,21 @@ pub(crate) fn apply_role(st: &mut super::State_) {
     if let Some(role) = role {
         st.settings.members.insert(1, (ME, role));
     }
+}
+
+/// `POST /workspaces/{ws}/recreate`: instance admins only, like the real server.
+pub(crate) async fn recreate(State(sh): St, h: HeaderMap, Path(_ws): Path<String>) -> Response {
+    auth!(h);
+    let mut st = sh.state.lock().unwrap();
+    if !st.settings.is_admin {
+        return err(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "only an instance admin can recreate a runner",
+        );
+    }
+    st.settings.recreated += 1;
+    axum::Json(st.workspaces[0].clone()).into_response()
 }
 
 // ---- me and members ----

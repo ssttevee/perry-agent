@@ -1,5 +1,11 @@
-//! The settings pane (design section 13.2): members, projects, schedules, config layer files and
-//! secrets of one workspace, and the global config layer of one server.
+//! The settings view (design section 5): a left navigation and one section at a time.
+//!
+//! - App: General (theme) and Servers (add, rename, remove, sign in, sign out). No server is needed.
+//! - Workspace: General (name, runner state, recreate), Members, Projects, Schedules, Config
+//!   files and Secrets.
+//! - Instance (instance admins): the global config layer of the server.
+//!
+//! On a narrow window the navigation is a list page and a section is a second page with "Back".
 //!
 //! The pane reads the role of the user from the workspace (`my_role`) and the admin flag from
 //! `GET /me`. It hides or disables the actions that the role does not allow (design section 7).
@@ -11,6 +17,7 @@ pub mod members;
 pub mod projects;
 pub mod schedules;
 pub mod secrets;
+pub mod servers;
 
 use crate::model::settings::{Caps, caps, error_text};
 use crate::theme::theme;
@@ -28,20 +35,25 @@ use perry_protocol::{Role, Workspace, WorkspaceId};
 use projects::ProjectsView;
 use schedules::SchedulesView;
 use secrets::SecretsView;
+use servers::ServersView;
 
 /// What the settings pane shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTarget {
-    /// The settings of one workspace.
+    /// The app settings only. No server is needed.
+    App,
+    /// The settings of one workspace (and the app settings).
     Workspace(ServerId, WorkspaceId),
-    /// The global config layer of one server (instance admins).
+    /// The global config layer of one server (instance admins), and the app settings.
     Global(ServerId),
 }
 
 impl SettingsTarget {
-    pub fn server(self) -> ServerId {
+    /// The server of the target, if it has one.
+    pub fn server(self) -> Option<ServerId> {
         match self {
-            SettingsTarget::Workspace(s, _) | SettingsTarget::Global(s) => s,
+            SettingsTarget::App => None,
+            SettingsTarget::Workspace(s, _) | SettingsTarget::Global(s) => Some(s),
         }
     }
 }
@@ -49,43 +61,81 @@ impl SettingsTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsEvent {
     OpenSession(SessionKey),
+    /// The user wants the "Add server" dialog.
+    AddServer,
+    /// Open other settings (the shell applies the unsaved-text guard).
+    Open(SettingsTarget, Option<Section>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
+    /// App > General: the theme.
+    AppGeneral,
+    /// App > Servers.
+    Servers,
+    /// Workspace > General: name, runner state, recreate.
+    WorkspaceGeneral,
     Members,
     Projects,
     Schedules,
     Config,
     Secrets,
+    /// Instance > Global config (instance admins).
+    GlobalConfig,
 }
 
 impl Section {
     fn label(self) -> &'static str {
         match self {
+            Section::AppGeneral | Section::WorkspaceGeneral => "General",
+            Section::Servers => "Servers",
             Section::Members => "Members",
             Section::Projects => "Projects",
             Section::Schedules => "Schedules",
             Section::Config => "Config files",
             Section::Secrets => "Secrets",
+            Section::GlobalConfig => "Global config",
         }
     }
+
+    fn is_app(self) -> bool {
+        matches!(self, Section::AppGeneral | Section::Servers)
+    }
+}
+
+/// One group of the navigation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavGroup {
+    pub title: String,
+    pub items: Vec<Section>,
 }
 
 pub struct SettingsPane {
     model: Entity<StoreModel>,
     target: SettingsTarget,
-    ctx: Ctx,
-    /// `None` until `GET /me` answers.
+    /// The server of the target. `None` for the app settings.
+    ctx: Option<Ctx>,
+    /// `None` until `GET /me` answers (and for the app settings, which do not ask).
     is_admin: Option<bool>,
     me_error: Option<String>,
     section: Section,
+    /// In the narrow layout: the navigation list is the page that shows.
+    show_list: bool,
+    servers: Option<Entity<ServersView>>,
     members: Option<Entity<MembersView>>,
     projects: Option<Entity<ProjectsView>>,
     schedules: Option<Entity<SchedulesView>>,
+    /// The config files of the workspace.
     config: Option<Entity<ConfigView>>,
+    /// The global config layer.
+    global: Option<Entity<ConfigView>>,
     secrets: Option<Entity<SecretsView>>,
     flash: Option<Flash>,
+    recreating: bool,
+    confirm_recreate: bool,
+    /// The server was connected at the last change. A new connection (after a sign-in) asks
+    /// `GET /me` again, because the user can be another one.
+    was_connected: bool,
     _subs: Vec<Subscription>,
     child_subs: Vec<Subscription>,
 }
@@ -100,22 +150,30 @@ impl SettingsPane {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = model.read(cx).store.clone();
-        let server = target.server();
         let mut pane = Self {
-            ctx: Ctx { store, server },
+            ctx: target.server().map(|server| Ctx { store, server }),
             is_admin: None,
             me_error: None,
             section: match target {
-                SettingsTarget::Workspace(..) => Section::Members,
-                SettingsTarget::Global(_) => Section::Config,
+                SettingsTarget::App => Section::AppGeneral,
+                SettingsTarget::Workspace(..) => Section::WorkspaceGeneral,
+                SettingsTarget::Global(_) => Section::GlobalConfig,
             },
+            show_list: true,
+            servers: None,
             members: None,
             projects: None,
             schedules: None,
             config: None,
+            global: None,
             secrets: None,
             flash: None,
-            _subs: vec![cx.observe(&model, |this, _, cx| {
+            recreating: false,
+            confirm_recreate: false,
+            was_connected: false,
+            _subs: vec![cx.observe_in(&model, window, |this, _, window, cx| {
+                this.retarget_if_gone(window, cx);
+                this.refresh_me_on_connect(window, cx);
                 this.push_caps(cx);
                 cx.notify();
             })],
@@ -123,14 +181,51 @@ impl SettingsPane {
             model,
             target,
         };
-        let (store, server) = (pane.ctx.store.clone(), pane.ctx.server);
+        pane.was_connected = pane.server_connected(cx);
+        pane.ask_me(window, cx);
+        pane.ensure_section(window, cx);
+        pane
+    }
+
+    fn server_connected(&self, cx: &gpui::App) -> bool {
+        self.target.server().is_some_and(|s| {
+            self.model
+                .read(cx)
+                .snapshot
+                .server(s)
+                .is_some_and(|s| s.status == perry_client_core::ConnectionStatus::Connected)
+        })
+    }
+
+    /// After a sign-in or a reconnect the user can be another one: ask `GET /me` again.
+    fn refresh_me_on_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let connected = self.server_connected(cx);
+        if connected && !self.was_connected {
+            self.ask_me(window, cx);
+        }
+        self.was_connected = connected;
+    }
+
+    /// Ask the server who the user is. The app settings have no server and do not ask.
+    fn ask_me(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ctx) = &self.ctx else {
+            return;
+        };
+        let (store, server) = (ctx.store.clone(), ctx.server);
         spawn_op(
             window,
             cx,
-            async move { store.me(server).await },
-            |this, result, window, cx| {
+            async move { store.me(server).await.map(|user| (server, user)) },
+            move |this, result, window, cx| {
+                // The answer of an old target does not count.
+                if this.ctx.as_ref().map(|c| c.server) != Some(server) {
+                    return;
+                }
                 match result {
-                    Ok(user) => this.is_admin = Some(user.is_admin),
+                    Ok((_, user)) => {
+                        this.is_admin = Some(user.is_admin);
+                        this.me_error = None;
+                    }
                     Err(e) => {
                         // Without the answer the pane acts as for a user who is not an admin.
                         this.is_admin = Some(false);
@@ -140,8 +235,6 @@ impl SettingsPane {
                 this.after_me(window, cx);
             },
         );
-        pane.ensure_section(window, cx);
-        pane
     }
 
     pub fn target(&self) -> SettingsTarget {
@@ -174,15 +267,90 @@ impl SettingsPane {
         }
     }
 
-    fn can_write_global(&self) -> bool {
-        self.is_admin == Some(true)
-    }
-
     /// `true` if the config editor has text that is not saved.
     pub fn has_unsaved(&self, cx: &gpui::App) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| c.read(cx).is_dirty(cx))
+        [&self.config, &self.global]
+            .into_iter()
+            .flatten()
+            .any(|c| c.read(cx).is_dirty(cx))
+    }
+
+    /// The navigation: App always, the workspace of the target, and the instance group for an
+    /// instance admin.
+    pub fn nav_groups(&self, cx: &gpui::App) -> Vec<NavGroup> {
+        let mut groups = vec![NavGroup {
+            title: "App".to_owned(),
+            items: vec![Section::AppGeneral, Section::Servers],
+        }];
+        if let Some(ws) = self.workspace(cx) {
+            let mut items = vec![
+                Section::WorkspaceGeneral,
+                Section::Members,
+                Section::Projects,
+                Section::Schedules,
+                Section::Config,
+            ];
+            if self.caps(cx).manage_secrets {
+                items.push(Section::Secrets);
+            }
+            groups.push(NavGroup {
+                title: ws.name,
+                items,
+            });
+        }
+        if self.target.server().is_some() && self.is_admin == Some(true) {
+            groups.push(NavGroup {
+                title: "Instance".to_owned(),
+                items: vec![Section::GlobalConfig],
+            });
+        }
+        groups
+    }
+
+    /// `true` if the user can open the section now.
+    fn allowed(&self, section: Section, cx: &gpui::App) -> bool {
+        if section.is_app() {
+            return true;
+        }
+        if section == Section::GlobalConfig {
+            return self.target.server().is_some() && self.is_admin != Some(false);
+        }
+        self.workspace(cx).is_some()
+            && (section != Section::Secrets || self.caps(cx).manage_secrets)
+    }
+
+    /// The server or the workspace of the target is gone (the user removed the server): fall
+    /// back to the app settings.
+    fn retarget_if_gone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let snap = &self.model.read(cx).snapshot;
+        let gone = match self.target {
+            SettingsTarget::App => false,
+            SettingsTarget::Global(server) => snap.server(server).is_none(),
+            SettingsTarget::Workspace(server, ws) => snap
+                .server(server)
+                .is_none_or(|s| !s.workspaces.iter().any(|w| w.id == ws)),
+        };
+        if !gone {
+            return;
+        }
+        self.target = SettingsTarget::App;
+        self.ctx = None;
+        self.is_admin = None;
+        self.me_error = None;
+        self.servers = None;
+        self.members = None;
+        self.projects = None;
+        self.schedules = None;
+        self.config = None;
+        self.global = None;
+        self.secrets = None;
+        self.child_subs.clear();
+        self.recreating = false;
+        self.confirm_recreate = false;
+        if !self.section.is_app() {
+            self.section = Section::AppGeneral;
+        }
+        self.ensure_section(window, cx);
     }
 
     fn after_me(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -193,12 +361,7 @@ impl SettingsPane {
 
     fn push_caps(&mut self, cx: &mut Context<Self>) {
         let caps = self.caps(cx);
-        let global = self.can_write_global();
-        let workspace_write = caps.manage_content;
-        let write = match self.target {
-            SettingsTarget::Global(_) => global,
-            SettingsTarget::Workspace(..) => workspace_write,
-        };
+        let write = caps.manage_content;
         if let Some(v) = &self.members {
             v.update(cx, |v, cx| v.set_caps(caps, cx));
         }
@@ -211,12 +374,16 @@ impl SettingsPane {
         if let Some(v) = &self.config {
             v.update(cx, |v, cx| v.set_can_write(write, cx));
         }
+        if let Some(v) = &self.global {
+            let admin = self.is_admin == Some(true);
+            v.update(cx, |v, cx| v.set_can_write(admin, cx));
+        }
         if let Some(v) = &self.secrets {
             v.update(cx, |v, cx| v.set_caps(caps, cx));
         }
-        // The secrets tab goes away when the role loses the right.
+        // The secrets page goes away when the role loses the right.
         if self.section == Section::Secrets && !caps.manage_secrets {
-            self.section = Section::Members;
+            self.section = Section::WorkspaceGeneral;
         }
     }
 
@@ -227,6 +394,10 @@ impl SettingsPane {
                 cx.notify();
             }
             SectionEvent::OpenSession(key) => cx.emit(SettingsEvent::OpenSession(*key)),
+            SectionEvent::AddServer => cx.emit(SettingsEvent::AddServer),
+            SectionEvent::OpenSettings(target, section) => {
+                cx.emit(SettingsEvent::Open(*target, *section))
+            }
         }
     }
 
@@ -234,28 +405,39 @@ impl SettingsPane {
     fn ensure_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ctx = self.ctx.clone();
         let caps = self.caps(cx);
-        match (self.target, self.section) {
-            (SettingsTarget::Workspace(_, ws), Section::Members) if self.members.is_none() => {
+        let ws = match self.target {
+            SettingsTarget::Workspace(_, ws) => Some(ws),
+            _ => None,
+        };
+        match (self.section, ctx, ws) {
+            (Section::Servers, _, _) if self.servers.is_none() => {
+                let model = self.model.clone();
+                let view = cx.new(|cx| ServersView::new(model, cx));
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.servers = Some(view);
+            }
+            (Section::Members, Some(ctx), Some(ws)) if self.members.is_none() => {
                 let view = cx.new(|cx| MembersView::new(ctx, ws, caps, window, cx));
                 self.child_subs
                     .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
                 self.members = Some(view);
             }
-            (SettingsTarget::Workspace(_, ws), Section::Projects) if self.projects.is_none() => {
+            (Section::Projects, Some(ctx), Some(ws)) if self.projects.is_none() => {
                 let model = self.model.clone();
                 let view = cx.new(|cx| ProjectsView::new(ctx, model, ws, caps, window, cx));
                 self.child_subs
                     .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
                 self.projects = Some(view);
             }
-            (SettingsTarget::Workspace(_, ws), Section::Schedules) if self.schedules.is_none() => {
+            (Section::Schedules, Some(ctx), Some(ws)) if self.schedules.is_none() => {
                 let model = self.model.clone();
                 let view = cx.new(|cx| SchedulesView::new(ctx, model, ws, caps, window, cx));
                 self.child_subs
                     .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
                 self.schedules = Some(view);
             }
-            (SettingsTarget::Workspace(_, ws), Section::Config) if self.config.is_none() => {
+            (Section::Config, Some(ctx), Some(ws)) if self.config.is_none() => {
                 let write = caps.manage_content;
                 let view = cx
                     .new(|cx| ConfigView::new(ctx, ConfigTarget::Workspace(ws), write, window, cx));
@@ -263,7 +445,7 @@ impl SettingsPane {
                     .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
                 self.config = Some(view);
             }
-            (SettingsTarget::Workspace(_, ws), Section::Secrets)
+            (Section::Secrets, Some(ctx), Some(ws))
                 if self.secrets.is_none() && caps.manage_secrets =>
             {
                 let view = cx.new(|cx| SecretsView::new(ctx, ws, caps, window, cx));
@@ -272,142 +454,177 @@ impl SettingsPane {
                 self.secrets = Some(view);
             }
             // The global layer needs an admin. Do not ask the server for a non-admin.
-            (SettingsTarget::Global(_), _)
-                if self.config.is_none() && self.is_admin == Some(true) =>
+            (Section::GlobalConfig, Some(ctx), _)
+                if self.global.is_none() && self.is_admin == Some(true) =>
             {
                 let view =
                     cx.new(|cx| ConfigView::new(ctx, ConfigTarget::Global, true, window, cx));
                 self.child_subs
                     .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
-                self.config = Some(view);
+                self.global = Some(view);
             }
             _ => {}
         }
     }
 
+    /// Open a section of the navigation. A section that the user cannot open is ignored.
     pub fn show_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.target, SettingsTarget::Global(_)) {
-            return;
-        }
-        if section == Section::Secrets && !self.caps(cx).manage_secrets {
+        if !self.allowed(section, cx) {
             return;
         }
         self.section = section;
+        self.show_list = false;
         self.ensure_section(window, cx);
         self.push_caps(cx);
         cx.notify();
     }
 
-    fn role_text(&self, ws: &Workspace) -> String {
-        let role = match ws.my_role {
-            Some(Role::Owner) => "owner",
-            Some(Role::Editor) => "editor",
-            Some(Role::Viewer) => "viewer",
-            None => "not a member",
-        };
-        if self.is_admin == Some(true) {
-            format!("Your role: {role} · instance admin")
-        } else {
-            format!("Your role: {role}")
-        }
+    /// In the narrow layout: go from a section back to the navigation list.
+    pub fn back_to_list(&mut self, cx: &mut Context<Self>) {
+        self.show_list = true;
+        cx.notify();
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx).clone();
-        let snap = self.model.read(cx).snapshot.clone();
-        let server_name = snap
-            .server(self.target.server())
-            .map_or_else(|| "server".to_owned(), |s| s.name.clone());
-        let (heading, sub) = match self.target {
-            SettingsTarget::Workspace(..) => match self.workspace(cx) {
-                Some(ws) => (
-                    format!("{} · settings", ws.name),
-                    format!("{server_name} · {}", self.role_text(&ws)),
-                ),
-                None => (
-                    "Settings".to_owned(),
-                    "This workspace is not available.".to_owned(),
-                ),
-            },
-            SettingsTarget::Global(_) => (
-                "Global config".to_owned(),
-                format!("{server_name} · for all workspaces of this server"),
-            ),
+    /// Replace the runner container (instance admins). Two presses: ask, then do it.
+    fn recreate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let SettingsTarget::Workspace(server, ws) = self.target else {
+            return;
         };
-        let current = crate::theme::choice(cx);
-        let mut appearance = div().flex().flex_row().items_center().gap_1().child(
-            div()
-                .text_size(px(12.))
-                .text_color(t.muted)
-                .pr_1()
-                .child("Theme"),
+        if self.is_admin != Some(true) || self.recreating {
+            return;
+        }
+        if !self.confirm_recreate {
+            self.confirm_recreate = true;
+            cx.notify();
+            return;
+        }
+        self.confirm_recreate = false;
+        self.recreating = true;
+        let store = self.model.read(cx).store.clone();
+        spawn_op(
+            window,
+            cx,
+            async move { store.recreate_runner(server, ws).await },
+            |this, result, _, cx| {
+                this.recreating = false;
+                this.flash = Some(match result {
+                    Ok(_) => Flash::Info("The runner is recreated.".to_owned()),
+                    Err(e) => {
+                        Flash::Error(format!("Cannot recreate the runner: {}", error_text(&e)))
+                    }
+                });
+                cx.notify();
+            },
         );
-        for (i, option) in crate::theme::ThemeChoice::ALL.into_iter().enumerate() {
-            appearance = appearance.child(
-                choice(("theme-choice", i), option.label(), current == option, cx).on_click(
-                    cx.listener(move |_, _, window, cx| {
-                        crate::views::set_theme_choice(option, window, cx);
-                    }),
-                ),
+        cx.notify();
+    }
+
+    fn page_title(&self, cx: &gpui::App) -> String {
+        let group = if self.section.is_app() {
+            "App".to_owned()
+        } else if self.section == Section::GlobalConfig {
+            "Instance".to_owned()
+        } else {
+            self.workspace(cx)
+                .map_or_else(|| "Workspace".to_owned(), |w| w.name)
+        };
+        format!("{group} · {}", self.section.label())
+    }
+
+    fn render_nav(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx).clone();
+        let mut list = div().flex().flex_col().gap_px().px_2().py_2();
+        let mut index = 0usize;
+        for group in self.nav_groups(cx) {
+            list = list.child(
+                div()
+                    .px_2()
+                    .pt_3()
+                    .pb_1()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.muted)
+                    .child(group.title),
             );
+            for section in group.items {
+                let active = !narrow && self.section == section;
+                list = list.child(
+                    div()
+                        .id(("settings-nav", index))
+                        .h(px(32.))
+                        .px_2()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_size(px(14.))
+                        .text_color(if active { t.text } else { t.secondary })
+                        .when(active, |d| d.bg(t.active))
+                        .hover(|d| d.bg(t.hover))
+                        .child(section.label())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_section(section, window, cx)
+                        })),
+                );
+                index += 1;
+            }
         }
         div()
+            .id("settings-nav")
             .flex_none()
-            .px_4()
-            .pt_3()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_start()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(18.))
-                            .child(heading),
-                    )
-                    .child(div().text_size(px(12.)).text_color(t.muted).child(sub)),
-            )
-            .child(appearance)
+            .h_full()
+            .bg(t.sidebar)
+            .when(narrow, |d| d.w_full())
+            .when(!narrow, |d| {
+                d.w(px(common::NAV_WIDTH))
+                    .border_r_1()
+                    .border_color(t.border)
+            })
+            .overflow_y_scroll()
+            .child(list)
             .into_any_element()
     }
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let SettingsTarget::Workspace(..) = self.target else {
-            return div().into_any_element();
-        };
-        let caps = self.caps(cx);
-        let mut row = div().flex().flex_row().flex_wrap().gap_1().px_4().py_2();
-        let sections = [
-            Section::Members,
-            Section::Projects,
-            Section::Schedules,
-            Section::Config,
-            Section::Secrets,
-        ];
-        for (i, section) in sections.into_iter().enumerate() {
-            if section == Section::Secrets && !caps.manage_secrets {
-                continue;
-            }
-            row = row.child(
-                choice(
-                    ("settings-tab", i),
-                    section.label(),
-                    self.section == section,
-                    cx,
+    fn render_header(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx).clone();
+        div()
+            .flex_none()
+            .h(px(48.))
+            .px_4()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(t.border)
+            .when(narrow, |d| {
+                d.child(
+                    div()
+                        .id("settings-list-back")
+                        .flex_none()
+                        .h(px(28.))
+                        .px_2()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(t.secondary)
+                        .hover(|d| d.bg(t.hover))
+                        .child(crate::widgets::icon("arrow-left"))
+                        .child("Back")
+                        .on_click(cx.listener(|this, _, _, cx| this.back_to_list(cx))),
                 )
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.show_section(section, window, cx)),
-                ),
-            );
-        }
-        row.into_any_element()
+            })
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.page_title(cx)),
+            )
+            .into_any_element()
     }
 
     fn render_flash(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -420,7 +637,7 @@ impl SettingsPane {
         Some(
             div()
                 .mx_4()
-                .mb_2()
+                .mt_2()
                 .px_3()
                 .py_1()
                 .rounded_md()
@@ -447,62 +664,188 @@ impl SettingsPane {
         )
     }
 
-    fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
-        match self.target {
-            SettingsTarget::Global(_) => match (self.is_admin, &self.config) {
+    fn render_app_general(&self, stack: bool, cx: &mut Context<Self>) -> AnyElement {
+        let current = crate::theme::choice(cx);
+        let mut options = common::button_row();
+        for (i, option) in crate::theme::ThemeChoice::ALL.into_iter().enumerate() {
+            options = options.child(
+                choice(("theme-choice", i), option.label(), current == option, cx).on_click(
+                    cx.listener(move |_, _, window, cx| {
+                        crate::views::set_theme_choice(option, window, cx);
+                    }),
+                ),
+            );
+        }
+        let row = common::settings_row(
+            "Theme",
+            Some(muted("Light, dark, or the setting of your device.", cx).into_any_element()),
+            options,
+            stack,
+        );
+        common::section_card("Appearance", vec![row.into_any_element()], cx).into_any_element()
+    }
+
+    fn render_workspace_general(&self, stack: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx).clone();
+        let Some(ws) = self.workspace(cx) else {
+            return muted("This workspace is not available.", cx).into_any_element();
+        };
+        let (state, color) = match ws.runner_state {
+            perry_protocol::RunnerState::Running => ("Running", t.ok),
+            perry_protocol::RunnerState::Starting => ("Starting", t.warn),
+            perry_protocol::RunnerState::Stopped => ("Stopped", t.muted),
+            perry_protocol::RunnerState::Error => ("Error", t.error),
+        };
+        let value = |text: String| div().text_size(px(14.)).child(text);
+        let role = match ws.my_role {
+            Some(Role::Owner) => "Owner",
+            Some(Role::Editor) => "Editor",
+            Some(Role::Viewer) => "Viewer",
+            None => "Not a member",
+        };
+        let role = if self.is_admin == Some(true) {
+            format!("{role} · instance admin")
+        } else {
+            role.to_owned()
+        };
+        let mut rows = vec![
+            common::settings_row("Name", None, value(ws.name.clone()), stack).into_any_element(),
+            common::settings_row("Your role", None, value(role), stack).into_any_element(),
+            common::settings_row(
+                "Runner",
+                ws.runner_image
+                    .clone()
+                    .map(|i| muted(format!("Image: {i}"), cx).into_any_element()),
+                div().text_size(px(14.)).text_color(color).child(state),
+                stack,
+            )
+            .into_any_element(),
+        ];
+        if self.is_admin == Some(true) {
+            let label = if self.recreating {
+                "Recreating…"
+            } else if self.confirm_recreate {
+                "Confirm recreate"
+            } else {
+                "Recreate runner"
+            };
+            rows.push(
+                common::settings_row(
+                    "Recreate runner",
+                    Some(
+                        muted(
+                            "Replace the runner container with a new one from the current image. The files stay. Running sessions end.",
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                    button("recreate-runner", label, Kind::Danger, cx)
+                        .on_click(cx.listener(|this, _, window, cx| this.recreate(window, cx))),
+                    stack,
+                )
+                .into_any_element(),
+            );
+        }
+        common::section_card("Workspace", rows, cx).into_any_element()
+    }
+
+    fn render_body(&self, stack: bool, cx: &mut Context<Self>) -> AnyElement {
+        let loading = |cx: &mut Context<Self>| muted("Loading…", cx).into_any_element();
+        match self.section {
+            Section::AppGeneral => self.render_app_general(stack, cx),
+            Section::Servers => self
+                .servers
+                .clone()
+                .map_or_else(|| loading(cx), IntoElement::into_any_element),
+            Section::GlobalConfig => match (self.is_admin, &self.global) {
                 (Some(true), Some(view)) => view.clone().into_any_element(),
                 (Some(_), _) => muted(
                     "Only instance admins can read or change the global config.",
                     cx,
                 )
                 .into_any_element(),
-                (None, _) => muted("Loading…", cx).into_any_element(),
+                (None, _) => loading(cx),
             },
-            SettingsTarget::Workspace(..) => {
+            section => {
                 if self.workspace(cx).is_none() {
                     return muted("This workspace is not available.", cx).into_any_element();
                 }
-                match self.section {
+                match section {
+                    Section::WorkspaceGeneral => {
+                        return self.render_workspace_general(stack, cx);
+                    }
                     Section::Members => self.members.clone().map(IntoElement::into_any_element),
                     Section::Projects => self.projects.clone().map(IntoElement::into_any_element),
                     Section::Schedules => self.schedules.clone().map(IntoElement::into_any_element),
                     Section::Config => self.config.clone().map(IntoElement::into_any_element),
                     Section::Secrets => self.secrets.clone().map(IntoElement::into_any_element),
+                    _ => None,
                 }
-                .unwrap_or_else(|| muted("Loading…", cx).into_any_element())
+                .unwrap_or_else(|| loading(cx))
             }
         }
     }
 }
 
 impl Render for SettingsPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
+        let narrow = crate::views::shell::is_narrow(f32::from(window.viewport_size().width));
+        let stack = common::rows_stack(window);
+        let root = div().size_full().flex().flex_row().bg(t.bg);
+        if narrow && self.show_list {
+            return root
+                .flex_col()
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(48.))
+                        .px_4()
+                        .flex()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(t.border)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Settings"),
+                )
+                .child(div().flex_1().min_h_0().child(self.render_nav(true, cx)));
+        }
         let me_error = self.me_error.clone();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(t.bg)
-            .child(self.render_header(cx))
-            .child(self.render_tabs(cx))
-            .children(self.render_flash(cx))
-            .children(me_error.map(|e| {
-                div()
-                    .px_4()
-                    .text_size(px(12.))
-                    .text_color(t.warn)
-                    .child(format!("Could not read your account: {e}"))
-            }))
+        let body = self.render_body(stack, cx);
+        root.when(!narrow, |d| d.child(self.render_nav(false, cx)))
             .child(
                 div()
-                    .id("settings-scroll")
                     .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_4()
-                    .pb_4()
-                    .child(self.render_content(cx)),
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_header(narrow, cx))
+                    .children(self.render_flash(cx))
+                    .children(me_error.map(|e| {
+                        div()
+                            .px_4()
+                            .pt_2()
+                            .text_size(px(12.))
+                            .text_color(t.warn)
+                            .child(format!("Could not read your account: {e}"))
+                    }))
+                    .child(
+                        div()
+                            .id("settings-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(
+                                div()
+                                    .mx_auto()
+                                    .w_full()
+                                    .max_w(px(common::COLUMN_WIDTH))
+                                    .px_4()
+                                    .py_4()
+                                    .child(body),
+                            ),
+                    ),
             )
     }
 }
@@ -512,6 +855,9 @@ mod tests;
 
 #[cfg(test)]
 impl SettingsPane {
+    pub(crate) fn test_servers(&self) -> Option<Entity<ServersView>> {
+        self.servers.clone()
+    }
     pub(crate) fn test_members(&self) -> Option<Entity<MembersView>> {
         self.members.clone()
     }
@@ -524,6 +870,9 @@ impl SettingsPane {
     pub(crate) fn test_config(&self) -> Option<Entity<ConfigView>> {
         self.config.clone()
     }
+    pub(crate) fn test_global(&self) -> Option<Entity<ConfigView>> {
+        self.global.clone()
+    }
     pub(crate) fn test_secrets(&self) -> Option<Entity<SecretsView>> {
         self.secrets.clone()
     }
@@ -532,5 +881,11 @@ impl SettingsPane {
     }
     pub(crate) fn test_admin(&self) -> Option<bool> {
         self.is_admin
+    }
+    pub(crate) fn test_show_list(&self) -> bool {
+        self.show_list
+    }
+    pub(crate) fn test_recreate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recreate(window, cx);
     }
 }

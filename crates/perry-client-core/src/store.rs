@@ -560,6 +560,16 @@ impl ClientStore {
         Ok(())
     }
 
+    /// Change the display name of a server.
+    pub async fn rename_server(&self, server: ServerId, name: &str) -> Result<()> {
+        self.inner
+            .with(server, |s| s.config.name = name.to_owned())
+            .ok_or(Error::UnknownServer(server))?;
+        self.inner.cache.rename_server(server, name)?;
+        self.inner.notify(Change::Servers);
+        Ok(())
+    }
+
     /// Save a new token and reconnect.
     pub fn set_token(&self, server: ServerId, token: &str) -> Result<()> {
         self.inner.creds.set(server, token)?;
@@ -567,6 +577,19 @@ impl ClientStore {
         self.inner
             .with(server, |s| {
                 s.api = Api::new(http, &s.config.base_url, Some(token.to_owned()));
+                let _ = s.cmd.unbounded_send(ActorCmd::Reconnect);
+            })
+            .ok_or(Error::UnknownServer(server))
+    }
+
+    /// Forget the token of a server and drop the connection. The status becomes
+    /// [`ConnectionStatus::AuthRequired`] on native builds.
+    pub fn sign_out(&self, server: ServerId) -> Result<()> {
+        self.inner.creds.delete(server)?;
+        let http = self.inner.http.clone();
+        self.inner
+            .with(server, |s| {
+                s.api = Api::new(http, &s.config.base_url, None);
                 let _ = s.cmd.unbounded_send(ActorCmd::Reconnect);
             })
             .ok_or(Error::UnknownServer(server))
@@ -859,6 +882,22 @@ impl ClientStore {
     /// admin.
     pub async fn me(&self, server: ServerId) -> Result<User> {
         self.inner.require_api(server)?.me().await
+    }
+
+    /// Replace the runner container of a workspace (`POST /workspaces/{ws}/recreate`, instance
+    /// admins only). The live sessions of the runner end. The answer updates the cache.
+    pub async fn recreate_runner(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+    ) -> Result<Workspace> {
+        let item = self
+            .inner
+            .require_api(server)?
+            .recreate_workspace(workspace)
+            .await?;
+        self.inner.upsert_workspace(server, item.clone());
+        Ok(item)
     }
 
     pub async fn members(&self, server: ServerId, workspace: WorkspaceId) -> Result<Vec<Member>> {

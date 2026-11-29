@@ -134,6 +134,15 @@ impl Api {
         Ok(self.get::<List<Workspace>>("/workspaces").await?.items)
     }
 
+    /// `POST /workspaces/{ws}/recreate`: replace the runner container (instance admins).
+    pub async fn recreate_workspace(&self, workspace: WorkspaceId) -> Result<Workspace> {
+        self.post(
+            &format!("/workspaces/{workspace}/recreate"),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
     pub async fn projects(&self, workspace: WorkspaceId) -> Result<Vec<Project>> {
         let path = format!("/workspaces/{workspace}/projects");
         Ok(self.get::<List<Project>>(&path).await?.items)

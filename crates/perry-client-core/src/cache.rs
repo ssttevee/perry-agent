@@ -41,6 +41,8 @@ pub trait Cache: Send + Sync {
     fn add_server(&self, name: &str, base_url: &str) -> Result<ServerConfig>;
     /// Remove the server and all of its cached data.
     fn remove_server(&self, server: ServerId) -> Result<()>;
+    /// Change the display name of a server. The cached data stays.
+    fn rename_server(&self, server: ServerId, name: &str) -> Result<()>;
     fn load(&self, server: ServerId) -> Result<CachedServer>;
     /// Replace the workspaces. Also drop the projects and sessions of workspaces that are gone.
     fn replace_workspaces(&self, server: ServerId, items: &[Workspace]) -> Result<()>;
@@ -141,6 +143,16 @@ impl Cache for MemoryCache {
 
     fn remove_server(&self, server: ServerId) -> Result<()> {
         self.inner.lock().unwrap().servers.remove(&server);
+        Ok(())
+    }
+
+    fn rename_server(&self, server: ServerId, name: &str) -> Result<()> {
+        let mut inner = self.inner.lock().unwrap();
+        let (config, _) = inner
+            .servers
+            .get_mut(&server)
+            .ok_or(Error::UnknownServer(server))?;
+        config.name = name.to_owned();
         Ok(())
     }
 
@@ -512,6 +524,20 @@ mod sqlite {
             tx.commit().map_err(db_err)
         }
 
+        fn rename_server(&self, server: ServerId, name: &str) -> Result<()> {
+            let conn = self.conn.lock().unwrap();
+            let changed = conn
+                .execute(
+                    "UPDATE servers SET name = ?1 WHERE id = ?2",
+                    params![name, server.0],
+                )
+                .map_err(db_err)?;
+            if changed == 0 {
+                return Err(Error::UnknownServer(server));
+            }
+            Ok(())
+        }
+
         fn load(&self, server: ServerId) -> Result<CachedServer> {
             self.check_server(server)?;
             Ok(CachedServer {
@@ -746,6 +772,9 @@ mod tests {
         let back = cache.load_entries(a.id, session).unwrap();
         assert_eq!(back.len(), ENTRY_LIMIT);
         assert_eq!(back[0], json!(5));
+        cache.rename_server(b.id, "Renamed").unwrap();
+        assert_eq!(cache.list_servers().unwrap()[1].name, "Renamed");
+        assert!(cache.rename_server(ServerId(99), "x").is_err());
         cache.remove_server(a.id).unwrap();
         assert!(cache.load(a.id).is_err());
         assert!(cache.load_entries(a.id, session).unwrap().is_empty());

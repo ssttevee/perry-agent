@@ -15,7 +15,7 @@ This directory is a separate Cargo workspace. The root workspace does not list i
     - `sidebar/`: one entry point, `sidebar::render`. The tree, the merged lists and the servers list are in their own files.
     - `session/`: the session view. `transcript.rs` has the rows and `prompt_box.rs` has the prompt box.
     - `panel/`: the frame of the right panel (40 px tab bar, "+" menu, 4 px resize handle) and one render entry for each tab kind (`files`, `file`, `delegate`, `terminal`). `render_tab` picks one. The entries show a placeholder until their items (WI-036, WI-038, WI-041) fill them in. The width (360 px to 70 % of the window) and the open flag are local settings (`panel.width`, `panel.open`). Below 980 px the panel is a sheet over the main column. Below 700 px it is a full-screen sheet.
-    - `settings/`: the settings pane. It has one view for each section: members, projects, schedules, config files and secrets. `model/settings.rs` has the logic without GPUI (rights, request building, the config editor state, error text).
+    - `settings/`: the settings view (design section 5). A 240 px navigation and one section at a time: App (General with the theme, Servers with add, rename, sign in, sign out, remove), Workspace (General with the runner and "Recreate runner" for admins, Members, Projects, Schedules, Config files, Secrets) and Instance (Global config, admins only). `SettingsTarget::App` needs no server. `common.rs` has `section_card` and `settings_row` (one column below 512 px). On a narrow window the navigation is a list page and a section is a second page with "Back". `model/settings.rs` has the logic without GPUI (rights, request building, the config editor state, error text).
     - `dialogs.rs`, `modal.rs`: the dialogs.
   - Layout (`shell.rs`): sidebar 256 px, main column with a 52 px top bar (title, project, branch, panel toggle), right panel. The settings view hides the sidebar and has a "Back" button. Keys: `mod+alt+b` (panel), `mod+,` (settings), `Escape` (back from the settings; the unsaved-text guard applies).
   - Local settings: `views::local_settings(cx)` gives the typed store. A feature defines its own `SettingKey`. The host supplies the storage (`Host::local_settings`): desktop uses a table in the SQLite client cache, web uses `localStorage`. A read that fails gives the default.
@@ -57,13 +57,13 @@ The tests do not need a network other than 127.0.0.1. The first `cargo test` fet
 1. Start two fixture servers: `cargo run -p perry-fixture -- 7701 7702`.
 2. Seed a data directory: `PERRY_DATA_DIR=/tmp/perry cargo run -p perry-desktop --example seed_servers -- "A=http://127.0.0.1:7701" "B=http://127.0.0.1:7702"`.
 3. Start the app: `PERRY_DATA_DIR=/tmp/perry PERRY_CREDENTIALS=memory cargo run -p perry-desktop`.
-4. Open the Servers tab. Press "Sign in" for each server. The fixture signs in at once.
+4. Open the settings (the gear at the bottom of the sidebar, or `mod+,`), then App > Servers. Press "Sign in" for each server. The fixture signs in at once.
 
-Open the settings with the "Settings" button of a workspace in the Tree tab. The "Global config" button of a server (Servers tab) opens the global config layer. It needs an instance admin.
+Open the settings with the "Settings" button of a workspace in the Tree tab, or with `mod+,`. The "Global config" button of a server (App > Servers) and the Instance group open the global config layer. They need an instance admin.
 
 The fixture knows the roles of the server. In a test, call `FixtureServer::set_role(Some("editor"))` (`owner`, `editor`, `viewer`, or `None` for an admin who is not a member), `set_admin(true)` and `set_sync_pending(true)`. The fixture follows the rules of the real server: 400 messages for a bad `settings.json`, path or secret name, 409 for "Run now" while a run is open, `x-perry-sync` headers, and hidden `perry.*` secrets. It has no call that returns a secret value.
 
-You can also add the servers in the app with "Add server". A prompt with the word `tool` runs a fake tool call. A prompt with the word `ask` sends a confirm request.
+You can also add the servers in the app with "Add server" (App > Servers). A prompt with the word `tool` runs a fake tool call. A prompt with the word `ask` sends a confirm request.
 
 `PERRY_CREDENTIALS=memory` keeps tokens in memory, so the OS keychain is not used. Without it, the app stores tokens in the OS keychain. `PERRY_SMOKE_EXIT_MS=3000` closes the app after 3 seconds.
 
