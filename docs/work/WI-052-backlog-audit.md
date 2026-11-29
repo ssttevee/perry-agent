@@ -1,10 +1,10 @@
 # WI-052: Backlog audit
 
-- Status: todo
+- Status: in-progress
 - Wave: 11
 - Depends on: —
 - Path: `docs/work/README.md`
-- Branch:
+- Branch: `ssttevee/audit-work-backlog`
 
 ## Goal
 
