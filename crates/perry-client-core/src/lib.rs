@@ -30,6 +30,7 @@ pub mod credentials;
 pub mod error;
 pub mod http;
 pub mod ids;
+pub mod mailbox;
 pub mod session;
 pub mod settings;
 pub mod store;
@@ -47,6 +48,7 @@ pub use credentials::KeyringCredentials;
 pub use credentials::{CredentialStore, MemoryCredentials};
 pub use error::{Error, Result};
 pub use ids::{Scoped, ServerId, SessionKey};
+pub use mailbox::{MailboxGroup, MailboxState, mailbox_state};
 pub use session::SessionView;
 pub use settings::{ConfigTarget, SyncState, Synced};
 pub use store::{

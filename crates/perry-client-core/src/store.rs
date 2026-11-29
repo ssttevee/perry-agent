@@ -16,13 +16,13 @@ use crate::settings::{ConfigTarget, SyncState, Synced};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use perry_protocol::rest::{
     AddMemberRequest, CreateProjectRequest, CreateScheduleRequest, CreateSessionRequest,
-    ImageInput, PromptRequest, SetModelRequest, UiResponse, UiResponseRequest, UpdateMemberRequest,
-    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
+    ImageInput, PromptRequest, PutSessionMarks, SetModelRequest, UiResponse, UiResponseRequest,
+    UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, PromptBehavior, Role, Schedule, ScheduleId,
-    ScheduleRun, SecretInfo, Session, SessionId, SessionStatus, User, UserId, Workspace,
-    WorkspaceId,
+    ScheduleRun, SecretInfo, Session, SessionId, SessionMarks, SessionStatus, User, UserId,
+    Workspace, WorkspaceId,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -101,6 +101,8 @@ pub enum Change {
     Workspaces(ServerId),
     Projects(ServerId),
     Sessions(ServerId),
+    /// The session marks (settle and seen) of the user changed.
+    SessionMarks(ServerId),
     /// The view of an open session changed.
     SessionView(SessionKey),
     /// The pending UI requests of a session changed.
@@ -144,6 +146,7 @@ pub(crate) struct ServerState {
     pub workspaces: Vec<Workspace>,
     pub projects: Vec<Project>,
     pub sessions: Vec<Session>,
+    pub session_marks: HashMap<SessionId, SessionMarks>,
     pub views: HashMap<SessionId, SessionView>,
     pub open: BTreeSet<SessionId>,
     pub ui_requests: HashMap<SessionId, Vec<Value>>,
@@ -219,6 +222,9 @@ impl Inner {
                 .retain(|p| items.iter().any(|w| w.id == p.workspace_id));
             s.sessions
                 .retain(|x| items.iter().any(|w| w.id == x.workspace_id));
+            let kept: std::collections::HashSet<SessionId> =
+                s.sessions.iter().map(|x| x.id).collect();
+            s.session_marks.retain(|id, _| kept.contains(id));
             s.workspaces = items;
         });
         self.notify(Change::Workspaces(server));
@@ -318,6 +324,51 @@ impl Inner {
         self.notify(Change::Sessions(server));
     }
 
+    /// Replace the marks of one workspace (after a load).
+    pub fn set_session_marks(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        items: Vec<SessionMarks>,
+    ) {
+        warn_cache(
+            "session marks",
+            self.cache.replace_session_marks(server, workspace, &items),
+        );
+        self.with(server, |s| {
+            let in_workspace: std::collections::HashSet<SessionId> = s
+                .sessions
+                .iter()
+                .filter(|x| x.workspace_id == workspace)
+                .map(|x| x.id)
+                .collect();
+            s.session_marks.retain(|id, _| !in_workspace.contains(id));
+            s.session_marks
+                .extend(items.into_iter().map(|m| (m.session_id, m)));
+        });
+        self.notify(Change::SessionMarks(server));
+    }
+
+    /// Apply the marks of one session (a command answer or a `session_marks` event). The
+    /// marks of a session that this store does not know are dropped.
+    pub fn upsert_session_marks(&self, server: ServerId, item: SessionMarks) {
+        let workspace = self
+            .with(server, |s| {
+                s.sessions
+                    .iter()
+                    .find(|x| x.id == item.session_id)
+                    .map(|x| x.workspace_id)
+            })
+            .flatten();
+        let Some(workspace) = workspace else { return };
+        warn_cache(
+            "session marks",
+            self.cache.upsert_session_marks(server, workspace, &item),
+        );
+        self.with(server, |s| s.session_marks.insert(item.session_id, item));
+        self.notify(Change::SessionMarks(server));
+    }
+
     pub fn upsert_session(&self, server: ServerId, item: Session) {
         warn_cache("session", self.cache.upsert_session(server, &item));
         let id = item.id;
@@ -405,6 +456,11 @@ impl Inner {
             status: ConnectionStatus::Connecting,
             workspaces: cached.workspaces,
             projects: cached.projects,
+            session_marks: cached
+                .session_marks
+                .into_iter()
+                .map(|m| (m.session_id, m))
+                .collect(),
             sessions: cached.sessions,
             views: HashMap::new(),
             open: BTreeSet::new(),
@@ -587,6 +643,21 @@ impl ClientStore {
         out
     }
 
+    /// The marks (settle and seen) of the signed-in user for the sessions of one server.
+    /// A session with no entry has no marks.
+    pub fn session_marks(&self, server: ServerId) -> HashMap<SessionId, SessionMarks> {
+        self.inner
+            .with(server, |s| s.session_marks.clone())
+            .unwrap_or_default()
+    }
+
+    /// The marks of one session.
+    pub fn marks_of(&self, key: SessionKey) -> Option<SessionMarks> {
+        self.inner
+            .with(key.server, |s| s.session_marks.get(&key.id).cloned())
+            .flatten()
+    }
+
     pub fn session_view(&self, key: SessionKey) -> Option<SessionView> {
         self.inner
             .with(key.server, |s| s.views.get(&key.id).cloned())
@@ -741,6 +812,20 @@ impl ClientStore {
             },
         )
         .await
+    }
+
+    /// Change the marks of a session: `settled` settles or unsettles it, `seen` marks it as
+    /// seen or not. The store keeps the answer. Use [`crate::mailbox::mailbox_state`] for
+    /// the rules.
+    pub async fn put_session_marks(
+        &self,
+        key: SessionKey,
+        request: PutSessionMarks,
+    ) -> Result<SessionMarks> {
+        let api = self.inner.require_api(key.server)?;
+        let marks = api.put_session_marks(key.id, &request).await?;
+        self.inner.upsert_session_marks(key.server, marks.clone());
+        Ok(marks)
     }
 
     async fn update_session(

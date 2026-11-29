@@ -5,7 +5,7 @@
 
 use crate::error::{Error, Result};
 use crate::ids::ServerId;
-use perry_protocol::{Project, Session, SessionId, Workspace, WorkspaceId};
+use perry_protocol::{Project, Session, SessionId, SessionMarks, Workspace, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -29,6 +29,8 @@ pub struct CachedServer {
     pub workspaces: Vec<Workspace>,
     pub projects: Vec<Project>,
     pub sessions: Vec<Session>,
+    /// The marks of the signed-in user for the sessions.
+    pub session_marks: Vec<SessionMarks>,
 }
 
 /// Storage for the registry and the cached data.
@@ -56,6 +58,19 @@ pub trait Cache: Send + Sync {
         items: &[Session],
     ) -> Result<()>;
     fn upsert_session(&self, server: ServerId, item: &Session) -> Result<()>;
+    /// Replace the session marks of one workspace.
+    fn replace_session_marks(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        items: &[SessionMarks],
+    ) -> Result<()>;
+    fn upsert_session_marks(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        item: &SessionMarks,
+    ) -> Result<()>;
     /// Save the recent entries of a session. The cache keeps the last [`ENTRY_LIMIT`].
     fn save_entries(&self, server: ServerId, session: SessionId, entries: &[Value]) -> Result<()>;
     fn load_entries(&self, server: ServerId, session: SessionId) -> Result<Vec<Value>>;
@@ -72,6 +87,8 @@ struct MemoryServer {
     workspaces: Vec<Workspace>,
     projects: Vec<Project>,
     sessions: Vec<Session>,
+    /// The marks with the workspace of each one.
+    marks: Vec<(WorkspaceId, SessionMarks)>,
     entries: HashMap<SessionId, Vec<Value>>,
 }
 
@@ -132,6 +149,7 @@ impl Cache for MemoryCache {
             workspaces: d.workspaces.clone(),
             projects: d.projects.clone(),
             sessions: d.sessions.clone(),
+            session_marks: d.marks.iter().map(|(_, m)| m.clone()).collect(),
         })
     }
 
@@ -142,6 +160,7 @@ impl Cache for MemoryCache {
                 .retain(|p| items.iter().any(|w| w.id == p.workspace_id));
             d.sessions
                 .retain(|s| items.iter().any(|w| w.id == s.workspace_id));
+            d.marks.retain(|(w, _)| items.iter().any(|x| x.id == *w));
         })
     }
 
@@ -183,6 +202,36 @@ impl Cache for MemoryCache {
             match d.sessions.iter_mut().find(|s| s.id == item.id) {
                 Some(s) => *s = item.clone(),
                 None => d.sessions.push(item.clone()),
+            }
+        })
+    }
+
+    fn replace_session_marks(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        items: &[SessionMarks],
+    ) -> Result<()> {
+        self.with(server, |d| {
+            d.marks.retain(|(w, _)| *w != workspace);
+            d.marks.extend(items.iter().map(|m| (workspace, m.clone())));
+        })
+    }
+
+    fn upsert_session_marks(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        item: &SessionMarks,
+    ) -> Result<()> {
+        self.with(server, |d| {
+            match d
+                .marks
+                .iter_mut()
+                .find(|(_, m)| m.session_id == item.session_id)
+            {
+                Some(slot) => *slot = (workspace, item.clone()),
+                None => d.marks.push((workspace, item.clone())),
             }
         })
     }
@@ -420,6 +469,7 @@ mod sqlite {
                 workspaces: self.load_docs(server, "workspace")?,
                 projects: self.load_docs(server, "project")?,
                 sessions: self.load_docs(server, "session")?,
+                session_marks: self.load_docs(server, "session_marks")?,
             })
         }
 
@@ -433,7 +483,7 @@ mod sqlite {
             let keep: Vec<String> = items.iter().map(|w| w.id.to_string()).collect();
             let conn = self.conn.lock().unwrap();
             let mut stmt = conn
-                .prepare("SELECT DISTINCT parent FROM docs WHERE server_id = ?1 AND kind IN ('project', 'session')")
+                .prepare("SELECT DISTINCT parent FROM docs WHERE server_id = ?1 AND kind IN ('project', 'session', 'session_marks')")
                 .map_err(db_err)?;
             let parents: Vec<String> = stmt
                 .query_map(params![server.0], |r| r.get(0))
@@ -494,6 +544,35 @@ mod sqlite {
                 "session",
                 item.id.to_string(),
                 item.workspace_id.to_string(),
+                item,
+            )
+        }
+
+        fn replace_session_marks(
+            &self,
+            server: ServerId,
+            workspace: WorkspaceId,
+            items: &[SessionMarks],
+        ) -> Result<()> {
+            let parent = workspace.to_string();
+            let rows = items
+                .iter()
+                .map(|m| (m.session_id.to_string(), parent.clone(), m))
+                .collect();
+            self.replace(server, "session_marks", Some(&parent), rows)
+        }
+
+        fn upsert_session_marks(
+            &self,
+            server: ServerId,
+            workspace: WorkspaceId,
+            item: &SessionMarks,
+        ) -> Result<()> {
+            self.upsert(
+                server,
+                "session_marks",
+                item.session_id.to_string(),
+                workspace.to_string(),
                 item,
             )
         }
@@ -578,11 +657,39 @@ mod tests {
             .replace_projects(a.id, workspace(2).id, &[project(11, 2)])
             .unwrap();
         cache.replace_workspaces(b.id, &[workspace(1)]).unwrap();
+        // Marks: replace, upsert, and drop with the workspace.
+        let marks = |session: u64, rev: u64| SessionMarks {
+            session_id: perry_protocol::SessionId::from_uuid(id(session).parse().unwrap()).unwrap(),
+            settled_rev: Some(rev),
+            settled_at: None,
+            unsettled_at: None,
+            seen_rev: None,
+        };
+        cache
+            .replace_session_marks(a.id, workspace(1).id, &[marks(20, 1)])
+            .unwrap();
+        cache
+            .replace_session_marks(a.id, workspace(2).id, &[marks(21, 1)])
+            .unwrap();
+        cache
+            .upsert_session_marks(a.id, workspace(1).id, &marks(20, 2))
+            .unwrap();
+        cache
+            .upsert_session_marks(a.id, workspace(1).id, &marks(22, 3))
+            .unwrap();
+        let loaded = cache.load(a.id).unwrap();
+        assert_eq!(loaded.session_marks.len(), 3);
+        assert!(loaded.session_marks.contains(&marks(20, 2)));
+        cache
+            .replace_session_marks(a.id, workspace(1).id, &[marks(22, 4)])
+            .unwrap();
+        assert_eq!(cache.load(a.id).unwrap().session_marks.len(), 2);
         // A workspace that is gone takes its projects with it.
         cache.replace_workspaces(a.id, &[workspace(1)]).unwrap();
         let loaded = cache.load(a.id).unwrap();
         assert_eq!(loaded.workspaces.len(), 1);
         assert_eq!(loaded.projects.len(), 1);
+        assert_eq!(loaded.session_marks, vec![marks(22, 4)]);
         assert_eq!(cache.load(b.id).unwrap().workspaces.len(), 1);
         let entries: Vec<Value> = (0..ENTRY_LIMIT + 5).map(|i| json!(i)).collect();
         let session = perry_protocol::SessionId::from_uuid(id(5).parse().unwrap()).unwrap();

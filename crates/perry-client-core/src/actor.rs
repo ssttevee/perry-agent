@@ -361,6 +361,8 @@ impl Conn<'_> {
         self.inner.set_projects(self.server, id, projects);
         let sessions = self.api.sessions(id).await?;
         self.inner.set_sessions(self.server, id, sessions);
+        let marks = self.api.session_marks(id).await?;
+        self.inner.set_session_marks(self.server, id, marks);
         Ok(())
     }
 
@@ -595,6 +597,9 @@ impl Conn<'_> {
             ServerMsg::Gap { session_id } => self.on_gap(session_id).await?,
             ServerMsg::SessionUpdated { session } => {
                 self.inner.upsert_session(self.server, session)
+            }
+            ServerMsg::SessionMarks { marks } => {
+                self.inner.upsert_session_marks(self.server, marks)
             }
             ServerMsg::WorkspaceUpdated { workspace } => {
                 let id = workspace.id;

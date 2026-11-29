@@ -5,13 +5,13 @@ use crate::settings::{ConfigTarget, SyncState, Synced, encode_path};
 use perry_protocol::rest::{
     AddMemberRequest, ApiError, CreateProjectRequest, CreateScheduleRequest, CreateSessionRequest,
     Empty, EntriesQuery, EntriesResponse, InitialCommitResponse, List, MeResponse, PromptRequest,
-    PutConfigFileRequest, PutSecretRequest, RunScheduleResponse, SetModelRequest,
+    PutConfigFileRequest, PutSecretRequest, PutSessionMarks, RunScheduleResponse, SetModelRequest,
     UiResponseRequest, UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest,
     UpdateSessionRequest, VersionResponse,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, Schedule, ScheduleId, ScheduleRun, SecretInfo, Session,
-    SessionId, User, UserId, Workspace, WorkspaceId,
+    SessionId, SessionMarks, User, UserId, Workspace, WorkspaceId,
 };
 use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::Serialize;
@@ -141,6 +141,24 @@ impl Api {
     pub async fn sessions(&self, workspace: WorkspaceId) -> Result<Vec<Session>> {
         let path = format!("/workspaces/{workspace}/sessions");
         Ok(self.get::<List<Session>>(&path).await?.items)
+    }
+
+    /// The session marks of the caller in a workspace.
+    pub async fn session_marks(&self, workspace: WorkspaceId) -> Result<Vec<SessionMarks>> {
+        let path = format!("/workspaces/{workspace}/session-marks");
+        Ok(self.get::<List<SessionMarks>>(&path).await?.items)
+    }
+
+    pub async fn put_session_marks(
+        &self,
+        session: SessionId,
+        request: &PutSessionMarks,
+    ) -> Result<SessionMarks> {
+        self.send(
+            self.request(Method::PUT, &format!("/sessions/{session}/marks"))
+                .json(request),
+        )
+        .await
     }
 
     pub async fn create_session(
