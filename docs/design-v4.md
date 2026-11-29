@@ -205,6 +205,10 @@ Not in this iteration: `/tree` navigation and labels (they need a bridge command
 - Tests: unit tests for the scale math (zero size, a fractional scale such as 2.625, the texture clamp). The user checks taps, scroll and the software keyboard on a real phone after the merge.
 - Test: a CDP run at `deviceScaleFactor: 3` where a tap on the visible sidebar button opens the drawer (script in `scripts/` or `ui/web/`, run by hand; document it).
 
+## 8a. LAN mode (WI-067)
+
+The user cannot test on a real phone, because the proxy listens only on loopback and Authelia needs a domain name. WI-067 adds a LAN mode: a LAN host name (default a wildcard DNS name with the LAN IP, for example `perry.192-168-1-20.sslip.io`), the port on the LAN, a certificate for the LAN names from the existing local CA, a CA download for the phone, and docs. The localhost stack and its data stay. See `docs/work/WI-067-lan-mode.md`.
+
 ## 9. Work items and waves
 
 | Item | Title | Wave | Depends on |
@@ -214,6 +218,7 @@ Not in this iteration: `/tree` navigation and labels (they need a bridge command
 | WI-057 | Pi settings backend: schema, effective values, mcp.json | 15 | — |
 | WI-060 | Pi parity backend: commands, compaction, stats, bash, queue, export, reload, events | 15 | — |
 | WI-063 | Side chats v2 backend: locks, fork point, context, read tool, titles | 15 | — |
+| WI-067 | LAN mode for phone tests | 15 | — |
 | WI-058 | Pi settings form (UI) | 16 | 056, 057 |
 | WI-061 | Pi parity UI | 16 | 060 |
 | WI-066 | Side chats v2 backend: merge back | 16 | 063 |
