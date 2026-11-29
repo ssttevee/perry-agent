@@ -43,8 +43,10 @@ async fn any(State(s): State<Server>, uri: Uri) -> Response {
         return axum::Json(json!({"settings": {"defaultModel": "g"}})).into_response();
     }
     // A config file write.
-    axum::Json(json!({"scope": "workspace", "path": "settings.json", "content": "{}",
-        "updated_at": "2026-11-29T10:00:00Z", "revision": 2}))
+    axum::Json(
+        json!({"scope": "workspace", "path": "settings.json", "content": "{}",
+        "updated_at": "2026-11-29T10:00:00Z", "revision": 2}),
+    )
     .into_response()
 }
 
