@@ -2,8 +2,8 @@
 //! that has cached data and no reachable server. They check that layout and paint do not
 //! panic, and that the views show the cached sessions.
 
-use super::app::PerryApp;
 use super::dialogs::{AddServerDialog, ModelDialog, NewSessionDialog, RenameDialog};
+use super::shell::PerryApp;
 use super::store_model::StoreModel;
 use crate::host::{Host, HostGlobal};
 use crate::model::selection::{Pos, Selection};
@@ -315,10 +315,10 @@ async fn the_dialogs_keep_their_buttons_inside_a_small_window(cx: &mut TestAppCo
 
 #[test]
 fn the_narrow_layout_starts_below_700_px() {
-    assert!(super::app::is_narrow(412.));
-    assert!(super::app::is_narrow(699.9));
-    assert!(!super::app::is_narrow(700.));
-    assert!(!super::app::is_narrow(1280.));
+    assert!(super::shell::is_narrow(412.));
+    assert!(super::shell::is_narrow(699.9));
+    assert!(!super::shell::is_narrow(700.));
+    assert!(!super::shell::is_narrow(1280.));
 }
 
 #[gpui::test]

@@ -2,26 +2,23 @@
 
 use crate::host::host;
 use crate::model::forms::project_choices;
-use crate::model::merged::{self, MergedRow};
-use crate::model::snapshot::status_label;
-use crate::model::tree::{NodeId, build_tree, toggle};
+use crate::model::tree::NodeId;
 use crate::theme::theme;
 use crate::views::dialogs::{
     AddServerDialog, ConfirmDialog, DialogEvent, ModelDialog, NewSessionDialog, RenameDialog,
 };
 use crate::views::session::{PaneEvent, SessionPane};
 use crate::views::settings::{SettingsEvent, SettingsPane, SettingsTarget};
+use crate::views::sidebar::{self, Tab};
 use crate::views::store_model::{ModelEvent, StoreModel};
-use crate::widgets::{Kind, button, chevron};
+use crate::widgets::{Kind, button};
 use gpui::{
     AnyElement, AnyView, AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement,
-    Render, Rgba, Subscription, Window, div, prelude::*, px,
+    Render, Subscription, Window, div, prelude::*, px,
 };
-use perry_client_core::{ConnectionStatus, ServerId, SessionKey};
-use perry_protocol::{ProjectId, SessionStatus, WorkspaceId};
+use perry_client_core::{ServerId, SessionKey};
+use perry_protocol::ProjectId;
 use std::collections::HashSet;
-
-const RECENT_LIMIT: usize = 50;
 
 /// Below this window width (in logical pixels) the sidebar is a panel that the user opens and
 /// closes, not a fixed column. This applies to a phone and to a narrow desktop window.
@@ -34,14 +31,6 @@ pub fn is_narrow(width: f32) -> bool {
     width < NARROW_WIDTH
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Tree,
-    Active,
-    Recent,
-    Servers,
-}
-
 struct ModalState {
     view: AnyView,
     _subscription: Subscription,
@@ -49,7 +38,7 @@ struct ModalState {
 
 /// A move to another main view. It waits for the answer when the settings pane has unsaved text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Nav {
+pub(crate) enum Nav {
     Session(SessionKey),
     Settings(SettingsTarget),
 }
@@ -60,43 +49,23 @@ enum Notice {
 }
 
 pub struct PerryApp {
-    model: Entity<StoreModel>,
-    tab: Tab,
-    collapsed: HashSet<NodeId>,
-    selected: Option<SessionKey>,
+    pub(super) model: Entity<StoreModel>,
+    pub(super) tab: Tab,
+    pub(super) collapsed: HashSet<NodeId>,
+    pub(super) selected: Option<SessionKey>,
     pane: Option<(Entity<SessionPane>, Subscription)>,
     settings: Option<(Entity<SettingsPane>, Subscription)>,
     pending_nav: Option<Nav>,
     modal: Option<ModalState>,
     notice: Option<Notice>,
-    signing_in: HashSet<ServerId>,
-    confirm_remove: Option<ServerId>,
+    pub(super) signing_in: HashSet<ServerId>,
+    pub(super) confirm_remove: Option<ServerId>,
     /// The sidebar panel is open. It matters only in the narrow layout.
-    sidebar_open: bool,
+    pub(super) sidebar_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<()> for PerryApp {}
-
-fn status_color(status: SessionStatus, cx: &gpui::App) -> Rgba {
-    let t = theme(cx);
-    match status {
-        SessionStatus::Running => t.ok,
-        SessionStatus::WaitingUi => t.warn,
-        SessionStatus::Error => t.error,
-        SessionStatus::Idle | SessionStatus::Stopped => t.muted,
-    }
-}
-
-fn connection_color(status: &ConnectionStatus, cx: &gpui::App) -> Rgba {
-    let t = theme(cx);
-    match status {
-        ConnectionStatus::Connected => t.ok,
-        ConnectionStatus::Connecting => t.muted,
-        ConnectionStatus::Disconnected { .. } => t.error,
-        ConnectionStatus::AuthRequired => t.warn,
-    }
-}
 
 impl PerryApp {
     pub fn new(model: Entity<StoreModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -169,12 +138,12 @@ impl PerryApp {
         self.pane.as_ref().map(|(p, _)| p)
     }
 
-    fn store(&self, cx: &gpui::App) -> perry_client_core::ClientStore {
+    pub(super) fn store(&self, cx: &gpui::App) -> perry_client_core::ClientStore {
         self.model.read(cx).store.clone()
     }
 
     /// Go to a session or to the settings. Ask first if the settings have unsaved text.
-    fn navigate(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn navigate(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
         let leaves_settings = match (&self.settings, nav) {
             (Some((pane, _)), Nav::Settings(target)) => pane.read(cx).target() != target,
             (Some(_), Nav::Session(_)) => true,
@@ -332,13 +301,13 @@ impl PerryApp {
         cx.notify();
     }
 
-    fn open_add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store(cx);
         let dialog = cx.new(|cx| AddServerDialog::new(store, window, cx));
         self.show_dialog(dialog, window, cx);
     }
 
-    fn open_new_session(
+    pub(super) fn open_new_session(
         &mut self,
         project: Option<(ServerId, ProjectId)>,
         window: &mut Window,
@@ -380,7 +349,7 @@ impl PerryApp {
         self.show_dialog(dialog, window, cx);
     }
 
-    fn start_sign_in(&mut self, server: ServerId, cx: &mut Context<Self>) {
+    pub(super) fn start_sign_in(&mut self, server: ServerId, cx: &mut Context<Self>) {
         if !self.signing_in.insert(server) {
             return;
         }
@@ -404,7 +373,7 @@ impl PerryApp {
         cx.notify();
     }
 
-    fn remove_server(&mut self, server: ServerId, cx: &mut Context<Self>) {
+    pub(super) fn remove_server(&mut self, server: ServerId, cx: &mut Context<Self>) {
         self.confirm_remove = None;
         let store = self.store(cx);
         cx.spawn(async move |this, cx| {
@@ -421,407 +390,7 @@ impl PerryApp {
         cx.notify();
     }
 
-    // ---- sidebar ----
-
-    fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx).clone();
-        let mut row = div().flex().flex_row().gap_1().px_2().pb_2();
-        for (i, (tab, label)) in [
-            (Tab::Tree, "Tree"),
-            (Tab::Active, "Active"),
-            (Tab::Recent, "Recent"),
-            (Tab::Servers, "Servers"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let on = self.tab == tab;
-            row = row.child(
-                div()
-                    .id(("tab", i))
-                    .flex_1()
-                    .py_1()
-                    .flex()
-                    .justify_center()
-                    .rounded_md()
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(t.accent_bg).font_weight(FontWeight::SEMIBOLD))
-                    .hover(|d| d.bg(t.hover))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tab = tab;
-                        cx.notify();
-                    })),
-            );
-        }
-        row.into_any_element()
-    }
-
-    fn render_tree(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let t = theme(cx).clone();
-        let snap = self.model.read(cx).snapshot.clone();
-        let rows = build_tree(&snap, &self.collapsed, false);
-        if rows.is_empty() {
-            return vec![
-                div()
-                    .p_3()
-                    .text_color(t.muted)
-                    .child("No servers yet. Open the Servers tab.")
-                    .into_any_element(),
-            ];
-        }
-        rows.into_iter()
-            .enumerate()
-            .map(|(i, row)| {
-                let node = row.node;
-                let selected = matches!(node, NodeId::Session(k) if Some(k) == self.selected);
-                let marker = row.expandable.then_some(row.expanded);
-                let dot = row.status.map(|s| status_color(s, cx));
-                let server_status = match node {
-                    NodeId::Server(id) => snap.server(id).map(|s| s.status.clone()),
-                    _ => None,
-                };
-                let project = match node {
-                    NodeId::Project(s, p) => Some((s, p)),
-                    _ => None,
-                };
-                let workspace: Option<(ServerId, WorkspaceId)> = match node {
-                    NodeId::Workspace(s, w) => Some((s, w)),
-                    _ => None,
-                };
-                div()
-                    .id(("tree", i))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .pl(px(8. + 14. * row.depth as f32))
-                    .pr_2()
-                    .py_0p5()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(selected, |d| d.bg(t.accent_bg))
-                    .when(row.depth == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .hover(|d| d.bg(t.hover))
-                    .child(
-                        div()
-                            .w(px(12.))
-                            .flex_none()
-                            .when_some(marker, |d, open| d.child(chevron(open, t.muted))),
-                    )
-                    .when_some(dot, |d, c| {
-                        d.child(div().size(px(7.)).flex_none().rounded_full().bg(c))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(row.label),
-                    )
-                    .when_some(server_status, |d, s| {
-                        d.child(
-                            div()
-                                .size(px(8.))
-                                .flex_none()
-                                .rounded_full()
-                                .bg(connection_color(&s, cx)),
-                        )
-                    })
-                    .when_some(project, |d, (s, p)| {
-                        d.child(
-                            button(("newp", i), "+", Kind::Plain, cx).on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_new_session(Some((s, p)), window, cx);
-                                },
-                            )),
-                        )
-                    })
-                    .when_some(workspace, |d, (s, w)| {
-                        d.child(button(("wsset", i), "Settings", Kind::Plain, cx).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.open_settings(SettingsTarget::Workspace(s, w), window, cx);
-                            }),
-                        ))
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| match node {
-                        NodeId::Session(key) => this.navigate(Nav::Session(key), window, cx),
-                        other => {
-                            toggle(&mut this.collapsed, other);
-                            cx.notify();
-                        }
-                    }))
-                    .into_any_element()
-            })
-            .collect()
-    }
-
-    fn render_merged(
-        &self,
-        rows: Vec<MergedRow>,
-        empty: &str,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let t = theme(cx).clone();
-        if rows.is_empty() {
-            return vec![
-                div()
-                    .p_3()
-                    .text_color(t.muted)
-                    .child(empty.to_owned())
-                    .into_any_element(),
-            ];
-        }
-        rows.into_iter()
-            .enumerate()
-            .map(|(i, row)| {
-                let key = row.key;
-                let selected = Some(key) == self.selected;
-                div()
-                    .id(("merged", i))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .flex()
-                    .flex_col()
-                    .when(selected, |d| d.bg(t.accent_bg))
-                    .hover(|d| d.bg(t.hover))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .size(px(7.))
-                                    .flex_none()
-                                    .rounded_full()
-                                    .bg(status_color(row.status, cx)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(row.title),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pl(px(12.))
-                            .text_size(px(11.))
-                            .text_color(t.muted)
-                            .child(row.context),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.navigate(Nav::Session(key), window, cx)
-                    }))
-                    .into_any_element()
-            })
-            .collect()
-    }
-
-    fn render_servers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let t = theme(cx).clone();
-        let snap = self.model.read(cx).snapshot.clone();
-        let single = host(cx).single_server();
-        let mut out: Vec<AnyElement> = Vec::new();
-        if !single {
-            out.push(
-                div()
-                    .px_2()
-                    .pb_2()
-                    .child(
-                        button("add-server", "+ Add server", Kind::Primary, cx).on_click(
-                            cx.listener(|this, _, window, cx| this.open_add_server(window, cx)),
-                        ),
-                    )
-                    .into_any_element(),
-            );
-        }
-        for (i, s) in snap.servers.iter().enumerate() {
-            let id = s.id;
-            let signing = self.signing_in.contains(&id);
-            let confirming = self.confirm_remove == Some(id);
-            let needs_sign_in = matches!(s.status, ConnectionStatus::AuthRequired);
-            out.push(
-                div()
-                    .px_2()
-                    .py_2()
-                    .mx_2()
-                    .mb_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.raised)
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .size(px(8.))
-                                    .flex_none()
-                                    .rounded_full()
-                                    .bg(connection_color(&s.status, cx)),
-                            )
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(s.name.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(t.muted)
-                            .child(s.base_url.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(connection_color(&s.status, cx))
-                            .child(status_label(&s.status)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(
-                                button(
-                                    ("signin", i),
-                                    if signing { "Signing in…" } else { "Sign in" },
-                                    if needs_sign_in {
-                                        Kind::Primary
-                                    } else {
-                                        Kind::Plain
-                                    },
-                                    cx,
-                                )
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.start_sign_in(id, cx)),
-                                ),
-                            )
-                            .child(
-                                button(("globalcfg", i), "Global config", Kind::Plain, cx)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_settings(SettingsTarget::Global(id), window, cx)
-                                    })),
-                            )
-                            .child(
-                                button(("reconnect", i), "Reconnect", Kind::Plain, cx).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.store(cx).reconnect(id);
-                                    }),
-                                ),
-                            )
-                            .when(!single, |d| {
-                                d.child(
-                                    button(
-                                        ("remove", i),
-                                        if confirming {
-                                            "Confirm remove"
-                                        } else {
-                                            "Remove"
-                                        },
-                                        Kind::Danger,
-                                        cx,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if this.confirm_remove == Some(id) {
-                                                this.remove_server(id, cx);
-                                            } else {
-                                                this.confirm_remove = Some(id);
-                                                cx.notify();
-                                            }
-                                        },
-                                    )),
-                                )
-                            }),
-                    )
-                    .into_any_element(),
-            );
-        }
-        out
-    }
-
-    fn render_sidebar(&self, width: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx).clone();
-        let snap = self.model.read(cx).snapshot.clone();
-        let content = match self.tab {
-            Tab::Tree => self.render_tree(cx),
-            Tab::Active => {
-                let rows = merged::active(&snap);
-                self.render_merged(rows, "No session is running.", cx)
-            }
-            Tab::Recent => {
-                let rows = merged::recent(&snap, RECENT_LIMIT);
-                self.render_merged(rows, "No sessions yet.", cx)
-            }
-            Tab::Servers => self.render_servers(cx),
-        };
-        div()
-            .w(width)
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .bg(t.panel)
-            .border_r_1()
-            .border_color(t.border)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .py_2()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(16.))
-                            .child("Perry"),
-                    )
-                    .child(
-                        button("new-session", "New session", Kind::Primary, cx).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_new_session(None, window, cx)
-                            }),
-                        ),
-                    ),
-            )
-            .child(self.render_tabs(cx))
-            .child(
-                div()
-                    .id("sidebar-scroll")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .px_1()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .children(content),
-            )
-            .into_any_element()
-    }
-
-    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let none = self.model.read(cx).snapshot.servers.is_empty() && !host(cx).single_server();
         div()
@@ -874,7 +443,7 @@ impl Render for PerryApp {
             .text_color(t.text)
             .bg(t.bg)
             .when(!narrow, |d| {
-                d.child(self.render_sidebar(px(SIDEBAR_WIDTH), cx))
+                d.child(sidebar::render(self, px(SIDEBAR_WIDTH), cx))
             })
             .child(
                 div()
@@ -947,7 +516,7 @@ impl Render for PerryApp {
                         .inset_0()
                         .flex()
                         .flex_row()
-                        .child(self.render_sidebar(sidebar_width, cx))
+                        .child(sidebar::render(self, sidebar_width, cx))
                         .child(
                             div()
                                 .id("sidebar-scrim")

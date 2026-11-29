@@ -5,7 +5,7 @@ use super::common::Flash;
 use super::{Section, SettingsPane, SettingsTarget};
 use crate::host::{Host, HostGlobal};
 use crate::theme::Theme;
-use crate::views::app::PerryApp;
+use crate::views::shell::PerryApp;
 use crate::views::store_model::StoreModel;
 use futures::future::LocalBoxFuture;
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};

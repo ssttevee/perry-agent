@@ -1,20 +1,21 @@
 //! The views. They use GPUI and the pure modules in `model`. They have no native-only code.
 
-pub mod app;
 pub mod dialogs;
 pub mod modal;
 pub mod session;
 pub mod settings;
+pub mod shell;
+pub mod sidebar;
 pub mod store_model;
 
 use crate::host::{Host, HostGlobal};
 use crate::theme::Theme;
-use app::PerryApp;
 use gpui::{
     App, AppContext as _, Bounds, KeyBinding, KeyBindingContextPredicate, SharedString,
     TitlebarOptions, WindowBounds, WindowOptions, actions, px, size,
 };
 use perry_client_core::ClientStore;
+use shell::PerryApp;
 use std::borrow::Cow;
 use std::rc::Rc;
 use store_model::StoreModel;
