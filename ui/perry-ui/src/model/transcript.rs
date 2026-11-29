@@ -560,6 +560,25 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
                 output: truncate(output.clone(), OUTPUT_LIMIT),
                 exit_code: *exit_code,
             })),
+            // Plain note rows until the parity UI (WI-061) draws these three.
+            Message::Custom {
+                custom_type,
+                text,
+                display,
+                ..
+            } => {
+                if *display {
+                    pieces.push(Piece::Row(Row::Note {
+                        text: format!("[{custom_type}] {text}"),
+                    }));
+                }
+            }
+            Message::CompactionSummary { summary, .. } => pieces.push(Piece::Row(Row::Note {
+                text: format!("Compacted: {summary}"),
+            })),
+            Message::BranchSummary { summary, .. } => pieces.push(Piece::Row(Row::Note {
+                text: format!("Branch summary: {summary}"),
+            })),
         }
     }
     if let Some(streaming) = &view.streaming {
