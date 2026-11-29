@@ -105,6 +105,10 @@ pub enum ServerToRunner {
         layers: Vec<LayerFile>,
         secrets: RunnerSecrets,
     },
+    /// List the models that pi offers in `cwd`, with the thinking levels of each model. The
+    /// runner starts a short, separate pi process for this. It never uses a live session.
+    /// Response: `models_result`.
+    Models { id: RequestId, cwd: String },
     /// Response: `pong`.
     Ping { id: RequestId },
     /// Start a shell on a PTY in `cwd`. The runner keeps the output. Response: `ack`.
@@ -246,6 +250,11 @@ pub enum RunnerToServer {
     FsResult {
         id: RequestId,
         result: FsResult,
+    },
+    /// The answer to `models`.
+    ModelsResult {
+        id: RequestId,
+        models: Vec<crate::model::ModelInfo>,
     },
     Error {
         /// Set when the error answers a request.

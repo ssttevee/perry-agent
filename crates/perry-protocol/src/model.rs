@@ -296,3 +296,16 @@ pub struct Terminal {
     pub created_at: Timestamp,
     pub exited: bool,
 }
+
+/// One model that pi offers (design-v3 section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+    /// `true` when the model can think.
+    #[serde(default)]
+    pub reasoning: bool,
+    /// The thinking levels of the model. A model without reasoning has `["off"]`.
+    pub thinking_levels: Vec<String>,
+}
