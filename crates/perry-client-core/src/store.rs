@@ -17,7 +17,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use perry_protocol::rest::{
     AddMemberRequest, ChangesResponse, CreateProjectRequest, CreateScheduleRequest,
     CreateSessionRequest, CreateSessionResponse, FileContent, FileDiff, FilesResponse, ImageInput,
-    PromptRequest, PutSessionMarks, SetModelRequest, UiResponse, UiResponseRequest,
+    ModelsResponse, PromptRequest, PutSessionMarks, SetModelRequest, UiResponse, UiResponseRequest,
     UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
 };
 use perry_protocol::{
@@ -168,6 +168,8 @@ pub(crate) struct Inner {
     servers: Mutex<BTreeMap<ServerId, ServerState>>,
     /// Project reloads: the last ticket that was given and the last that was applied.
     project_tickets: Mutex<HashMap<(ServerId, WorkspaceId), (u64, u64)>>,
+    /// The model lists of the workspaces, and a counter that grows at each invalidation.
+    models: Mutex<(u64, HashMap<(ServerId, WorkspaceId), ModelsResponse>)>,
     subscribers: Mutex<Vec<UnboundedSender<Change>>>,
     /// The watched terminals (see `terminal.rs`).
     terminals: Mutex<HashMap<crate::ids::TerminalKey, crate::terminal::TerminalState>>,
@@ -521,6 +523,7 @@ impl ClientStore {
             http,
             servers: Mutex::new(BTreeMap::new()),
             project_tickets: Mutex::new(HashMap::new()),
+            models: Mutex::new((0, HashMap::new())),
             subscribers: Mutex::new(Vec::new()),
             terminals: Mutex::new(HashMap::new()),
         });
@@ -1233,6 +1236,54 @@ impl ClientStore {
             .await
     }
 
+    /// The model list of a workspace from the cache of this store. `None` when no call has
+    /// filled it. A change of a config file or of a secret drops it.
+    pub fn cached_models(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+    ) -> Option<ModelsResponse> {
+        let models = self.inner.models.lock().unwrap();
+        models.1.get(&(server, workspace)).cloned()
+    }
+
+    /// The model list of a workspace: the cached list, or a call to the server. The server
+    /// asks pi in the runner, so this call can take some seconds. An error is not cached.
+    pub async fn workspace_models(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+    ) -> Result<ModelsResponse> {
+        if let Some(cached) = self.cached_models(server, workspace) {
+            return Ok(cached);
+        }
+        self.refresh_models(server, workspace).await
+    }
+
+    /// Ask the server for the model list of a workspace again and replace the cache. A call
+    /// that an invalidation passed while it ran does not fill the cache.
+    pub async fn refresh_models(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+    ) -> Result<ModelsResponse> {
+        let api = self.inner.require_api(server)?;
+        let generation = self.inner.models.lock().unwrap().0;
+        let response = api.models(workspace).await?;
+        let mut models = self.inner.models.lock().unwrap();
+        if models.0 == generation {
+            models.1.insert((server, workspace), response.clone());
+        }
+        Ok(response)
+    }
+
+    /// Drop the cached model lists of a server (the config or the keys changed).
+    pub fn invalidate_models(&self, server: ServerId) {
+        let mut models = self.inner.models.lock().unwrap();
+        models.0 += 1;
+        models.1.retain(|(s, _), _| *s != server);
+    }
+
     /// Save a config file. The result has the sync state. `Pending` means that the runner does
     /// not have the change yet.
     pub async fn put_config_file(
@@ -1243,7 +1294,9 @@ impl ClientStore {
         content: &str,
     ) -> Result<Synced<ConfigFile>> {
         let api = self.inner.require_api(server)?;
-        api.put_config_file(target, path, content).await
+        let result = api.put_config_file(target, path, content).await;
+        self.invalidate_models(server);
+        result
     }
 
     pub async fn delete_config_file(
@@ -1253,7 +1306,9 @@ impl ClientStore {
         path: &str,
     ) -> Result<SyncState> {
         let api = self.inner.require_api(server)?;
-        api.delete_config_file(target, path).await
+        let result = api.delete_config_file(target, path).await;
+        self.invalidate_models(server);
+        result
     }
 
     /// The names of the secrets of a workspace. There is no call that reads a value.
@@ -1274,7 +1329,9 @@ impl ClientStore {
         value: &str,
     ) -> Result<Synced<SecretInfo>> {
         let api = self.inner.require_api(server)?;
-        api.put_secret(workspace, name, value).await
+        let result = api.put_secret(workspace, name, value).await;
+        self.invalidate_models(server);
+        result
     }
 
     pub async fn delete_secret(
@@ -1284,7 +1341,9 @@ impl ClientStore {
         name: &str,
     ) -> Result<SyncState> {
         let api = self.inner.require_api(server)?;
-        api.delete_secret(workspace, name).await
+        let result = api.delete_secret(workspace, name).await;
+        self.invalidate_models(server);
+        result
     }
 
     /// Sign in to a server with the desktop flow and store the token (design section 6.2).
