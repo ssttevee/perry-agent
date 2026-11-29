@@ -1,6 +1,6 @@
 # WI-062: Prompt images (UI)
 
-- Status: review
+- Status: done
 - Wave: 18
 - Depends on: WI-061, WI-065
 - Path: `ui/perry-ui`, `ui/web`, `ui/desktop`, `ui/fixture`, `crates/perry-client-core` (if needed)
@@ -86,6 +86,22 @@ I do not know if `strata` has vision. Look at the model list in the picker or in
 8. `images.blockImages`: in the workspace pi settings, set `images.blockImages` on (the form key may have another label). Reload the session. The paperclip is grey with a tooltip. A paste shows the error. Turn the setting off again.
 9. A window of 390 px: the chips wrap above the card, and the attach button stays in the footer.
 
+### Orchestrator check (2026-11-29)
+
+Local stack, Chrome, model `strata` (`iq3_s`). The model list has no input types, and pi does not give the images to this model. The model said that it got no image. So the check covers the request and the UI only.
+
+- API: `POST /sessions/{s}/prompt` with `images: [{mime_type, data}]` gives 200. The pi user message has the text block and the image block.
+- Paste: a synthetic `paste` event with a PNG file adds the chip "pasted-1.png" with a preview.
+- Drop: a synthetic `drop` on the canvas adds a chip. 3 more images give 4 chips and the error "A prompt can have 4 images at most." The paperclip goes grey at 4.
+- "x" removes a chip. Enter sends text and 3 images. The chips clear, and the user message shows 3 tiles.
+- A click on a tile opens the large view. A click closes it. A small image shows at its own size (no scale up).
+- Image-only prompt: the send button sends an empty text block and the image.
+- Reload: the tiles come back from the pi history.
+- `images.blockImages: true` in the workspace settings.json, then a reload: a paste shows "Images are blocked in the pi settings (images.blockImages).", and the paperclip shows the same tooltip. I removed the key after the check.
+- 390 px, DPR 3, touch emulation: 3 pasted chips wrap in two lines above the prompt card. The paperclip stays in the footer.
+
+Not checked: the browser file chooser (CDP cannot open it), a real OS drag, a model with vision.
+
 ## Follow-ups
 
 - A web drop captures the focused input only when the reads end (see Review). A fix in `gpui_web` can capture the handler at the drop time, or Perry can add its own drop target for the pane.
@@ -93,3 +109,5 @@ I do not know if `strata` has vision. Look at the model list in the picker or in
 - Show an image of the clipboard that came as a file (Finder copy) and a paste of a URL.
 - A "paste image" menu entry for touch (a phone has no Ctrl+V): the attach button works there.
 - The transcript could show the file name or the size on the large view, and it could use Escape to close it.
+- A dropped file gets the name "pasted-N", because the drop uses the paste path. Keep the file name of a drop.
+- The model list has no input types, so the UI cannot tell the user that the model has no vision. Show a note when the model does not take images.
