@@ -205,7 +205,8 @@ async fn replay_without_a_new_line_in_the_kept_bytes_is_empty_at_the_end() {
     assert!(replay.offset > 0);
     // The kept bytes hold a new line only if the shell printed one at the end.
     if replay.data.is_empty() {
-        assert_eq!(replay.offset, end);
+        // The shell can print its prompt after the test read "END", so the runner can be ahead.
+        assert!(replay.offset >= end, "{} < {end}", replay.offset);
     } else {
         assert_eq!(s.bytes[replay.offset as usize - 1], b'\n');
     }
