@@ -79,4 +79,8 @@ impl perry_ui::Host for WebHost {
     fn local_settings(&self) -> Rc<dyn LocalSettingsBackend> {
         Rc::new(crate::settings::LocalStorageSettings)
     }
+
+    fn now_ms(&self) -> f64 {
+        js_sys_now()
+    }
 }

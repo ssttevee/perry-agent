@@ -3,17 +3,17 @@
 use crate::model::dialog::{self, DialogKind, UiDialog};
 use crate::model::prompt;
 use crate::model::selection::{copy_text, selection_survives};
-use crate::model::snapshot::{session_title, status_label};
-use crate::model::transcript::{MarkdownCache, Transcript, diff};
+use crate::model::snapshot::status_label;
+use crate::model::transcript::{MarkdownCache, Transcript, diff, format_duration};
 use crate::theme::theme;
 use crate::views::modal::modal_with_footer;
 use crate::views::store_model::{ModelEvent, StoreModel};
 use crate::widgets::input::focus_input;
-use crate::widgets::{Kind, SelectionModel, Submitted, TextInput, button};
+use crate::widgets::{Kind, SelectionModel, Submitted, TextInput, button, icon};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FollowMode,
-    FontWeight, IntoElement, ListAlignment, ListState, Render, Subscription, Window, actions, div,
-    list, prelude::*, px,
+    IntoElement, ListAlignment, ListState, Render, SharedString, Subscription, Task, Window,
+    actions, div, list, prelude::*, px,
 };
 use perry_client_core::session::SyncStatus;
 use perry_client_core::{ClientStore, SessionKey, SessionView};
@@ -22,6 +22,12 @@ use std::collections::HashSet;
 
 mod prompt_box;
 mod transcript;
+
+pub use prompt_box::{chip, prompt_card, send_button, stop_button};
+pub use transcript::column;
+
+/// The prompt field grows to this height, then it scrolls.
+pub const PROMPT_MAX_HEIGHT: f32 = 208.;
 
 actions!(perry_session, [CopySelection]);
 
@@ -55,6 +61,10 @@ pub struct SessionPane {
     sending: bool,
     error: Option<String>,
     expanded: HashSet<String>,
+    /// The copy button that shows a check mark now.
+    copied: Option<SharedString>,
+    /// Repaints once a second while the agent runs (the "Working for" timer).
+    ticker: Option<Task<()>>,
     ui: Option<ActiveDialog>,
     _subscriptions: Vec<Subscription>,
 }
@@ -78,9 +88,10 @@ impl SessionPane {
         let input = cx.new(|cx| {
             TextInput::multiline(
                 "Message the agent. Enter sends. Shift+Enter adds a line.",
-                3,
+                2,
                 cx,
             )
+            .with_growth(PROMPT_MAX_HEIGHT, true)
         });
         let selection = cx.new(|_| SelectionModel::default());
         let mut subs = vec![
@@ -113,6 +124,8 @@ impl SessionPane {
             sending: false,
             error: None,
             expanded: HashSet::new(),
+            copied: None,
+            ticker: None,
             ui: None,
             _subscriptions: subs,
         };
@@ -133,9 +146,39 @@ impl SessionPane {
         pane
     }
 
+    /// Put text back into the prompt box and show an error. The draft calls this when the
+    /// session was made but the first prompt failed.
+    pub fn restore_prompt(
+        &mut self,
+        text: &str,
+        error: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.input.update(cx, |i, cx| i.set_text(text, window, cx));
+        self.error = Some(error.to_owned());
+        focus_input(&self.input, window, cx);
+        cx.notify();
+    }
+
     /// The rows that the list shows now.
     pub fn transcript(&self) -> &Transcript {
         &self.transcript
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_prompt_text(&self, cx: &App) -> String {
+        self.input.read(cx).text().to_owned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_expanded(&self, id: &str) -> bool {
+        self.expanded.contains(id)
     }
 
     #[cfg(test)]
@@ -196,6 +239,7 @@ impl SessionPane {
             });
         }
         self.transcript = new;
+        self.sync_ticker(cx);
         cx.notify();
     }
 
@@ -337,33 +381,22 @@ impl SessionPane {
 
     // ---- rendering ----
 
+    /// The strip above the transcript. The shell top bar shows the title, the project and the
+    /// branch, so this strip has only the state, the usage and the actions of the session.
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let snap = &self.model.read(cx).snapshot;
         let session = snap.session(self.key);
-        let title = session.map_or_else(|| "Session".to_owned(), session_title);
-        let context = snap
-            .locate(self.key)
-            .map(|(w, p)| {
-                let server = snap.server(self.key.server).map_or("", |s| s.name.as_str());
-                format!("{server} / {} / {}", w.name, p.name)
-            })
-            .unwrap_or_default();
-        let (mode, archived, status, model, usage) = match session {
+        let (archived, status, usage) = match session {
             Some(s) => (
-                match &s.worktree {
-                    Some(w) => format!("worktree {} (from {})", w.branch, w.base_branch),
-                    None => "main checkout".to_owned(),
-                },
                 s.archived_at.is_some(),
                 Some(s.status),
-                s.model.clone(),
                 format!(
                     "${:.4} · {} in · {} out",
                     s.cost_usd, s.tokens_in, s.tokens_out
                 ),
             ),
-            None => (String::new(), false, None, None, String::new()),
+            None => (false, None, String::new()),
         };
         let sync = self.view(cx).map(|v| v.sync);
         let sync_text = match sync {
@@ -378,60 +411,40 @@ impl SessionPane {
             .map(|s| status_label(&s.status))
             .unwrap_or_default();
         let key = self.key;
+        let action = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px_2()
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .rounded_md()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(t.muted)
+                .hover(|d| d.bg(t.hover))
+                .child(label)
+        };
         div()
             .flex_none()
             .px_4()
-            .py_2()
+            .py_1()
             .flex()
-            .flex_col()
-            .gap_1()
+            .flex_row()
+            .items_center()
+            .gap_3()
             .border_b_1()
             .border_color(t.border)
-            .bg(t.card)
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(16.))
-                            .child(title),
-                    )
-                    .child(
-                        button("rename", "Rename", Kind::Plain, cx).on_click(
-                            cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::Rename(key))),
-                        ),
-                    )
-                    .child(button("model", "Model…", Kind::Plain, cx).on_click(
-                        cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::SetModel(key))),
-                    ))
-                    .child(
-                        button(
-                            "archive",
-                            if archived { "Restore" } else { "Archive" },
-                            Kind::Plain,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| this.archive(!archived, cx))),
-                    ),
-            )
-            .child(
-                div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_row()
                     .flex_wrap()
                     .gap_3()
                     .text_size(px(12.))
                     .text_color(t.muted)
-                    .child(context)
-                    .child(mode)
-                    .child(format!("model: {}", model.as_deref().unwrap_or("default")))
-                    .child(usage)
                     .child(format!(
                         "status: {}",
                         status.map_or("unknown", |s| match s {
@@ -442,10 +455,74 @@ impl SessionPane {
                             SessionStatus::Stopped => "stopped",
                         })
                     ))
+                    .child(usage)
                     .child(sync_text)
                     .child(server_status),
             )
+            .child(
+                action("rename", "Rename")
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::Rename(key)))),
+            )
+            .child(
+                action("archive", if archived { "Restore" } else { "Archive" })
+                    .on_click(cx.listener(move |this, _, _, cx| this.archive(!archived, cx))),
+            )
             .into_any_element()
+    }
+
+    /// "Working for 12s" at the end of the transcript while the agent runs.
+    fn render_working(&self, cx: &App) -> Option<AnyElement> {
+        if !self.transcript.running {
+            return None;
+        }
+        let t = theme(cx);
+        let text = match self.transcript.working_since {
+            Some(since) => {
+                let now = crate::host::now_ms(cx);
+                format!("Working for {}", format_duration(now - since))
+            }
+            None => "Working".to_owned(),
+        };
+        Some(
+            div()
+                .flex_none()
+                .w_full()
+                .px_4()
+                .child(
+                    column()
+                        .py_1()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(12.))
+                        .text_color(t.muted)
+                        .child(icon("clock").text_color(t.muted))
+                        .child(text),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Keep one task that repaints every second while the agent runs.
+    fn sync_ticker(&mut self, cx: &mut Context<Self>) {
+        if !self.transcript.running {
+            self.ticker = None;
+            return;
+        }
+        if self.ticker.is_some() {
+            return;
+        }
+        self.ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     fn render_ui_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -565,6 +642,7 @@ impl Render for SessionPane {
                         .size_full(),
                     ),
             )
+            .children(self.render_working(cx))
             .child(self.render_prompt_box(running, cx))
             .children(self.render_ui_dialog(cx))
     }

@@ -100,6 +100,12 @@ pub struct TextInput {
     /// Enter adds a line (a text editor). Without it, Enter sends `Submitted`.
     enter_newline: bool,
     rows: usize,
+    /// Grow with the text up to this height. The `rows` give the least height.
+    grow_max: Option<Pixels>,
+    /// The text height of the last paint (used when `grow_max` is set).
+    content_height: Pixels,
+    /// No background and no border: a card around the input draws them.
+    chromeless: bool,
 }
 
 struct Layout {
@@ -176,6 +182,14 @@ impl TextInput {
         Self::build(placeholder, true, rows.max(1), cx)
     }
 
+    /// Let the input grow with its text up to `max` pixels (then it scrolls). With
+    /// `chromeless`, the input has no border and no background.
+    pub fn with_growth(mut self, max: f32, chromeless: bool) -> Self {
+        self.grow_max = Some(px(max));
+        self.chromeless = chromeless;
+        self
+    }
+
     /// A multi-line text editor. Enter adds a line. It never sends `Submitted`.
     pub fn editor(placeholder: &str, rows: usize, cx: &mut Context<Self>) -> Self {
         let mut input = Self::build(placeholder, true, rows.max(1), cx);
@@ -201,6 +215,9 @@ impl TextInput {
             marked_range: None,
             layout: None,
             scroll_y: Pixels::ZERO,
+            grow_max: None,
+            content_height: Pixels::ZERO,
+            chromeless: false,
             is_selecting: false,
         }
     }
@@ -905,14 +922,23 @@ impl Element for TextElement {
         });
 
         let text = prepaint.text.clone();
-        self.input.update(cx, |input, _cx| {
+        self.input.update(cx, |input, cx| {
             input.scroll_y = scroll_y;
-            input.layout = Some(Layout {
+            let layout = Layout {
                 lines,
                 line_height,
                 bounds,
                 text,
-            });
+            };
+            if input.grow_max.is_some() {
+                let total = layout.total_height();
+                if (total - input.content_height).abs() > px(0.5) {
+                    input.content_height = total;
+                    // The next frame uses the new height.
+                    cx.notify();
+                }
+            }
+            input.layout = Some(layout);
         });
     }
 }
@@ -945,13 +971,20 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll(cx.listener(Self::on_scroll))
-            .h(px(20. * self.rows as f32 + 18.))
+            .h(match self.grow_max {
+                Some(max) => (self.content_height + px(18.))
+                    .max(px(20. * self.rows as f32 + 18.))
+                    .min(max),
+                None => px(20. * self.rows as f32 + 18.),
+            })
             .w_full()
             .p(px(8.))
-            .bg(theme.bg)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_md()
+            .when(!self.chromeless, |d| {
+                d.bg(theme.bg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded_md()
+            })
             .line_height(px(20.))
             .text_size(px(14.))
             .child(TextElement { input: cx.entity() })
