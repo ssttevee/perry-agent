@@ -1,10 +1,10 @@
 # WI-044: Session state fixes
 
-- Status: todo
+- Status: in-progress
 - Wave: 11
 - Depends on: —
 - Path: `crates/perry-runner`, `crates/perry-git`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/perry-ui`, `ui/fixture`
-- Branch:
+- Branch: ssttevee/session-state-fixes
 
 ## Goal
 
