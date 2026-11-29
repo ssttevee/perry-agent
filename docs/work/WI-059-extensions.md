@@ -1,10 +1,10 @@
 # WI-059: Extensions and dynamic options
 
-- Status: todo
+- Status: in-progress
 - Wave: 17
 - Depends on: WI-057, WI-058, WI-060
 - Path: `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-layers`, `crates/perry-client-core`, `ui/perry-ui`, `ui/fixture`, `docker/runner`
-- Branch: —
+- Branch: ssttevee/dynamic-extension-options
 
 ## Goal
 
