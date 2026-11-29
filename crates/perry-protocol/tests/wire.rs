@@ -102,6 +102,7 @@ fn test_session() -> Session {
         status: SessionStatus::WaitingUi,
         trigger: SessionTrigger::Schedule,
         schedule_run_id: Some(RUN.parse().unwrap()),
+        parent_session_id: None,
         created_by: Some(user()),
         created_at: "2026-11-28T10:00:00Z".into(),
         last_activity_at: None,
@@ -191,6 +192,74 @@ fn enum_wire_names() {
     check(OverlapPolicy::Queue, json!("queue"));
     check(Role::Viewer, json!("viewer"));
     check(SessionTrigger::Manual, json!("manual"));
+    check(SessionTrigger::Delegate, json!("delegate"));
+}
+
+#[test]
+fn session_with_a_parent() {
+    let mut value = test_session();
+    value.trigger = SessionTrigger::Delegate;
+    value.parent_session_id = Some(session());
+    let mut fixture = test_session_json();
+    fixture["trigger"] = json!("delegate");
+    fixture["parent_session_id"] = json!(SESSION);
+    check(value, fixture);
+    // An older server leaves the field out.
+    let parsed: Session = serde_json::from_value(test_session_json()).unwrap();
+    assert_eq!(parsed.parent_session_id, None);
+}
+
+#[test]
+fn list_sessions_query_has_the_delegate_filters() {
+    check(
+        ListSessionsQuery {
+            parent: Some(session()),
+            include_delegates: Some(true),
+            ..Default::default()
+        },
+        json!({"parent": SESSION, "include_delegates": true}),
+    );
+    check(ListSessionsQuery::default(), json!({}));
+}
+
+#[test]
+fn runner_requests_and_responses() {
+    check(
+        RunnerToServer::Request {
+            rid: "r-1".into(),
+            body: RunnerRequest::CreateDelegate {
+                delegate_key: format!("{SESSION}/call-1"),
+                parent_session_id: session(),
+                task: "do it".into(),
+                title: None,
+                model: Some("m".into()),
+            },
+        },
+        json!({"type": "request", "rid": "r-1",
+               "body": {"type": "create_delegate", "delegate_key": format!("{SESSION}/call-1"),
+                        "parent_session_id": SESSION, "task": "do it", "model": "m"}}),
+    );
+    check(
+        ServerToRunner::Response {
+            rid: "r-1".into(),
+            result: RunnerResponse::DelegateCreated {
+                session_id: session(),
+            },
+        },
+        json!({"type": "response", "rid": "r-1",
+               "result": {"type": "delegate_created", "session_id": SESSION}}),
+    );
+    check(
+        ServerToRunner::Response {
+            rid: "r-2".into(),
+            result: RunnerResponse::Error {
+                code: "conflict".into(),
+                message: "the parent is archived".into(),
+            },
+        },
+        json!({"type": "response", "rid": "r-2",
+               "result": {"type": "error", "code": "conflict", "message": "the parent is archived"}}),
+    );
 }
 
 #[test]
@@ -335,6 +404,7 @@ fn server_to_runner_all_variants() {
             pi_session_file: None,
             model: Some("m".into()),
             env: BTreeMap::from([("KEY".to_owned(), "v".to_owned())]),
+            delegate: false,
         },
         json!({"type": "start_session", "id": 1, "session_id": SESSION, "cwd": "/ws/projects/app",
                "model": "m", "env": {"KEY": "v"}}),
@@ -347,9 +417,10 @@ fn server_to_runner_all_variants() {
             pi_session_file: Some("/ws/sessions/a.jsonl".into()),
             model: None,
             env: BTreeMap::new(),
+            delegate: true,
         },
         json!({"type": "start_session", "id": 2, "session_id": SESSION, "cwd": "/x",
-               "pi_session_file": "/ws/sessions/a.jsonl"}),
+               "pi_session_file": "/ws/sessions/a.jsonl", "delegate": true}),
     );
     check(
         ServerToRunner::StopSession {
@@ -721,6 +792,8 @@ fn rest_requests() {
             status: Some(SessionStatus::Idle),
             trigger: None,
             archived: Some(false),
+            parent: None,
+            include_delegates: None,
         },
         json!({"project": PROJECT, "status": "idle", "archived": false}),
     );

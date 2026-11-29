@@ -101,7 +101,10 @@ Server to runner:
 {"type": "write_layers", "id": 8, "files": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}, {"scope": "workspace", "path": "old.md", "content": null}]}
 {"type": "sync_config", "id": 10, "layers": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}], "secrets": {"provider_keys": {"anthropic": "k"}, "git_credentials": [{"host": "github.com", "username": "x-access-token", "password": "t"}]}}
 {"type": "ping", "id": 9}
+{"type": "response", "rid": "r-1", "result": {"type": "delegate_created", "session_id": "…"}}
 ```
+
+`start_session` has an optional `delegate` flag (default `false`). The runner sets `PERRY_DELEGATE_DEPTH=1` for a delegate session, so the delegate has no `delegate` tool.
 
 `remove_session` stops the pi process of a session and drops its buffer. A session that the runner does not know is not an error: the runner answers `ack`. A later `start_session` for the same ID makes a new epoch.
 
@@ -122,7 +125,16 @@ Runner to server:
 {"type": "git_result", "id": 7, "result": {"op": "status", "status": {"branch": "perry/fix", "ahead": 2, "behind": 0, "changed_files": 1}}}
 {"type": "error", "id": 2, "code": "spawn_failed", "message": "no pi"}
 {"type": "pong", "id": 9}
+{"type": "request", "rid": "r-1", "body": {"type": "create_delegate", "delegate_key": "<parent>/<toolCallId>", "parent_session_id": "…", "task": "do it", "title": "T", "model": "m"}}
 ```
+
+### Runner requests
+
+The runner can ask the server for work. A runner request is `request` with a `rid` and a `body`. The server answers with `response` and the same `rid`. `rid` has the prefix `r-`, so it never clashes with the numeric `id` of a server request. The only body today is `create_delegate`. The result is `delegate_created {session_id}` or `error {code, message}`.
+
+- The server handles each request in its own task. It never blocks the reader of the connection.
+- The runner waits 30 s for the response. When the connection drops, all open runner requests fail with `disconnected`.
+- `delegate_key` is unique. A second request with the same key returns the same session and does not start it again.
 
 Response map:
 
