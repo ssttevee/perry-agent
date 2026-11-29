@@ -180,3 +180,26 @@ async fn a_stale_list_and_a_reconnect_keep_the_newer_row() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_list_that_was_made_before_an_event_does_not_remove_the_new_session() {
+    let fake = fake_with_sessions(vec![]).await;
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_connected(&store, server).await;
+    // The next list (after a reconnect) takes its snapshot, which has no session, and waits.
+    let gate = fake.gate_next_list();
+    let connections = fake.total_connections();
+    fake.kick();
+    wait_until("reconnect", || fake.total_connections() > connections).await;
+    // A session is made now (the actor waits for the list, so the answer of the create call is
+    // the first thing that the store sees of it).
+    store
+        .create_session(server, id(2).parse::<ProjectId>().unwrap(), request())
+        .await
+        .unwrap();
+    assert!(status_of(&store, server, 5000).is_some());
+    gate.notify_one();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(status_of(&store, server, 5000).is_some());
+}

@@ -103,6 +103,8 @@ pub struct Shared {
     fail_entries: AtomicBool,
     /// When set, `POST /projects/{p}/sessions` waits for this gate before it answers.
     create_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// When set, `GET /workspaces/{ws}/sessions` takes its snapshot, then waits for this gate.
+    list_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     conns: AtomicUsize,
     total_conns: AtomicUsize,
 }
@@ -158,6 +160,7 @@ impl Fake {
             blocked: AtomicBool::new(false),
             fail_entries: AtomicBool::new(false),
             create_gate: Mutex::new(None),
+            list_gate: Mutex::new(None),
             conns: AtomicUsize::new(0),
             total_conns: AtomicUsize::new(0),
         });
@@ -334,6 +337,14 @@ impl Fake {
         gate
     }
 
+    /// Make the next session list take its snapshot and then wait. Call `notify_one` on the
+    /// gate to send the answer.
+    pub fn gate_next_list(&self) -> Arc<tokio::sync::Notify> {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *self.shared.list_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
     /// Close all WebSocket connections.
     pub fn kick(&self) {
         let _ = self.shared.tx.send(Push::Kick);
@@ -432,6 +443,10 @@ async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Respon
         .filter(|p| p["parent_session_id"].is_null())
         .cloned()
         .collect();
+    let gate = sh.list_gate.lock().unwrap().take();
+    if let Some(gate) = gate {
+        gate.notified().await;
+    }
     list(items)
 }
 

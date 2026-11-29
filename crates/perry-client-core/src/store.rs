@@ -154,6 +154,11 @@ pub(crate) struct ServerState {
     pub projects: Vec<Project>,
     pub sessions: Vec<Session>,
     pub session_marks: HashMap<SessionId, SessionMarks>,
+    /// Counts the accepted session upserts. `touched` has the count of the last upsert of each
+    /// session. A list that was asked for at count `n` must not drop a session that was
+    /// touched after `n` (an event added it while the list was in transit).
+    pub upsert_clock: u64,
+    pub touched: HashMap<SessionId, u64>,
     pub views: HashMap<SessionId, SessionView>,
     pub open: BTreeSet<SessionId>,
     pub ui_requests: HashMap<SessionId, Vec<Value>>,
@@ -325,7 +330,21 @@ impl Inner {
         self.notify(Change::Projects(server));
     }
 
-    pub fn set_sessions(&self, server: ServerId, workspace: WorkspaceId, items: Vec<Session>) {
+    /// The clock to pass to [`Inner::set_sessions`]: read it before the list is requested.
+    pub fn sessions_clock(&self, server: ServerId) -> u64 {
+        self.with(server, |s| s.upsert_clock).unwrap_or(0)
+    }
+
+    /// Replace the sessions of a workspace with a list. `since` is [`Inner::sessions_clock`]
+    /// from before the request: a session that an upsert touched after it stays, even if the
+    /// list does not have it.
+    pub fn set_sessions(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        items: Vec<Session>,
+        since: u64,
+    ) {
         self.with(server, |s| {
             // A row that the store holds with a higher `rev` is newer than the list (an event
             // came while the list was in transit). Keep it. A list that is newer replaces it.
@@ -337,14 +356,34 @@ impl Inner {
                 })
                 .collect();
             // The list does not have delegate sessions. Keep those that a `session_updated`
-            // event or a delegates call gave us, unless the new list has them.
-            s.sessions.retain(|x| {
-                x.workspace_id != workspace
-                    || (x.parent_session_id.is_some() && !items.iter().any(|i| i.id == x.id))
-            });
+            // event or a delegates call gave us, unless the new list has them. Keep the
+            // sessions that an upsert added after the list was requested too.
+            let touched = s.touched.clone();
+            let mut items = items;
+            let kept: Vec<Session> = s
+                .sessions
+                .iter()
+                .filter(|x| {
+                    x.workspace_id == workspace
+                        && !items.iter().any(|i| i.id == x.id)
+                        && (x.parent_session_id.is_some()
+                            || touched.get(&x.id).is_some_and(|t| *t > since))
+                })
+                .cloned()
+                .collect();
+            s.sessions.retain(|x| x.workspace_id != workspace);
+            // The cache has the list and the kept sessions of the workspace, but not the
+            // delegates (they were not there before either).
+            let mut cached = items.clone();
+            cached.extend(
+                kept.iter()
+                    .filter(|x| x.parent_session_id.is_none())
+                    .cloned(),
+            );
+            items.extend(kept);
             warn_cache(
                 "sessions",
-                self.cache.replace_sessions(server, workspace, &items),
+                self.cache.replace_sessions(server, workspace, &cached),
             );
             s.sessions.extend(items);
             // A session that is gone takes its marks with it.
@@ -455,6 +494,9 @@ impl Inner {
                 // newer one into the cache.
                 if accepted {
                     warn_cache("session", self.cache.upsert_session(server, &item));
+                    s.upsert_clock += 1;
+                    let clock = s.upsert_clock;
+                    s.touched.insert(item.id, clock);
                 }
                 accepted
             })
@@ -546,6 +588,8 @@ impl Inner {
                 .map(|m| (m.session_id, m))
                 .collect(),
             sessions: cached.sessions,
+            upsert_clock: 0,
+            touched: HashMap::new(),
             views: HashMap::new(),
             open: BTreeSet::new(),
             ui_requests: HashMap::new(),

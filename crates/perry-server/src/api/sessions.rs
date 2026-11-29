@@ -915,9 +915,7 @@ async fn unarchive(
     st: &AppState,
     row: &db::Session,
 ) -> ApiResult<(db::Session, Option<p::RestoredFrom>)> {
-    if row.archived_at.is_none() {
-        return Ok((row.clone(), None));
-    }
+    // Take the lock first: an archive that runs now must finish before we look at the row.
     let lock = st.parent_lock(&row.id);
     let _guard = lock.lock().await;
     // The row can have changed while we waited for the lock.

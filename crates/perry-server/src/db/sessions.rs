@@ -67,7 +67,7 @@ impl Db {
     /// Keep (or clear) the error of the first step of a create call. A repeated create call
     /// returns it.
     pub async fn set_create_error(&self, id: &str, error: Option<&str>) -> Result<()> {
-        sqlx::query("UPDATE sessions SET create_error = ? WHERE id = ?")
+        sqlx::query("UPDATE sessions SET rev = rev + 1, create_error = ? WHERE id = ?")
             .bind(error)
             .bind(id)
             .execute(&self.pool)

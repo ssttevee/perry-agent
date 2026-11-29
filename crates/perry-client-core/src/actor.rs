@@ -426,8 +426,9 @@ impl Conn<'_> {
     async fn load_workspace(&mut self, id: perry_protocol::WorkspaceId) -> Result<(), Error> {
         let projects = self.api.projects(id).await?;
         self.inner.set_projects(self.server, id, projects);
+        let since = self.inner.sessions_clock(self.server);
         let sessions = self.api.sessions(id).await?;
-        self.inner.set_sessions(self.server, id, sessions);
+        self.inner.set_sessions(self.server, id, sessions, since);
         let marks = self.api.session_marks(id).await?;
         self.inner.set_session_marks(self.server, id, marks);
         Ok(())
