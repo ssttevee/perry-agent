@@ -604,4 +604,56 @@ mod tests {
         std::fs::write(&path, "not json").unwrap();
         assert!(flag_values_of(&path).is_empty());
     }
+
+    /// A layer write during a discovery run makes the start run discovery again.
+    #[tokio::test]
+    async fn a_write_during_the_run_makes_the_start_try_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(pkg.join("bin")).unwrap();
+        std::fs::create_dir_all(pkg.join("schemas")).unwrap();
+        std::fs::write(pkg.join("schemas/settings.schema.json"), "{}").unwrap();
+        std::fs::write(pkg.join("bin/pi"), "#!/bin/sh\n").unwrap();
+        let log = dir.path().join("runs.log");
+        let node = dir.path().join("node");
+        std::fs::write(
+            &node,
+            format!(
+                "#!/bin/sh\necho run >> '{}'\nsleep 0.5\nprintf '%s\\n' '{MARKER}' '{{\"extensions\": [{{\"path\": \"/p\", \"flags\": [{{\"name\": \"plan\", \"type\": \"boolean\"}}]}}], \"packages\": []}}'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = dir.path().join("settings.json");
+        std::fs::write(&settings, r#"{"perryExtensionFlags": {"plan": true}}"#).unwrap();
+        let discovery = Discovery {
+            node_bin: node,
+            script: Some(dir.path().join("introspect.mjs")),
+            pi_bin: pkg.join("bin/pi"),
+            agent_dir: dir.path().join("agent"),
+            bundled: None,
+            timeout: Duration::from_secs(10),
+        };
+        let cache = Arc::new(ExtensionCache::default());
+        let task = {
+            let (cache, discovery, settings, cwd) = (
+                cache.clone(),
+                discovery.clone(),
+                settings.clone(),
+                dir.path().to_path_buf(),
+            );
+            tokio::spawn(async move { args_for_start(&cache, &discovery, &settings, &cwd).await })
+        };
+        while !log.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // A layer write starts now: it clears the cache while the first run goes on.
+        cache.clear();
+        let args = task.await.unwrap().unwrap();
+        assert_eq!(args, [OsString::from("--plan")]);
+        let runs = std::fs::read_to_string(&log).unwrap().lines().count();
+        assert_eq!(runs, 2, "the first answer was not trusted");
+    }
 }

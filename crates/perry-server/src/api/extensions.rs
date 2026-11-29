@@ -37,26 +37,42 @@ pub struct GlobalQuery {
     pub workspace: Option<WorkspaceId>,
 }
 
-/// Remove the user name and the password from a URL: `https://user:token@host/x` becomes
-/// `https://host/x`. Other text stays. A package source can hold a token, and a viewer can read
-/// the answer.
-pub fn scrub_credentials(source: &str) -> String {
-    let Some((scheme, rest)) = source.split_once("://") else {
-        return source.to_owned();
-    };
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    match rest[..authority_end].rfind('@') {
-        Some(at) => format!("{scheme}://{}", &rest[at + 1..]),
-        None => source.to_owned(),
+/// Remove `user:password@` from every URL in a text: `see https://user:token@host/x` becomes
+/// `see https://host/x`. Other text stays. A package source can hold a token, and the text of a
+/// discovery error can repeat the source. A viewer can read the answer.
+pub fn scrub_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        let end = tail
+            .find(|c: char| {
+                matches!(c, '/' | '?' | '#' | '"' | '\'' | '`' | ')') || c.is_whitespace()
+            })
+            .unwrap_or(tail.len());
+        let authority = &tail[..end];
+        match authority.rfind('@') {
+            Some(i) => out.push_str(&authority[i + 1..]),
+            None => out.push_str(authority),
+        }
+        rest = &tail[end..];
     }
+    out.push_str(rest);
+    out
 }
 
 fn scrub(info: &mut ExtensionsInfo) {
     for ext in &mut info.extensions {
+        ext.path = scrub_credentials(&ext.path);
         ext.source = scrub_credentials(&ext.source);
     }
     for PackageInfo { source, .. } in &mut info.packages {
         *source = scrub_credentials(source);
+    }
+    for issue in info.errors.iter_mut().chain(info.warnings.iter_mut()) {
+        issue.path = scrub_credentials(&issue.path);
+        issue.message = scrub_credentials(&issue.message);
     }
 }
 
@@ -80,7 +96,7 @@ async fn discover(
             Ok(Json(ExtensionsInfo {
                 errors: vec![ExtensionIssue {
                     path: String::new(),
-                    message,
+                    message: scrub_credentials(&message),
                 }],
                 ..ExtensionsInfo::default()
             }))
@@ -155,6 +171,13 @@ mod tests {
             "npm:@scope/pkg@1.0.0"
         );
         assert_eq!(scrub_credentials("/ws/local"), "/ws/local");
+        // A URL inside a longer text, and two URLs.
+        assert_eq!(
+            scrub_credentials(
+                "cannot clone 'https://u:tok@github.com/a/b.git' or (ssh://k@host/x) ok"
+            ),
+            "cannot clone 'https://github.com/a/b.git' or (ssh://host/x) ok"
+        );
         assert_eq!(
             scrub_credentials("git@github.com:a/b.git"),
             "git@github.com:a/b.git"

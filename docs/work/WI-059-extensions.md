@@ -52,4 +52,13 @@ Codex (gpt-6.1-terra, design role) made a plan of 10 commits. I followed it.
 
 Risks from the review: a symbolic link in the schema path (resolve real paths), flag injection (grammar and deny list, no shell), discovery runs extension code (limits and process cleanup), a stale discovery result at start (check the generation again), no secret values in the discovery answer.
 
+### Review
+
+Codex (gpt-6.1-terra, review role) reviewed `git diff main...HEAD` and found one P1 and one P2 finding. Both are fixed.
+
+- P1: the server scrubbed `user:password@` only in the package and extension sources. The discovery errors, warnings and paths, and the text of a failed discovery, could repeat a source URL with a token, and a viewer can read them. `scrub_credentials` now works on any text (all URLs in it), and the server applies it to every text field of the answer. Tests: a unit test with URLs in a longer text, and an API test with credentials in the errors, the path and the failure text.
+- P2: the runner cleared the discovery cache only after a layer write. A pi start during the write could read the new flag values and trust an old cached discovery, and pi would get a flag that no extension registers (pi stops with `Unknown option`). The runner now clears the cache before the write too (`write_layers` and `sync_config`), so any run that overlaps a write fails the generation check and tries again. Test: `a_write_during_the_run_makes_the_start_try_again`.
+
+No P3 finding was open. I did not run a second review round.
+
 ## Follow-ups

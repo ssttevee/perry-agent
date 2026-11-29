@@ -289,6 +289,13 @@ async fn a_failed_discovery_is_an_answer_with_the_error_text() {
             .contains("did not end"),
         "{v}"
     );
+    // The text of a failure does not carry a credential either.
+    t.h.runner.fail_next_extensions(RunnerError::Rejected {
+        code: "extensions_failed".to_owned(),
+        message: "cannot install https://u:secret-token@host/x".to_owned(),
+    });
+    let (_, v) = t.h.get(&t.viewer, &path).await;
+    assert!(!v.to_string().contains("secret-token"), "{v}");
     // A runner that is not connected stays an HTTP error.
     t.h.runner.fail_next_extensions(RunnerError::Timeout);
     let (st, _) = t.h.get(&t.viewer, &path).await;

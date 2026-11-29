@@ -345,6 +345,9 @@ impl Core {
                 let core = self.clone();
                 tokio::spawn(async move {
                     let _guard = core.state.layers_lock.lock().await;
+                    // Bump the cache generation before the write too: a pi start that runs
+                    // during the write must not trust a discovery result (WI-059).
+                    core.state.extensions.clear();
                     let root = core.state.config.ws_root.clone();
                     let result =
                         tokio::task::spawn_blocking(move || layer_ops::write_layers(root, files))
@@ -365,6 +368,7 @@ impl Core {
                 let core = self.clone();
                 tokio::spawn(async move {
                     let _guard = core.state.layers_lock.lock().await;
+                    core.state.extensions.clear();
                     let root = core.state.config.ws_root.clone();
                     let result = tokio::task::spawn_blocking(move || {
                         layer_ops::sync_config(root, layers, secrets)
