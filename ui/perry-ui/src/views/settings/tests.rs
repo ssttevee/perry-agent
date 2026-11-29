@@ -1190,6 +1190,21 @@ async fn a_config_save_after_a_change_by_someone_else_shows_the_conflict(cx: &mu
         env.fixture.config_file("workspace", "NEW.md").as_deref(),
         Some("theirs")
     );
+    // Reload turns the editor into the editor of the existing file. The text stays, and the
+    // next save replaces the file.
+    config.update_in(cx, |c, window, cx| c.test_reload(window, cx));
+    wait_for(cx, "the adopted file", |cx| {
+        config.read_with(cx, |c, _| !c.test_conflict() && c.test_server_changed())
+    });
+    assert_eq!(config.read_with(cx, |c, cx| c.test_text(cx)), "mine");
+    config.update_in(cx, |c, window, cx| c.test_save(window, cx));
+    wait_for(cx, "the second save", |cx| {
+        config.read_with(cx, |c, cx| !c.test_busy() && !c.is_dirty(cx))
+    });
+    assert_eq!(
+        env.fixture.config_file("workspace", "NEW.md").as_deref(),
+        Some("mine")
+    );
     env.store.shutdown();
 }
 

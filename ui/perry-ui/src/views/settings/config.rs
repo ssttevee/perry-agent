@@ -123,6 +123,17 @@ impl ConfigView {
     }
 
     fn apply_files(&mut self, files: Vec<ConfigFile>, window: &mut Window, cx: &mut Context<Self>) {
+        // A new file got a 412 and the user pressed Reload: the path exists now. The editor
+        // becomes the editor of that file, and the text of the user stays.
+        let new_path = self.path.read(cx).text().trim().to_owned();
+        let text_now = self.text.read(cx).text().to_owned();
+        if let Some(editor) = &mut self.editor
+            && editor.is_new()
+            && editor.conflict
+            && let Some(file) = files.iter().find(|f| f.path == new_path)
+        {
+            editor.adopt_existing(file, &text_now);
+        }
         if let Some(editor) = &mut self.editor
             && !editor.is_new()
         {

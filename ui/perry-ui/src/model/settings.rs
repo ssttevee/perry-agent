@@ -444,6 +444,9 @@ pub struct Editor {
     pub revision: u64,
     /// The last save got a 412: someone else changed (or created) the file.
     pub conflict: bool,
+    /// A reload found that someone deleted the file. A save creates it again, and only if it
+    /// is still missing.
+    pub recreate: bool,
 }
 
 impl Editor {
@@ -454,6 +457,7 @@ impl Editor {
             server_changed: false,
             revision: 0,
             conflict: false,
+            recreate: false,
         }
     }
 
@@ -472,6 +476,7 @@ impl Editor {
             server_changed: false,
             revision: 0,
             conflict: false,
+            recreate: false,
         }
     }
 
@@ -479,7 +484,7 @@ impl Editor {
     /// (for an older server with no revisions) replace in any case.
     pub fn write_condition(&self) -> perry_client_core::ConfigWrite {
         use perry_client_core::ConfigWrite;
-        if self.is_new() {
+        if self.is_new() || self.recreate {
             ConfigWrite::Create
         } else if self.revision == 0 {
             ConfigWrite::Any
@@ -496,9 +501,17 @@ impl Editor {
     /// A reload shows that someone deleted the open file. A save then writes it again.
     pub fn file_gone(&mut self) {
         if !self.is_new() {
-            self.revision = 0;
+            self.recreate = true;
             self.conflict = false;
         }
+    }
+
+    /// A new file got a 412 and a reload shows that the path exists now: the editor becomes the
+    /// editor of that file. The text of the user stays, and the next save replaces the file.
+    pub fn adopt_existing(&mut self, file: &perry_protocol::ConfigFile, text_now: &str) {
+        self.path = file.path.clone();
+        self.original = Some(String::new());
+        self.take_server(file, text_now);
     }
 
     /// The server version after a conflict (or any reload): take its revision and its content as
@@ -509,6 +522,7 @@ impl Editor {
             return;
         }
         let differs = file.content != text_now;
+        self.recreate = false;
         self.revision = file.revision;
         self.original = Some(file.content.clone());
         self.server_changed = differs;
@@ -536,6 +550,7 @@ impl Editor {
         self.original = Some(saved_text.to_owned());
         self.server_changed = false;
         self.conflict = false;
+        self.recreate = false;
         text_now == saved_text
     }
 
@@ -891,7 +906,17 @@ mod tests {
         assert!(!editor.server_changed && !editor.dirty("", "mine"));
         // The file was deleted: a save writes it again.
         editor.file_gone();
-        assert_eq!(editor.write_condition(), ConfigWrite::Any);
+        assert_eq!(editor.write_condition(), ConfigWrite::Create);
+        // Someone made the file again: the reload takes its revision.
+        editor.take_server(&file("a.md", "back", 9), "mine");
+        assert_eq!(editor.write_condition(), ConfigWrite::Replace(9));
+        // A new file that exists now becomes the editor of that file.
+        let mut new = Editor::new_file();
+        new.mark_conflict();
+        new.adopt_existing(&file("n.md", "theirs", 7), "mine");
+        assert!(!new.is_new() && !new.conflict && new.server_changed);
+        assert_eq!(new.path, "n.md");
+        assert_eq!(new.write_condition(), ConfigWrite::Replace(7));
     }
 
     #[test]

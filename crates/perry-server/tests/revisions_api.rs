@@ -259,28 +259,30 @@ async fn config_file_revisions() {
     // Create only: the first write works, the second gives 412.
     let r = put(vec![("if-none-match", "*".into())], "v1").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert_eq!(r.body["revision"], 1);
+    let r1 = r.body["revision"].as_i64().unwrap();
     let r = put(vec![("if-none-match", "*".into())], "x").await;
     assert_eq!(r.status, StatusCode::PRECONDITION_FAILED);
     assert_eq!(r.body["code"], "precondition_failed");
     // A matching revision works and adds 1. A stale one gives 412 and keeps the content.
-    let r = put(vec![("if-match", "1".into())], "v2").await;
+    let r = put(vec![("if-match", r1.to_string())], "v2").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert_eq!(r.body["revision"], 2);
-    let r = put(vec![("if-match", "1".into())], "v3").await;
+    let r2 = r.body["revision"].as_i64().unwrap();
+    assert!(r2 > r1);
+    let r = put(vec![("if-match", r1.to_string())], "v3").await;
     assert_eq!(r.status, StatusCode::PRECONDITION_FAILED);
     let got = h.get(&owner, &path).await;
     assert_eq!(got.body["content"], "v2");
-    assert_eq!(got.body["revision"], 2);
+    assert_eq!(got.body["revision"], r2);
     // A quoted number is fine. Other text and a mixed header are 400.
-    let r = put(vec![("if-match", "\"2\"".into())], "v3").await;
+    let r = put(vec![("if-match", format!("\"{r2}\""))], "v3").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r3 = r.body["revision"].as_i64().unwrap();
     for bad in ["abc", "-1", "1.5", ""] {
         let r = put(vec![("if-match", bad.into())], "x").await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
     }
     let r = put(
-        vec![("if-match", "3".into()), ("if-none-match", "*".into())],
+        vec![("if-match", r3.to_string()), ("if-none-match", "*".into())],
         "x",
     )
     .await;
@@ -299,12 +301,24 @@ async fn config_file_revisions() {
     assert_eq!(r.status, StatusCode::PRECONDITION_FAILED);
     let r = put(vec![], "unconditional").await;
     assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.body["revision"], 4);
+    let r4 = r.body["revision"].as_i64().unwrap();
+    assert!(r4 > r3);
     // The list shows the revision.
     let list = h
         .get(&owner, &format!("/workspaces/{ws}/config/files"))
         .await;
-    assert_eq!(list.body["items"][0]["revision"], 4);
+    assert_eq!(list.body["items"][0]["revision"], r4);
+
+    // A file that is deleted and made again never gets an old revision back.
+    let del = h.call(&owner, Method::DELETE, &path, &[], None).await;
+    assert_eq!(del.status, StatusCode::NO_CONTENT);
+    let r = put(vec![("if-none-match", "*".into())], "again").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body["revision"].as_i64().unwrap() > r4);
+    for old in [r1, r2, r3, r4] {
+        let r = put(vec![("if-match", old.to_string())], "stale").await;
+        assert_eq!(r.status, StatusCode::PRECONDITION_FAILED, "revision {old}");
+    }
 }
 
 #[tokio::test]
@@ -322,7 +336,7 @@ async fn parallel_config_writes_with_one_revision_have_one_winner() {
             Some(json!({"content": "v1"})),
         )
         .await;
-    assert_eq!(r.body["revision"], 1);
+    let first = r.body["revision"].as_i64().unwrap();
     let mut set = tokio::task::JoinSet::new();
     for i in 0..6 {
         let app = h.app.clone();
@@ -333,7 +347,7 @@ async fn parallel_config_writes_with_one_revision_have_one_winner() {
                 .method(Method::PUT)
                 .uri(format!("/api/v1{path}"))
                 .header("x-test-user", id)
-                .header("if-match", "1")
+                .header("if-match", first.to_string())
                 .header("content-type", "application/json")
                 .body(Body::from(json!({"content": format!("w{i}")}).to_string()))
                 .unwrap();
@@ -349,7 +363,12 @@ async fn parallel_config_writes_with_one_revision_have_one_winner() {
         }
     }
     assert_eq!(ok, 1);
-    assert_eq!(h.get(&owner, &path).await.body["revision"], 2);
+    assert!(
+        h.get(&owner, &path).await.body["revision"]
+            .as_i64()
+            .unwrap()
+            > first
+    );
 }
 
 #[tokio::test]

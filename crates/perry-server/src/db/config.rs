@@ -41,54 +41,73 @@ impl Db {
         updated_by: &str,
         when: Precondition,
     ) -> Result<ConfigFile> {
-        if let Precondition::Revision(revision) = when {
+        // One transaction: the counter update takes the write lock first, so the revisions of
+        // two writers are in the order of the writes.
+        let mut tx = self.pool.begin().await?;
+        let next: i64 = sqlx::query_scalar(
+            "UPDATE revision_counter SET value = value + 1 WHERE id = 1 RETURNING value",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let row = if let Precondition::Revision(revision) = when {
             // One UPDATE decides the condition, so two writers cannot both win.
-            let row = sqlx::query_as(
+            sqlx::query_as(
                 "UPDATE config_files SET content = ?, updated_by = ?, updated_at = ?,
-                                         revision = revision + 1
+                                         revision = ?
                  WHERE scope = ? AND workspace_id IS ? AND path = ? AND revision = ?
                  RETURNING *",
             )
             .bind(content)
             .bind(updated_by)
             .bind(now())
+            .bind(next)
             .bind(scope)
             .bind(workspace_id)
             .bind(path)
             .bind(revision)
-            .fetch_optional(&self.pool)
-            .await?;
-            return row.ok_or(DbError::RevisionMismatch);
+            .fetch_optional(&mut *tx)
+            .await?
+        } else {
+            // The partial unique indexes decide the conflict. The two scopes use different
+            // indexes.
+            let target = match scope {
+                ConfigScope::Global => "(path) WHERE scope = 'global'",
+                ConfigScope::Workspace => "(workspace_id, path) WHERE scope = 'workspace'",
+            };
+            let action = match when {
+                Precondition::Absent => "DO NOTHING",
+                _ => {
+                    "DO UPDATE SET content = excluded.content, updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at, revision = excluded.revision"
+                }
+            };
+            let sql = format!(
+                "INSERT INTO config_files (id, scope, workspace_id, path, content, updated_by,
+                                           updated_at, revision)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT {target} {action}
+                 RETURNING *"
+            );
+            sqlx::query_as(&sql)
+                .bind(new_id())
+                .bind(scope)
+                .bind(workspace_id)
+                .bind(path)
+                .bind(content)
+                .bind(updated_by)
+                .bind(now())
+                .bind(next)
+                .fetch_optional(&mut *tx)
+                .await?
+        };
+        match row {
+            Some(row) => {
+                tx.commit().await?;
+                Ok(row)
+            }
+            // The transaction ends here: the counter value is not used.
+            None => Err(DbError::RevisionMismatch),
         }
-        // The partial unique indexes decide the conflict. The two scopes use different indexes.
-        let target = match scope {
-            ConfigScope::Global => "(path) WHERE scope = 'global'",
-            ConfigScope::Workspace => "(workspace_id, path) WHERE scope = 'workspace'",
-        };
-        let action = match when {
-            Precondition::Absent => "DO NOTHING".to_owned(),
-            _ => "DO UPDATE SET content = excluded.content, updated_by = excluded.updated_by,
-                    updated_at = excluded.updated_at, revision = config_files.revision + 1"
-                .to_owned(),
-        };
-        let sql = format!(
-            "INSERT INTO config_files (id, scope, workspace_id, path, content, updated_by,
-                                       updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT {target} {action}
-             RETURNING *"
-        );
-        let row = sqlx::query_as(&sql)
-            .bind(new_id())
-            .bind(scope)
-            .bind(workspace_id)
-            .bind(path)
-            .bind(content)
-            .bind(updated_by)
-            .bind(now())
-            .fetch_optional(&self.pool)
-            .await?;
-        row.ok_or(DbError::RevisionMismatch)
     }
 
     /// Get one config file.
