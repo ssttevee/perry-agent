@@ -50,6 +50,8 @@ struct State_ {
     pending: HashMap<String, oneshot::Sender<Value>>,
     next: u64,
     prompts: Vec<(String, String)>,
+    /// IDs of projects without a first commit. A worktree session there gets `409`.
+    unborn: HashSet<String>,
     settings: settings::Settings,
 }
 
@@ -152,6 +154,7 @@ impl FixtureServer {
             .route("/api/v1/workspaces/{ws}/projects", get(projects))
             .route("/api/v1/workspaces/{ws}/sessions", get(sessions))
             .route("/api/v1/projects/{p}/sessions", post(create_session))
+            .route("/api/v1/projects/{p}/initial-commit", post(initial_commit))
             .route("/api/v1/sessions/{s}/entries", get(entries))
             .route("/api/v1/sessions/{s}/prompt", post(prompt))
             .route("/api/v1/sessions/{s}/ui-response", post(ui_response))
@@ -180,6 +183,24 @@ impl FixtureServer {
     /// The prompts that the server got: `(session ID, text)`.
     pub fn prompts(&self) -> Vec<(String, String)> {
         self.shared.state.lock().unwrap().prompts.clone()
+    }
+
+    /// Make project number `n` a project without a first commit (or repair it).
+    ///
+    /// A worktree session there answers `409 base_not_commit`.
+    /// `POST /projects/{p}/initial-commit` repairs it.
+    pub fn set_project_unborn(&self, n: u64, unborn: bool) {
+        let mut st = self.shared.state.lock().unwrap();
+        if unborn {
+            st.unborn.insert(id(n));
+        } else {
+            st.unborn.remove(&id(n));
+        }
+    }
+
+    /// True if project number `n` has no first commit.
+    pub fn project_is_unborn(&self, n: u64) -> bool {
+        self.shared.state.lock().unwrap().unborn.contains(&id(n))
     }
 
     /// Change the role of the signed-in user in the fixture workspace: `owner`, `editor`,
@@ -681,6 +702,14 @@ async fn create_session(
         if !st.projects.iter().any(|x| x["id"] == p.as_str()) {
             return not_found();
         }
+        if req["mode"] == "worktree" && st.unborn.contains(&p) {
+            return (
+                StatusCode::CONFLICT,
+                [("content-type", "application/json")],
+                r#"{"code":"base_not_commit","message":"base \"main\" does not name a commit"}"#,
+            )
+                .into_response();
+        }
         st.next += 1;
         let n = st.next;
         let mut session = session_json(
@@ -715,6 +744,16 @@ async fn create_session(
         ));
     }
     axum::Json(session).into_response()
+}
+
+async fn initial_commit(State(sh): St, h: HeaderMap, Path(p): Path<String>) -> Response {
+    auth!(h);
+    let mut st = sh.state.lock().unwrap();
+    if !st.projects.iter().any(|x| x["id"] == p.as_str()) {
+        return not_found();
+    }
+    let created = st.unborn.remove(&p);
+    axum::Json(json!({ "created": created })).into_response()
 }
 
 #[derive(serde::Deserialize)]
