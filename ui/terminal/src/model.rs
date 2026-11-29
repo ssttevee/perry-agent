@@ -387,6 +387,12 @@ impl TerminalModel {
         }
     }
 
+    /// The cursor cell in the viewport, if it is visible.
+    pub fn cursor_cell(&self) -> Option<(u16, u16)> {
+        let (x, y) = (self.term.cursor_x().ok()?, self.term.cursor_y().ok()?);
+        Some((x, y))
+    }
+
     /// The scroll position.
     pub fn scroll(&self) -> Scroll {
         self.term

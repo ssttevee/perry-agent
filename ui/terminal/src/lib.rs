@@ -9,8 +9,12 @@
 mod error;
 mod input;
 mod model;
+mod view;
 
 pub use error::{Error, Result};
 pub use input::{key_from_name, key_input, mods_from};
 pub use model::*;
+pub use view::{
+    Copy, DEFAULT_FONT, DEFAULT_FONT_BYTES, KEY_CONTEXT, Paste, TerminalEvent, TerminalView, bind_keys,
+};
 pub use libghostty_vt::key::{Key, Mods};
