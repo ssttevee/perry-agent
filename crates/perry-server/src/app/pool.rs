@@ -1335,6 +1335,7 @@ impl RunnerClient for RunnerPool {
                     model: request.model,
                     env: request.env,
                     delegate: request.delegate,
+                    fork_from: request.fork_from,
                 },
             )
             .await

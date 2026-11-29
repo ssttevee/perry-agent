@@ -203,7 +203,7 @@ pub struct ListSessionsQuery {
     /// `true` shows archived sessions only. Missing or `false` shows active sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
-    /// Only the delegates of this session.
+    /// Only the children (delegates and side chats) of this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<SessionId>,
     /// `true` also lists delegate sessions. Without it (and without `parent`) they are left out.
@@ -262,6 +262,28 @@ pub struct CreateChatRequest {
     pub thinking: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_request_id: Option<String>,
+}
+
+/// Body of `POST /sessions/{s}/side-chats`: a side chat of a session (design-v3 section 5).
+///
+/// The new session has the project, the `cwd` and the model of its parent. The response is a
+/// [`CreateSessionResponse`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateSideChatRequest {
+    /// First prompt. The server sends it when the side chat starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// A UUID that makes the call idempotent (unique for each user).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
+}
+
+/// Query of `GET /sessions/{s}/children`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListChildrenQuery {
+    /// `true` shows archived children only. Missing or `false` shows active children.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
 }
 
 /// Response of `POST /projects/{p}/sessions` and `POST /workspaces/{ws}/sessions`: the session and the error of the first step.

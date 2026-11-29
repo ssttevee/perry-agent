@@ -86,10 +86,10 @@ workspace_members(workspace_id, user_id, role[owner|editor|viewer], added_by, ad
 projects(id, workspace_id, slug, name, git_url, default_branch, path, created_at, archived_at)
 sessions(id, workspace_id, project_id NULL, pi_session_id, pi_session_file, title, cwd,
          worktree_id NULL, model, status[idle|running|waiting_ui|error|stopped],
-         trigger[manual|schedule|delegate], schedule_run_id NULL, created_by, created_at,
+         trigger[manual|schedule|delegate|side_chat], schedule_run_id NULL, created_by, created_at,
          last_activity_at, archived_at, cost_usd, tokens_in, tokens_out,
          activity_rev, last_prompt_at NULL, last_run_ended_at NULL,
-         parent_session_id NULL, delegate_key NULL UNIQUE, rev)
+         parent_session_id NULL, delegate_key NULL UNIQUE, rev, child_count)
          -- project_id is NULL for a chat (a session without a project, section 11).
 session_marks(user_id, session_id, settled_rev NULL, settled_at NULL, unsettled_at NULL,
               seen_rev NULL, version)              -- per user; cascade on delete
@@ -109,6 +109,8 @@ secrets(id, scope[global|workspace|user], owner_id, name, value_encrypted, updat
 `sessions.rev` is a counter that the server raises in every `UPDATE` of a session row (the SQL of each statement does it, not a trigger, so `RETURNING` shows the new value). `Session.rev` carries it. A client keeps the `Session` with the highest `rev`: an HTTP answer, a `session_updated` event, a list and the cache all pass the same check, and a value with a lower `rev` is dropped. An equal `rev` is the same row state (or an older server that sends no `rev`), so the last one wins. A list never removes a row that a newer event added. This fixes the case where the answer of a create call (older) came after the `running` event (newer). `session_marks.version` works in the same way for the marks of one user: the server raises it in the same transaction as the write, and the client ignores an event or a load answer with a lower `version`. `worktrees.base_commit` is the commit that the session branch started from (section 11). Rows from before migration `0006` have no value.
 
 A delegate session has a `parent_session_id` and the trigger `delegate`. It has the project, the `cwd` and the creator of its parent, and no worktree. `delegate_key` (`<parent_session_id>/<toolCallId>`) makes the creation of a delegate safe to repeat. See `docs/design-v2.md` section 7.
+
+A side chat is a second conversation next to a session. It has a `parent_session_id` and the trigger `side_chat`. It has the project, the `cwd`, the model and the workspace of its parent, and no worktree. Its creator is the user who made it (not the creator of the parent). `child_count` is the number of children (delegates and side chats) of a session that are not archived. Database triggers keep it up to date (migration `0008`) for each path: create, archive, restore, delete of a child, and the delete of a parent. Each change of the count also raises `rev` of the parent, so a client that gets the parent in a later answer keeps the newer count. The server sends `session_updated` for the parent after each change. A delegate or a side chat cannot be a parent.
 
 Pi stores the session content in its own JSONL files. Perry does not copy the content into SQLite. The `sessions` table is an index. Pi does not know about users, so `session_prompts` records who sent each prompt.
 
@@ -224,7 +226,7 @@ Design iteration 2 adds terminals: shells in the runner container. `docs/design-
 ### 9.1 Process model
 
 - The runner starts one `pi --mode rpc` process for each live session.
-- Command line: `pi --mode rpc --session-dir /ws/sessions --approve [--session <file>] [--model <id>]`. Use the flags that pi supports. Check them against `pi --help` for the pinned pi version.
+- Command line: `pi --mode rpc --session-dir /ws/sessions --approve [--session <file> | --session-id <id> [--fork <file>]] [--model <id>]`. Use the flags that pi supports. Check them against `pi --help` for the pinned pi version. `--session` resumes a file. A side chat starts with `--fork <parent file> --session-id <id>`: pi does not allow `--fork` with `--session`, and `--session-id` chooses the id of the new session.
 - Environment: `PI_CODING_AGENT_DIR=/ws/.agent`, plus provider keys from the workspace secrets.
 - Working directory: the project checkout or the session worktree.
 - The runner stops a pi process after an idle timeout (default 30 minutes). A new prompt starts the process again and resumes the session file.
@@ -253,6 +255,15 @@ Design iteration 2 adds terminals: shells in the runner container. `docs/design-
 - The runner follows the first run of each delegate (`agent_start`, `agent_end`, process exit). It keeps the result of the first run. The extension reads it with a long poll.
 - A parent can have 4 open delegates. The runner makes more calls wait.
 - The archive of a parent archives its delegates first (the server marks the parent, then stops the delegates, then removes the worktree).
+
+### 9.2.2 Side chats
+
+- A side chat is a child session that starts as a fork of the pi session of its parent. The server sends `start_session` with `fork_from` (the session file of its parent) and without `pi_session_file`. The pi session id of the side chat is its Perry session id.
+- Before a fork, the runner looks for one file `<timestamp>_<id>.jsonl` in the session directory. If the file exists (an earlier start made it and the server did not get the answer), the runner resumes it with `--session` and does not fork again. More than one file is an error. If the parent file does not exist (the parent has no content yet), the runner starts a new session with `--session-id <id>` and no `--fork`. A `fork_from` outside the session directory is `invalid_input`.
+- The runner reports the new file in `session_started`. The server stores it in `pi_session_file`. Each later start resumes that file with `--session` and never forks. A side chat that has no stored file (a failed first step) forks again through the same lookup.
+- The fork copies the file of the parent at that time. An agent run that is open in the parent can be missing its last entries.
+- A side chat is a normal session after its start (prompts, abort, model, archive). Its pi process has no `delegate` tool (`delegate` is set, depth 1). It does not change the parent.
+- One lock for each session (`parent_lock`) serializes the create of a side chat or a delegate with the archive of the parent. The create reads the parent again under the lock and fails if it is archived. The archive of a parent marks it, then archives and stops all its children (both kinds), then removes its worktree. An archive, a restore or a delete of a child takes the lock of the parent first and then the lock of the child. The restore of a child needs a parent that is not archived (`409`). The delete of a parent removes all its children in the runner before its rows (and, for a chat, before its directory). A failure of the start or of the first steps before the process runs removes the row. A failure of the first prompt keeps the session and returns `prompt_error`.
 
 ### 9.3 Prompts from many users
 
@@ -314,7 +325,7 @@ Verified with pi 1.7.0 (WI-005):
 - A project can have no commit (an old `git init` project, or a clone of an empty remote). To repair it, the client calls `POST /projects/{p}/initial-commit`. The runner makes the same empty first commit as init, and only if HEAD has no commit. The answer is `{created}`: `false` means the project already had a commit. The draft session offers this call after a `base_not_commit` error.
 - A chat is a session without a project (`project_id` is null). `POST /workspaces/{ws}/sessions` makes it (`UseSessions` right, same idempotency and `prompt_error` rules as the project create). The server makes a slug, asks the runner for the empty directory `/ws/chats/<slug>/` (runner request `chat_dir`, operation `create`), stores it as `cwd` and starts pi there. The directory is not a git repository, and a chat has no worktree and no schedule.
   - Rights come from `sessions.workspace_id`: every session endpoint finds the workspace through the session row, never through a project. The Files API and the terminals use the `cwd`. `GET /sessions/{s}/changes` answers `409 not_a_repository` and `worktree-status` answers `null` for a chat; the UI shows only "All files".
-  - Archive keeps the directory (a restore needs it, and it is small). Delete of an archived chat first removes its delegates in the runner (they share the directory), then the directory (`chat_dir` `remove`, by slug), then the rows. If the directory cannot go, the row stays and a second delete tries again. Delete of a delegate never removes the directory.
+  - Archive keeps the directory (a restore needs it, and it is small). Delete of an archived chat first removes its delegates in the runner (they share the directory), then the directory (`chat_dir` `remove`, by slug), then the rows. If the directory cannot go, the row stays and a second delete tries again. Delete of a delegate or a side chat never removes the directory. A side chat of a chat works in the same directory.
   - If the start of pi fails, the server removes the row and the directory.
 - Pi stores the cwd in the session and never changes it. So one worktree belongs to one session.
 - To archive a session, the client calls the API. The runner removes the worktree. It keeps the branch if the branch has commits that are not merged into the base branch. It deletes the branch if the base branch has all its commits.
@@ -418,6 +429,9 @@ POST  /workspaces/{ws}/sessions        {title?, model?, prompt?, thinking?, clie
 GET|PATCH|DELETE /sessions/{s}         PATCH {title?, archived?} → Session + restored_from? (branch|base_commit|base_tip|existing; set when a restore made the worktree again).
                                        Restore errors: 409 worktree_path_exists, 409 base_missing, the usual runner codes.
 GET   /sessions/{s}/delegates          the delegate sessions of a session, oldest first
+GET   /sessions/{s}/children?archived= the delegates and side chats of a session, newest first; View right
+POST  /sessions/{s}/side-chats         {prompt?, client_request_id?} → Session + prompt_error? (201; 200 for a repeat); UseSessions right.
+                                       409 if the parent is archived or is a child itself; 409 for a client_request_id of another session.
 GET   /sessions/{s}/entries?since=     {entries, cursor, epoch?, last_seq?, queue?: {steering, follow_up}}
 POST  /sessions/{s}/prompt             {text, behavior: prompt|steer|follow_up, images?}
 POST  /sessions/{s}/abort
@@ -466,7 +480,7 @@ Runner protocol (server to runner WebSocket, JSON):
 - `git` has the ops `clone`, `init`, `worktree_add` (the result has `base_commit`), `worktree_restore` (the result has `restored_from`), `worktree_remove`, `status`, `initial_commit` and `checkout` (the result has `commit`). Rejection codes that the server maps to 409: `base_not_commit`, `worktree_path_exists`, `base_missing`, `branch_missing`, `dirty_tree`, `branch_in_use`.
 - `fs` has the ops `list`, `read`, `changes` and `diff`. Paths are relative to the session `cwd`. The details are in `docs/design-v2.md` section 8.2.
 - A runner request (`request`) has a runner-made `rid` with the prefix `r-`. The server answers with `response {rid, result}` (server to runner). The only body today is `create_delegate`. The server handles each runner request in its own task. The runner waits 30 s, and an open request fails with `disconnected` when the connection ends.
-- `start_session` has the flag `delegate` for a delegate session.
+- `start_session` has the flag `delegate` for a delegate session or a side chat (the process has no `delegate` tool). It has `fork_from` for the first start of a side chat (section 9.2.2).
 - Each request has an `id`. Each response echoes it.
 - `session_started`, `session_state`, `resync`, `resync_result` and `rpc_result` also carry the `epoch`.
 

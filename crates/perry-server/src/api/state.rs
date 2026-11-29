@@ -315,6 +315,20 @@ impl AppState {
         );
     }
 
+    /// Send `session_updated` for the parent of a child session. The count of the children of
+    /// the parent (`child_count`) and its `rev` change with each create, archive, restore and
+    /// delete of a child. The row is read again, because the database triggers made the change.
+    pub async fn publish_parent_updated(&self, child: &db::Session) {
+        let Some(parent_id) = &child.parent_session_id else {
+            return;
+        };
+        match self.db.get_session(parent_id).await {
+            Ok(Some(parent)) => self.publish_session_updated(&parent).await,
+            Ok(None) => {}
+            Err(err) => tracing::error!(%err, session = %parent_id, "cannot read a parent session"),
+        }
+    }
+
     /// Send `workspace_updated`. Each subscriber gets its own `my_role`.
     pub async fn publish_workspace_updated(&self, row: &db::Workspace) {
         let Ok(workspace_id) = mapping::id::<WorkspaceId>(&row.id) else {

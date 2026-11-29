@@ -189,6 +189,11 @@ impl FixtureServer {
             .route("/api/v1/projects/{p}/sessions", post(create_session))
             .route("/api/v1/projects/{p}/initial-commit", post(initial_commit))
             .route("/api/v1/sessions/{s}/delegates", get(delegates::delegates))
+            .route("/api/v1/sessions/{s}/children", get(children::children))
+            .route(
+                "/api/v1/sessions/{s}/side-chats",
+                post(children::create_side_chat),
+            )
             .route("/api/v1/sessions/{s}/entries", get(entries))
             .route("/api/v1/sessions/{s}/prompt", post(prompt))
             .route("/api/v1/sessions/{s}/prompts", get(session_prompts))
@@ -512,6 +517,7 @@ macro_rules! auth {
     };
 }
 
+mod children;
 mod delegates;
 mod files;
 mod marks;
@@ -891,6 +897,10 @@ async fn update_session(
     axum::Json(req): axum::Json<Value>,
 ) -> Response {
     auth!(h);
+    // A child does not come back while its parent is archived (the rule of the server).
+    if req["archived"] == json!(false) && children::restore_blocked(&sh, &s) {
+        return children::blocked_response();
+    }
     let (updated, restored_from) = {
         let mut st = sh.state.lock().unwrap();
         let restored_from = st.restored_from.clone();
@@ -913,7 +923,21 @@ async fn update_session(
     };
     match updated {
         Some(session) => {
+            let mut session = session;
+            if req["archived"] == json!(true) && session["parent_session_id"].is_null() {
+                // The archive of a parent archives its children, so its count goes to 0.
+                children::archive_children(&sh, &s);
+                children::refresh_parent(&sh, &s);
+                let st = sh.state.lock().unwrap();
+                if let Some(now) = st.sessions.iter().find(|x| x["id"] == s.as_str()) {
+                    session = now.clone();
+                }
+            }
             publish_session(&sh, &session);
+            // A child that is archived or restored changes the count of its parent.
+            if let Some(parent) = session["parent_session_id"].as_str() {
+                children::refresh_parent(&sh, parent);
+            }
             let mut out = session;
             // A restore of a worktree session says where the branch came from.
             if req["archived"] == json!(false)

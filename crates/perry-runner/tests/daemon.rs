@@ -1090,6 +1090,7 @@ async fn a_crashed_session_is_an_error_for_a_later_connection() {
             model: None,
             env: Default::default(),
             delegate: false,
+            fork_from: None,
         },
     )
     .await;
@@ -1488,6 +1489,212 @@ async fn checkout_a_fixed_branch_from_a_bare_origin() {
         })
         .await;
     assert!(matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "invalid_input"));
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+/// A pi program that runs the fake pi and logs each start to `starts.log`.
+fn logging_pi(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = dir.join("logging-pi.sh");
+    let body = format!(
+        "#!/bin/sh\nexport FAKE_PI_LOG='{log}'\nexec '{pi}' \"$@\"\n",
+        log = dir.join("starts.log").display(),
+        pi = fake_pi().display(),
+    );
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+fn pi_starts(dir: &Path) -> Vec<Vec<String>> {
+    std::fs::read_to_string(dir.join("starts.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| {
+            let v: Value = serde_json::from_str(l).unwrap();
+            v["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap().to_owned())
+                .collect()
+        })
+        .collect()
+}
+
+fn has_pair(args: &[String], flag: &str, value: &str) -> bool {
+    args.windows(2).any(|w| w[0] == flag && w[1] == value)
+}
+
+#[tokio::test]
+async fn fork_start_makes_a_new_file_and_resumes_it_later() {
+    let tmp = TempDir::new().unwrap();
+    let pi = logging_pi(tmp.path());
+    let fx = Fixture::with(move |c| c.pi_bin = pi).await;
+    let (client, _rx) = fx.client().await;
+    let cwd = fx.ws().display().to_string();
+
+    // The parent has a file with content.
+    let parent = SessionId::new();
+    let started = client
+        .start_session(
+            parent,
+            StartSession {
+                cwd: cwd.clone(),
+                ..StartSession::default()
+            },
+        )
+        .await
+        .unwrap();
+    let parent_file = started.pi_session_file.unwrap();
+    std::fs::write(&parent_file, "parent-line\n").unwrap();
+
+    // The first start of a side chat forks the file with the Perry session id as the pi id.
+    let child = SessionId::new();
+    let fork = StartSession {
+        cwd: cwd.clone(),
+        fork_from: Some(parent_file.clone()),
+        delegate: true,
+        ..StartSession::default()
+    };
+    let first = client.start_session(child, fork.clone()).await.unwrap();
+    assert_eq!(
+        first.pi_session_id.as_deref(),
+        Some(child.to_string().as_str())
+    );
+    let child_file = first.pi_session_file.clone().unwrap();
+    assert!(
+        child_file.ends_with(&format!("_{child}.jsonl")),
+        "{child_file}"
+    );
+    assert_ne!(child_file, parent_file);
+    assert_eq!(
+        std::fs::read_to_string(&child_file).unwrap(),
+        "parent-line\n"
+    );
+    let starts = pi_starts(tmp.path());
+    assert_eq!(starts.len(), 2);
+    let args = &starts[1];
+    assert!(has_pair(args, "--fork", &parent_file), "{args:?}");
+    assert!(
+        has_pair(args, "--session-id", &child.to_string()),
+        "{args:?}"
+    );
+    assert!(!args.iter().any(|a| a == "--session"), "{args:?}");
+
+    // A start of a session that the runner still knows does not fork again.
+    let again = client.start_session(child, fork.clone()).await.unwrap();
+    assert_eq!(again.pi_session_file.as_deref(), Some(child_file.as_str()));
+    assert_eq!(pi_starts(tmp.path()).len(), 2);
+
+    // The retry after a partial failure: the runner forgot the session (or restarted), but
+    // the file exists. The runner resumes the file and does not fork again.
+    client.remove_session(child).await.unwrap();
+    std::fs::write(&child_file, "parent-line\nchild-line\n").unwrap();
+    let retry = client.start_session(child, fork).await.unwrap();
+    assert_eq!(retry.pi_session_file.as_deref(), Some(child_file.as_str()));
+    let starts = pi_starts(tmp.path());
+    assert_eq!(starts.len(), 3);
+    assert!(
+        has_pair(&starts[2], "--session", &child_file),
+        "{:?}",
+        starts[2]
+    );
+    assert!(!starts[2].iter().any(|a| a == "--fork"), "{:?}", starts[2]);
+    assert_eq!(
+        std::fs::read_to_string(&child_file).unwrap(),
+        "parent-line\nchild-line\n"
+    );
+
+    // The later start with the stored file resumes it.
+    client.remove_session(child).await.unwrap();
+    client
+        .start_session(
+            child,
+            StartSession {
+                cwd,
+                pi_session_file: Some(child_file.clone()),
+                fork_from: Some(parent_file),
+                ..StartSession::default()
+            },
+        )
+        .await
+        .unwrap();
+    let starts = pi_starts(tmp.path());
+    assert!(
+        has_pair(&starts[3], "--session", &child_file),
+        "{:?}",
+        starts[3]
+    );
+    assert!(!starts[3].iter().any(|a| a == "--fork"), "{:?}", starts[3]);
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn fork_start_of_an_empty_parent_starts_a_new_session() {
+    let tmp = TempDir::new().unwrap();
+    let pi = logging_pi(tmp.path());
+    let fx = Fixture::with(move |c| c.pi_bin = pi).await;
+    let (client, _rx) = fx.client().await;
+    let child = SessionId::new();
+    // The parent file does not exist: pi has not written it yet.
+    let missing = fx.ws().join("sessions").join("2026_missing.jsonl");
+    let started = client
+        .start_session(
+            child,
+            StartSession {
+                cwd: fx.ws().display().to_string(),
+                fork_from: Some(missing.display().to_string()),
+                ..StartSession::default()
+            },
+        )
+        .await
+        .unwrap();
+    let file = started.pi_session_file.unwrap();
+    assert!(file.ends_with(&format!("_{child}.jsonl")), "{file}");
+    let starts = pi_starts(tmp.path());
+    assert!(
+        has_pair(&starts[0], "--session-id", &child.to_string()),
+        "{:?}",
+        starts[0]
+    );
+    assert!(!starts[0].iter().any(|a| a == "--fork"), "{:?}", starts[0]);
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn fork_start_rejects_a_parent_file_outside_the_session_dir() {
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    let sessions = fx.ws().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(fx.ws().join("secret.jsonl"), "x").unwrap();
+    std::os::unix::fs::symlink(fx.ws().join("secret.jsonl"), sessions.join("link.jsonl")).unwrap();
+    let outside = [
+        "/etc/passwd".to_owned(),
+        sessions.join("../secret.jsonl").display().to_string(),
+        sessions.join("link.jsonl").display().to_string(),
+    ];
+    for path in outside {
+        let err = client
+            .start_session(
+                SessionId::new(),
+                StartSession {
+                    cwd: fx.ws().display().to_string(),
+                    fork_from: Some(path.clone()),
+                    ..StartSession::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, perry_runner::client::ClientError::Remote { code, .. } if code == "invalid_input"),
+            "{path}: {err:?}"
+        );
+    }
     client.shutdown().await;
     fx.finish().await;
 }

@@ -6,8 +6,8 @@ use super::enums::PromptKind;
 use super::enums::SessionTrigger;
 use super::error::{DbError, Result};
 use super::models::{
-    DelegateFilter, NewDelegateSession, NewSession, Session, SessionFilter, SessionPrompt,
-    UpdateSession,
+    DelegateFilter, NewDelegateSession, NewSession, NewSideChatSession, Session, SessionFilter,
+    SessionPrompt, UpdateSession,
 };
 use super::{Db, new_id, now};
 
@@ -180,6 +180,66 @@ impl Db {
         .bind(&now)
         .bind(&parent.id)
         .bind(&new.delegate_key)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok((session, true))
+    }
+
+    /// Create a side chat of a parent, or find the one that a `client_request_id` made.
+    /// Returns the row and `true` when the row is new.
+    ///
+    /// The parent must exist, must not be archived and must not be a child. A key that exists
+    /// returns its row (the caller checks that it belongs to this parent). The new row has the
+    /// workspace, project, `cwd` and model of the parent, and no worktree.
+    pub async fn create_side_chat_session(
+        &self,
+        new: NewSideChatSession,
+    ) -> Result<(Session, bool)> {
+        let mut tx = self.pool.begin().await?;
+        if let Some(key) = &new.client_request_id {
+            let existing: Option<Session> = sqlx::query_as(
+                "SELECT * FROM sessions WHERE created_by = ? AND client_request_id = ?",
+            )
+            .bind(&new.created_by)
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(row) = existing {
+                return Ok((row, false));
+            }
+        }
+        let parent: Session = sqlx::query_as("SELECT * FROM sessions WHERE id = ?")
+            .bind(&new.parent_session_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(DbError::NotFound)?;
+        if parent.archived_at.is_some() {
+            return Err(DbError::Conflict("the parent session is archived".into()));
+        }
+        if parent.parent_session_id.is_some() {
+            return Err(DbError::Conflict(
+                "a delegate or side chat cannot have a side chat".into(),
+            ));
+        }
+        let now = now();
+        let session = sqlx::query_as(
+            "INSERT INTO sessions (id, workspace_id, project_id, title, cwd, worktree_id, model,
+                                   trigger, created_by, created_at, last_activity_at,
+                                   parent_session_id, client_request_id)
+             VALUES (?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        )
+        .bind(new_id())
+        .bind(&parent.workspace_id)
+        .bind(&parent.project_id)
+        .bind(&parent.cwd)
+        .bind(&parent.model)
+        .bind(SessionTrigger::SideChat)
+        .bind(&new.created_by)
+        .bind(&now)
+        .bind(&now)
+        .bind(&parent.id)
+        .bind(&new.client_request_id)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;

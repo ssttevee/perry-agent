@@ -115,6 +115,7 @@ fn test_session() -> Session {
         rev: 5,
         last_prompt_at: Some("2026-11-28T10:01:00Z".into()),
         last_run_ended_at: None,
+        child_count: 2,
     }
 }
 
@@ -127,7 +128,8 @@ fn test_session_json() -> Value {
            "model": null, "status": "waiting_ui", "trigger": "schedule", "schedule_run_id": RUN,
            "created_by": USER, "created_at": "2026-11-28T10:00:00Z", "last_activity_at": null,
            "archived_at": null, "cost_usd": 0.5, "tokens_in": 10, "tokens_out": 20,
-           "activity_rev": 3, "rev": 5, "last_prompt_at": "2026-11-28T10:01:00Z"})
+           "activity_rev": 3, "rev": 5, "last_prompt_at": "2026-11-28T10:01:00Z",
+           "child_count": 2})
 }
 
 fn test_run() -> ScheduleRun {
@@ -425,6 +427,7 @@ fn server_to_runner_all_variants() {
             model: Some("m".into()),
             env: BTreeMap::from([("KEY".to_owned(), "v".to_owned())]),
             delegate: false,
+            fork_from: None,
         },
         json!({"type": "start_session", "id": 1, "session_id": SESSION, "cwd": "/ws/projects/app",
                "model": "m", "env": {"KEY": "v"}}),
@@ -438,9 +441,24 @@ fn server_to_runner_all_variants() {
             model: None,
             env: BTreeMap::new(),
             delegate: true,
+            fork_from: None,
         },
         json!({"type": "start_session", "id": 2, "session_id": SESSION, "cwd": "/x",
                "pi_session_file": "/ws/sessions/a.jsonl", "delegate": true}),
+    );
+    check(
+        ServerToRunner::StartSession {
+            id: RequestId(3),
+            session_id: session(),
+            cwd: "/x".into(),
+            pi_session_file: None,
+            model: None,
+            env: BTreeMap::new(),
+            delegate: true,
+            fork_from: Some("/ws/sessions/parent.jsonl".into()),
+        },
+        json!({"type": "start_session", "id": 3, "session_id": SESSION, "cwd": "/x",
+               "delegate": true, "fork_from": "/ws/sessions/parent.jsonl"}),
     );
     check(
         ServerToRunner::StopSession {
@@ -1503,6 +1521,34 @@ fn create_chat_request_leaves_out_empty_fields() {
         },
         json!({"title": "t", "prompt": "hi", "client_request_id": "c"}),
     );
+}
+
+#[test]
+fn side_chat_types() {
+    use perry_protocol::rest::{CreateSideChatRequest, ListChildrenQuery};
+    check(CreateSideChatRequest::default(), json!({}));
+    check(
+        CreateSideChatRequest {
+            prompt: Some("why?".into()),
+            client_request_id: Some("c".into()),
+        },
+        json!({"prompt": "why?", "client_request_id": "c"}),
+    );
+    check(ListChildrenQuery::default(), json!({}));
+    check(
+        ListChildrenQuery {
+            archived: Some(true),
+        },
+        json!({"archived": true}),
+    );
+    check(SessionTrigger::SideChat, json!("side_chat"));
+    // A Session without `child_count` (an older server) decodes as 0, and 0 is not sent.
+    let mut fixture = test_session_json();
+    fixture.as_object_mut().unwrap().remove("child_count");
+    let parsed: Session = serde_json::from_value(fixture).unwrap();
+    assert_eq!(parsed.child_count, 0);
+    let out = serde_json::to_value(&parsed).unwrap();
+    assert!(out.get("child_count").is_none());
 }
 
 #[test]

@@ -111,14 +111,14 @@ async fn migrations_0003_and_0004_keep_existing_data() {
     ] {
         sqlx::query(sql).execute(db.pool()).await.unwrap();
     }
-    // Apply all migrations: 0003 to 0009 run, in order.
+    // Apply all migrations: 0003 to 0009 run, in order (0008 too).
     db.migrate().await.unwrap();
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
             .fetch_all(db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 9]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
     let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
         .fetch_one(db.pool())
         .await
@@ -1812,4 +1812,227 @@ async fn migration_0007_makes_project_id_nullable_and_keeps_the_data() {
         .await
         .unwrap();
     assert_eq!(left, vec!["c1", "c2", "c3", "c4"]);
+}
+
+/// Migration 0008 has a lower number than 0009. A database that has 0009 already (a build from
+/// a branch that had it first) must still get 0008: sqlx applies each migration that is not in
+/// its table, whatever the higher versions are. The data from before stays and `child_count`
+/// is made from the rows.
+#[tokio::test]
+async fn migration_0008_applies_after_0009() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("perry.db"), key()).await.unwrap();
+    let mut old = sqlx::migrate!("./migrations");
+    let all = old.migrations.to_vec();
+    assert!(all.iter().any(|m| m.version == 8));
+    old.migrations = std::borrow::Cow::Owned(all.into_iter().filter(|m| m.version != 8).collect());
+    old.run(db.pool()).await.unwrap();
+    let versions: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 9]);
+    for sql in [
+        "INSERT INTO users (id, oidc_issuer, oidc_sub, created_at, last_seen_at) VALUES ('u', 'i', 's', 't', 't')",
+        "INSERT INTO workspaces (id, slug, name, owner_id, created_at) VALUES ('w', 'w', 'W', 'u', 't')",
+        "INSERT INTO projects (id, workspace_id, slug, name, path, created_at) VALUES ('p', 'w', 'p', 'P', '/p', 't')",
+        "INSERT INTO sessions (id, workspace_id, project_id, cwd, created_by, created_at, last_activity_at) VALUES ('s1', 'w', 'p', '/p', 'u', 't', 't')",
+        "INSERT INTO sessions (id, workspace_id, project_id, cwd, created_by, created_at, last_activity_at, trigger, parent_session_id, delegate_key)
+         VALUES ('d1', 'w', 'p', '/p', 'u', 't', 't', 'delegate', 's1', 's1/a')",
+        "INSERT INTO sessions (id, workspace_id, project_id, cwd, created_by, created_at, last_activity_at, trigger, parent_session_id, delegate_key, archived_at)
+         VALUES ('d2', 'w', 'p', '/p', 'u', 't', 't', 'delegate', 's1', 's1/b', 't')",
+        "INSERT INTO session_prompts (id, session_id, user_id, kind, text, sent_at) VALUES ('sp', 's1', 'u', 'prompt', 'hi', 't')",
+    ] {
+        sqlx::query(sql).execute(db.pool()).await.unwrap();
+    }
+    // The trigger value is not allowed before 0008.
+    let side = "INSERT INTO sessions (id, workspace_id, project_id, cwd, created_by, created_at, last_activity_at, trigger, parent_session_id)
+                VALUES (?, 'w', 'p', '/p', 'u', 't', 't', 'side_chat', 's1')";
+    assert!(
+        sqlx::query(side)
+            .bind("x0")
+            .execute(db.pool())
+            .await
+            .is_err()
+    );
+
+    db.migrate().await.unwrap();
+    db.migrate().await.unwrap();
+
+    let versions: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    let counts: Vec<(String, i64)> =
+        sqlx::query_as("SELECT id, child_count FROM sessions ORDER BY id")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    // One active delegate counts. The archived one does not.
+    assert_eq!(
+        counts,
+        vec![("d1".into(), 0), ("d2".into(), 0), ("s1".into(), 1)]
+    );
+    let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(prompts, 1);
+    let fk: Vec<(String,)> = sqlx::query_as("SELECT 'x' FROM pragma_foreign_key_check")
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+    assert!(fk.is_empty());
+    let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(integrity, "ok");
+    // Every connection of the pool takes the new trigger value.
+    let mut conns = Vec::new();
+    for _ in 0..4 {
+        conns.push(db.pool().acquire().await.unwrap());
+    }
+    for (n, conn) in conns.iter_mut().enumerate() {
+        sqlx::query(side)
+            .bind(format!("x{}", n + 1))
+            .execute(&mut **conn)
+            .await
+            .unwrap_or_else(|e| panic!("connection {n}: {e}"));
+    }
+    drop(conns);
+    let count: i64 = sqlx::query_scalar("SELECT child_count FROM sessions WHERE id = 's1'")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 5);
+}
+
+async fn child_count(db: &Db, id: &str) -> (i64, i64) {
+    let s = db.get_session(id).await.unwrap().unwrap();
+    (s.child_count, s.rev)
+}
+
+/// The triggers keep `child_count` for every path: create, archive, restore and delete of a
+/// child, and the delete of a parent with children. Each change raises `rev` of the parent.
+#[tokio::test]
+async fn child_count_follows_the_children_and_raises_the_parent_rev() {
+    let db = db().await;
+    let u = user(&db, "u", false).await;
+    let ws = workspace(&db, "w", &u).await;
+    let p = project(&db, &ws, "p").await;
+    let parent = db.create_session(new_session(&p, &u)).await.unwrap();
+    assert_eq!(child_count(&db, &parent.id).await.0, 0);
+
+    let (delegate, _) = db
+        .create_delegate_session(NewDelegateSession {
+            parent_session_id: parent.id.clone(),
+            delegate_key: format!("{}/a", parent.id),
+            title: None,
+            model: None,
+        })
+        .await
+        .unwrap();
+    let (c1, rev1) = child_count(&db, &parent.id).await;
+    assert_eq!(c1, 1);
+    let (side, created) = db
+        .create_side_chat_session(NewSideChatSession {
+            parent_session_id: parent.id.clone(),
+            created_by: u.id.clone(),
+            client_request_id: Some("req-1".into()),
+        })
+        .await
+        .unwrap();
+    assert!(created);
+    assert_eq!(side.trigger, SessionTrigger::SideChat);
+    assert_eq!(side.parent_session_id.as_deref(), Some(parent.id.as_str()));
+    assert_eq!(side.cwd, parent.cwd);
+    assert_eq!(side.project_id, parent.project_id);
+    assert!(side.worktree_id.is_none());
+    let (c2, rev2) = child_count(&db, &parent.id).await;
+    assert_eq!((c2, rev2 > rev1), (2, true));
+
+    // The same client_request_id returns the same row, and the count stays.
+    let (again, created) = db
+        .create_side_chat_session(NewSideChatSession {
+            parent_session_id: parent.id.clone(),
+            created_by: u.id.clone(),
+            client_request_id: Some("req-1".into()),
+        })
+        .await
+        .unwrap();
+    assert!(!created);
+    assert_eq!(again.id, side.id);
+    assert_eq!(child_count(&db, &parent.id).await.0, 2);
+
+    // Archive, a second archive (no change), restore.
+    db.archive_session(&side.id).await.unwrap();
+    let (c3, rev3) = child_count(&db, &parent.id).await;
+    assert_eq!((c3, rev3 > rev2), (1, true));
+    db.archive_session(&side.id).await.unwrap();
+    assert_eq!(child_count(&db, &parent.id).await, (1, rev3));
+    db.unarchive_session(&side.id).await.unwrap();
+    assert_eq!(child_count(&db, &parent.id).await.0, 2);
+    // A delete of an archived child does not change the count. An active one does.
+    db.archive_session(&side.id).await.unwrap();
+    db.delete_session(&side.id).await.unwrap();
+    assert_eq!(child_count(&db, &parent.id).await.0, 1);
+    db.delete_session(&delegate.id).await.unwrap();
+    assert_eq!(child_count(&db, &parent.id).await.0, 0);
+
+    // A parent and a child cannot have a side chat; an archived parent has none either.
+    let (side2, _) = db
+        .create_side_chat_session(NewSideChatSession {
+            parent_session_id: parent.id.clone(),
+            created_by: u.id.clone(),
+            client_request_id: None,
+        })
+        .await
+        .unwrap();
+    let nested = db
+        .create_side_chat_session(NewSideChatSession {
+            parent_session_id: side2.id.clone(),
+            created_by: u.id.clone(),
+            client_request_id: None,
+        })
+        .await;
+    assert!(matches!(nested, Err(DbError::Conflict(_))));
+    let nested = db
+        .create_delegate_session(NewDelegateSession {
+            parent_session_id: side2.id.clone(),
+            delegate_key: format!("{}/x", side2.id),
+            title: None,
+            model: None,
+        })
+        .await;
+    assert!(matches!(nested, Err(DbError::Conflict(_))));
+    db.archive_session(&parent.id).await.unwrap();
+    let late = db
+        .create_side_chat_session(NewSideChatSession {
+            parent_session_id: parent.id.clone(),
+            created_by: u.id.clone(),
+            client_request_id: None,
+        })
+        .await;
+    assert!(matches!(late, Err(DbError::Conflict(_))));
+    let missing = db
+        .create_side_chat_session(NewSideChatSession {
+            parent_session_id: "nope".into(),
+            created_by: u.id.clone(),
+            client_request_id: None,
+        })
+        .await;
+    assert!(matches!(missing, Err(DbError::NotFound)));
+
+    // The delete of a parent removes its children, and the database stays sound.
+    db.delete_session(&parent.id).await.unwrap();
+    assert!(db.get_session(&side2.id).await.unwrap().is_none());
+    let fk: Vec<(String,)> = sqlx::query_as("SELECT 'x' FROM pragma_foreign_key_check")
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+    assert!(fk.is_empty());
 }

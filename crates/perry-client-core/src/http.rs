@@ -4,12 +4,13 @@ use crate::error::{Error, Result};
 use crate::settings::{ConfigTarget, ConfigWrite, SyncState, Synced, encode_path};
 use perry_protocol::rest::{
     AddMemberRequest, ApiError, ChangesResponse, CreateChatRequest, CreateProjectRequest,
-    CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse, CreateTerminalRequest,
-    Empty, EntriesQuery, EntriesResponse, FileContent, FileDiff, FilePathQuery, FilesQuery,
-    FilesResponse, InitialCommitResponse, List, MeResponse, ModelsResponse, PromptRequest,
-    PutConfigFileRequest, PutSecretRequest, PutSessionMarks, RunScheduleResponse,
-    SessionPromptItem, SetModelRequest, UiResponseRequest, UpdateMemberRequest,
-    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest, VersionResponse,
+    CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse, CreateSideChatRequest,
+    CreateTerminalRequest, Empty, EntriesQuery, EntriesResponse, FileContent, FileDiff,
+    FilePathQuery, FilesQuery, FilesResponse, InitialCommitResponse, List, ListChildrenQuery,
+    MeResponse, ModelsResponse, PromptRequest, PutConfigFileRequest, PutSecretRequest,
+    PutSessionMarks, RunScheduleResponse, SessionPromptItem, SetModelRequest, UiResponseRequest,
+    UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
+    VersionResponse,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, Schedule, ScheduleId, ScheduleRun, SecretInfo, Session,
@@ -181,6 +182,29 @@ impl Api {
     pub async fn delegates(&self, session: SessionId) -> Result<Vec<Session>> {
         let path = format!("/sessions/{session}/delegates");
         Ok(self.get::<List<Session>>(&path).await?.items)
+    }
+
+    /// The children (delegates and side chats) of a session, newest first
+    /// (`GET /sessions/{s}/children`). `archived: true` lists the archived children.
+    pub async fn children(
+        &self,
+        session: SessionId,
+        archived: Option<bool>,
+    ) -> Result<Vec<Session>> {
+        let rb = self
+            .request(Method::GET, &format!("/sessions/{session}/children"))
+            .query(&ListChildrenQuery { archived });
+        Ok(self.send::<List<Session>>(rb).await?.items)
+    }
+
+    /// Make a side chat of a session (`POST /sessions/{s}/side-chats`).
+    pub async fn create_side_chat(
+        &self,
+        session: SessionId,
+        request: &CreateSideChatRequest,
+    ) -> Result<CreateSessionResponse> {
+        self.post(&format!("/sessions/{session}/side-chats"), request)
+            .await
     }
 
     /// The prompts of a session with the name of each sender (`GET /sessions/{s}/prompts`),

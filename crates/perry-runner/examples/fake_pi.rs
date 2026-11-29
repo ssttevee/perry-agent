@@ -19,6 +19,10 @@
 //! - `FAKE_PI_MODELS_FAIL=1`: `get_available_models` fails.
 //! - `FAKE_PI_MODELS_EXIT=1`: the process exits on `get_available_models`.
 //!
+//! Session flags: `--session <file>` resumes a file. `--session-id <id>` uses the file
+//! `<session-dir>/*_<id>.jsonl`, or makes it. `--fork <file>` with `--session-id` copies the
+//! file into the new session file. `--fork` with `--session` is an error (exit code 2).
+//!
 //! - `FAKE_PI_LOG`: append one JSON line with the start arguments to this file.
 //! - `FAKE_PI_IGNORE_EOF=1`: keep running after stdin closes (only SIGTERM stops it).
 
@@ -55,9 +59,38 @@ fn main() {
     };
     let session_dir = arg("--session-dir").unwrap_or_else(|| ".".into());
     let model = arg("--model");
-    let session_file = arg("--session")
+    let fork = arg("--fork");
+    let session_id = arg("--session-id");
+    if fork.is_some() && arg("--session").is_some() {
+        eprintln!("--fork cannot be combined with --session");
+        std::process::exit(2);
+    }
+    let mut session_file = arg("--session")
         .unwrap_or_else(|| format!("{session_dir}/fake-{}.jsonl", std::process::id()));
     let no_session = args.iter().any(|a| a == "--no-session");
+    if let Some(id) = session_id.as_deref().filter(|_| arg("--session").is_none()) {
+        // Like pi: `--session-id` finds the file of that id, or makes it (a fork copies its
+        // source into it).
+        let suffix = format!("_{id}.jsonl");
+        let found = std::fs::read_dir(&session_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.to_string_lossy().ends_with(&suffix));
+        session_file = match (found, &fork) {
+            (Some(path), _) => path.display().to_string(),
+            (None, Some(source)) => {
+                let target = format!("{session_dir}/20260101T000000_{id}.jsonl");
+                std::fs::copy(source, &target).unwrap_or_else(|e| {
+                    eprintln!("cannot fork {source}: {e}");
+                    std::process::exit(2);
+                });
+                target
+            }
+            (None, None) => format!("{session_dir}/20260101T000000_{id}.jsonl"),
+        };
+    }
     if !no_session && !std::path::Path::new(&session_file).exists() {
         std::fs::write(&session_file, "").unwrap();
     }
@@ -154,7 +187,7 @@ fn main() {
                         true,
                         json!({
                             "sessionFile": session_file,
-                            "sessionId": "fake",
+                            "sessionId": session_id.as_deref().unwrap_or("fake"),
                             "cwd": cwd,
                             "model": model.as_ref().map(|m| json!({"id": m})),
                             "isStreaming": run.is_some(),

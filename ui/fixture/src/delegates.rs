@@ -33,7 +33,7 @@ pub(crate) async fn delegates(State(sh): St, h: HeaderMap, Path(s): Path<String>
         .unwrap()
         .sessions
         .iter()
-        .filter(|x| x["parent_session_id"] == s.as_str())
+        .filter(|x| x["parent_session_id"] == s.as_str() && x["trigger"] == "delegate")
         .cloned()
         .collect();
     list(items)
@@ -69,6 +69,7 @@ pub(crate) async fn run_tool_call(sh: &Arc<Shared>, parent: &str, task: &str) {
     };
     let child_id = child["id"].as_str().unwrap().to_owned();
     publish_session(sh, &child);
+    super::children::refresh_parent(sh, parent);
 
     let args = json!({"task": task, "title": "Fixture delegate"});
     emit(

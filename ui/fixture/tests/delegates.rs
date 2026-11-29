@@ -95,3 +95,143 @@ async fn a_delegate_prompt_makes_a_tool_call_and_a_child_session() {
     .await;
     assert_eq!(entries["entries"].as_array().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn a_side_chat_forks_the_transcript_and_the_children_list_has_both_kinds() {
+    let server = FixtureServer::start("fx", 0).await;
+    let parent = FixtureServer::session_id(10);
+    let ws = FixtureServer::session_id(1);
+    let before = http(
+        &server,
+        "GET",
+        &format!("/api/v1/sessions/{parent}/entries"),
+        None,
+    )
+    .await;
+    let parent_entries = before["entries"].as_array().unwrap().len();
+    assert!(parent_entries > 0, "the fixture parent has a transcript");
+
+    // A side chat starts with a copy of the transcript. It is a child, not a top-level session.
+    let side = http(
+        &server,
+        "POST",
+        &format!("/api/v1/sessions/{parent}/side-chats"),
+        Some(json!({"client_request_id": "r1"})),
+    )
+    .await;
+    assert_eq!(side["trigger"], "side_chat");
+    assert_eq!(side["parent_session_id"], json!(parent));
+    assert!(side["worktree"].is_null());
+    let side_id = side["id"].as_str().unwrap().to_owned();
+    let copy = http(
+        &server,
+        "GET",
+        &format!("/api/v1/sessions/{side_id}/entries"),
+        None,
+    )
+    .await;
+    assert_eq!(copy["entries"], before["entries"]);
+    // A repeat with the same id returns the same side chat.
+    let again = http(
+        &server,
+        "POST",
+        &format!("/api/v1/sessions/{parent}/side-chats"),
+        Some(json!({"client_request_id": "r1"})),
+    )
+    .await;
+    assert_eq!(again["id"], side["id"]);
+    // A side chat has no side chat.
+    let nested = http(
+        &server,
+        "POST",
+        &format!("/api/v1/sessions/{side_id}/side-chats"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(nested["code"], "conflict", "{nested}");
+
+    // The parent counts it. The delegates list does not have it. The children list does.
+    let p = http(
+        &server,
+        "GET",
+        &format!("/api/v1/workspaces/{ws}/sessions"),
+        None,
+    )
+    .await;
+    let parent_row = p["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == json!(parent))
+        .unwrap();
+    assert_eq!(parent_row["child_count"], 1);
+    assert_eq!(p["items"].as_array().unwrap().len(), 3);
+    let d = http(
+        &server,
+        "GET",
+        &format!("/api/v1/sessions/{parent}/delegates"),
+        None,
+    )
+    .await;
+    assert_eq!(d["items"].as_array().unwrap().len(), 0);
+    let c = http(
+        &server,
+        "GET",
+        &format!("/api/v1/sessions/{parent}/children"),
+        None,
+    )
+    .await;
+    assert_eq!(c["items"].as_array().unwrap().len(), 1);
+
+    // Archive of the side chat lowers the count. The parent archive cascades. A child does not
+    // come back under an archived parent.
+    http(
+        &server,
+        "PATCH",
+        &format!("/api/v1/sessions/{side_id}"),
+        Some(json!({"archived": true})),
+    )
+    .await;
+    let c = http(
+        &server,
+        "GET",
+        &format!("/api/v1/sessions/{parent}/children?archived=true"),
+        None,
+    )
+    .await;
+    assert_eq!(c["items"].as_array().unwrap().len(), 1);
+    http(
+        &server,
+        "PATCH",
+        &format!("/api/v1/sessions/{side_id}"),
+        Some(json!({"archived": false})),
+    )
+    .await;
+    http(
+        &server,
+        "PATCH",
+        &format!("/api/v1/sessions/{parent}"),
+        Some(json!({"archived": true})),
+    )
+    .await;
+    let blocked = http(
+        &server,
+        "PATCH",
+        &format!("/api/v1/sessions/{side_id}"),
+        Some(json!({"archived": false})),
+    )
+    .await;
+    assert_eq!(blocked["code"], "conflict", "{blocked}");
+    let c = http(
+        &server,
+        "GET",
+        &format!("/api/v1/sessions/{parent}/children?archived=true"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        c["items"].as_array().unwrap().len(),
+        1,
+        "the cascade archived it"
+    );
+}

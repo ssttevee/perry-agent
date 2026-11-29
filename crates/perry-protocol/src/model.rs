@@ -35,6 +35,8 @@ pub enum SessionTrigger {
     Schedule,
     /// A child session that a `delegate` tool call made (design-v2 section 7).
     Delegate,
+    /// A child session that a user made next to a session (design-v3 section 5).
+    SideChat,
 }
 
 /// Where a new session runs (design section 11).
@@ -203,7 +205,7 @@ pub struct Session {
     pub status: SessionStatus,
     pub trigger: SessionTrigger,
     pub schedule_run_id: Option<ScheduleRunId>,
-    /// The parent of a delegate session. `None` for all other sessions.
+    /// The parent of a delegate or side chat session. `None` for all other sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<SessionId>,
     pub created_by: Option<UserId>,
@@ -226,6 +228,9 @@ pub struct Session {
     /// The time of the last run end (`agent_end`) or change to `error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run_ended_at: Option<Timestamp>,
+    /// The number of children (delegates and side chats) that are not archived. 0 when missing.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub child_count: u64,
 }
 
 /// The settle and seen state of one session for one user.

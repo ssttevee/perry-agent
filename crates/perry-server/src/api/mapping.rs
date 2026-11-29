@@ -31,7 +31,7 @@ enum_map!(
     status, status_to_db, d::SessionStatus, p::SessionStatus,
     [Idle <=> Idle, Running <=> Running, WaitingUi <=> WaitingUi, Error <=> Error, Stopped <=> Stopped]
 );
-enum_map!(trigger, trigger_to_db, d::SessionTrigger, p::SessionTrigger, [Manual <=> Manual, Schedule <=> Schedule, Delegate <=> Delegate]);
+enum_map!(trigger, trigger_to_db, d::SessionTrigger, p::SessionTrigger, [Manual <=> Manual, Schedule <=> Schedule, Delegate <=> Delegate, SideChat <=> SideChat]);
 enum_map!(prompt_kind, prompt_kind_to_db, d::PromptKind, p::PromptBehavior, [Prompt <=> Prompt, Steer <=> Steer, FollowUp <=> FollowUp]);
 enum_map!(
     worktree_mode, worktree_mode_to_db, d::WorktreeMode, p::WorktreeMode,
@@ -143,6 +143,7 @@ pub fn session(row: &d::Session, worktree_row: Option<&d::Worktree>) -> ApiResul
         rev: row.rev.max(0) as u64,
         last_prompt_at: row.last_prompt_at.clone(),
         last_run_ended_at: row.last_run_ended_at.clone(),
+        child_count: u64::try_from(row.child_count).unwrap_or(0),
     })
 }
 

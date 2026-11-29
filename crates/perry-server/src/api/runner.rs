@@ -50,6 +50,9 @@ pub struct StartSession {
     pub env: BTreeMap<String, String>,
     /// The session is a delegate: the pi process gets no `delegate` tool.
     pub delegate: bool,
+    /// Fork the new session from this pi session file (a side chat). See
+    /// `perry_protocol::runner::ServerToRunner::StartSession::fork_from`.
+    pub fork_from: Option<String>,
 }
 
 /// The answer to `start_session`.
