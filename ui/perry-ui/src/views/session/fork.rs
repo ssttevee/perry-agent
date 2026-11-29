@@ -17,11 +17,15 @@ impl SessionPane {
     /// is not a read-only view (a side chat and a delegate have a parent, so the server refuses
     /// them too).
     pub(super) fn can_fork(&self, cx: &App) -> bool {
+        let snapshot = &self.model.read(cx).snapshot;
+        // A viewer cannot use sessions. When the client does not know the role (no workspace
+        // yet), the buttons stay and the server answers 403 if needed.
+        let viewer = snapshot
+            .locate(self.key)
+            .is_some_and(|(ws, _)| ws.my_role == Some(perry_protocol::Role::Viewer));
         !self.read_only
-            && self
-                .model
-                .read(cx)
-                .snapshot
+            && !viewer
+            && snapshot
                 .session(self.key)
                 .is_some_and(|s| s.archived_at.is_none() && s.parent_session_id.is_none())
     }
@@ -107,5 +111,34 @@ impl SessionPane {
             entry_id,
             edit,
         });
+    }
+}
+
+impl SessionPane {
+    /// A click on a message row pins its action row (copy, fork). A touch screen has no hover,
+    /// so a tap is the only way to see the row. A mouse click pins it too: this is harmless, and
+    /// it keeps one rule for touch, phone width and a pen. Hover still works.
+    pub(super) fn tap_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.row_tapped = true;
+        if self.active_row != Some(ix) {
+            self.active_row = Some(ix);
+            cx.notify();
+        }
+    }
+
+    /// A click that no row handled (it came to the list from empty space) unpins the row. The row
+    /// handler runs first (a click goes from the inner element to the outer one).
+    pub(super) fn tap_empty_area(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.row_tapped) {
+            return;
+        }
+        if self.active_row.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_active_row(&self) -> Option<usize> {
+        self.active_row
     }
 }

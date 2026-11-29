@@ -87,7 +87,7 @@ pub async fn fork(
         .create_session(NewSession {
             workspace_id: source.workspace_id.clone(),
             project_id: source.project_id.clone(),
-            title: fork_title(source.title.as_deref()),
+            title: unique_title(&st, &source, fork_title(source.title.as_deref())).await?,
             cwd: place.cwd().to_owned(),
             worktree_id: match &place {
                 Place::Worktree(parts) => Some(parts.1.id.clone()),
@@ -293,6 +293,38 @@ fn fork_title(source: Option<&str>) -> Option<String> {
     })
 }
 
+/// Make the title different from the titles of the other sessions of the workspace: a second
+/// fork of "X" is "Fork of X (2)", a third one "Fork of X (3)". A missing title stays missing.
+async fn unique_title(
+    st: &AppState,
+    source: &db::Session,
+    title: Option<String>,
+) -> ApiResult<Option<String>> {
+    let Some(base) = title else { return Ok(None) };
+    let rows = st
+        .db
+        .list_sessions(db::SessionFilter {
+            delegates: db::DelegateFilter::Exclude,
+            workspace_id: Some(source.workspace_id.clone()),
+            archived: Some(false),
+            ..Default::default()
+        })
+        .await?;
+    let taken: std::collections::HashSet<&str> =
+        rows.iter().filter_map(|r| r.title.as_deref()).collect();
+    Ok(Some(next_free(&base, &taken)))
+}
+
+fn next_free(base: &str, taken: &std::collections::HashSet<&str>) -> String {
+    if !taken.contains(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{base} ({n})"))
+        .find(|t| !taken.contains(t.as_str()))
+        .expect("an unbounded range has a free number")
+}
+
 /// Map the error of a fork request. These codes have a meaning for the client.
 fn fork_err(err: RunnerError) -> ApiErr {
     match err {
@@ -317,6 +349,16 @@ fn fork_err(err: RunnerError) -> ApiErr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_title_gets_a_number() {
+        let none = std::collections::HashSet::new();
+        assert_eq!(next_free("Fork of X", &none), "Fork of X");
+        let one: std::collections::HashSet<&str> = ["Fork of X"].into();
+        assert_eq!(next_free("Fork of X", &one), "Fork of X (2)");
+        let two: std::collections::HashSet<&str> = ["Fork of X", "Fork of X (2)"].into();
+        assert_eq!(next_free("Fork of X", &two), "Fork of X (3)");
+    }
 
     #[test]
     fn the_title_of_a_fork() {

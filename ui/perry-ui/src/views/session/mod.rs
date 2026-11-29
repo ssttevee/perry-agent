@@ -113,6 +113,10 @@ pub struct SessionPane {
     prompts_asked_for: Option<usize>,
     /// The number of user messages for which the pane asked for entry ids (WI-064).
     ids_asked_for: Option<usize>,
+    /// The row whose action row a tap pinned (WI-064). A touch screen has no hover.
+    active_row: Option<usize>,
+    /// A row handled the click that is now bubbling, so the list must not clear `active_row`.
+    row_tapped: bool,
     /// The number of the newest request. An answer of an older request is dropped.
     prompts_request: u64,
     /// The user message count of the request that runs now, if any.
@@ -245,6 +249,8 @@ impl SessionPane {
             prompts: Vec::new(),
             prompts_asked_for: None,
             ids_asked_for: None,
+            active_row: None,
+            row_tapped: false,
             prompts_request: 0,
             prompts_inflight: None,
             row_senders: Default::default(),
@@ -408,6 +414,10 @@ impl SessionPane {
         let new = Transcript::build_with(&view, &mut self.md_cache);
         let d = diff(&self.transcript.rows, &new.rows);
         if !d.is_empty() {
+            // The index of a pinned row is wrong after a change at or before it.
+            if self.active_row.is_some_and(|ix| d.start <= ix) {
+                self.active_row = None;
+            }
             self.list_state
                 .splice(d.start..d.start + d.removed, d.inserted);
         }
@@ -1079,6 +1089,10 @@ impl Render for SessionPane {
                     .flex_1()
                     .w_full()
                     .min_h_0()
+                    .id("transcript-area")
+                    .debug_selector(|| "transcript-area".to_owned())
+                    // A tap outside the rows unpins the action row.
+                    .on_click(cx.listener(|this, _, _, cx| this.tap_empty_area(cx)))
                     .child(
                         list(
                             self.list_state.clone(),

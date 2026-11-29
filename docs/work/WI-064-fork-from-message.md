@@ -114,6 +114,25 @@ The check used the local stack with `strata`, through the API and in Chrome.
 - Bug: at 390 px with touch, a tap on a message does not show the action row, so a phone cannot fork or copy. This went back to the WI-064 child.
 - Not checked: the old runner (501) and the viewer 403. Server tests cover them.
 
+### Touch actions (branch `ssttevee/wi-064-touch-actions`)
+
+The live check found that a tap does not show the hover row on a phone.
+
+What I found in gpui_web and GPUI (Zed revision 11e4141d):
+
+- `gpui_web` reads `pointer_type` of each pointer event. For `"touch"` it sends `PlatformInput::Touch` (Started, Ended, Cancelled) and never a mouse event, so the browser has no hover for it.
+- GPUI recognizes a tap from the touch events and gives it to `on_click` handlers (the sidebar button tap in WI-055 works this way). `ClickEvent::Touch` exists in the type but nothing builds it, so a handler cannot tell a tap from a mouse click by the event. `Window::last_input_was_touch()` exists, but a synthesized mouse event can reset it.
+- Decision: do not detect touch. Any click on a message row pins its action row. On a desktop this is harmless (hover still works, and a click keeps the row until another click). This is one rule for touch, phone width and a pen.
+
+What I did:
+
+- `SessionPane::active_row` (the pinned row). The row div of a user or assistant message has an `on_click` (`tap_row`). The transcript area has an `on_click` (`tap_empty_area`) that unpins when no row handled the click (a click goes from the inner element to the outer one; `row_tapped` marks that a row handled it). A change of the rows at or before the pinned row unpins it. No `stop_propagation` is used, so the selection handlers of the list still run.
+- `hover_row` is `visible` when pinned, else it keeps `invisible` with `group_hover(visible)` (no `display` change).
+- Viewers: `can_fork` is false when the workspace `my_role` is viewer (the client knows it from the workspace). When the role is not known the buttons stay and the server answers 403. An instance admin who is a viewer member loses the buttons (the pane does not know the admin flag).
+- Fork titles: the server gives a repeated title a number ("Fork of X (2)", "Fork of X (3)"), based on the titles of the open top-level sessions of the workspace. The fixture keeps "Fork of X".
+- Tests: GPUI (`fork_tests.rs`): pin, move and unpin at 390 and 1400 px, a tap on a fork button still forks, a viewer has no fork buttons. Server: numbered titles.
+- Not verified: a real touch screen. The GPUI tests use mouse clicks. The orchestrator checks at 390 px with touch emulation (DPR 3), also a tap on empty space, a tap on the copy button, and text selection by long press or drag.
+
 ## Follow-ups
 
 - Idempotency: a `client_request_id` for the fork would let a client retry after a lost answer (the text is not stored; it could be read again from the entry).

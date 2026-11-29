@@ -16,7 +16,15 @@ struct Setup {
 }
 
 fn start(cx: &mut TestAppContext, width: f32) -> (Setup, &mut VisualTestContext) {
-    let rig = Rig::start(cx, |_| {});
+    start_with(cx, width, |_| {})
+}
+
+fn start_with(
+    cx: &mut TestAppContext,
+    width: f32,
+    setup: impl FnOnce(&perry_fixture::FixtureServer),
+) -> (Setup, &mut VisualTestContext) {
+    let rig = Rig::start(cx, setup);
     let (app, cx) = rig.app(cx);
     cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(900.)));
     wait_for(cx, "the sessions", |cx| {
@@ -263,4 +271,105 @@ fn the_error_text_names_the_cause() {
     assert!(fork_error_text(&api("runner_outdated")).contains("too old"));
     assert!(fork_error_text(&api("conflict")).contains("the server text"));
     assert!(fork_error_text(&Error::Network("down".into())).contains("down"));
+}
+
+fn active(s: &Setup, cx: &mut VisualTestContext) -> Option<usize> {
+    pane(s, cx).read_with(cx, |p, _| p.test_active_row())
+}
+
+/// Put a tall window and wait until both rows are on screen.
+fn show_both_rows(s: &Setup, cx: &mut VisualTestContext, width: f32) {
+    cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(3000.)));
+    wait_for(cx, "two rows with entry ids", |cx| {
+        rows(s, cx).len() == 2
+            && rows(s, cx).iter().any(|r| {
+                matches!(
+                    r,
+                    Row::User {
+                        entry_id: Some(_),
+                        ..
+                    }
+                )
+            })
+            && cx.debug_bounds("row-0").is_some()
+            && cx.debug_bounds("row-1").is_some()
+    });
+    // The pointer is away from the rows: no hover.
+    cx.simulate_mouse_move(
+        gpui::point(gpui::px(1.), gpui::px(1.)),
+        None,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_tap_pins_the_action_row_and_a_tap_elsewhere_moves_or_hides_it(cx: &mut TestAppContext) {
+    for width in [390., 1400.] {
+        let (s, cx) = start(cx, width);
+        show_both_rows(&s, cx, width);
+        assert_eq!(active(&s, cx), None);
+        assert!(
+            cx.debug_bounds("fork-here-0").is_none(),
+            "{width}: hidden at first"
+        );
+        // A tap on the user message shows its row, with the fork actions.
+        click(cx, "row-0");
+        assert_eq!(active(&s, cx), Some(0), "{width}");
+        wait_for(cx, "the pinned row", |cx| {
+            cx.debug_bounds("fork-here-0").is_some() && cx.debug_bounds("fork-edit-0").is_some()
+        });
+        assert!(cx.debug_bounds("copy-user-0").is_some());
+        // The row stays after the pointer leaves.
+        cx.simulate_mouse_move(
+            gpui::point(gpui::px(1.), gpui::px(1.)),
+            None,
+            Modifiers::none(),
+        );
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("fork-here-0").is_some(), "{width}: stays");
+        // A tap on the reply moves the row to it.
+        click(cx, "row-1");
+        assert_eq!(active(&s, cx), Some(1), "{width}");
+        wait_for(cx, "the reply row", |cx| {
+            cx.debug_bounds("copy-reply-1").is_some() && cx.debug_bounds("fork-here-0").is_none()
+        });
+        // A tap on empty space hides it.
+        let area = cx
+            .debug_bounds("transcript-area")
+            .expect("the transcript area");
+        let empty = gpui::point(area.left() + gpui::px(5.), area.bottom() - gpui::px(5.));
+        cx.simulate_click(empty, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(active(&s, cx), None, "{width}: empty area");
+        wait_for(cx, "no row", |cx| cx.debug_bounds("copy-reply-1").is_none());
+    }
+}
+
+#[gpui::test]
+async fn a_tap_on_a_fork_button_still_forks(cx: &mut TestAppContext) {
+    let (s, cx) = start(cx, 390.);
+    show_both_rows(&s, cx, 390.);
+    click(cx, "row-0");
+    wait_for(cx, "the pinned row", |cx| {
+        cx.debug_bounds("fork-edit-0").is_some()
+    });
+    click(cx, "fork-edit-0");
+    wait_for(cx, "the new session", |cx| selected(&s, cx) != Some(s.key));
+    wait_for(cx, "the text", |cx| {
+        pane(&s, cx).read_with(cx, |p, cx| p.test_prompt_text(cx))
+            == "The build fails. Please look."
+    });
+}
+
+#[gpui::test]
+async fn a_viewer_sees_no_fork_actions(cx: &mut TestAppContext) {
+    let (s, cx) = start_with(cx, 1400., |f| f.set_role(Some("viewer")));
+    show_both_rows(&s, cx, 1400.);
+    click(cx, "row-0");
+    wait_for(cx, "the pinned row", |cx| {
+        cx.debug_bounds("copy-user-0").is_some()
+    });
+    assert!(cx.debug_bounds("fork-here-0").is_none());
+    assert!(cx.debug_bounds("fork-edit-0").is_none());
 }
