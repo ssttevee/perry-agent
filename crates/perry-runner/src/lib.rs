@@ -33,6 +33,6 @@ pub use daemon::{Daemon, DaemonConfig};
 pub use error::{Error, Gap, Result};
 pub use pi::{PiBackend, PiSession};
 pub use supervisor::{
-    Observer, SESSION_RELOADED_EVENT, SESSION_STOPPED_EVENT, SessionStatus, SessionSupervisor,
-    StopReason, SupervisorConfig,
+    Observer, ResponseFuture, SESSION_RELOADED_EVENT, SESSION_STOPPED_EVENT, SessionStatus,
+    SessionSupervisor, StopReason, SupervisorConfig,
 };

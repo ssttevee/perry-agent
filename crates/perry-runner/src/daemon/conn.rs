@@ -265,9 +265,11 @@ struct StartParams {
 /// The pi commands that answer only when they end, and that can take a long time.
 const SLOW_RPCS: [&str; 2] = ["compact", "bash"];
 
-fn is_slow_rpc(msg: &ServerToRunner) -> bool {
-    matches!(msg, ServerToRunner::Rpc { command, .. }
-        if command.get("type").and_then(Value::as_str).is_some_and(|t| SLOW_RPCS.contains(&t)))
+fn is_slow_rpc(command: &Value) -> bool {
+    command
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| SLOW_RPCS.contains(&t))
 }
 
 fn session_of(msg: &ServerToRunner) -> Option<SessionId> {
@@ -557,17 +559,69 @@ impl Core {
                     tracing::debug!("dropping a queued request of a replaced connection");
                     continue;
                 }
-                if is_slow_rpc(&msg) {
+                if matches!(&msg, ServerToRunner::Rpc { command, .. } if is_slow_rpc(command)) {
+                    let ServerToRunner::Rpc {
+                        id,
+                        session_id,
+                        command,
+                    } = msg
+                    else {
+                        continue;
+                    };
                     // A long command (a compaction, a user bash) must not block the worker:
-                    // `abort` and `abort_bash` of the same session come after it.
-                    let core = self.clone();
-                    tokio::spawn(async move { core.handle_session_msg(msg).await });
+                    // `abort` and `abort_bash` of the same session come after it. The command
+                    // is counted as in flight and sent before the next request runs.
+                    self.start_slow_rpc(id, session_id, command).await;
                     continue;
                 }
                 self.handle_session_msg(msg).await;
             }
         });
         tx
+    }
+
+    /// Start a slow pi command and answer in a task. The supervisor counts the command as in
+    /// flight before this returns, so a later `reload` or idle stop sees it. The command goes
+    /// to pi in the task, so a later request of the same session can pass it only after the
+    /// task has the process.
+    async fn start_slow_rpc(
+        self: &Arc<Self>,
+        id: RequestId,
+        session_id: SessionId,
+        command: Value,
+    ) {
+        let key = session_id.to_string();
+        let mark = self.state.supervisor.watermark_with_queue(&key).ok();
+        let pending = self.state.supervisor.send_deferred(&key, command).await;
+        let response = match pending {
+            Ok(response) => response,
+            Err(e) => {
+                self.reply(id, Err(OpError::from(e))).await;
+                return;
+            }
+        };
+        // Poll once here: the first poll writes the command to pi. So the command reaches pi
+        // before the next request of this session, an `abort_bash` for example.
+        let mut response = response;
+        let first =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(response.as_mut().poll(cx))).await;
+        let core = self.clone();
+        tokio::spawn(async move {
+            let r = match first {
+                std::task::Poll::Ready(r) => r,
+                std::task::Poll::Pending => response.await,
+            }
+            .map(|response| RunnerToServer::RpcResult {
+                id,
+                session_id,
+                response,
+                epoch: mark.as_ref().map(|(e, _, _)| e.clone()),
+                last_seq: mark.as_ref().map(|(_, s, _)| *s),
+                queue: None,
+            })
+            .map_err(OpError::from);
+            core.reply(id, r).await;
+        });
     }
 
     /// Start a forwarder for a session unless a live one exists.

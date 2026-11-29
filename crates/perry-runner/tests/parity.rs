@@ -419,3 +419,29 @@ async fn a_long_bash_does_not_block_abort_bash() {
     client.shutdown().await;
     fx.finish().await;
 }
+
+#[tokio::test]
+async fn a_running_bash_blocks_reload_and_abort_bash_reaches_it() {
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    let sid = start(&client, &fx.ws(), &[]).await;
+    let bash = {
+        let client = client.clone();
+        tokio::spawn(async move {
+            client
+                .rpc(sid, json!({"type": "bash", "command": "hang"}))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // The bash command counts as in flight: the process is not idle.
+    assert_eq!(remote_code(client.reload_session(sid).await), "busy");
+    client
+        .rpc(sid, json!({"type": "abort_bash"}))
+        .await
+        .unwrap();
+    assert_eq!(bash.await.unwrap().unwrap()["data"]["cancelled"], true);
+    client.reload_session(sid).await.unwrap();
+    client.shutdown().await;
+    fx.finish().await;
+}

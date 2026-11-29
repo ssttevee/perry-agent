@@ -555,6 +555,16 @@ impl RunnerClient {
         session_id: SessionId,
         command: Value,
     ) -> Result<(Value, Watermark), ClientError> {
+        // A compaction and a user bash command answer only when they end.
+        let slow = matches!(
+            command.get("type").and_then(Value::as_str),
+            Some("compact" | "bash")
+        );
+        let timeout = if slow {
+            SLOW_REQUEST_TIMEOUT.max(self.config.request_timeout)
+        } else {
+            self.config.request_timeout
+        };
         let r = self
             .request(
                 |id| ServerToRunner::Rpc {
@@ -562,7 +572,7 @@ impl RunnerClient {
                     session_id,
                     command,
                 },
-                self.config.request_timeout,
+                timeout,
                 None,
             )
             .await?;
@@ -1196,6 +1206,9 @@ struct Conn<'a> {
 }
 
 /// The most control events that the client keeps for a slow reader.
+/// How long the client waits for a compaction or a user bash command.
+const SLOW_REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 const BACKLOG_LIMIT: usize = 4096;
 
 impl Conn<'_> {
