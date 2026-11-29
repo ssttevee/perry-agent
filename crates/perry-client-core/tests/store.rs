@@ -1199,7 +1199,7 @@ async fn children_of_both_kinds_stay_out_of_the_lists_and_load_by_kind() {
 
 #[tokio::test]
 async fn merge_back_and_cancel_update_the_parent_with_its_pending_merge() {
-    let mut parent_json = session_json(10, 0, 0, "idle", "2026-03-01T00:00:00Z");
+    let mut parent_json = session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z");
     parent_json["rev"] = json!(3);
     let fake = fake_with_sessions(vec![parent_json]).await;
     let (store, _, _) = new_store();
