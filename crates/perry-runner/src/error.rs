@@ -40,6 +40,8 @@ pub enum Error {
     NotRunning(String),
     #[error("session `{0}` is not known")]
     UnknownSession(String),
+    #[error("session `{0}` is busy")]
+    Busy(String),
     #[error("session `{0}` already exists")]
     SessionExists(String),
     #[error("extension UI request `{0}` is not pending")]

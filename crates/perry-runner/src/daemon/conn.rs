@@ -269,6 +269,7 @@ fn session_of(msg: &ServerToRunner) -> Option<SessionId> {
         | ServerToRunner::Rpc { session_id, .. }
         | ServerToRunner::UiResponse { session_id, .. }
         | ServerToRunner::RemoveSession { session_id, .. }
+        | ServerToRunner::ReloadSession { session_id, .. }
         | ServerToRunner::Resync { session_id, .. } => Some(*session_id),
         _ => None,
     }
@@ -340,6 +341,7 @@ impl Core {
                             .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())))
                             .map(|()| RunnerToServer::Ack { id });
                     core.state.models.clear();
+                    core.state.commands.clear();
                     core.reply(id, result).await;
                 });
             }
@@ -359,6 +361,7 @@ impl Core {
                     .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())))
                     .map(|()| RunnerToServer::Ack { id });
                     core.state.models.clear();
+                    core.state.commands.clear();
                     core.reply(id, result).await;
                 });
             }
@@ -389,6 +392,31 @@ impl Core {
                         .await
                         .map(|models| RunnerToServer::ModelsResult { id, models })
                         .map_err(|e| OpError::new("models_failed", e.to_string()));
+                    core.reply(id, result).await;
+                });
+            }
+            ServerToRunner::Commands { id, cwd } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let config = &core.state.config;
+                    let result = crate::slash_commands::cached(
+                        &core.state.commands,
+                        &config.pi_bin,
+                        &config.agent_dir(),
+                        std::path::Path::new(&cwd),
+                    )
+                    .await
+                    .map(|commands| RunnerToServer::CommandsResult { id, commands })
+                    .map_err(|e| OpError::new("commands_failed", e.to_string()));
+                    core.reply(id, result).await;
+                });
+            }
+            ServerToRunner::ReadExport { id, session_id } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let result = super::export_ops::read(&core.state.config.ws_root, session_id)
+                        .await
+                        .map(|html| RunnerToServer::ExportResult { id, html });
                     core.reply(id, result).await;
                 });
             }
@@ -579,6 +607,16 @@ impl Core {
                     .map_err(OpError::from);
                 self.reply(id, r).await;
             }
+            ServerToRunner::ReloadSession { id, session_id } => {
+                let r = self
+                    .state
+                    .supervisor
+                    .reload(&session_id.to_string())
+                    .await
+                    .map(|()| RunnerToServer::Ack { id })
+                    .map_err(OpError::from);
+                self.reply(id, r).await;
+            }
             ServerToRunner::Rpc {
                 id,
                 session_id,
@@ -698,6 +736,7 @@ impl Core {
         } = params;
         let key = session_id.to_string();
         let config = &self.state.config;
+        super::export_ops::ensure_dir(&config.ws_root).await;
         let session_env = build_session_env(config, env);
         let session_dir = config.session_dir();
         let mut session_file = pi_session_file.map(PathBuf::from);

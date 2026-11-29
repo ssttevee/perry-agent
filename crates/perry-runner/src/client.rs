@@ -895,6 +895,54 @@ impl RunnerClient {
         }
     }
 
+    /// List the slash commands of pi in `cwd`.
+    pub async fn commands(
+        &self,
+        cwd: String,
+    ) -> Result<Vec<perry_protocol::SlashCommand>, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::Commands { id, cwd },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::CommandsResult { commands, .. } => Ok(commands),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Read the HTML export of a session.
+    pub async fn read_export(&self, session_id: SessionId) -> Result<String, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::ReadExport { id, session_id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::ExportResult { html, .. } => Ok(html),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Restart the idle pi process of a session on the same session file.
+    pub async fn reload_session(&self, session_id: SessionId) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::ReloadSession { id, session_id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::Ack { .. } => Ok(()),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// Write layer files and build the agent dir again.
     pub async fn write_layers(&self, files: Vec<LayerFile>) -> Result<(), ClientError> {
         let r = self
@@ -1455,6 +1503,8 @@ impl Conn<'_> {
             | RunnerToServer::RpcResult { id, .. }
             | RunnerToServer::GitResult { id, .. }
             | RunnerToServer::ModelsResult { id, .. }
+            | RunnerToServer::CommandsResult { id, .. }
+            | RunnerToServer::ExportResult { id, .. }
             | RunnerToServer::FsResult { id, .. } => {
                 // Rebuild the message for the waiting caller.
                 let msg = serde_json::from_str::<RunnerToServer>(text).expect("parsed above");

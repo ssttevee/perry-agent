@@ -26,6 +26,10 @@ pub type Observer = Arc<dyn Fn(&str, &Value) + Send + Sync>;
 /// It has a `reason` field: `idle`, `requested` or `exited`.
 pub const SESSION_STOPPED_EVENT: &str = "perry_session_stopped";
 
+/// Type of the synthetic event that the supervisor adds after `reload`: a new process runs on
+/// the same session file.
+pub const SESSION_RELOADED_EVENT: &str = "perry_session_reloaded";
+
 /// Why a process stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -355,9 +359,15 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             let shared = entry.shared.clone();
             let exited = exited.clone();
             let stop_reason = stop_reason.clone();
+            let session = session.clone();
             tokio::spawn(async move {
                 while let Some(event) = events.recv().await {
+                    let settled =
+                        event.get("type").and_then(Value::as_str) == Some("agent_settled");
                     shared.lock().expect("shared lock").publish(event);
+                    if settled {
+                        spawn_stats(session.clone(), shared.clone());
+                    }
                 }
                 let reason = stop_reason
                     .lock()
@@ -454,6 +464,42 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             record_session_file(&entry.shared, &entry.config, &state);
         }
         Ok(response)
+    }
+
+    /// Restart the idle process of a session on the same session file, so that pi reads the
+    /// layers, the packages and the extensions again.
+    ///
+    /// The check and the restart happen under the lock of the process, so no command can start
+    /// between them. A session whose process is not running has nothing to reload: the next
+    /// command starts a fresh process. The answer is [`Error::Busy`] while the agent runs, while
+    /// a command is in flight (for example a compaction) or while a dialog waits for an answer.
+    pub async fn reload(&self, id: &str) -> Result<()> {
+        let entry = self.entry(id)?;
+        let mut slot = entry.live.lock().await;
+        if slot
+            .as_ref()
+            .is_none_or(|live| live.exited.load(Ordering::Acquire))
+        {
+            return Ok(());
+        }
+        {
+            let shared = entry.shared.lock().expect("shared lock");
+            if shared.busy || shared.inflight > 0 || shared.waiting_ui() {
+                return Err(Error::Busy(entry.id.clone()));
+            }
+        }
+        self.stop_locked(&mut slot, StopReason::Requested).await;
+        if entry.removed.load(Ordering::Acquire) {
+            return Err(Error::UnknownSession(entry.id.clone()));
+        }
+        tracing::info!(session = %entry.id, "reloading the agent process");
+        self.start_live(&entry, &mut slot).await?;
+        entry
+            .shared
+            .lock()
+            .expect("shared lock")
+            .publish(json!({"type": SESSION_RELOADED_EVENT}));
+        Ok(())
     }
 
     /// Send the answer to a dialog request. The first answer wins. Later
@@ -692,6 +738,26 @@ async fn idle_monitor<B: AgentBackend>(inner: Weak<Inner<B>>, interval: Duration
         let Some(inner) = inner.upgrade() else { break };
         SessionSupervisor { inner }.idle_sweep().await;
     }
+}
+
+/// Ask pi for the stats after a settled turn and publish them as a `stats` event. A failure is
+/// not an error: the client keeps the old stats.
+fn spawn_stats<S: AgentSession>(session: Arc<S>, shared: Arc<Mutex<Shared>>) {
+    tokio::spawn(async move {
+        let response = match session.send(json!({"type": "get_session_stats"})).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::debug!(error = %e, "get_session_stats failed");
+                return;
+            }
+        };
+        if response.get("success").and_then(Value::as_bool) != Some(true) {
+            return;
+        }
+        if let Some(event) = response.get("data").and_then(crate::stats::stats_event) {
+            shared.lock().expect("shared lock").publish(event);
+        }
+    });
 }
 
 fn record_session_file(shared: &Mutex<Shared>, config: &Mutex<SessionConfig>, response: &Value) {
