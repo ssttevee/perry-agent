@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
-use perry_protocol::runner::{GitOp, GitResult, LayerFile, RunnerSecrets};
+use perry_protocol::runner::{FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerSecrets};
 use perry_protocol::{SessionId, SessionStatus, WorkspaceId};
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -182,6 +182,20 @@ pub trait RunnerClient: Send + Sync + 'static {
     }
 
     async fn git(&self, workspace: WorkspaceId, op: GitOp) -> Result<GitResult, RunnerError>;
+
+    /// Run a file system operation in the directory `cwd` of a session (design-v2 section
+    /// 8.2). The runner needs no pi process. The default body fails, so an adapter without
+    /// this method still builds.
+    async fn fs(
+        &self,
+        _workspace: WorkspaceId,
+        _cwd: String,
+        _op: FsOp,
+    ) -> Result<FsResult, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot read files".to_owned(),
+        ))
+    }
 
     /// Write config layer files to the runner of the workspace. The runner builds the agent
     /// dir again (design section 10). A file with `content: None` is deleted.

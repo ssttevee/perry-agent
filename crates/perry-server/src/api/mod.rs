@@ -21,6 +21,7 @@ mod config;
 mod error;
 mod extract;
 pub mod fake;
+mod files;
 mod hub;
 pub(crate) mod mapping;
 mod meta;
@@ -118,6 +119,10 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{s}/abort", post(sessions::abort))
         .route("/sessions/{s}/model", post(sessions::set_model))
         .route("/sessions/{s}/ui-response", post(sessions::ui_response))
+        .route("/sessions/{s}/files", get(files::list))
+        .route("/sessions/{s}/files/content", get(files::content))
+        .route("/sessions/{s}/changes", get(files::changes))
+        .route("/sessions/{s}/changes/diff", get(files::diff))
         .route(
             "/workspaces/{ws}/schedules",
             get(schedules::list).post(schedules::create),

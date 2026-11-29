@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
-use perry_protocol::runner::{GitOp, GitResult, LayerFile, RunnerSecrets};
+use perry_protocol::runner::{FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerSecrets};
 use perry_protocol::{SessionId, WorkspaceId};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -50,6 +50,11 @@ pub enum Call {
         workspace: WorkspaceId,
         op: GitOp,
     },
+    Fs {
+        workspace: WorkspaceId,
+        cwd: String,
+        op: FsOp,
+    },
     WriteLayers {
         workspace: WorkspaceId,
         files: Vec<LayerFile>,
@@ -71,6 +76,8 @@ struct Inner {
     rpc_replies: HashMap<String, Value>,
     fail_ui: Option<RunnerError>,
     fail_git: Option<RunnerError>,
+    fail_fs: Option<RunnerError>,
+    fs_reply: Option<FsResult>,
     initial_commit_exists: bool,
     fail_start: Option<RunnerError>,
     fail_stop: Option<RunnerError>,
@@ -160,6 +167,16 @@ impl FakeRunner {
     /// Make the next git call fail.
     pub fn fail_next_git(&self, error: RunnerError) {
         self.lock().fail_git = Some(error);
+    }
+
+    /// Make the next `fs` call fail.
+    pub fn fail_next_fs(&self, error: RunnerError) {
+        self.lock().fail_fs = Some(error);
+    }
+
+    /// Set the answer of the next `fs` calls. The default answer is an empty one for the op.
+    pub fn set_fs_reply(&self, reply: FsResult) {
+        self.lock().fs_reply = Some(reply);
     }
 
     /// Make `InitialCommit` report that the project already has a commit.
@@ -340,6 +357,48 @@ impl RunnerClient for FakeRunner {
                     ahead: 0,
                     behind: 0,
                     changed_files: 0,
+                },
+            },
+        })
+    }
+
+    async fn fs(
+        &self,
+        workspace: WorkspaceId,
+        cwd: String,
+        op: FsOp,
+    ) -> Result<FsResult, RunnerError> {
+        self.record(Call::Fs {
+            workspace,
+            cwd,
+            op: op.clone(),
+        })?;
+        if let Some(err) = self.lock().fail_fs.take() {
+            return Err(err);
+        }
+        if let Some(reply) = self.lock().fs_reply.clone() {
+            return Ok(reply);
+        }
+        Ok(match op {
+            FsOp::List { .. } => FsResult::List {
+                items: Vec::new(),
+                truncated: false,
+            },
+            FsOp::Read { path } => FsResult::Read {
+                content: perry_protocol::rest::FileContent {
+                    path,
+                    size: 0,
+                    binary: false,
+                    too_large: false,
+                    text: Some(String::new()),
+                },
+            },
+            FsOp::Changes => FsResult::Changes { items: Vec::new() },
+            FsOp::Diff { path } => FsResult::Diff {
+                diff: perry_protocol::rest::FileDiff {
+                    path,
+                    diff: String::new(),
+                    truncated: false,
                 },
             },
         })
