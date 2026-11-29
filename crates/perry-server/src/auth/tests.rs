@@ -1535,3 +1535,54 @@ async fn the_web_app_index_sends_a_browser_to_the_login() {
     .await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
+
+/// A browser that keeps no cookies must not loop between the page and the login. The callback
+/// needs the binder cookie of the login start. Without it the callback gives a 400 page, and
+/// the browser stops. This test follows the redirects by hand, like such a browser, and sends
+/// no cookie at all.
+#[tokio::test]
+async fn a_browser_without_cookies_cannot_loop_between_the_page_and_the_login() {
+    let h = harness().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), "<html>perry app</html>").unwrap();
+    let web = crate::web::prepare(&crate::web::WebConfig {
+        dir: Some(dir.path().to_owned()),
+    })
+    .unwrap();
+    let app = h
+        .app
+        .clone()
+        .fallback_service(crate::web::router(web, h.svc.clone()));
+
+    // Round 1: the page sends the browser to the login.
+    let res = send(&app, req(Method::GET, "/", &[("accept", "text/html")])).await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    let login = location(&res);
+    assert_eq!(login, "/api/v1/auth/login?client=web&redirect=%2F");
+    // The login redirects to the provider. The browser drops the binder cookie.
+    let res = send(&app, req(Method::GET, &login, &[])).await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert!(cookie_pair_prefix(&res, "perry_login_").is_some());
+    let authorize_url = location(&res);
+    // The provider sends the browser back to the callback. The browser sends no cookie.
+    let cb = at_provider(&h, &authorize_url).await;
+    let res = callback(&h, &cb, None).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    // The answer is an error and not a redirect. There is no session and no way back.
+    assert!(res.headers().get(header::LOCATION).is_none());
+    assert!(cookie_pair(&res, "perry_session").is_none());
+
+    // The state is used up. A second callback with the same URL fails the same way.
+    let res = callback(&h, &cb, None).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert!(res.headers().get(header::LOCATION).is_none());
+
+    // A cookie that belongs to another login does not help.
+    let other = start_login(&h, "client=web").await;
+    let s = start_login(&h, "client=web").await;
+    let cb = at_provider(&h, &s.authorize_url).await;
+    let res = callback(&h, &cb, Some(&other.binder)).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert!(res.headers().get(header::LOCATION).is_none());
+    assert!(cookie_pair(&res, "perry_session").is_none());
+}
