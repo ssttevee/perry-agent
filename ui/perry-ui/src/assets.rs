@@ -9,23 +9,52 @@ use std::borrow::Cow;
 
 /// Icon name and SVG bytes. The name is the file name without `.svg`.
 const ICONS: &[(&str, &[u8])] = &[
+    (
+        "arrow-left",
+        include_bytes!("../assets/icons/arrow-left.svg"),
+    ),
     ("arrow-up", include_bytes!("../assets/icons/arrow-up.svg")),
     ("bot", include_bytes!("../assets/icons/bot.svg")),
     ("check", include_bytes!("../assets/icons/check.svg")),
-    ("chevron-down", include_bytes!("../assets/icons/chevron-down.svg")),
-    ("chevron-right", include_bytes!("../assets/icons/chevron-right.svg")),
-    ("chevron-up", include_bytes!("../assets/icons/chevron-up.svg")),
-    ("circle-stop", include_bytes!("../assets/icons/circle-stop.svg")),
+    (
+        "chevron-down",
+        include_bytes!("../assets/icons/chevron-down.svg"),
+    ),
+    (
+        "chevron-right",
+        include_bytes!("../assets/icons/chevron-right.svg"),
+    ),
+    (
+        "chevron-up",
+        include_bytes!("../assets/icons/chevron-up.svg"),
+    ),
+    (
+        "circle-stop",
+        include_bytes!("../assets/icons/circle-stop.svg"),
+    ),
     ("clock", include_bytes!("../assets/icons/clock.svg")),
     ("copy", include_bytes!("../assets/icons/copy.svg")),
     ("file", include_bytes!("../assets/icons/file.svg")),
     ("file-diff", include_bytes!("../assets/icons/file-diff.svg")),
     ("folder", include_bytes!("../assets/icons/folder.svg")),
     ("funnel", include_bytes!("../assets/icons/funnel.svg")),
-    ("git-branch", include_bytes!("../assets/icons/git-branch.svg")),
-    ("panel-right", include_bytes!("../assets/icons/panel-right.svg")),
+    (
+        "git-branch",
+        include_bytes!("../assets/icons/git-branch.svg"),
+    ),
+    (
+        "panel-left",
+        include_bytes!("../assets/icons/panel-left.svg"),
+    ),
+    (
+        "panel-right",
+        include_bytes!("../assets/icons/panel-right.svg"),
+    ),
     ("plus", include_bytes!("../assets/icons/plus.svg")),
-    ("refresh-cw", include_bytes!("../assets/icons/refresh-cw.svg")),
+    (
+        "refresh-cw",
+        include_bytes!("../assets/icons/refresh-cw.svg"),
+    ),
     ("search", include_bytes!("../assets/icons/search.svg")),
     ("settings", include_bytes!("../assets/icons/settings.svg")),
     ("terminal", include_bytes!("../assets/icons/terminal.svg")),
@@ -80,7 +109,10 @@ mod tests {
     fn every_icon_loads_and_is_svg() {
         for name in icon_names() {
             let bytes = Assets.load(&icon_path(name)).unwrap().unwrap();
-            assert!(std::str::from_utf8(&bytes).unwrap().contains("<svg"), "{name}");
+            assert!(
+                std::str::from_utf8(&bytes).unwrap().contains("<svg"),
+                "{name}"
+            );
         }
     }
 

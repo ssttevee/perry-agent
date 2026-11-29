@@ -334,20 +334,47 @@ impl SettingsPane {
                 format!("{server_name} · for all workspaces of this server"),
             ),
         };
+        let current = crate::theme::choice(cx);
+        let mut appearance = div().flex().flex_row().items_center().gap_1().child(
+            div()
+                .text_size(px(12.))
+                .text_color(t.muted)
+                .pr_1()
+                .child("Theme"),
+        );
+        for (i, option) in crate::theme::ThemeChoice::ALL.into_iter().enumerate() {
+            appearance = appearance.child(
+                choice(("theme-choice", i), option.label(), current == option, cx).on_click(
+                    cx.listener(move |_, _, window, cx| {
+                        crate::views::set_theme_choice(option, window, cx);
+                    }),
+                ),
+            );
+        }
         div()
             .flex_none()
             .px_4()
             .pt_3()
             .flex()
-            .flex_col()
-            .gap_1()
+            .flex_row()
+            .flex_wrap()
+            .items_start()
+            .justify_between()
+            .gap_2()
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(18.))
-                    .child(heading),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(18.))
+                            .child(heading),
+                    )
+                    .child(div().text_size(px(12.)).text_color(t.muted).child(sub)),
             )
-            .child(div().text_size(px(12.)).text_color(t.muted).child(sub))
+            .child(appearance)
             .into_any_element()
     }
 
@@ -399,7 +426,7 @@ impl SettingsPane {
                 .rounded_md()
                 .border_1()
                 .border_color(color)
-                .bg(t.raised)
+                .bg(t.card)
                 .flex()
                 .flex_row()
                 .items_center()

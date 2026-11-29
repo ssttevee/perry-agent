@@ -408,7 +408,7 @@ impl Render for NewSessionDialog {
                     .px_2()
                     .py_1()
                     .cursor_pointer()
-                    .when(on, |d| d.bg(t.accent_bg))
+                    .when(on, |d| d.bg(t.active))
                     .hover(|d| d.bg(t.hover))
                     .child(c.label.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {

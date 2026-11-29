@@ -68,43 +68,45 @@ fn main() -> Result<()> {
         .ok()
         .and_then(|v| v.parse::<u64>().ok());
     let app_store = store.clone();
-    gpui_platform::application().run(move |cx| {
-        if !perry_ui::views::install(
-            Rc::new(host::DesktopHost {
-                cache: cache.clone(),
-            }),
-            cx,
-        ) {
-            cx.quit();
-            return;
-        }
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+    gpui_platform::application()
+        .with_assets(perry_ui::assets::Assets)
+        .run(move |cx| {
+            if !perry_ui::views::install(
+                Rc::new(host::DesktopHost {
+                    cache: cache.clone(),
+                }),
+                cx,
+            ) {
                 cx.quit();
+                return;
             }
-        })
-        .detach();
-        let quit_store = app_store.clone();
-        cx.on_app_quit(move |_| {
-            quit_store.shutdown();
-            async {}
-        })
-        .detach();
-        if let Err(e) = perry_ui::views::open_main_window(app_store, cx) {
-            tracing::error!("cannot open the window: {e:#}");
-            cx.quit();
-            return;
-        }
-        if let Some(ms) = smoke_exit {
-            cx.spawn(async move |cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(ms))
-                    .await;
-                cx.update(|cx| cx.quit());
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
             })
             .detach();
-        }
-    });
+            let quit_store = app_store.clone();
+            cx.on_app_quit(move |_| {
+                quit_store.shutdown();
+                async {}
+            })
+            .detach();
+            if let Err(e) = perry_ui::views::open_main_window(app_store, cx) {
+                tracing::error!("cannot open the window: {e:#}");
+                cx.quit();
+                return;
+            }
+            if let Some(ms) = smoke_exit {
+                cx.spawn(async move |cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(ms))
+                        .await;
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+            }
+        });
     store.shutdown();
     runtime.shutdown_timeout(Duration::from_secs(2));
     Ok(())
