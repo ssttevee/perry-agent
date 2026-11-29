@@ -597,6 +597,13 @@ impl PerryApp {
         self.settings = None;
         self.back = None;
         self.clear_draft();
+        // In a phone-width window the panel is a full-screen sheet. An open sheet would hide
+        // the transcript of the new session. Close it, but keep the stored flag.
+        if PanelLayout::for_window(f32::from(window.viewport_size().width))
+            == PanelLayout::FullScreen
+        {
+            self.close_panel_sheet(cx);
+        }
         // The old focus can be in a view that goes away. The key bindings of the shell need
         // the focus inside the root. The new pane takes the focus after this.
         self.focus_root(window, cx);

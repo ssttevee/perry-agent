@@ -512,6 +512,38 @@ async fn the_panel_opens_closes_and_keeps_tabs_for_each_session(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn a_session_opens_with_the_panel_closed_at_phone_width(cx: &mut TestAppContext) {
+    let runtime = test_runtime();
+    let _enter = runtime.enter();
+    cx.executor().allow_parking();
+    let (store, key) = cached_store();
+    let other = SessionKey::new(key.server, crate::model::testutil::id(99).parse().unwrap());
+    let (app, cx, settings) = shell(cx, &store);
+    // A wide window keeps the open panel when the session changes.
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    app.update_in(cx, |app, window, cx| {
+        app.select(key, window, cx);
+        app.set_panel_open(true, cx);
+        app.select(other, window, cx);
+    });
+    draw(cx);
+    assert!(app.read_with(cx, |app, _| app.panel().is_open()));
+
+    // A phone-width window closes the sheet, but the stored flag stays.
+    cx.simulate_resize(size(px(390.), px(844.)));
+    app.update_in(cx, |app, window, cx| app.select(key, window, cx));
+    draw(cx);
+    assert!(!app.read_with(cx, |app, _| app.panel().is_open()));
+    assert!(settings.get::<PanelOpenSetting>());
+    assert!(cx.debug_bounds("right-panel").is_none());
+
+    // The user can open the sheet again.
+    app.update_in(cx, |app, _, cx| app.set_panel_open(true, cx));
+    draw(cx);
+    assert!(app.read_with(cx, |app, _| app.panel().is_open()));
+}
+
+#[gpui::test]
 async fn the_panel_width_stays_inside_the_limits_and_is_stored(cx: &mut TestAppContext) {
     let runtime = test_runtime();
     let _enter = runtime.enter();

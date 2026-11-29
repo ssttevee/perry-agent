@@ -58,6 +58,20 @@ cargo test
 
 The tests do not need a network other than 127.0.0.1. The first `cargo test` fetches the GPUI test support. Some Git setups rewrite GitHub URLs to SSH. Then run it once with `GIT_CONFIG_GLOBAL=/dev/null CARGO_NET_GIT_FETCH_WITH_CLI=true`.
 
+## Check the web scale at phone width
+
+`web/scripts/check-mobile-scale.mjs` checks that a tap and a mouse click on the sidebar button
+open the drawer at 390x844 with device pixel ratios 1, 2 and 3. Chrome device mode can use a
+ratio that is not the ratio of the screen. This caused the bug that the script finds.
+
+1. Start Chrome with remote debugging: `open -na "Google Chrome" --args --remote-debugging-port=9333 --user-data-dir=/tmp/perry-chrome`.
+2. Open the page once and accept the certificate and the sign-in if the stack needs them.
+3. Run `node web/scripts/check-mobile-scale.mjs https://perry.localhost:9443` (Node 22).
+
+The script prints `PASS` or `FAIL` for each ratio and input type. It exits with 1 if one check
+fails. Set `DPRS=1,3`, `BUTTON=x,y` (CSS px) or `SHOTS=<dir>` to change the run or to keep the
+screenshots. The script compares screenshots, so run it with a session list that has some content.
+
 ## Run the app against fixture servers
 
 1. Start two fixture servers: `cargo run -p perry-fixture -- 7701 7702`.
