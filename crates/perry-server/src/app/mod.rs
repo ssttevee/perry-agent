@@ -221,6 +221,15 @@ async fn gate(State(auth): State<AuthService>, req: Request, next: Next) -> Resp
     auth::authenticate(State(auth), req, next).await
 }
 
+/// The auth layer for the unknown `/api/...` paths, which reach the web fall back. They get the
+/// same gate as the API routes (an anonymous request gets 401). Other paths pass on.
+async fn api_gate(State(auth): State<AuthService>, req: Request, next: Next) -> Response {
+    if web::is_api_path(req.uri().path()) {
+        return gate(State(auth), req, next).await;
+    }
+    next.run(req).await
+}
+
 /// Give a 404 or 405 without a body the JSON error body.
 async fn json_errors(req: Request, next: Next) -> Response {
     let response = next.run(req).await;
@@ -260,7 +269,9 @@ pub fn router(
     let router = Router::new()
         .merge(auth::router(auth.clone()))
         .merge(protected)
-        .fallback_service(web::router(web, auth))
+        .fallback_service(
+            web::router(web, auth.clone()).layer(middleware::from_fn_with_state(auth, api_gate)),
+        )
         .layer(middleware::from_fn(json_errors));
     match proxy {
         Some(proxy) => router.layer(middleware::from_fn_with_state(proxy, proxy::dispatch)),

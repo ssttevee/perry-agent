@@ -56,6 +56,7 @@ What I did:
   - High: `/%69ndex.html` and `index.html.br/.gz` skipped the session check. The path is now decoded and classified first (`web::classify`). The compressed index copies are never served as files.
   - Medium: `/%61pi/x.js` could reach the file handler. The decoded path is now checked.
   - Medium: the SPA fall back changed by `Accept` without `Vary: Accept`. Index and 404 answers now have `Vary: Accept`. The 404 has a text body type, so `json_errors` keeps the header.
+- Unknown `/api/...` paths still go through the auth gate (anonymous gets 401, a member gets the JSON 404). `app::api_gate` does this for the web fall back. The test `routes_are_behind_the_auth_layer_and_errors_are_json` found the regression.
 - Tests: unit tests in `web.rs` (temp dir, fake files), one OIDC test in `auth/tests.rs` (login redirect, cookie opens the page, same-origin and foreign-origin API calls), two tests in `tests/app.rs` (real socket, bad dir stops the start).
 - Docs: `docs/perry-server.example.toml` and design section 13.3.
 

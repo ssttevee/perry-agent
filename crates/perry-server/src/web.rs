@@ -73,7 +73,7 @@ pub fn prepare(config: &WebConfig) -> Result<Web, WebError> {
 }
 
 /// True for `/api` and for all paths below `/api/`.
-fn is_api_path(path: &str) -> bool {
+pub(crate) fn is_api_path(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/")
 }
 
