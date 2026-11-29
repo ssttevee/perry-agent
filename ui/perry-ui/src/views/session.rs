@@ -10,7 +10,7 @@ use crate::theme::{CODE_FONT, theme};
 use crate::views::modal::modal_with_footer;
 use crate::views::store_model::{ModelEvent, StoreModel};
 use crate::widgets::input::focus_input;
-use crate::widgets::{Kind, SelectableText, SelectionModel, Submitted, TextInput, button};
+use crate::widgets::{Kind, SelectableText, SelectionModel, Submitted, TextInput, button, chevron};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FollowMode,
     FontWeight, HighlightStyle, IntoElement, ListAlignment, ListState, Render, SharedString,
@@ -666,11 +666,7 @@ impl SessionPane {
                                     .text_color(t.muted)
                                     .child(summary),
                             )
-                            .child(div().text_color(t.muted).child(if open {
-                                "▾"
-                            } else {
-                                "▸"
-                            })),
+                            .child(chevron(open, t.muted)),
                     )
                     .when(open, |d| {
                         d.child(
