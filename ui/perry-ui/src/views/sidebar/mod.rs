@@ -116,7 +116,7 @@ impl SidebarState {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 seconds = seconds.wrapping_add(1);
                 let result = this.update(cx, |this, cx| {
-                    if this.sidebar.fast_tick.get() || seconds % 30 == 0 {
+                    if this.sidebar.fast_tick.get() || seconds.is_multiple_of(30) {
                         cx.notify();
                     }
                 });
