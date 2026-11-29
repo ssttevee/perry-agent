@@ -29,4 +29,10 @@ List the pi packages and extensions of a workspace, and show their options as fo
 
 ## Log
 
+### Facts checked in the `perry-runner:dev` image (pi 1.7.0, offline)
+
+1. Discovery with the SDK works. `docker/runner/pi/introspect/introspect.mjs` imports `dist/index.js` from the pi package, makes `SettingsManager.create(cwd, agentDir, {projectTrusted: true})` and `new DefaultResourceLoader({cwd, agentDir, settingsManager})`, calls `reload()` and then `getExtensions()`. With `PI_OFFLINE=1` it installs nothing: a package that is not installed is skipped, and `listConfiguredPackages()` gives `installed: false`. The test run took 1.5 s. It found a local package with two flags (boolean and string, with defaults and descriptions), a command and a tool. The `sourceInfo` has `source` (the package path or `npm:` name), `scope` and `baseDir`. The Perry extension is passed with `--extension`, so discovery does not list it.
+2. An unknown settings key reaches `pi.getSettings()`. A fixture extension (`docker/runner/pi/examples/perry-options-example`) read `perryOptionsExample` from the agent `settings.json` in a real `pi --mode rpc`, and the `perry-hello` command showed the values. The `perryExtensionFlags` key does not break pi.
+3. A flag that an extension registers works with `--perry-example-loud` and `--perry-example-name Zed`. `--nope-flag` gives `Error: Unknown option: --nope-flag`, so the check of the flag list is required.
+
 ## Follow-ups
