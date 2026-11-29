@@ -27,6 +27,11 @@
 //! `<session-dir>/*_<id>.jsonl`, or makes it. `--fork <file>` with `--session-id` copies the
 //! file into the new session file. `--fork` with `--session` is an error (exit code 2).
 //!
+//! - `FAKE_PI_FORK`: `cancel` makes `fork` answer `cancelled: true`. Any other value is ignored.
+//!   `fork {entryId}` (WI-064) needs the entry of a user message in the session file. It makes
+//!   `<session-dir>/20260101T000000_fork-<pid>.jsonl` with the entries before that message,
+//!   switches to it and answers `{text, cancelled: false}`. Another entry is an error, with
+//!   the text of pi.
 //! - `FAKE_PI_LOG`: append one JSON line with the start arguments to this file.
 //! - `FAKE_PI_REAL_ENTRIES=1`: `get_entries` returns the entries of the session file (all lines
 //!   that are not the `session` header), after the entry `since` when it is given. An unknown
@@ -152,6 +157,8 @@ fn main() {
     let mut tick = 0u32;
     // The id of a `bash` command `hang`. It ends at `abort_bash`.
     let mut hanging_bash: Option<Value> = None;
+    // The pi session id after a `fork` (pi makes a new id).
+    let mut forked_id: Option<String> = None;
     // The pi queue: (steering, follow-up). Each change sends the complete `queue_update`.
     let mut queue: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     loop {
@@ -193,12 +200,63 @@ fn main() {
                     emit(r);
                 };
                 match cmd["type"].as_str().unwrap_or_default() {
+                    "fork" => {
+                        let entry = cmd["entryId"].as_str().unwrap_or_default().to_owned();
+                        let text = std::fs::read_to_string(&session_file).unwrap_or_default();
+                        let lines: Vec<&str> = text.lines().collect();
+                        let at = lines.iter().position(|l| {
+                            serde_json::from_str::<Value>(l).is_ok_and(|v| {
+                                v["id"] == entry
+                                    && v["type"] == "message"
+                                    && v["message"]["role"] == "user"
+                            })
+                        });
+                        match at {
+                            None => {
+                                let mut r = json!({"type":"response","command":"fork",
+                                    "success":false,"error":"Invalid entry ID for forking"});
+                                if let Some(id) = &id {
+                                    r["id"] = id.clone();
+                                }
+                                emit(r);
+                            }
+                            Some(_) if std::env::var("FAKE_PI_FORK").as_deref() == Ok("cancel") => {
+                                reply("fork", true, json!({"cancelled": true}))
+                            }
+                            Some(at) => {
+                                let value: Value = serde_json::from_str(lines[at]).unwrap();
+                                let content = &value["message"]["content"];
+                                let message =
+                                    content.as_str().map(str::to_owned).unwrap_or_else(|| {
+                                        content[0]["text"].as_str().unwrap_or_default().to_owned()
+                                    });
+                                let new_id = format!("fork-{}", std::process::id());
+                                let target =
+                                    format!("{session_dir}/20260101T000000_{new_id}.jsonl");
+                                let header = json!({"type": "session", "id": new_id,
+                                    "parentSession": session_file});
+                                let mut out = format!("{header}\n");
+                                for l in &lines[..at] {
+                                    if serde_json::from_str::<Value>(l)
+                                        .is_ok_and(|v| v["type"] != "session")
+                                    {
+                                        out.push_str(l);
+                                        out.push('\n');
+                                    }
+                                }
+                                std::fs::write(&target, out).unwrap();
+                                session_file = target;
+                                forked_id = Some(new_id);
+                                reply("fork", true, json!({"text": message, "cancelled": false}));
+                            }
+                        }
+                    }
                     "get_state" => reply(
                         "get_state",
                         true,
                         json!({
                             "sessionFile": session_file,
-                            "sessionId": session_id.as_deref().unwrap_or("fake"),
+                            "sessionId": forked_id.as_deref().or(session_id.as_deref()).unwrap_or("fake"),
                             "cwd": cwd,
                             "model": model.as_ref().map(|m| json!({"id": m})),
                             "isStreaming": run.is_some(),

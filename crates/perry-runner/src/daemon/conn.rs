@@ -238,7 +238,7 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
 /// Is `file` inside `dir`? The path must not have a `..` part. A file that exists must also
 /// resolve (a symbolic link too) to a place inside `dir`. A file that does not exist yet is
 /// fine when its path is inside `dir`.
-async fn inside_session_dir(dir: &std::path::Path, file: &std::path::Path) -> bool {
+pub(super) async fn inside_session_dir(dir: &std::path::Path, file: &std::path::Path) -> bool {
     use std::path::Component;
     if !file.starts_with(dir) || file.components().any(|c| c == Component::ParentDir) {
         return false;
@@ -281,6 +281,7 @@ fn session_of(msg: &ServerToRunner) -> Option<SessionId> {
         | ServerToRunner::UiResponse { session_id, .. }
         | ServerToRunner::RemoveSession { session_id, .. }
         | ServerToRunner::ReloadSession { session_id, .. }
+        | ServerToRunner::ForkSession { session_id, .. }
         | ServerToRunner::Resync { session_id, .. } => Some(*session_id),
         _ => None,
     }
@@ -680,6 +681,30 @@ impl Core {
                 let r = self.start_session(id, session_id, params).await;
                 self.reply(id, r).await;
             }
+            ServerToRunner::ForkSession {
+                id,
+                session_id,
+                cwd,
+                parent_pi_session_file,
+                entry_id,
+                model,
+                env,
+            } => {
+                let r = self
+                    .fork_session(
+                        id,
+                        session_id,
+                        super::fork_ops::ForkParams {
+                            cwd,
+                            parent_pi_session_file,
+                            entry_id,
+                            model,
+                            env,
+                        },
+                    )
+                    .await;
+                self.reply(id, r).await;
+            }
             ServerToRunner::StopSession { id, session_id } => {
                 let r = self
                     .state
@@ -929,6 +954,29 @@ impl Core {
             epoch: Some(status.epoch),
             last_seq: Some(status.last_seq),
             fork_entry_id,
+        })
+    }
+
+    async fn fork_session(
+        &self,
+        id: RequestId,
+        session_id: SessionId,
+        params: super::fork_ops::ForkParams,
+    ) -> Result<RunnerToServer, OpError> {
+        let config = &self.state.config;
+        super::export_ops::ensure_dir(&config.ws_root).await;
+        let env = build_session_env(config, params.env.clone());
+        let forked = super::fork_ops::fork(&self.state, session_id, params, env).await?;
+        self.ensure_forwarder(session_id, Start::FromBeginning);
+        let sup = &self.state.supervisor;
+        Ok(RunnerToServer::SessionForked {
+            id,
+            session_id,
+            pi_session_id: forked.pi_session_id,
+            pi_session_file: forked.pi_session_file,
+            epoch: sup.epoch(&session_id.to_string()).ok(),
+            last_seq: sup.watermark(&session_id.to_string()).ok().map(|(_, n)| n),
+            text: forked.text,
         })
     }
 

@@ -930,3 +930,49 @@ async fn checkout_errors() {
         Err(Error::BranchInUse { .. })
     ));
 }
+
+#[tokio::test]
+async fn fork_worktree_starts_at_head_of_the_source_without_uncommitted_changes() {
+    let env = Env::new();
+    let p = env.project().await;
+    let src = env.path("wts/app/src");
+    env.git
+        .add_worktree(&p, &src, "perry/src", "main")
+        .await
+        .unwrap();
+    std::fs::write(src.join("committed.txt"), "c").unwrap();
+    env.sh(&src, &["add", "committed.txt"]).await;
+    env.sh(&src, &["commit", "-q", "-m", "work"]).await;
+    std::fs::write(src.join("dirty.txt"), "d").unwrap();
+    std::fs::write(src.join("a.txt"), "changed\n").unwrap();
+    let head = env.sh(&src, &["rev-parse", "HEAD"]).await;
+
+    let dst = env.path("wts/app/dst");
+    let commit = env
+        .git
+        .fork_worktree(&p, &dst, "perry/dst", &src)
+        .await
+        .unwrap();
+    assert_eq!(commit, head);
+    assert_eq!(env.sh(&dst, &["rev-parse", "HEAD"]).await, head);
+    assert!(dst.join("committed.txt").exists());
+    assert!(!dst.join("dirty.txt").exists());
+    assert_eq!(std::fs::read_to_string(dst.join("a.txt")).unwrap(), "a\n");
+    assert_eq!(
+        env.git.current_branch(&dst).await.unwrap().as_deref(),
+        Some("perry/dst")
+    );
+    // A source that is not a repository, or a path that exists, fails.
+    assert!(
+        env.git
+            .fork_worktree(&p, &env.path("wts/app/x"), "perry/x", &env.path("nowhere"))
+            .await
+            .is_err()
+    );
+    assert!(
+        env.git
+            .fork_worktree(&p, &dst, "perry/y", &src)
+            .await
+            .is_err()
+    );
+}
