@@ -156,8 +156,17 @@ impl SessionPane {
         };
         // Open the session: the view shows the cached entries and the actor syncs it.
         let store = model.read(cx).store.clone();
+        let model_for_task = model.clone();
         cx.spawn(async move |this, cx| {
-            if let Err(e) = store.open_session(key).await {
+            let result = store.open_session(key).await;
+            // The pane can be gone before this task runs. Its hold has sent `Close` already, so
+            // close the session again if no other view holds it.
+            let held = model_for_task.read_with(cx, |m, _| m.is_held(key));
+            if !held {
+                store.close_session(key);
+                return;
+            }
+            if let Err(e) = result {
                 let _ = this.update(cx, |this, cx| {
                     this.error = Some(format!("Cannot open the session: {e}"));
                     cx.notify();
@@ -738,7 +747,9 @@ impl Render for SessionPane {
                     ),
             )
             .children(self.render_working(cx))
-            .when(!self.read_only, |d| d.child(self.render_prompt_box(running, cx)))
+            .when(!self.read_only, |d| {
+                d.child(self.render_prompt_box(running, cx))
+            })
             .when(self.read_only, |d| d.child(self.render_delegate_bar(cx)))
             .children(self.render_ui_dialog(cx))
     }

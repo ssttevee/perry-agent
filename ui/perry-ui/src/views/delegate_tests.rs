@@ -101,10 +101,12 @@ fn start(
         app.read_with(cx, |app, _| app.pane().is_some())
     });
     runtime()
-        .block_on(
-            rig.store
-                .send_prompt(parent, "please delegate this", PromptBehavior::Prompt, vec![]),
-        )
+        .block_on(rig.store.send_prompt(
+            parent,
+            "please delegate this",
+            PromptBehavior::Prompt,
+            vec![],
+        ))
         .unwrap();
     wait_for(cx, "the delegate link", |cx| {
         delegate_row(&app, cx)
@@ -129,7 +131,9 @@ async fn the_delegate_row_opens_a_live_read_only_tab_and_the_main_view(cx: &mut 
     assert_eq!(row.title, "Fixture delegate");
     assert!(bounds(cx, &format!("delegate-open:{CALL}")).is_some());
     wait_for(cx, "the final status", |cx| {
-        delegate_row(&app, cx).and_then(|r| r.delegate).map(|d| d.state)
+        delegate_row(&app, cx)
+            .and_then(|r| r.delegate)
+            .map(|d| d.state)
             == Some(DelegateState::Done)
     });
 
@@ -228,9 +232,7 @@ async fn a_delegate_tab_gets_the_live_updates_of_the_delegate(cx: &mut TestAppCo
 async fn the_plus_menu_and_the_sidebar_know_the_delegates(cx: &mut TestAppContext) {
     let (rig, app, cx, parent, child) = start(cx);
     wait_for(cx, "the delegate in the snapshot", |cx| {
-        app.read_with(cx, |app, cx| {
-            delegates_of(app, parent, cx) == vec![child]
-        })
+        app.read_with(cx, |app, cx| delegates_of(app, parent, cx) == vec![child])
     });
     // The "+" menu lists the delegate and a click opens its tab.
     app.update(cx, |app, cx| app.set_panel_open(true, cx));

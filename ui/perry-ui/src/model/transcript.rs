@@ -424,7 +424,18 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
             } else {
                 None
             },
-            delegate: (name == "delegate").then(|| delegate_link(args, details, state)),
+            delegate: (name == "delegate").then(|| {
+                let mut link = delegate_link(args, details, state);
+                // A later update can lack the session ID. Keep the ID of the result.
+                if link.session_id.is_none() {
+                    link.session_id = result_details
+                        .and_then(|d| d.get("session_id"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                }
+                link
+            }),
         })
     };
     let mut pieces: Vec<Piece> = Vec::new();
@@ -1266,7 +1277,11 @@ mod tests {
         assert_eq!(link.session_id.as_deref(), Some("s-1"));
         assert_eq!(link.state, DelegateState::Running);
         // No title: the first line of the task. No details: the state of the tool call.
-        let link = delegate_link(&json!({"task": "Check the logs\nmore"}), None, ToolState::Done);
+        let link = delegate_link(
+            &json!({"task": "Check the logs\nmore"}),
+            None,
+            ToolState::Done,
+        );
         assert_eq!(link.title, "Check the logs");
         assert_eq!(link.session_id, None);
         assert_eq!(link.state, DelegateState::Done);
@@ -1357,5 +1372,37 @@ mod tests {
         let view = running_view(vec![user("go"), assistant(vec![call("c1")])]);
         let t = Transcript::build(&view);
         assert!(delegate_items(&t).is_empty());
+    }
+
+    #[test]
+    fn a_later_update_without_a_session_id_keeps_the_id_of_the_result() {
+        let mut view = SessionView {
+            messages: vec![
+                user("go"),
+                assistant(vec![call_named("d1", "delegate", json!({"title": "A"}))]),
+                Message::ToolResult {
+                    tool_call_id: "d1".into(),
+                    tool_name: "delegate".into(),
+                    text: "ok".into(),
+                    is_error: false,
+                    details: Some(json!({"session_id": "c-9", "status": "done"})),
+                    timestamp: 3.0,
+                },
+            ],
+            ..Default::default()
+        };
+        view.tools.insert(
+            "d1".into(),
+            perry_client_core::session::ToolExecution {
+                name: "delegate".into(),
+                args: json!({}),
+                status: ToolStatus::Running,
+                output: json!({"details": {"status": "running"}}),
+                parent: None,
+            },
+        );
+        let items = delegate_items(&Transcript::build(&view));
+        let link = items[0].delegate.as_ref().unwrap();
+        assert_eq!(link.session_id.as_deref(), Some("c-9"));
     }
 }

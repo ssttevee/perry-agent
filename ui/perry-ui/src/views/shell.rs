@@ -528,6 +528,12 @@ impl PerryApp {
             );
         self.pane = Some((pane, sub));
         self.selected = Some(key);
+        // The list of the workspace has no delegates. Load those of the opened session.
+        let store = self.store(cx);
+        cx.spawn(async move |_, _| {
+            let _ = store.load_delegates(key).await;
+        })
+        .detach();
         self.follow_session(key, cx);
         self.mark_open_seen(cx);
         cx.notify();

@@ -861,6 +861,20 @@ impl ClientStore {
     pub async fn load_delegates(&self, parent: SessionKey) -> Result<Vec<Session>> {
         let api = self.inner.require_api(parent.server)?;
         let items = api.delegates(parent.id).await?;
+        // The answer is the full list. A delegate that it does not have is gone.
+        let removed = self
+            .inner
+            .with(parent.server, |s| {
+                let before = s.sessions.len();
+                s.sessions.retain(|x| {
+                    x.parent_session_id != Some(parent.id) || items.iter().any(|i| i.id == x.id)
+                });
+                s.sessions.len() != before
+            })
+            .unwrap_or(false);
+        if removed {
+            self.inner.notify(Change::Sessions(parent.server));
+        }
         for item in &items {
             self.inner.upsert_session(parent.server, item.clone());
         }

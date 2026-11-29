@@ -59,15 +59,11 @@ impl PerryApp {
         }
         let model = self.model.clone();
         let pane = cx.new(|cx| SessionPane::new_read_only(delegate, model, window, cx));
-        let sub = cx.subscribe_in(
-            &pane,
-            window,
-            |this, _, event: &PaneEvent, window, cx| {
-                if let PaneEvent::OpenInMain(key) = event {
-                    this.open_session(*key, window, cx);
-                }
-            },
-        );
+        let sub = cx.subscribe_in(&pane, window, |this, _, event: &PaneEvent, window, cx| {
+            if let PaneEvent::OpenInMain(key) = event {
+                this.open_session(*key, window, cx);
+            }
+        });
         self.panel_ui.delegates.panes.insert(delegate, (pane, sub));
     }
 }

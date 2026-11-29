@@ -87,6 +87,11 @@ impl StoreModel {
         }
     }
 
+    /// At least one view shows this session.
+    pub fn is_held(&self, key: SessionKey) -> bool {
+        self.open_refs.lock().unwrap().contains_key(&key)
+    }
+
     /// A view shows this session. Keep the returned guard as long as the view lives. The guard
     /// closes the session in the store when it is the last one for this session.
     pub fn hold_session(&self, key: SessionKey) -> SessionHold {

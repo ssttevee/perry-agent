@@ -10,13 +10,13 @@ use crate::model::transcript::{
     DelegateLink, DelegateState, DiffKind, DiffLine, Row, ToolRow, ToolState, WorkItem, WorkKind,
     clock_label,
 };
-use perry_client_core::SessionKey;
 use crate::theme::{CODE_FONT, theme};
 use crate::widgets::{SelectableText, chevron, icon};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, ElementId, FontWeight, HighlightStyle,
     IntoElement, SharedString, Stateful, UnderlineStyle, div, prelude::*, px, relative,
 };
+use perry_client_core::SessionKey;
 use std::ops::Range;
 use std::time::Duration;
 

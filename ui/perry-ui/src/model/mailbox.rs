@@ -1064,7 +1064,12 @@ mod tests {
         let mut snap = one_workspace(vec![parent, other]);
         snap.servers[0].delegates = vec![delegate(5, false), delegate(6, false), delegate(7, true)];
         let m = build_mailbox(&snap, key(1, 1), &[], at(NOW));
-        let rows: Vec<_> = m.active.iter().chain(&m.working).chain(&m.settled).collect();
+        let rows: Vec<_> = m
+            .active
+            .iter()
+            .chain(&m.working)
+            .chain(&m.settled)
+            .collect();
         assert_eq!(rows.len(), 2, "the delegates are not rows");
         let count = |n: u64| rows.iter().find(|r| r.key == skey(1, n)).unwrap().delegates;
         assert_eq!(count(1), 2, "an archived delegate does not count");
