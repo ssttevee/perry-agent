@@ -115,6 +115,25 @@ After the merge, rebuild the server and the runner image, and recreate the runne
 9. Phone width 390 px at DPR 1 and 3: the page scrolls, the Remove and Add buttons tap, and the form rows fit.
 10. Credentials: add `git:https://user:token@example.com/x/y.git` to the packages and check that the page and `GET .../extensions` as a viewer show `https://example.com/x/y.git` only.
 
+### Orchestrator live check (2026-11-29)
+
+The check used the local stack, the new runner image and the workspace Demo with `strata`.
+
+- Steps 1–3 pass. The package row shows "Installed, version 0.1.0". The card shows both flags and the four settings rows. Save wrote `packages`, `perryExtensionFlags` and `perryOptionsExample` to the workspace `settings.json`.
+- Step 4 passes. The tool `perry_example_greeting` returned `HI WORLD` two times, so the flag, `greeting` and `repeat` reached pi.
+- Step 5 passes. With `nope: true` the session started. A string flag with the value `Bob; rm -rf /` reached pi as one argument.
+- Step 6: discovery shows the parse error, and the packages list still works. A new session fails, because pi itself stops when an extension does not load ("Start without extensions using pi -ne"). This is pi behavior, not a Perry bug.
+- Step 7 passes. The Instance page shows the packages of the other layer as read only.
+- Step 8 passes through the API. A viewer gets 200 from `GET .../extensions` and 403 for a write to `settings.json`.
+- Step 9 passes at 390 px. The form fits, and the page scrolls.
+- Step 10 passes. `GET .../extensions` and `GET /extensions` show `git:https://example.com/x/y.git` with no token.
+
+Findings:
+
+- The banner "Extension options saved." stays after a later edit and after a move to another page.
+- The text "Perry never runs `pi install`" shows the backticks as literal text.
+- A session with a broken extension shows only `status: error`. The entries endpoint answers 502 with the pi error. The UI could show the pi hint.
+
 ## Follow-ups
 
 - Show the Instance flag and settings values on a workspace page (needs an endpoint that gives the global values of the keys that extensions declare, with the redaction rules of WI-057).
@@ -123,3 +142,6 @@ After the merge, rebuild the server and the runner image, and recreate the runne
 - A way to install a package into the runner from the page, with the output of the install. Perry still never runs `pi install` for a layer.
 - If a session start needs the flags of a package that is not installed yet, the first start runs without them (offline discovery). A second start after the install has them.
 - Discovery runs extension code. An OS memory limit (cgroup) would be stronger than the Node heap limit.
+- Clear the "Extension options saved." banner when the user edits again or opens another page.
+- Do not show literal backticks in the Packages help text.
+- Show the pi load error of a broken extension in the session view.
