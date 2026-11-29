@@ -55,6 +55,9 @@ pub fn caps(workspace: &Workspace, is_admin: bool) -> Caps {
 
 // ---- words for errors and sync ----
 
+/// The text for a 412: the data changed on the server after the user loaded it.
+pub const CHANGED_BY_SOMEONE_ELSE: &str = "Changed by someone else. Reload to see the new version.";
+
 /// A text for an error of a settings call. A 400 shows the message of the server as it is.
 pub fn error_text(error: &Error) -> String {
     match error {
@@ -73,6 +76,7 @@ pub fn error_text(error: &Error) -> String {
             message,
             ..
         } => format!("Conflict: {message}"),
+        Error::Api { status: 412, .. } => CHANGED_BY_SOMEONE_ELSE.to_owned(),
         Error::Api {
             status, message, ..
         } => format!("The server answered {status}: {message}"),
@@ -435,6 +439,11 @@ pub struct Editor {
     /// A newer content on the server that the user has not taken. It is set when a reload finds
     /// that the open file changed while the user has unsaved text.
     pub server_changed: bool,
+    /// The revision of the file on the server that `original` came from. 0 means that the
+    /// server does not send revisions (an older server). A save sends it as `If-Match`.
+    pub revision: u64,
+    /// The last save got a 412: someone else changed (or created) the file.
+    pub conflict: bool,
 }
 
 impl Editor {
@@ -443,6 +452,16 @@ impl Editor {
             path: path.to_owned(),
             original: Some(content.to_owned()),
             server_changed: false,
+            revision: 0,
+            conflict: false,
+        }
+    }
+
+    /// Open a file of the server with its revision.
+    pub fn open_file(file: &perry_protocol::ConfigFile) -> Self {
+        Self {
+            revision: file.revision,
+            ..Self::open(&file.path, &file.content)
         }
     }
 
@@ -451,7 +470,41 @@ impl Editor {
             path: String::new(),
             original: None,
             server_changed: false,
+            revision: 0,
+            conflict: false,
         }
+    }
+
+    /// The condition of a save: create a new file, replace the revision that the user saw, or
+    /// (for an older server with no revisions) replace in any case.
+    pub fn write_condition(&self) -> perry_client_core::ConfigWrite {
+        use perry_client_core::ConfigWrite;
+        if self.is_new() {
+            ConfigWrite::Create
+        } else if self.revision == 0 {
+            ConfigWrite::Any
+        } else {
+            ConfigWrite::Replace(self.revision)
+        }
+    }
+
+    /// A save got a 412. The text stays. The editor waits for a reload.
+    pub fn mark_conflict(&mut self) {
+        self.conflict = true;
+    }
+
+    /// The server version after a conflict (or any reload): take its revision and its content as
+    /// the saved state. The text of the user stays in the editor field, so that the user can
+    /// save it over the new version, or revert to the new version.
+    pub fn take_server(&mut self, file: &perry_protocol::ConfigFile, text_now: &str) {
+        if self.is_new() {
+            return;
+        }
+        let differs = file.content != text_now;
+        self.revision = file.revision;
+        self.original = Some(file.content.clone());
+        self.server_changed = differs;
+        self.conflict = false;
     }
 
     pub fn is_new(&self) -> bool {
@@ -474,6 +527,7 @@ impl Editor {
         self.path = saved_path.to_owned();
         self.original = Some(saved_text.to_owned());
         self.server_changed = false;
+        self.conflict = false;
         text_now == saved_text
     }
 

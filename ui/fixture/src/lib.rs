@@ -385,7 +385,7 @@ impl FixtureServer {
             "session_id": null, "planned_at": format!("2026-03-1{run}T03:00:00Z"),
             "started_at": format!("2026-03-1{run}T03:00:01Z"),
             "finished_at": outcome.map(|_| format!("2026-03-1{run}T03:05:00Z")),
-            "outcome": outcome.unwrap_or("started")});
+            "outcome": outcome});
         {
             let mut st = self.shared.state.lock().unwrap();
             let runs = &mut st.settings.runs;

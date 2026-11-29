@@ -10,6 +10,7 @@
 use super::common::{
     Ctx, Flash, Load, SectionEvent, button_row, card, load_state, muted, spawn_op, title,
 };
+use crate::model::settings::CHANGED_BY_SOMEONE_ELSE;
 use crate::model::settings::{
     Editor, Reconcile, check_layer_path, error_text, sort_files, sync_note,
 };
@@ -124,18 +125,24 @@ impl ConfigView {
         if let Some(editor) = &mut self.editor
             && !editor.is_new()
         {
-            let server = files
-                .iter()
-                .find(|f| f.path == editor.path)
-                .map(|f| f.content.as_str());
+            let file = files.iter().find(|f| f.path == editor.path);
             let text_now = self.text.read(cx).text().to_owned();
-            match editor.reconcile(server, &text_now) {
+            let was_conflict = editor.conflict;
+            match editor.reconcile(file.map(|f| f.content.as_str()), &text_now) {
                 Reconcile::Keep => {}
                 Reconcile::Replace(content) => self.set_text(&content, window, cx),
                 Reconcile::Close => {
                     self.editor = None;
                     self.set_text("", window, cx);
                 }
+            }
+            // Take the revision of the server version. After a conflict the user's text stays
+            // and the next save replaces the new version on purpose.
+            let text_after = self.text.read(cx).text().to_owned();
+            if let (Some(editor), Some(file)) = (&mut self.editor, file)
+                && (was_conflict || !editor.server_changed)
+            {
+                editor.take_server(file, &text_after);
             }
         }
         self.files = Load::Ready(files);
@@ -169,7 +176,7 @@ impl ConfigView {
         else {
             return;
         };
-        self.editor = Some(Editor::open(&file.path, &file.content));
+        self.editor = Some(Editor::open_file(&file));
         self.set_text(&file.content, window, cx);
         self.pending = None;
         self.confirm_delete = false;
@@ -235,6 +242,7 @@ impl ConfigView {
             return;
         }
         let text = self.text.read(cx).text().to_owned();
+        let when = editor.write_condition();
         self.busy = true;
         self.error = None;
         let (store, server, target) = (self.ctx.store.clone(), self.ctx.server, self.target);
@@ -242,7 +250,11 @@ impl ConfigView {
         spawn_op(
             window,
             cx,
-            async move { store.put_config_file(server, target, &path, &text).await },
+            async move {
+                store
+                    .put_config_file(server, target, &path, &text, when)
+                    .await
+            },
             move |this, result, window, cx| {
                 this.busy = false;
                 match result {
@@ -250,6 +262,7 @@ impl ConfigView {
                         let text_now = this.text.read(cx).text().to_owned();
                         if let Some(editor) = &mut this.editor {
                             editor.saved(&saved_path, &saved_text, &text_now);
+                            editor.revision = saved.value.revision;
                         }
                         this.upsert(saved.value);
                         let flash = match sync_note(saved.sync, "File") {
@@ -259,6 +272,12 @@ impl ConfigView {
                         cx.emit(SectionEvent::Flash(flash));
                         // A fresh list shows the changes of other users too.
                         this.reload(window, cx);
+                    }
+                    // Someone else changed the file. Keep the text and offer a reload.
+                    Err(e) if e.is_precondition_failed() => {
+                        if let Some(editor) = &mut this.editor {
+                            editor.mark_conflict();
+                        }
                     }
                     // Keep the text. The message of the server says what is wrong.
                     Err(e) => this.error = Some(error_text(&e)),
@@ -407,10 +426,27 @@ impl ConfigView {
                     ),
             );
         }
+        if editor.conflict {
+            col =
+                col.child(
+                    card(cx)
+                        .child(div().text_color(t.warn).child(if editor.is_new() {
+                            "A file with this path exists now. Reload to see it. Your text is kept."
+                                .to_owned()
+                        } else {
+                            format!("{CHANGED_BY_SOMEONE_ELSE} Your text is kept.")
+                        }))
+                        .child(button_row().child(
+                            button("reload-conflict", "Reload", Kind::Primary, cx).on_click(
+                                cx.listener(|this, _, window, cx| this.reload(window, cx)),
+                            ),
+                        )),
+                );
+        }
         if editor.server_changed {
             col = col.child(div().text_color(t.warn).text_size(px(12.)).child(
                 "This file changed on the server after you opened it. Your text is not \
-                     saved. A save replaces the server version.",
+                     saved. A save replaces the new server version.",
             ));
         }
         if self.can_write {

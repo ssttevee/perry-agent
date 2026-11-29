@@ -35,6 +35,8 @@ const ICONS: &[(&str, &[u8])] = &[
     ),
     ("clock", include_bytes!("../assets/icons/clock.svg")),
     ("copy", include_bytes!("../assets/icons/copy.svg")),
+    ("eye", include_bytes!("../assets/icons/eye.svg")),
+    ("eye-off", include_bytes!("../assets/icons/eye-off.svg")),
     ("file", include_bytes!("../assets/icons/file.svg")),
     ("file-diff", include_bytes!("../assets/icons/file-diff.svg")),
     ("folder", include_bytes!("../assets/icons/folder.svg")),
