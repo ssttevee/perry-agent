@@ -473,3 +473,36 @@ fn active_none_or_clear(s: &Setup, cx: &mut VisualTestContext) {
     pane(s, cx).update(cx, |p, cx| p.tap_empty_area(cx));
     assert_eq!(active(s, cx), None);
 }
+
+#[gpui::test]
+async fn a_click_that_leaves_selected_text_does_not_pin_the_row(cx: &mut TestAppContext) {
+    use crate::model::selection::{Pos, Selection};
+    let (s, cx) = start(cx, 1400.);
+    show_both_rows(&s, cx, 1400.);
+    active_none_or_clear(&s, cx);
+    // A double click selects a word and does not move the pointer.
+    let model = pane(&s, cx).read_with(cx, |p, _| p.selection_model());
+    model.update(cx, |m, _| {
+        m.selection = Some(Selection {
+            anchor: Pos {
+                block: 0,
+                offset: 0,
+            },
+            head: Pos {
+                block: 0,
+                offset: 4,
+            },
+        })
+    });
+    pane(&s, cx).update(cx, |p, cx| p.tap_row(1, false, cx));
+    assert_eq!(active(&s, cx), None);
+    // A caret is not a selection.
+    model.update(cx, |m, _| {
+        m.selection = Some(Selection::caret(Pos {
+            block: 0,
+            offset: 2,
+        }))
+    });
+    pane(&s, cx).update(cx, |p, cx| p.tap_row(1, false, cx));
+    assert_eq!(active(&s, cx), Some(1));
+}

@@ -122,9 +122,15 @@ impl SessionPane {
     /// `moved` is true when the pointer moved between the press and the release: a drag that
     /// selects text ends in a click, and that is not a tap. The press of a plain click on text
     /// sets a collapsed selection (a caret), so the selection cannot tell a tap from a drag.
-    pub(super) fn tap_row(&mut self, ix: usize, moved: bool, cx: &mut Context<Self>) {
+    pub(crate) fn tap_row(&mut self, ix: usize, moved: bool, cx: &mut Context<Self>) {
         self.row_tapped = true;
-        if moved {
+        // A selection that has text (a drag, a double click) is not a tap either.
+        let selected = self
+            .selection
+            .read(cx)
+            .selection
+            .is_some_and(|s| !s.is_empty());
+        if moved || selected {
             return;
         }
         if self.active_row != Some(ix) {

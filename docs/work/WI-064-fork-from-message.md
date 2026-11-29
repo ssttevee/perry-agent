@@ -135,6 +135,16 @@ What I did:
 - Checks: `scripts/check-all.sh` passes after the merge of main (1403 tests, 0 failed); `ui/web/build-web.sh release` passes.
 - Not verified: a real touch screen. The GPUI tests use mouse clicks. The orchestrator checks at 390 px with touch emulation (DPR 3), also a tap on empty space, a tap on the copy button, and text selection by long press or drag.
 
+### Touch pin fix (branch `ssttevee/wi-064-touch-pin-fix`)
+
+The first pin change did not work in the real web build (live check after merge 9191514).
+
+- Cause: `SelectableText` (`widgets/text.rs`) sets a collapsed selection (a caret) on every left press on text. `tap_row` returned early when the selection model had any selection, so a click on text, or any click after an earlier click on text, never pinned. The first tests clicked the centers of the row divs, where the centered text column has no text, so they missed it. GPUI does not send a separate touch click: the recognizer turns a tap into a synthesized press and release (`gestures.rs`: "Taps are currently surfaced as synthesized mouse presses"), so touch and mouse took the same path and failed in the same way.
+- Fix: a drag is detected by the pointer move between press and release (`click_moved`, more than 6 px), and by a selection that has text (not a caret). A caret no longer blocks the pin.
+- Tests (`fork_tests.rs`): `a_click_on_the_rendered_text_pins_the_row_with_the_selection_handlers` finds the real text points by pressing on a grid until the selection model starts a drag, then clicks the reply text, the user bubble text and the blank left part of the user row, at 390 and 1400 px, and asserts the caret exists. It fails with the old guard (checked by putting the old guard back). Also a drag test and a test for a selection with text.
+- Browser check by me: `ui/web/build-web.sh release`, the fixture (`cargo run -p perry-fixture`) and a small Node proxy that serves `ui/web/dist` and forwards `/api` and the WebSocket to the fixture with the bearer token (the web app uses a cookie). Chrome with WebGPU: a mouse click on the reply text pinned its row (time and copy button stayed after the pointer moved to the sidebar). At 390x844, a pointer `touch` tap on the user message text moved the row to it ("Fork from here" and "Edit and resend" fit the width), and a tap on empty space hid it. The tap was sent as `pointerdown`/`pointerup` events of type touch on the canvas.
+- Review (codex gpt-6.1-terra, high): P2, a drag that ends near its start, or a double click, could leave selected text and still pin: a selection with text now blocks the pin. Known limit: a lingering selection with text blocks a tap on a blank part of a row until the next press on text clears it.
+
 ## Follow-ups
 
 - Idempotency: a `client_request_id` for the fork would let a client retry after a lost answer (the text is not stored; it could be read again from the entry).
