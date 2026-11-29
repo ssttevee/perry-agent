@@ -639,7 +639,10 @@ impl SessionPane {
 
     /// The strip above the transcript. The shell top bar shows the title, the project and the
     /// branch, so this strip has only the state, the usage and the actions of the session.
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+    ///
+    /// In a `compact` (phone width) window the strip has one line: the usage, the sync state and
+    /// the server state do not show.
+    fn render_header(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let snap = &self.model.read(cx).snapshot;
         let session = snap.any_session(self.key);
@@ -702,7 +705,8 @@ impl SessionPane {
                     .min_w_0()
                     .flex()
                     .flex_row()
-                    .flex_wrap()
+                    .when(!compact, |d| d.flex_wrap())
+                    .when(compact, |d| d.overflow_hidden().whitespace_nowrap())
                     .gap_3()
                     .text_size(px(12.))
                     .text_color(t.muted)
@@ -716,9 +720,9 @@ impl SessionPane {
                             SessionStatus::Stopped => "stopped",
                         })
                     ))
-                    .child(usage)
-                    .child(sync_text)
-                    .child(server_status),
+                    .when(!compact, |d| {
+                        d.child(usage).child(sync_text).child(server_status)
+                    }),
             )
             .child(
                 action("rename", "Rename")
@@ -936,9 +940,10 @@ impl SessionPane {
 }
 
 impl Render for SessionPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
         let running = self.running(cx);
+        let compact = crate::views::shell::is_narrow(f32::from(window.viewport_size().width));
         div()
             .relative()
             .flex_1()
@@ -946,7 +951,7 @@ impl Render for SessionPane {
             .h_full()
             .flex()
             .flex_col()
-            .when(!self.in_panel, |d| d.child(self.render_header(cx)))
+            .when(!self.in_panel, |d| d.child(self.render_header(compact, cx)))
             .when_some(self.error.clone(), |d, e| {
                 d.child(
                     div()
