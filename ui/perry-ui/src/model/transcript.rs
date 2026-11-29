@@ -192,6 +192,9 @@ pub enum Row {
     /// A reply of the agent that failed, with the error text.
     Error {
         text: String,
+        /// How many times the same error came in this turn. The provider retries, so one
+        /// failure can repeat. The rows fold into one.
+        count: usize,
     },
 }
 
@@ -472,6 +475,7 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
                 if let Some(error) = error_message {
                     pieces.push(Piece::Row(Row::Error {
                         text: error.clone(),
+                        count: 1,
                     }));
                 }
                 for (bi, b) in blocks.iter().enumerate() {
@@ -616,6 +620,24 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
     (rows, working_since)
 }
 
+/// Fold the repeated errors of one turn: an error with the text of an earlier error of the turn
+/// adds to its count and leaves no row of its own.
+fn fold_errors(turn: Vec<Piece>) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::with_capacity(turn.len());
+    for piece in turn {
+        if let Piece::Row(Row::Error { text, .. }) = &piece
+            && let Some(Piece::Row(Row::Error { count, .. })) = out
+                .iter_mut()
+                .find(|p| matches!(p, Piece::Row(Row::Error { text: t, .. }) if t == text))
+        {
+            *count += 1;
+            continue;
+        }
+        out.push(piece);
+    }
+    out
+}
+
 fn fold_turn(
     rows: &mut Vec<Row>,
     n: usize,
@@ -624,6 +646,7 @@ fn fold_turn(
     start: Option<f64>,
     end: Option<f64>,
 ) {
+    let turn = fold_errors(turn);
     if running {
         // Tool calls between two texts form one group. The last group shows the latest tool.
         let mut group: Vec<WorkItem> = Vec::new();
@@ -910,11 +933,67 @@ mod tests {
             ..Default::default()
         });
         assert!(
-            t.rows
-                .iter()
-                .any(|r| matches!(r, Row::Error { text } if text == "Connect Timeout Error")),
+            t.rows.iter().any(
+                |r| matches!(r, Row::Error { text, count: 1 } if text == "Connect Timeout Error")
+            ),
             "{:?}",
             t.rows
+        );
+    }
+
+    fn failed(error: &str, ts: f64) -> Message {
+        Message::Assistant {
+            blocks: vec![],
+            model: "m".into(),
+            stop_reason: "error".into(),
+            error_message: Some(error.into()),
+            timestamp: ts,
+        }
+    }
+
+    fn errors(t: &Transcript) -> Vec<(String, usize)> {
+        t.rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Error { text, count } => Some((text.clone(), *count)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn repeated_errors_of_one_turn_fold_into_one_row_with_a_count() {
+        let t = Transcript::build(&SessionView {
+            messages: vec![
+                user("hi"),
+                failed("overloaded", 2.0),
+                failed("overloaded", 3.0),
+                failed("rate limit", 4.0),
+                failed("overloaded", 5.0),
+            ],
+            ..Default::default()
+        });
+        assert_eq!(
+            errors(&t),
+            [("overloaded".to_owned(), 3), ("rate limit".to_owned(), 1)]
+        );
+    }
+
+    #[test]
+    fn the_same_error_in_two_turns_stays_in_two_rows() {
+        let t = Transcript::build(&SessionView {
+            messages: vec![
+                user("a"),
+                failed("overloaded", 2.0),
+                failed("overloaded", 3.0),
+                user("b"),
+                failed("overloaded", 5.0),
+            ],
+            ..Default::default()
+        });
+        assert_eq!(
+            errors(&t),
+            [("overloaded".to_owned(), 2), ("overloaded".to_owned(), 1)]
         );
     }
 

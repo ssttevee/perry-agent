@@ -441,7 +441,7 @@ impl SessionPane {
                     .child(text)
                     .into_any_element(),
             ),
-            Row::Error { text } => outer(
+            Row::Error { text, count } => outer(
                 div()
                     .px_3()
                     .py_2()
@@ -450,7 +450,19 @@ impl SessionPane {
                     .border_color(t.error)
                     .text_size(px(12.))
                     .text_color(t.error)
-                    .child(text)
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(text))
+                    .when(count > 1, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("×{count}")),
+                        )
+                    })
                     .into_any_element(),
             ),
             Row::Bash {
