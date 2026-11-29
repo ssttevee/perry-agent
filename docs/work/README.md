@@ -74,7 +74,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-044](WI-044-session-state-fixes.md) | Session state fixes | 11 | — | todo |
 | [WI-045](WI-045-model-list.md) | Model list and model picker | 11 | — | todo |
 | [WI-048](WI-048-terminal-follow-ups.md) | Terminal follow-ups | 11 | — | todo |
-| [WI-052](WI-052-backlog-audit.md) | Backlog audit | 11 | — | todo |
+| [WI-052](WI-052-backlog-audit.md) | Backlog audit | 11 | — | done |
 | [WI-046](WI-046-chats.md) | Chats (sessions without a project) | 12 | 044 | todo |
 | [WI-049](WI-049-settings-follow-ups.md) | Settings follow-ups | 12 | 043 | todo |
 | [WI-053](WI-053-runtime-follow-ups.md) | Runtime follow-ups | 12 | 044 | todo |
@@ -84,29 +84,26 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 
 ## Backlog (not yet in a wave)
 
-These come from the follow-ups of done items. The orchestrator makes them work items when needed.
+These come from the follow-ups of done items. The orchestrator makes them work items when needed. WI-052 checked each entry against the code on 2026-11-29. The entries that the code already did are in the Log of WI-052. "Plan" means that `docs/design-v3.md` section 7 plans the entry.
 
-- Protocol: add `last_seq` to `EntriesResponse`, a runner `epoch` to session events, and resend pending UI requests after a client reconnects (WI-014).
-- Protocol: document the response of `POST /projects/{p}/sessions` (WI-014).
-- Auth: PKCE between the desktop app and the server for the loopback code (`code_challenge`, `code_verifier`) (WI-011).
-- Auth: API to list and revoke tokens, `cli` tokens, and a clean-up timer for expired tokens (WI-011).
-- Storage: key rotation for `secrets_key`. More list pagination (WI-009).
-- Proxy: end proxy sessions on logout and on member removal; start a stopped workspace from a proxy request. (The login redirect is done in WI-025.) (WI-019)
-- Secrets: a global secrets API (admin only); git credentials for git that pi sessions run (`GIT_CONFIG_*` env); SSH deploy keys; a retry timer or stored "pending" flag for config sync; an admin report for a secret that cannot be decrypted (WI-018).
-- Scheduler: `GitOp::Checkout` so that `fixed_branch` runs work; optimistic locking for schedule `PATCH`; an async reply for "run now" with `overlap = queue` (WI-016).
-- Protocol: `remove_session`, `last_seq` on `session_started`, a runner epoch (after a runner restart `seq` starts at 1 again and clients with a higher `seq` drop new events), and a gap message to subscribers (WI-021). The runner epoch is important for correct clients.
-- Pi: check the `get_entries` answer shape against a real pi 1.7.0 (WI-010, WI-021).
-- API and UI: worktree status (ahead, behind, changed files) through the API; a model list endpoint; sender names on user messages; prompt images; selectable tool output; clickable links; Escape and focus order in dialogs (WI-015).
-- Runtime: an `ActivityGuard` for running sessions, so that the idle stop does not stop a runner during a quiet long tool call (idle stop is off by default); one shared lifecycle lock for `WorkspaceRuntime` and the pool; barrier tests for the delete race (WI-023).
-- Stack: pin base images by digest; test on amd64 and native Linux (non-root server with `group_add` for the socket); a login rate limit at the proxy; a live e2e with a real model key (`PERRY_E2E_MODEL_KEY`); run `deploy/e2e.sh` in CI (WI-020).
-- Settings: a user lookup API for "add member"; conditional writes (revision or ETag) for config files and schedules; use the `schedule_run` WebSocket event in the client store; masked secret input; show secret names in archived workspaces (WI-022).
-- Sessions: store a pending `remove_session` when an archive happens while the runner is down; save the session epoch in the client cache; let the UI fixture answer a foreign epoch with `gap` (WI-024).
-- Runtime: rebuild the session activity guards after a runner reconnect; make the six-hour guard cap a `[docker]` setting; a check or admin API for image drift of running runners (WI-025).
-- Iteration 2 (WI-030 to WI-042), from the follow-ups and the browser check on the local stack (2026-11-29):
-  - Delegates: a `delegate_count` on `Session` (or a counts call), so the sidebar card is right after a restart; hide Archive and the settle keys in the main view of a delegate and link back to the parent; check with a real model that a prompt to a running delegate joins the first run (blocked: the containers could not reach the local model host after an OrbStack restart) (WI-035, WI-036).
-  - Terminals: rebuild the server terminal list after a server restart (`terminal_list` from the runner); a rate limit for input and a limit of terminals for each session; mouse reporting, IME preview, bold and italic faces and joined box-drawing lines in the view; the first click on the "+" menu over a focused terminal was lost once (WI-039, WI-040, WI-041).
-  - Files: a component-wise `openat` walk to close the symlink race between the path check and the open (WI-037).
-  - Marks: a version on `SessionMarks`, so a queued event cannot overwrite newer loaded marks (WI-030).
-  - Settings: rebuild the rows of Members, Projects, Schedules, Config files and Secrets with the settings row layout; web sign-out needs a host call (WI-033).
-  - Session view: a model list API for the model picker; sender names and local time in the hover row; repeated provider errors could fold into one row (WI-034).
-  - Tests: the real-PTY runner tests `echo_and_exit_code` and `close_remove_session_and_unsubscribe` failed once each under load; the BuildKit cache mounts of the Dockerfiles need per-branch ids (or a prune) when images of many branches build on one host.
+- Protocol: a pending `remove_session` when an archive happens while the runner is down (WI-021, WI-024).
+- Auth: PKCE between the desktop app and the server for the loopback code (`code_challenge`, `code_verifier`). The server to OIDC provider step uses PKCE already (WI-011).
+- Auth: an API to list and revoke tokens, `cli` tokens, and a timer that calls `delete_expired_api_tokens` (WI-011).
+- Storage: key rotation for `secrets_key`. More list pagination: only the session list has a limit (WI-009).
+- Proxy: end proxy sessions on logout; start a stopped workspace from a proxy request (WI-019). A removed member already loses access, because each request checks access.
+- Secrets: a global secrets API (admin only); SSH deploy keys; a retry timer or a stored "pending" flag for config sync; an admin report for a secret that cannot be decrypted; show secret names in archived workspaces (WI-018, WI-022). Plan: git credentials for pi sessions in WI-050.
+- Scheduler: `GitOp::Checkout` so that `fixed_branch` runs work (plan: WI-050); optimistic locking for schedule `PATCH` (plan: WI-049, WI-050); an async reply for "run now" with `overlap = queue` (WI-016).
+- Pi: check the `get_entries` answer shape against a real pi 1.7.0. Only the fake pi answers it now (WI-010, WI-021).
+- API and UI: worktree status (ahead, behind, changed files) through the REST API (plan: WI-044); a model list endpoint (plan: WI-045); sender names on user messages (plan: WI-043); prompt images in the UI (the API has `images`); selectable tool output; clickable links in markdown (plan: WI-043); Escape and focus order in dialogs, now only in Settings (plan: WI-043) (WI-015).
+- Runtime: one shared lifecycle lock for `WorkspaceRuntime` and the pool; barrier tests for the delete race (WI-023). Rebuild the activity guards after a runner reconnect; make the six-hour guard cap a `[docker]` setting (plan: WI-053); a check or admin API for image drift of running runners (WI-025).
+- Stack: pin base images by digest; test on amd64 and native Linux (non-root server with `group_add` for the socket); a login rate limit at the proxy; a live e2e with a real model key (`PERRY_E2E_MODEL_KEY`); run `deploy/e2e.sh` in CI (there is no CI config yet) (WI-020).
+- Settings: a user lookup API for "add member"; conditional writes (revision or ETag) for config files and schedules; use the `schedule_run` WebSocket event in the client store; masked secret input (plan: WI-049) (WI-022).
+- Sessions: save the session epoch in the client cache; let the UI fixture answer a foreign epoch with `gap` (it uses one fixed epoch now) (WI-024).
+- Iteration 2 (WI-030 to WI-042):
+  - Delegates: a `delegate_count` on `Session` (or a counts call), so the sidebar card is right after a restart; check with a real model that a prompt to a running delegate joins the first run (blocked: the containers could not reach the local model host after an OrbStack restart). Plan for the hidden Archive and settle keys and the parent link: WI-043 (WI-035, WI-036).
+  - Terminals: a rate limit for input and a limit of terminals for each session; mouse reporting, bold and italic faces and joined box-drawing lines in the view; the rebuild of the server terminal list after a server restart; the first lost click on the "+" menu. Plan: WI-048 (WI-039, WI-040, WI-041). IME preview is not in the plan.
+  - Files: a component-wise `openat` walk to close the symlink race between the path check and the open. Plan: WI-053 (WI-037).
+  - Marks: a version on `SessionMarks`. Plan: WI-044 (WI-030).
+  - Settings: rebuild the rows of Members, Projects, Schedules, Config files and Secrets with the settings row layout (plan: WI-049); web sign-out needs a host call (WI-033).
+  - Session view: sender names and local time in the hover row (plan: WI-043); repeated provider errors could fold into one row (plan: WI-043) (WI-034).
+  - Tests: the real-PTY runner tests `echo_and_exit_code` and `close_remove_session_and_unsubscribe` failed once each under load (plan: WI-048); the BuildKit cache mounts of the Dockerfiles need per-branch ids (plan: WI-053).
