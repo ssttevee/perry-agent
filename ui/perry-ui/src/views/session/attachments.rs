@@ -408,14 +408,15 @@ impl SessionPane {
                 div()
                     .id(("user-image", ix * 100 + n))
                     .debug_selector(move || format!("user-image-{ix}-{n}"))
-                    .h(px(ROW_PREVIEW))
+                    .size(px(ROW_PREVIEW))
+                    .flex_none()
                     .rounded_lg()
                     .border_1()
                     .border_color(t.border)
                     .overflow_hidden()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.open_zoom(zoom.clone(), cx)))
-                    .child(img(decoded).h_full().object_fit(ObjectFit::Contain))
+                    .child(img(decoded).size_full().object_fit(ObjectFit::Contain))
                     .into_any_element()
             })
             .collect();
@@ -494,5 +495,35 @@ impl SessionPane {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+impl SessionPane {
+    pub(crate) fn test_attachment_names(&self) -> Vec<String> {
+        self.attach
+            .items
+            .items()
+            .iter()
+            .map(|a| a.name.clone())
+            .collect()
+    }
+
+    pub(crate) fn test_paste(
+        &mut self,
+        item: gpui::ClipboardItem,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.input
+            .update(cx, |i, cx| i.paste_item(item, window, cx));
+    }
+
+    pub(crate) fn test_add_images(&mut self, files: Vec<host::PickedFile>, cx: &mut Context<Self>) {
+        self.add_images(files, cx);
+    }
+
+    pub(crate) fn test_images_blocked(&self, cx: &App) -> bool {
+        self.images_blocked(cx)
     }
 }

@@ -1468,10 +1468,30 @@ mod tests {
     }
 
     #[test]
+    fn a_user_row_has_the_images_of_the_message() {
+        let image = UserImage {
+            mime_type: "image/png".into(),
+            data: "AAAA".into(),
+        };
+        let view = SessionView {
+            messages: vec![Message::User {
+                text: String::new(),
+                images: vec![image.clone()],
+                timestamp: 1.0,
+            }],
+            ..Default::default()
+        };
+        let t = Transcript::build(&view);
+        assert!(matches!(&t.rows[0], Row::User { text, images, .. }
+            if text.is_empty() && images == &vec![image]));
+    }
+
+    #[test]
     fn selection_blocks_follow_row_order() {
         let t = Transcript::from_rows(vec![
             Row::User {
                 text: "q".into(),
+                images: vec![],
                 time: None,
             },
             Row::Note { text: "n".into() },

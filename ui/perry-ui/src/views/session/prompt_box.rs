@@ -61,6 +61,7 @@ pub fn send_button(
 ) -> Stateful<Div> {
     let t = theme(cx);
     div()
+        .debug_selector(|| "send".to_owned())
         .id(id)
         .flex()
         .items_center()
