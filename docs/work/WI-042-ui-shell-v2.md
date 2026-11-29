@@ -1,10 +1,10 @@
 # WI-042: UI shell v2 (theme, icons, layout, right panel frame)
 
-- Status: todo
+- Status: in-progress
 - Wave: 8b
 - Depends on: WI-031
 - Path: `ui/perry-ui`, `ui/desktop`, `ui/web`
-- Branch:
+- Branch: ssttevee/ui-shell-v2-frame
 
 ## Goal
 
