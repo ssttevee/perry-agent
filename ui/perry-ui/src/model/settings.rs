@@ -600,6 +600,79 @@ pub fn sort_files(files: &mut [perry_protocol::ConfigFile]) {
     });
 }
 
+// ---- new workspace ----
+
+/// The longest slug that the server accepts.
+pub const MAX_SLUG: usize = 64;
+
+/// A slug made from a name: lowercase letters and digits, and one "-" for each run of other
+/// characters. No "-" at the start or the end. At most [`MAX_SLUG`] characters.
+pub fn slugify(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.truncate(MAX_SLUG);
+    slug.trim_end_matches('-').to_owned()
+}
+
+/// Check a slug with the rule of the server: 1 to 64 characters of `a-z 0-9 -`, with no "-" at
+/// the start or the end.
+pub fn check_slug(slug: &str) -> Result<(), &'static str> {
+    if slug.is_empty() {
+        return Err("The slug cannot be empty.");
+    }
+    if slug.len() > MAX_SLUG {
+        return Err("The slug can have 64 characters at most.");
+    }
+    if !slug
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err("The slug can have only a-z, 0-9 and -.");
+    }
+    if slug.starts_with('-') || slug.ends_with('-') {
+        return Err("The slug cannot start or end with -.");
+    }
+    Ok(())
+}
+
+/// The request of the "New workspace" dialog. The owner and the image are for admins only. An
+/// empty text means "not set".
+pub fn build_workspace_request(
+    name: &str,
+    slug: &str,
+    owner: &str,
+    image: &str,
+) -> Result<perry_protocol::rest::CreateWorkspaceRequest, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("The name cannot be empty.".to_owned());
+    }
+    check_slug(slug.trim()).map_err(str::to_owned)?;
+    let owner = owner.trim();
+    let owner_id = if owner.is_empty() {
+        None
+    } else {
+        Some(
+            owner
+                .parse::<UserId>()
+                .map_err(|_| "The owner must be a user ID.".to_owned())?,
+        )
+    };
+    let image = image.trim();
+    Ok(perry_protocol::rest::CreateWorkspaceRequest {
+        slug: slug.trim().to_owned(),
+        name: name.to_owned(),
+        runner_image: (!image.is_empty()).then(|| image.to_owned()),
+        owner_id,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -927,5 +1000,40 @@ mod tests {
             message: "x".into(),
         };
         assert!(error_text(&error).starts_with("Changed by someone else"));
+    }
+    #[test]
+    fn a_slug_comes_from_the_name() {
+        assert_eq!(slugify("My Team"), "my-team");
+        assert_eq!(slugify("  Docs & Guides! "), "docs-guides");
+        assert_eq!(slugify("--a--"), "a");
+        assert_eq!(slugify("!!!"), "");
+        assert_eq!(slugify(&"a".repeat(80)).len(), MAX_SLUG);
+        assert_eq!(check_slug(&slugify("Ünï 1")), Ok(()));
+    }
+
+    #[test]
+    fn the_slug_rule_is_the_rule_of_the_server() {
+        assert!(check_slug("a").is_ok());
+        assert!(check_slug("a-1").is_ok());
+        assert!(check_slug("").is_err());
+        assert!(check_slug("-a").is_err());
+        assert!(check_slug("a-").is_err());
+        assert!(check_slug("A").is_err());
+        assert!(check_slug("a b").is_err());
+        assert!(check_slug(&"a".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn the_workspace_request_checks_its_fields() {
+        let ok = build_workspace_request(" Docs ", "docs", "", " img:1 ").unwrap();
+        assert_eq!(ok.name, "Docs");
+        assert_eq!(ok.runner_image.as_deref(), Some("img:1"));
+        assert!(ok.owner_id.is_none());
+        assert!(build_workspace_request("", "docs", "", "").is_err());
+        assert!(build_workspace_request("Docs", "Bad Slug", "", "").is_err());
+        assert!(build_workspace_request("Docs", "docs", "not-an-id", "").is_err());
+        let owner = id(7).to_string();
+        let ok = build_workspace_request("Docs", "docs", &owner, "").unwrap();
+        assert_eq!(ok.owner_id.map(|u| u.to_string()), Some(owner));
     }
 }

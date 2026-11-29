@@ -43,6 +43,8 @@ pub enum SectionEvent {
     AddServer,
     /// Open other settings, for example the global config of a server.
     OpenSettings(super::SettingsTarget, Option<super::Section>),
+    /// The user wants the "New workspace" dialog for a server (the shell owns it).
+    NewWorkspace(ServerId),
 }
 
 /// The server that a section talks to.
@@ -156,6 +158,17 @@ pub fn rows_stack(window: &Window) -> bool {
 
 /// A section: a 16 px semibold title over a card. The rows get a 1 px divider between them.
 pub fn section_card(title_text: &str, rows: Vec<AnyElement>, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(title(title_text))
+        .child(rows_card(rows, cx))
+}
+
+/// A card with no title, for the main list of a page. The pane header already names the page.
+/// The rows get a 1 px divider between them.
+pub fn rows_card(rows: Vec<AnyElement>, cx: &App) -> Div {
     let t = theme(cx);
     let mut card = div()
         .flex()
@@ -172,12 +185,7 @@ pub fn section_card(title_text: &str, rows: Vec<AnyElement>, cx: &App) -> Div {
                 .child(row),
         );
     }
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(title(title_text))
-        .child(card)
+    card
 }
 
 /// A row of a section card: the label (14 px, medium) and a description (12 px, muted) at the

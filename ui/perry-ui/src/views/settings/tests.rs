@@ -721,13 +721,14 @@ async fn the_navigation_has_groups_and_the_instance_group_is_for_admins(cx: &mut
         2,
         "no instance group for a user who is not an admin"
     );
+    // The order is: the workspace, then the app.
     assert_eq!(
-        groups[0],
+        groups[1],
         ("App".into(), vec![Section::AppGeneral, Section::Servers])
     );
-    assert_eq!(groups[1].0, "T workspace");
+    assert_eq!(groups[0].0, "T workspace");
     assert_eq!(
-        groups[1].1,
+        groups[0].1,
         [
             Section::WorkspaceGeneral,
             Section::Members,
@@ -761,7 +762,7 @@ async fn an_editor_has_no_secrets_page(cx: &mut TestAppContext) {
     let (env, cx) = start(rt, cx, |f| f.set_role(Some("editor")));
     let pane = open(&env, ws_target(&env), cx);
     let groups = titles(&pane, cx);
-    assert!(!groups[1].1.contains(&Section::Secrets));
+    assert!(!groups[0].1.contains(&Section::Secrets));
     env.store.shutdown();
 }
 
@@ -775,8 +776,11 @@ async fn an_admin_has_the_instance_group(cx: &mut TestAppContext) {
         });
         let pane = open(&env, ws_target(&env), cx);
         wait_for(cx, "instance group", |cx| {
-            titles(&pane, cx).iter().any(|(t, _)| t == "Instance")
+            titles(&pane, cx).iter().any(|(t, _)| t == "Instance · T")
         });
+        // The order is: the workspace, the instance, the app.
+        let names: Vec<String> = titles(&pane, cx).into_iter().map(|g| g.0).collect();
+        assert_eq!(names, ["T workspace", "Instance · T", "App"]);
         show(&pane, Section::GlobalConfig, cx);
         assert_eq!(
             pane.read_with(cx, |p, _| p.section()),
@@ -864,7 +868,7 @@ async fn the_servers_page_adds_renames_signs_out_and_removes(cx: &mut TestAppCon
         })
     });
 
-    // "Global config" opens the global layer of the server.
+    // "Global config" of the server of the pane keeps the workspace group.
     servers.update(cx, |_, cx| {
         cx.emit(SectionEvent::OpenSettings(
             SettingsTarget::Global(env.server),
@@ -875,7 +879,7 @@ async fn the_servers_page_adds_renames_signs_out_and_removes(cx: &mut TestAppCon
     assert_eq!(
         env.app
             .read_with(cx, |app, cx| app.settings().unwrap().read(cx).target()),
-        SettingsTarget::Global(env.server)
+        ws_target(&env)
     );
     // Back to the servers page of the new pane.
     let pane = env
@@ -1318,4 +1322,319 @@ async fn the_rebuilt_sections_draw_in_a_wide_and_a_narrow_window(cx: &mut TestAp
         }
     }
     env.store.shutdown();
+}
+
+// ---- WI-056: navigation, switcher and workspaces ----
+
+use crate::model::mailbox::{WorkspaceKey, switcher_tree};
+use crate::views::dialogs::NewWorkspaceDialog;
+use crate::views::workspace_switcher::SwitcherAction;
+use perry_protocol::rest::CreateWorkspaceRequest;
+
+/// Make a second workspace on the fixture through the store, and wait until the store has it.
+fn second_workspace(rt: &tokio::runtime::Runtime, env: &Env, name: &str) -> WorkspaceId {
+    let slug = name.to_lowercase();
+    let made = rt
+        .block_on(env.store.create_workspace(
+            env.server,
+            CreateWorkspaceRequest {
+                slug,
+                name: name.to_owned(),
+                runner_image: None,
+                owner_id: None,
+            },
+        ))
+        .unwrap();
+    made.id
+}
+
+fn group_titles(pane: &Entity<SettingsPane>, cx: &mut VisualTestContext) -> Vec<String> {
+    titles(pane, cx).into_iter().map(|g| g.0).collect()
+}
+
+fn current_settings(env: &Env, cx: &mut VisualTestContext) -> Entity<SettingsPane> {
+    env.app
+        .read_with(cx, |app, _| app.settings().cloned())
+        .expect("a settings pane")
+}
+
+#[gpui::test]
+async fn manage_servers_keeps_the_workspace_and_instance_groups(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_admin(true));
+    // From the sidebar, with no settings open.
+    env.app
+        .update_in(cx, |app, window, cx| app.open_manage_servers(window, cx));
+    draw(cx);
+    let pane = current_settings(&env, cx);
+    assert_eq!(pane.read_with(cx, |p, _| p.target()), ws_target(&env));
+    assert_eq!(pane.read_with(cx, |p, _| p.section()), Section::Servers);
+    wait_for(cx, "instance group", |cx| {
+        group_titles(&pane, cx).contains(&"Instance · T".to_owned())
+    });
+    assert_eq!(
+        group_titles(&pane, cx),
+        ["T workspace", "Instance · T", "App"]
+    );
+    // From the settings that are open: the same pane stays, and the section moves.
+    show(&pane, Section::Members, cx);
+    env.app
+        .update_in(cx, |app, window, cx| app.open_manage_servers(window, cx));
+    draw(cx);
+    let same = current_settings(&env, cx);
+    assert_eq!(same.entity_id(), pane.entity_id());
+    assert_eq!(pane.read_with(cx, |p, _| p.section()), Section::Servers);
+    // The switcher of the settings has the same entry.
+    pane.update_in(cx, |p, window, cx| {
+        p.test_switcher_action(SwitcherAction::ManageServers, window, cx)
+    });
+    assert_eq!(pane.read_with(cx, |p, _| p.section()), Section::Servers);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_settings_switcher_changes_the_workspace_and_keeps_the_section(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_admin(true));
+    let second = second_workspace(rt, &env, "Docs");
+    let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Members, cx);
+    pane.update_in(cx, |p, window, cx| p.test_toggle_switcher(window, cx));
+    draw(cx);
+    assert!(pane.read_with(cx, |p, _| p.test_switcher_open()));
+    let key = WorkspaceKey {
+        server: env.server,
+        workspace: second,
+    };
+    pane.update_in(cx, |p, window, cx| {
+        p.test_switcher_action(SwitcherAction::Pick(key), window, cx)
+    });
+    draw(cx);
+    let pane = current_settings(&env, cx);
+    assert_eq!(
+        pane.read_with(cx, |p, _| p.target()),
+        SettingsTarget::Workspace(env.server, second)
+    );
+    assert_eq!(pane.read_with(cx, |p, _| p.section()), Section::Members);
+    // The sidebar shows the same workspace, so that "Back" returns to it.
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.current_workspace()),
+        Some(key)
+    );
+    // The global layer stays on the same server only.
+    wait_for(cx, "admin", |cx| {
+        pane.read_with(cx, |p, _| p.test_admin() == Some(true))
+    });
+    show(&pane, Section::GlobalConfig, cx);
+    assert_eq!(
+        pane.read_with(cx, |p, _| p.section_after_pick(env.server)),
+        Some(Section::GlobalConfig)
+    );
+    assert_eq!(
+        pane.read_with(cx, |p, _| p.section_after_pick(ServerId(99))),
+        None
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_pick_with_unsaved_config_text_asks_first(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let second = second_workspace(rt, &env, "Docs");
+    let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Config, cx);
+    let config = pane.read_with(cx, |p, _| p.test_config()).unwrap();
+    wait_for(cx, "files", |cx| {
+        config.read_with(cx, |c, _| !c.test_files().is_empty())
+    });
+    config.update_in(cx, |c, window, cx| c.test_select("AGENTS.md", window, cx));
+    wait_for(cx, "editor", |cx| {
+        config.read_with(cx, |c, cx| !c.test_text(cx).is_empty())
+    });
+    config.update_in(cx, |c, window, cx| c.test_type("changed", window, cx));
+    let key = WorkspaceKey {
+        server: env.server,
+        workspace: second,
+    };
+    pane.update_in(cx, |p, window, cx| {
+        p.test_switcher_action(SwitcherAction::Pick(key), window, cx)
+    });
+    draw(cx);
+    // The guard asks. The pane and its text stay.
+    assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
+    assert_eq!(pane.read_with(cx, |p, _| p.target()), ws_target(&env));
+    env.app
+        .update_in(cx, |app, window, cx| app.test_close_modal(window, cx));
+    draw(cx);
+    assert_eq!(
+        current_settings(&env, cx).read_with(cx, |p, _| p.target()),
+        ws_target(&env)
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_new_workspace_from_the_dialog_shows_in_both_switchers(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    // The settings switcher asks the shell for the dialog.
+    pane.update_in(cx, |p, window, cx| {
+        p.test_switcher_action(SwitcherAction::NewWorkspace(env.server), window, cx)
+    });
+    draw(cx);
+    let view = env
+        .app
+        .read_with(cx, |app, _| app.test_modal_view())
+        .expect("the dialog");
+    let dialog = view
+        .downcast::<NewWorkspaceDialog>()
+        .expect("a new workspace dialog");
+    // The slug follows the name until the user edits it.
+    dialog.update_in(cx, |d, window, cx| d.test_fill("My Docs", window, cx));
+    assert_eq!(dialog.read_with(cx, |d, cx| d.test_slug(cx)), "my-docs");
+    dialog.update_in(cx, |d, window, cx| d.test_set_slug("guides", window, cx));
+    dialog.update_in(cx, |d, window, cx| d.test_fill("My Docs 2", window, cx));
+    assert_eq!(dialog.read_with(cx, |d, cx| d.test_slug(cx)), "guides");
+    // A bad slug shows an error and sends nothing.
+    dialog.update_in(cx, |d, window, cx| d.test_set_slug("Bad Slug", window, cx));
+    dialog.update(cx, |d, cx| d.test_submit(cx));
+    assert!(dialog.read_with(cx, |d, _| d.test_error()).is_some());
+    assert_eq!(env.store.workspaces(env.server).len(), 1);
+    dialog.update_in(cx, |d, window, cx| d.test_set_slug("guides", window, cx));
+    dialog.update(cx, |d, cx| d.test_submit(cx));
+    wait_for(cx, "the new workspace", |_| {
+        env.store.workspaces(env.server).len() == 2
+    });
+    draw(cx);
+    // The shell shows the new workspace and opens its General page.
+    let made = env
+        .store
+        .workspaces(env.server)
+        .into_iter()
+        .find(|w| w.slug == "guides")
+        .unwrap();
+    let pane = current_settings(&env, cx);
+    wait_for(cx, "the new target", |cx| {
+        pane.read_with(cx, |p, _| {
+            p.target() == SettingsTarget::Workspace(env.server, made.id)
+        })
+    });
+    assert_eq!(
+        pane.read_with(cx, |p, _| p.section()),
+        Section::WorkspaceGeneral
+    );
+    assert_eq!(group_titles(&pane, cx)[0], "My Docs 2");
+    // Both switchers list it.
+    let snapshot = env.app.read_with(cx, |app, cx| app.test_snapshot(cx));
+    let tree = switcher_tree(&snapshot, "");
+    let names: Vec<_> = tree[0].workspaces.iter().map(|w| w.name.clone()).collect();
+    assert!(names.contains(&"My Docs 2".to_owned()), "{names:?}");
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.current_workspace()),
+        Some(WorkspaceKey {
+            server: env.server,
+            workspace: made.id
+        })
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_rename_shows_at_once_and_an_archive_moves_to_another_workspace(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let second = second_workspace(rt, &env, "Docs");
+    let pane = open(&env, SettingsTarget::Workspace(env.server, second), cx);
+    pane.update_in(cx, |p, window, cx| p.test_rename("Manuals", window, cx));
+    wait_for(cx, "the new name", |cx| {
+        group_titles(&pane, cx)[0] == "Manuals"
+    });
+    let snapshot = env.app.read_with(cx, |app, cx| app.test_snapshot(cx));
+    let names: Vec<_> = switcher_tree(&snapshot, "")[0]
+        .workspaces
+        .iter()
+        .map(|w| w.name.clone())
+        .collect();
+    assert!(names.contains(&"Manuals".to_owned()), "{names:?}");
+    // The first press asks. The second archives.
+    pane.update_in(cx, |p, window, cx| p.test_archive(window, cx));
+    assert!(pane.read_with(cx, |p, _| p.test_confirm_archive()));
+    assert!(
+        env.store
+            .workspaces(env.server)
+            .iter()
+            .all(|w| w.archived_at.is_none())
+    );
+    pane.update_in(cx, |p, window, cx| p.test_archive(window, cx));
+    wait_for(cx, "the archive", |_| {
+        env.store
+            .workspaces(env.server)
+            .iter()
+            .any(|w| w.id == second && w.archived_at.is_some())
+    });
+    let next = current_settings(&env, cx);
+    wait_for(cx, "the other workspace", |cx| {
+        next.read_with(cx, |p, _| p.target() == ws_target(&env))
+    });
+    let snapshot = env.app.read_with(cx, |app, cx| app.test_snapshot(cx));
+    assert_eq!(switcher_tree(&snapshot, "")[0].workspaces.len(), 1);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_viewer_cannot_rename_or_archive(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_role(Some("viewer")));
+    let pane = open(&env, ws_target(&env), cx);
+    pane.update_in(cx, |p, window, cx| p.test_rename("Nope", window, cx));
+    pane.update_in(cx, |p, window, cx| p.test_archive(window, cx));
+    assert!(!pane.read_with(cx, |p, _| p.test_confirm_archive()));
+    draw(cx);
+    assert_eq!(group_titles(&pane, cx)[0], "T workspace");
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_server_without_a_workspace_shows_the_empty_state(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, SettingsTarget::Global(env.server), cx);
+    // The workspace group has no items, and it has the "Make a workspace" row. The group of the
+    // app stays.
+    let groups = titles(&pane, cx);
+    assert_eq!(groups[0], ("Workspace".into(), Vec::new()));
+    assert_eq!(groups.last().unwrap().0, "App");
+    // The row asks the shell for the dialog.
+    pane.update(cx, |_, cx| {
+        cx.emit(super::SettingsEvent::NewWorkspace(env.server))
+    });
+    draw(cx);
+    assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
+    env.store.shutdown();
+}
+
+#[test]
+fn no_page_repeats_the_label_of_the_navigation() {
+    // The pane header says "<workspace> · <page>". A page has no title of its own, and its
+    // main list is a card without a title.
+    for (name, source, label) in [
+        ("members", include_str!("members.rs"), "Members"),
+        ("projects", include_str!("projects.rs"), "Projects"),
+        ("schedules", include_str!("schedules.rs"), "Schedules"),
+        ("secrets", include_str!("secrets.rs"), "Secrets"),
+        ("servers", include_str!("servers.rs"), "Servers"),
+    ] {
+        for call in [
+            format!("title(\"{label}\")"),
+            format!("section_card(\"{label}\""),
+        ] {
+            assert!(!source.contains(&call), "{name} repeats its label: {call}");
+        }
+    }
+    let config = include_str!("config.rs");
+    assert!(!config.contains("config layer"), "config repeats its label");
 }

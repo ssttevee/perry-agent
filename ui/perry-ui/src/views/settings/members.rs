@@ -1,8 +1,8 @@
 //! Members and roles (design section 7). Owners and instance admins change them.
 
 use super::common::{
-    Ctx, Flash, Load, SectionEvent, button_row, choice, load_state, muted, rows_stack,
-    section_card, settings_row, spawn_op, title,
+    Ctx, Flash, Load, SectionEvent, button_row, choice, load_state, muted, rows_card, rows_stack,
+    section_card, settings_row, spawn_op,
 };
 use crate::model::settings::{Caps, error_text, parse_user_id};
 use crate::views::dialogs::error_line;
@@ -360,8 +360,7 @@ impl Render for MembersView {
             .flex()
             .flex_col()
             .gap_4()
-            .child(title("Members"))
-            .child(section_card("Members", rows, cx))
+            .child(rows_card(rows, cx))
             .children(error_line(&self.error, cx));
         if can {
             let mut add_rows: Vec<AnyElement> = Vec::new();

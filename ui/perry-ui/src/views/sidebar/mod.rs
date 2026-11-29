@@ -423,10 +423,17 @@ impl PerryApp {
     }
 
     /// Open the server settings (App > Servers). The switcher calls this for "Manage servers…".
+    /// The target stays: the open settings keep their workspace and the Instance group. With
+    /// no settings open, the target is the default one (the workspace of the sidebar).
     pub fn open_manage_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popover(cx);
+        let target = self
+            .settings()
+            .map(|p| p.read(cx).target())
+            .or_else(|| self.default_settings_target(cx))
+            .unwrap_or(SettingsTarget::App);
         self.open_settings(
-            SettingsTarget::App,
+            target,
             Some(crate::views::settings::Section::Servers),
             window,
             cx,
