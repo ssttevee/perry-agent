@@ -9,6 +9,7 @@
 #![cfg(target_family = "wasm")]
 
 mod host;
+mod settings;
 
 use perry_client_core::{
     Cache as _, Change, ClientStore, ConnectionStatus, CredentialStore, MemoryCache,

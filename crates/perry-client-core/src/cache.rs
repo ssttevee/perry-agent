@@ -236,6 +236,14 @@ mod sqlite {
         );
     ";
 
+    /// Local settings of the app (window, theme, panel). The UI keeps its own keys here.
+    const LOCAL_SETTINGS_SCHEMA: &str = "
+        CREATE TABLE IF NOT EXISTS local_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+    ";
+
     fn db_err(e: rusqlite::Error) -> Error {
         Error::Cache(e.to_string())
     }
@@ -270,6 +278,7 @@ mod sqlite {
             conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
                 .map_err(db_err)?;
             conn.execute_batch(SCHEMA).map_err(db_err)?;
+            conn.execute_batch(LOCAL_SETTINGS_SCHEMA).map_err(db_err)?;
             Ok(Self {
                 conn: Mutex::new(conn),
             })
@@ -365,6 +374,46 @@ mod sqlite {
             } else {
                 Err(Error::UnknownServer(server))
             }
+        }
+    }
+
+    impl SqliteCache {
+        /// Read a local setting (a text value). `None` if the key is not set.
+        pub fn get_local_setting(&self, key: &str) -> Result<Option<String>> {
+            use rusqlite::OptionalExtension as _;
+            self.conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT value FROM local_settings WHERE key = ?1",
+                    params![key],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(db_err)
+        }
+
+        /// Remove a local setting. The call is fine when the key is not set.
+        pub fn remove_local_setting(&self, key: &str) -> Result<()> {
+            self.conn
+                .lock()
+                .unwrap()
+                .execute("DELETE FROM local_settings WHERE key = ?1", params![key])
+                .map_err(db_err)?;
+            Ok(())
+        }
+
+        /// Write a local setting. It replaces the old value.
+        pub fn set_local_setting(&self, key: &str, value: &str) -> Result<()> {
+            self.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT OR REPLACE INTO local_settings (key, value) VALUES (?1, ?2)",
+                    params![key, value],
+                )
+                .map_err(db_err)?;
+            Ok(())
         }
     }
 
@@ -604,6 +653,29 @@ mod tests {
     #[test]
     fn sqlite_cache_works() {
         check(&SqliteCache::open_in_memory().unwrap());
+    }
+
+    #[test]
+    fn local_settings_are_kept_in_a_file_and_replaced() {
+        let dir = std::env::temp_dir().join(format!("perry-settings-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cache.db");
+        {
+            let cache = SqliteCache::open(&path).unwrap();
+            assert_eq!(cache.get_local_setting("a").unwrap(), None);
+            cache.set_local_setting("a", "1").unwrap();
+            cache.set_local_setting("a", "2").unwrap();
+            cache.set_local_setting("b", "x").unwrap();
+            cache.set_local_setting("c", "y").unwrap();
+            cache.remove_local_setting("c").unwrap();
+            cache.remove_local_setting("never").unwrap();
+        }
+        let cache = SqliteCache::open(&path).unwrap();
+        assert_eq!(cache.get_local_setting("a").unwrap().as_deref(), Some("2"));
+        assert_eq!(cache.get_local_setting("b").unwrap().as_deref(), Some("x"));
+        assert_eq!(cache.get_local_setting("c").unwrap(), None);
+        drop(cache);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

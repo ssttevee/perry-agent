@@ -2,8 +2,10 @@
 
 pub mod dialog;
 pub mod forms;
+pub mod local_settings;
 pub mod markdown;
 pub mod merged;
+pub mod panel;
 pub mod prompt;
 pub mod selection;
 pub mod settings;

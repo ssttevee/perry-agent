@@ -1,23 +1,29 @@
 //! The views. They use GPUI and the pure modules in `model`. They have no native-only code.
 
-pub mod app;
 pub mod dialogs;
 pub mod modal;
+pub mod panel;
+pub mod router;
 pub mod session;
 pub mod settings;
+pub mod shell;
+pub mod sidebar;
 pub mod store_model;
 
-use crate::host::{Host, HostGlobal};
+use crate::host::{Host, HostGlobal, LocalSettingsGlobal};
+use crate::model::local_settings::LocalSettings;
 use crate::theme::Theme;
-use app::PerryApp;
 use gpui::{
     App, AppContext as _, Bounds, KeyBinding, KeyBindingContextPredicate, SharedString,
     TitlebarOptions, WindowBounds, WindowOptions, actions, px, size,
 };
 use perry_client_core::ClientStore;
+use shell::PerryApp;
 use std::borrow::Cow;
 use std::rc::Rc;
 use store_model::StoreModel;
+
+pub use crate::host::local_settings;
 
 actions!(perry, [Quit]);
 
@@ -43,6 +49,9 @@ pub fn install(host: Rc<dyn Host>, cx: &mut App) -> bool {
         return false;
     }
     cx.set_global(Theme::light());
+    cx.set_global(LocalSettingsGlobal(LocalSettings::new(
+        host.local_settings(),
+    )));
     cx.set_global(HostGlobal(host));
     bind_keys(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());

@@ -5,7 +5,7 @@ use super::common::Flash;
 use super::{Section, SettingsPane, SettingsTarget};
 use crate::host::{Host, HostGlobal};
 use crate::theme::Theme;
-use crate::views::app::PerryApp;
+use crate::views::shell::PerryApp;
 use crate::views::store_model::StoreModel;
 use futures::future::LocalBoxFuture;
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -128,8 +128,9 @@ fn start<'a>(
 }
 
 fn open(env: &Env, target: SettingsTarget, cx: &mut VisualTestContext) -> Entity<SettingsPane> {
-    env.app
-        .update_in(cx, |app, window, cx| app.open_settings(target, window, cx));
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_settings(target, None, window, cx)
+    });
     draw(cx);
     env.app
         .read_with(cx, |app, _| app.settings().cloned())
@@ -328,7 +329,7 @@ async fn the_editor_keeps_text_on_a_switch_a_failed_save_and_a_reload(cx: &mut T
     assert_eq!(config.read_with(cx, |c, cx| c.test_text(cx)), "my draft");
     // The app also asks before it leaves the settings.
     env.app.update_in(cx, |app, window, cx| {
-        app.open_settings(SettingsTarget::Global(env.server), window, cx)
+        app.open_settings(SettingsTarget::Global(env.server), None, window, cx)
     });
     draw(cx);
     assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
@@ -605,5 +606,83 @@ async fn projects_and_members_show_server_errors(cx: &mut TestAppContext) {
     projects.update_in(cx, |p, window, cx| p.test_add("", "tools", window, cx));
     let (store, server) = (env.store.clone(), env.server);
     wait_for(cx, "project", move |_| store.projects(server).len() == 3);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_router_moves_between_views_and_guards_unsaved_text(cx: &mut TestAppContext) {
+    use crate::views::router::MainView;
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let main_view = |cx: &mut VisualTestContext| env.app.read_with(cx, |app, cx| app.main_view(cx));
+    assert_eq!(main_view(cx), None);
+
+    // Settings with a section.
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_settings(ws_target(&env), Some(Section::Projects), window, cx)
+    });
+    draw(cx);
+    assert_eq!(
+        main_view(cx),
+        Some(MainView::Settings {
+            target: ws_target(&env),
+            section: Some(Section::Projects)
+        })
+    );
+
+    // The same target with another section only changes the page.
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_settings(ws_target(&env), Some(Section::Members), window, cx)
+    });
+    draw(cx);
+    assert_eq!(
+        env.app
+            .read_with(cx, |app, cx| app.settings().unwrap().read(cx).section()),
+        Section::Members
+    );
+
+    // A draft replaces the settings.
+    env.app
+        .update_in(cx, |app, window, cx| app.open_draft(None, window, cx));
+    draw(cx);
+    assert_eq!(main_view(cx), Some(MainView::Draft(None)));
+    assert!(env.app.read_with(cx, |app, _| app.settings().is_none()));
+
+    // Unsaved text in the config editor blocks a move to a draft until the user confirms.
+    let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Config, cx);
+    let config = pane.read_with(cx, |p, _| p.test_config()).unwrap();
+    wait_for(cx, "files", |cx| {
+        config.read_with(cx, |c, _| !c.test_files().is_empty())
+    });
+    config.update_in(cx, |c, window, cx| c.test_select("AGENTS.md", window, cx));
+    config.update_in(cx, |c, window, cx| c.test_type("my draft", window, cx));
+    env.app
+        .update_in(cx, |app, window, cx| app.open_draft(None, window, cx));
+    draw(cx);
+    assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
+    assert!(matches!(main_view(cx), Some(MainView::Settings { .. })));
+
+    // A session move is guarded too (the new-session dialog uses `open_session`).
+    let other = perry_client_core::SessionKey::new(
+        env.server,
+        crate::model::testutil::id(77).parse().unwrap(),
+    );
+    env.app
+        .update_in(cx, |app, window, cx| app.open_session(other, window, cx));
+    draw(cx);
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_pending_nav()),
+        Some(MainView::Session(other))
+    );
+    assert!(matches!(main_view(cx), Some(MainView::Settings { .. })));
+
+    // The server goes away while the dialog is open: the waiting move is dropped.
+    rt.block_on(env.store.remove_server(env.server)).unwrap();
+    env.app
+        .read_with(cx, |app, _| app.test_model())
+        .update(cx, |m, cx| m.refresh(cx));
+    draw(cx);
+    assert_eq!(env.app.read_with(cx, |app, _| app.test_pending_nav()), None);
     env.store.shutdown();
 }

@@ -9,6 +9,7 @@
 //! - `RUST_LOG`: log filter. The app never logs tokens.
 
 mod host;
+mod settings;
 
 use anyhow::{Context as _, Result};
 use perry_client_core::{
@@ -60,7 +61,7 @@ fn main() -> Result<()> {
         } else {
             Arc::new(KeyringCredentials::new(KEYCHAIN_SERVICE))
         };
-    let store = ClientStore::new(cache, credentials, Options::default())
+    let store = ClientStore::new(cache.clone(), credentials, Options::default())
         .context("cannot start the client store")?;
 
     let smoke_exit = std::env::var("PERRY_SMOKE_EXIT_MS")
@@ -68,7 +69,12 @@ fn main() -> Result<()> {
         .and_then(|v| v.parse::<u64>().ok());
     let app_store = store.clone();
     gpui_platform::application().run(move |cx| {
-        if !perry_ui::views::install(Rc::new(host::DesktopHost), cx) {
+        if !perry_ui::views::install(
+            Rc::new(host::DesktopHost {
+                cache: cache.clone(),
+            }),
+            cx,
+        ) {
             cx.quit();
             return;
         }
