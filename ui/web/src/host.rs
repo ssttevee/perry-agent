@@ -4,6 +4,8 @@ use crate::LOGIN_PATH;
 use futures::FutureExt as _;
 use futures::future::LocalBoxFuture;
 use perry_client_core::{ClientStore, ServerId};
+use perry_ui::model::local_settings::LocalSettingsBackend;
+use std::rc::Rc;
 
 /// The key in `sessionStorage` for the time of the last redirect to the login.
 const REDIRECT_KEY: &str = "perry.login-redirect-ms";
@@ -72,5 +74,9 @@ impl perry_ui::Host for WebHost {
 
     fn single_server(&self) -> bool {
         true
+    }
+
+    fn local_settings(&self) -> Rc<dyn LocalSettingsBackend> {
+        Rc::new(crate::settings::LocalStorageSettings)
     }
 }
