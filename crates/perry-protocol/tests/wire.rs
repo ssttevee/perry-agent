@@ -1630,3 +1630,41 @@ fn chat_dir_messages() {
         json!({"type": "chat_dir", "id": 8, "op": {"op": "remove", "slug": "s-1"}}),
     );
 }
+
+/// Merge back (WI-066): `pending_merge` is sent when set and not sent when missing. The context
+/// of a prompt has a fixed key and fixed field names.
+#[test]
+fn merge_back_wire_shapes() {
+    let mut with_merge = test_session_json();
+    with_merge["pending_merge"] = json!({"side_chat_id": SESSION, "title": "Side chat 1", "created_at": "2026-11-29T10:00:00Z"});
+    let parsed: Session = serde_json::from_value(with_merge.clone()).unwrap();
+    let pending = parsed.pending_merge.clone().unwrap();
+    assert_eq!(pending.side_chat_id.to_string(), SESSION);
+    assert_eq!(pending.title.as_deref(), Some("Side chat 1"));
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), with_merge);
+    let none: Session = serde_json::from_value(test_session_json()).unwrap();
+    assert!(none.pending_merge.is_none());
+    assert!(
+        serde_json::to_value(&none)
+            .unwrap()
+            .get("pending_merge")
+            .is_none()
+    );
+    // A title can be missing.
+    let no_title: PendingMerge = serde_json::from_value(
+        json!({"side_chat_id": SESSION, "created_at": "2026-11-29T10:00:00Z"}),
+    )
+    .unwrap();
+    assert_eq!(no_title.title, None);
+
+    assert_eq!(MERGE_BACK_COMMAND_KEY, "perry_merge_back");
+    assert_eq!(MERGE_BACK_CUSTOM_TYPE, "perry-merge-back");
+    check(
+        MergeBackContext {
+            merge_id: "m1".into(),
+            side_chat_id: SESSION.parse().unwrap(),
+            text: "text".into(),
+        },
+        json!({"merge_id": "m1", "side_chat_id": SESSION, "text": "text"}),
+    );
+}

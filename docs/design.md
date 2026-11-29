@@ -95,6 +95,8 @@ session_marks(user_id, session_id, settled_rev NULL, settled_at NULL, unsettled_
               seen_rev NULL, version)              -- per user; cascade on delete
 worktrees(id, project_id, path, branch, base_branch, created_at, removed_at, base_commit NULL)
 session_prompts(id, session_id, user_id, kind[prompt|steer|follow_up], text, sent_at)
+session_merges(id, parent_session_id, side_chat_id, text, created_by, created_at,
+               delivered_at NULL)                   -- merge back, section 9.2.3; cascade on delete
 schedules(id, workspace_id, project_id NULL, name, cron, timezone, prompt, model,
           worktree_mode[fresh_worktree|fixed_branch|checkout], branch NULL,
           overlap[skip|queue|parallel], catch_up[skip|run_once], enabled,
@@ -270,7 +272,26 @@ Design iteration 2 adds terminals: shells in the runner container. `docs/design-
 - Start data: each start of a side chat (the first fork and each resume) has `side_chat_of {parent_session_id, parent_pi_session_file, fork_entry_id}`. The runner gives the pi process `PERRY_SESSION_KIND=side_chat` and `PERRY_PARENT_SESSION_ID`, and binds its token to that parent. The side chat has no delegate state entry.
 - Context: the extension hook `before_agent_start` (not for a run that an extension message starts) calls `GET /side-chat/context` on the runner loopback and returns the text as the custom message `perry-side-chat-context` (`display: true`, `details.through_entry_id`, `details.parent_session_id`). Pi stores it as a `custom_message` entry after the user message of the turn, and sends it to the LLM as a `user` message after the user text. The first block has the framing, the parent items after the fork point (user, assistant, command and file change lines of 240 characters at most) and a footer, at most 8000 characters. It keeps the newest lines and adds "- Earlier items cut." when lines go. A later turn gets a delta block (at most 4000 characters) only when the parent has new lines since the cursor. The cursor is `details.through_entry_id` of the newest context message that the side chat made itself (entries after the fork point), so a runner restart keeps it. A parent without a session file gives a first block that says so.
 - Read tool: the extension registers `read_main_session {before?, limit?, max_chars_per_item?}` (limits 100 and 20000). It calls `GET /side-chat/parent/entries`. The answer has the parent status (`running` or `idle`, and `live`), the items newest first with a position (the index among all items from the start), and `next_before`. The runner reads the parent from its live process (`get_entries`), else from the parent file. The parent is the one that the server named at the start: the tool has no parent id.
-- Lock order: the parent lock first, then the side chat lock (`api/side_chats.rs`). The start (the new row), a prompt, a model change and a read of a side chat take both locks and read the row again. An archive, a restore and a delete of a child do the same. The archive of the parent takes its own lock and then the lock of each child. No code takes the lock of a side chat and then the lock of its parent. The prompt of a parent takes no lock in this item (WI-066 adds the lock while a merge is pending). The fork point comes from the forked file, so a parent that changes during the fork does not make it wrong.
+- Lock order: the parent lock first, then the side chat lock (`api/side_chats.rs`). The start (the new row), a prompt, a model change and a read of a side chat take both locks and read the row again. An archive, a restore and a delete of a child do the same. The archive of the parent takes its own lock and then the lock of each child. No code takes the lock of a side chat and then the lock of its parent. The prompt of a main session takes its own lock (WI-066, section 9.2.3). The fork point comes from the forked file, so a parent that changes during the fork does not make it wrong.
+
+### 9.2.3 Merge back
+
+A side chat can add what it said to the next prompt of its parent (WI-066, migration `0011`, design-v4 section 5.3).
+
+- `POST /sessions/{side}/merge-back` (`UseSessions` right) answers with the parent, which has `pending_merge {side_chat_id, title, created_at}`. `DELETE /sessions/{parent}/pending-merge` cancels it and answers with the parent (404 when nothing is pending). Both send `session_updated` for the parent, and the change raises `rev` of the parent.
+- The merge takes the parent lock and then the lock of the side chat, and reads both rows again. It answers 409 when:
+  - the session is not a side chat, or the side chat or the parent is archived;
+  - the side chat is not idle or has no finished turn ("Complete a turn in this side chat before you merge it back.");
+  - the parent is not idle, or pi says that it streams or has queued messages (`get_state`: `isStreaming`, `pendingMessageCount`). A state that pi does not give is also a refusal ("Finish or stop the work of the main session and clear its queue before you merge back.");
+  - another side chat has a pending merge for the parent ("The main session already has pending context from another side chat. Send a message there first."). A merge from the same side chat replaces its old one (a new merge id);
+  - the side chat has nothing after the fork point, or the fork point is not in its transcript.
+- The server builds the text at merge time from the side chat entries after `fork_entry_id`: the header `Context from side chat "<title>":`, then the user and assistant messages in full and one line for each tool call. The cap is 64000 characters. It keeps the newest items and adds "Earlier items cut." when items go.
+- Delivery: the next normal prompt of the parent carries the pending text in the key `perry_merge_back` (`{merge_id, side_chat_id, text}`) of the `prompt` command. The runner removes the key, keeps the context for the session (`merge.rs`) and gives it to the extension on `GET /context/pending`. A read does not clear it. The slot ends at the `agent_end` (not with `willRetry`) that follows the `agent_start` of the prompt, when pi refuses the prompt, and when the process stops.
+- The extension part `merge.ts` (main sessions only) returns the custom message `perry-merge-back` (`display: true`, `details.merge_id`, `details.side_chat_id`) from `before_agent_start`. It sends one message for each merge id and forgets the id at `agent_settled`. Checked with pi 1.7.0: the message is stored as a `custom_message` entry after the user message, the event `message_end` has `message.role` `custom` with `customType` and `details`, and the LLM gets it as a `user` message.
+- The server marks the merge delivered (`delivered_at`) when it sees the `message_end` event of the parent with the custom type and the merge id. The mark is one conditional update, so a repeated event, a late event of a replaced merge and an event of another session do nothing. A client that reads the entries of the parent also marks a merge whose message the entries have (the event is lost in a restart).
+- Prompt rules while a merge is pending: only a normal prompt on an idle parent goes (steer and follow-up get 409 "Send a normal prompt to apply the pending context."; a busy parent gets 409). Before the send the server reads the parent transcript and looks for the merge id. A merge that the transcript has is marked delivered and not sent again. If the transcript cannot be read, the prompt fails and nothing is sent.
+- A failed delivery (the hook does not run, or the message does not show) leaves the merge pending. The prompt itself runs. The next prompt sends the merge again.
+- Locks: a prompt of a main session takes its own lock before it looks for a pending merge and holds it until pi accepts the prompt (not until the turn ends). A cancel takes the parent lock. The archive of a side chat or of a parent deletes its pending merges. The delete of a session removes its merge rows (a cascade).
 
 ### 9.3 Prompts from many users
 
@@ -439,6 +460,8 @@ GET   /sessions/{s}/delegates          the delegate sessions of a session, oldes
 GET   /sessions/{s}/children?archived= the delegates and side chats of a session, newest first; View right
 POST  /sessions/{s}/side-chats         {prompt?, client_request_id?} → Session + prompt_error? (201; 200 for a repeat); UseSessions right.
                                        409 if the parent is archived or is a child itself; 409 for a client_request_id of another session.
+POST  /sessions/{s}/merge-back         {} → the parent Session with pending_merge (s is a side chat); UseSessions right; 409 rules in section 9.2.3.
+DELETE /sessions/{s}/pending-merge     cancel the pending merge of the main session s → the parent Session; 404 when none.
 GET   /sessions/{s}/entries?since=     {entries, cursor, epoch?, last_seq?, queue?: {steering, follow_up}}
 POST  /sessions/{s}/prompt             {text, behavior: prompt|steer|follow_up, images?}
 POST  /sessions/{s}/abort
