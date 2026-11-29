@@ -429,6 +429,18 @@ impl SessionPane {
                     .child(text)
                     .into_any_element(),
             ),
+            Row::Error { text } => outer(
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(t.error)
+                    .text_size(px(12.))
+                    .text_color(t.error)
+                    .child(text)
+                    .into_any_element(),
+            ),
             Row::Bash {
                 command,
                 output,

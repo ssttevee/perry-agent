@@ -110,6 +110,10 @@ pub enum Row {
     Note {
         text: String,
     },
+    /// A reply of the agent that failed, with the error text.
+    Error {
+        text: String,
+    },
 }
 
 impl Row {
@@ -364,10 +368,16 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
             }
             Message::Assistant {
                 blocks,
+                error_message,
                 timestamp: ts,
                 ..
             } => {
                 note_time(&mut ends, *ts);
+                if let Some(error) = error_message {
+                    pieces.push(Piece::Row(Row::Error {
+                        text: error.clone(),
+                    }));
+                }
                 for (bi, b) in blocks.iter().enumerate() {
                     match b {
                         Block::Text { text } if !text.trim().is_empty() => {
@@ -768,12 +778,35 @@ mod tests {
             blocks,
             model: "m".into(),
             stop_reason: "stop".into(),
+            error_message: None,
             timestamp: ts,
         }
     }
 
     fn assistant(blocks: Vec<Block>) -> Message {
         assistant_at(blocks, 2.0)
+    }
+
+    #[test]
+    fn a_failed_reply_shows_its_error() {
+        let failed = Message::Assistant {
+            blocks: vec![],
+            model: "m".into(),
+            stop_reason: "error".into(),
+            error_message: Some("Connect Timeout Error".into()),
+            timestamp: 2.0,
+        };
+        let t = Transcript::build(&SessionView {
+            messages: vec![user("hi"), failed],
+            ..Default::default()
+        });
+        assert!(
+            t.rows
+                .iter()
+                .any(|r| matches!(r, Row::Error { text } if text == "Connect Timeout Error")),
+            "{:?}",
+            t.rows
+        );
     }
 
     fn text(t: &str) -> Block {

@@ -49,6 +49,10 @@ pub enum Message {
         blocks: Vec<Block>,
         model: String,
         stop_reason: String,
+        /// The error of a reply that failed (`stop_reason` `error`), for example a provider
+        /// that cannot be reached.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_message: Option<String>,
         timestamp: f64,
     },
     ToolResult {
@@ -85,11 +89,17 @@ impl Message {
                 model,
                 stop_reason,
                 timestamp,
+                extra,
                 ..
             } => Message::Assistant {
                 blocks: blocks_from_pi(content),
                 model: model.clone(),
                 stop_reason: stop_reason.clone(),
+                error_message: extra
+                    .get("errorMessage")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
                 timestamp: *timestamp,
             },
             PiMessage::ToolResult {

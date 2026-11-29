@@ -156,7 +156,8 @@ pub(super) fn render_tab_view(app: &PerryApp, id: &str, cx: &mut Context<PerryAp
                 .id("terminal-view")
                 .flex_1()
                 .min_h_0()
-                .p_1()
+                .px_2()
+                .py_1()
                 .child(entry.view.clone()),
         )
         .when_some(entry.ended.clone(), |d, text| {
