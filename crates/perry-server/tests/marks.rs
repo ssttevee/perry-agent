@@ -130,7 +130,11 @@ impl H {
     /// A workspace with an owner, a project and one session.
     async fn setup(&self, owner: &str) -> (String, String) {
         let (st, v) = self
-            .post(owner, "/workspaces", json!({"slug": "team", "name": "team"}))
+            .post(
+                owner,
+                "/workspaces",
+                json!({"slug": "team", "name": "team"}),
+            )
             .await;
         assert_eq!(st, StatusCode::CREATED, "{v}");
         let ws = v["id"].as_str().unwrap().to_owned();
@@ -175,7 +179,8 @@ impl H {
         let mut req = format!("ws://{}/api/v1/ws", self.addr)
             .into_client_request()
             .unwrap();
-        req.headers_mut().insert("x-test-user", who.parse().unwrap());
+        req.headers_mut()
+            .insert("x-test-user", who.parse().unwrap());
         let (stream, _) = tokio_tungstenite::connect_async(req).await.unwrap();
         Ws(stream)
     }
@@ -241,24 +246,41 @@ async fn marks_need_the_view_right_and_stay_per_user() {
 
     // No login: 401. A stranger: 404 for both calls.
     let (st, _) = h
-        .call(None, Method::GET, &format!("/workspaces/{ws}/session-marks"), None)
+        .call(
+            None,
+            Method::GET,
+            &format!("/workspaces/{ws}/session-marks"),
+            None,
+        )
         .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
-    let (st, _) = h.get(&carol, &format!("/workspaces/{ws}/session-marks")).await;
+    let (st, _) = h
+        .get(&carol, &format!("/workspaces/{ws}/session-marks"))
+        .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     let (st, _) = h
-        .put(&carol, &format!("/sessions/{s}/marks"), json!({"seen": true}))
+        .put(
+            &carol,
+            &format!("/sessions/{s}/marks"),
+            json!({"seen": true}),
+        )
         .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 
     // Nothing yet.
-    let (st, v) = h.get(&alice, &format!("/workspaces/{ws}/session-marks")).await;
+    let (st, v) = h
+        .get(&alice, &format!("/workspaces/{ws}/session-marks"))
+        .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v, json!({"items": []}));
 
     // Alice settles. A viewer can change the marks too.
     let (st, v) = h
-        .put(&alice, &format!("/sessions/{s}/marks"), json!({"settled": true}))
+        .put(
+            &alice,
+            &format!("/sessions/{s}/marks"),
+            json!({"settled": true}),
+        )
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["session_id"], s);
@@ -270,8 +292,12 @@ async fn marks_need_the_view_right_and_stay_per_user() {
     assert_eq!(st, StatusCode::OK, "{v}");
 
     // Bob does not see the settle of Alice, and Alice does not see the seen of Bob.
-    let (_, a) = h.get(&alice, &format!("/workspaces/{ws}/session-marks")).await;
-    let (_, b) = h.get(&bob, &format!("/workspaces/{ws}/session-marks")).await;
+    let (_, a) = h
+        .get(&alice, &format!("/workspaces/{ws}/session-marks"))
+        .await;
+    let (_, b) = h
+        .get(&bob, &format!("/workspaces/{ws}/session-marks"))
+        .await;
     assert_eq!(a["items"].as_array().unwrap().len(), 1);
     assert_eq!(a["items"][0]["settled_rev"], 0);
     assert!(a["items"][0].get("seen_rev").is_none());
@@ -281,16 +307,28 @@ async fn marks_need_the_view_right_and_stay_per_user() {
 
     // Unsettle clears the settle and sets `unsettled_at`. Other fields stay.
     let (st, v) = h
-        .put(&alice, &format!("/sessions/{s}/marks"), json!({"settled": false}))
+        .put(
+            &alice,
+            &format!("/sessions/{s}/marks"),
+            json!({"settled": false}),
+        )
         .await;
     assert_eq!(st, StatusCode::OK);
     assert!(v.get("settled_rev").is_none() && v.get("settled_at").is_none());
     assert!(v["unsettled_at"].is_string());
     // `seen: false` clears the seen state.
-    h.put(&alice, &format!("/sessions/{s}/marks"), json!({"seen": true}))
-        .await;
+    h.put(
+        &alice,
+        &format!("/sessions/{s}/marks"),
+        json!({"seen": true}),
+    )
+    .await;
     let (_, v) = h
-        .put(&alice, &format!("/sessions/{s}/marks"), json!({"seen": false}))
+        .put(
+            &alice,
+            &format!("/sessions/{s}/marks"),
+            json!({"seen": false}),
+        )
         .await;
     assert!(v.get("seen_rev").is_none());
     assert!(v["unsettled_at"].is_string());
@@ -320,7 +358,11 @@ async fn the_marks_event_goes_only_to_the_same_user() {
         w.subscribe(&topic).await;
     }
     let (st, _) = h
-        .put(&alice, &format!("/sessions/{s}/marks"), json!({"settled": true}))
+        .put(
+            &alice,
+            &format!("/sessions/{s}/marks"),
+            json!({"settled": true}),
+        )
         .await;
     assert_eq!(st, StatusCode::OK);
     for w in [&mut a1, &mut a2] {
@@ -344,7 +386,11 @@ async fn activity_rev_changes_only_for_meaningful_activity() {
 
     // A recorded prompt.
     let (st, v) = h
-        .post(&alice, &format!("/sessions/{s}/prompt"), json!({"text": "hello", "behavior": "prompt"}))
+        .post(
+            &alice,
+            &format!("/sessions/{s}/prompt"),
+            json!({"text": "hello", "behavior": "prompt"}),
+        )
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(h.rev(&alice, &s).await, 1);
@@ -360,7 +406,11 @@ async fn activity_rev_changes_only_for_meaningful_activity() {
         event: json!({"type": "tool_execution_start"}),
     })
     .await;
-    for status in [SessionStatus::Running, SessionStatus::Idle, SessionStatus::Stopped] {
+    for status in [
+        SessionStatus::Running,
+        SessionStatus::Idle,
+        SessionStatus::Stopped,
+    ] {
         h.emit(RunnerEvent::SessionState {
             workspace_id: wid(&ws),
             session_id: sid(&s),
@@ -426,7 +476,11 @@ async fn a_settle_during_a_run_does_not_hold_when_the_run_ends() {
     })
     .await;
     let (_, marks) = h
-        .put(&alice, &format!("/sessions/{s}/marks"), json!({"settled": true}))
+        .put(
+            &alice,
+            &format!("/sessions/{s}/marks"),
+            json!({"settled": true}),
+        )
         .await;
     assert_eq!(marks["settled_rev"], 0);
     h.emit(RunnerEvent::SessionEvent {
@@ -439,7 +493,9 @@ async fn a_settle_during_a_run_does_not_hold_when_the_run_ends() {
     .await;
     // `settled_rev` (0) is now below `activity_rev` (1): the session is not settled.
     let rev = h.rev(&alice, &s).await;
-    let (_, v) = h.get(&alice, &format!("/workspaces/{ws}/session-marks")).await;
+    let (_, v) = h
+        .get(&alice, &format!("/workspaces/{ws}/session-marks"))
+        .await;
     assert!(rev > v["items"][0]["settled_rev"].as_u64().unwrap());
 }
 
@@ -451,7 +507,11 @@ async fn a_recorded_prompt_reaches_the_subscribers() {
     let mut a = h.ws(&alice).await;
     a.subscribe(&format!("workspace:{ws}")).await;
     let (st, _) = h
-        .post(&alice, &format!("/sessions/{s}/prompt"), json!({"text": "hi", "behavior": "prompt"}))
+        .post(
+            &alice,
+            &format!("/sessions/{s}/prompt"),
+            json!({"text": "hi", "behavior": "prompt"}),
+        )
         .await;
     assert_eq!(st, StatusCode::OK);
     match a.next().await {

@@ -161,11 +161,13 @@ impl Db {
 
     /// Record the start of an extension UI request: add 1 to `activity_rev`.
     pub async fn record_ui_request(&self, id: &str) -> Result<Session> {
-        sqlx::query_as("UPDATE sessions SET activity_rev = activity_rev + 1 WHERE id = ? RETURNING *")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(DbError::NotFound)
+        sqlx::query_as(
+            "UPDATE sessions SET activity_rev = activity_rev + 1 WHERE id = ? RETURNING *",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(DbError::NotFound)
     }
 
     /// Set the schedule run of a session. The run must belong to a schedule of the same
@@ -279,8 +281,8 @@ impl Db {
         )
         .bind(&now)
         .bind(session_id)
-            .execute(&mut *tx)
-            .await?;
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(prompt)
     }
