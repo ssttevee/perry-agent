@@ -53,18 +53,6 @@ impl SessionPane {
             self.parity.seen_notice = view.parity.notices.iter().map(|n| n.seq).max().unwrap_or(0);
             self.parity.seen_editor = view.parity.editor_request.as_ref().map_or(0, |e| e.seq);
         }
-        if self.read_only {
-            return;
-        }
-        // The stats of the last turn (after a restart of the app the view has none).
-        let store = self.model.read(cx).store.clone();
-        let key = self.key;
-        cx.spawn(async move |_, _| {
-            if let Err(e) = store.refresh_stats(key).await {
-                tracing::debug!("cannot read the stats of the session: {e}");
-            }
-        })
-        .detach();
     }
 
     /// Read the new notices and editor requests of the view. Called after each change.

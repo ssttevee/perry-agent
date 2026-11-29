@@ -22,6 +22,11 @@ use perry_protocol::{PendingMerge, PromptBehavior};
 pub(super) struct MergeUi {
     /// A merge or a cancel call runs.
     busy: bool,
+    /// The notice "The context goes with the next prompt" is on. It ends with the pending
+    /// merge of this side chat.
+    notice_on: bool,
+    /// The parent has shown the merge in the snapshot since the notice came on.
+    notice_seen: bool,
 }
 
 impl SessionPane {
@@ -54,6 +59,31 @@ impl SessionPane {
             .then_some(PENDING_RULE)
     }
 
+    /// Clear the merge notice when the parent does not hold the merge of this side chat any
+    /// more (it was delivered, cancelled or replaced). Call it after each model change.
+    pub(super) fn sync_merge_notice(&mut self, cx: &gpui::App) {
+        if !self.merge.notice_on {
+            return;
+        }
+        let snap = &self.model.read(cx).snapshot;
+        let Some(parent) = self.parent_key(cx).and_then(|k| snap.any_session(k)) else {
+            return;
+        };
+        let held = parent
+            .pending_merge
+            .as_ref()
+            .is_some_and(|m| m.side_chat_id == self.key.id);
+        // The call just returned: the parent may not have the merge in the snapshot yet. The
+        // notice stays until the parent has shown the merge once, then it follows the merge.
+        if held {
+            self.merge.notice_seen = true;
+        } else if self.merge.notice_seen {
+            self.merge.notice_on = false;
+            self.merge.notice_seen = false;
+            self.notice = None;
+        }
+    }
+
     /// "Merge back": add what the side chat did to the next prompt of the parent.
     fn merge_back(&mut self, cx: &mut Context<Self>) {
         if self.merge.busy {
@@ -70,6 +100,7 @@ impl SessionPane {
                 this.merge.busy = false;
                 match result {
                     Ok(_) => {
+                        this.merge.notice_on = true;
                         this.notice = Some(
                             "The context goes with the next prompt of the main session.".to_owned(),
                         )

@@ -466,8 +466,17 @@ impl PerryApp {
                 .cursor_pointer()
                 .text_size(px(12.))
                 .hover(|d| d.bg(t.hover))
-                .child(icon(name, t.secondary))
-                .child(label)
+                .child(div().flex_none().child(icon(name, t.secondary)))
+                // A long title gets an ellipsis inside the menu width.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label),
+                )
         };
         let mut menu = div()
             .debug_selector(|| "panel-menu".to_owned())

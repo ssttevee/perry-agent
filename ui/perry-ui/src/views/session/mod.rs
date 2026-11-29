@@ -205,7 +205,10 @@ impl SessionPane {
                     ModelEvent::UiRequests(k) if *k == this.key && !this.read_only => {
                         this.sync_dialog(window, cx)
                     }
-                    ModelEvent::Lists => cx.notify(),
+                    ModelEvent::Lists => {
+                        this.sync_merge_notice(cx);
+                        cx.notify()
+                    }
                     _ => {}
                 },
             ),
@@ -261,6 +264,14 @@ impl SessionPane {
                     this.error = Some(format!("Cannot open the session: {e}"));
                     cx.notify();
                 });
+                return;
+            }
+            // The stats of the last turn. They load after the view exists: the open call
+            // replaces a view that the store does not know yet, and that would drop stats that
+            // came earlier. A session with no live pi has none, and the strip keeps the totals
+            // of the session list.
+            if !read_only && let Err(e) = store.refresh_stats(key).await {
+                tracing::debug!("cannot read the stats of the session: {e}");
             }
         })
         .detach();
@@ -387,6 +398,7 @@ impl SessionPane {
 
     /// Build the rows again and tell the list what changed.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.sync_merge_notice(cx);
         let Some(view) = self.view(cx) else {
             return;
         };

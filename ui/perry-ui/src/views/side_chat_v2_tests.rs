@@ -141,9 +141,17 @@ async fn merge_back_is_off_until_a_turn_ends_and_the_chip_can_be_cancelled(
     app.update_in(cx, |app, window, cx| app.open_session(parent, window, cx));
     wait_for(cx, "the chip", |cx| cx.debug_bounds("merge-chip").is_some());
     assert!(cx.debug_bounds("merge-chip-note").is_none());
+    let side_pane = app
+        .read_with(cx, |app, _| app.panel_ui.chats.get(chat).cloned())
+        .unwrap();
+    assert!(side_pane.read_with(cx, |p, _| p.test_notice().is_some()));
     click(cx, "merge-chip-cancel");
     wait_for(cx, "the cancel", |cx| {
         session(&app, cx, parent).is_some_and(|s| s.pending_merge.is_none())
+    });
+    // The notice of the side chat ends with the pending merge.
+    wait_for(cx, "no notice", |cx| {
+        side_pane.read_with(cx, |p, _| p.test_notice().is_none())
     });
     wait_for(cx, "no chip", |cx| cx.debug_bounds("merge-chip").is_none());
     rig.store.shutdown();
