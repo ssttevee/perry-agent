@@ -75,6 +75,10 @@ pub enum Call {
         workspace: WorkspaceId,
         session: SessionId,
     },
+    ForkSession {
+        workspace: WorkspaceId,
+        request: super::runner::ForkSession,
+    },
     PiSchemas {
         workspace: WorkspaceId,
     },
@@ -143,6 +147,8 @@ struct Inner {
     fail_export: Option<RunnerError>,
     export_reply: Option<String>,
     fail_reload: Option<RunnerError>,
+    fail_fork: Option<RunnerError>,
+    fork_text: Option<String>,
     initial_commit_exists: bool,
     fail_start: Option<RunnerError>,
     fork_entry_id: Option<String>,
@@ -308,6 +314,16 @@ impl FakeRunner {
     /// Make the next `reload_session` call fail.
     pub fn fail_next_reload(&self, error: RunnerError) {
         self.lock().fail_reload = Some(error);
+    }
+
+    /// Make the next `fork_session` call fail.
+    pub fn fail_next_fork(&self, error: RunnerError) {
+        self.lock().fail_fork = Some(error);
+    }
+
+    /// Set the text that `fork_session` returns (default: "forked text").
+    pub fn set_fork_text(&self, text: &str) {
+        self.lock().fork_text = Some(text.to_owned());
     }
 
     /// Set the answer of the next `fs` calls. The default answer is an empty one for the op.
@@ -525,6 +541,9 @@ impl RunnerClient for FakeRunner {
             GitOp::WorktreeAdd { .. } => GitResult::WorktreeAdd {
                 base_commit: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
             },
+            GitOp::WorktreeFork { .. } => GitResult::WorktreeAdd {
+                base_commit: Some("fedcba9876543210fedcba9876543210fedcba98".to_owned()),
+            },
             GitOp::WorktreeRestore { base_commit, .. } => GitResult::WorktreeRestore {
                 restored_from: match base_commit {
                     Some(_) => perry_protocol::RestoredFrom::BaseCommit,
@@ -597,6 +616,27 @@ impl RunnerClient for FakeRunner {
                 code: "not_found".to_owned(),
                 message: "the session has no export".to_owned(),
             })
+    }
+
+    async fn fork_session(
+        &self,
+        workspace: WorkspaceId,
+        request: super::runner::ForkSession,
+    ) -> Result<super::runner::SessionForked, RunnerError> {
+        let session = request.session_id;
+        self.record(Call::ForkSession { workspace, request })?;
+        if let Some(err) = self.lock().fail_fork.take() {
+            return Err(err);
+        }
+        Ok(super::runner::SessionForked {
+            pi_session_id: Some(format!("pi-{session}")),
+            pi_session_file: Some(format!("/ws/sessions/{session}.jsonl")),
+            text: self
+                .lock()
+                .fork_text
+                .clone()
+                .unwrap_or_else(|| "forked text".to_owned()),
+        })
     }
 
     async fn reload_session(

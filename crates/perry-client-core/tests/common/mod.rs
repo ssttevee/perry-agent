@@ -90,6 +90,8 @@ struct FakeState {
     created: Vec<(String, CreateSessionRequest)>,
     chats: Vec<(String, CreateChatRequest)>,
     side_chats: Vec<(String, CreateSideChatRequest)>,
+    /// The forks made through `POST /sessions/{s}/fork`: the source and the entry id.
+    forks: Vec<(String, String)>,
     aborts: Vec<String>,
     models: Vec<(String, SetModelRequest)>,
     updates: Vec<(String, UpdateSessionRequest)>,
@@ -190,6 +192,7 @@ impl Fake {
             .route("/api/v1/sessions/{s}/delegates", get(delegates))
             .route("/api/v1/sessions/{s}/children", get(children))
             .route("/api/v1/sessions/{s}/side-chats", post(create_side_chat))
+            .route("/api/v1/sessions/{s}/fork", post(fork_session))
             .route("/api/v1/sessions/{s}/merge-back", post(merge_back))
             .route(
                 "/api/v1/sessions/{s}/pending-merge",
@@ -428,6 +431,11 @@ impl Fake {
         self.with(|s| s.side_chats.clone())
     }
 
+    /// The forks made through `POST /sessions/{s}/fork`: the source session and the entry id.
+    pub fn forks(&self) -> Vec<(String, String)> {
+        self.with(|s| s.forks.clone())
+    }
+
     /// The chats made through `POST /workspaces/{ws}/sessions`, with the workspace.
     pub fn chats(&self) -> Vec<(String, CreateChatRequest)> {
         self.with(|s| s.chats.clone())
@@ -564,6 +572,43 @@ async fn create_side_chat(
     session["created_at"] = json!("2026-06-01T00:00:00Z");
     st.side_chats.push((s, req));
     st.sessions.push(session.clone());
+    (StatusCode::CREATED, axum::Json(session)).into_response()
+}
+
+/// A fork from a message: a new top-level session with `forked_from`. The text is "text of
+/// <entry id>"; the entry id `bad` is refused with the code `fork_cancelled`.
+async fn fork_session(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    axum::Json(req): axum::Json<perry_protocol::ForkSessionRequest>,
+) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let Some(source) = st.sessions.iter().find(|x| x["id"] == s.as_str()).cloned() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if req.entry_id == "bad" {
+        return (
+            StatusCode::CONFLICT,
+            axum::Json(
+                json!({"code": "fork_cancelled", "message": "an extension cancelled the fork"}),
+            ),
+        )
+            .into_response();
+    }
+    let n = 8000 + st.forks.len() as u64;
+    let mut session = session_json(n, 0, 0, "idle", "2026-06-01T00:00:00Z");
+    session["workspace_id"] = source["workspace_id"].clone();
+    session["project_id"] = source["project_id"].clone();
+    session["forked_from"] = json!(s);
+    session["text"] = json!(format!("text of {}", req.entry_id));
+    st.forks.push((s, req.entry_id));
+    st.sessions.push({
+        let mut row = session.clone();
+        row.as_object_mut().unwrap().remove("text");
+        row
+    });
     (StatusCode::CREATED, axum::Json(session)).into_response()
 }
 

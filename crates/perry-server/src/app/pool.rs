@@ -1629,6 +1629,33 @@ impl RunnerClient for RunnerPool {
             .map_err(map_err)
     }
 
+    async fn fork_session(
+        &self,
+        workspace: WorkspaceId,
+        request: crate::api::runner::ForkSession,
+    ) -> Result<crate::api::runner::SessionForked, RunnerError> {
+        let forked = self
+            .client(workspace)
+            .await?
+            .fork_session(
+                request.session_id,
+                perry_runner::client::ForkSession {
+                    cwd: request.cwd,
+                    parent_pi_session_file: request.parent_pi_session_file,
+                    entry_id: request.entry_id,
+                    model: request.model,
+                    env: request.env,
+                },
+            )
+            .await
+            .map_err(map_err)?;
+        Ok(crate::api::runner::SessionForked {
+            pi_session_id: forked.pi_session_id,
+            pi_session_file: forked.pi_session_file,
+            text: forked.text,
+        })
+    }
+
     async fn reload_session(
         &self,
         workspace: WorkspaceId,

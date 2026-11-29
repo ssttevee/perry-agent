@@ -25,6 +25,7 @@ mod error;
 mod extract;
 pub mod fake;
 mod files;
+mod fork;
 mod hub;
 pub(crate) mod mapping;
 mod marks;
@@ -152,6 +153,7 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{s}/delegates", get(delegates::list))
         .route("/sessions/{s}/children", get(children::list))
         .route("/sessions/{s}/side-chats", post(children::create_side_chat))
+        .route("/sessions/{s}/fork", post(fork::fork))
         .route("/sessions/{s}/merge-back", post(merge_back::merge_back))
         .route(
             "/sessions/{s}/pending-merge",

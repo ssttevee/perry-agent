@@ -45,6 +45,10 @@ pub enum Message {
     User {
         text: String,
         timestamp: f64,
+        /// The pi entry id, for a user message on the active branch that came from the session
+        /// entries. A message from a live event has none. A fork needs this id (WI-064).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_id: Option<String>,
     },
     Assistant {
         blocks: Vec<Block>,
@@ -106,6 +110,7 @@ impl Message {
             } => Message::User {
                 text: content_text(content),
                 timestamp: *timestamp,
+                entry_id: None,
             },
             PiMessage::Assistant {
                 content,
@@ -163,10 +168,12 @@ impl Message {
                 User {
                     timestamp: a,
                     text: ta,
+                    ..
                 },
                 User {
                     timestamp: b,
                     text: tb,
+                    ..
                 },
             ) => a == b && (*a != 0.0 || ta == tb),
             (Assistant { timestamp: a, .. }, Assistant { timestamp: b, .. }) => *a != 0.0 && a == b,
@@ -233,6 +240,32 @@ impl Message {
             _ => false,
         }
     }
+}
+
+/// The ids of the entries on the active branch: the last entry and its chain of `parentId`.
+/// Pi appends each new entry to the active leaf, so the last entry is the leaf. The result is
+/// empty when the entries have no ids.
+fn active_branch(entries: &[Value]) -> std::collections::HashSet<String> {
+    let parents: std::collections::HashMap<&str, Option<&str>> = entries
+        .iter()
+        .filter_map(|e| {
+            let id = e.get("id").and_then(Value::as_str)?;
+            Some((id, e.get("parentId").and_then(Value::as_str)))
+        })
+        .collect();
+    let mut active = std::collections::HashSet::new();
+    let mut at = entries
+        .iter()
+        .rev()
+        .find_map(|e| e.get("id").and_then(Value::as_str));
+    while let Some(id) = at {
+        // A cycle cannot happen in a pi file, but a bad file must not loop for ever.
+        if !active.insert(id.to_owned()) {
+            break;
+        }
+        at = parents.get(id).copied().flatten();
+    }
+    active
 }
 
 /// Text of a pi `content` value: a string, or an array of blocks.
@@ -340,23 +373,26 @@ impl SessionView {
     /// `message` field. A bare message with a `role` is also accepted. Other entries are skipped.
     pub fn from_entries(entries: &[Value]) -> Self {
         let mut view = Self::default();
+        let active = active_branch(entries);
         for entry in entries {
-            if let Some(message) = message_from_entry(entry) {
-                view.messages.push(message);
-                continue;
-            }
-            let raw = match entry.get("type").and_then(Value::as_str) {
-                Some("message") => entry.get("message"),
-                _ if entry.get("role").is_some() => Some(entry),
-                _ => None,
-            };
-            if let Some(message) = raw
-                .and_then(|m| serde_json::from_value::<PiMessage>(m.clone()).ok())
-                .and_then(|m| Message::from_pi(&m))
+            let message = message_from_entry(entry).or_else(|| {
+                let raw = match entry.get("type").and_then(Value::as_str) {
+                    Some("message") => entry.get("message"),
+                    _ if entry.get("role").is_some() => Some(entry),
+                    _ => None,
+                };
+                raw.and_then(|m| serde_json::from_value::<PiMessage>(m.clone()).ok())
+                    .and_then(|m| Message::from_pi(&m))
+            });
+            // Entries are the durable history. Keep every message.
+            let Some(mut message) = message else { continue };
+            if let Message::User { entry_id, .. } = &mut message
+                && let Some(id) = entry.get("id").and_then(Value::as_str)
+                && active.contains(id)
             {
-                // Entries are the durable history. Keep every message.
-                view.messages.push(message);
+                *entry_id = Some(id.to_owned());
             }
+            view.messages.push(message);
         }
         view
     }
@@ -687,6 +723,47 @@ mod tests {
         v.apply_event(2, &end);
         v.apply_event(3, &end);
         assert_eq!(v.messages.len(), 1);
+    }
+
+    #[test]
+    fn user_messages_on_the_active_branch_keep_their_entry_id() {
+        let user = |id: &str, parent: Option<&str>, text: &str| {
+            json!({"type": "message", "id": id, "parentId": parent,
+                   "message": {"role": "user", "content": text, "timestamp": 1.0}})
+        };
+        let assistant = |id: &str, parent: &str| {
+            json!({"type": "message", "id": id, "parentId": parent,
+                   "message": {"role": "assistant", "content": [], "model": "m",
+                               "stopReason": "stop", "timestamp": 2.0}})
+        };
+        // u1 - a1 - u2 - a2 is the old branch. A jump back to a1 made u3 (the active leaf).
+        let entries = vec![
+            user("u1", None, "one"),
+            assistant("a1", "u1"),
+            user("u2", Some("a1"), "old"),
+            assistant("a2", "u2"),
+            user("u3", Some("a1"), "new"),
+        ];
+        let ids: Vec<Option<String>> = SessionView::from_entries(&entries)
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::User { entry_id, .. } => Some(entry_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, [Some("u1".to_owned()), None, Some("u3".to_owned())]);
+        // Entries without ids give no entry id. A live message has none.
+        let bare =
+            SessionView::from_entries(&[json!({"role": "user", "content": "x", "timestamp": 1.0})]);
+        assert!(matches!(
+            &bare.messages[0],
+            Message::User { entry_id: None, .. }
+        ));
+        // The cache keeps the id.
+        let view = SessionView::from_entries(&entries);
+        let back = SessionView::from_cache_entries(&view.to_cache_entries());
+        assert_eq!(back.messages, view.messages);
     }
 
     #[test]

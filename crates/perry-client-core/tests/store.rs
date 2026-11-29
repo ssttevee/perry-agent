@@ -1332,3 +1332,25 @@ async fn a_child_that_an_event_added_during_a_children_load_stays() {
     assert_eq!(store.children(parent).len(), 2);
     store.shutdown();
 }
+
+#[tokio::test]
+async fn fork_session_adds_a_top_level_session_and_returns_the_text() {
+    let fake =
+        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("list", || !store.server_sessions(server).is_empty()).await;
+    wait_connected(&store, server).await;
+    let source = SessionKey::new(server, sid(10));
+    let response = store.fork_session(source, "e7").await.unwrap();
+    assert_eq!(response.text, "text of e7");
+    assert_eq!(response.session.forked_from, Some(sid(10)));
+    assert_eq!(fake.forks(), vec![(common::id(10), "e7".to_owned())]);
+    // The new session is in the store, and it is top-level.
+    assert_eq!(store.server_sessions(server).len(), 2);
+    // A refusal of the server (a cancel by an extension) is an error and adds nothing.
+    let err = store.fork_session(source, "bad").await.unwrap_err();
+    assert!(err.to_string().contains("cancelled"), "{err}");
+    assert_eq!(store.server_sessions(server).len(), 2);
+    store.shutdown();
+}

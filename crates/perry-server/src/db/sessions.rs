@@ -327,7 +327,8 @@ impl Db {
                     THEN ?11 ELSE last_run_ended_at END,
                 status = COALESCE(?9, status),
                 last_activity_at = COALESCE(?10, last_activity_at),
-                fork_entry_id = CASE WHEN ?13 THEN ?14 ELSE fork_entry_id END
+                fork_entry_id = CASE WHEN ?13 THEN ?14 ELSE fork_entry_id END,
+                forked_from = CASE WHEN ?15 THEN ?16 ELSE forked_from END
              WHERE id = ?12 RETURNING *",
         )
         .bind(u.pi_session_id.is_some())
@@ -344,6 +345,8 @@ impl Db {
         .bind(id)
         .bind(u.fork_entry_id.is_some())
         .bind(u.fork_entry_id.flatten())
+        .bind(u.forked_from.is_some())
+        .bind(u.forked_from.flatten())
         .fetch_optional(&self.pool)
         .await?
         .ok_or(DbError::NotFound)

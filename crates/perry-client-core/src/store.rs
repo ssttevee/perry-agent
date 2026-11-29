@@ -1803,6 +1803,7 @@ impl ClientStore {
     }
 }
 
+mod fork;
 mod parity;
 mod terminals;
 

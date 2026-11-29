@@ -1853,7 +1853,10 @@ fn fork_from_message_types() {
     let mut with_fork = test_session_json();
     with_fork["forked_from"] = json!(SESSION);
     let parsed: Session = serde_json::from_value(with_fork.clone()).unwrap();
-    assert_eq!(parsed.forked_from.as_deref(), Some(SESSION));
+    assert_eq!(
+        parsed.forked_from.map(|id| id.to_string()).as_deref(),
+        Some(SESSION)
+    );
     assert_eq!(serde_json::to_value(&parsed).unwrap(), with_fork);
     let none: Session = serde_json::from_value(test_session_json()).unwrap();
     assert_eq!(none.forked_from, None);
