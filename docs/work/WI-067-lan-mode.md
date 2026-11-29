@@ -1,10 +1,10 @@
 # WI-067: LAN mode for phone tests
 
-- Status: todo
+- Status: in-progress
 - Wave: 15
 - Depends on: —
 - Path: `deploy/`, `docs/`, `crates/perry-server` (only if the server needs a second public origin)
-- Branch: —
+- Branch: `ssttevee/lan-phone-testing`
 
 ## Goal
 
