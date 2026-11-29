@@ -43,6 +43,12 @@ pub enum ServerToRunner {
         /// `true` for a delegate session. The delegate has no `delegate` tool (depth 1).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         delegate: bool,
+        /// Start the session as a fork of this pi session file (a side chat, design-v3
+        /// section 5). The runner uses the Perry session id as the pi session id. A file
+        /// of that id in the session directory wins: the runner resumes it and does not fork.
+        /// Ignored when `pi_session_file` is set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fork_from: Option<String>,
     },
     /// Stop the pi process of a session. Response: `ack`.
     StopSession {
