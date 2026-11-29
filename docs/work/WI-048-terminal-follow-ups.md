@@ -1,10 +1,10 @@
 # WI-048: Terminal follow-ups
 
-- Status: todo
+- Status: in-progress
 - Wave: 11
 - Depends on: —
 - Path: `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `ui/terminal`, `ui/perry-ui` (`views/panel/terminal.rs`), `ui/web` (fonts)
-- Branch:
+- Branch: ssttevee/terminal-render-followups
 
 ## Goal
 
