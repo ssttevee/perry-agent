@@ -1,6 +1,16 @@
-//! Spike.
-pub fn probe() -> usize {
-    let mut t = libghostty_vt::Terminal::new(80, 24).unwrap();
-    t.vt_write(b"hi");
-    t.cols().unwrap() as usize
-}
+//! A terminal for Perry: a model over libghostty-vt and a GPUI view.
+//!
+//! - [`TerminalModel`] has no transport and no GPUI. It takes output bytes, encodes keys and
+//!   pastes, scrolls, selects, and gives the visible screen as a [`Frame`].
+//! - `TerminalView` (module `view`) draws a model in GPUI and handles input.
+//!
+//! libghostty-vt needs Zig 0.17 at build time (see `ui/README.md`).
+
+mod error;
+mod input;
+mod model;
+
+pub use error::{Error, Result};
+pub use input::{key_from_name, key_input, mods_from};
+pub use model::*;
+pub use libghostty_vt::key::{Key, Mods};
