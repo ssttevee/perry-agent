@@ -5,10 +5,17 @@ This directory is a separate Cargo workspace. The root workspace does not list i
 ## Crates
 
 - `perry-ui`: views and widgets on GPUI. It has no native-only code. The web build (WI-017) will use it.
-  - `model/`: view model logic with unit tests. It does not use GPUI.
+  - `model/`: view model logic with unit tests. It does not use GPUI. It includes `panel.rs` (the tab model of the right panel) and `local_settings.rs` (the typed local settings store).
   - `widgets/`: the text input, selectable text and buttons.
-  - `views/`: the root view, the session view, the dialogs and the bridge to the client store (`store_model`).
-  - `views/settings/`: the settings pane. It has one view for each section: members, projects, schedules, config files and secrets. `model/settings.rs` has the logic without GPUI (rights, request building, the config editor state, error text).
+  - `views/`: the root view and the bridge to the client store (`store_model`). Each module has a doc comment with its interface:
+    - `shell.rs`: `PerryApp` (layout, dialogs, notices) and the calls of the router.
+    - `router.rs`: `MainView` (`Session`, `Draft`, `Settings`). Use `open_session`, `open_draft` and `open_settings(target, section)` of `PerryApp`. All three go through the unsaved-text guard.
+    - `sidebar/`: one entry point, `sidebar::render`. The tree, the merged lists and the servers list are in their own files.
+    - `session/`: the session view. `transcript.rs` has the rows and `prompt_box.rs` has the prompt box.
+    - `panel/`: one render entry for each right panel tab kind (`files`, `file`, `delegate`, `terminal`), and `render_tab` to pick one.
+    - `settings/`: the settings pane. It has one view for each section: members, projects, schedules, config files and secrets. `model/settings.rs` has the logic without GPUI (rights, request building, the config editor state, error text).
+    - `dialogs.rs`, `modal.rs`: the dialogs.
+  - Local settings: `views::local_settings(cx)` gives the typed store. A feature defines its own `SettingKey`. The host supplies the storage (`Host::local_settings`): desktop uses a table in the SQLite client cache, web uses `localStorage`. A read that fails gives the default.
 - `desktop`: the native entry point. It owns the tokio runtime, the SQLite cache and the OS keychain.
 - `fixture`: a fake Perry server for tests and manual runs.
 
