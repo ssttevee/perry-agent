@@ -86,8 +86,9 @@ workspace_members(workspace_id, user_id, role[owner|editor|viewer], added_by, ad
 projects(id, workspace_id, slug, name, git_url, default_branch, path, created_at, archived_at)
 sessions(id, workspace_id, project_id, pi_session_id, pi_session_file, title, cwd,
          worktree_id NULL, model, status[idle|running|waiting_ui|error|stopped],
-         trigger[manual|schedule], schedule_run_id NULL, created_by, created_at,
-         last_activity_at, archived_at, cost_usd, tokens_in, tokens_out)
+         trigger[manual|schedule|delegate], schedule_run_id NULL, created_by, created_at,
+         last_activity_at, archived_at, cost_usd, tokens_in, tokens_out,
+         parent_session_id NULL, delegate_key NULL UNIQUE)
 worktrees(id, project_id, path, branch, base_branch, created_at, removed_at)
 session_prompts(id, session_id, user_id, kind[prompt|steer|follow_up], text, sent_at)
 schedules(id, workspace_id, project_id NULL, name, cron, timezone, prompt, model,
@@ -98,6 +99,8 @@ schedule_runs(id, schedule_id, session_id NULL, planned_at, started_at, finished
 config_files(id, scope[global|workspace], workspace_id NULL, path, content, updated_by, updated_at)
 secrets(id, scope[global|workspace|user], owner_id, name, value_encrypted, updated_at)
 ```
+
+A delegate session has a `parent_session_id` and the trigger `delegate`. It has the project, the `cwd` and the creator of its parent, and no worktree. `delegate_key` (`<parent_session_id>/<toolCallId>`) makes the creation of a delegate safe to repeat. See `docs/design-v2.md` section 7.
 
 Pi stores the session content in its own JSONL files. Perry does not copy the content into SQLite. The `sessions` table is an index. Pi does not know about users, so `session_prompts` records who sent each prompt.
 
@@ -218,6 +221,15 @@ The server can expose a port of a workspace service through its port proxy (WI-0
 - The server sends `gap {session_id}` when it dropped events for a connection. The client then sends `resync`.
 - When a session is archived or deleted, the server sends `remove_session` to the runner. The runner stops the pi process and drops the event buffer.
 - The durable source of a session is the pi JSONL file.
+
+### 9.2.1 Delegates
+
+- The runner starts each pi process with `--extension /opt/perry/pi/delegate/index.ts`. The extension adds the tool `delegate` (only for a session that is not a delegate).
+- The extension talks to a loopback HTTP API of the runner. Each pi process has its own token. The token and the parent session id are in the environment of the process (`PERRY_SESSION_ID`, `PERRY_DELEGATE_URL`, `PERRY_DELEGATE_TOKEN`, `PERRY_DELEGATE_DEPTH`). The server cannot set these values.
+- The runner sends the runner request `create_delegate` to the server. The server makes the session and starts it with the task as the prompt. A request with the same `delegate_key` returns the same session.
+- The runner follows the first run of each delegate (`agent_start`, `agent_end`, process exit). It keeps the result of the first run. The extension reads it with a long poll.
+- A parent can have 4 open delegates. The runner makes more calls wait.
+- The archive of a parent archives its delegates first (the server marks the parent, then stops the delegates, then removes the worktree).
 
 ### 9.3 Prompts from many users
 
@@ -360,9 +372,10 @@ GET|POST          /workspaces/{ws}/projects
 GET|PATCH|DELETE  /projects/{p}
 POST  /projects/{p}/initial-commit     (editor or owner) -> {created}
 
-GET   /workspaces/{ws}/sessions?project=&status=&trigger=&archived=
+GET   /workspaces/{ws}/sessions?project=&status=&trigger=&archived=&parent=&include_delegates=
 POST  /projects/{p}/sessions           {mode, base_branch?, title?, model?, prompt?}
 GET|PATCH|DELETE /sessions/{s}
+GET   /sessions/{s}/delegates          the delegate sessions of a session, oldest first
 GET   /sessions/{s}/entries?since=
 POST  /sessions/{s}/prompt             {text, behavior: prompt|steer|follow_up, images?}
 POST  /sessions/{s}/abort
@@ -396,7 +409,9 @@ Runner protocol (server to runner WebSocket, JSON):
 
 - Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `write_layers {files}`, `sync_config {layers, secrets}`, `remove_session {session_id}`, `ping`.
 - `sync_config` carries the full layers and the merged secrets in one message, so that layers and secrets do not get out of step. The server sends it when a runner connects and after each change.
-- Runner to server: `hello_ack {runner_version, protocol}`, `session_event {session_id, epoch, seq, event}`, `session_state`, `ui_request`, `git_result`, `error`, `pong`.
+- Runner to server: `hello_ack {runner_version, protocol}`, `session_event {session_id, epoch, seq, event}`, `session_state`, `ui_request`, `git_result`, `error`, `pong`, `request {rid, body}`.
+- A runner request (`request`) has a runner-made `rid` with the prefix `r-`. The server answers with `response {rid, result}` (server to runner). The only body today is `create_delegate`. The server handles each runner request in its own task. The runner waits 30 s, and an open request fails with `disconnected` when the connection ends.
+- `start_session` has the flag `delegate` for a delegate session.
 - Each request has an `id`. Each response echoes it.
 - `session_started`, `session_state`, `resync`, `resync_result` and `rpc_result` also carry the `epoch`.
 
