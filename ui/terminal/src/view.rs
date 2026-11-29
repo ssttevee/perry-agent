@@ -189,6 +189,12 @@ impl TerminalView {
         &self.model
     }
 
+    /// The marked text of an input method composition. The view shows it at the cursor. It
+    /// is not sent to the program before the commit.
+    pub fn preedit(&self) -> Option<&str> {
+        self.text.preedit()
+    }
+
     /// Feed output bytes of the program.
     pub fn feed(&mut self, data: &[u8], cx: &mut Context<Self>) {
         self.model.feed(data);
@@ -1145,9 +1151,12 @@ fn build_painted(
             }),
             strikethrough: None,
         };
-        let shaped = window
-            .text_system()
-            .shape_line(SharedString::from(text.to_owned()), font_size, &[run], None);
+        let shaped = window.text_system().shape_line(
+            SharedString::from(text.to_owned()),
+            font_size,
+            &[run],
+            None,
+        );
         let quad = fill(
             Bounds::new(origin, size(shaped.width.max(cell.width), cell.height)),
             hsla(frame.bg),

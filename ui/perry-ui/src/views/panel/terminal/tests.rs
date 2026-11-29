@@ -405,3 +405,54 @@ async fn the_first_click_on_the_plus_button_works_while_a_terminal_has_focus(
         "the first click opened the menu"
     );
 }
+
+/// Type a mix of key events and text commits. The echo has the same order.
+#[gpui::test]
+async fn keys_and_text_commits_reach_the_terminal_in_order(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (env, cx) = start(cx, |_| {});
+    let key = open_terminal(&env, cx);
+    let v = view(&env, key, cx);
+    v.update_in(cx, |v, window, cx| {
+        let handle = v.focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    let key_down = |cx: &mut VisualTestContext, text: &str| {
+        for source in text.chars() {
+            cx.simulate_keystrokes(&source.to_string());
+        }
+    };
+    let commit = |cx: &mut VisualTestContext, text: &str| {
+        v.update_in(cx, |v, window, cx| {
+            v.replace_text_in_range(None, text, window, cx)
+        });
+    };
+    key_down(cx, "ab");
+    commit(cx, "日本");
+    key_down(cx, "c");
+    commit(cx, "┌─\"'");
+    key_down(cx, "d");
+    // A dead key: the accent is marked and the next key commits the composed character.
+    v.update_in(cx, |v, window, cx| {
+        v.replace_and_mark_text_in_range(None, "´", None, window, cx)
+    });
+    assert_eq!(
+        v.read_with(cx, |v, _| v.preedit().map(str::to_owned)),
+        Some("´".to_owned())
+    );
+    cx.run_until_parked();
+    assert!(!screen(&v, cx).contains("´"), "the preedit is not input");
+    commit(cx, "é");
+    assert_eq!(v.read_with(cx, |v, _| v.preedit().map(str::to_owned)), None);
+    // An IME composition: preedit updates send nothing, the commit sends the text.
+    for pre in ["に", "にほ", "にほんご"] {
+        v.update_in(cx, |v, window, cx| {
+            v.replace_and_mark_text_in_range(None, pre, None, window, cx)
+        });
+    }
+    commit(cx, "日本語");
+    v.update(cx, |v, cx| v.paste_text("!\r", cx));
+    wait_for(cx, "the echo", |cx| {
+        screen(&v, cx).contains("echo: ab日本c┌─\"'dé日本語!")
+    });
+}

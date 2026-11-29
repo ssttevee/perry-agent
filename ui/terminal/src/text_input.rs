@@ -39,9 +39,7 @@ impl TextInput {
 
     /// The marked range in UTF-16 units, as the platform input method expects it.
     pub fn marked_range(&self) -> Option<Range<usize>> {
-        self.preedit
-            .as_deref()
-            .map(|t| 0..t.encode_utf16().count())
+        self.preedit.as_deref().map(|t| 0..t.encode_utf16().count())
     }
 
     /// The text of a UTF-16 range of the marked text. The terminal has no other text that an
