@@ -1005,3 +1005,318 @@ async fn a_start_without_a_stored_file_forks_again_through_the_runner() {
     );
     assert!(start.delegate);
 }
+
+// ---- WI-063: titles, fork point and locks ----
+
+impl H {
+    async fn title_of(&self, id: &str) -> String {
+        self.session_json(id).await["title"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    async fn prompt_side(&self, id: &str, text: &str) -> StatusCode {
+        self.post(
+            &self.editor,
+            &format!("/sessions/{id}/prompt"),
+            json!({"text": text, "behavior": "prompt"}),
+        )
+        .await
+        .0
+    }
+
+    async fn stop_row(&self, id: &str) {
+        self.db
+            .update_session(
+                id,
+                perry_server::db::UpdateSession {
+                    status: Some(perry_server::db::SessionStatus::Stopped),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The order of the runner calls for one session: `start`, `remove` and so on.
+    fn history(&self, session: &str) -> Vec<&'static str> {
+        self.runner
+            .calls()
+            .iter()
+            .filter_map(|c| match c {
+                Call::StartSession { request, .. } if request.session_id.to_string() == session => {
+                    Some("start")
+                }
+                Call::RemoveSession { session: s, .. } if s.to_string() == session => {
+                    Some("remove")
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// After a remove, the runner must not start the session again.
+fn assert_no_start_after_remove(history: &[&str]) {
+    if let Some(at) = history.iter().rposition(|c| *c == "remove") {
+        assert!(
+            !history[at..].contains(&"start"),
+            "a start after the remove: {history:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn titles_are_side_chat_n_and_then_the_first_prompt() {
+    let h = H::new().await;
+    let parent = h.session("checkout").await;
+    let pid = parent["id"].as_str().unwrap().to_owned();
+    let first = h.side(&pid, json!({})).await;
+    let second = h.side(&pid, json!({})).await;
+    assert_eq!(first["title"], "Side chat 1");
+    assert_eq!(second["title"], "Side chat 2");
+    // Another parent counts for itself.
+    let other = h.session("checkout").await;
+    let other_side = h.side(other["id"].as_str().unwrap(), json!({})).await;
+    assert_eq!(other_side["title"], "Side chat 1");
+
+    // The first prompt gives the title: 48 characters, white space collapsed.
+    let id = first["id"].as_str().unwrap();
+    let text = format!("  what does\nthe   parent   do {}", "x".repeat(60));
+    assert_eq!(h.prompt_side(id, &text).await, StatusCode::OK);
+    let title = h.title_of(id).await;
+    assert_eq!(title.chars().count(), 48);
+    assert!(title.starts_with("what does the parent do xxxx"), "{title}");
+    // A later prompt does not change it.
+    assert_eq!(h.prompt_side(id, "something else").await, StatusCode::OK);
+    assert_eq!(h.title_of(id).await, title);
+
+    // The first prompt of the create call names the side chat too.
+    let third = h.side(&pid, json!({"prompt": "Short question?"})).await;
+    assert_eq!(third["title"], "Short question?");
+    assert_eq!(
+        h.title_of(third["id"].as_str().unwrap()).await,
+        "Short question?"
+    );
+    // The next side chat is number 4, as the count of the side chats of the parent says.
+    let fourth = h.side(&pid, json!({})).await;
+    assert_eq!(fourth["title"], "Side chat 4");
+
+    // A title that the user set stays.
+    let fid = fourth["id"].as_str().unwrap();
+    let (st, v) = h
+        .call(
+            &h.owner,
+            Method::PATCH,
+            &format!("/sessions/{fid}"),
+            Some(json!({"title": "My own name"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(h.prompt_side(fid, "first question").await, StatusCode::OK);
+    assert_eq!(h.title_of(fid).await, "My own name");
+}
+
+#[tokio::test]
+async fn the_fork_point_is_stored_once_and_sent_with_each_start() {
+    let h = H::new().await;
+    let parent = h.session("checkout").await;
+    let pid = parent["id"].as_str().unwrap().to_owned();
+    let parent_file = format!("/ws/sessions/{pid}.jsonl");
+    h.runner.set_fork_entry_id(Some("e7".to_owned()));
+    let side = h.side(&pid, json!({})).await;
+    let id = side["id"].as_str().unwrap().to_owned();
+    assert_eq!(side["fork_entry_id"], "e7");
+    let start = h.starts().pop().unwrap();
+    let of = start.side_chat_of.expect("a side chat names its parent");
+    assert_eq!(of.parent_session_id.to_string(), pid);
+    assert_eq!(
+        of.parent_pi_session_file.as_deref(),
+        Some(parent_file.as_str())
+    );
+    assert_eq!(
+        of.fork_entry_id, None,
+        "the first start has no stored point"
+    );
+    assert_eq!(start.fork_from.as_deref(), Some(parent_file.as_str()));
+
+    // A start again resumes the file and sends the stored point. A new value from the runner
+    // does not replace it.
+    h.stop_row(&id).await;
+    h.runner.set_fork_entry_id(Some("e9".to_owned()));
+    assert_eq!(h.prompt_side(&id, "hello").await, StatusCode::OK);
+    let start = h.starts().pop().unwrap();
+    assert_eq!(start.fork_from, None);
+    let of = start.side_chat_of.unwrap();
+    assert_eq!(of.fork_entry_id.as_deref(), Some("e7"));
+    assert_eq!(h.session_json(&id).await["fork_entry_id"], "e7");
+
+    // A parent without a file: no fork point, and the parent file is not sent.
+    let empty = h.chat(json!({})).await;
+    h.runner.set_fork_entry_id(None);
+    let side = h.side(empty["id"].as_str().unwrap(), json!({})).await;
+    assert!(side.get("fork_entry_id").is_none());
+    // Other sessions never get the field.
+    assert!(h.session_json(&pid).await.get("fork_entry_id").is_none());
+    assert!(
+        h.starts()
+            .iter()
+            .filter(|s| s.side_chat_of.is_none())
+            .count()
+            >= 2
+    );
+}
+
+#[tokio::test]
+async fn a_side_chat_prompt_waits_for_the_parent_lock_and_for_its_own_lock() {
+    let h = Arc::new(H::new().await);
+    let parent = h.session("checkout").await;
+    let pid = parent["id"].as_str().unwrap().to_owned();
+    let side = h.side(&pid, json!({})).await;
+    let id = side["id"].as_str().unwrap().to_owned();
+    for lock_id in [pid.clone(), id.clone()] {
+        let lock = h.state.parent_lock(&lock_id);
+        let guard = lock.lock().await;
+        let task = {
+            let (h, id) = (h.clone(), id.clone());
+            tokio::spawn(async move { h.prompt_side(&id, "question").await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            !task.is_finished(),
+            "the prompt waits for the lock of {lock_id}"
+        );
+        drop(guard);
+        assert_eq!(task.await.unwrap(), StatusCode::OK);
+    }
+}
+
+/// A start of a stopped side chat races with the archive of the side chat, many times. Both
+/// orders are fine, but the runner must not start the side chat after it removed it, and no
+/// call may wait for ever.
+#[tokio::test]
+async fn a_side_chat_start_races_with_the_archive_of_the_side_chat() {
+    let h = Arc::new(H::new().await);
+    let parent = h.session("checkout").await;
+    let pid = parent["id"].as_str().unwrap().to_owned();
+    for round in 0..12 {
+        let side = h.side(&pid, json!({})).await;
+        let id = side["id"].as_str().unwrap().to_owned();
+        h.stop_row(&id).await;
+        let prompt = {
+            let (h, id) = (h.clone(), id.clone());
+            tokio::spawn(async move { h.prompt_side(&id, "q").await })
+        };
+        let archive = {
+            let (h, id) = (h.clone(), id.clone());
+            tokio::spawn(async move { h.set_archived(&id, true).await.0 })
+        };
+        let (prompt, archive) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            (prompt.await.unwrap(), archive.await.unwrap())
+        })
+        .await
+        .expect("no deadlock");
+        assert_eq!(archive, StatusCode::OK, "round {round}");
+        assert!(
+            prompt == StatusCode::OK || prompt == StatusCode::CONFLICT,
+            "round {round}: {prompt}"
+        );
+        let row = h.db.get_session(&id).await.unwrap().unwrap();
+        assert!(row.archived_at.is_some());
+        assert_no_start_after_remove(&h.history(&id));
+    }
+}
+
+/// The archive of the parent runs the cascade (its own lock, then the lock of each child)
+/// while a prompt of the side chat takes the parent lock and then its own. This must not lock
+/// up, and the side chat must not start after the cascade removed it.
+#[tokio::test]
+async fn a_side_chat_prompt_races_with_the_archive_of_the_parent() {
+    let h = Arc::new(H::new().await);
+    for round in 0..12 {
+        let parent = h.session("checkout").await;
+        let pid = parent["id"].as_str().unwrap().to_owned();
+        let side = h.side(&pid, json!({})).await;
+        let id = side["id"].as_str().unwrap().to_owned();
+        h.stop_row(&id).await;
+        let prompt = {
+            let (h, id) = (h.clone(), id.clone());
+            tokio::spawn(async move { h.prompt_side(&id, "q").await })
+        };
+        let archive = {
+            let (h, pid) = (h.clone(), pid.clone());
+            tokio::spawn(async move { h.set_archived(&pid, true).await.0 })
+        };
+        let (prompt, archive) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            (prompt.await.unwrap(), archive.await.unwrap())
+        })
+        .await
+        .expect("no deadlock");
+        assert_eq!(archive, StatusCode::OK, "round {round}");
+        assert!(
+            prompt == StatusCode::OK || prompt == StatusCode::CONFLICT,
+            "round {round}: {prompt}"
+        );
+        let row = h.db.get_session(&id).await.unwrap().unwrap();
+        assert!(
+            row.archived_at.is_some(),
+            "the cascade archived the side chat"
+        );
+        assert_no_start_after_remove(&h.history(&id));
+    }
+}
+
+/// A side chat start (the fork) races with prompts of the parent. The parent prompt does not
+/// take the lock (WI-066 adds it while a merge is pending), so the fork can see a file in any
+/// state. The start still works, and two starts at the same time get two titles.
+#[tokio::test]
+async fn side_chat_starts_race_with_parent_prompts_and_each_other() {
+    let h = Arc::new(H::new().await);
+    let parent = h.session("checkout").await;
+    let pid = parent["id"].as_str().unwrap().to_owned();
+    h.runner.set_fork_entry_id(Some("e1".to_owned()));
+    let mut tasks = Vec::new();
+    for i in 0..4 {
+        let (h2, pid2) = (h.clone(), pid.clone());
+        tasks.push(tokio::spawn(async move {
+            h2.post(
+                &h2.editor,
+                &format!("/sessions/{pid2}/side-chats"),
+                json!({}),
+            )
+            .await
+        }));
+        let (h3, pid3) = (h.clone(), pid.clone());
+        tasks.push(tokio::spawn(async move {
+            let (st, v) = h3
+                .post(
+                    &h3.editor,
+                    &format!("/sessions/{pid3}/prompt"),
+                    json!({"text": format!("parent {i}"), "behavior": "prompt"}),
+                )
+                .await;
+            (st, v)
+        }));
+    }
+    let mut titles = Vec::new();
+    for task in tasks {
+        let (st, v) = tokio::time::timeout(std::time::Duration::from_secs(10), task)
+            .await
+            .expect("no deadlock")
+            .unwrap();
+        assert!(
+            st == StatusCode::OK || st == StatusCode::CREATED,
+            "{st} {v}"
+        );
+        if st == StatusCode::CREATED {
+            assert_eq!(v["fork_entry_id"], "e1");
+            titles.push(v["title"].as_str().unwrap().to_owned());
+        }
+    }
+    titles.sort();
+    assert_eq!(
+        titles,
+        ["Side chat 1", "Side chat 2", "Side chat 3", "Side chat 4"]
+    );
+}

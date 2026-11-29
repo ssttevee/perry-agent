@@ -1,4 +1,4 @@
-// Test of the delegate extension without pi. Run: node --test docker/runner/pi/delegate
+// Test of the delegate part of the extension without pi. Run: node --test docker/runner/pi/perry
 import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";

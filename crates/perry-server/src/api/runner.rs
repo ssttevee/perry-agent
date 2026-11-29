@@ -53,6 +53,8 @@ pub struct StartSession {
     /// Fork the new session from this pi session file (a side chat). See
     /// `perry_protocol::runner::ServerToRunner::StartSession::fork_from`.
     pub fork_from: Option<String>,
+    /// Set for each start of a side chat: its parent (WI-063).
+    pub side_chat_of: Option<perry_protocol::runner::SideChatOf>,
 }
 
 /// The answer to `start_session`.
@@ -64,6 +66,8 @@ pub struct SessionStarted {
     pub epoch: Option<String>,
     /// The newest `seq` of the session when the runner answered.
     pub last_seq: Option<u64>,
+    /// The fork point of a side chat that the runner forked in this start.
+    pub fork_entry_id: Option<String>,
 }
 
 /// The position of the event stream of a session just before a command ran in the runner.

@@ -1336,6 +1336,7 @@ impl RunnerClient for RunnerPool {
                     env: request.env,
                     delegate: request.delegate,
                     fork_from: request.fork_from,
+                    side_chat_of: request.side_chat_of,
                 },
             )
             .await
@@ -1345,6 +1346,7 @@ impl RunnerClient for RunnerPool {
             pi_session_file: started.pi_session_file,
             epoch: started.epoch,
             last_seq: started.last_seq,
+            fork_entry_id: started.fork_entry_id,
         })
     }
 
