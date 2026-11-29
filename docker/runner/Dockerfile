@@ -54,6 +54,8 @@ COPY --from=build /out/perry-runner /usr/local/bin/perry-runner
 # The Perry pi extension (the `delegate` tool and the side chat parts). The runner adds
 # `--extension` for it.
 COPY docker/runner/pi/perry/*.ts docker/runner/pi/perry/package.json /opt/perry/pi/perry/
+# The extension introspection script (WI-059). The runner runs it with Node. The test file stays out.
+COPY docker/runner/pi/introspect/introspect.mjs /opt/perry/pi/introspect/introspect.mjs
 COPY docker/runner/entrypoint.sh /usr/local/bin/perry-entrypoint
 RUN chmod 0755 /usr/local/bin/perry-entrypoint
 

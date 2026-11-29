@@ -9,7 +9,7 @@
 //
 // Result: {extensions: [...], packages: [...], errors: [...], warnings: [...]}
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -53,8 +53,15 @@ export function readPerrySettings(packageRoot) {
   const decl = manifest?.perry?.settings;
   if (!decl || typeof decl.key !== "string" || typeof decl.schema !== "string") return undefined;
   if (!decl.key || isAbsolute(decl.schema)) return undefined;
-  const schemaPath = resolve(packageRoot, decl.schema);
-  if (!schemaPath.startsWith(`${resolve(packageRoot)}/`)) return undefined;
+  // Resolve symbolic links on both sides: the real schema file must be inside the real package.
+  let schemaPath;
+  try {
+    const root = realpathSync(packageRoot);
+    schemaPath = realpathSync(resolve(root, decl.schema));
+    if (!schemaPath.startsWith(`${root}/`) || !statSync(schemaPath).isFile()) return undefined;
+  } catch {
+    return undefined;
+  }
   const schema = readJson(schemaPath);
   if (!schema || typeof schema !== "object" || Array.isArray(schema)) return undefined;
   return { key: decl.key, schema };
