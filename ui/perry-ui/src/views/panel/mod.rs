@@ -191,6 +191,19 @@ impl PerryApp {
         cx.notify();
     }
 
+    /// Close the panel without a change of the stored flag. A phone-width window uses this when
+    /// a session opens: the full-screen sheet must not hide the transcript.
+    pub fn close_panel_sheet(&mut self, cx: &mut Context<Self>) {
+        if !self.panel().is_open() {
+            return;
+        }
+        self.panel_mut().set_open(false);
+        self.panel_ui.menu_open = false;
+        self.panel_ui.drag = None;
+        self.panel_ui.terminals.hide();
+        cx.notify();
+    }
+
     /// Show or hide the panel (`mod+alt+b`). It does nothing outside a session view.
     pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
         if self.panel_session(cx).is_none() {

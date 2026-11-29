@@ -590,6 +590,13 @@ impl PerryApp {
     /// Open a session in the main area. This call has no guard. Use `open_session` in a handler.
     pub fn select(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = false;
+        // In a phone-width window the panel is a full-screen sheet. An open sheet would hide
+        // the transcript of the new session. Close it, but keep the stored flag.
+        if PanelLayout::for_window(f32::from(window.viewport_size().width))
+            == PanelLayout::FullScreen
+        {
+            self.close_panel_sheet(cx);
+        }
         if self.selected == Some(key) && self.settings.is_none() && self.draft.is_none() {
             cx.notify();
             return;
