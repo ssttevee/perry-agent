@@ -27,4 +27,16 @@ Make clicks and taps work at phone width in the web client, and fix the phone la
 
 ## Log
 
+### Plan
+
+Codex plan (gpt-6.1-terra, high):
+
+1. Vendor only `crates/gpui_web` into `ui/vendor/gpui_web`. Resolve each `workspace = true` field to the explicit Zed value. Use pinned git dependencies for `gpui`, `gpui_wgpu`, `http_client` and `scheduler`. Keep `ui/Cargo.lock` on the same versions. Exclude the vendored crate from the UI workspace members.
+2. Resize observer: the logical size comes from `content_rect()`. The scale is the device pixel box width divided by the logical width. Use the scale in the zero-size path and the clamp path. Compare the scale in the early return check. Keep `watch_dpr_changes` for zoom.
+3. Phone layout: close the panel when a session opens in the full-screen layout. Hide usage and sync text in the top bar status row at phone width and do not wrap it.
+4. `index.html`: remove `height=device-height`, add `interactive-widget=resizes-content`.
+5. A Node CDP script in `ui/web/scripts/` that taps the sidebar button at DPR 1 and 3 and compares screenshots. Document it in `ui/README.md`.
+
+Risks: dependency source drift, a resize with the same physical size, pixel diff noise.
+
 ## Follow-ups
