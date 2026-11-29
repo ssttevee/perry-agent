@@ -102,6 +102,7 @@ impl PerryApp {
             Tab::Servers => self.render_servers(cx),
         };
         div()
+            .debug_selector(|| "sidebar".to_owned())
             .w(width)
             .h_full()
             .flex_none()

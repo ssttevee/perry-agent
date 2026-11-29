@@ -313,7 +313,7 @@ impl PerryApp {
     fn go(&mut self, to: MainView, window: &mut Window, cx: &mut Context<Self>) {
         match to {
             MainView::Session(key) => self.select(key, window, cx),
-            MainView::Draft(project) => self.open_draft_now(project, cx),
+            MainView::Draft(project) => self.open_draft_now(project, window, cx),
             MainView::Settings { target, section } => {
                 self.open_settings_now(target, section, window, cx)
             }
@@ -348,8 +348,14 @@ impl PerryApp {
         self.navigate(MainView::Settings { target, section }, window, cx);
     }
 
-    fn open_draft_now(&mut self, project: Option<(ServerId, ProjectId)>, cx: &mut Context<Self>) {
+    fn open_draft_now(
+        &mut self,
+        project: Option<(ServerId, ProjectId)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sidebar_open = false;
+        self.focus_root(window, cx);
         self.back = None;
         // Dropping the old panes closes their sessions.
         self.settings = None;
@@ -398,8 +404,15 @@ impl PerryApp {
             },
         );
         self.settings = Some((pane, sub));
+        self.focus_root(window, cx);
         self.sidebar_open = false;
         cx.notify();
+    }
+
+    /// Give the focus to the root view, so that the keys of the shell work when no other
+    /// element has the focus.
+    fn focus_root(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
     }
 
     fn close_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -430,6 +443,9 @@ impl PerryApp {
         self.settings = None;
         self.back = None;
         self.draft = None;
+        // The old focus can be in a view that goes away. The key bindings of the shell need
+        // the focus inside the root. The new pane takes the focus after this.
+        self.focus_root(window, cx);
         // Dropping the old pane closes its session.
         self.pane = None;
         let model = self.model.clone();
@@ -468,6 +484,7 @@ impl PerryApp {
         cx: &mut Context<Self>,
     ) {
         self.modal = None;
+        self.focus_root(window, cx);
         match event {
             DialogEvent::Close => {
                 self.pending_nav = None;
@@ -730,6 +747,7 @@ impl PerryApp {
         let open = self.panel().is_open();
         let toggle = self.panel_session(cx).is_some();
         div()
+            .debug_selector(|| "top-bar".to_owned())
             .id("top-bar")
             .flex_none()
             .h(px(TOP_BAR_HEIGHT))
@@ -900,6 +918,24 @@ impl Render for PerryApp {
                                 .h_full()
                                 .bg(t.scrim)
                                 .on_click(cx.listener(|this, _, _, cx| this.close_sidebar(cx))),
+                        ),
+                )
+            })
+            // While the user drags the handle, a layer over the window gets the mouse events.
+            // The panel hides the parts of the window under it from the root otherwise.
+            .when(self.is_resizing_panel(), |d| {
+                d.child(
+                    div()
+                        .id("panel-drag-layer")
+                        .absolute()
+                        .inset_0()
+                        .cursor(gpui::CursorStyle::ResizeLeftRight)
+                        .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
+                            this.on_panel_drag(e, f32::from(window.viewport_size().width), cx)
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.end_panel_resize(cx)),
                         ),
                 )
             })

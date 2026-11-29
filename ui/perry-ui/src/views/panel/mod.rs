@@ -284,6 +284,7 @@ impl PerryApp {
         }
         let icon_button = |id: &'static str, name: &'static str| {
             div()
+                .debug_selector(move || id.to_owned())
                 .id(id)
                 .flex_none()
                 .size(px(TAB_HEIGHT))
@@ -424,6 +425,7 @@ impl PerryApp {
         };
         Some(
             div()
+                .debug_selector(|| "right-panel".to_owned())
                 .id("right-panel")
                 .relative()
                 .flex_none()
@@ -441,6 +443,7 @@ impl PerryApp {
                 .when(layout != PanelLayout::FullScreen, |d| {
                     d.child(
                         div()
+                            .debug_selector(|| "panel-handle".to_owned())
                             .id("panel-handle")
                             .absolute()
                             .top_0()
@@ -482,5 +485,16 @@ impl PerryApp {
         } else {
             self.resize_panel_to(f32::from(event.position.x), window_width, cx);
         }
+    }
+}
+
+#[cfg(test)]
+impl PerryApp {
+    pub(crate) fn panel_menu_open_for_test(&self) -> bool {
+        self.panel_ui.menu_open
+    }
+
+    pub(crate) fn panel_open_tab_for_test(&mut self, tab: PanelTab, cx: &mut Context<Self>) {
+        self.open_panel_tab(tab, cx);
     }
 }

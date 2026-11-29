@@ -353,3 +353,304 @@ async fn the_sidebar_panel_opens_and_closes_in_a_narrow_window(cx: &mut TestAppC
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
     draw(cx);
 }
+
+// ---- Shell v2: theme, panel frame, settings route, narrow layouts ----
+
+use crate::host::LocalSettingsGlobal;
+use crate::model::local_settings::LocalSettings;
+use crate::model::panel::{PanelOpenSetting, PanelTab, PanelWidthSetting};
+use crate::theme::{ThemeChoice, ThemeSetting};
+use crate::views::router::MainView;
+use crate::views::{CloseSettings, OpenSettings, ToggleRightPanel};
+
+/// A window with the app, the keys, a local settings store in memory and the cached session.
+/// The caller keeps the runtime alive.
+fn shell<'a>(
+    cx: &'a mut TestAppContext,
+    store: &ClientStore,
+) -> (
+    gpui::Entity<PerryApp>,
+    &'a mut VisualTestContext,
+    LocalSettings,
+) {
+    let settings = LocalSettings::in_memory();
+    let s = settings.clone();
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        cx.set_global(HostGlobal(Rc::new(NoHost)));
+        cx.set_global(LocalSettingsGlobal(s));
+        super::bind_keys(cx);
+    });
+    let store = store.clone();
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let model = cx.new(|cx| StoreModel::new(store, cx));
+        PerryApp::new(model, window, cx)
+    });
+    (app, cx, settings)
+}
+
+fn test_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+#[gpui::test]
+async fn the_theme_choice_changes_the_tokens_and_is_stored(cx: &mut TestAppContext) {
+    let runtime = test_runtime();
+    let _enter = runtime.enter();
+    let (store, _) = cached_store();
+    let (app, cx, settings) = shell(cx, &store);
+    draw(cx);
+    let dark = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::theme::theme(cx).dark);
+
+    cx.update(|window, cx| super::set_theme_choice(ThemeChoice::Dark, window, cx));
+    draw(cx);
+    assert!(dark(cx));
+    assert_eq!(settings.get::<ThemeSetting>(), ThemeChoice::Dark);
+    cx.update(|window, cx| super::set_theme_choice(ThemeChoice::Light, window, cx));
+    assert!(!dark(cx));
+
+    // System follows the appearance that the platform reports, and a fixed choice does not.
+    // (The test window cannot change its appearance, so the test calls `apply` as the
+    // observer of the window does.)
+    use gpui::WindowAppearance::{Dark, Light};
+    cx.update(|_, cx| crate::theme::apply(ThemeChoice::System, Dark, cx));
+    assert!(dark(cx), "System follows the OS to dark");
+    cx.update(|_, cx| crate::theme::apply(ThemeChoice::System, Light, cx));
+    assert!(!dark(cx), "System follows the OS to light");
+    cx.update(|_, cx| crate::theme::apply(ThemeChoice::Light, Dark, cx));
+    assert!(!dark(cx), "a fixed choice ignores the OS");
+    assert_eq!(
+        cx.update(|_, cx| crate::theme::choice(cx)),
+        ThemeChoice::Light
+    );
+    draw(cx);
+    drop(app);
+    store.shutdown();
+}
+
+#[gpui::test]
+async fn the_panel_opens_closes_and_keeps_tabs_for_each_session(cx: &mut TestAppContext) {
+    let runtime = test_runtime();
+    let _enter = runtime.enter();
+    let (store, key) = cached_store();
+    let other = SessionKey::new(key.server, crate::model::testutil::id(99).parse().unwrap());
+    let (app, cx, settings) = shell(cx, &store);
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    app.update_in(cx, |app, window, cx| app.select(key, window, cx));
+    draw(cx);
+
+    // The panel starts closed and the key opens it.
+    assert!(cx.debug_bounds("right-panel").is_none());
+    cx.dispatch_action(ToggleRightPanel);
+    draw(cx);
+    assert!(app.read_with(cx, |app, _| app.panel().is_open()));
+    assert!(settings.get::<PanelOpenSetting>());
+    assert!(cx.debug_bounds("right-panel").is_some());
+
+    // Tabs belong to the session.
+    app.update(cx, |app, _| {
+        app.panel_mut().open_tab(key, PanelTab::Files);
+        app.panel_mut()
+            .open_tab(key, PanelTab::Terminal("t1".into()));
+        app.panel_mut()
+            .open_tab(other, PanelTab::File("a.rs".into()));
+    });
+    draw(cx);
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.panel().session(key).unwrap().tabs.len(), 2);
+        assert_eq!(app.panel().session(other).unwrap().tabs.len(), 1);
+    });
+
+    // The "+" menu opens a Files tab for the open session only.
+    app.update(cx, |app, _| {
+        app.panel_mut().close_tab(key, &PanelTab::Files)
+    });
+    let add = cx.debug_bounds("panel-add").expect("the + button");
+    cx.simulate_click(add.center(), Modifiers::none());
+    draw(cx);
+    let menu = cx.debug_bounds("panel-menu-item-0");
+    assert!(menu.is_none(), "menu items have no selector, the menu has");
+    app.read_with(cx, |app, _| assert!(app.panel_menu_open_for_test()));
+    app.update(cx, |app, cx| {
+        app.panel_open_tab_for_test(PanelTab::Files, cx)
+    });
+    app.read_with(cx, |app, _| {
+        let tabs = app.panel().session(key).unwrap();
+        assert!(tabs.tabs.contains(&PanelTab::Files));
+        assert_eq!(app.panel().session(other).unwrap().tabs.len(), 1);
+    });
+
+    // The toggle button and the key close it. The key does nothing outside a session.
+    cx.dispatch_action(ToggleRightPanel);
+    draw(cx);
+    assert!(!app.read_with(cx, |app, _| app.panel().is_open()));
+    assert!(!settings.get::<PanelOpenSetting>());
+    app.update_in(cx, |app, window, cx| app.open_draft(None, window, cx));
+    cx.dispatch_action(ToggleRightPanel);
+    assert!(!app.read_with(cx, |app, _| app.panel().is_open()));
+    store.shutdown();
+}
+
+#[gpui::test]
+async fn the_panel_width_stays_inside_the_limits_and_is_stored(cx: &mut TestAppContext) {
+    let runtime = test_runtime();
+    let _enter = runtime.enter();
+    let (store, key) = cached_store();
+    let (app, cx, settings) = shell(cx, &store);
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    app.update_in(cx, |app, window, cx| {
+        app.select(key, window, cx);
+        app.set_panel_open(true, cx);
+    });
+    draw(cx);
+    let width =
+        |cx: &mut VisualTestContext| f32::from(cx.debug_bounds("right-panel").unwrap().size.width);
+    assert_eq!(width(cx), 540.);
+
+    // Drag the handle with the mouse to the left: the panel gets wider, up to 70 %. The layer
+    // over the window takes the moves after the first draw.
+    let handle = cx.debug_bounds("panel-handle").unwrap().center();
+    cx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        point(handle.x - px(100.), handle.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    draw(cx);
+    assert_eq!(width(cx), 640.);
+    cx.simulate_mouse_move(
+        point(px(0.), handle.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    draw(cx);
+    assert_eq!(width(cx), 896.);
+    // To the right: down to 360 px.
+    cx.simulate_mouse_move(
+        point(px(1279.), handle.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    draw(cx);
+    assert_eq!(width(cx), 360.);
+    assert_eq!(
+        settings.get::<PanelWidthSetting>(),
+        540.,
+        "stored at the end of the drag"
+    );
+    cx.simulate_mouse_up(
+        point(px(1279.), handle.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    assert_eq!(settings.get::<PanelWidthSetting>(), 360.);
+    assert!(!app.read_with(cx, |app, _| app.is_resizing_panel()));
+
+    // A move after the release changes nothing.
+    cx.simulate_mouse_move(point(px(100.), handle.y), None, Modifiers::none());
+    draw(cx);
+    assert_eq!(width(cx), 360.);
+
+    // A lost release ends the drag at the next move without a button.
+    let handle = cx.debug_bounds("panel-handle").unwrap().center();
+    cx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::none());
+    assert!(app.read_with(cx, |app, _| app.is_resizing_panel()));
+    cx.simulate_mouse_move(point(px(10.), handle.y), None, Modifiers::none());
+    assert!(!app.read_with(cx, |app, _| app.is_resizing_panel()));
+    store.shutdown();
+}
+
+#[gpui::test]
+async fn the_panel_is_a_sheet_in_a_narrow_window(cx: &mut TestAppContext) {
+    let runtime = test_runtime();
+    let _enter = runtime.enter();
+    let (store, key) = cached_store();
+    let (app, cx, _) = shell(cx, &store);
+    app.update_in(cx, |app, window, cx| {
+        app.select(key, window, cx);
+        app.set_panel_open(true, cx);
+    });
+    let check = |cx: &mut VisualTestContext, w: f32| {
+        cx.simulate_resize(size(px(w), px(800.)));
+        draw(cx);
+        let panel = cx.debug_bounds("right-panel").unwrap();
+        let main = cx.debug_bounds("top-bar").unwrap();
+        (
+            f32::from(panel.size.width),
+            f32::from(main.size.width),
+            f32::from(panel.right()),
+        )
+    };
+    // Docked: the panel and the main column share the window next to the sidebar.
+    let (panel, main, _) = check(cx, 1280.);
+    assert_eq!(panel, 540.);
+    assert_eq!(main, 1280. - 256. - 540.);
+    // Overlay below 980 px: the main column keeps its width and the sheet is over it.
+    let (panel, main, right) = check(cx, 900.);
+    assert_eq!(panel, 540.);
+    assert_eq!(main, 900. - 256.);
+    assert_eq!(right, 900.);
+    // Full screen below 700 px.
+    let (panel, _, _) = check(cx, 600.);
+    assert_eq!(panel, 600.);
+    assert!(cx.debug_bounds("panel-handle").is_none());
+    // The close button closes the sheet.
+    let close = cx.debug_bounds("panel-close").unwrap();
+    cx.simulate_click(close.center(), Modifiers::none());
+    draw(cx);
+    assert!(cx.debug_bounds("right-panel").is_none());
+    store.shutdown();
+}
+
+#[gpui::test]
+async fn the_settings_open_with_a_key_hide_the_sidebar_and_go_back_with_escape(
+    cx: &mut TestAppContext,
+) {
+    let runtime = test_runtime();
+    let _enter = runtime.enter();
+    let (store, key) = cached_store();
+    // The settings pane loads data with real requests, so a tokio thread can wake its tasks.
+    cx.executor().allow_parking();
+    let (app, cx, _) = shell(cx, &store);
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    app.update_in(cx, |app, window, cx| app.select(key, window, cx));
+    draw(cx);
+    assert!(cx.debug_bounds("sidebar").is_some());
+    let view = |cx: &mut VisualTestContext| app.read_with(cx, |app, cx| app.main_view(cx));
+
+    // The settings key opens the settings of the workspace of the session.
+    cx.dispatch_action(OpenSettings);
+    draw(cx);
+    assert!(matches!(view(cx), Some(MainView::Settings { .. })));
+    assert!(
+        cx.debug_bounds("sidebar").is_none(),
+        "the sidebar is hidden"
+    );
+    // Escape goes back to the session.
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(view(cx), Some(MainView::Session(key)));
+    assert!(cx.debug_bounds("sidebar").is_some());
+    // Escape does nothing outside the settings.
+    cx.dispatch_action(CloseSettings);
+    assert_eq!(view(cx), Some(MainView::Session(key)));
+
+    // The button at the bottom of the sidebar, the same route, and the key from the empty state.
+    app.update_in(cx, |app, window, cx| app.open_draft(None, window, cx));
+    draw(cx);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-,"
+    } else {
+        "ctrl-,"
+    });
+    draw(cx);
+    assert!(matches!(view(cx), Some(MainView::Settings { .. })));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(view(cx), Some(MainView::Draft(None)));
+    store.shutdown();
+}
