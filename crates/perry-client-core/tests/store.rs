@@ -616,6 +616,14 @@ async fn commands_reach_the_server() {
             .any(|s| s.id == session.id)
     );
 
+    // The first commit repair returns the `created` flag of the server.
+    assert!(
+        store
+            .initial_commit(server, id(2).parse().unwrap())
+            .await
+            .unwrap()
+    );
+
     // A UI request arrives, and the answer removes it.
     store.open_session(key).await.unwrap();
     wait_until("live", || {

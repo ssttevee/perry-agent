@@ -162,6 +162,10 @@ impl Fake {
             .route("/api/v1/workspaces/{ws}/projects", get(projects))
             .route("/api/v1/workspaces/{ws}/sessions", get(sessions))
             .route("/api/v1/projects/{p}/sessions", post(create_session))
+            .route(
+                "/api/v1/projects/{p}/initial-commit",
+                post(|| async { axum::Json(json!({"created": true})) }),
+            )
             .route("/api/v1/sessions/{s}/entries", get(entries))
             .route("/api/v1/sessions/{s}/prompt", post(prompt))
             .route("/api/v1/sessions/{s}/ui-response", post(ui_response))

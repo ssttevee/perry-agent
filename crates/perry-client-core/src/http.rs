@@ -4,9 +4,10 @@ use crate::error::{Error, Result};
 use crate::settings::{ConfigTarget, SyncState, Synced, encode_path};
 use perry_protocol::rest::{
     AddMemberRequest, ApiError, CreateProjectRequest, CreateScheduleRequest, CreateSessionRequest,
-    Empty, EntriesQuery, EntriesResponse, List, MeResponse, PromptRequest, PutConfigFileRequest,
-    PutSecretRequest, RunScheduleResponse, SetModelRequest, UiResponseRequest, UpdateMemberRequest,
-    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest, VersionResponse,
+    Empty, EntriesQuery, EntriesResponse, InitialCommitResponse, List, MeResponse, PromptRequest,
+    PutConfigFileRequest, PutSecretRequest, RunScheduleResponse, SetModelRequest,
+    UiResponseRequest, UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest,
+    UpdateSessionRequest, VersionResponse,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, Schedule, ScheduleId, ScheduleRun, SecretInfo, Session,
@@ -148,6 +149,12 @@ impl Api {
         request: &CreateSessionRequest,
     ) -> Result<Session> {
         self.post(&format!("/projects/{project}/sessions"), request)
+            .await
+    }
+
+    /// Make the empty first commit of a project that has no commit.
+    pub async fn initial_commit(&self, project: ProjectId) -> Result<InitialCommitResponse> {
+        self.post(&format!("/projects/{project}/initial-commit"), &Empty {})
             .await
     }
 

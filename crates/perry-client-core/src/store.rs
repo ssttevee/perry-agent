@@ -687,6 +687,14 @@ impl ClientStore {
         Ok(session)
     }
 
+    /// Make the empty first commit of a project that has no commit.
+    ///
+    /// The result is `false` if the project already had a commit.
+    pub async fn initial_commit(&self, server: ServerId, project: ProjectId) -> Result<bool> {
+        let api = self.inner.require_api(server)?;
+        Ok(api.initial_commit(project).await?.created)
+    }
+
     /// Abort the current agent run of a session.
     pub async fn abort_session(&self, key: SessionKey) -> Result<()> {
         self.inner.require_api(key.server)?.abort(key.id).await
