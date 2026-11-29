@@ -27,3 +27,16 @@ Fill the model picker and the thinking control from the model server. See `docs/
 - Root and `ui/` pass fmt, clippy and tests.
 
 ## Log
+
+### Plan (codex/gpt-6.1-terra, high)
+
+1. Protocol: `ModelInfo {provider, id, name, reasoning, thinking_levels}`, runner `models {id, cwd}` and `models_result {id, models}`, REST `{items, default?}`. Update the README.
+2. Runner: a short pi process with `--mode rpc --no-session`, the agent dir and the requested `cwd`. Read `data.models`. For each reasoning model send `set_model` and then `get_available_thinking_levels`. Other models get `["off"]`. Stop the process on success and on failure.
+3. Runner cache: 60 s for each `cwd`. A `sync_config` drops it. A query that started before a sync must not fill the cache again (generation check). Do not cache errors.
+4. Server: `GET /workspaces/{ws}/models` with the `View` right. The default comes from the merged settings. A pi failure gives 502 with the text. Add a runner client method, the pool adapter and the fake.
+5. Client core: the call and a cache for each workspace, with loading, error and retry. An older answer must not replace a newer one.
+6. UI: one shared picker (model list grouped by provider, filter, thinking levels of the model in effect) for the draft and the prompt box. Reset a level that the new model lacks. Show "default model (not found)". Remove the old model dialog.
+7. Fixture and tests: two providers, one reasoning model. Fake pi, server and GPUI tests.
+
+Risks named by the plan: the endpoint has no project, so a project `.pi` model list can differ. The create call takes one model string, and the live call takes provider and ID. A live session stores only the model ID.
+
