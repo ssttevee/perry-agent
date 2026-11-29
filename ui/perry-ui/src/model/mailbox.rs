@@ -1047,4 +1047,32 @@ mod tests {
         assert_eq!(initial("  api"), 'A');
         assert_eq!(initial("--"), '?');
     }
+
+    #[test]
+    fn delegates_are_not_rows_and_the_parent_card_counts_them() {
+        let parent = sess(1, 1, "idle", 1, NOW, NOW);
+        let other = sess(2, 1, "idle", 1, NOW, NOW);
+        let delegate = |n: u64, archived: bool| {
+            let mut v = session_value(n, 1, 1, "idle", "2026-11-01T00:00:00Z");
+            v["parent_session_id"] = json!(id(1));
+            v["trigger"] = json!("delegate");
+            if archived {
+                v["archived_at"] = json!("2026-11-02T00:00:00Z");
+            }
+            serde_json::from_value::<perry_protocol::Session>(v).unwrap()
+        };
+        let mut snap = one_workspace(vec![parent, other]);
+        snap.servers[0].delegates = vec![delegate(5, false), delegate(6, false), delegate(7, true)];
+        let m = build_mailbox(&snap, key(1, 1), &[], at(NOW));
+        let rows: Vec<_> = m.active.iter().chain(&m.working).chain(&m.settled).collect();
+        assert_eq!(rows.len(), 2, "the delegates are not rows");
+        let count = |n: u64| rows.iter().find(|r| r.key == skey(1, n)).unwrap().delegates;
+        assert_eq!(count(1), 2, "an archived delegate does not count");
+        assert_eq!(count(2), 0);
+        // A delegate that reaches the sessions list is still left out.
+        let mut snap = one_workspace(vec![delegate(8, false)]);
+        snap.servers[0].delegates = vec![];
+        let m = build_mailbox(&snap, key(1, 1), &[], at(NOW));
+        assert!(m.active.is_empty() && m.working.is_empty() && m.settled.is_empty());
+    }
 }

@@ -119,7 +119,7 @@ pub(crate) fn render_tab(
 
 /// The delegate sessions of a session, for the "+" menu. The client store keeps them. The
 /// list call of the workspace loads them, and `session_updated` events keep them current.
-fn delegates_of(app: &PerryApp, session: SessionKey, cx: &App) -> Vec<SessionKey> {
+pub(crate) fn delegates_of(app: &PerryApp, session: SessionKey, cx: &App) -> Vec<SessionKey> {
     app.model
         .read(cx)
         .snapshot
@@ -460,11 +460,13 @@ impl PerryApp {
         }
         for (i, delegate) in delegates_of(self, key, cx).into_iter().enumerate() {
             let label = self.tab_label(&PanelTab::Delegate(delegate), cx);
-            menu = menu.child(item(("panel-menu-delegate", i), "bot", label).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.open_panel_tab(PanelTab::Delegate(delegate), cx)
-                }),
-            ));
+            menu = menu.child(
+                item(("panel-menu-delegate", i), "bot", label)
+                    .debug_selector(move || format!("panel-menu-delegate-{i}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_panel_tab(PanelTab::Delegate(delegate), cx)
+                    })),
+            );
         }
         div()
             .absolute()
