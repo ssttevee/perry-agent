@@ -512,11 +512,14 @@ impl Terminal {
                 return;
             }
             core.finished = true;
+            // Forget the terminal before the event goes out. A watcher
+            // that gets `Exited` must find `unknown_terminal` at once.
+            // Lock order: core, then map. No code takes them the other way.
+            if let Some(owner) = self.owner.upgrade() {
+                lock(&owner.map).remove(&self.id);
+            }
             let reason = core.close_reason.unwrap_or(TerminalExitReason::Exited);
             let _ = self.events.send(TerminalEvent::Exited { code, reason });
-        }
-        if let Some(owner) = self.owner.upgrade() {
-            lock(&owner.map).remove(&self.id);
         }
     }
 

@@ -92,6 +92,30 @@ async fn read_until(
     None
 }
 
+/// Wait for the exit of one terminal. Output of any terminal is skipped on
+/// purpose: this helper does not check offsets, so output of the other
+/// terminal that arrives first cannot break a later `read_until`.
+async fn read_exit(
+    events: &mut Receiver<ClientEvent>,
+    id: TerminalId,
+) -> (Option<i32>, TerminalExitReason) {
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .expect("an event in time")
+            .expect("the channel is open");
+        if let ClientEvent::TerminalExited {
+            terminal_id,
+            code,
+            reason,
+        } = event
+            && terminal_id == id
+        {
+            return (code, reason);
+        }
+    }
+}
+
 #[tokio::test]
 async fn open_subscribe_input_output_and_exit() {
     let mut f = fixture().await;
@@ -189,15 +213,14 @@ async fn close_remove_session_and_unsubscribe() {
         f.client.terminal_subscribe(id).await.unwrap();
     }
     f.client.terminal_close(a).await.unwrap();
-    let mut none = Vec::new();
-    let exit = read_until(&mut f.events, a, 0, &mut none, |_| false).await;
-    assert_eq!(exit.map(|e| e.1), Some(TerminalExitReason::Closed));
+    let exit = read_exit(&mut f.events, a).await;
+    assert_eq!(exit.1, TerminalExitReason::Closed);
     // An unknown terminal is not an error for `close`.
     f.client.terminal_close(a).await.unwrap();
     // `remove_session` ends the terminals of the session.
     f.client.remove_session(session).await.unwrap();
-    let exit = read_until(&mut f.events, b, 0, &mut none, |_| false).await;
-    assert_eq!(exit.map(|e| e.1), Some(TerminalExitReason::SessionArchived));
+    let exit = read_exit(&mut f.events, b).await;
+    assert_eq!(exit.1, TerminalExitReason::SessionArchived);
 }
 
 #[tokio::test]
