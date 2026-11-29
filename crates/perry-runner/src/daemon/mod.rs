@@ -139,6 +139,11 @@ impl Daemon {
         &self.state.supervisor
     }
 
+    /// The delegate service (for tests).
+    pub fn delegates(&self) -> &Delegates {
+        &self.state.delegates
+    }
+
     /// Accept connections until the future is dropped.
     pub async fn serve(&self, listener: TcpListener) -> std::io::Result<()> {
         loop {

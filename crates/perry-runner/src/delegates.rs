@@ -393,6 +393,13 @@ impl Delegates {
         self.drop_token(id);
     }
 
+    /// Make a token for a session, as the process start does. For tests of a server with a real
+    /// runner: the test then plays the pi extension.
+    #[doc(hidden)]
+    pub fn issue_token(&self, session_id: SessionId, depth: u8) -> String {
+        self.mint_token(session_id, depth)
+    }
+
     fn mint_token(&self, session_id: SessionId, depth: u8) -> String {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).expect("the system has a random source");
