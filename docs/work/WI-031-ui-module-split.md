@@ -1,6 +1,6 @@
 # WI-031: UI module split and interfaces (no visible change)
 
-- Status: in-progress
+- Status: done
 - Wave: 8
 - Depends on: —
 - Path: `ui/perry-ui`, `ui/desktop`, `ui/web`
@@ -34,3 +34,30 @@ Split the large view files into modules and define the interfaces of the new UI,
 - Local settings: `LocalSettingsBackend` (raw get and set), `SettingKey` with a serde value and a default, `LocalSettings` wrapper that falls back to the default on every error. The `Host` trait supplies the backend. Desktop: a `local_settings` table in `SqliteCache` with inherent methods (no change to the `Cache` trait). Web: `localStorage` through web-sys.
 - Commit order: sidebar split, session split, router, panel model, client-core table, typed settings, desktop wiring, web storage, docs.
 - Risks: GPUI listener ownership in the moves, the unsaved-text guard, session subscriptions on a route change.
+
+### Review (codex/gpt-6.1-terra, high)
+
+- P2: a waiting move (`pending_nav`) could open a view of a server that the user removed while the confirm dialog was open. Fixed: the `Lists` event drops a waiting move whose server is gone (`MainView::server`). Test added.
+- P2: the new-session dialog called `select`, which skipped the unsaved-text guard (the same on `main`). Fixed: it calls `open_session`. Test added for the guard on `open_session`.
+- No other findings.
+
+### Done
+
+- `views/app.rs` is now `views/shell.rs` (`PerryApp`, layout, dialogs, notices, router calls). `views/sidebar/` has one entry (`sidebar::render`) and the `tree`, `merged` and `servers` files. `views/session/` has `mod.rs` (pane, header, extension dialogs), `transcript.rs` and `prompt_box.rs`. `views/panel/` has `render_tab` and one empty render entry for each tab kind.
+- Router: `views/router.rs` has `MainView`. `PerryApp` has `open_session`, `open_draft(project)`, `open_settings(target, section)` and `main_view`. All go through the unsaved-text guard. `select` stays as the call without a guard. `Draft` shows the empty state until WI-034. The settings section is the existing `Section`; WI-033 changes it.
+- Tab model: `model/panel.rs` (`PanelTab`, `SessionTabs`, `PanelModel`). `PerryApp` owns it (`panel()`, `panel_mut()`). The shell does not render the panel, so there is no visible change. The open flag is in the model; WI-042 stores it and the width in the local settings.
+- Local settings: `model/local_settings.rs` (`LocalSettingsBackend`, `SettingKey`, `LocalSettings`, `MemorySettings`). `Host::local_settings` supplies the backend (default: memory). `views::install` makes the store; `views::local_settings(cx)` reads it. Desktop: table `local_settings` in `SqliteCache` with `get_local_setting`, `set_local_setting` and `remove_local_setting` (inherent methods; the `Cache` trait and `ClientStore` are unchanged). Web: `localStorage` with the prefix `perry.setting.`; every error gives the default. No production keys yet; each item adds its own `SettingKey`.
+- Tests: tab model (6), local settings (4), router and guard (1 GPUI test), SQLite table (client-core), desktop persistence in a temp dir. All earlier tests pass; only the module paths and the `open_settings` call changed.
+- Checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` in `ui/`, the wasm check, and `ui/web/build-web.sh release` pass.
+
+### Not done
+
+- The web `localStorage` backend has no unit test (the crate has code only on wasm). It is covered by the wasm check.
+- No GPUI test for the render entries of the panel (they are empty; WI-042 adds frame tests).
+- `scripts/check-all.sh` was not run as a whole (no docker); the root crate `perry-client-core` has fmt, clippy and its cache test.
+
+### Follow-ups
+
+- WI-042: add `SettingKey` types for the theme, the panel width and the panel open state, and render the panel with `panel::render_tab`.
+- WI-033: replace the settings `Section` and the `open_settings` section argument with the new navigation.
+- WI-034: use `Draft` in the main view, and call `open_draft` from the "New session" button.
