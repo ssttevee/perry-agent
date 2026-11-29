@@ -69,7 +69,7 @@ ratio that is not the ratio of the screen. This caused the bug that the script f
 3. Run `node web/scripts/check-mobile-scale.mjs https://perry.localhost:9443` (Node 22).
 
 The script prints `PASS` or `FAIL` for each ratio and input type. It exits with 1 if one check
-fails. Set `DPRS=1,3`, `BUTTON=x,y` (CSS px) or `SHOTS=<dir>` to change the run or to keep the
+fails. Set `DPRS=1,3`, `BUTTON=x,y` (a fixed point in CSS px; the default is the visible button) or `SHOTS=<dir>` to change the run or to keep the
 screenshots. The script compares screenshots, so run it with a session list that has some content.
 
 ## Run the app against fixture servers
