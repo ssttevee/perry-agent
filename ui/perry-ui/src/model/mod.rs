@@ -11,6 +11,7 @@ pub mod markdown;
 pub mod models;
 pub mod panel;
 pub mod prompt;
+pub mod schema_form;
 pub mod selection;
 pub mod senders;
 pub mod settings;
