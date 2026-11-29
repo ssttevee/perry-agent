@@ -41,9 +41,10 @@ pub trait Host: 'static {
         }
     }
 
-    /// The offset of the local time zone from UTC in minutes (east is positive). The transcript
-    /// shows message times in local time. The default is UTC.
-    fn utc_offset_minutes(&self) -> i32 {
+    /// The offset of the local time zone from UTC in minutes (east is positive) at the time
+    /// `at_ms` (milliseconds since the epoch). The transcript shows message times in local time.
+    /// The offset depends on the time because of daylight saving. The default is UTC.
+    fn utc_offset_minutes(&self, _at_ms: f64) -> i32 {
         0
     }
 
@@ -78,9 +79,11 @@ pub fn now_ms(cx: &App) -> f64 {
 /// Open a link with the host. Only web and mail links open (a link in a transcript is text
 /// from the agent, so it must not start another program). Returns `true` if it opened.
 pub fn open_url(cx: &App, url: &str) -> bool {
-    let allowed = ["http://", "https://", "mailto:"]
-        .iter()
-        .any(|p| url.len() >= p.len() && url[..p.len()].eq_ignore_ascii_case(p));
+    let allowed = ["http://", "https://", "mailto:"].iter().any(|p| {
+        url.as_bytes()
+            .get(..p.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(p.as_bytes()))
+    });
     if !allowed {
         return false;
     }
@@ -94,9 +97,9 @@ pub fn open_url(cx: &App, url: &str) -> bool {
 }
 
 /// The offset of the local time zone from UTC in minutes (see `Host::utc_offset_minutes`).
-pub fn utc_offset_minutes(cx: &App) -> i32 {
+pub fn utc_offset_minutes(cx: &App, at_ms: f64) -> i32 {
     cx.try_global::<HostGlobal>()
-        .map_or(0, |h| h.0.utc_offset_minutes())
+        .map_or(0, |h| h.0.utc_offset_minutes(at_ms))
 }
 
 /// A new UUID-shaped id for an idempotent call. It has the clock of the host, a counter and
@@ -149,4 +152,21 @@ impl Global for HostGlobal {}
 
 pub fn host(cx: &App) -> Rc<dyn Host> {
     cx.global::<HostGlobal>().0.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_link_with_a_non_ascii_target_does_not_panic(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            // Byte 7 of this text is inside a character.
+            assert!(!open_url(cx, "abcdef\u{e9}"));
+            assert!(!open_url(cx, "\u{e9}"));
+            assert!(!open_url(cx, ""));
+            // No host is set, so an allowed scheme does not open either, and does not panic.
+            assert!(!open_url(cx, "https://a.test"));
+        });
+    }
 }

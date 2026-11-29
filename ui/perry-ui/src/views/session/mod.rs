@@ -71,8 +71,13 @@ pub struct SessionPane {
     ui: Option<ActiveDialog>,
     /// The prompts of the session with their senders (`GET /sessions/{s}/prompts`).
     prompts: Vec<perry_protocol::rest::SessionPromptItem>,
-    /// The number of user messages for which the prompts were asked last. A change asks again.
+    /// The number of user messages for which the prompts were last answered. A change asks
+    /// again. A failed request leaves it as it was, so the next refresh tries again.
     prompts_asked_for: Option<usize>,
+    /// The number of the newest request. An answer of an older request is dropped.
+    prompts_request: u64,
+    /// The user message count of the request that runs now, if any.
+    prompts_inflight: Option<usize>,
     /// The sender name of the user rows, by row index. Only sure matches are here.
     row_senders: std::collections::HashMap<usize, String>,
     /// A read-only pane shows the live transcript only: no header, no prompt box and no dialog.
@@ -158,6 +163,8 @@ impl SessionPane {
             ui: None,
             prompts: Vec::new(),
             prompts_asked_for: None,
+            prompts_request: 0,
+            prompts_inflight: None,
             row_senders: Default::default(),
             read_only,
             _subscriptions: subs,
@@ -316,24 +323,45 @@ impl SessionPane {
                 Some((*row, name))
             })
             .collect();
-        if self.prompts_asked_for == Some(users.len()) || users.is_empty() {
+        let count = users.len();
+        if self.prompts_asked_for == Some(count)
+            || self.prompts_inflight == Some(count)
+            || count == 0
+        {
             return;
         }
-        self.prompts_asked_for = Some(users.len());
+        self.prompts_inflight = Some(count);
+        // One request at a time for one count. A new count starts a new request, and the older
+        // answer is dropped when it comes late.
+        self.prompts_request += 1;
+        let request = self.prompts_request;
         let store = self.model.read(cx).store.clone();
         let key = self.key;
-        cx.spawn(
-            async move |this, cx| match store.session_prompts(key.server, key.id).await {
+        cx.spawn(async move |this, cx| {
+            match store.session_prompts(key.server, key.id).await {
                 Ok(prompts) => {
                     let _ = this.update(cx, |this, cx| {
+                        if this.prompts_request != request {
+                            return;
+                        }
                         this.prompts = prompts;
+                        this.prompts_asked_for = Some(count);
+                        this.prompts_inflight = None;
                         this.sync_senders(cx);
                         cx.notify();
                     });
                 }
-                Err(e) => tracing::debug!("cannot read the prompts of the session: {e}"),
-            },
-        )
+                Err(e) => {
+                    tracing::debug!("cannot read the prompts of the session: {e}");
+                    // The next refresh tries again.
+                    let _ = this.update(cx, |this, _| {
+                        if this.prompts_request == request {
+                            this.prompts_inflight = None;
+                        }
+                    });
+                }
+            }
+        })
         .detach();
     }
 

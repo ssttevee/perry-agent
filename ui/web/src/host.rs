@@ -70,9 +70,9 @@ impl perry_ui::Host for WebHost {
         js_sys_now() as i64
     }
 
-    fn utc_offset_minutes(&self) -> i32 {
+    fn utc_offset_minutes(&self, at_ms: f64) -> i32 {
         // `getTimezoneOffset` is UTC minus local time, so the sign is the other way.
-        -(js_sys::Date::new_0().get_timezone_offset() as i32)
+        -(js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(at_ms)).get_timezone_offset() as i32)
     }
 
     fn open_url(&self, url: &str) {

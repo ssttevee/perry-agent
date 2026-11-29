@@ -269,7 +269,7 @@ impl SessionPane {
             .invisible()
             .group_hover(group.clone(), |d| d.visible())
             .children(label.map(|l| l.to_owned()))
-            .children(time.map(|ms| clock_label(ms, utc_offset_minutes(cx))))
+            .children(time.map(|ms| clock_label(ms, utc_offset_minutes(cx, ms))))
             .child(copy)
             .into_any_element()
     }
