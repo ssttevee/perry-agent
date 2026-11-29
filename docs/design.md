@@ -379,7 +379,7 @@ PUT               /sessions/{s}/marks            {settled?, seen?} → SessionMa
 POST  /projects/{p}/initial-commit     (editor or owner) -> {created}
 
 GET   /workspaces/{ws}/sessions?project=&status=&trigger=&archived=
-POST  /projects/{p}/sessions           {mode, base_branch?, title?, model?, prompt?}
+POST  /projects/{p}/sessions           {mode, base_branch?, title?, model?, prompt?, thinking?, client_request_id?} → Session + prompt_error? (201; 200 for a repeated client_request_id)
 GET|PATCH|DELETE /sessions/{s}
 GET   /sessions/{s}/entries?since=
 POST  /sessions/{s}/prompt             {text, behavior: prompt|steer|follow_up, images?}

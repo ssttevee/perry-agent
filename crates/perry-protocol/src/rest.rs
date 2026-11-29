@@ -212,6 +212,23 @@ pub struct CreateSessionRequest {
     /// First prompt. The server sends it when the session starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// Thinking level for the session. The server sets it before it sends the first prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    /// A UUID that makes the call idempotent (unique for each user). A second call with the
+    /// same value returns the same session and does not send the prompt again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
+}
+
+/// Response of `POST /projects/{p}/sessions`: the session and the error of the first step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateSessionResponse {
+    #[serde(flatten)]
+    pub session: crate::Session,
+    /// The session exists, but the start, the thinking level or the first prompt failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_error: Option<String>,
 }
 
 /// Body of `PATCH /sessions/{s}`.

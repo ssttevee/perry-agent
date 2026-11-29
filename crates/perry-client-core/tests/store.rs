@@ -613,6 +613,8 @@ async fn commands_reach_the_server() {
                 title: Some("new".into()),
                 model: None,
                 prompt: None,
+                thinking: None,
+                client_request_id: None,
             },
         )
         .await
@@ -622,7 +624,7 @@ async fn commands_reach_the_server() {
         store
             .server_sessions(server)
             .iter()
-            .any(|s| s.id == session.id)
+            .any(|s| s.id == session.session.id)
     );
 
     // The first commit repair returns the `created` flag of the server.

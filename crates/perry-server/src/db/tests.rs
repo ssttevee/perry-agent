@@ -58,6 +58,7 @@ fn new_session(project: &Project, user: &User) -> NewSession {
         trigger: SessionTrigger::Manual,
         schedule_run_id: None,
         created_by: user.id.clone(),
+        client_request_id: None,
     }
 }
 

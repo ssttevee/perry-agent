@@ -4,11 +4,11 @@ use crate::error::{Error, Result};
 use crate::settings::{ConfigTarget, SyncState, Synced, encode_path};
 use perry_protocol::rest::{
     AddMemberRequest, ApiError, ChangesResponse, CreateProjectRequest, CreateScheduleRequest,
-    CreateSessionRequest, CreateTerminalRequest, Empty, EntriesQuery, EntriesResponse, FileContent,
-    FileDiff, FilePathQuery, FilesQuery, FilesResponse, InitialCommitResponse, List, MeResponse,
-    PromptRequest, PutConfigFileRequest, PutSecretRequest, PutSessionMarks, RunScheduleResponse,
-    SetModelRequest, UiResponseRequest, UpdateMemberRequest, UpdateProjectRequest,
-    UpdateScheduleRequest, UpdateSessionRequest, VersionResponse,
+    CreateSessionRequest, CreateSessionResponse, CreateTerminalRequest, Empty, EntriesQuery,
+    EntriesResponse, FileContent, FileDiff, FilePathQuery, FilesQuery, FilesResponse,
+    InitialCommitResponse, List, MeResponse, PromptRequest, PutConfigFileRequest, PutSecretRequest,
+    PutSessionMarks, RunScheduleResponse, SetModelRequest, UiResponseRequest, UpdateMemberRequest,
+    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest, VersionResponse,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, Schedule, ScheduleId, ScheduleRun, SecretInfo, Session,
@@ -166,7 +166,7 @@ impl Api {
         &self,
         project: ProjectId,
         request: &CreateSessionRequest,
-    ) -> Result<Session> {
+    ) -> Result<CreateSessionResponse> {
         self.post(&format!("/projects/{project}/sessions"), request)
             .await
     }

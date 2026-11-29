@@ -122,6 +122,7 @@ pub(crate) async fn launch_run(
             trigger: db::SessionTrigger::Schedule,
             schedule_run_id: Some(run.id.clone()),
             created_by: schedule.created_by.clone(),
+            client_request_id: None,
         },
     )
     .await?;

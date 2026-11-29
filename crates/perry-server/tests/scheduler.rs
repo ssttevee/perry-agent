@@ -673,6 +673,7 @@ async fn recovery_links_an_orphan_session() {
             trigger: perry_server::db::SessionTrigger::Schedule,
             schedule_run_id: Some(stale.id.clone()),
             created_by: h.user.clone(),
+            client_request_id: None,
         })
         .await
         .unwrap();

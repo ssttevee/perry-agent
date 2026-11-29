@@ -38,8 +38,8 @@ impl Db {
         let session = sqlx::query_as(
             "INSERT INTO sessions (id, workspace_id, project_id, title, cwd, worktree_id, model,
                                    trigger, schedule_run_id, created_by, created_at,
-                                   last_activity_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                                   last_activity_at, client_request_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
         )
         .bind(new_id())
         .bind(&workspace_id)
@@ -53,10 +53,26 @@ impl Db {
         .bind(&new.created_by)
         .bind(&now)
         .bind(&now)
+        .bind(&new.client_request_id)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(session)
+    }
+
+    /// Get the session that a user made with a `client_request_id`.
+    pub async fn get_session_by_client_request(
+        &self,
+        user_id: &str,
+        client_request_id: &str,
+    ) -> Result<Option<Session>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM sessions WHERE created_by = ? AND client_request_id = ?")
+                .bind(user_id)
+                .bind(client_request_id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
     }
 
     /// Get a session by ID. Archived sessions are included.

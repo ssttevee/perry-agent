@@ -217,6 +217,8 @@ pub struct NewSession {
     pub trigger: SessionTrigger,
     pub schedule_run_id: Option<String>,
     pub created_by: String,
+    /// The idempotency key of the create call (unique for each user).
+    pub client_request_id: Option<String>,
 }
 
 /// Changes to a session.

@@ -11,7 +11,7 @@
 
 use pi_codes::{ContentBlock, PiEvent, PiMessage};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// The number of unknown events that a view keeps.
@@ -56,6 +56,9 @@ pub enum Message {
         tool_name: String,
         text: String,
         is_error: bool,
+        /// The `details` of the tool result (for example the diff of `edit`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        details: Option<Value>,
         timestamp: f64,
     },
     Bash {
@@ -95,12 +98,14 @@ impl Message {
                 content,
                 is_error,
                 timestamp,
+                extra,
                 ..
             } => Message::ToolResult {
                 tool_call_id: tool_call_id.clone(),
                 tool_name: tool_name.clone(),
                 text: content_text(content),
                 is_error: *is_error,
+                details: extra.get("details").filter(|d| !d.is_null()).cloned(),
                 timestamp: *timestamp,
             },
             PiMessage::BashExecution {
@@ -247,6 +252,42 @@ pub struct SessionView {
     pub sync: SyncStatus,
     /// The last events with a type that is not known. Raw JSON.
     pub unknown_events: Vec<Value>,
+    /// The prompts that pi holds in its queue (the last `queue_update` event).
+    #[serde(default)]
+    pub queue: QueuedPrompts,
+}
+
+/// The queued prompts of a session: steering messages and follow-up messages.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct QueuedPrompts {
+    pub steering: Vec<String>,
+    pub follow_up: Vec<String>,
+}
+
+impl QueuedPrompts {
+    /// Read a pi `queue_update` event. A missing or wrong field gives an empty list.
+    pub fn from_event(event: &Value) -> Self {
+        let list = |key: &str| {
+            event
+                .get(key)
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|i| i.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Self {
+            steering: list("steering"),
+            follow_up: list("followUp"),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.steering.is_empty() && self.follow_up.is_empty()
+    }
 }
 
 impl SessionView {
@@ -337,10 +378,18 @@ impl SessionView {
                         tool_call_id,
                         text,
                         is_error,
+                        details,
                         ..
                     } = &msg
                     {
-                        self.finish_tool(tool_call_id, Value::String(text.clone()), *is_error);
+                        let output = match details {
+                            Some(d) => json!({
+                                "content": [{"type": "text", "text": text}],
+                                "details": d,
+                            }),
+                            None => Value::String(text.clone()),
+                        };
+                        self.finish_tool(tool_call_id, output, *is_error);
                     }
                     if matches!(msg, Message::Assistant { .. }) {
                         self.streaming = None;
@@ -401,7 +450,13 @@ impl SessionView {
                     });
                 self.finish_tool(&tool_call_id, result, is_error);
             }
-            PiEvent::Unknown { payload, .. } => self.keep_unknown(&payload),
+            PiEvent::Unknown { payload, .. } => {
+                if payload.get("type").and_then(Value::as_str) == Some("queue_update") {
+                    self.queue = QueuedPrompts::from_event(&payload);
+                } else {
+                    self.keep_unknown(&payload);
+                }
+            }
         }
     }
 
@@ -461,7 +516,6 @@ impl SessionView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn assistant(ts: f64, text: &str) -> Value {
         json!({"role": "assistant", "content": [{"type": "text", "text": text}],
@@ -521,6 +575,31 @@ mod tests {
         );
         assert_eq!(v.tools["t1"].status, ToolStatus::Done);
         assert_eq!(v.tools["t1"].args, json!({"command": "ls"}));
+    }
+
+    #[test]
+    fn tool_result_keeps_details_and_queue_update_is_read() {
+        let mut v = SessionView::default();
+        let result = json!({"role": "toolResult", "toolCallId": "e1", "toolName": "edit",
+            "content": [{"type": "text", "text": "ok"}], "isError": false, "timestamp": 5.0,
+            "details": {"diff": "-1 a\n+1 b", "firstChangedLine": 1}});
+        v.apply_event(1, &json!({"type": "message_end", "message": result}));
+        let Message::ToolResult { details, .. } = &v.messages[0] else {
+            panic!()
+        };
+        assert_eq!(details.as_ref().unwrap()["diff"], "-1 a\n+1 b");
+        v.apply_event(
+            2,
+            &json!({"type": "queue_update", "steering": ["s"], "followUp": ["a", "b"]}),
+        );
+        assert_eq!(v.queue.steering, vec!["s"]);
+        assert_eq!(v.queue.follow_up, vec!["a", "b"]);
+        assert!(v.unknown_events.is_empty());
+        v.apply_event(
+            3,
+            &json!({"type": "queue_update", "steering": [], "followUp": []}),
+        );
+        assert!(v.queue.is_empty());
     }
 
     #[test]

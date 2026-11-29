@@ -2028,3 +2028,125 @@ async fn second_resync_is_refused_and_a_revoked_resync_delivers_nothing() {
     assert!(b.quiet().await);
     let _ = project;
 }
+
+fn rpc_count(h: &H, ty: &str) -> usize {
+    h.runner
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, Call::Rpc { command, .. } if command["type"] == ty))
+        .count()
+}
+
+#[tokio::test]
+async fn create_with_client_request_id_is_idempotent() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let bob = h.user("bob", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    h.member(&alice, &ws, &bob, "editor").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let body = json!({"mode": "worktree", "prompt": "Fix it", "thinking": "high",
+                      "client_request_id": "req-1"});
+    let first = h.session(&alice, &project, body.clone()).await;
+    assert!(first.get("prompt_error").is_none(), "{first}");
+    // The thinking level is set before the prompt. The prompt goes once.
+    let calls = h.runner.calls();
+    let thinking = calls
+        .iter()
+        .position(|c| matches!(c, Call::Rpc { command, .. } if command["type"] == "set_thinking_level" && command["level"] == "high"))
+        .expect("thinking level");
+    let prompt = calls
+        .iter()
+        .position(|c| matches!(c, Call::Rpc { command, .. } if command["type"] == "prompt"))
+        .expect("prompt");
+    assert!(thinking < prompt);
+
+    // A repeat returns the same session (200) and does nothing more.
+    let before = h.runner.calls().len();
+    let (st, again) = h
+        .post(
+            &alice,
+            &format!("/projects/{project}/sessions"),
+            body.clone(),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{again}");
+    assert_eq!(again["id"], first["id"]);
+    assert_eq!(h.runner.calls().len(), before);
+    assert_eq!(rpc_count(&h, "prompt"), 1);
+    let (_, list) = h.get(&alice, &format!("/workspaces/{ws}/sessions")).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+
+    // The id is per user: bob makes another session with the same id.
+    let other = h.session(&bob, &project, body).await;
+    assert_ne!(other["id"], first["id"]);
+}
+
+#[tokio::test]
+async fn parallel_creates_with_the_same_id_make_one_session() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let body = json!({"mode": "checkout", "client_request_id": "req-p"});
+    let path = format!("/projects/{project}/sessions");
+    let (a, b) = tokio::join!(
+        h.post(&alice, &path, body.clone()),
+        h.post(&alice, &path, body.clone())
+    );
+    assert!(a.0.is_success() && b.0.is_success(), "{a:?} {b:?}");
+    assert_eq!(a.1["id"], b.1["id"]);
+    let (_, list) = h.get(&alice, &format!("/workspaces/{ws}/sessions")).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn failed_first_prompt_gives_prompt_error() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    h.runner.set_rpc_reply(
+        "prompt",
+        json!({"type": "response", "success": false, "error": "no api key"}),
+    );
+    let v = h
+        .session(
+            &alice,
+            &project,
+            json!({"mode": "checkout", "prompt": "hi", "client_request_id": "req-e"}),
+        )
+        .await;
+    assert!(
+        v["prompt_error"].as_str().is_some_and(|e| !e.is_empty()),
+        "{v}"
+    );
+    assert!(v["id"].is_string());
+    // The session stays. A retry with the same id returns it, without a second prompt.
+    let (st, again) = h
+        .post(
+            &alice,
+            &format!("/projects/{project}/sessions"),
+            json!({"mode": "checkout", "prompt": "hi", "client_request_id": "req-e"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(again["id"], v["id"]);
+    assert_eq!(rpc_count(&h, "prompt"), 1);
+}
+
+#[tokio::test]
+async fn client_request_id_must_not_be_empty() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let (st, _) = h
+        .post(
+            &alice,
+            &format!("/projects/{project}/sessions"),
+            json!({"mode": "checkout", "client_request_id": ""}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}

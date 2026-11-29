@@ -16,9 +16,9 @@ use crate::settings::{ConfigTarget, SyncState, Synced};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use perry_protocol::rest::{
     AddMemberRequest, ChangesResponse, CreateProjectRequest, CreateScheduleRequest,
-    CreateSessionRequest, FileContent, FileDiff, FilesResponse, ImageInput, PromptRequest,
-    PutSessionMarks, SetModelRequest, UiResponse, UiResponseRequest, UpdateMemberRequest,
-    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
+    CreateSessionRequest, CreateSessionResponse, FileContent, FileDiff, FilesResponse, ImageInput,
+    PromptRequest, PutSessionMarks, SetModelRequest, UiResponse, UiResponseRequest,
+    UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, PromptBehavior, Role, Schedule, ScheduleId,
@@ -756,16 +756,18 @@ impl ClientStore {
     }
 
     /// Create a session. The new session is in the list when this returns.
+    ///
+    /// `prompt_error` of the response is set when the session exists but its first step failed.
     pub async fn create_session(
         &self,
         server: ServerId,
         project: ProjectId,
         request: CreateSessionRequest,
-    ) -> Result<Session> {
+    ) -> Result<CreateSessionResponse> {
         let api = self.inner.require_api(server)?;
-        let session = api.create_session(project, &request).await?;
-        self.inner.upsert_session(server, session.clone());
-        Ok(session)
+        let response = api.create_session(project, &request).await?;
+        self.inner.upsert_session(server, response.session.clone());
+        Ok(response)
     }
 
     /// Make the empty first commit of a project that has no commit.
