@@ -79,6 +79,46 @@ struct Entry {
     bucket: Bucket,
 }
 
+/// A slot for a terminal that the runner is about to open. Dropping it frees the slot.
+pub struct Reservation<'a> {
+    registry: &'a Registry,
+    session_id: SessionId,
+    title: String,
+}
+
+impl Reservation<'_> {
+    /// The title for the new terminal.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The runner opened the terminal. Add it and use the slot. When the exit of the terminal
+    /// came before this call, the terminal is not added, and the result has `exited` set.
+    pub fn commit(self, workspace: WorkspaceId, mut terminal: Terminal) -> Terminal {
+        let registry = self.registry;
+        let mut inner = registry.lock();
+        // `self` drops at the end of the call and frees the slot, so add the entry first.
+        let id = terminal.id;
+        if inner.ended.contains(&id) {
+            terminal.exited = true;
+        } else if let Some(entry) = inner.entries.get(&id) {
+            // A recovery added the terminal while the open call was on its way.
+            terminal = entry.terminal.clone();
+        } else {
+            inner
+                .entries
+                .insert(id, new_entry(workspace, terminal.clone()));
+        }
+        terminal
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        Registry::release_slot(&mut self.registry.lock(), self.session_id);
+    }
+}
+
 /// A token bucket for the input bytes of one terminal.
 struct Bucket {
     tokens: f64,
@@ -112,8 +152,39 @@ impl Bucket {
     }
 }
 
+/// How many ended terminal IDs the registry remembers.
+const TOMBSTONES: usize = 4096;
+
+/// The IDs of terminals that ended. A terminal ID is never used again, so an ID in this set
+/// must not enter the registry: a create or a recovery that was on its way when the exit
+/// event arrived would add a dead terminal that uses a slot.
+#[derive(Default)]
+struct Tombstones {
+    set: std::collections::HashSet<TerminalId>,
+    order: VecDeque<TerminalId>,
+}
+
+impl Tombstones {
+    fn add(&mut self, id: TerminalId) {
+        if self.set.insert(id) {
+            self.order.push_back(id);
+            while self.order.len() > TOMBSTONES {
+                if let Some(old) = self.order.pop_front() {
+                    self.set.remove(&old);
+                }
+            }
+        }
+    }
+
+    fn contains(&self, id: &TerminalId) -> bool {
+        self.set.contains(id)
+    }
+}
+
 #[derive(Default)]
 struct Inner {
+    /// The terminals that ended (see [`Tombstones`]).
+    ended: Tombstones,
     /// Creates that passed `reserve` and wait for the runner.
     pending: HashMap<SessionId, usize>,
     entries: HashMap<TerminalId, Entry>,
@@ -146,9 +217,10 @@ impl Registry {
     }
 
     /// Reserve a slot for a new terminal of a session and make its title. `None` when the
-    /// session has [`MAX_TERMINALS_PER_SESSION`] open or opening terminals. Call
-    /// [`Registry::commit`] or [`Registry::cancel`] after it.
-    pub fn reserve(&self, session_id: SessionId) -> Option<String> {
+    /// session has [`MAX_TERMINALS_PER_SESSION`] open or opening terminals. The slot is free
+    /// again when the [`Reservation`] is dropped (a failed or cancelled create), or when
+    /// [`Reservation::commit`] adds the terminal.
+    pub fn reserve(&self, session_id: SessionId) -> Option<Reservation<'_>> {
         let mut inner = self.lock();
         let open = inner
             .entries
@@ -162,35 +234,20 @@ impl Registry {
         *inner.pending.entry(session_id).or_insert(0) += 1;
         let n = inner.counters.entry(session_id).or_insert(0);
         *n += 1;
-        Some(format!("Terminal {n}"))
+        Some(Reservation {
+            registry: self,
+            session_id,
+            title: format!("Terminal {n}"),
+        })
     }
 
-    /// The runner did not open the terminal. Free the slot.
-    pub fn cancel(&self, session_id: SessionId) {
-        self.release_slot(&mut self.lock(), session_id);
-    }
-
-    fn release_slot(&self, inner: &mut Inner, session_id: SessionId) {
+    fn release_slot(inner: &mut Inner, session_id: SessionId) {
         if let Some(n) = inner.pending.get_mut(&session_id) {
             *n = n.saturating_sub(1);
             if *n == 0 {
                 inner.pending.remove(&session_id);
             }
         }
-    }
-
-    /// The runner opened the terminal. Add it and use the slot.
-    pub fn commit(&self, id: TerminalId, workspace: WorkspaceId, terminal: Terminal) -> Terminal {
-        let mut inner = self.lock();
-        self.release_slot(&mut inner, terminal.session_id);
-        // A recovery can have added the terminal while the open call was on its way.
-        if let Some(entry) = inner.entries.get(&id) {
-            return entry.terminal.clone();
-        }
-        inner
-            .entries
-            .insert(id, new_entry(workspace, terminal.clone()));
-        terminal
     }
 
     /// Add a terminal that the runner opened, with a new title. (Tests; the REST create uses
@@ -232,7 +289,10 @@ impl Registry {
         let mut inner = self.lock();
         let mut added = Vec::new();
         for mut terminal in terminals {
-            if terminal.exited || inner.entries.contains_key(&terminal.id) {
+            if terminal.exited
+                || inner.entries.contains_key(&terminal.id)
+                || inner.ended.contains(&terminal.id)
+            {
                 continue;
             }
             if let Some(n) = terminal
@@ -517,6 +577,7 @@ impl Registry {
         reason: TerminalExitReason,
     ) -> Option<Terminal> {
         let mut inner = self.lock();
+        inner.ended.add(id);
         let entry = inner.entries.remove(&id)?;
         Some(finish(hub, entry, code, reason))
     }
@@ -531,6 +592,8 @@ impl Registry {
         reason: TerminalExitReason,
     ) {
         let mut inner = self.lock();
+        // Also an unknown terminal: a create or a recovery can be on its way.
+        inner.ended.add(id);
         if inner
             .entries
             .get(&id)
@@ -551,6 +614,7 @@ impl Registry {
             .map(|e| e.terminal.id)
             .collect();
         for id in ids {
+            inner.ended.add(id);
             if let Some(entry) = inner.entries.remove(&id) {
                 finish(hub, entry, None, TerminalExitReason::SessionArchived);
             }
@@ -568,6 +632,7 @@ impl Registry {
             .collect();
         for id in ids {
             if restarted {
+                inner.ended.add(id);
                 if let Some(entry) = inner.entries.remove(&id) {
                     finish(hub, entry, None, TerminalExitReason::RunnerRestarted);
                 }
@@ -792,15 +857,16 @@ pub async fn create(
     check_size(req.cols, req.rows)?;
     let ws: WorkspaceId = mapping::id(&workspace.id)?;
     let id = TerminalId::from_uuid(uuid::Uuid::now_v7()).map_err(ApiErr::internal)?;
-    let title = st.terminals.reserve(sid).ok_or_else(|| {
+    let reservation = st.terminals.reserve(sid).ok_or_else(|| {
         ApiErr::conflict(format!(
             "a session has at most {MAX_TERMINALS_PER_SESSION} terminals"
         ))
     })?;
+    let title = reservation.title().to_owned();
     let created_by: Option<UserId> = user.user_id.parse().ok();
     let created_at = crate::db::now();
-    let opened = st
-        .runner
+    // The reservation frees its slot when this call fails or is cancelled (it drops).
+    st.runner
         .terminal_open(
             ws,
             TerminalOpen {
@@ -814,13 +880,8 @@ pub async fn create(
                 created_at: Some(created_at.clone()),
             },
         )
-        .await;
-    if let Err(err) = opened {
-        st.terminals.cancel(sid);
-        return Err(err.into());
-    }
-    Ok(Json(st.terminals.commit(
-        id,
+        .await?;
+    Ok(Json(reservation.commit(
         ws,
         Terminal {
             id,
@@ -1061,25 +1122,27 @@ mod tests {
     }
 
     #[test]
-    fn reserve_counts_open_and_opening_terminals_and_cancel_frees_a_slot() {
+    fn reserve_counts_open_and_opening_terminals_and_a_drop_frees_a_slot() {
         let reg = Registry::default();
         let (ws, session, _) = ids();
-        let mut titles = Vec::new();
+        let mut held = Vec::new();
         for _ in 0..MAX_TERMINALS_PER_SESSION {
-            titles.push(reg.reserve(session).expect("a slot"));
+            held.push(reg.reserve(session).expect("a slot"));
         }
-        assert_eq!(titles[0], "Terminal 1");
-        assert_eq!(titles[7], "Terminal 8");
+        assert_eq!(held[0].title(), "Terminal 1");
+        assert_eq!(held[7].title(), "Terminal 8");
         assert!(reg.reserve(session).is_none());
-        reg.cancel(session);
-        assert!(reg.reserve(session).is_some());
+        // A dropped reservation (a failed or cancelled create) frees its slot.
+        drop(held.pop());
+        let again = reg.reserve(session).expect("the slot is free");
+        held.push(again);
         // Another session has its own slots.
         let (_, other, _) = ids();
         assert!(reg.reserve(other).is_some());
         // Commit keeps the slot used and does not add one.
         let id = TerminalId::from_uuid(uuid::Uuid::now_v7()).unwrap();
-        reg.commit(
-            id,
+        let first = held.remove(0);
+        first.commit(
             ws,
             Terminal {
                 id,
@@ -1091,6 +1154,34 @@ mod tests {
             },
         );
         assert!(reg.reserve(session).is_none(), "7 opening + 1 open");
+        assert_eq!(reg.list(session).len(), 1);
+    }
+
+    #[test]
+    fn an_exit_before_the_commit_or_the_recovery_keeps_the_terminal_out() {
+        let reg = Registry::default();
+        let hub = hub(8);
+        let (ws, session, id) = ids();
+        let terminal = |id| Terminal {
+            id,
+            session_id: session,
+            title: "Terminal 1".to_owned(),
+            created_by: None,
+            created_at: "t".to_owned(),
+            exited: false,
+        };
+        // The exit event comes while the create waits for the runner.
+        let reservation = reg.reserve(session).unwrap();
+        reg.exited_in(&hub, ws, id, Some(0), TerminalExitReason::Exited);
+        let committed = reservation.commit(ws, terminal(id));
+        assert!(committed.exited);
+        assert!(reg.list(session).is_empty());
+        assert!(reg.reserve(session).is_some(), "the slot is free");
+        // The exit event comes between the runner list and the recovery.
+        let other = TerminalId::from_uuid(uuid::Uuid::now_v7()).unwrap();
+        reg.exited_in(&hub, ws, other, None, TerminalExitReason::Closed);
+        assert!(reg.recover(ws, vec![terminal(other)]).is_empty());
+        assert!(reg.list(session).is_empty());
     }
 
     #[test]
@@ -1113,7 +1204,8 @@ mod tests {
         assert!(!added[0].created_at.is_empty(), "a missing time is filled");
         assert_eq!(reg.list(session).len(), 2);
         // The title counter goes on after the highest recovered number.
-        assert_eq!(reg.reserve(session).as_deref(), Some("Terminal 6"));
+        let next = reg.reserve(session).unwrap();
+        assert_eq!(next.title(), "Terminal 6");
         // The same list again adds nothing.
         assert!(reg.recover(ws, vec![mk(new, "Terminal 5")]).is_empty());
     }
