@@ -21,6 +21,9 @@ Make clicks and taps work at phone width in the web client, and fix the phone la
 
 ## Acceptance criteria
 
+- Unit tests for the scale math: zero size, a fractional scale (2.625), the texture clamp.
+- The user checks taps, scroll and the software keyboard on a real phone after the merge (the orchestrator asks).
+
 - At DPR 1, 2 and 3 in Chrome device mode, a tap and a mouse click on the visible sidebar button open the drawer, and a tap on a session card opens it (checked by the orchestrator).
 - The desktop app is not changed (the patch touches only `gpui_web`).
 - `ui/web/build-web.sh release` builds. `ui/` passes fmt, clippy and tests.
