@@ -213,7 +213,8 @@ identity_issuer = \"$local_auth_url\"|" \
     log "check the HTTPS site and the CA download"
     local ok=1 target="$bind"
     [ "$bind" != "0.0.0.0" ] || target="$ip"
-    curl -fsS -o /dev/null --max-time 15 --cacert "$GEN/tls/ca.crt" \
+    # The site answers 401 without a session. Any HTTP answer proves that TLS and routing work.
+    curl -sS -o /dev/null --max-time 15 --cacert "$GEN/tls/ca.crt" \
         --resolve "$domain:$port:$target" "$MAIN_URL/" || ok=0
     curl -fsS -o /dev/null --max-time 15 "http://$target:$ca_port/perry-ca.crt" || ok=0
     [ "$ok" = 1 ] || log "warning: a check failed. Run: deploy/lan.sh status"
