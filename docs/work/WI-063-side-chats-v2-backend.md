@@ -40,4 +40,15 @@ Make side chats work like T3 Code side chats: context from the main session at t
 - The LLM gets the custom message as a message with role `user` (`convertToLlm`, `custom` case). It follows the user message of the prompt. `display` only controls the TUI. `details` is not sent to the LLM.
 - RPC `get_entries {since}` returns entries in append order with `leafId`. An unknown `since` is an error.
 
+### Plan (codex gpt-6.1-terra, high, role design)
+
+- Order: (1) protocol: `StartSession.side_chat_of`, `SessionStarted.fork_entry_id`, `Session.fork_entry_id`; (2) server: migration `0010`, db and pool plumbing, locks and titles with race tests; (3) runner: new `side_chat.rs` (fork point, parent read, text, paging), loopback routes, token bound to the parent; (4) extension rename to `perry/` with the hook and the read tool; (5) client core, fixture, docs.
+- Fork point: take it from the new file right after the fork, before the side chat writes its first entry. The timestamp rule is only the recovery path (a retry that finds a file the server never stored). The log records this limit.
+- `side_chat_of` goes with every start of a side chat (fork and resume). A resume never forks again and never replaces a stored fork point.
+- Locks: no helper takes the parent lock twice (`archive_locked` already holds it). Each caller takes the parent lock and then the side chat lock. Rows are read again after the lock.
+- The runner finds the cursor only in the side chat's own entries after the fork point. It sets the cursor only in the stored custom message.
+- A parent with no file gives an explicit "no transcript yet" block. A parent process that stops during a read makes the runner read the file.
+- Titles are set once, at the first accepted prompt, under the side chat lock.
+- Tests: fake pi (fork, resume, empty parent, restart cursor, live to stopped fallback, paging, caps, no delta); server (start vs parent prompt, archive and delete, child prompt vs archive, titles, migration); extension node tests.
+
 ## Follow-ups
