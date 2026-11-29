@@ -383,6 +383,38 @@ async fn the_shelves_are_collapsed_at_first_and_the_state_is_kept(cx: &mut TestA
     assert!(!cx.update(|_, cx| local_settings(cx).get::<WorkingShelfOpenSetting>()));
 }
 
+#[gpui::test]
+async fn the_draft_project_list_shows_the_projects_of_the_current_workspace_by_name(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 2);
+    draw(cx);
+    let target = ws_key(&env, 1);
+    env.app.update(cx, |app, cx| app.set_workspace(target, cx));
+    env.app
+        .update_in(cx, |app, window, cx| app.new_draft(window, cx));
+    draw(cx);
+    let draft = env
+        .app
+        .read_with(cx, |app, _| app.draft_pane().cloned())
+        .expect("the draft");
+    // Both fixture servers have the projects "app" and "docs". Only those of server B show,
+    // with the project name and nothing else.
+    let labels = draft.read_with(cx, |d, cx| d.project_labels(cx));
+    assert_eq!(labels, ["app", "docs"]);
+    let selected = draft.read_with(cx, |d, _| d.project());
+    assert_eq!(selected.map(|(s, _)| s), Some(env.servers[1]));
+    // A switch to the other workspace changes the list and the choice at the next new draft.
+    let first = ws_key(&env, 0);
+    env.app.update(cx, |app, cx| app.set_workspace(first, cx));
+    env.app
+        .update_in(cx, |app, window, cx| app.new_draft(window, cx));
+    draw(cx);
+    let selected = draft.read_with(cx, |d, _| d.project());
+    assert_eq!(selected.map(|(s, _)| s), Some(env.servers[0]));
+}
+
 /// Click the element with the debug selector `selector`.
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx

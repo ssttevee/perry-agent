@@ -12,7 +12,9 @@
 //! - No answer: the draft keeps the text. The next send uses the same id.
 
 use crate::host::new_request_id;
-use crate::model::forms::{DraftFields, ProjectChoice, build_session_request, project_choices};
+use crate::model::forms::{
+    DraftFields, ProjectChoice, build_session_request, project_choices, workspace_project_choices,
+};
 use crate::model::prompt::{self, THINKING_LEVELS};
 use crate::theme::theme;
 use crate::views::session::{PROMPT_MAX_HEIGHT, chip, column, menu_chip, prompt_card, send_button};
@@ -24,7 +26,7 @@ use gpui::{
     prelude::*, px,
 };
 use perry_client_core::{ClientStore, ServerId, SessionKey};
-use perry_protocol::{ProjectId, SessionMode};
+use perry_protocol::{ProjectId, SessionMode, WorkspaceId};
 
 /// What the draft asks of the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +56,8 @@ pub struct DraftPane {
     store: ClientStore,
     model: Entity<StoreModel>,
     selected: Option<(ServerId, ProjectId)>,
+    /// The workspace whose projects the list shows. `None` shows all workspaces.
+    workspace: Option<(ServerId, WorkspaceId)>,
     mode: SessionMode,
     base: Entity<TextInput>,
     model_id: Entity<TextInput>,
@@ -93,14 +97,21 @@ impl DraftPane {
                 this.send(event.0.clone(), cx)
             }),
         ];
-        let choices = project_choices(&model.read(cx).snapshot);
+        let all = project_choices(&model.read(cx).snapshot);
         let selected = project
-            .filter(|(s, p)| choices.iter().any(|c| c.server == *s && c.project.id == *p))
-            .or_else(|| choices.first().map(|c| (c.server, c.project.id)));
+            .filter(|(s, p)| all.iter().any(|c| c.server == *s && c.project.id == *p))
+            .or_else(|| all.first().map(|c| (c.server, c.project.id)));
+        // The list shows the workspace of the project.
+        let workspace = selected.and_then(|(s, p)| {
+            all.iter()
+                .find(|c| c.server == s && c.project.id == p)
+                .map(|c| (c.server, c.workspace))
+        });
         Self {
             store: model.read(cx).store.clone(),
             model,
             selected,
+            workspace,
             mode: SessionMode::Worktree,
             base,
             model_id,
@@ -116,6 +127,40 @@ impl DraftPane {
         }
     }
 
+    /// The projects that the list offers: those of the current workspace. WI-046 adds the
+    /// "No project (chat)" entry at the top of this list.
+    fn choices(&self, cx: &gpui::App) -> Vec<ProjectChoice> {
+        let snap = &self.model.read(cx).snapshot;
+        match self.workspace {
+            Some((server, ws)) => workspace_project_choices(snap, server, ws),
+            None => project_choices(snap),
+        }
+    }
+
+    /// The names in the project list, for tests.
+    #[cfg(test)]
+    pub(crate) fn project_labels(&self, cx: &gpui::App) -> Vec<String> {
+        self.choices(cx).into_iter().map(|c| c.label).collect()
+    }
+
+    /// Show the projects of this workspace. When the selected project is not in it, the draft
+    /// takes the first project of the workspace.
+    pub fn set_workspace(&mut self, workspace: (ServerId, WorkspaceId), cx: &mut Context<Self>) {
+        if self.busy || self.workspace == Some(workspace) {
+            return;
+        }
+        self.workspace = Some(workspace);
+        let choices = self.choices(cx);
+        if !choices
+            .iter()
+            .any(|c| Some((c.server, c.project.id)) == self.selected)
+        {
+            self.selected = choices.first().map(|c| (c.server, c.project.id));
+            self.clear_repair();
+        }
+        cx.notify();
+    }
+
     /// The project that the draft starts with.
     pub fn project(&self) -> Option<(ServerId, ProjectId)> {
         self.selected
@@ -127,10 +172,11 @@ impl DraftPane {
             return;
         }
         let known = project_choices(&self.model.read(cx).snapshot)
-            .iter()
-            .any(|c| (c.server, c.project.id) == project);
-        if known {
+            .into_iter()
+            .find(|c| (c.server, c.project.id) == project);
+        if let Some(c) = known {
             self.selected = Some(project);
+            self.workspace = Some((c.server, c.workspace));
             self.clear_repair();
             cx.notify();
         }
@@ -297,7 +343,7 @@ impl DraftPane {
                     .id("draft-projects")
                     .max_h(px(200.))
                     .overflow_y_scroll();
-                let choices = project_choices(&self.model.read(cx).snapshot);
+                let choices = self.choices(cx);
                 if choices.is_empty() {
                     list = list.child(div().text_color(t.muted).child("No projects yet."));
                 }

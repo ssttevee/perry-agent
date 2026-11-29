@@ -383,6 +383,8 @@ impl PerryApp {
             let pane = pane.clone();
             if let Some(project) = project {
                 pane.update(cx, |p, cx| p.set_project(project, cx));
+            } else if let Some(ws) = self.current_workspace() {
+                pane.update(cx, |p, cx| p.set_workspace((ws.server, ws.workspace), cx));
             }
             pane.update(cx, |p, cx| p.focus(window, cx));
             cx.notify();
@@ -402,6 +404,12 @@ impl PerryApp {
         self.selected = None;
         let model = self.model.clone();
         let pane = cx.new(|cx| DraftPane::new(model, project, window, cx));
+        // Without a project, the list shows the workspace that the sidebar shows.
+        if project.is_none()
+            && let Some(ws) = self.current_workspace()
+        {
+            pane.update(cx, |p, cx| p.set_workspace((ws.server, ws.workspace), cx));
+        }
         let sub =
             cx.subscribe_in(
                 &pane,
