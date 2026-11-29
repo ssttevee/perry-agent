@@ -10,5 +10,5 @@ pub mod text;
 pub use button::{Kind, button};
 pub use chevron::chevron;
 pub use icon::icon;
-pub use input::{Changed, Submitted, TextInput};
+pub use input::{Changed, Nav, NavKey, Submitted, TextInput};
 pub use text::{SelectableText, SelectionModel};
