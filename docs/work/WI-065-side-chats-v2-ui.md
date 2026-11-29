@@ -127,3 +127,5 @@ Fixed:
 - "+" menu labels: a shrinkable label with an ellipsis. No GPUI test (the width check needs text measure). Check it in Chrome.
 - Stats: the refresh ran at the start of the pane and could finish before `open_session` put the cached view in the store, which replaced the stats. The pane now loads the stats after `open_session`. A session with no live pi has no stats, and the strip keeps the totals of the list.
 - Not done (follow-up 6): after a page reload the open side chat tab is gone. The panel tabs are not saved. The side chat is in the children list.
+
+Checks: `scripts/check-all.sh` and `ui/web/build-web.sh release` pass. One run of `check-all.sh` had a failure of `alt_enter_steers_and_clear_brings_the_queue_back` (timeout of the follow-up call). It passed alone three times and in the next full run. It looks like a timing flake under load.
