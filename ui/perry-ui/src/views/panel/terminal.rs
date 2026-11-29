@@ -300,9 +300,12 @@ impl PerryApp {
         }
         let store = self.store(cx);
         cx.spawn(async move |this, cx| {
-            let admin = store.me(server).await.map(|u| u.is_admin).unwrap_or(false);
+            // Keep only an answer. A failure is tried again at the next refresh.
+            let Ok(user) = store.me(server).await else {
+                return;
+            };
             let _ = this.update(cx, |this, cx| {
-                this.panel_ui.terminals.admin.insert(server, admin);
+                this.panel_ui.terminals.admin.insert(server, user.is_admin);
                 cx.notify();
             });
         })
@@ -343,8 +346,28 @@ impl PerryApp {
         .detach();
     }
 
-    /// The model changed its lists. After a connection returns, load the terminals again.
+    /// The model changed its lists. Drop the terminals of sessions that are gone. After a
+    /// connection returns, load the terminals again.
     pub(crate) fn on_terminal_lists(&mut self, cx: &mut Context<Self>) {
+        let gone: Vec<TerminalKey> = {
+            let snap = &self.model.read(cx).snapshot;
+            self.panel_ui
+                .terminals
+                .entries
+                .iter()
+                .filter(|(_, e)| snap.session(e.session).is_none())
+                .map(|(k, _)| *k)
+                .collect()
+        };
+        // A server that is only offline keeps its sessions in the cache, so a missing
+        // session is really gone.
+        for key in gone {
+            self.drop_terminal_tab(key, cx);
+        }
+        self.panel_ui
+            .terminals
+            .listed
+            .retain(|s, _| self.model.read(cx).snapshot.session(*s).is_some());
         let store = self.store(cx);
         let now: HashSet<ServerId> = self
             .model
@@ -528,14 +551,45 @@ impl PerryApp {
             cx.notify();
             return;
         }
-        let known = self.panel_ui.terminals.reopenable(session, &tabs.tabs);
-        if let Some(first) = known.into_iter().next() {
-            self.reopen_terminal(first, window, cx);
-        } else {
-            self.new_terminal(window, cx);
-        }
-        // The list may be old: it loads again for the next time.
-        self.refresh_terminals(session, cx);
+        // Ask the server first. The cached list can be old or empty, and a second terminal
+        // that nobody asked for would be wrong.
+        let store = self.store(cx);
+        let open_tabs = tabs.tabs.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let list = store.terminals(session).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.panel_session(cx) != Some(session) {
+                    return;
+                }
+                // Another press may have opened a tab while the call ran.
+                let tabs_now = this.panel().session(session).cloned().unwrap_or_default();
+                if tabs_now.tabs.len() != open_tabs.len() {
+                    return;
+                }
+                match list {
+                    Ok(list) => {
+                        let first = list.iter().find(|t| {
+                            !t.exited
+                                && !tabs_now.tabs.contains(
+                                    &crate::model::panel::PanelTab::Terminal(t.id.to_string()),
+                                )
+                        });
+                        this.panel_ui.terminals.listed.insert(session, list.clone());
+                        match first.cloned() {
+                            Some(first) => this.reopen_terminal(first, window, cx),
+                            None => this.new_terminal(window, cx),
+                        }
+                    }
+                    // The list failed: do not guess. The error shows in the panel.
+                    Err(e) => {
+                        this.panel_ui.terminals.overlay =
+                            Some(Overlay::Error(format!("Cannot list the terminals: {e}")));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn open_panel_for_terminal(&mut self, cx: &mut Context<Self>) {
@@ -599,6 +653,18 @@ impl PerryApp {
     /// The user confirmed to close a running terminal: ask the server to end it.
     fn close_terminal_now(&mut self, key: TerminalKey, cx: &mut Context<Self>) {
         self.panel_ui.terminals.overlay = None;
+        // The state can have changed while the question was open.
+        match self.panel_ui.terminals.entries.get(&key) {
+            None => {
+                cx.notify();
+                return;
+            }
+            Some(e) if e.ended.is_some() || !self.can_edit_terminal(e.session, cx) => {
+                self.drop_terminal_tab(key, cx);
+                return;
+            }
+            Some(_) => {}
+        }
         let store = self.store(cx);
         cx.spawn(async move |this, cx| {
             let result = store.close_terminal(key).await;
@@ -639,6 +705,11 @@ impl PerryApp {
                 StoreEvent::Output { data } => entry.view.update(cx, |v, cx| v.feed(&data, cx)),
                 StoreEvent::Exited { code, reason } => {
                     entry.ended = Some(exit_text(code, reason));
+                    let session = entry.session;
+                    if let Some(list) = self.panel_ui.terminals.listed.get_mut(&session) {
+                        list.retain(|t| t.id != key.id);
+                    }
+                    break;
                 }
             }
         }
@@ -652,6 +723,16 @@ impl PerryApp {
         event: &TerminalEvent,
         cx: &mut Context<Self>,
     ) {
+        if let TerminalEvent::Title(title) = event {
+            // A program set a title: the tab shows it. An empty title keeps the old one.
+            if !title.is_empty()
+                && let Some(entry) = self.panel_ui.terminals.entries.get_mut(&key)
+            {
+                entry.title = title.clone();
+                cx.notify();
+            }
+            return;
+        }
         let Some(entry) = self.panel_ui.terminals.entries.get(&key) else {
             return;
         };

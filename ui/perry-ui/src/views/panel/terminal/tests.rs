@@ -336,3 +336,18 @@ async fn mod_j_shows_the_terminal_and_makes_one_if_none_exists(cx: &mut TestAppC
     assert_eq!(tabs(&env, cx).len(), 1);
     assert_eq!(env.fixture.terminals().len(), 1);
 }
+
+#[gpui::test]
+async fn mod_j_opens_a_terminal_that_another_client_made(cx: &mut TestAppContext) {
+    let (env, cx) = start(cx, |_| {});
+    // The server has a terminal that this client has not listed yet.
+    let store = env.app.read_with(cx, |app, cx| app.store(cx));
+    runtime()
+        .block_on(store.create_terminal(env.session, 80, 24))
+        .unwrap();
+    env.app
+        .update_in(cx, |app, window, cx| app.show_terminal(window, cx));
+    wait_for(cx, "the tab", |cx| tabs(&env, cx).len() == 1);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(env.fixture.terminals().len(), 1);
+}
