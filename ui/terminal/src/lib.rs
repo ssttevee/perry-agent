@@ -12,6 +12,7 @@ mod input;
 mod model;
 mod palette;
 mod random;
+mod text_input;
 mod view;
 
 pub use error::{Error, Result};
@@ -21,6 +22,7 @@ pub use libghostty_vt::mouse::{Action as MouseAction, Button as MouseButton, Tra
 pub use model::*;
 pub use palette::Palette;
 pub use random::ensure as install_random_source;
+pub use text_input::TextInput;
 pub use view::{
     Copy, DEFAULT_FONT, DEFAULT_FONT_BYTES, DEFAULT_FONT_FACES, KEY_CONTEXT, Paste, TerminalEvent,
     TerminalView, bind_keys,

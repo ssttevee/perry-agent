@@ -174,6 +174,17 @@ pub(crate) fn run(mode: Mode, platform: Rc<gpui_web::WebPlatform>) {
             return;
         };
         let terminal = demo.read(cx).terminal.clone();
+        // Record the input bytes of the user in `data-terminal-input`. A browser check of the
+        // text input path reads it (the demo has no program that echoes).
+        let input = Rc::new(std::cell::RefCell::new(Vec::<u8>::new()));
+        cx.subscribe(&terminal, move |_, event: &perry_terminal::TerminalEvent, _| {
+            if let perry_terminal::TerminalEvent::Input(bytes) = event {
+                let mut all = input.borrow_mut();
+                all.extend_from_slice(bytes);
+                set_attr("data-terminal-input", &String::from_utf8_lossy(&all));
+            }
+        })
+        .detach();
         cx.spawn(async move |cx| {
             // Wait for the first layout: it sets the size in cells.
             cx.background_executor()
