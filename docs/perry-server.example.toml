@@ -72,3 +72,12 @@ mode = "dev"
 # tick_interval_secs = 15
 # catch_up_grace_secs = 60
 # unseen_run_timeout_secs = 300
+
+[web]
+# The web app files (design section 13.3). The directory is the output of the web build. It
+# must have index.html. The server does not start if the directory or index.html is missing.
+# Without this setting, `/` answers a short "not installed" page (404).
+# The Docker image has the files in /usr/share/perry/web.
+# index.html needs a session: a browser without one goes to the login. The other files
+# (JS, wasm, fonts) are public. Do not put secrets in the directory.
+# dir = "/usr/share/perry/web"

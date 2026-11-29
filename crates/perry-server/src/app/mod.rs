@@ -53,6 +53,7 @@ use crate::db::Db;
 use crate::docker::{BollardDocker, TcpHealth, WorkspaceRuntime};
 use crate::proxy::{self, DockerResolver, ProxyDeps, ProxyError, ProxyService, UpstreamResolver};
 use crate::scheduler::{self, SchedulerHandle};
+use crate::web::{self, WebError};
 
 /// An error while the app starts.
 #[derive(Debug, thiserror::Error)]
@@ -63,6 +64,8 @@ pub enum AppError {
     Docker(String),
     #[error("proxy: {0}")]
     Proxy(#[from] ProxyError),
+    #[error("web: {0}")]
+    Web(#[from] WebError),
     #[error("proxy.base_domain is set, but the app has no upstream resolver for the proxy")]
     ProxyResolverMissing,
 }
@@ -131,6 +134,8 @@ const SCHEDULER_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs
 
 /// Make the app from the config, an open and migrated database, and the dependencies.
 pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, AppError> {
+    // Check the cheap config first, before the auth discovery and the background tasks.
+    let web = web::prepare(&config.web)?;
     let auth = AuthService::new(config.auth.clone(), &config.base_url, db.clone()).await?;
     let proxy = match deps.proxy_resolver {
         Some(resolver) => ProxyService::new(ProxyDeps {
@@ -196,7 +201,7 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
     });
 
     Ok(App {
-        router: router(state.clone(), auth, proxy),
+        router: router(state.clone(), auth, proxy, web),
         state,
         pool,
         host: deps.host,
@@ -214,6 +219,15 @@ async fn gate(State(auth): State<AuthService>, req: Request, next: Next) -> Resp
         return next.run(req).await;
     }
     auth::authenticate(State(auth), req, next).await
+}
+
+/// The auth layer for the unknown `/api/...` paths, which reach the web fall back. They get the
+/// same gate as the API routes (an anonymous request gets 401). Other paths pass on.
+async fn api_gate(State(auth): State<AuthService>, req: Request, next: Next) -> Response {
+    if web::is_api_path(req.uri().path()) {
+        return gate(State(auth), req, next).await;
+    }
+    next.run(req).await
 }
 
 /// Give a 404 or 405 without a body the JSON error body.
@@ -239,16 +253,25 @@ async fn json_errors(req: Request, next: Next) -> Response {
 ///
 /// Layer order, from the outside in: the proxy (`proxy::dispatch`), the JSON errors, then the
 /// routes. The proxy is outside the auth layer, so a proxy host never meets it. The grant
-/// route of the proxy is inside the auth layer.
-pub fn router(state: AppState, auth: AuthService, proxy: Option<ProxyService>) -> Router {
+/// route of the proxy is inside the auth layer. The web files are the fall back: they answer
+/// the paths that no route has, except `/api/...` (see `web`).
+pub fn router(
+    state: AppState,
+    auth: AuthService,
+    proxy: Option<ProxyService>,
+    web: web::Web,
+) -> Router {
     let mut api = api::router(state);
     if let Some(proxy) = &proxy {
         api = api.merge(proxy.authorize_router());
     }
     let protected = api.layer(middleware::from_fn_with_state(auth.clone(), gate));
     let router = Router::new()
-        .merge(auth::router(auth))
+        .merge(auth::router(auth.clone()))
         .merge(protected)
+        .fallback_service(
+            web::router(web, auth.clone()).layer(middleware::from_fn_with_state(auth, api_gate)),
+        )
         .layer(middleware::from_fn(json_errors));
     match proxy {
         Some(proxy) => router.layer(middleware::from_fn_with_state(proxy, proxy::dispatch)),

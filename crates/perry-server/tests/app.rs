@@ -1502,3 +1502,69 @@ tick_interval_secs = 1
     assert!(v["items"].as_array().unwrap().is_empty());
     s.app.shutdown().await;
 }
+
+#[tokio::test]
+async fn the_app_serves_the_web_files_and_keeps_the_api() {
+    let web = TempDir::new().unwrap();
+    std::fs::write(web.path().join("index.html"), "<html>perry app</html>").unwrap();
+    std::fs::write(web.path().join("perry_bg.wasm"), b"\0asm\x01\0\0\0").unwrap();
+    let extra = format!("[web]\ndir = \"{}\"\n", web.path().display());
+    let s = Server::with_options(&extra, None).await;
+    let url = |p: &str| format!("http://{}{p}", s.addr);
+    // The index needs the session (dev header here). The wasm file is public.
+    let res = s
+        .http
+        .get(url("/"))
+        .header("accept", "text/html")
+        .header("x-perry-dev-user", "alice")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["cache-control"], "no-cache");
+    assert_eq!(res.text().await.unwrap(), "<html>perry app</html>");
+    let res = s.http.get(url("/perry_bg.wasm")).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "application/wasm");
+    // An unknown API path is a JSON 404.
+    let res = s
+        .http
+        .get(url("/api/v1/nope"))
+        .header("accept", "text/html")
+        .header("x-perry-dev-user", "alice")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(res.json::<Value>().await.unwrap()["code"], "not_found");
+}
+
+#[tokio::test]
+async fn the_app_does_not_start_with_a_bad_web_dir() {
+    for make in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let web = dir.path().join("web");
+        if make {
+            std::fs::create_dir(&web).unwrap();
+        }
+        let db = Db::open_memory(SecretsKey::from_slice(&[7u8; 32]).unwrap())
+            .await
+            .unwrap();
+        db.migrate().await.unwrap();
+        let ws_root = dir.path().join("ws");
+        std::fs::create_dir_all(&ws_root).unwrap();
+        let deps = AppDeps {
+            host: FakeHost::new(ws_root.clone()),
+            client_tweak: None,
+            on_runner_connected: None,
+            proxy_resolver: None,
+        };
+        let extra = format!("[web]\ndir = \"{}\"\n", web.display());
+        let err = match app::build(&config_with(&dir, &ws_root, &extra), db, deps).await {
+            Ok(_) => panic!("the app started"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("web.dir"), "{err}");
+        assert!(err.contains(web.to_str().unwrap()), "{err}");
+    }
+}

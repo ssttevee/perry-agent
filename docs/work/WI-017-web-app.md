@@ -1,10 +1,10 @@
 # WI-017: Web app build
 
-- Status: todo
+- Status: in-progress
 - Wave: 3
 - Depends on: WI-008, WI-015
 - Path: `ui/web` (new crate in the `ui/` workspace), `crates/perry-server` (static files), `docker/server`
-- Branch: –
+- Branch: ssttevee/server-web-app-static-serving
 
 ## Goal
 
@@ -35,5 +35,43 @@ WI-008 gate passed on 2026-11-28 (see `spikes/gpui-web/REPORT.md`, "Gate result"
 - `ui/` passes fmt, clippy and tests. The root workspace passes too. A wasm build check runs in the tests or in a script.
 
 ## Log
+
+### Server part
+
+Branch `ssttevee/server-web-app-static-serving`. Scope: `crates/perry-server` and its docs.
+
+Plan (from the design delegate, codex gpt-6.1-terra, high):
+- Add `web` module and `tower-http` (`fs` feature) for file semantics. Wrap it for path checks, the HTML fall back and cache headers.
+- `[web] dir` is optional. `web::prepare` runs at the start of `app::build`. A missing directory or `index.html` stops the start with an error that names the path.
+- No `dir`: `/` gives a short 404 HTML page. No login for this page.
+- `index.html` and the HTML fall back need a session (`auth::authenticate`, with the WI-025 login redirect). Other files are public.
+- An unknown non-API path gets `index.html` only if `Accept` has `text/html`. Else 404.
+- Check the path after percent-decoding. Refuse `..`. Keep `/api` out of the file handler.
+- The web router is the `fallback_service` of the app router. `proxy::dispatch` stays the outermost layer.
+
+What I did:
+- `[web] dir` config, `web::prepare`, `AppError::Web`, `web::router` (new `web` module). `app::router` takes the checked `Web`.
+- Content types come from `mime_guess` through `tower-http` (`application/wasm`, `text/javascript`, `font/woff2`). All files have `Cache-Control: no-cache` and `Last-Modified` (304 works). `.br` and `.gz` siblings are served when accepted, with `Vary: Accept-Encoding`.
+- Review by codex gpt-6.1-terra (high) found three problems. I fixed all three:
+  - High: `/%69ndex.html` and `index.html.br/.gz` skipped the session check. The path is now decoded and classified first (`web::classify`). The compressed index copies are never served as files.
+  - Medium: `/%61pi/x.js` could reach the file handler. The decoded path is now checked.
+  - Medium: the SPA fall back changed by `Accept` without `Vary: Accept`. Index and 404 answers now have `Vary: Accept`. The 404 has a text body type, so `json_errors` keeps the header.
+- Unknown `/api/...` paths still go through the auth gate (anonymous gets 401, a member gets the JSON 404). `app::api_gate` does this for the web fall back. The test `routes_are_behind_the_auth_layer_and_errors_are_json` found the regression.
+- Tests: unit tests in `web.rs` (temp dir, fake files), one OIDC test in `auth/tests.rs` (login redirect, cookie opens the page, same-origin and foreign-origin API calls), two tests in `tests/app.rs` (real socket, bad dir stops the start).
+- Docs: `docs/perry-server.example.toml` and design section 13.3.
+
+Checks (all pass): `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --all-features`.
+
+What I did not do:
+- No symlink escape check. The directory is trusted deployment content (documented in `web.rs`).
+- No `Range` tests. `tower-http` handles ranges for files.
+- Dev mode (`auth.mode = "dev"`) has no browser login. The web app needs OIDC mode. A dev tool can set the dev header.
+- No cache-busting names. The client build does not hash file names, so all files use `no-cache` with `Last-Modified`.
+- The WebSocket upgrade with the cookie is not tested end to end here. The origin check is the same code that the REST test covers (`check_origin` runs for every cookie request).
+
+Follow-ups:
+- If the client build hashes file names, use `Cache-Control: public, max-age=31536000, immutable` for those files.
+- Add an `ETag` if a build tool does not keep file times (Docker `COPY` keeps them).
+- Set the public origin equal to `base_url`, or add it to `auth.allowed_origins` in `deploy/` config.
 
 ## Follow-ups

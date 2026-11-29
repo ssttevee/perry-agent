@@ -1459,3 +1459,79 @@ async fn method_checks() {
     let res = send(&h.app, req(Method::GET, "/api/v1/auth/token", &[])).await;
     assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
+
+#[tokio::test]
+async fn the_web_app_index_sends_a_browser_to_the_login() {
+    let h = harness().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), "<html>perry app</html>").unwrap();
+    std::fs::write(dir.path().join("app.js"), "export {}").unwrap();
+    let web = crate::web::prepare(&crate::web::WebConfig {
+        dir: Some(dir.path().to_owned()),
+    })
+    .unwrap();
+    let app = h
+        .app
+        .clone()
+        .fallback_service(crate::web::router(web, h.svc.clone()));
+    let user = make_user(&h, "bob").await;
+    insert_token(&h, &user, TokenKind::WebSession, "pry_web", None).await;
+    let session = "perry_session=pry_web";
+
+    // A page load without a session goes to the login with a local return path.
+    for (uri, back) in [("/", "%2F"), ("/sessions/1?x=y", "%2Fsessions%2F1%3Fx%3Dy")] {
+        let res = send(&app, req(Method::GET, uri, &[("accept", "text/html")])).await;
+        assert_eq!(res.status(), StatusCode::FOUND, "{uri}");
+        assert_eq!(
+            location(&res),
+            format!("/api/v1/auth/login?client=web&redirect={back}")
+        );
+    }
+    // A script request without a session is not redirected: the asset is public.
+    let res = send(&app, req(Method::GET, "/app.js", &[("accept", "*/*")])).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    // With the session cookie the page opens.
+    let res = send(
+        &app,
+        req(
+            Method::GET,
+            "/",
+            &[("accept", "text/html"), ("cookie", session)],
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(text(res).await, "<html>perry app</html>");
+    // Same-origin API calls of the page work with the cookie. A foreign origin does not.
+    let res = send(
+        &app,
+        req(
+            Method::POST,
+            "/api/v1/ping",
+            &[("cookie", session), ("origin", BASE)],
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = send(
+        &app,
+        req(
+            Method::GET,
+            "/api/v1/ping",
+            &[("cookie", session), ("origin", "https://evil.example")],
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    // An unknown API path is not the index, even for a browser.
+    let res = send(
+        &app,
+        req(
+            Method::GET,
+            "/api/v1/nope",
+            &[("accept", "text/html"), ("cookie", session)],
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}

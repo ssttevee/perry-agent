@@ -33,6 +33,9 @@ pub struct ServerConfig {
     /// Scheduler settings (WI-016).
     #[serde(default)]
     pub scheduler: crate::scheduler::SchedulerConfig,
+    /// Web app files (WI-017). Without `dir` the server does not serve the web app.
+    #[serde(default)]
+    pub web: crate::web::WebConfig,
 }
 
 fn default_listen() -> SocketAddr {
