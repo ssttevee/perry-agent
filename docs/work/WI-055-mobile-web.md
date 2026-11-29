@@ -1,6 +1,6 @@
 # WI-055: Mobile web: scale fix and phone layout
 
-- Status: in-progress
+- Status: review
 - Wave: 15
 - Depends on: —
 - Path: `ui/vendor/gpui_web` (new), `ui/Cargo.toml`, `ui/web`, `ui/perry-ui`
@@ -49,4 +49,27 @@ Codex review (gpt-6.1-terra, high). No P1 finding. Two P2 findings, both fixed:
 - P2: `select` returned early for the open session, so the panel sheet stayed open after a tap on the same session. Fix: the panel close now runs before the early return. The test checks this case.
 - P2: the CDP script used a fixed delay and a pixel change as the only success sign. Fix: the script waits for two equal screenshots before and after the tap. It reads the visible button position from the first screenshot.
 
+### Done
+
+Done:
+
+- Vendored `gpui_web` into `ui/vendor/gpui_web` with a `[patch]` entry. `ui/Cargo.lock` only lost the git source line of `gpui_web`. No version changed. The changes are in `ui/vendor/gpui_web/PERRY.md`.
+- Scale fix in the resize observer. The CSS size gives the logical size. The scale is the device pixel width divided by the CSS width. The clamp path and the zero-size path use it. The early return also checks the CSS size.
+- A session opens with the panel closed at phone width (the stored flag stays). The top bar status row has one line at phone width (no usage, sync or server text).
+- `index.html`: removed `height=device-height`, added `interactive-widget=resizes-content`.
+- `ui/web/scripts/check-mobile-scale.mjs` and a section in `ui/README.md`.
+- `scripts/check-all.sh` and `ui/web/build-web.sh release` pass.
+
+Not done:
+
+- The CDP script did not run against the new build. The shared stack must not change, and the shared Chrome closed during my baseline run. The orchestrator must run it after the deploy (status stays `review` until then).
+- No check of the drawer close, a session card tap, a real on-screen keyboard or iOS Safari.
+- No upstream patch to Zed.
+
 ## Follow-ups
+
+- Run `node ui/web/scripts/check-mobile-scale.mjs` against the new deploy at DPR 1, 2 and 3 (acceptance check).
+- Add a visible close button to the drawer (research note, item 5).
+- Send the `gpui_web` scale fix upstream to Zed.
+- Check the top bar at 390 px with long titles in a real browser.
+

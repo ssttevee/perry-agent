@@ -87,11 +87,11 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 
 | Item | Title | Wave | Depends on | Status |
 |---|---|---|---|---|
-| [WI-055](WI-055-mobile-web.md) | Mobile web: scale fix and phone layout | 15 | — | todo |
-| [WI-056](WI-056-settings-nav-workspaces.md) | Settings navigation and workspaces | 15 | — | todo |
-| [WI-057](WI-057-pi-settings-backend.md) | Pi settings backend | 15 | — | todo |
-| [WI-060](WI-060-pi-parity-backend.md) | Pi parity backend | 15 | — | todo |
-| [WI-063](WI-063-side-chats-v2-backend.md) | Side chats v2 backend: context and read tool | 15 | — | todo |
+| [WI-055](WI-055-mobile-web.md) | Mobile web: scale fix and phone layout | 15 | — | review |
+| [WI-056](WI-056-settings-nav-workspaces.md) | Settings navigation and workspaces | 15 | — | review |
+| [WI-057](WI-057-pi-settings-backend.md) | Pi settings backend | 15 | — | review |
+| [WI-060](WI-060-pi-parity-backend.md) | Pi parity backend | 15 | — | review |
+| [WI-063](WI-063-side-chats-v2-backend.md) | Side chats v2 backend: context and read tool | 15 | — | review |
 | [WI-058](WI-058-pi-settings-form.md) | Pi settings form (UI) | 16 | 056, 057 | todo |
 | [WI-061](WI-061-pi-parity-ui.md) | Pi parity UI | 16 | 060 | todo |
 | [WI-066](WI-066-side-chats-merge-back.md) | Side chats v2 backend: merge back | 16 | 063 | todo |
