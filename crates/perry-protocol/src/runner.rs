@@ -11,6 +11,7 @@
 //!
 //! Pi commands, pi events and pi UI requests are raw JSON ([`serde_json::Value`]).
 
+use crate::Timestamp;
 use crate::ids::*;
 use crate::model::*;
 use crate::rest::UiResponse;
@@ -116,7 +117,18 @@ pub enum ServerToRunner {
         cwd: String,
         cols: u16,
         rows: u16,
+        /// The title, the creator and the creation time that the server gave. The runner keeps
+        /// them for `terminal_list`. An older server omits them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_by: Option<UserId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created_at: Option<Timestamp>,
     },
+    /// List the terminals that the runner holds. Response: `terminal_list_result`. The server
+    /// uses it to rebuild its registry after a server restart.
+    TerminalList { id: RequestId },
     /// Write bytes to the PTY. `data` is base64 text. There is no response (an unknown
     /// terminal is ignored).
     TerminalInput {
@@ -265,6 +277,12 @@ pub enum RunnerToServer {
         terminal_id: TerminalId,
         offset: u64,
         data: String,
+    },
+    /// The answer to `terminal_list`. The runner forgets an ended terminal, so `exited` is
+    /// `false` for each entry.
+    TerminalListResult {
+        id: RequestId,
+        terminals: Vec<Terminal>,
     },
     /// Not a response. Live output. `offset` is the byte offset of the first byte of `data`.
     TerminalOutput {

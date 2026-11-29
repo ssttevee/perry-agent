@@ -327,17 +327,26 @@ impl Core {
                 cwd,
                 cols,
                 rows,
+                title,
+                created_by,
+                created_at,
             } => {
                 let core = self.clone();
                 tokio::spawn(async move {
                     let terminals = core.state.terminals.clone();
+                    let meta = crate::terminal::TerminalMeta {
+                        title: title.unwrap_or_default(),
+                        created_by,
+                        created_at: created_at.unwrap_or_default(),
+                    };
                     let result = tokio::task::spawn_blocking(move || {
-                        terminals.open(
+                        terminals.open_with(
                             terminal_id,
                             session_id,
                             std::path::Path::new(&cwd),
                             cols,
                             rows,
+                            meta,
                         )
                     })
                     .await
@@ -351,6 +360,11 @@ impl Core {
                     .map_err(OpError::from);
                     core.reply(id, result).await;
                 });
+            }
+            ServerToRunner::TerminalList { id } => {
+                let terminals = self.state.terminals.list();
+                self.reply(id, Ok(RunnerToServer::TerminalListResult { id, terminals }))
+                    .await;
             }
             ServerToRunner::TerminalInput { terminal_id, data } => {
                 match super::terminal_ops::input_bytes(&data) {

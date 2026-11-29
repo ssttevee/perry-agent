@@ -186,6 +186,14 @@ pub enum ClientEvent {
     },
 }
 
+/// The title, creator and time of a terminal that the runner keeps.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TerminalOpenMeta {
+    pub title: Option<String>,
+    pub created_by: Option<perry_protocol::UserId>,
+    pub created_at: Option<String>,
+}
+
 /// The answer to [`RunnerClient::terminal_subscribe`]: the kept output of a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalReplay {
@@ -585,6 +593,28 @@ impl RunnerClient {
         cols: u16,
         rows: u16,
     ) -> Result<(), ClientError> {
+        self.terminal_open_with(
+            terminal_id,
+            session_id,
+            cwd,
+            cols,
+            rows,
+            TerminalOpenMeta::default(),
+        )
+        .await
+    }
+
+    /// Like [`RunnerClient::terminal_open`], with the data that the runner keeps for
+    /// [`RunnerClient::terminal_list`].
+    pub async fn terminal_open_with(
+        &self,
+        terminal_id: TerminalId,
+        session_id: SessionId,
+        cwd: String,
+        cols: u16,
+        rows: u16,
+        meta: TerminalOpenMeta,
+    ) -> Result<(), ClientError> {
         let r = self
             .request(
                 |id| ServerToRunner::TerminalOpen {
@@ -594,12 +624,30 @@ impl RunnerClient {
                     cwd,
                     cols,
                     rows,
+                    title: meta.title.clone(),
+                    created_by: meta.created_by,
+                    created_at: meta.created_at.clone(),
                 },
                 self.config.request_timeout,
                 None,
             )
             .await?;
         expect_ack(r)
+    }
+
+    /// The terminals that the runner holds (for the registry after a server restart).
+    pub async fn terminal_list(&self) -> Result<Vec<perry_protocol::Terminal>, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::TerminalList { id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::TerminalListResult { terminals, .. } => Ok(terminals),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
     }
 
     /// Write bytes to a terminal. The call does not wait for the runner. Input that the
@@ -1355,6 +1403,7 @@ impl Conn<'_> {
             }),
             RunnerToServer::Ack { id }
             | RunnerToServer::TerminalReplay { id, .. }
+            | RunnerToServer::TerminalListResult { id, .. }
             | RunnerToServer::Pong { id }
             | RunnerToServer::SessionStarted { id, .. }
             | RunnerToServer::RpcResult { id, .. }

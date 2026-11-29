@@ -224,6 +224,51 @@ async fn close_remove_session_and_unsubscribe() {
 }
 
 #[tokio::test]
+async fn terminal_list_keeps_the_data_of_open_and_forgets_ended_terminals() {
+    let mut f = fixture().await;
+    let session = SessionId::new();
+    let (a, b) = (TerminalId::new(), TerminalId::new());
+    let user = perry_protocol::UserId::new();
+    f.client
+        .terminal_open_with(
+            a,
+            session,
+            "/".into(),
+            80,
+            24,
+            perry_runner::client::TerminalOpenMeta {
+                title: Some("Terminal 1".into()),
+                created_by: Some(user),
+                created_at: Some("2026-11-29T10:00:00Z".into()),
+            },
+        )
+        .await
+        .unwrap();
+    // An older server sends no data.
+    f.client
+        .terminal_open(b, session, "/".into(), 80, 24)
+        .await
+        .unwrap();
+    let list = f.client.terminal_list().await.unwrap();
+    assert_eq!(list.len(), 2);
+    let ta = list.iter().find(|t| t.id == a).unwrap();
+    assert_eq!(ta.session_id, session);
+    assert_eq!(ta.title, "Terminal 1");
+    assert_eq!(ta.created_by, Some(user));
+    assert_eq!(ta.created_at, "2026-11-29T10:00:00Z");
+    assert!(!ta.exited);
+    let tb = list.iter().find(|t| t.id == b).unwrap();
+    assert_eq!((tb.title.as_str(), tb.created_by), ("", None));
+
+    f.client.terminal_subscribe(a).await.unwrap();
+    f.client.terminal_close(a).await.unwrap();
+    read_exit(&mut f.events, a).await;
+    let list = f.client.terminal_list().await.unwrap();
+    assert_eq!(list.iter().map(|t| t.id).collect::<Vec<_>>(), vec![b]);
+    f.client.terminal_close(b).await.unwrap();
+}
+
+#[tokio::test]
 async fn the_watcher_count_follows_subscribe_unsubscribe_and_the_connection() {
     let f = fixture().await;
     let (id, session) = (TerminalId::new(), SessionId::new());
