@@ -378,3 +378,30 @@ async fn the_terminal_colors_follow_the_theme(cx: &mut TestAppContext) {
     assert_eq!(v.read_with(cx, |v, _| *v.palette()), dark);
     assert_ne!(light.bg, dark.bg);
 }
+
+#[gpui::test]
+async fn the_first_click_on_the_plus_button_works_while_a_terminal_has_focus(
+    cx: &mut TestAppContext,
+) {
+    let (env, cx) = start(cx, |_| {});
+    let key = open_terminal(&env, cx);
+    let v = view(&env, key, cx);
+    // Give the focus to the terminal, as a click in it does.
+    cx.update(|window, cx| {
+        let handle = v.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let focused = cx.update(|window, cx| v.read(cx).focus_handle(cx).is_focused(window));
+    assert!(focused);
+    let add = cx.debug_bounds("panel-add").expect("the + button");
+    assert!(cx.debug_bounds("panel-menu").is_none());
+    cx.simulate_click(add.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        cx.debug_bounds("panel-menu").is_some(),
+        "the first click opened the menu"
+    );
+}

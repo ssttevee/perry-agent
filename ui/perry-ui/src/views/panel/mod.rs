@@ -422,6 +422,7 @@ impl PerryApp {
                 .child(label)
         };
         let mut menu = div()
+            .debug_selector(|| "panel-menu".to_owned())
             .id("panel-menu")
             .absolute()
             .top(px(TAB_BAR_HEIGHT - 4.))
