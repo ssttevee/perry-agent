@@ -1,10 +1,10 @@
 # WI-029: Web polish from the WI-017 follow-ups
 
-- Status: todo
+- Status: in-progress
 - Wave: 7
 - Depends on: WI-017
 - Path: `ui/perry-ui` (tree arrows), `ui/web` (build script), `crates/perry-server` (static files, auth tests), `scripts/`
-- Branch:
+- Branch: ssttevee/web-polish
 
 ## Goal
 
