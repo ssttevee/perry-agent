@@ -66,6 +66,11 @@ mode = "dev"
 # max_entries = 10000
 # max_per_user = 200
 
+[web]
+# The directory of the built web app. The server serves it at `/`. The server image has the
+# files in this directory. Without `dir`, the server does not serve a web app.
+# dir = "/usr/share/perry/web"
+
 [scheduler]
 # The schedule loop (design section 12).
 # enabled = true

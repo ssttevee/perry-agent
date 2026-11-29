@@ -312,3 +312,44 @@ async fn the_dialogs_keep_their_buttons_inside_a_small_window(cx: &mut TestAppCo
     check(cx, "model");
     store.shutdown();
 }
+
+#[test]
+fn the_narrow_layout_starts_below_700_px() {
+    assert!(super::app::is_narrow(412.));
+    assert!(super::app::is_narrow(699.9));
+    assert!(!super::app::is_narrow(700.));
+    assert!(!super::app::is_narrow(1280.));
+}
+
+#[gpui::test]
+async fn the_sidebar_panel_opens_and_closes_in_a_narrow_window(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _enter = runtime.enter();
+    let (store, key) = cached_store();
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        cx.set_global(HostGlobal(Rc::new(NoHost)));
+        super::bind_keys(cx);
+    });
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let model = cx.new(|cx| StoreModel::new(store.clone(), cx));
+        PerryApp::new(model, window, cx)
+    });
+    cx.simulate_resize(gpui::size(gpui::px(412.), gpui::px(800.)));
+    draw(cx);
+    assert!(!app.read_with(cx, |app, _| app.test_sidebar_open()));
+    app.update(cx, |app, cx| app.test_toggle_sidebar(cx));
+    draw(cx);
+    assert!(app.read_with(cx, |app, _| app.test_sidebar_open()));
+    // Opening a session closes the panel.
+    app.update_in(cx, |app, window, cx| app.select(key, window, cx));
+    draw(cx);
+    assert!(!app.read_with(cx, |app, _| app.test_sidebar_open()));
+    // A wide window draws too.
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    draw(cx);
+}

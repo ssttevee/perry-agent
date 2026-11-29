@@ -3990,6 +3990,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "perry-web"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gpui",
+ "gpui_platform",
+ "gpui_web",
+ "perry-client-core",
+ "perry-ui",
+ "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "pi-codes"
 version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

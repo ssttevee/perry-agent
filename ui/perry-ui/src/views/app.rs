@@ -23,6 +23,17 @@ use std::collections::HashSet;
 
 const RECENT_LIMIT: usize = 50;
 
+/// Below this window width (in logical pixels) the sidebar is a panel that the user opens and
+/// closes, not a fixed column. This applies to a phone and to a narrow desktop window.
+pub const NARROW_WIDTH: f32 = 700.;
+/// The width of the sidebar.
+const SIDEBAR_WIDTH: f32 = 300.;
+
+/// `true` if a window of this width uses the narrow layout.
+pub fn is_narrow(width: f32) -> bool {
+    width < NARROW_WIDTH
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Tree,
@@ -60,6 +71,8 @@ pub struct PerryApp {
     notice: Option<Notice>,
     signing_in: HashSet<ServerId>,
     confirm_remove: Option<ServerId>,
+    /// The sidebar panel is open. It matters only in the narrow layout.
+    sidebar_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -117,6 +130,7 @@ impl PerryApp {
             notice: None,
             signing_in: HashSet::new(),
             confirm_remove: None,
+            sidebar_open: false,
             _subscriptions: vec![sub],
         }
     }
@@ -213,6 +227,7 @@ impl PerryApp {
             .as_ref()
             .is_some_and(|(p, _)| p.read(cx).target() == target)
         {
+            self.close_sidebar(cx);
             return;
         }
         // Dropping the old pane closes its session view.
@@ -228,12 +243,33 @@ impl PerryApp {
             },
         );
         self.settings = Some((pane, sub));
+        self.sidebar_open = false;
+        cx.notify();
+    }
+
+    fn close_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar_open {
+            self.sidebar_open = false;
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_sidebar_open(&self) -> bool {
+        self.sidebar_open
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
         cx.notify();
     }
 
     /// Open a session in the main area.
     pub fn select(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_open = false;
         if self.selected == Some(key) && self.settings.is_none() {
+            cx.notify();
             return;
         }
         self.settings = None;
@@ -600,17 +636,21 @@ impl PerryApp {
     fn render_servers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = theme(cx).clone();
         let snap = self.model.read(cx).snapshot.clone();
-        let mut out: Vec<AnyElement> = vec![
-            div()
-                .px_2()
-                .pb_2()
-                .child(
-                    button("add-server", "+ Add server", Kind::Primary, cx).on_click(
-                        cx.listener(|this, _, window, cx| this.open_add_server(window, cx)),
-                    ),
-                )
-                .into_any_element(),
-        ];
+        let single = host(cx).single_server();
+        let mut out: Vec<AnyElement> = Vec::new();
+        if !single {
+            out.push(
+                div()
+                    .px_2()
+                    .pb_2()
+                    .child(
+                        button("add-server", "+ Add server", Kind::Primary, cx).on_click(
+                            cx.listener(|this, _, window, cx| this.open_add_server(window, cx)),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
         for (i, s) in snap.servers.iter().enumerate() {
             let id = s.id;
             let signing = self.signing_in.contains(&id);
@@ -694,28 +734,30 @@ impl PerryApp {
                                     }),
                                 ),
                             )
-                            .child(
-                                button(
-                                    ("remove", i),
-                                    if confirming {
-                                        "Confirm remove"
-                                    } else {
-                                        "Remove"
-                                    },
-                                    Kind::Danger,
-                                    cx,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        if this.confirm_remove == Some(id) {
-                                            this.remove_server(id, cx);
+                            .when(!single, |d| {
+                                d.child(
+                                    button(
+                                        ("remove", i),
+                                        if confirming {
+                                            "Confirm remove"
                                         } else {
-                                            this.confirm_remove = Some(id);
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            ),
+                                            "Remove"
+                                        },
+                                        Kind::Danger,
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if this.confirm_remove == Some(id) {
+                                                this.remove_server(id, cx);
+                                            } else {
+                                                this.confirm_remove = Some(id);
+                                                cx.notify();
+                                            }
+                                        },
+                                    )),
+                                )
+                            }),
                     )
                     .into_any_element(),
             );
@@ -723,7 +765,7 @@ impl PerryApp {
         out
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sidebar(&self, width: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let snap = self.model.read(cx).snapshot.clone();
         let content = match self.tab {
@@ -739,7 +781,7 @@ impl PerryApp {
             Tab::Servers => self.render_servers(cx),
         };
         div()
-            .w(px(300.))
+            .w(width)
             .h_full()
             .flex_none()
             .flex()
@@ -786,7 +828,7 @@ impl PerryApp {
 
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
-        let none = self.model.read(cx).snapshot.servers.is_empty();
+        let none = self.model.read(cx).snapshot.servers.is_empty() && !host(cx).single_server();
         div()
             .flex_1()
             .h_full()
@@ -813,8 +855,11 @@ impl PerryApp {
 }
 
 impl Render for PerryApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
+        let viewport = window.viewport_size().width;
+        let narrow = is_narrow(f32::from(viewport));
+        let sidebar_width = px(SIDEBAR_WIDTH).min(viewport);
         let notice = self.notice.as_ref().map(|n| match n {
             Notice::Info(s) => (s.clone(), t.muted),
             Notice::Error(s) => (s.clone(), t.error),
@@ -833,7 +878,9 @@ impl Render for PerryApp {
             .text_size(px(14.))
             .text_color(t.text)
             .bg(t.bg)
-            .child(self.render_sidebar(cx))
+            .when(!narrow, |d| {
+                d.child(self.render_sidebar(px(SIDEBAR_WIDTH), cx))
+            })
             .child(
                 div()
                     .flex_1()
@@ -841,6 +888,33 @@ impl Render for PerryApp {
                     .h_full()
                     .flex()
                     .flex_col()
+                    .when(narrow, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .bg(t.panel)
+                                .border_b_1()
+                                .border_color(t.border)
+                                .child(button("sidebar-toggle", "Menu", Kind::Plain, cx).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.sidebar_open = !this.sidebar_open;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(16.))
+                                        .child("Perry"),
+                                ),
+                        )
+                    })
                     .when_some(notice, |d, (text, color)| {
                         d.child(
                             div()
@@ -871,6 +945,24 @@ impl Render for PerryApp {
                     })
                     .child(main),
             )
+            .when(narrow && self.sidebar_open, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .flex_row()
+                        .child(self.render_sidebar(sidebar_width, cx))
+                        .child(
+                            div()
+                                .id("sidebar-scrim")
+                                .flex_1()
+                                .h_full()
+                                .bg(gpui::hsla(0., 0., 0., 0.3))
+                                .on_click(cx.listener(|this, _, _, cx| this.close_sidebar(cx))),
+                        ),
+                )
+            })
             .children(self.modal.as_ref().map(|m| m.view.clone()))
     }
 }

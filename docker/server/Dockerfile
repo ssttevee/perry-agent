@@ -20,6 +20,22 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --locked --release -p perry-server \
     && install -D target/release/perry-server /out/perry-server
 
+# ---- Web stage: build the web app (ui/web, wasm32 and gpui_web) ----
+# The UI workspace has its own lock file and toolchain. The script ui/web/build-web.sh
+# installs wasm-bindgen-cli and wasm-opt into ui/web/.tools, so no tool is global.
+FROM rust:${RUST_VERSION}-${DEBIAN_VERSION} AS web
+ARG RUST_VERSION
+ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
+RUN rustup target add wasm32-unknown-unknown --toolchain ${RUST_VERSION}
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/src/ui/target \
+    --mount=type=cache,target=/src/ui/web/.tools \
+    ui/web/build-web.sh release \
+    && mkdir -p /out && cp -r ui/web/dist /out/web
+
 # ---- Runtime stage ----
 # The server trusts the system roots (the ca-certificates package) and the file of
 # `auth.ca_file`, if you set it.
@@ -29,6 +45,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl tini \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/perry-server /usr/local/bin/perry-server
+# The web app. Set `[web] dir = "/usr/share/perry/web"` in the server config.
+COPY --from=web /out/web /usr/share/perry/web
 
 # The config file, the secrets key and the data directory come from the
 # deployment. The server needs the Docker socket to manage runner containers.

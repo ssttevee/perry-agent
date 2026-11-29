@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, user-scalable=0" />
+    <title>Perry</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #fff; }
+      canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none; }
+      #status { position: fixed; top: 1rem; left: 1rem; right: 1rem; font: 14px system-ui; white-space: pre-wrap; color: #333; }
+    </style>
+  </head>
+  <body>
+    <p id="status">Loading Perry...</p>
+    <script type="module">
+      // build-web.sh replaces __BUILD__ with a hash of the files. A new build gets new URLs,
+      // so a cached wasm file never meets a new JS file.
+      const build = "__BUILD__";
+      const status = document.getElementById("status");
+      try {
+        const mod = await import("./perry_web.js?v=" + build);
+        await mod.default({ module_or_path: "./perry_web_bg.wasm?v=" + build });
+        status.hidden = true;
+      } catch (e) {
+        status.textContent = "Perry did not start. This app needs a browser with WebGPU (Chrome or Edge).\n\n" + e;
+        console.error(e);
+      }
+    </script>
+  </body>
+</html>

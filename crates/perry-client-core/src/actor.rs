@@ -182,6 +182,28 @@ enum EpochCheck {
 
 type Syncs = HashMap<SessionId, SessionSync>;
 
+/// The browser WebSocket does not show an HTTP 401. After a lost connection, ask a REST
+/// endpoint that needs a session. If it answers 401, the session ended: wait for a sign-in
+/// and do not retry in a loop. Native builds read the 401 of the handshake and skip this.
+#[cfg(target_arch = "wasm32")]
+async fn recheck_auth(inner: &Arc<Inner>, server: ServerId, exit: Exit) -> Exit {
+    if !matches!(exit, Exit::Lost { .. }) {
+        return exit;
+    }
+    let Some(api) = inner.api(server) else {
+        return exit;
+    };
+    match api.me().await {
+        Err(Error::Unauthorized) => Exit::Auth,
+        _ => exit,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn recheck_auth(_inner: &Arc<Inner>, _server: ServerId, exit: Exit) -> Exit {
+    exit
+}
+
 /// A small generator for the jitter. It does not need to be strong.
 struct Jitter(u64);
 
@@ -200,7 +222,9 @@ async fn run(inner: Arc<Inner>, server: ServerId, mut rx: UnboundedReceiver<Acto
     let mut jitter = Jitter(0x9E37_79B9_7F4A_7C15 ^ server.0.wrapping_mul(0x1000_0000_01B3) | 1);
     loop {
         inner.set_status(server, ConnectionStatus::Connecting);
-        match connect_and_serve(&inner, server, &mut rx, &mut syncs).await {
+        let exit = connect_and_serve(&inner, server, &mut rx, &mut syncs).await;
+        let exit = recheck_auth(&inner, server, exit).await;
+        match exit {
             Exit::Stop => return,
             Exit::Restart => attempt = 0,
             Exit::Auth => {
