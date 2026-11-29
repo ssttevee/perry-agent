@@ -12,7 +12,7 @@ use crate::error::{Error, Result};
 use crate::http::Api;
 use crate::ids::{ServerId, SessionKey};
 use crate::session::{SessionView, SyncStatus};
-use crate::settings::{ConfigTarget, SyncState, Synced};
+use crate::settings::{ConfigTarget, ConfigWrite, SyncState, Synced};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use perry_protocol::rest::{
     AddMemberRequest, ChangesResponse, CreateProjectRequest, CreateScheduleRequest,
@@ -104,6 +104,8 @@ pub enum Change {
     Sessions(ServerId),
     /// The session marks (settle and seen) of the user changed.
     SessionMarks(ServerId),
+    /// The runs of a schedule changed (a `schedule_run` event or a history answer).
+    ScheduleRuns(ServerId, ScheduleId),
     /// The view of an open session changed.
     SessionView(SessionKey),
     /// The pending UI requests of a session changed.
@@ -162,6 +164,8 @@ pub(crate) struct ServerState {
     pub views: HashMap<SessionId, SessionView>,
     pub open: BTreeSet<SessionId>,
     pub ui_requests: HashMap<SessionId, Vec<Value>>,
+    /// The runs of each schedule that history answers and `schedule_run` events gave.
+    pub schedule_runs: HashMap<ScheduleId, Vec<ScheduleRun>>,
     pub cmd: UnboundedSender<ActorCmd>,
 }
 
@@ -449,6 +453,17 @@ impl Inner {
     /// Apply the marks of one session (a command answer or a `session_marks` event). The
     /// marks of a session that this store does not know are dropped, and so are marks with a
     /// lower `version` than the stored ones (an equal `version` is the same state).
+    /// Apply a `schedule_run` event.
+    pub fn upsert_schedule_run(&self, server: ServerId, run: ScheduleRun) {
+        let schedule = run.schedule_id;
+        let known = self.with(server, |s| {
+            crate::settings::upsert_run(s.schedule_runs.entry(schedule).or_default(), run);
+        });
+        if known.is_some() {
+            self.notify(Change::ScheduleRuns(server, schedule));
+        }
+    }
+
     pub fn upsert_session_marks(&self, server: ServerId, item: SessionMarks) {
         let accepted = self
             .with(server, |s| {
@@ -605,6 +620,7 @@ impl Inner {
             views: HashMap::new(),
             open: BTreeSet::new(),
             ui_requests: HashMap::new(),
+            schedule_runs: HashMap::new(),
             cmd,
             config: config.clone(),
         };
@@ -1293,9 +1309,10 @@ impl ClientStore {
         server: ServerId,
         schedule: ScheduleId,
         request: UpdateScheduleRequest,
+        revision: Option<u64>,
     ) -> Result<Schedule> {
         let api = self.inner.require_api(server)?;
-        api.update_schedule(schedule, &request).await
+        api.update_schedule(schedule, &request, revision).await
     }
 
     pub async fn delete_schedule(&self, server: ServerId, schedule: ScheduleId) -> Result<()> {
@@ -1311,10 +1328,48 @@ impl ClientStore {
         server: ServerId,
         schedule: ScheduleId,
     ) -> Result<Vec<ScheduleRun>> {
-        self.inner
+        let history = self
+            .inner
             .require_api(server)?
             .schedule_runs(schedule)
-            .await
+            .await?;
+        // Merge in the store, so that a run event that came while the call was in transit
+        // is not lost, and an old event does not replace a newer answer.
+        let merged = self.inner.with(server, |s| {
+            let runs = s.schedule_runs.entry(schedule).or_default();
+            for run in history {
+                crate::settings::upsert_run(runs, run);
+            }
+            runs.clone()
+        });
+        match merged {
+            Some(runs) => {
+                self.inner.notify(Change::ScheduleRuns(server, schedule));
+                Ok(runs)
+            }
+            None => Err(Error::UnknownServer(server)),
+        }
+    }
+
+    /// The runs of a schedule that the store knows, newest first. It has the history that the
+    /// last `schedule_runs` call loaded, and the `schedule_run` events since then.
+    pub fn live_schedule_runs(&self, server: ServerId, schedule: ScheduleId) -> Vec<ScheduleRun> {
+        self.inner
+            .with(server, |s| {
+                s.schedule_runs.get(&schedule).cloned().unwrap_or_default()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Forget the runs of a schedule (for example after the schedule was deleted).
+    pub fn forget_schedule_runs(&self, server: ServerId, schedule: ScheduleId) {
+        self.inner
+            .with(server, |s| s.schedule_runs.remove(&schedule));
+    }
+
+    /// Find users by name or email, for "Add member" (instance admins and owners).
+    pub async fn search_users(&self, server: ServerId, query: &str) -> Result<Vec<User>> {
+        self.inner.require_api(server)?.users(query).await
     }
 
     /// Start a run now. The server answers 409 for `skip` and `queue` while a run is open.
@@ -1323,7 +1378,13 @@ impl ClientStore {
         server: ServerId,
         schedule: ScheduleId,
     ) -> Result<ScheduleRun> {
-        self.inner.require_api(server)?.run_schedule(schedule).await
+        let run = self
+            .inner
+            .require_api(server)?
+            .run_schedule(schedule)
+            .await?;
+        self.inner.upsert_schedule_run(server, run.clone());
+        Ok(run)
     }
 
     /// The files of a config layer, with their content.
@@ -1479,9 +1540,10 @@ impl ClientStore {
         target: ConfigTarget,
         path: &str,
         content: &str,
+        when: ConfigWrite,
     ) -> Result<Synced<ConfigFile>> {
         let api = self.inner.require_api(server)?;
-        let result = api.put_config_file(target, path, content).await;
+        let result = api.put_config_file(target, path, content, when).await;
         self.invalidate_models(server);
         result
     }

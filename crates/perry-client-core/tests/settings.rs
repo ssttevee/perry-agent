@@ -6,7 +6,8 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use perry_client_core::{
-    ClientStore, ConfigTarget, MemoryCache, MemoryCredentials, Options, ServerId, SyncState,
+    ClientStore, ConfigTarget, ConfigWrite, MemoryCache, MemoryCredentials, Options, ServerId,
+    SyncState,
 };
 use perry_protocol::rest::{CreateProjectRequest, UpdateScheduleRequest};
 use perry_protocol::{Role, ScheduleId, WorkspaceId};
@@ -23,6 +24,8 @@ struct Recorded {
     requests: Vec<(String, String, String)>,
     /// What to answer. The key is `METHOD path`.
     answers: Vec<(String, u16, Option<&'static str>, Value)>,
+    /// The request headers and the full URI (with the query) of each request.
+    sent: Vec<(HeaderMap, String)>,
 }
 
 type Shared = Arc<Mutex<Recorded>>;
@@ -31,11 +34,12 @@ async fn any(
     State(sh): State<Shared>,
     method: Method,
     uri: Uri,
-    _h: HeaderMap,
+    h: HeaderMap,
     body: Bytes,
 ) -> Response {
     let key = format!("{method} {}", uri.path());
     let mut rec = sh.lock().unwrap();
+    rec.sent.push((h, uri.to_string()));
     rec.requests.push((
         method.to_string(),
         uri.path().to_owned(),
@@ -71,6 +75,7 @@ struct Setup {
 async fn setup(answers: Vec<(&str, u16, Option<&'static str>, Value)>) -> Setup {
     let shared: Shared = Arc::new(Mutex::new(Recorded {
         requests: vec![],
+        sent: vec![],
         answers: answers
             .into_iter()
             .map(|(k, s, h, v)| (k.to_owned(), s, h, v))
@@ -140,6 +145,7 @@ async fn config_put_keeps_the_sync_header_and_encodes_the_path() {
             ConfigTarget::Workspace(ws()),
             "skills/a b/SKILL.md",
             "hi",
+            ConfigWrite::Any,
         )
         .await
         .unwrap();
@@ -199,7 +205,13 @@ async fn a_bad_layer_returns_the_400_message() {
     .await;
     let err = s
         .store
-        .put_config_file(s.server, ConfigTarget::Global, "settings.json", "{")
+        .put_config_file(
+            s.server,
+            ConfigTarget::Global,
+            "settings.json",
+            "{",
+            ConfigWrite::Any,
+        )
         .await
         .unwrap_err();
     match err {
@@ -305,7 +317,7 @@ async fn a_schedule_patch_sends_null_to_clear_and_leaves_other_fields_out() {
         ..Default::default()
     };
     s.store
-        .update_schedule(s.server, schedule_id(), request)
+        .update_schedule(s.server, schedule_id(), request, None)
         .await
         .unwrap();
     let (_, _, body) = last(&s);
@@ -407,4 +419,79 @@ async fn calls_on_an_unknown_server_fail() {
     let s = setup(vec![]).await;
     let err = s.store.me(ServerId(999)).await.unwrap_err();
     assert!(matches!(err, perry_client_core::Error::UnknownServer(_)));
+}
+
+#[tokio::test]
+async fn config_writes_send_the_condition_and_a_412_is_a_distinct_error() {
+    let path = format!("PUT /api/v1/workspaces/{}/config/files/AGENTS.md", id(1));
+    let s = setup(vec![(
+        &path,
+        412,
+        None,
+        json!({"code": "precondition_failed", "message": "changed by someone else"}),
+    )])
+    .await;
+    let target = ConfigTarget::Workspace(ws());
+    for (when, name, value) in [
+        (ConfigWrite::Replace(7), "if-match", "7"),
+        (ConfigWrite::Create, "if-none-match", "*"),
+    ] {
+        let err = s
+            .store
+            .put_config_file(s.server, target, "AGENTS.md", "x", when)
+            .await
+            .unwrap_err();
+        assert!(err.is_precondition_failed(), "{err}");
+        let sent = s.shared.lock().unwrap().sent.last().cloned().unwrap().0;
+        assert_eq!(sent.get(name).unwrap(), value);
+    }
+    // No condition: no header.
+    let _ = s
+        .store
+        .put_config_file(s.server, target, "AGENTS.md", "x", ConfigWrite::Any)
+        .await;
+    let sent = s.shared.lock().unwrap().sent.last().cloned().unwrap().0;
+    assert!(sent.get("if-match").is_none() && sent.get("if-none-match").is_none());
+}
+
+#[tokio::test]
+async fn schedule_update_sends_the_revision_and_user_lookup_sends_the_query() {
+    let s = setup(vec![
+        (
+            &format!("PATCH /api/v1/schedules/{}", id(5001)),
+            412,
+            None,
+            json!({"code": "precondition_failed", "message": "changed"}),
+        ),
+        (
+            "GET /api/v1/users",
+            200,
+            None,
+            json!({"items": [{"id": id(7), "email": "a@x.test", "display_name": "A", "is_admin": false,
+                              "created_at": "2026-01-01T00:00:00Z", "last_seen_at": null}]}),
+        ),
+    ])
+    .await;
+    let err = s
+        .store
+        .update_schedule(
+            s.server,
+            id(5001).parse().unwrap(),
+            UpdateScheduleRequest::default(),
+            Some(4),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.is_precondition_failed());
+    let sent = s.shared.lock().unwrap().sent.last().cloned().unwrap().0;
+    assert_eq!(sent.get("if-match").unwrap(), "4");
+
+    let users = s.store.search_users(s.server, "a b&c").await.unwrap();
+    assert_eq!(users.len(), 1);
+    let uri = s.shared.lock().unwrap().sent.last().cloned().unwrap().1;
+    assert!(
+        uri.ends_with("/api/v1/users?query=a+b%26c")
+            || uri.ends_with("/api/v1/users?query=a%20b%26c"),
+        "{uri}"
+    );
 }
