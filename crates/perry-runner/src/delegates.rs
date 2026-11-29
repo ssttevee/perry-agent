@@ -772,13 +772,17 @@ impl Delegates {
         &self,
         caller: TokenInfo,
     ) -> Result<(crate::side_chat::SideChatLink, SessionSupervisor<PiBackend>), HttpError> {
-        let link = self.inner.side_chats.get(caller.session_id).ok_or_else(|| {
-            HttpError(
-                StatusCode::FORBIDDEN,
-                "forbidden",
-                "this session is not a side chat".into(),
-            )
-        })?;
+        let link = self
+            .inner
+            .side_chats
+            .get(caller.session_id)
+            .ok_or_else(|| {
+                HttpError(
+                    StatusCode::FORBIDDEN,
+                    "forbidden",
+                    "this session is not a side chat".into(),
+                )
+            })?;
         let supervisor = self.inner.supervisor.get().cloned().ok_or_else(|| {
             HttpError(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -805,12 +809,8 @@ impl Delegates {
         let query = crate::side_chat::ReadQuery::parse(query)
             .map_err(|m| HttpError(StatusCode::BAD_REQUEST, "bad_request", m))?;
         let parent = crate::side_chat::read_parent(&supervisor, &link, None).await;
-        let page = crate::side_chat::read_page(
-            &parent.entries,
-            &query,
-            parent.status(),
-            parent.live,
-        );
+        let page =
+            crate::side_chat::read_page(&parent.entries, &query, parent.status(), parent.live);
         Ok(json_response(StatusCode::OK, &page))
     }
 

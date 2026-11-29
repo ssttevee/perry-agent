@@ -781,7 +781,8 @@ impl Core {
             && let Some(file) = &status.session_file
         {
             let parent_file = side.parent_pi_session_file.as_ref().map(PathBuf::from);
-            fork_entry_id = crate::side_chat::fork_point_of_file(file, parent_file.as_deref()).await;
+            fork_entry_id =
+                crate::side_chat::fork_point_of_file(file, parent_file.as_deref()).await;
             self.state
                 .delegates
                 .set_fork_entry(session_id, fork_entry_id.clone());

@@ -405,7 +405,9 @@ fn items_of(entries: &[Value]) -> Vec<Item> {
                 let mut text = content_text(content);
                 for call in tool_calls(message) {
                     let name = call.get("name").and_then(Value::as_str).unwrap_or("tool");
-                    let args = call.get("arguments").map_or(String::new(), Value::to_string);
+                    let args = call
+                        .get("arguments")
+                        .map_or(String::new(), Value::to_string);
                     if !text.is_empty() {
                         text.push('\n');
                     }
@@ -901,8 +903,7 @@ mod tests {
 
     #[test]
     fn a_partial_last_line_is_skipped() {
-        let text =
-            "{\"type\":\"session\",\"id\":\"s\"}\n{\"type\":\"message\",\"id\":\"1\"}\n{\"type\":\"mess";
+        let text = "{\"type\":\"session\",\"id\":\"s\"}\n{\"type\":\"message\",\"id\":\"1\"}\n{\"type\":\"mess";
         let (header, entries) = parse_session(text);
         assert!(header.is_some());
         assert_eq!(entries.len(), 1);
