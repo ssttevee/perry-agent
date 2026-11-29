@@ -60,7 +60,7 @@ Use `title`, `description` and `default` in the schema. The page shows them.
 ## Where the values live
 
 - Perry has layers: Instance, workspace and (in the repository) project. The Extensions page edits the Instance layer or the workspace layer. Each layer is a `settings.json` file.
-- A workspace value replaces the Instance value. The page of a workspace does not show the Instance values.
+- For flags and settings, a workspace value replaces the Instance value with the same name (a deep merge by key). The page of a workspace does not show the Instance values.
 - Changes apply to new sessions. In a running session, use `/reload`.
 
 ## Packages
@@ -69,7 +69,8 @@ The Extensions page edits the list `packages` of the layer. An entry is `npm:nam
 
 - pi installs a package that is not installed when a session starts. Perry never runs `pi install` for a layer. The page shows "Not installed yet" until the first session has installed it.
 - Discovery never installs a package. So a package that is not installed shows no extension until a session has started.
-- A relative local path in the Instance layer is relative to `/ws/.config/global/`. In a workspace layer it is relative to the workspace config directory. Use an absolute path if you are not sure.
+- A relative local path in the Instance layer is relative to `/ws/.config/global/`. In a workspace layer it is relative to `/ws/.config/workspace/`. Perry makes the path absolute when it builds the agent settings, so the page shows "Not loaded yet" for such an entry. Use an absolute path to see the installed state.
+- The `packages` lists of the Instance layer and the workspace layer join. A workspace list adds to the Instance list. It does not replace it. The page shows the Instance packages that a workspace has as read only entries.
 
 ## Try the example
 
