@@ -719,9 +719,26 @@ impl SettingsPane {
             common::settings_row("Your role", None, value(role), stack).into_any_element(),
             common::settings_row(
                 "Runner",
-                ws.runner_image
-                    .clone()
-                    .map(|i| muted(format!("Image: {i}"), cx).into_any_element()),
+                (ws.runner_image.is_some() || image_outdated_text(&ws).is_some()).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(
+                            ws.runner_image
+                                .clone()
+                                .map(|i| muted(format!("Image: {i}"), cx).into_any_element()),
+                        )
+                        .children(image_outdated_text(&ws).map(|text| {
+                            div()
+                                .id("runner-image-outdated")
+                                .text_size(px(13.))
+                                .text_color(t.warn)
+                                .child(text)
+                                .into_any_element()
+                        }))
+                        .into_any_element()
+                }),
                 div().text_size(px(14.)).text_color(color).child(state),
                 stack,
             )
@@ -894,4 +911,9 @@ impl SettingsPane {
     pub(crate) fn test_recreate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recreate(window, cx);
     }
+}
+
+/// The note of the runner row when the server says that the runner image is old.
+pub(crate) fn image_outdated_text(ws: &perry_protocol::Workspace) -> Option<&'static str> {
+    (ws.runner_image_outdated == Some(true)).then_some("Runner image is out of date")
 }

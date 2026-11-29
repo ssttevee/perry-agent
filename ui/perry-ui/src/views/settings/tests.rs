@@ -1029,3 +1029,22 @@ async fn the_admin_state_is_asked_again_after_a_reconnect(cx: &mut TestAppContex
     });
     env.store.shutdown();
 }
+
+#[test]
+fn the_runner_row_says_when_the_image_is_out_of_date() {
+    let mut ws: perry_protocol::Workspace = serde_json::from_value(serde_json::json!({
+        "id": "00000000-0000-0000-0000-000000000001", "slug": "w", "name": "W",
+        "owner_id": "00000000-0000-0000-0000-000000000002",
+        "runner_state": "running", "runner_image": null,
+        "created_at": "2026-01-01T00:00:00Z", "archived_at": null
+    }))
+    .unwrap();
+    assert_eq!(super::image_outdated_text(&ws), None);
+    ws.runner_image_outdated = Some(false);
+    assert_eq!(super::image_outdated_text(&ws), None);
+    ws.runner_image_outdated = Some(true);
+    assert_eq!(
+        super::image_outdated_text(&ws),
+        Some("Runner image is out of date")
+    );
+}
