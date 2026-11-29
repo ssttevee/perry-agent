@@ -3,8 +3,9 @@
 use super::{connection_color, status_color};
 use crate::model::tree::{NodeId, build_tree, toggle};
 use crate::theme::theme;
+use crate::views::router::MainView;
 use crate::views::settings::SettingsTarget;
-use crate::views::shell::{Nav, PerryApp};
+use crate::views::shell::PerryApp;
 use crate::widgets::{Kind, button, chevron};
 use gpui::{AnyElement, Context, FontWeight, IntoElement, div, prelude::*, px};
 use perry_client_core::ServerId;
@@ -97,12 +98,17 @@ impl PerryApp {
                         d.child(button(("wsset", i), "Settings", Kind::Plain, cx).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.open_settings(SettingsTarget::Workspace(s, w), window, cx);
+                                this.open_settings(
+                                    SettingsTarget::Workspace(s, w),
+                                    None,
+                                    window,
+                                    cx,
+                                );
                             }),
                         ))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| match node {
-                        NodeId::Session(key) => this.navigate(Nav::Session(key), window, cx),
+                        NodeId::Session(key) => this.navigate(MainView::Session(key), window, cx),
                         other => {
                             toggle(&mut this.collapsed, other);
                             cx.notify();

@@ -3,7 +3,8 @@
 use super::status_color;
 use crate::model::merged::MergedRow;
 use crate::theme::theme;
-use crate::views::shell::{Nav, PerryApp};
+use crate::views::router::MainView;
+use crate::views::shell::PerryApp;
 use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px};
 
 impl PerryApp {
@@ -68,7 +69,7 @@ impl PerryApp {
                             .child(row.context),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.navigate(Nav::Session(key), window, cx)
+                        this.navigate(MainView::Session(key), window, cx)
                     }))
                     .into_any_element()
             })

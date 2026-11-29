@@ -2,6 +2,7 @@
 
 pub mod dialogs;
 pub mod modal;
+pub mod router;
 pub mod session;
 pub mod settings;
 pub mod shell;

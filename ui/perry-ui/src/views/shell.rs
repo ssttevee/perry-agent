@@ -7,8 +7,9 @@ use crate::theme::theme;
 use crate::views::dialogs::{
     AddServerDialog, ConfirmDialog, DialogEvent, ModelDialog, NewSessionDialog, RenameDialog,
 };
+use crate::views::router::MainView;
 use crate::views::session::{PaneEvent, SessionPane};
-use crate::views::settings::{SettingsEvent, SettingsPane, SettingsTarget};
+use crate::views::settings::{Section, SettingsEvent, SettingsPane, SettingsTarget};
 use crate::views::sidebar::{self, Tab};
 use crate::views::store_model::{ModelEvent, StoreModel};
 use crate::widgets::{Kind, button};
@@ -36,13 +37,6 @@ struct ModalState {
     _subscription: Subscription,
 }
 
-/// A move to another main view. It waits for the answer when the settings pane has unsaved text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Nav {
-    Session(SessionKey),
-    Settings(SettingsTarget),
-}
-
 enum Notice {
     Info(String),
     Error(String),
@@ -55,7 +49,9 @@ pub struct PerryApp {
     pub(super) selected: Option<SessionKey>,
     pane: Option<(Entity<SessionPane>, Subscription)>,
     settings: Option<(Entity<SettingsPane>, Subscription)>,
-    pending_nav: Option<Nav>,
+    pending_nav: Option<MainView>,
+    /// The draft view is open. The inner value is the project that it starts with.
+    draft: Option<Option<(ServerId, ProjectId)>>,
     modal: Option<ModalState>,
     notice: Option<Notice>,
     pub(super) signing_in: HashSet<ServerId>,
@@ -81,6 +77,11 @@ impl PerryApp {
                         this.selected = None;
                         this.pane = None;
                     }
+                    if let Some(Some((server, _))) = this.draft
+                        && this.model.read(cx).snapshot.server(server).is_none()
+                    {
+                        this.draft = None;
+                    }
                     this.close_settings_if_gone(cx);
                 }
                 cx.notify();
@@ -95,6 +96,7 @@ impl PerryApp {
             pane: None,
             settings: None,
             pending_nav: None,
+            draft: None,
             modal: None,
             notice: None,
             signing_in: HashSet::new(),
@@ -142,11 +144,28 @@ impl PerryApp {
         self.model.read(cx).store.clone()
     }
 
-    /// Go to a session or to the settings. Ask first if the settings have unsaved text.
-    pub(super) fn navigate(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
-        let leaves_settings = match (&self.settings, nav) {
-            (Some((pane, _)), Nav::Settings(target)) => pane.read(cx).target() != target,
-            (Some(_), Nav::Session(_)) => true,
+    /// The main view that is open now, or `None` for the empty state.
+    pub fn main_view(&self, cx: &gpui::App) -> Option<MainView> {
+        if let Some((pane, _)) = &self.settings {
+            let pane = pane.read(cx);
+            return Some(MainView::Settings {
+                target: pane.target(),
+                section: Some(pane.section()),
+            });
+        }
+        if let Some(project) = self.draft {
+            return Some(MainView::Draft(project));
+        }
+        self.selected.map(MainView::Session)
+    }
+
+    /// Go to another main view. Ask first if the settings have unsaved text.
+    pub(super) fn navigate(&mut self, to: MainView, window: &mut Window, cx: &mut Context<Self>) {
+        let leaves_settings = match (&self.settings, to) {
+            (Some((pane, _)), MainView::Settings { target, .. }) => {
+                pane.read(cx).target() != target
+            }
+            (Some(_), _) => true,
             (None, _) => false,
         };
         let unsaved = self
@@ -154,7 +173,7 @@ impl PerryApp {
             .as_ref()
             .is_some_and(|(pane, _)| pane.read(cx).has_unsaved(cx));
         if leaves_settings && unsaved {
-            self.pending_nav = Some(nav);
+            self.pending_nav = Some(to);
             let dialog = cx.new(|_| {
                 ConfirmDialog::new(
                     "Unsaved changes",
@@ -165,50 +184,90 @@ impl PerryApp {
             self.show_dialog(dialog, window, cx);
             return;
         }
-        self.go(nav, window, cx);
+        self.go(to, window, cx);
     }
 
-    fn go(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
-        match nav {
-            Nav::Session(key) => self.select(key, window, cx),
-            Nav::Settings(target) => self.open_settings_now(target, window, cx),
+    fn go(&mut self, to: MainView, window: &mut Window, cx: &mut Context<Self>) {
+        match to {
+            MainView::Session(key) => self.select(key, window, cx),
+            MainView::Draft(project) => self.open_draft_now(project, cx),
+            MainView::Settings { target, section } => {
+                self.open_settings_now(target, section, window, cx)
+            }
         }
     }
 
-    /// Open the settings of a workspace, or the global config of a server.
-    pub fn open_settings(
+    /// Open a session in the main view. The unsaved-text guard of the settings applies.
+    pub fn open_session(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(MainView::Session(key), window, cx);
+    }
+
+    /// Open a draft session in the main view, with a project if the caller has one. No UI
+    /// reaches this call yet (WI-034 adds the entry and the draft view).
+    pub fn open_draft(
         &mut self,
-        target: SettingsTarget,
+        project: Option<(ServerId, ProjectId)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.navigate(Nav::Settings(target), window, cx);
+        self.navigate(MainView::Draft(project), window, cx);
+    }
+
+    /// Open the settings of a workspace, or the global config layer of a server. `section` is
+    /// the page to show; `None` keeps the default page. The unsaved-text guard applies.
+    pub fn open_settings(
+        &mut self,
+        target: SettingsTarget,
+        section: Option<Section>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate(MainView::Settings { target, section }, window, cx);
+    }
+
+    fn open_draft_now(&mut self, project: Option<(ServerId, ProjectId)>, cx: &mut Context<Self>) {
+        self.sidebar_open = false;
+        // Dropping the old panes closes their sessions.
+        self.settings = None;
+        self.pane = None;
+        self.selected = None;
+        self.draft = Some(project);
+        cx.notify();
     }
 
     fn open_settings_now(
         &mut self,
         target: SettingsTarget,
+        section: Option<Section>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .settings
-            .as_ref()
-            .is_some_and(|(p, _)| p.read(cx).target() == target)
+        if let Some((pane, _)) = &self.settings
+            && pane.read(cx).target() == target
         {
+            if let Some(section) = section {
+                pane.update(cx, |p, cx| p.show_section(section, window, cx));
+            }
             self.close_sidebar(cx);
             return;
         }
         // Dropping the old pane closes its session view.
         self.pane = None;
         self.selected = None;
+        self.draft = None;
         let model = self.model.clone();
-        let pane = cx.new(|cx| SettingsPane::new(model, target, window, cx));
+        let pane = cx.new(|cx| {
+            let mut pane = SettingsPane::new(model, target, window, cx);
+            if let Some(section) = section {
+                pane.show_section(section, window, cx);
+            }
+            pane
+        });
         let sub = cx.subscribe_in(
             &pane,
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
-                SettingsEvent::OpenSession(key) => this.navigate(Nav::Session(*key), window, cx),
+                SettingsEvent::OpenSession(key) => this.open_session(*key, window, cx),
             },
         );
         self.settings = Some((pane, sub));
@@ -234,14 +293,15 @@ impl PerryApp {
         cx.notify();
     }
 
-    /// Open a session in the main area.
+    /// Open a session in the main area. This call has no guard. Use `open_session` in a handler.
     pub fn select(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = false;
-        if self.selected == Some(key) && self.settings.is_none() {
+        if self.selected == Some(key) && self.settings.is_none() && self.draft.is_none() {
             cx.notify();
             return;
         }
         self.settings = None;
+        self.draft = None;
         // Dropping the old pane closes its session.
         self.pane = None;
         let model = self.model.clone();

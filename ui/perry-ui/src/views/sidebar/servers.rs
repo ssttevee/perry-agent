@@ -102,7 +102,12 @@ impl PerryApp {
                             .child(
                                 button(("globalcfg", i), "Global config", Kind::Plain, cx)
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_settings(SettingsTarget::Global(id), window, cx)
+                                        this.open_settings(
+                                            SettingsTarget::Global(id),
+                                            None,
+                                            window,
+                                            cx,
+                                        )
                                     })),
                             )
                             .child(
