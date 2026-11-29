@@ -26,3 +26,11 @@ Let clients list and read the files of a session `cwd`, and get the changed file
 - Root and `ui/` pass fmt, clippy and tests.
 
 ## Log
+
+### Plan (from codex gpt-6.1-terra, high effort; summary)
+
+- Protocol: `fs {id, cwd, op}` and `fs_result {id, result}` in `runner.rs` (`FsOp`, `FsResult`). The server sends the stored session `cwd`, so no pi process is needed. REST types in `rest.rs`. Do not change the version constants.
+- Runner: `daemon/fs.rs`. Canonical root, reject absolute paths and `..`, resolve symlinks and require the result under the root. Limits 5000 entries, 1 MiB file, 1 MiB diff. Run blocking work outside the async executor.
+- Git: helpers in `perry-git`. Parse `status --porcelain=v2 -z` and `diff HEAD --numstat -z`. Empty tree for an unborn `HEAD`. Use `--` and literal pathspecs. Accept exit code 1 for `--no-index`.
+- Server: `fs` in `RunnerClient` (default body, fake, pool), `api/files.rs` with `View`, error mapping. Client core: four calls. Fixture: four routes.
+- Tests: temp repository and real linked worktree; list, read, binary, large, all change kinds, unborn `HEAD`, diffs, path escapes (`..`, absolute, symlink to another project, symlinked parent), leading-dash names, server rights and errors.
