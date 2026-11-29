@@ -79,7 +79,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-049](WI-049-settings-follow-ups.md) | Settings follow-ups | 12 | 043 | done |
 | [WI-053](WI-053-runtime-follow-ups.md) | Runtime follow-ups | 12 | 044 | done |
 | [WI-054](WI-054-terminal-text-input.md) | Terminal text input (IME, dead keys, order) | 12 | — | done |
-| [WI-047](WI-047-side-chats-children.md) | Side chats and the children API (backend) | 13 | 044, 046 | todo |
+| [WI-047](WI-047-side-chats-children.md) | Side chats and the children API (backend) | 13 | 044, 046 | done |
 | [WI-050](WI-050-git-follow-ups.md) | Git follow-ups | 13 | 049 | todo |
 | [WI-051](WI-051-side-chat-children-ui.md) | Side chat tab and children tab (UI) | 14 | 047 | todo |
 
