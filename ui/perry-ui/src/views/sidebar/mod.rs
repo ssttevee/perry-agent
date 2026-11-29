@@ -1,106 +1,193 @@
-//! The sidebar. `render` is the one entry point of the shell. The sidebar has its own state in
-//! `PerryApp` (`tab`, `collapsed`, `signing_in`, `confirm_remove`). Each list is in its own file:
-//! `tree`, `merged` (Active and Recent) and `servers`. WI-032 replaces them with the mailbox.
+//! The sidebar (design v2 section 4). `render` is the one entry point of the shell, and
+//! `render_overlay` draws its popovers over the window. The layout is:
+//!
+//! - the workspace switcher button (`switcher.rs`, with its popover),
+//! - the header row: search, project filter and "New session" (`header.rs`),
+//! - the mailbox: Active rows, and the Working and Settled shelves at the bottom
+//!   (`mailbox.rs`),
+//! - the Settings button.
+//!
+//! The grouping, sorting, search and filter logic is in `model::mailbox` and the rules of the
+//! groups are in `perry_client_core::mailbox_state`. This module keeps only the view state
+//! (`SidebarState`) and the commands: switch workspace, settle, unsettle and mark seen.
+//!
+//! Other items use these calls of `PerryApp`:
+//!
+//! - `settle_open_session` (`mod+shift+s`) and `new_draft` (`mod+n`),
+//! - `open_manage_servers`: the one place that opens the server settings from the switcher.
 
-mod merged;
-mod servers;
-mod tree;
+mod header;
+mod mailbox;
+mod switcher;
 
-use crate::model::merged as merged_model;
+use crate::host::host;
+use crate::model::mailbox::{
+    CurrentWorkspaceSetting, Mailbox, ProjectFilterSetting, SettledShelfOpenSetting,
+    WorkingShelfOpenSetting, WorkspaceKey, build_mailbox, next_after_settle, prune_selection,
+    resolve_workspace, store_filter, stored_filter, workspace_projects,
+};
 use crate::theme::theme;
+use crate::views::local_settings;
+use crate::views::settings::SettingsTarget;
 use crate::views::shell::PerryApp;
-use crate::widgets::{Kind, button, icon};
-use gpui::{AnyElement, Context, FontWeight, IntoElement, Pixels, Rgba, div, prelude::*, px};
-use perry_client_core::ConnectionStatus;
-use perry_protocol::SessionStatus;
+use crate::widgets::input::{Changed, Submitted};
+use crate::widgets::{TextInput, icon};
+use gpui::{
+    AnyElement, Context, Entity, FocusHandle, IntoElement, ScrollHandle, Subscription, Task,
+    Window, div, prelude::*, px,
+};
+use perry_client_core::{MailboxGroup, SessionKey, mailbox_state};
+use perry_protocol::ProjectId;
+use perry_protocol::rest::PutSessionMarks;
+use std::cell::Cell;
+use std::time::Duration;
 
-const RECENT_LIMIT: usize = 50;
+/// The height of one card row.
+const CARD_HEIGHT: f32 = 78.;
+/// The height of one slim row and of a shelf header.
+const SLIM_HEIGHT: f32 = 36.;
+const SHELF_HEADER_HEIGHT: f32 = 32.;
+/// The y position of the popover of the switcher and the filter, in the window.
+const SWITCHER_POPOVER_TOP: f32 = 44.;
+const FILTER_POPOVER_TOP: f32 = 92.;
 
-/// The list that the sidebar shows.
+/// Which popover is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Tab {
-    Tree,
-    Active,
-    Recent,
-    Servers,
+pub(crate) enum Popover {
+    Switcher,
+    ProjectFilter,
+}
+
+/// The state of the sidebar that is not in the store.
+pub(crate) struct SidebarState {
+    /// The workspace that the user chose. It is the local setting `sidebar.workspace`.
+    stored: Option<WorkspaceKey>,
+    /// The workspace that the sidebar shows. It is `stored`, or the fallback of
+    /// `resolve_workspace`.
+    current: Option<WorkspaceKey>,
+    /// The project filter of the current workspace. Empty means "All projects".
+    filter: Vec<ProjectId>,
+    popover: Option<Popover>,
+    popover_focus: FocusHandle,
+    switcher_filter: Entity<TextInput>,
+    project_search: Entity<TextInput>,
+    search: Entity<TextInput>,
+    /// The highlighted row of the search results.
+    highlight: Option<usize>,
+    working_open: bool,
+    settled_open: bool,
+    /// How many times the user pressed "Show more" on the Settled shelf.
+    settled_more: usize,
+    list_scroll: ScrollHandle,
+    /// The last render had a running session, so the clock must tick every second.
+    fast_tick: Cell<bool>,
+    /// The last "seen" write: the session and its `activity_rev`. It stops repeated writes.
+    seen_requested: Option<(SessionKey, u64)>,
+    _tick: Task<()>,
+}
+
+impl SidebarState {
+    /// Make the state. It returns the subscriptions that the app must keep.
+    pub(crate) fn new(
+        window: &mut Window,
+        cx: &mut Context<PerryApp>,
+    ) -> (Self, Vec<Subscription>) {
+        let settings = local_settings(cx);
+        let search = cx.new(|cx| TextInput::single_line("Search sessions", cx));
+        let switcher_filter = cx.new(|cx| TextInput::single_line("Filter workspaces", cx));
+        let project_search = cx.new(|cx| TextInput::single_line("Search projects", cx));
+        let subs = vec![
+            cx.subscribe(&search, |this, _, _: &Changed, cx| this.search_changed(cx)),
+            cx.subscribe_in(&search, window, |this, _, _: &Submitted, window, cx| {
+                this.open_highlighted(window, cx)
+            }),
+            cx.observe(&switcher_filter, |_, _, cx| cx.notify()),
+            cx.observe(&project_search, |_, _, cx| cx.notify()),
+        ];
+        // A clock that redraws the sidebar for the "Working" time and the relative times.
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                let fast = this
+                    .update(cx, |this, _| this.sidebar.fast_tick.get())
+                    .unwrap_or(false);
+                let wait = if fast { 1 } else { 30 };
+                cx.background_executor()
+                    .timer(Duration::from_secs(wait))
+                    .await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
+        let state = Self {
+            stored: settings.get::<CurrentWorkspaceSetting>(),
+            current: None,
+            filter: Vec::new(),
+            popover: None,
+            popover_focus: cx.focus_handle(),
+            switcher_filter,
+            project_search,
+            search,
+            highlight: None,
+            working_open: settings.get::<WorkingShelfOpenSetting>(),
+            settled_open: settings.get::<SettledShelfOpenSetting>(),
+            settled_more: 0,
+            list_scroll: ScrollHandle::new(),
+            fast_tick: Cell::new(false),
+            seen_requested: None,
+            _tick: tick,
+        };
+        (state, subs)
+    }
 }
 
 /// Render the sidebar with this width.
-pub(crate) fn render(app: &PerryApp, width: Pixels, cx: &mut Context<PerryApp>) -> AnyElement {
+pub(crate) fn render(
+    app: &PerryApp,
+    width: gpui::Pixels,
+    cx: &mut Context<PerryApp>,
+) -> AnyElement {
     app.render_sidebar(width, cx)
 }
 
-pub(super) fn status_color(status: SessionStatus, cx: &gpui::App) -> Rgba {
-    let t = theme(cx);
-    match status {
-        SessionStatus::Running => t.ok,
-        SessionStatus::WaitingUi => t.warn,
-        SessionStatus::Error => t.error,
-        SessionStatus::Idle | SessionStatus::Stopped => t.muted,
-    }
-}
-
-pub(super) fn connection_color(status: &ConnectionStatus, cx: &gpui::App) -> Rgba {
-    let t = theme(cx);
-    match status {
-        ConnectionStatus::Connected => t.ok,
-        ConnectionStatus::Connecting => t.muted,
-        ConnectionStatus::Disconnected { .. } => t.error,
-        ConnectionStatus::AuthRequired => t.warn,
-    }
+/// The popovers of the sidebar. The shell draws them over the whole window, so that a click
+/// outside closes them.
+pub(crate) fn render_overlay(app: &PerryApp, cx: &mut Context<PerryApp>) -> Option<AnyElement> {
+    app.render_popover(cx)
 }
 
 impl PerryApp {
-    pub(super) fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sidebar(&self, width: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
-        let mut row = div().flex().flex_row().gap_1().px_2().pb_2();
-        for (i, (tab, label)) in [
-            (Tab::Tree, "Tree"),
-            (Tab::Active, "Active"),
-            (Tab::Recent, "Recent"),
-            (Tab::Servers, "Servers"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let on = self.tab == tab;
-            row = row.child(
+        let no_servers = self.model.read(cx).snapshot.servers.is_empty();
+        let searching = !self.sidebar.search.read(cx).text().trim().is_empty();
+        let mut body = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(self.render_mailbox(searching, no_servers, cx));
+        if no_servers {
+            body = div().flex_1().min_h_0().flex().flex_col().child(
                 div()
-                    .id(("tab", i))
-                    .flex_1()
-                    .py_1()
+                    .p_3()
                     .flex()
-                    .justify_center()
-                    .rounded_md()
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(t.active).font_weight(FontWeight::SEMIBOLD))
-                    .hover(|d| d.bg(t.hover))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tab = tab;
-                        cx.notify();
-                    })),
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_color(t.muted).child("No server yet."))
+                    .child(
+                        crate::widgets::button(
+                            "sidebar-add-server",
+                            "Add server",
+                            crate::widgets::Kind::Primary,
+                            cx,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_add_server(window, cx)),
+                        ),
+                    ),
             );
         }
-        row.into_any_element()
-    }
-
-    pub(super) fn render_sidebar(&self, width: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx).clone();
-        let snap = self.model.read(cx).snapshot.clone();
-        let content = match self.tab {
-            Tab::Tree => self.render_tree(cx),
-            Tab::Active => {
-                let rows = merged_model::active(&snap);
-                self.render_merged(rows, "No session is running.", cx)
-            }
-            Tab::Recent => {
-                let rows = merged_model::recent(&snap, RECENT_LIMIT);
-                self.render_merged(rows, "No sessions yet.", cx)
-            }
-            Tab::Servers => self.render_servers(cx),
-        };
         div()
             .debug_selector(|| "sidebar".to_owned())
             .w(width)
@@ -111,40 +198,9 @@ impl PerryApp {
             .bg(t.sidebar)
             .border_r_1()
             .border_color(t.border)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .py_2()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(16.))
-                            .child("Perry"),
-                    )
-                    .child(
-                        button("new-session", "New session", Kind::Primary, cx).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_new_session(None, window, cx)
-                            }),
-                        ),
-                    ),
-            )
-            .child(self.render_tabs(cx))
-            .child(
-                div()
-                    .id("sidebar-scroll")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .px_1()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .children(content),
-            )
+            .child(self.render_switcher_button(cx))
+            .child(self.render_header(cx))
+            .child(body)
             .child(
                 div()
                     .flex_none()
@@ -174,4 +230,390 @@ impl PerryApp {
             )
             .into_any_element()
     }
+
+    fn render_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let popover = self.sidebar.popover?;
+        let content = match popover {
+            Popover::Switcher => self.render_switcher_popover(cx),
+            Popover::ProjectFilter => self.render_filter_popover(cx),
+        };
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .child(
+                    div()
+                        .id("sidebar-popover-away")
+                        .absolute()
+                        .size_full()
+                        .on_click(cx.listener(|this, _, _, cx| this.close_popover(cx))),
+                )
+                .child(content)
+                .into_any_element(),
+        )
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // State
+
+    /// The time now, from the host.
+    pub(super) fn now_ms(&self, cx: &gpui::App) -> i64 {
+        host(cx).now_ms()
+    }
+
+    /// The workspace that the sidebar shows.
+    pub fn current_workspace(&self) -> Option<WorkspaceKey> {
+        self.sidebar.current
+    }
+
+    /// The mailbox of the current workspace, with the project filter applied.
+    pub(super) fn current_mailbox(&self, cx: &gpui::App) -> Mailbox {
+        let Some(ws) = self.sidebar.current else {
+            return Mailbox::default();
+        };
+        let snap = &self.model.read(cx).snapshot;
+        build_mailbox(snap, ws, &self.sidebar.filter, self.now_ms(cx))
+    }
+
+    /// Update the current workspace and its filter after a change of the lists. The shell calls
+    /// it when the store changes.
+    pub(crate) fn sync_sidebar(&mut self, cx: &mut Context<Self>) {
+        let snap = &self.model.read(cx).snapshot;
+        let resolved = resolve_workspace(snap, self.sidebar.stored);
+        let changed = resolved != self.sidebar.current;
+        let mut filter = if changed {
+            resolved
+                .map(|ws| stored_filter(&local_settings(cx).get::<ProjectFilterSetting>(), ws))
+                .unwrap_or_default()
+        } else {
+            std::mem::take(&mut self.sidebar.filter)
+        };
+        if let Some(ws) = resolved {
+            let projects = workspace_projects(snap, ws);
+            // Before the projects load, keep the stored filter.
+            if !projects.is_empty() {
+                prune_selection(&mut filter, &projects);
+            }
+        }
+        self.sidebar.filter = filter;
+        if changed {
+            self.sidebar.current = resolved;
+            self.sidebar.settled_more = 0;
+        }
+    }
+
+    /// Show another workspace and keep the choice in the local settings.
+    pub(super) fn set_workspace(&mut self, key: WorkspaceKey, cx: &mut Context<Self>) {
+        local_settings(cx).set::<CurrentWorkspaceSetting>(&Some(key));
+        self.sidebar.stored = Some(key);
+        self.sidebar.popover = None;
+        self.sidebar.highlight = None;
+        self.sidebar.settled_more = 0;
+        self.sync_sidebar(cx);
+        cx.notify();
+    }
+
+    /// Show the workspace of a session that opens, so that its row is in the list.
+    pub(crate) fn follow_session(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        let ws = self
+            .model
+            .read(cx)
+            .snapshot
+            .session(key)
+            .map(|s| WorkspaceKey {
+                server: key.server,
+                workspace: s.workspace_id,
+            });
+        if let Some(ws) = ws
+            && Some(ws) != self.sidebar.current
+        {
+            self.set_workspace(ws, cx);
+        }
+    }
+
+    pub(super) fn open_popover(
+        &mut self,
+        popover: Popover,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar.popover = Some(popover);
+        match popover {
+            Popover::Switcher => self
+                .sidebar
+                .switcher_filter
+                .update(cx, |i, cx| i.set_text("", window, cx)),
+            Popover::ProjectFilter => {
+                let input = self.sidebar.project_search.clone();
+                input.update(cx, |i, cx| i.set_text("", window, cx));
+                window.focus(&input.read(cx).focus_handle.clone(), cx);
+            }
+        }
+        if popover == Popover::Switcher {
+            window.focus(&self.sidebar.popover_focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_popover(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar.popover.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Change the project filter of the current workspace and store it.
+    pub(super) fn set_filter(&mut self, filter: Vec<ProjectId>, cx: &mut Context<Self>) {
+        if let Some(ws) = self.sidebar.current {
+            let settings = local_settings(cx);
+            let mut all = settings.get::<ProjectFilterSetting>();
+            store_filter(&mut all, ws, &filter);
+            settings.set::<ProjectFilterSetting>(&all);
+        }
+        self.sidebar.filter = filter;
+        self.sidebar.settled_more = 0;
+        self.sidebar.highlight = None;
+        cx.notify();
+    }
+
+    pub(super) fn set_shelf_open(
+        &mut self,
+        group: MailboxGroup,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match group {
+            MailboxGroup::Working => {
+                self.sidebar.working_open = open;
+                local_settings(cx).set::<WorkingShelfOpenSetting>(&open);
+            }
+            MailboxGroup::Settled => {
+                self.sidebar.settled_open = open;
+                local_settings(cx).set::<SettledShelfOpenSetting>(&open);
+            }
+            MailboxGroup::Active => {}
+        }
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Commands
+
+    /// Open a new draft session. With exactly one project in the filter, the draft starts
+    /// with it (the button and `mod+n`).
+    pub fn new_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_popover(cx);
+        let project = self
+            .sidebar
+            .current
+            .zip(crate::model::mailbox::draft_project(&self.sidebar.filter))
+            .map(|(ws, p)| (ws.server, p));
+        self.open_draft(project, window, cx);
+    }
+
+    /// Open the server settings. The switcher calls this for "Manage servers…". The settings
+    /// have no Servers section yet (WI-033 adds it), so this opens the global layer of the
+    /// server of the current workspace, or of the first server.
+    pub fn open_manage_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_popover(cx);
+        let server = self
+            .sidebar
+            .current
+            .map(|w| w.server)
+            .or_else(|| self.model.read(cx).snapshot.servers.first().map(|s| s.id));
+        if let Some(server) = server {
+            self.open_settings(SettingsTarget::Global(server), None, window, cx);
+        }
+    }
+
+    /// Settle or unsettle the open session (`mod+shift+s`).
+    pub fn settle_open_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.selected else {
+            return;
+        };
+        let snap = &self.model.read(cx).snapshot;
+        let Some(session) = snap.session(key) else {
+            return;
+        };
+        let marks = snap.server(key.server).and_then(|s| s.marks.get(&key.id));
+        let state = mailbox_state(session, marks, self.now_ms(cx));
+        self.set_settled(key, state.group != MailboxGroup::Settled, window, cx);
+    }
+
+    /// Settle or unsettle a session. After a settle of the open session, the app opens the
+    /// next row of the Active group, or shows the empty state.
+    pub(super) fn set_settled(
+        &mut self,
+        key: SessionKey,
+        settled: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = if settled && self.selected == Some(key) {
+            next_after_settle(&self.current_mailbox(cx).active, key)
+        } else {
+            None
+        };
+        let was_open = self.selected == Some(key);
+        let store = self.store(cx);
+        cx.spawn_in(_window, async move |this, cx| {
+            let request = PutSessionMarks {
+                settled: Some(settled),
+                seen: None,
+            };
+            let result = store.put_session_marks(key, request).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.model.update(cx, |m, cx| m.refresh(cx));
+                match result {
+                    Ok(_) if settled && was_open && this.selected == Some(key) => match next {
+                        Some(next) => this.open_session(next, window, cx),
+                        None => this.close_session_view(cx),
+                    },
+                    Ok(_) => {}
+                    Err(e) => this.show_error(format!("Cannot change the session: {e}"), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Tell the server that the user has seen the result of the open session. It writes only
+    /// when the session has a result that the user has not seen.
+    pub(crate) fn mark_open_seen(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.selected else {
+            return;
+        };
+        let snap = &self.model.read(cx).snapshot;
+        let Some(session) = snap.session(key) else {
+            return;
+        };
+        let marks = snap.server(key.server).and_then(|s| s.marks.get(&key.id));
+        let state = mailbox_state(session, marks, self.now_ms(cx));
+        let request = (key, session.activity_rev);
+        if !state.done_unread || self.sidebar.seen_requested == Some(request) {
+            return;
+        }
+        self.sidebar.seen_requested = Some(request);
+        let store = self.store(cx);
+        cx.spawn(async move |this, cx| {
+            let put = PutSessionMarks {
+                settled: None,
+                seen: Some(true),
+            };
+            if let Err(e) = store.put_session_marks(key, put).await {
+                tracing::warn!("cannot mark the session as seen: {e}");
+                // Let a later change try again.
+                let _ = this.update(cx, |this, _| this.sidebar.seen_requested = None);
+            }
+        })
+        .detach();
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Search
+
+    fn search_changed(&mut self, cx: &mut Context<Self>) {
+        let empty = self.sidebar.search.read(cx).text().trim().is_empty();
+        self.sidebar.highlight = (!empty).then_some(0);
+        self.sidebar.settled_more = 0;
+        cx.notify();
+    }
+
+    /// The rows of the search results now.
+    pub(super) fn search_rows(&self, cx: &gpui::App) -> Vec<crate::model::mailbox::MailboxRow> {
+        let query = self.sidebar.search.read(cx).text().to_owned();
+        crate::model::mailbox::search_results(&self.current_mailbox(cx), &query)
+    }
+
+    /// Move the highlight of the search results (Up and Down).
+    pub(super) fn move_search_highlight(&mut self, down: bool, cx: &mut Context<Self>) {
+        let len = self.search_rows(cx).len();
+        self.sidebar.highlight =
+            crate::model::mailbox::move_highlight(self.sidebar.highlight, len, down);
+        if let Some(i) = self.sidebar.highlight {
+            self.sidebar.list_scroll.scroll_to_item(i);
+        }
+        cx.notify();
+    }
+
+    /// Clear the search field (Escape).
+    pub(super) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar
+            .search
+            .update(cx, |i, cx| i.set_text("", window, cx));
+        self.sidebar.highlight = None;
+        cx.notify();
+    }
+
+    /// Open the highlighted search result (Enter).
+    fn open_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.search_rows(cx);
+        let Some(row) = self.sidebar.highlight.and_then(|i| rows.get(i)) else {
+            return;
+        };
+        self.open_session(row.key, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_search_input(&self) -> Entity<TextInput> {
+        self.sidebar.search.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_sidebar_highlight(&self) -> Option<usize> {
+        self.sidebar.highlight
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_filter(&self) -> Vec<ProjectId> {
+        self.sidebar.filter.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_popover(&self) -> Option<Popover> {
+        self.sidebar.popover
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_shelves_open(&self) -> (bool, bool) {
+        (self.sidebar.working_open, self.sidebar.settled_open)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_fast_tick(&self) -> bool {
+        self.sidebar.fast_tick.get()
+    }
 }
+
+/// The shared look of a sidebar icon button (28 px).
+fn icon_button(id: &'static str, t: &crate::theme::Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .size(px(28.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .cursor_pointer()
+        .text_color(t.secondary)
+        .hover(|d| d.bg(t.hover))
+}
+
+/// The badge with the initial of a project.
+fn badge(initial: char, dim: bool, t: &crate::theme::Theme) -> gpui::Div {
+    div()
+        .size(px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .bg(t.active)
+        .text_size(px(10.))
+        .text_color(if dim { t.muted } else { t.secondary })
+        .opacity(if dim { 0.7 } else { 1. })
+        .child(initial.to_string())
+}
+
+#[cfg(test)]
+mod tests;

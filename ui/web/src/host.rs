@@ -66,6 +66,10 @@ impl perry_ui::Host for WebHost {
         futures::future::pending().boxed_local()
     }
 
+    fn now_ms(&self) -> i64 {
+        js_sys_now() as i64
+    }
+
     fn open_url(&self, url: &str) {
         if let Some(window) = web_sys::window() {
             let _ = window.open_with_url_and_target(url, "_blank");

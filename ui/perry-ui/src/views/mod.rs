@@ -25,7 +25,17 @@ use store_model::StoreModel;
 
 pub use crate::host::local_settings;
 
-actions!(perry, [Quit, ToggleRightPanel, OpenSettings, CloseSettings]);
+actions!(
+    perry,
+    [
+        Quit,
+        ToggleRightPanel,
+        OpenSettings,
+        CloseSettings,
+        NewSession,
+        SettleSession
+    ]
+);
 
 fn load_fonts(cx: &App) -> bool {
     let fonts = [
@@ -88,6 +98,15 @@ pub(crate) fn bind_keys(cx: &mut App) {
             cx,
         ),
         KeyBinding::load("secondary-,", Box::new(OpenSettings), None, false, None, cx),
+        KeyBinding::load("secondary-n", Box::new(NewSession), None, false, None, cx),
+        KeyBinding::load(
+            "secondary-shift-s",
+            Box::new(SettleSession),
+            None,
+            false,
+            None,
+            cx,
+        ),
         KeyBinding::load(
             "escape",
             Box::new(CloseSettings),

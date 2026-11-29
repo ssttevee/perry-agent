@@ -1,21 +1,19 @@
 //! The root view: sidebar (tree, merged views, servers), the session pane and the dialogs.
 
 use crate::host::host;
-use crate::model::forms::project_choices;
 use crate::model::panel::{PanelLayout, PanelModel, PanelOpenSetting};
 use crate::model::snapshot::session_title;
-use crate::model::tree::NodeId;
 use crate::theme::theme;
 use crate::views::dialogs::{
-    AddServerDialog, ConfirmDialog, DialogEvent, ModelDialog, NewSessionDialog, RenameDialog,
+    AddServerDialog, ConfirmDialog, DialogEvent, ModelDialog, RenameDialog,
 };
 use crate::views::panel::PanelUi;
 use crate::views::router::MainView;
 use crate::views::session::{PaneEvent, SessionPane};
 use crate::views::settings::{Section, SettingsEvent, SettingsPane, SettingsTarget};
-use crate::views::sidebar::{self, Tab};
+use crate::views::sidebar;
 use crate::views::store_model::{ModelEvent, StoreModel};
-use crate::views::{CloseSettings, OpenSettings, ToggleRightPanel};
+use crate::views::{CloseSettings, NewSession, OpenSettings, SettleSession, ToggleRightPanel};
 use crate::widgets::{Kind, button, icon};
 use gpui::{
     AnyElement, AnyView, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -50,8 +48,7 @@ enum Notice {
 
 pub struct PerryApp {
     pub(super) model: Entity<StoreModel>,
-    pub(super) tab: Tab,
-    pub(super) collapsed: HashSet<NodeId>,
+    pub(super) sidebar: sidebar::SidebarState,
     pub(super) selected: Option<SessionKey>,
     pane: Option<(Entity<SessionPane>, Subscription)>,
     settings: Option<(Entity<SettingsPane>, Subscription)>,
@@ -71,7 +68,6 @@ pub struct PerryApp {
     modal: Option<ModalState>,
     notice: Option<Notice>,
     pub(super) signing_in: HashSet<ServerId>,
-    pub(super) confirm_remove: Option<ServerId>,
     /// The sidebar panel is open. It matters only in the narrow layout.
     pub(super) sidebar_open: bool,
     _subscriptions: Vec<Subscription>,
@@ -109,6 +105,8 @@ impl PerryApp {
                         this.pending_nav = None;
                     }
                     this.close_settings_if_gone(cx);
+                    this.sync_sidebar(cx);
+                    this.mark_open_seen(cx);
                 }
                 cx.notify();
             },
@@ -125,11 +123,12 @@ impl PerryApp {
         let panel_ui = PanelUi::from_settings(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let has_servers = !model.read(cx).snapshot.servers.is_empty();
-        Self {
+        let (sidebar_state, sidebar_subs) = sidebar::SidebarState::new(window, cx);
+        let mut subscriptions = vec![sub, appearance];
+        subscriptions.extend(sidebar_subs);
+        let mut app = Self {
             model,
-            tab: if has_servers { Tab::Tree } else { Tab::Servers },
-            collapsed: HashSet::new(),
+            sidebar: sidebar_state,
             selected: None,
             pane: None,
             settings: None,
@@ -144,10 +143,11 @@ impl PerryApp {
             modal: None,
             notice: None,
             signing_in: HashSet::new(),
-            confirm_remove: None,
             sidebar_open: false,
-            _subscriptions: vec![sub, appearance],
-        }
+            _subscriptions: subscriptions,
+        };
+        app.sync_sidebar(cx);
+        app
     }
 
     #[cfg(test)]
@@ -470,6 +470,8 @@ impl PerryApp {
             );
         self.pane = Some((pane, sub));
         self.selected = Some(key);
+        self.follow_session(key, cx);
+        self.mark_open_seen(cx);
         cx.notify();
     }
 
@@ -511,7 +513,6 @@ impl PerryApp {
                 }
             }
             DialogEvent::ServerAdded(id) => {
-                self.tab = Tab::Servers;
                 self.start_sign_in(*id, cx);
             }
             DialogEvent::SessionCreated(key) => {
@@ -526,33 +527,6 @@ impl PerryApp {
     pub(super) fn open_add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store(cx);
         let dialog = cx.new(|cx| AddServerDialog::new(store, window, cx));
-        self.show_dialog(dialog, window, cx);
-    }
-
-    pub(super) fn open_new_session(
-        &mut self,
-        project: Option<(ServerId, ProjectId)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let store = self.store(cx);
-        let choices = project_choices(&self.model.read(cx).snapshot);
-        let selected = project
-            .and_then(|(s, p)| {
-                choices
-                    .iter()
-                    .position(|c| c.server == s && c.project.id == p)
-            })
-            .or_else(|| {
-                // The project of the open session, if any.
-                let key = self.selected?;
-                let session = self.model.read(cx).snapshot.session(key)?.clone();
-                choices
-                    .iter()
-                    .position(|c| c.server == key.server && c.project.id == session.project_id)
-            })
-            .unwrap_or(0);
-        let dialog = cx.new(|cx| NewSessionDialog::new(store, choices, selected, window, cx));
         self.show_dialog(dialog, window, cx);
     }
 
@@ -595,21 +569,19 @@ impl PerryApp {
         cx.notify();
     }
 
-    pub(super) fn remove_server(&mut self, server: ServerId, cx: &mut Context<Self>) {
-        self.confirm_remove = None;
-        let store = self.store(cx);
-        cx.spawn(async move |this, cx| {
-            let result = store.remove_server(server).await;
-            let _ = this.update(cx, |this, cx| {
-                if let Err(e) = result {
-                    this.notice = Some(Notice::Error(format!("Cannot remove the server: {e}")));
-                }
-                this.model.update(cx, |m, cx| m.refresh(cx));
-                cx.notify();
-            });
-        })
-        .detach();
+    /// Show an error in the notice bar.
+    pub(super) fn show_error(&mut self, text: String, cx: &mut Context<Self>) {
+        self.notice = Some(Notice::Error(text));
         cx.notify();
+    }
+
+    /// Close the session view and show the empty state. The panes close with their sessions.
+    pub(super) fn close_session_view(&mut self, cx: &mut Context<Self>) {
+        if self.settings.is_none() && self.draft.is_none() {
+            self.pane = None;
+            self.selected = None;
+            cx.notify();
+        }
     }
 
     pub(super) fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -849,6 +821,10 @@ impl Render for PerryApp {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_default_settings(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_draft(window, cx)))
+            .on_action(cx.listener(|this, _: &SettleSession, window, cx| {
+                this.settle_open_session(window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &CloseSettings, window, cx| this.close_settings(window, cx)),
             )
@@ -966,6 +942,7 @@ impl Render for PerryApp {
                         ),
                 )
             })
+            .children(sidebar::render_overlay(self, cx))
             .children(self.modal.as_ref().map(|m| m.view.clone()))
     }
 }

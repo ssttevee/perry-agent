@@ -1,5 +1,5 @@
 //! An end-to-end test without a window. Two fixture servers, the real client store and the
-//! view model of `perry-ui`. It checks what the views show: the tree, the merged lists, the
+//! view model of `perry-ui`. It checks what the views show: the mailbox of each workspace, the
 //! transcript of a streaming session, a UI request, abort and the session commands.
 
 use perry_client_core::auth::BrowserOpener;
@@ -11,13 +11,34 @@ use perry_fixture::FixtureServer;
 use perry_protocol::rest::CreateSessionRequest;
 use perry_protocol::{PromptBehavior, SessionMode, SessionStatus};
 use perry_ui::model::dialog::{self, DialogKind};
-use perry_ui::model::merged;
+use perry_ui::model::mailbox::{MailboxRow, RowStatus, WorkspaceKey, build_mailbox, row_status};
 use perry_ui::model::snapshot::Snapshot;
 use perry_ui::model::transcript::{Row, ToolState, Transcript};
-use perry_ui::model::tree::{NodeId, build_tree};
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// The rows of the mailboxes of all workspaces of all servers.
+fn all_rows(snap: &Snapshot) -> Vec<MailboxRow> {
+    let mut out = Vec::new();
+    for server in &snap.servers {
+        for ws in &server.workspaces {
+            let key = WorkspaceKey {
+                server: server.id,
+                workspace: ws.id,
+            };
+            let mb = build_mailbox(snap, key, &[], now_ms());
+            out.extend(mb.active.into_iter().chain(mb.working).chain(mb.settled));
+        }
+    }
+    out
+}
 
 /// A "browser" that follows the login URL. The fixture redirects it to the loopback URL.
 struct FollowLogin;
@@ -85,22 +106,16 @@ async fn two_servers_one_sidebar_and_a_full_session_flow() {
     let a = connect(&store, "Server A", &fa).await;
     let b = connect(&store, "Server B", &fb).await;
 
-    // The sidebar tree and the merged views show both servers. The same session IDs on both
-    // servers stay apart.
+    // The mailboxes of the workspaces of both servers hold all sessions. The same session IDs
+    // on both servers stay apart.
     let snap = Snapshot::read(&store);
-    let tree = build_tree(&snap, &HashSet::new(), false);
-    assert_eq!(tree.iter().filter(|r| r.depth == 0).count(), 2);
-    assert_eq!(tree.iter().filter(|r| r.status.is_some()).count(), 6);
-    let recent = merged::recent(&snap, 50);
-    assert_eq!(recent.len(), 6);
-    assert!(recent.iter().any(|r| r.key == key(a, 10)));
-    assert!(recent.iter().any(|r| r.key == key(b, 10)));
-    let server_roots: Vec<_> = tree
-        .iter()
-        .filter(|r| matches!(r.node, NodeId::Server(_)))
-        .map(|r| r.label.clone())
-        .collect();
-    assert_eq!(server_roots, ["Server A", "Server B"]);
+    assert_eq!(snap.servers.len(), 2);
+    let all = all_rows(&snap);
+    assert_eq!(all.len(), 6);
+    assert!(all.iter().any(|r| r.key == key(a, 10)));
+    assert!(all.iter().any(|r| r.key == key(b, 10)));
+    let names: Vec<_> = snap.servers.iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names, ["Server A", "Server B"]);
 
     // Open a stored session: user message, then an assistant message with a code block.
     let k = key(a, 10);
@@ -133,9 +148,13 @@ async fn two_servers_one_sidebar_and_a_full_session_flow() {
     let d = dialog::current(&store.ui_requests(k)).unwrap();
     assert!(matches!(d.kind, DialogKind::Confirm { .. }));
     assert_eq!(d.title, "Run the build?");
-    let active = merged::active(&Snapshot::read(&store));
-    assert_eq!(active.len(), 1);
-    assert_eq!(active[0].key, k);
+    let waiting: Vec<_> = all_rows(&Snapshot::read(&store))
+        .into_iter()
+        .filter(|r| r.status == SessionStatus::WaitingUi)
+        .collect();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].key, k);
+    assert_eq!(row_status(&waiting[0], now_ms()), RowStatus::NeedsInput);
     // The tool call finished before the question.
     let t = transcript(&store, k);
     assert!(t.rows.iter().any(|r| matches!(r,
@@ -201,12 +220,8 @@ async fn two_servers_one_sidebar_and_a_full_session_flow() {
     assert_eq!(s.model.as_deref(), Some("other-model"));
     store.archive_session(kb, true).await.unwrap();
     let snap = Snapshot::read(&store);
-    assert!(
-        !build_tree(&snap, &HashSet::new(), false)
-            .iter()
-            .any(|r| r.node == NodeId::Session(kb))
-    );
-    assert_eq!(merged::recent(&snap, 50).len(), 5);
+    assert!(!all_rows(&snap).iter().any(|r| r.key == kb));
+    assert_eq!(all_rows(&snap).len(), 5);
 
     // A new worktree session with a first prompt.
     let projects = store.projects(a);
