@@ -957,3 +957,75 @@ fn old_messages_without_epoch_still_parse() {
         serde_json::from_value(json!({"entries": [], "cursor": null})).unwrap();
     assert_eq!((e.epoch, e.last_seq), (None, None));
 }
+
+#[test]
+fn files_runner_messages() {
+    check(
+        ServerToRunner::Fs {
+            id: RequestId(3),
+            cwd: "/ws/projects/app".to_owned(),
+            op: FsOp::List {
+                path: "src".to_owned(),
+            },
+        },
+        json!({"type": "fs", "id": 3, "cwd": "/ws/projects/app", "op": {"op": "list", "path": "src"}}),
+    );
+    check(FsOp::Changes, json!({"op": "changes"}));
+    check(
+        FsOp::Diff {
+            path: "a.rs".to_owned(),
+        },
+        json!({"op": "diff", "path": "a.rs"}),
+    );
+    check(
+        RunnerToServer::FsResult {
+            id: RequestId(3),
+            result: FsResult::List {
+                items: vec![FileEntry {
+                    name: "main.rs".to_owned(),
+                    kind: FileKind::File,
+                    size: 10,
+                }],
+                truncated: false,
+            },
+        },
+        json!({"type": "fs_result", "id": 3, "result": {"op": "list", "truncated": false,
+            "items": [{"name": "main.rs", "kind": "file", "size": 10}]}}),
+    );
+    check(
+        FsResult::Changes {
+            items: vec![FileChange {
+                path: "b.rs".to_owned(),
+                status: ChangeStatus::Renamed,
+                old_path: Some("a.rs".to_owned()),
+                additions: Some(1),
+                deletions: Some(2),
+                binary: false,
+            }],
+        },
+        json!({"op": "changes", "items": [{"path": "b.rs", "status": "renamed", "old_path": "a.rs",
+            "additions": 1, "deletions": 2, "binary": false}]}),
+    );
+}
+
+#[test]
+fn files_rest_bodies() {
+    check(
+        FileContent {
+            path: "a.bin".to_owned(),
+            size: 4,
+            binary: true,
+            too_large: false,
+            text: None,
+        },
+        json!({"path": "a.bin", "size": 4, "binary": true, "too_large": false}),
+    );
+    check(
+        FileDiff {
+            path: "a".to_owned(),
+            diff: "x".to_owned(),
+            truncated: true,
+        },
+        json!({"path": "a", "diff": "x", "truncated": true}),
+    );
+}
