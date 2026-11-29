@@ -71,6 +71,7 @@ impl Db {
         let flag = |v: Option<bool>| v.map(i64::from);
         let marks = sqlx::query_as(
             "UPDATE session_marks SET
+                version = version + 1,
                 settled_rev = CASE ?1 WHEN 1 THEN
                     (SELECT activity_rev FROM sessions WHERE id = ?5)
                     WHEN 0 THEN NULL ELSE settled_rev END,

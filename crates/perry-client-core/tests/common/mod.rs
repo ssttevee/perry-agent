@@ -235,6 +235,13 @@ impl Fake {
         });
     }
 
+    /// Forget the marks of a session (the list of the server does not have them).
+    pub fn remove_marks(&self, session: &str) {
+        self.with(|s| {
+            s.marks.remove(session);
+        });
+    }
+
     pub fn marks_puts(&self) -> Vec<(String, perry_protocol::rest::PutSessionMarks)> {
         self.with(|s| s.marks_puts.clone())
     }
@@ -474,6 +481,8 @@ async fn put_marks(
         Some(false) => marks["seen_rev"] = Value::Null,
         None => {}
     }
+    let version = marks["version"].as_u64().unwrap_or(0) + 1;
+    marks["version"] = json!(version);
     let out = marks.clone();
     st.marks_puts.push((s, req));
     axum::Json(out).into_response()

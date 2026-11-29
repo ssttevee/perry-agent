@@ -739,6 +739,7 @@ mod tests {
             settled_at: None,
             unsettled_at: None,
             seen_rev: None,
+            version: 0,
         };
         cache
             .replace_session_marks(a.id, workspace(1).id, &[marks(20, 1)])

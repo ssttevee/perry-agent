@@ -148,3 +148,62 @@ async fn the_marks_of_a_removed_session_are_dropped_on_a_reload() {
     })
     .await;
 }
+
+fn versioned(n: u64, settled: Option<u64>, version: u64) -> SessionMarks {
+    let mut m = marks_json(n, settled, None);
+    m["version"] = json!(version);
+    serde_json::from_value(m).unwrap()
+}
+
+#[tokio::test]
+async fn an_older_version_never_overwrites_newer_marks() {
+    let fake =
+        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
+    let mut m = marks_json(10, Some(0), None);
+    m["version"] = json!(1);
+    fake.set_marks(&id(10), m);
+    let (store, cache, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("marks", || store.session_marks(server).len() == 1).await;
+    let key = SessionKey::new(server, sid(10));
+
+    // An event with version 3, then a late event with version 2 (older): the first stays.
+    fake.send(ServerMsg::SessionMarks {
+        marks: versioned(10, Some(5), 3),
+    });
+    wait_until("v3", || store.marks_of(key).is_some_and(|m| m.version == 3)).await;
+    fake.send(ServerMsg::SessionMarks {
+        marks: versioned(10, Some(1), 2),
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(store.marks_of(key).unwrap().settled_rev, Some(5));
+    assert_eq!(cache.load(server).unwrap().session_marks[0].version, 3);
+
+    // A reload with an older list (version 1) does not overwrite them either.
+    let connections = fake.total_connections();
+    fake.kick();
+    wait_until("reconnect", || fake.total_connections() > connections).await;
+    wait_connected(&store, server).await;
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert_eq!(store.marks_of(key).unwrap().settled_rev, Some(5));
+
+    // A list without the row (it was made before the row came) does not remove it.
+    fake.remove_marks(&id(10));
+    let connections = fake.total_connections();
+    fake.kick();
+    wait_until("reconnect 2", || fake.total_connections() > connections).await;
+    wait_connected(&store, server).await;
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert_eq!(store.marks_of(key).unwrap().version, 3);
+
+    // A newer version wins, and an equal one is the same state (the last one is kept).
+    fake.send(ServerMsg::SessionMarks {
+        marks: versioned(10, Some(7), 4),
+    });
+    wait_until("v4", || {
+        store
+            .marks_of(key)
+            .is_some_and(|m| m.settled_rev == Some(7))
+    })
+    .await;
+}

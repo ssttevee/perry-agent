@@ -221,6 +221,14 @@ pub struct SessionMarks {
     /// The `activity_rev` that the user has seen. `None` when the user has seen nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen_rev: Option<u64>,
+    /// Counter that the server raises at each change of these marks. A client ignores a value
+    /// with a lower `version` than the one that it has. 0 when missing.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub version: u64,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

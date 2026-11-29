@@ -355,17 +355,17 @@ impl Inner {
         self.notify(Change::Sessions(server));
     }
 
-    /// Replace the marks of one workspace (after a load).
+    /// Apply the marks of one workspace after a load.
+    ///
+    /// Marks never go away on the server, so a row that the store has and the list does not
+    /// have came after the list was made: keep it. A row that the store holds with a higher
+    /// `version` is newer than the list row: keep it. Equal `version`: the list wins.
     pub fn set_session_marks(
         &self,
         server: ServerId,
         workspace: WorkspaceId,
         items: Vec<SessionMarks>,
     ) {
-        warn_cache(
-            "session marks",
-            self.cache.replace_session_marks(server, workspace, &items),
-        );
         self.with(server, |s| {
             let in_workspace: std::collections::HashSet<SessionId> = s
                 .sessions
@@ -373,31 +373,61 @@ impl Inner {
                 .filter(|x| x.workspace_id == workspace)
                 .map(|x| x.id)
                 .collect();
-            s.session_marks.retain(|id, _| !in_workspace.contains(id));
-            s.session_marks
-                .extend(items.into_iter().map(|m| (m.session_id, m)));
+            for item in items {
+                match s.session_marks.get(&item.session_id) {
+                    Some(old) if old.version > item.version => {}
+                    _ => {
+                        s.session_marks.insert(item.session_id, item);
+                    }
+                }
+            }
+            let merged: Vec<SessionMarks> = s
+                .session_marks
+                .values()
+                .filter(|m| in_workspace.contains(&m.session_id))
+                .cloned()
+                .collect();
+            warn_cache(
+                "session marks",
+                self.cache.replace_session_marks(server, workspace, &merged),
+            );
         });
         self.notify(Change::SessionMarks(server));
     }
 
     /// Apply the marks of one session (a command answer or a `session_marks` event). The
-    /// marks of a session that this store does not know are dropped.
+    /// marks of a session that this store does not know are dropped, and so are marks with a
+    /// lower `version` than the stored ones (an equal `version` is the same state).
     pub fn upsert_session_marks(&self, server: ServerId, item: SessionMarks) {
-        let workspace = self
+        let accepted = self
             .with(server, |s| {
-                s.sessions
+                let Some(workspace) = s
+                    .sessions
                     .iter()
                     .find(|x| x.id == item.session_id)
                     .map(|x| x.workspace_id)
+                else {
+                    return false;
+                };
+                if s.session_marks
+                    .get(&item.session_id)
+                    .is_some_and(|old| old.version > item.version)
+                {
+                    return false;
+                }
+                // The cache write stays inside the lock, so an older value cannot follow a
+                // newer one into the cache.
+                warn_cache(
+                    "session marks",
+                    self.cache.upsert_session_marks(server, workspace, &item),
+                );
+                s.session_marks.insert(item.session_id, item);
+                true
             })
-            .flatten();
-        let Some(workspace) = workspace else { return };
-        warn_cache(
-            "session marks",
-            self.cache.upsert_session_marks(server, workspace, &item),
-        );
-        self.with(server, |s| s.session_marks.insert(item.session_id, item));
-        self.notify(Change::SessionMarks(server));
+            .unwrap_or(false);
+        if accepted {
+            self.notify(Change::SessionMarks(server));
+        }
     }
 
     /// Apply a session from an answer, an event, a list or the cache.

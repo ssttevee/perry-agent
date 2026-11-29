@@ -210,6 +210,8 @@ pub struct SessionMarks {
     pub settled_at: Option<String>,
     pub unsettled_at: Option<String>,
     pub seen_rev: Option<i64>,
+    /// Counter that each change of the row raises.
+    pub version: i64,
 }
 
 /// Input to create a delegate session ([`Db::create_delegate_session`]). The session gets

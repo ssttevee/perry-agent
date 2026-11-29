@@ -152,6 +152,7 @@ pub fn session_marks(row: &d::SessionMarks) -> ApiResult<p::SessionMarks> {
         settled_at: row.settled_at.clone(),
         unsettled_at: row.unsettled_at.clone(),
         seen_rev: row.seen_rev.map(|v| v.max(0) as u64),
+        version: row.version.max(0) as u64,
     })
 }
 

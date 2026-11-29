@@ -374,10 +374,11 @@ fn server_msg_all_variants() {
                 settled_at: Some("2026-11-28T10:02:00Z".into()),
                 unsettled_at: None,
                 seen_rev: None,
+                version: 4,
             },
         },
         json!({"type": "session_marks", "marks": {"session_id": SESSION, "settled_rev": 2,
-               "settled_at": "2026-11-28T10:02:00Z"}}),
+               "settled_at": "2026-11-28T10:02:00Z", "version": 4}}),
     );
     check(
         ServerMsg::ResyncResult {

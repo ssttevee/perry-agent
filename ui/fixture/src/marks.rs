@@ -137,6 +137,8 @@ async fn put_marks(
             }
             None => {}
         }
+        let version = marks["version"].as_u64().unwrap_or(0) + 1;
+        marks["version"] = json!(version);
         marks.clone()
     };
     if let Ok(parsed) = serde_json::from_value(marks.clone()) {
