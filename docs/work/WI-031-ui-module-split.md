@@ -1,10 +1,10 @@
 # WI-031: UI module split and interfaces (no visible change)
 
-- Status: todo
+- Status: in-progress
 - Wave: 8
 - Depends on: —
 - Path: `ui/perry-ui`, `ui/desktop`, `ui/web`
-- Branch:
+- Branch: ssttevee/ui-module-split
 
 ## Goal
 
