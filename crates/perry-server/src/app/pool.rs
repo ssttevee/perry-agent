@@ -1615,6 +1615,17 @@ impl RunnerClient for RunnerPool {
             .map_err(map_err)
     }
 
+    async fn pi_schemas(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<perry_protocol::runner::PiSchemas, RunnerError> {
+        self.client(workspace)
+            .await?
+            .pi_schemas()
+            .await
+            .map_err(map_err)
+    }
+
     async fn write_layers(
         &self,
         workspace: WorkspaceId,

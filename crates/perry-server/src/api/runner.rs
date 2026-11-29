@@ -282,6 +282,18 @@ pub trait RunnerClient: Send + Sync + 'static {
         ))
     }
 
+    /// Read the JSON Schema files of the pi package in the runner (WI-057). The runner reads
+    /// files only. A runner that is too old answers `Rejected` with the code `unsupported`.
+    /// The default body fails, so an adapter without this method still builds.
+    async fn pi_schemas(
+        &self,
+        _workspace: WorkspaceId,
+    ) -> Result<perry_protocol::runner::PiSchemas, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot read the pi schemas".to_owned(),
+        ))
+    }
+
     /// Write config layer files to the runner of the workspace. The runner builds the agent
     /// dir again (design section 10). A file with `content: None` is deleted.
     async fn write_layers(
