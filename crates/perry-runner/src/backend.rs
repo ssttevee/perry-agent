@@ -34,6 +34,12 @@ pub struct SessionConfig {
     pub session_dir: PathBuf,
     /// Session file to resume. `None` starts a new session.
     pub session_file: Option<PathBuf>,
+    /// The pi session id for a new session (`--session-id`). Ignored when `session_file` is
+    /// set. Pi finds the session of this id in `session_dir`, or makes it.
+    pub session_id: Option<String>,
+    /// Fork this session file into the new session (`--fork`). Needs `session_id`. Ignored
+    /// when `session_file` is set, because pi does not allow `--fork` with `--session`.
+    pub fork_from: Option<PathBuf>,
     /// Model id for `--model`.
     pub model: Option<String>,
     /// Start without a session file (`--no-session`). The backend ignores `session_dir` and

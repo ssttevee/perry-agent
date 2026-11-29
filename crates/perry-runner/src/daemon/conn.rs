@@ -235,6 +235,16 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
     writer.abort();
 }
 
+/// The values of a `start_session` request, without the ids.
+struct StartParams {
+    cwd: String,
+    pi_session_file: Option<String>,
+    model: Option<String>,
+    env: std::collections::BTreeMap<String, String>,
+    delegate: bool,
+    fork_from: Option<String>,
+}
+
 fn session_of(msg: &ServerToRunner) -> Option<SessionId> {
     match msg {
         ServerToRunner::StartSession { session_id, .. }
@@ -529,10 +539,17 @@ impl Core {
                 model,
                 env,
                 delegate,
+                fork_from,
             } => {
-                let r = self
-                    .start_session(id, session_id, cwd, pi_session_file, model, env, delegate)
-                    .await;
+                let params = StartParams {
+                    cwd,
+                    pi_session_file,
+                    model,
+                    env,
+                    delegate,
+                    fork_from,
+                };
+                let r = self.start_session(id, session_id, params).await;
                 self.reply(id, r).await;
             }
             ServerToRunner::StopSession { id, session_id } => {
@@ -652,12 +669,16 @@ impl Core {
         &self,
         id: RequestId,
         session_id: SessionId,
-        cwd: String,
-        pi_session_file: Option<String>,
-        model: Option<String>,
-        env: std::collections::BTreeMap<String, String>,
-        delegate: bool,
+        params: StartParams,
     ) -> Result<RunnerToServer, OpError> {
+        let StartParams {
+            cwd,
+            pi_session_file,
+            model,
+            env,
+            delegate,
+            fork_from,
+        } = params;
         let key = session_id.to_string();
         let config = &self.state.config;
         let mut session_env = std::collections::BTreeMap::new();
@@ -666,11 +687,40 @@ impl Core {
             config.agent_dir().display().to_string(),
         );
         session_env.extend(env);
+        let session_dir = config.session_dir();
+        let mut session_file = pi_session_file.map(PathBuf::from);
+        let mut pi_id = None;
+        let mut fork_source = None;
+        if session_file.is_none()
+            && let Some(parent_file) = fork_from
+        {
+            // A side chat (design-v3 section 5). The pi session id is the Perry session id,
+            // so a retry finds the file that an earlier start made, and never forks twice.
+            let parent_file = PathBuf::from(parent_file);
+            if !parent_file.starts_with(&session_dir) {
+                return Err(OpError::new(
+                    "invalid_input",
+                    "fork_from is not in the session directory",
+                ));
+            }
+            pi_id = Some(key.clone());
+            session_file = crate::pi::find_session_file(&session_dir, &key).await?;
+            if session_file.is_none() {
+                if tokio::fs::try_exists(&parent_file).await.unwrap_or(false) {
+                    fork_source = Some(parent_file);
+                } else {
+                    // The parent has no content yet: the side chat starts empty.
+                    tracing::info!(session = %key, "fork_from has no file, starting empty");
+                }
+            }
+        }
         let session_config = SessionConfig {
             cwd: PathBuf::from(cwd),
             env: session_env,
-            session_dir: config.session_dir(),
-            session_file: pi_session_file.map(PathBuf::from),
+            session_dir,
+            session_file,
+            session_id: pi_id,
+            fork_from: fork_source,
             model,
             no_session: false,
             // The delegate values win over `env`: the server cannot set the token.

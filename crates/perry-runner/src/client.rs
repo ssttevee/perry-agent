@@ -213,6 +213,9 @@ pub struct StartSession {
     pub env: BTreeMap<String, String>,
     /// The session is a delegate (the pi process has no `delegate` tool).
     pub delegate: bool,
+    /// Fork the new session from this pi session file (a side chat). See
+    /// `ServerToRunner::StartSession::fork_from`.
+    pub fork_from: Option<String>,
 }
 
 /// The answer to `start_session`: the data for the `sessions` index.
@@ -482,6 +485,7 @@ impl RunnerClient {
             model,
             env,
             delegate,
+            fork_from,
             ..
         } = params;
         let resp = self
@@ -494,6 +498,7 @@ impl RunnerClient {
                     model,
                     env,
                     delegate,
+                    fork_from,
                 },
                 self.config.request_timeout,
                 None,

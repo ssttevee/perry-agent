@@ -72,6 +72,11 @@ impl PiBackend {
             builder = builder.session_dir(&config.session_dir);
             if let Some(file) = &config.session_file {
                 builder = builder.session(file.to_string_lossy().into_owned());
+            } else if let Some(id) = &config.session_id {
+                builder = builder.session_id(id.clone());
+                if let Some(source) = &config.fork_from {
+                    builder = builder.fork(source.to_string_lossy().into_owned());
+                }
             }
         }
         if let Some(model) = &config.model {
@@ -386,5 +391,49 @@ async fn read_stderr(stderr: tokio::process::ChildStderr, tail: StderrTail) {
             tail.pop_front();
         }
         tail.push_back(text);
+    }
+}
+
+/// Find the pi session file of a pi session id in a session directory. Pi names the files
+/// `<timestamp>_<id>.jsonl`. Returns `None` when there is no such file. More than one file
+/// is an error, because the runner cannot know which one is right.
+pub async fn find_session_file(dir: &std::path::Path, id: &str) -> Result<Option<PathBuf>> {
+    let suffix = format!("_{id}.jsonl");
+    let mut found: Option<PathBuf> = None;
+    let mut entries = match tokio::fs::read_dir(dir).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    while let Some(entry) = entries.next_entry().await? {
+        if !entry.file_name().to_string_lossy().ends_with(&suffix) {
+            continue;
+        }
+        if found.replace(entry.path()).is_some() {
+            return Err(Error::InvalidCommand(format!(
+                "more than one session file for the pi session id `{id}`"
+            )));
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn finds_the_file_of_an_id_and_only_that_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(find_session_file(dir.path(), "a").await.unwrap(), None);
+        std::fs::write(dir.path().join("2026_a.jsonl"), "").unwrap();
+        std::fs::write(dir.path().join("2026_ba.jsonl"), "").unwrap();
+        std::fs::write(dir.path().join("2026_a.jsonl.tmp"), "").unwrap();
+        let found = find_session_file(dir.path(), "a").await.unwrap();
+        assert_eq!(found, Some(dir.path().join("2026_a.jsonl")));
+        std::fs::write(dir.path().join("2027_a.jsonl"), "").unwrap();
+        assert!(find_session_file(dir.path(), "a").await.is_err());
+        let missing = dir.path().join("none");
+        assert_eq!(find_session_file(&missing, "a").await.unwrap(), None);
     }
 }
