@@ -127,15 +127,27 @@ fn errno_error(e: Errno) -> OpError {
     io_error(&std::io::Error::from(e))
 }
 
-/// Open the root directory.
+/// Open the root directory, one component at a time from `/` with `O_NOFOLLOW`. The root is
+/// canonical, so it has no symlink. If an agent swaps a part of it for a symlink after the
+/// check, the open fails and the walk never starts outside.
 fn open_root(root: &Path) -> Result<OwnedFd, OpError> {
-    openat(
-        CWD,
-        root,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(errno_error)
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut fd = openat(CWD, "/", dir_flags, Mode::empty()).map_err(errno_error)?;
+    for component in root.components() {
+        match component {
+            Component::RootDir => {}
+            Component::Normal(name) => {
+                fd = openat(&fd, name, dir_flags | OFlags::NOFOLLOW, Mode::empty()).map_err(
+                    |e| match e {
+                        Errno::LOOP | Errno::NOTDIR => outside(),
+                        e => errno_error(e),
+                    },
+                )?;
+            }
+            _ => return Err(outside()),
+        }
+    }
+    Ok(fd)
 }
 
 /// Walk `rel` below the open directory `root_fd` (the directory `root_path`).
@@ -981,5 +993,20 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         swapper.join().unwrap();
         assert!(inside > 0, "no read worked ({errors} errors)");
+    }
+
+    #[test]
+    fn a_root_whose_ancestor_became_a_link_is_not_opened() {
+        let ws = tempfile::tempdir().unwrap();
+        let base = ws.path().canonicalize().unwrap();
+        write(&base, "a/b/f.txt", b"inside");
+        write(&base, "other/b/f.txt", b"SECRET");
+        let root = base.join("a/b");
+        assert!(read(&root, Path::new("f.txt")).is_ok());
+        // The agent swaps the ancestor `a` for a link after the runner checked the root.
+        std::fs::rename(base.join("a"), base.join("a.old")).unwrap();
+        symlink(base.join("other"), base.join("a")).unwrap();
+        let err = read(&root, Path::new("f.txt")).expect_err("the root must not open");
+        assert_eq!(err.code, "invalid_path");
     }
 }
