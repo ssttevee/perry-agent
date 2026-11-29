@@ -104,6 +104,14 @@ pub struct ParityView {
     /// so that it does not start a live row that never ends.
     #[serde(default)]
     pub bash_done_id: Option<String>,
+    /// The last user bash command ended, and no new one started. An update event without an ID
+    /// is late then, and is ignored.
+    #[serde(default)]
+    pub bash_closed: bool,
+    /// How many bash messages came as events. The store compares it before and after a bash
+    /// request, to know whether pi sent the message.
+    #[serde(default)]
+    pub bash_events: u64,
     /// The status entries of the extensions (`setStatus`), by key.
     #[serde(default)]
     pub statuses: BTreeMap<String, String>,
@@ -152,6 +160,13 @@ impl ParityView {
         if let Some(id) = self.bash.take().and_then(|b| b.id) {
             self.bash_done_id = Some(id);
         }
+        self.bash_closed = true;
+    }
+
+    /// A new user bash command starts (the request goes out).
+    pub fn begin_bash(&mut self) {
+        self.bash_closed = false;
+        self.bash_done_id = None;
     }
 
     pub fn process_ended(&mut self) {
@@ -193,9 +208,11 @@ impl ParityView {
             "bash_execution_update" => {
                 let delta = text_of(raw, "delta").unwrap_or_default();
                 let id = text_of(raw, "id").map(str::to_owned);
-                if id.is_some() && id == self.bash_done_id {
+                // A late update of a command that ended does not start a live row again.
+                if self.bash_closed && (id.is_none() || id == self.bash_done_id) {
                     return applied;
                 }
+                self.bash_closed = false;
                 let live = self.bash.get_or_insert_with(LiveBash::default);
                 if live.id.is_some() && id.is_some() && live.id != id {
                     // Another command started.

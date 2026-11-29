@@ -178,22 +178,18 @@ impl Message {
                     tool_call_id: b, ..
                 },
             ) => !a.is_empty() && a == b,
-            // A message that the client made from the answer of the bash request has the time 0.
-            // It is the same message as the event of pi with the same command and output.
             (
                 Bash {
                     timestamp: a,
                     command: ca,
-                    output: oa,
                     ..
                 },
                 Bash {
                     timestamp: b,
                     command: cb,
-                    output: ob,
                     ..
                 },
-            ) => ca == cb && (a == b || ((*a == 0.0 || *b == 0.0) && oa == ob)),
+            ) => a == b && ca == cb,
             (
                 Custom {
                     timestamp: a,
@@ -335,6 +331,10 @@ pub struct SessionView {
     /// The pi parity state: stats, compaction, retry, user bash, extension status.
     #[serde(default)]
     pub parity: ParityView,
+    /// The index of the bash message that the client made from a bash answer. A later event of
+    /// pi for the same command replaces it. Not stored.
+    #[serde(skip)]
+    pub bash_answer: Option<usize>,
 }
 
 pub use perry_protocol::QueuedPrompts;
@@ -387,43 +387,65 @@ impl SessionView {
 
     /// Add a message from a live event. Drop it if the view has it already.
     fn push_unique(&mut self, message: Message) {
-        if let Some(old) = self.messages.iter_mut().rev().find(|m| m.same_as(&message)) {
-            // The message that the client made from a bash answer has no time. Keep the time
-            // of the event, so that the next run of the same command is a new message.
-            if matches!(old, Message::Bash { timestamp, .. } if *timestamp == 0.0) {
-                *old = message;
-            }
+        if self.messages.iter().rev().any(|m| m.same_as(&message)) {
             return;
         }
         self.messages.push(message);
     }
 
+    /// A user bash request goes out. A bash message that the client made from an earlier answer
+    /// is final from now on.
+    pub fn begin_bash(&mut self) -> u64 {
+        self.parity.begin_bash();
+        self.bash_answer = None;
+        self.parity.bash_events
+    }
+
     /// The answer of a user bash request: the command ended. The live output is gone, and the
-    /// transcript has the finished message (pi can also send it as an event: then the two
-    /// are one message, see `same_as`). `since` is the number of messages before the request.
-    /// Pi does not send an event for every command in RPC mode, so the answer must end the live
-    /// state itself.
+    /// transcript has the finished message. `events_before` is `parity.bash_events` from before
+    /// the request: when it grew, pi sent the message as an event, and nothing is added. Else
+    /// the message comes from the answer (time 0), and a later event for it replaces it. Pi does
+    /// not send an event for every command in RPC mode, so the answer must end the live state.
     pub fn finish_bash(
         &mut self,
-        since: usize,
+        events_before: u64,
         command: &str,
         output: &str,
         exit_code: Option<i64>,
     ) {
         self.parity.end_bash();
-        let seen = self
-            .messages
-            .iter()
-            .skip(since)
-            .any(|m| matches!(m, Message::Bash { command: c, .. } if c == command));
-        if !seen {
-            self.messages.push(Message::Bash {
-                command: command.to_owned(),
-                output: output.to_owned(),
-                exit_code,
-                timestamp: 0.0,
-            });
+        if self.parity.bash_events > events_before {
+            return;
         }
+        self.messages.push(Message::Bash {
+            command: command.to_owned(),
+            output: output.to_owned(),
+            exit_code,
+            timestamp: 0.0,
+        });
+        self.bash_answer = Some(self.messages.len() - 1);
+    }
+
+    /// A bash message came as an event. It replaces the message that an earlier answer made.
+    fn push_bash_event(&mut self, message: Message) {
+        self.parity.end_bash();
+        self.parity.bash_events += 1;
+        if let Some(i) = self.bash_answer.take()
+            && let (
+                Some(Message::Bash {
+                    command: old,
+                    timestamp,
+                    ..
+                }),
+                Message::Bash { command, .. },
+            ) = (self.messages.get(i), &message)
+            && *timestamp == 0.0
+            && old == command
+        {
+            self.messages[i] = message;
+            return;
+        }
+        self.push_unique(message);
     }
 
     /// Apply one raw pi event. `seq` is the sequence number of the event.
@@ -493,9 +515,10 @@ impl SessionView {
                     }
                     if matches!(msg, Message::Bash { .. }) {
                         // The command ended. The message has the whole output.
-                        self.parity.end_bash();
+                        self.push_bash_event(msg);
+                    } else {
+                        self.push_unique(msg);
                     }
-                    self.push_unique(msg);
                 }
             }
             PiEvent::ToolExecutionStart {
@@ -655,9 +678,16 @@ mod tests {
         v.apply_event(3, &bash_message(77.0, "a\n"));
         assert_eq!(v.messages.len(), 1);
         assert!(matches!(&v.messages[0], Message::Bash { timestamp, .. } if *timestamp == 77.0));
-        // A second run of the same command is a new message.
-        v.finish_bash(1, "ls", "a\n", Some(0));
+        // A second run of the same command (answer without an event) is a new message.
+        let before = v.begin_bash();
+        v.finish_bash(before, "ls", "a\n", Some(0));
         assert_eq!(v.messages.len(), 2);
+        // A third run with the same output: the event comes before the answer.
+        let before = v.begin_bash();
+        v.apply_event(4, &bash_message(90.0, "a\n"));
+        v.finish_bash(before, "ls", "a\n", Some(0));
+        assert_eq!(v.messages.len(), 3, "the third run has its own row");
+        assert!(matches!(&v.messages[1], Message::Bash { timestamp, .. } if *timestamp == 0.0));
     }
 
     #[test]
@@ -668,6 +698,22 @@ mod tests {
         assert!(v.parity.bash.is_none());
         v.finish_bash(0, "ls", "a\n", Some(0));
         assert_eq!(v.messages.len(), 1);
+    }
+
+    #[test]
+    fn a_late_update_without_an_id_does_not_open_a_live_row() {
+        let mut v = SessionView::default();
+        v.apply_event(1, &json!({"type": "bash_execution_update", "delta": "a"}));
+        v.finish_bash(0, "ls", "a", Some(0));
+        v.apply_event(
+            2,
+            &json!({"type": "bash_execution_update", "delta": "late"}),
+        );
+        assert!(v.parity.bash.is_none());
+        // The next request opens the gate again.
+        v.begin_bash();
+        v.apply_event(3, &json!({"type": "bash_execution_update", "delta": "new"}));
+        assert!(v.parity.bash.is_some());
     }
 
     fn assistant(ts: f64, text: &str) -> Value {
