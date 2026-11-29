@@ -168,10 +168,17 @@ impl FakeRunner {
 
     /// Set the position that `rpc_marked` returns.
     pub fn set_watermark(&self, epoch: Option<&str>, last_seq: Option<u64>) {
+        let queue = self.lock().watermark.queue.take();
         self.lock().watermark = Watermark {
             epoch: epoch.map(str::to_owned),
             last_seq,
+            queue,
         };
+    }
+
+    /// Set the pi queue that `rpc_marked` returns.
+    pub fn set_queue(&self, queue: Option<perry_protocol::QueuedPrompts>) {
+        self.lock().watermark.queue = queue;
     }
 
     /// Make the next `remove_session` call fail.

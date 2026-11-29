@@ -1746,6 +1746,20 @@ async fn entries_carry_the_epoch_and_the_watermark() {
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["epoch"], "e1");
     assert_eq!(v["last_seq"], 12);
+    // Without a queue from the runner the field is missing ("unknown").
+    assert!(v.get("queue").is_none(), "{v}");
+
+    // The pi queue at the watermark goes to the client (bug 8: a reload shows it).
+    h.runner.set_queue(Some(perry_protocol::QueuedPrompts {
+        steering: vec!["s".into()],
+        follow_up: vec!["a".into(), "b".into()],
+    }));
+    let (st, v) = h.get(&alice, &format!("/sessions/{s}/entries")).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["queue"],
+        json!({"steering": ["s"], "follow_up": ["a", "b"]})
+    );
 }
 
 #[tokio::test]

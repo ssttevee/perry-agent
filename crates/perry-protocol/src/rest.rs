@@ -270,6 +270,10 @@ pub struct EntriesResponse {
     /// apply those events with care (by message identity).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seq: Option<u64>,
+    /// The prompts in the queue of pi at `last_seq`. Events after `last_seq` replace it.
+    /// Missing means "unknown" (an older server or runner), not "empty".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueuedPrompts>,
 }
 
 /// An image in a prompt.

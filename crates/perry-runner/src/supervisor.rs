@@ -15,6 +15,7 @@ use tokio::task::JoinHandle;
 use crate::backend::{AgentBackend, AgentSession, SessionConfig};
 use crate::buffer::{EventBuffer, SeqEvent};
 use crate::error::{Error, Result};
+use perry_protocol::QueuedPrompts;
 
 /// Sees each event of each session, in order, before the event goes into the buffer. It runs
 /// under the lock of the session, so it must not block and must not call the supervisor.
@@ -132,6 +133,9 @@ struct Shared {
     pi_session_id: Option<String>,
     /// The last process stop had the reason `exited`.
     crashed: bool,
+    /// The complete pi queue of the last `queue_update` event. `None` means empty. It is
+    /// set under the same lock as the buffer, so a snapshot and a `seq` always match.
+    queue: Option<QueuedPrompts>,
 }
 
 impl Shared {
@@ -142,6 +146,10 @@ impl Shared {
         match event.get("type").and_then(Value::as_str) {
             Some("agent_start") => self.busy = true,
             Some("agent_settled") => self.busy = false,
+            Some("queue_update") => {
+                let queue = QueuedPrompts::from_event(&event);
+                self.queue = (!queue.is_empty()).then_some(queue);
+            }
             Some("extension_ui_request") => {
                 let method = event.get("method").and_then(Value::as_str);
                 let id = event.get("id").and_then(Value::as_str);
@@ -300,6 +308,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             session_file: config.session_file.clone(),
             pi_session_id: None,
             crashed: false,
+            queue: None,
         }));
         let entry = Arc::new(Entry {
             id: id.clone(),
@@ -339,6 +348,8 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             shared.last_activity = Instant::now();
             shared.last_event = Instant::now();
             shared.crashed = false;
+            // A new process has an empty queue.
+            shared.queue = None;
         }
         let pump = {
             let shared = entry.shared.clone();
@@ -356,6 +367,8 @@ impl<B: AgentBackend> SessionSupervisor<B> {
                 let mut shared = shared.lock().expect("shared lock");
                 shared.busy = false;
                 shared.pending_ui.clear();
+                // The process and its queue are gone.
+                shared.queue = None;
                 shared.crashed = reason == StopReason::Exited;
                 shared.publish(json!({
                     "type": SESSION_STOPPED_EVENT,
@@ -533,6 +546,18 @@ impl<B: AgentBackend> SessionSupervisor<B> {
         let entry = self.entry(id)?;
         let shared = entry.shared.lock().expect("shared lock");
         Ok((shared.epoch.clone(), shared.buffer.last_seq()))
+    }
+
+    /// Like [`watermark`](Self::watermark), plus the pi queue at that `seq` (read under the
+    /// same lock). An empty queue is `QueuedPrompts::default()`.
+    pub fn watermark_with_queue(&self, id: &str) -> Result<(String, u64, QueuedPrompts)> {
+        let entry = self.entry(id)?;
+        let shared = entry.shared.lock().expect("shared lock");
+        Ok((
+            shared.epoch.clone(),
+            shared.buffer.last_seq(),
+            shared.queue.clone().unwrap_or_default(),
+        ))
     }
 
     /// The epoch of a session.

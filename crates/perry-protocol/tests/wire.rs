@@ -596,9 +596,26 @@ fn runner_to_server_all_variants() {
             response: json!({"type": "response", "success": true}),
             epoch: Some("e1".into()),
             last_seq: Some(9),
+            queue: None,
         },
         json!({"type": "rpc_result", "id": 4, "session_id": SESSION,
                "response": {"type": "response", "success": true}, "epoch": "e1", "last_seq": 9}),
+    );
+    check(
+        RunnerToServer::RpcResult {
+            id: RequestId(5),
+            session_id: session(),
+            response: json!({"type": "response", "success": true}),
+            epoch: Some("e1".into()),
+            last_seq: Some(9),
+            queue: Some(QueuedPrompts {
+                steering: vec!["s".into()],
+                follow_up: vec!["a".into(), "b".into()],
+            }),
+        },
+        json!({"type": "rpc_result", "id": 5, "session_id": SESSION,
+               "response": {"type": "response", "success": true}, "epoch": "e1", "last_seq": 9,
+               "queue": {"steering": ["s"], "follow_up": ["a", "b"]}}),
     );
     check(
         RunnerToServer::SessionEvent {
@@ -934,8 +951,23 @@ fn rest_responses() {
             cursor: Some("e1".into()),
             epoch: Some("ep".into()),
             last_seq: Some(12),
+            queue: None,
         },
         json!({"entries": [{"id": "e1"}], "cursor": "e1", "epoch": "ep", "last_seq": 12}),
+    );
+    check(
+        EntriesResponse {
+            entries: vec![],
+            cursor: None,
+            epoch: Some("ep".into()),
+            last_seq: Some(12),
+            queue: Some(QueuedPrompts {
+                steering: vec![],
+                follow_up: vec!["next".into()],
+            }),
+        },
+        json!({"entries": [], "cursor": null, "epoch": "ep", "last_seq": 12,
+               "queue": {"steering": [], "follow_up": ["next"]}}),
     );
     check(
         List {

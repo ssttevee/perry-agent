@@ -252,6 +252,8 @@ pub struct Replayed {
 pub struct Watermark {
     pub epoch: Option<String>,
     pub last_seq: Option<u64>,
+    /// The pi queue at `last_seq` (for `get_entries`). `None` for an older runner.
+    pub queue: Option<perry_protocol::QueuedPrompts>,
 }
 
 impl Track {
@@ -555,8 +557,16 @@ impl RunnerClient {
                 response,
                 epoch,
                 last_seq,
+                queue,
                 ..
-            } => Ok((response, Watermark { epoch, last_seq })),
+            } => Ok((
+                response,
+                Watermark {
+                    epoch,
+                    last_seq,
+                    queue,
+                },
+            )),
             _ => Err(ClientError::UnexpectedResponse),
         }
     }

@@ -1173,6 +1173,7 @@ impl RunnerClient for RunnerPool {
                 Watermark {
                     epoch: mark.epoch,
                     last_seq: mark.last_seq,
+                    queue: mark.queue,
                 },
             )),
             Err(err) => {

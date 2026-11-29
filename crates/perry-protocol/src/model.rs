@@ -300,3 +300,42 @@ pub struct Terminal {
     pub created_at: Timestamp,
     pub exited: bool,
 }
+
+/// The prompts that pi holds in its queue: steering messages and follow-up messages.
+///
+/// Pi sends the complete queue in each `queue_update` event. The runner keeps the last one
+/// and gives it with the entries (`EntriesResponse.queue`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct QueuedPrompts {
+    #[serde(default)]
+    pub steering: Vec<String>,
+    #[serde(default)]
+    pub follow_up: Vec<String>,
+}
+
+impl QueuedPrompts {
+    /// Read a pi `queue_update` event (`{steering, followUp}`). A missing or wrong field
+    /// gives an empty list.
+    pub fn from_event(event: &serde_json::Value) -> Self {
+        let list = |key: &str| {
+            event
+                .get(key)
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|i| i.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Self {
+            steering: list("steering"),
+            follow_up: list("followUp"),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.steering.is_empty() && self.follow_up.is_empty()
+    }
+}

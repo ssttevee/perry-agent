@@ -760,8 +760,32 @@ async fn a_prompt_for_a_busy_session_is_queued() {
         .await
         .unwrap();
     assert_eq!(r["success"], true);
+    // `get_entries` has the queue at the mark (a reload shows it). Other commands do not.
+    until(&mut rx, |e| {
+        event_type(e) == Some("queue_update")
+            && matches!(e, ClientEvent::SessionEvent { event, .. } if event["steering"] == json!(["s"]))
+    })
+    .await;
+    let (_, mark) = client
+        .rpc_marked(sid, json!({"type": "get_entries"}))
+        .await
+        .unwrap();
+    let queue = mark.queue.expect("a queue with the entries");
+    assert_eq!(queue.steering, vec!["s".to_owned()]);
+    assert_eq!(queue.follow_up, vec!["more".to_owned()]);
+    let (_, mark) = client
+        .rpc_marked(sid, json!({"type": "get_state"}))
+        .await
+        .unwrap();
+    assert!(mark.queue.is_none());
+    // An abort clears the queue.
     client.rpc(sid, json!({"type": "abort"})).await.unwrap();
     until(&mut rx, is_settled).await;
+    let (_, mark) = client
+        .rpc_marked(sid, json!({"type": "get_entries"}))
+        .await
+        .unwrap();
+    assert!(mark.queue.expect("a queue with the entries").is_empty());
     client.shutdown().await;
     fx.finish().await;
 }

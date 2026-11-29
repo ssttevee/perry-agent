@@ -78,6 +78,8 @@ struct FakeState {
     /// The epoch of the event stream of a session. A session without an epoch behaves like
     /// a server from before the epoch change: no epoch and no watermark anywhere.
     epochs: HashMap<SessionId, String>,
+    /// The pi queue that `GET /sessions/{s}/entries` returns (none: the field is missing).
+    queues: HashMap<SessionId, Value>,
     /// UI requests that wait for an answer. The server sends them with a subscription.
     pending_ui: HashMap<SessionId, Vec<Value>>,
     prompts: Vec<(String, PromptRequest)>,
@@ -252,6 +254,16 @@ impl Fake {
     pub fn set_epoch(&self, session: SessionId, epoch: &str) {
         self.with(|s| {
             s.epochs.insert(session, epoch.to_owned());
+        });
+    }
+
+    /// Set the queue that the entries answer carries (the `queue` field).
+    pub fn set_queue(&self, session: SessionId, steering: &[&str], follow_up: &[&str]) {
+        self.with(|s| {
+            s.queues.insert(
+                session,
+                json!({"steering": steering, "follow_up": follow_up}),
+            );
         });
     }
 
@@ -527,6 +539,9 @@ async fn entries(
             .map_or(0, |(s, _)| *s);
         body["epoch"] = json!(epoch);
         body["last_seq"] = json!(newest);
+    }
+    if let Some(queue) = st.queues.get(&session) {
+        body["queue"] = queue.clone();
     }
     axum::Json(body).into_response()
 }

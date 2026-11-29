@@ -70,6 +70,8 @@ pub struct SessionStarted {
 pub struct Watermark {
     pub epoch: Option<String>,
     pub last_seq: Option<u64>,
+    /// The pi queue at `last_seq` (for `get_entries`). `None`: unknown.
+    pub queue: Option<perry_protocol::QueuedPrompts>,
 }
 
 /// One replayed event.

@@ -196,6 +196,9 @@ pub enum RunnerToServer {
         epoch: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_seq: Option<u64>,
+        /// The pi queue at `last_seq`. The runner sets it for `get_entries` only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue: Option<QueuedPrompts>,
     },
     /// Not a response. One pi event with its session sequence number.
     ///

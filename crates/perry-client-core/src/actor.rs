@@ -513,6 +513,16 @@ impl Conn<'_> {
             None => Vec::new(),
         };
         let mut view = SessionView::from_entries(&entries);
+        // The queue at the baseline. The events after it (`ready` and the live ones) replace
+        // it. An answer without a queue (an older server) keeps what the view had.
+        match response.queue {
+            Some(queue) => view.queue = queue,
+            None => {
+                if let Some(old) = self.inner.update_view(key, |v| v.queue.clone()) {
+                    view.queue = old;
+                }
+            }
+        }
         view.running = running;
         view.last_seq = sync.buf.last_seq;
         view.sync = SyncStatus::Syncing;
