@@ -39,6 +39,17 @@ fn clock() -> f64 {
     T.fetch_add(1000, Ordering::SeqCst) as f64
 }
 
+/// A failure of the next `POST /projects/{p}/sessions` call (for tests).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailCreate {
+    /// Answer `500` before the server makes a session.
+    Before,
+    /// Make the session, then close the answer with `500` (a lost answer).
+    LostAnswer,
+    /// Make the session and answer with a `prompt_error`. The prompt does not run.
+    PromptError,
+}
+
 #[derive(Default)]
 struct State_ {
     workspaces: Vec<Value>,
@@ -52,6 +63,12 @@ struct State_ {
     prompts: Vec<(String, String)>,
     /// IDs of projects without a first commit. A worktree session there gets `409`.
     unborn: HashSet<String>,
+    /// The bodies of the create calls that made or found a session, in order.
+    creates: Vec<Value>,
+    /// `client_request_id` to session ID.
+    request_ids: HashMap<String, String>,
+    /// How the next create call fails.
+    fail_create: Option<FailCreate>,
     settings: settings::Settings,
     /// The session marks of the fixture user, by session ID.
     marks: marks::Marks,
@@ -195,6 +212,33 @@ impl FixtureServer {
     /// client sent (or the size at creation).
     pub fn terminals(&self) -> Vec<(String, u16, u16)> {
         self.shared.state.lock().unwrap().terminals.sizes()
+    }
+
+    /// The bodies of the create calls that reached the fixture, in order.
+    pub fn creates(&self) -> Vec<Value> {
+        self.shared.state.lock().unwrap().creates.clone()
+    }
+
+    /// Make the next create call fail in the given way.
+    pub fn fail_next_create(&self, how: FailCreate) {
+        self.shared.state.lock().unwrap().fail_create = Some(how);
+    }
+
+    /// The IDs of the sessions that got an abort call.
+    pub fn aborted(&self) -> Vec<String> {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .aborted
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// The number of sessions in the fixture.
+    pub fn session_count(&self) -> usize {
+        self.shared.state.lock().unwrap().sessions.len()
     }
 
     /// Make project number `n` a project without a first commit (or repair it).
@@ -729,10 +773,23 @@ async fn create_session(
     axum::Json(req): axum::Json<Value>,
 ) -> Response {
     auth!(h);
-    let (session, text) = {
+    let (session, text, fail) = {
         let mut st = sh.state.lock().unwrap();
         if !st.projects.iter().any(|x| x["id"] == p.as_str()) {
             return not_found();
+        }
+        let fail = st.fail_create.take();
+        if fail == Some(FailCreate::Before) {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        // A repeated `client_request_id` returns the same session and runs no prompt.
+        if let Some(rid) = req["client_request_id"].as_str()
+            && let Some(sid) = st.request_ids.get(rid)
+            && let Some(found) = st.sessions.iter().find(|x| x["id"] == sid.as_str())
+        {
+            let found = found.clone();
+            st.creates.push(req.clone());
+            return axum::Json(found).into_response();
         }
         if req["mode"] == "worktree" && st.unborn.contains(&p) {
             return (
@@ -765,9 +822,22 @@ async fn create_session(
                 "base_branch": base, "created_at": "2026-06-01T00:00:00Z", "removed_at": null});
         }
         st.sessions.push(session.clone());
-        (session, req["prompt"].as_str().map(str::to_owned))
+        st.creates.push(req.clone());
+        if let Some(rid) = req["client_request_id"].as_str() {
+            st.request_ids
+                .insert(rid.to_owned(), session["id"].as_str().unwrap().to_owned());
+        }
+        (session, req["prompt"].as_str().map(str::to_owned), fail)
     };
     publish_session(&sh, &session);
+    if fail == Some(FailCreate::LostAnswer) {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    if fail == Some(FailCreate::PromptError) {
+        let mut body = session;
+        body["prompt_error"] = json!("the agent did not take the prompt");
+        return axum::Json(body).into_response();
+    }
     if let Some(text) = text {
         tokio::spawn(run_turn(
             sh.clone(),

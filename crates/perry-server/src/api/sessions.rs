@@ -85,12 +85,25 @@ fn new_slug() -> String {
     format!("s-{}", &id[id.len() - 8..])
 }
 
+/// One lock for each `(user, client_request_id)`. A repeated call waits until the first call
+/// has finished, so it never sees a session that the first call still rolls back, and it
+/// reads the final `prompt_error`.
+fn request_lock(key: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let mut map = LOCKS.get_or_init(Default::default).lock().unwrap();
+    // Drop the locks that no call uses now.
+    map.retain(|_, l| Arc::strong_count(l) > 1);
+    map.entry(key.to_owned()).or_default().clone()
+}
+
 pub async fn create(
     State(st): State<AppState>,
     Auth(user): Auth,
     Path(pid): Path<ProjectId>,
     Body(req): Body<CreateSessionRequest>,
-) -> ApiResult<(StatusCode, Json<p::Session>)> {
+) -> ApiResult<(StatusCode, Json<CreateSessionResponse>)> {
     let (project, _workspace) = st
         .project_access(&user, &pid.to_string(), Action::UseSessions, true)
         .await?;
@@ -103,7 +116,23 @@ pub async fn create(
     if req.prompt.as_deref().is_some_and(|t| t.trim().is_empty()) {
         return Err(ApiErr::bad_request("prompt must not be empty"));
     }
-    let session = create_session_core(
+    if req.thinking.as_deref().is_some_and(str::is_empty) {
+        return Err(ApiErr::bad_request("thinking must not be empty"));
+    }
+    if let Some(id) = &req.client_request_id {
+        if id.is_empty() || id.len() > 128 {
+            return Err(ApiErr::bad_request("client_request_id is not valid"));
+        }
+        // A retry: return the session of the first call. Do not send the prompt again.
+        if let Some(row) = st
+            .db
+            .get_session_by_client_request(&user.user_id, id)
+            .await?
+        {
+            return replay(&st, &row, &project).await;
+        }
+    }
+    let created = create_session_core(
         &st,
         NewSessionParams {
             project: &project,
@@ -114,27 +143,42 @@ pub async fn create(
             trigger: db::SessionTrigger::Manual,
             schedule_run_id: None,
             created_by: user.user_id.clone(),
+            client_request_id: req.client_request_id.clone(),
         },
     )
-    .await?;
-
-    if let Some(text) = req.prompt {
-        // The session exists now. A failed first prompt is logged. The client can send it again.
-        if let Err(err) = send_prompt(
-            &st,
-            &user.user_id,
-            &session,
-            &text,
-            p::PromptBehavior::Prompt,
-            &[],
-        )
-        .await
-        {
-            // The session shows the error state. The client can send the prompt again
-            // (`ensure_started` starts the session again from the error state).
-            tracing::warn!(session = %session.id, code = err.code, "first prompt failed");
-            st.set_status(&session, SessionStatus::Error).await;
+    .await;
+    let session = match created {
+        Ok(session) => session,
+        Err(err) => {
+            // A parallel call with the same id won the race. Return its session.
+            if err.status == StatusCode::CONFLICT
+                && let Some(id) = &req.client_request_id
+                && let Some(row) = st
+                    .db
+                    .get_session_by_client_request(&user.user_id, id)
+                    .await?
+            {
+                return replay(&st, &row, &project).await;
+            }
+            return Err(err);
         }
+    };
+
+    // The session exists now. A failed step is a `prompt_error`: the client opens the session
+    // and the user can send the prompt again (`ensure_started` starts the session from the
+    // error state).
+    let mut prompt_error = None;
+    if let Err(err) = first_steps(&st, &user.user_id, &session, &req).await {
+        tracing::warn!(session = %session.id, code = err.code, "first step failed");
+        if let Err(e) = st
+            .db
+            .set_create_error(&session.id, Some(&err.message))
+            .await
+        {
+            tracing::error!(%e, session = %session.id, "cannot keep the create error");
+        }
+        prompt_error = Some(err.message);
+        st.set_status(&session, SessionStatus::Error).await;
     }
     let session = st
         .db
@@ -142,7 +186,62 @@ pub async fn create(
         .await?
         .ok_or_else(|| ApiErr::not_found("session"))?;
     st.publish_session_updated(&session).await;
-    Ok((StatusCode::CREATED, Json(st.session_view(&session).await?)))
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateSessionResponse {
+            session: st.session_view(&session).await?,
+            prompt_error,
+        }),
+    ))
+}
+
+/// The answer to a repeated create call.
+async fn replay(
+    st: &AppState,
+    row: &db::Session,
+    project: &db::Project,
+) -> ApiResult<(StatusCode, Json<CreateSessionResponse>)> {
+    if row.project_id != project.id {
+        return Err(ApiErr::conflict(
+            "client_request_id belongs to a session of another project",
+        ));
+    }
+    // Read the row again: the first call can have changed its status.
+    let row = st.db.get_session(&row.id).await?.unwrap_or_else(|| row.clone());
+    Ok((
+        StatusCode::OK,
+        Json(CreateSessionResponse {
+            session: st.session_view(&row).await?,
+            prompt_error: st.db.get_create_error(&row.id).await?,
+        }),
+    ))
+}
+
+/// Set the thinking level and send the first prompt.
+async fn first_steps(
+    st: &AppState,
+    user_id: &str,
+    session: &db::Session,
+    req: &CreateSessionRequest,
+) -> ApiResult<()> {
+    if let Some(level) = &req.thinking {
+        let ws: WorkspaceId = mapping::id(&session.workspace_id)?;
+        let sid: SessionId = mapping::id(&session.id)?;
+        ensure_started(st, session).await?;
+        check_rpc(
+            st.runner
+                .rpc(
+                    ws,
+                    sid,
+                    json!({"type": "set_thinking_level", "level": level}),
+                )
+                .await?,
+        )?;
+    }
+    if let Some(text) = &req.prompt {
+        send_prompt(st, user_id, session, text, p::PromptBehavior::Prompt, &[]).await?;
+    }
+    Ok(())
 }
 
 /// The input of [`create_session_core`].
@@ -155,6 +254,7 @@ pub(crate) struct NewSessionParams<'a> {
     pub trigger: db::SessionTrigger,
     pub schedule_run_id: Option<String>,
     pub created_by: String,
+    pub client_request_id: Option<String>,
 }
 
 /// Make the worktree (if needed), the session row and the pi process.
@@ -224,6 +324,7 @@ pub(crate) async fn create_session_core(
             trigger: params.trigger,
             schedule_run_id: params.schedule_run_id.clone(),
             created_by: params.created_by.clone(),
+            client_request_id: params.client_request_id.clone(),
         })
         .await
     {

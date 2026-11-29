@@ -1,15 +1,49 @@
 //! The transcript of the session view: the rows of the list, markdown and selectable text.
+//!
+//! Sizes and behavior follow design v2 section 6.1: one centered column (736 px), user bubbles,
+//! assistant markdown, hover rows with copy and time, the work log, thinking rows and code
+//! blocks with a header.
 
 use super::SessionPane;
 use crate::model::markdown::{self, SpanStyle};
-use crate::model::transcript::{Row, ToolState};
+use crate::model::transcript::{
+    DiffKind, DiffLine, Row, ToolRow, ToolState, WorkItem, WorkKind, clock_label,
+};
 use crate::theme::{CODE_FONT, theme};
-use crate::widgets::{SelectableText, chevron};
+use crate::widgets::{SelectableText, chevron, icon};
 use gpui::{
-    AnyElement, App, Context, FontWeight, HighlightStyle, IntoElement, SharedString,
-    UnderlineStyle, div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Div, ElementId, FontWeight, HighlightStyle,
+    IntoElement, SharedString, Stateful, UnderlineStyle, div, prelude::*, px, relative,
 };
 use std::ops::Range;
+use std::time::Duration;
+
+/// The width of the transcript column and of the prompt box.
+pub const COLUMN_WIDTH: f32 = 736.;
+/// A user message taller than this is clipped.
+const USER_CLIP: f32 = 176.;
+/// A tool output is at most this tall. A longer output scrolls.
+const OUTPUT_MAX: f32 = 320.;
+/// How long the copy button shows its check mark.
+const COPIED_FOR: Duration = Duration::from_millis(1500);
+
+/// A user message that is probably taller than [`USER_CLIP`]. The row cannot measure the text
+/// before it draws it, so it estimates the wrapped lines. It assumes a narrow line of 50
+/// characters, so a narrow window still gets the "Show full message" control. A text that fits
+/// can get the control too. That does no harm.
+fn is_long(text: &str) -> bool {
+    const CHARS_PER_LINE: usize = 50;
+    const MAX_LINES: usize = 8;
+    text.lines()
+        .map(|l| l.chars().count().max(1).div_ceil(CHARS_PER_LINE))
+        .sum::<usize>()
+        > MAX_LINES
+}
+
+/// The centered column of the transcript and the prompt box.
+pub fn column() -> Div {
+    div().w_full().max_w(px(COLUMN_WIDTH)).mx_auto()
+}
 
 impl SessionPane {
     fn text_block(
@@ -56,15 +90,65 @@ impl SessionPane {
         )
     }
 
-    fn render_markdown(
+    /// A small icon button that copies `text`. It shows a check mark for a moment afterward.
+    pub(super) fn copy_button(
         &self,
+        id: impl Into<SharedString>,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = theme(cx).clone();
+        let id: SharedString = id.into();
+        let done = self.copied.as_ref() == Some(&id);
+        let key = id.clone();
+        div()
+            .debug_selector({
+                let id = key.clone();
+                move || id.to_string()
+            })
+            .id(ElementId::from(id))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(22.))
+            .rounded_md()
+            .cursor_pointer()
+            .text_color(if done { t.ok } else { t.muted })
+            .hover(|d| d.bg(t.hover))
+            .child(icon(if done { "check" } else { "copy" }).size(px(14.)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                this.copied = Some(key.clone());
+                let key = key.clone();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(COPIED_FOR).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.copied.as_ref() == Some(&key) {
+                            this.copied = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+                cx.notify();
+            }))
+    }
+
+    fn render_markdown(
+        &mut self,
         blocks: &[markdown::Block],
         first_block: usize,
         live: bool,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = theme(cx);
-        let mut col = div().flex().flex_col().gap_2().w_full();
+        let t = theme(cx).clone();
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .text_size(px(14.))
+            .line_height(relative(1.6));
         for (i, b) in blocks.iter().enumerate() {
             let ix = first_block + i;
             col = col.child(match b {
@@ -93,22 +177,46 @@ impl SessionPane {
                         cx,
                     )))
                     .into_any_element(),
-                markdown::Block::Code { lang, text } => div()
-                    .w_full()
-                    .rounded_md()
-                    .bg(t.code_bg)
-                    .text_color(t.code_text)
-                    .font_family(CODE_FONT)
-                    .text_size(px(12.))
-                    .p_2()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .when_some(lang.clone(), |d, l| {
-                        d.child(div().text_size(px(10.)).opacity(0.6).child(l))
-                    })
-                    .child(self.text_block(ix, text, &[], cx))
-                    .into_any_element(),
+                markdown::Block::Code { lang, text } => {
+                    let copy = self.copy_button(format!("copy-code-{ix}"), text.clone(), cx);
+                    div()
+                        .w_full()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.code_bg)
+                        .text_color(t.code_text)
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        // The header: the language and a copy button.
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .h(px(28.))
+                                .pl_3()
+                                .pr_1()
+                                .border_b_1()
+                                .border_color(t.border)
+                                .font_family(CODE_FONT)
+                                .text_size(px(11.))
+                                .text_color(t.muted)
+                                .child(lang.clone().unwrap_or_default())
+                                .child(copy),
+                        )
+                        .child(
+                            div()
+                                .p_3()
+                                .font_family(CODE_FONT)
+                                .text_size(px(12.))
+                                .line_height(relative(1.5))
+                                .child(self.text_block(ix, text, &[], cx)),
+                        )
+                        .into_any_element()
+                }
             });
         }
         if live {
@@ -117,145 +225,436 @@ impl SessionPane {
         col.into_any_element()
     }
 
+    /// The row that shows when the pointer is over a message: a label, the time and a copy button.
+    fn hover_row(
+        &self,
+        group: &SharedString,
+        label: Option<&str>,
+        time: Option<f64>,
+        copy_id: String,
+        copy_text: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx).clone();
+        let copy = self.copy_button(copy_id, copy_text, cx);
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .h(px(22.))
+            .text_size(px(11.))
+            .text_color(t.muted)
+            .invisible()
+            .group_hover(group.clone(), |d| d.visible())
+            .children(label.map(|l| l.to_owned()))
+            .children(time.map(|ms| format!("{} UTC", clock_label(ms))))
+            .child(copy)
+            .into_any_element()
+    }
+
+    fn toggle(&mut self, key: &str, ix: usize, cx: &mut Context<Self>) {
+        if !self.expanded.remove(key) {
+            self.expanded.insert(key.to_owned());
+        }
+        // The row height changes. Tell the list to measure it again.
+        self.list_state.splice(ix..ix + 1, 1);
+        cx.notify();
+    }
+
     pub(super) fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let Some(row) = self.transcript.rows.get(ix).cloned() else {
             return div().into_any_element();
         };
         let first_block = self.transcript.block_start.get(ix).copied().unwrap_or(0);
-        let frame = |label: &str, bg: gpui::Rgba| {
+        let group: SharedString = format!("row-{ix}").into();
+        let outer = |inner: AnyElement| {
             div()
                 .id(("row", ix))
                 .w_full()
                 .px_4()
-                .py_2()
-                .bg(bg)
-                .border_b_1()
-                .border_color(t.border)
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.muted)
-                        .child(label.to_owned()),
-                )
+                .py_1()
+                .child(column().child(inner))
+                .into_any_element()
         };
         match row {
-            Row::User { text } => frame("You", t.user_bg)
-                .child(self.text_block(first_block, &text, &[], cx))
-                .into_any_element(),
-            Row::Assistant { blocks, live } => frame("Agent", t.bg)
-                .child(self.render_markdown(&blocks, first_block, live, cx))
-                .into_any_element(),
-            Row::Thinking { text } => frame("Thinking", t.card)
-                .text_color(t.muted)
-                .child(self.text_block(first_block, &text, &[], cx))
-                .into_any_element(),
-            Row::Note { text } => frame("", t.bg)
-                .text_color(t.muted)
-                .child(text)
-                .into_any_element(),
+            Row::User { text, time } => {
+                let long = is_long(&text);
+                let key = format!("msg:{ix}");
+                let open = self.expanded.contains(&key);
+                let clipped = long && !open;
+                let hover = self.hover_row(
+                    &group,
+                    Some("You"),
+                    time,
+                    format!("copy-user-{ix}"),
+                    text.clone(),
+                    cx,
+                );
+                let toggle_key = key.clone();
+                outer(
+                    div()
+                        .group(group.clone())
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .child(
+                            div()
+                                .max_w(relative(0.8))
+                                .rounded(px(16.))
+                                .bg(t.user_bg)
+                                .p(px(12.))
+                                .text_size(px(14.))
+                                .line_height(relative(1.5))
+                                .when(clipped, |d| d.max_h(px(USER_CLIP)).overflow_hidden())
+                                .child(self.text_block(first_block, &text, &[], cx)),
+                        )
+                        .when(long, |d| {
+                            d.child(
+                                div()
+                                    .id(("show-full", ix))
+                                    .mt_1()
+                                    .text_size(px(11.))
+                                    .text_color(t.primary)
+                                    .cursor_pointer()
+                                    .child(if open {
+                                        "Show less"
+                                    } else {
+                                        "Show full message"
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle(&toggle_key, ix, cx)
+                                    })),
+                            )
+                        })
+                        .child(hover)
+                        .into_any_element(),
+                )
+            }
+            Row::Assistant { blocks, live, time } => {
+                let copy_text = blocks
+                    .iter()
+                    .map(|b| b.plain())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let hover = self.hover_row(
+                    &group,
+                    None,
+                    time,
+                    format!("copy-reply-{ix}"),
+                    copy_text,
+                    cx,
+                );
+                outer(
+                    div()
+                        .group(group.clone())
+                        .flex()
+                        .flex_col()
+                        .child(self.render_markdown(&blocks, first_block, live, cx))
+                        .when(!live, |d| d.child(hover))
+                        .into_any_element(),
+                )
+            }
+            Row::Work {
+                id,
+                kind,
+                label,
+                running,
+                items,
+            } => {
+                let open = self.expanded.contains(&id);
+                let toggle_id = id.clone();
+                let header = div()
+                    .debug_selector({
+                        let id = id.clone();
+                        move || format!("work:{id}")
+                    })
+                    .id(SharedString::from(format!("work:{id}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .min_h(px(24.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .hover(|d| d.text_color(t.text))
+                    .when(kind == WorkKind::Fold, |d| {
+                        d.pb_1().border_b_1().border_color(t.border)
+                    })
+                    .child(chevron(open, t.muted))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(if running {
+                                format!("{label}…")
+                            } else {
+                                label
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, ix, cx)));
+                let mut body = div().flex().flex_col().gap_1().pl_3().pt_1();
+                if open {
+                    for item in &items {
+                        body = body.child(self.render_work_item(item, ix, cx));
+                    }
+                }
+                outer(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(header)
+                        .when(open, |d| d.child(body))
+                        .into_any_element(),
+                )
+            }
+            Row::Note { text } => outer(
+                div()
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(text)
+                    .into_any_element(),
+            ),
             Row::Bash {
                 command,
                 output,
                 exit_code,
-            } => frame("Shell", t.card)
-                .child(
-                    div()
-                        .font_family(CODE_FONT)
-                        .text_size(px(12.))
-                        .child(format!("$ {command}")),
-                )
-                .when(!output.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .font_family(CODE_FONT)
-                            .text_size(px(12.))
-                            .text_color(t.muted)
-                            .child(output),
-                    )
-                })
-                .when_some(exit_code.filter(|c| *c != 0), |d, c| {
-                    d.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(t.error)
-                            .child(format!("exit code {c}")),
-                    )
-                })
-                .into_any_element(),
-            Row::Tool {
-                id,
-                name,
-                summary,
-                args,
-                state,
-                output,
-            } => {
-                let open = self.expanded.contains(&id);
-                let (mark, color) = match state {
-                    ToolState::Pending => ("○", t.muted),
-                    ToolState::Running => ("◐", t.warn),
-                    ToolState::Done => ("✓", t.ok),
-                    ToolState::Failed => ("✗", t.error),
-                };
-                let toggle_id = id.clone();
-                frame("", t.card)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.expanded.remove(&toggle_id) {
-                            this.expanded.insert(toggle_id.clone());
-                        }
-                        // The row height changes. Tell the list to measure it again.
-                        this.list_state.splice(ix..ix + 1, 1);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .items_center()
-                            .text_size(px(12.))
-                            .child(div().text_color(color).child(mark))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .font_family(CODE_FONT)
-                                    .text_color(t.muted)
-                                    .child(summary),
-                            )
-                            .child(chevron(open, t.muted)),
-                    )
-                    .when(open, |d| {
+            } => outer(
+                div()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.code_bg)
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .font_family(CODE_FONT)
+                    .text_size(px(12.))
+                    .child(format!("$ {command}"))
+                    .when(!output.is_empty(), |d| {
+                        d.child(div().text_color(t.muted).child(output))
+                    })
+                    .when_some(exit_code.filter(|c| *c != 0), |d, c| {
                         d.child(
                             div()
-                                .font_family(CODE_FONT)
                                 .text_size(px(11.))
-                                .text_color(t.muted)
-                                .child(args),
+                                .text_color(t.error)
+                                .child(format!("exit code {c}")),
                         )
-                        .when(!output.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .font_family(CODE_FONT)
-                                    .text_size(px(11.))
-                                    .p_2()
-                                    .rounded_md()
-                                    .bg(t.code_bg)
-                                    .text_color(t.code_text)
-                                    .child(output),
-                            )
-                        })
                     })
-                    .into_any_element()
-            }
+                    .into_any_element(),
+            ),
         }
+    }
+
+    /// One entry of an open work log. This is the one place that maps an item to its renderer.
+    fn render_work_item(
+        &mut self,
+        item: &WorkItem,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match item {
+            WorkItem::Thinking { id, text } => self.render_thinking(id, text, ix, cx),
+            WorkItem::Tool(tool) => self.render_tool(tool, ix, cx),
+        }
+    }
+
+    /// The renderer of a tool row, chosen by the tool name. WI-036 adds an arm for `delegate`
+    /// that shows the delegate title, its status and an "Open" button. Until then, all tools
+    /// use the generic row.
+    fn render_tool(&mut self, tool: &ToolRow, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        // One arm for now. WI-036 adds the arm for `delegate`.
+        #[allow(clippy::match_single_binding)]
+        match tool.name.as_str() {
+            // "delegate" => self.render_delegate_row(tool, ix, cx),  (WI-036)
+            _ => self.render_generic_tool(tool, ix, cx),
+        }
+    }
+
+    fn render_thinking(
+        &mut self,
+        id: &str,
+        text: &str,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx).clone();
+        let open = self.expanded.contains(id);
+        let toggle_id = id.to_owned();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .id(SharedString::from(format!("think-row:{id}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .min_h(px(24.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(icon("clock").text_color(t.muted))
+                    .child("Thinking")
+                    .child(chevron(open, t.muted))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, ix, cx))),
+            )
+            .when(open, |d| {
+                d.child(
+                    div()
+                        .p_2()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(t.border)
+                        .text_size(px(12.))
+                        .italic()
+                        .text_color(t.muted)
+                        .child(text.to_owned()),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_generic_tool(
+        &mut self,
+        tool: &ToolRow,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx).clone();
+        let open = self.expanded.contains(&tool.id);
+        let toggle_id = tool.id.clone();
+        let color = match tool.state {
+            ToolState::Pending => t.muted,
+            ToolState::Running => t.warn,
+            ToolState::Done => t.muted,
+            ToolState::Failed => t.error,
+        };
+        let label = if tool.summary.is_empty() {
+            tool.name.clone()
+        } else {
+            tool.summary.clone()
+        };
+        let sid = |prefix: &str| SharedString::from(format!("{prefix}:{}", tool.id));
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .debug_selector({
+                        let id = tool.id.clone();
+                        move || format!("tool:{id}")
+                    })
+                    .id(sid("tool"))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .min_h(px(24.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(icon(tool_icon(&tool.name)).text_color(color))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_family(CODE_FONT)
+                            .child(label),
+                    )
+                    .child(chevron(open, t.muted))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, ix, cx))),
+            )
+            .when(open, |d| d.child(self.render_tool_body(tool, cx)))
+            .into_any_element()
+    }
+
+    /// The arguments, the diff of an `edit` and the output of an open tool row.
+    fn render_tool_body(&self, tool: &ToolRow, cx: &App) -> AnyElement {
+        let t = theme(cx);
+        let mono = |text: String| {
+            div()
+                .font_family(CODE_FONT)
+                .text_size(px(11.))
+                .text_color(t.muted)
+                .child(text)
+        };
+        let panel = |id: SharedString| {
+            div()
+                .id(id)
+                .max_h(px(OUTPUT_MAX))
+                .overflow_y_scroll()
+                .p_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(t.border)
+                .bg(t.code_bg)
+                .text_color(t.code_text)
+        };
+        let mut body = div().flex().flex_col().gap_1().pl_6();
+        if !tool.args.is_empty() && tool.args != "{}" && tool.diff.is_none() {
+            body = body
+                .child(panel(format!("args:{}", tool.id).into()).child(mono(tool.args.clone())));
+        }
+        if let Some(diff) = &tool.diff {
+            let mut lines = div()
+                .flex()
+                .flex_col()
+                .font_family(CODE_FONT)
+                .text_size(px(11.));
+            for DiffLine { kind, text } in diff {
+                let (fg, bg) = match kind {
+                    DiffKind::Added => (t.ok, Some(t.ok)),
+                    DiffKind::Removed => (t.error, Some(t.error)),
+                    DiffKind::Context => (t.code_text, None),
+                    DiffKind::Skip => (t.muted, None),
+                };
+                lines = lines.child(
+                    div()
+                        .text_color(fg)
+                        .whitespace_nowrap()
+                        .when_some(bg, |d, c| d.bg(gpui::Rgba { a: 0.12, ..c }))
+                        .child(text.clone()),
+                );
+            }
+            body = body.child(panel(format!("diff:{}", tool.id).into()).child(lines));
+        }
+        if !tool.output.is_empty() && tool.diff.is_none() {
+            body = body
+                .child(panel(format!("out:{}", tool.id).into()).child(mono(tool.output.clone())));
+        }
+        if tool.output.is_empty() && tool.diff.is_none() {
+            body = body.child(div().text_size(px(11.)).text_color(t.muted).child(
+                match tool.state {
+                    ToolState::Running | ToolState::Pending => "No output yet.",
+                    _ => "No output.",
+                },
+            ));
+        }
+        body.into_any_element()
+    }
+}
+
+/// The icon of a tool row, by the pi tool name.
+fn tool_icon(name: &str) -> &'static str {
+    match name {
+        "read" | "ls" | "find" => "file",
+        "edit" | "write" => "file-diff",
+        "bash" => "terminal",
+        "grep" => "search",
+        "delegate" => "bot",
+        _ => "settings",
     }
 }

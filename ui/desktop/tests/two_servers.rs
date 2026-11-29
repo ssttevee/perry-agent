@@ -127,7 +127,7 @@ async fn two_servers_one_sidebar_and_a_full_session_flow() {
     })
     .await;
     let t = transcript(&store, k);
-    assert!(matches!(&t.rows[0], Row::User { text } if text.contains("build fails")));
+    assert!(matches!(&t.rows[0], Row::User { text, .. } if text.contains("build fails")));
     assert!(t.blocks.iter().any(|b| b.contains("println!")));
     assert!(t.blocks.iter().any(|b| b.contains("日本語")));
 
@@ -157,8 +157,10 @@ async fn two_servers_one_sidebar_and_a_full_session_flow() {
     assert_eq!(row_status(&waiting[0], now_ms()), RowStatus::NeedsInput);
     // The tool call finished before the question.
     let t = transcript(&store, k);
-    assert!(t.rows.iter().any(|r| matches!(r,
-        Row::Tool { state: ToolState::Done, output, .. } if output.contains("Cargo.toml"))));
+    assert!(
+        t.tool_rows()
+            .any(|r| r.state == ToolState::Done && r.output.contains("Cargo.toml"))
+    );
 
     store
         .answer_ui_request(k, &d.id, dialog::confirmed(true))
@@ -235,10 +237,13 @@ async fn two_servers_one_sidebar_and_a_full_session_flow() {
                 title: Some("From the test".into()),
                 model: None,
                 prompt: Some("hello".into()),
+                thinking: None,
+                client_request_id: None,
             },
         )
         .await
         .unwrap();
+    let created = created.session;
     let wt = created.worktree.expect("a worktree");
     assert_eq!(wt.base_branch, "dev");
     let nk = SessionKey::new(a, created.id);

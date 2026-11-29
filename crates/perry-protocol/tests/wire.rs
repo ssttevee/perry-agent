@@ -691,8 +691,27 @@ fn rest_requests() {
             title: None,
             model: None,
             prompt: Some("Fix it".into()),
+            thinking: Some("high".into()),
+            client_request_id: Some("018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8a".into()),
         },
-        json!({"mode": "worktree", "base_branch": "main", "prompt": "Fix it"}),
+        json!({"mode": "worktree", "base_branch": "main", "prompt": "Fix it",
+               "thinking": "high", "client_request_id": "018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8a"}),
+    );
+    let mut response = test_session_json();
+    response["prompt_error"] = json!("pi did not start");
+    check(
+        CreateSessionResponse {
+            session: test_session(),
+            prompt_error: Some("pi did not start".into()),
+        },
+        response,
+    );
+    check(
+        CreateSessionResponse {
+            session: test_session(),
+            prompt_error: None,
+        },
+        test_session_json(),
     );
     check(
         PromptRequest {

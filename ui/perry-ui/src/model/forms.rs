@@ -63,24 +63,31 @@ fn some(text: &str) -> Option<String> {
     (!t.is_empty()).then(|| t.to_owned())
 }
 
+/// The fields of the draft session that go into the create request.
+pub struct DraftFields<'a> {
+    pub mode: SessionMode,
+    pub base_branch: &'a str,
+    pub model: &'a str,
+    pub thinking: Option<&'a str>,
+    pub prompt: &'a str,
+    /// The idempotency key of the draft. The draft makes it once and reuses it for each retry.
+    pub client_request_id: &'a str,
+}
+
 /// Build the request. A base branch only applies to a worktree.
-pub fn build_session_request(
-    mode: SessionMode,
-    base_branch: &str,
-    title: &str,
-    model: &str,
-    prompt: &str,
-) -> CreateSessionRequest {
+pub fn build_session_request(fields: &DraftFields) -> CreateSessionRequest {
     CreateSessionRequest {
-        mode,
-        base_branch: if mode == SessionMode::Worktree {
-            some(base_branch)
+        mode: fields.mode,
+        base_branch: if fields.mode == SessionMode::Worktree {
+            some(fields.base_branch)
         } else {
             None
         },
-        title: some(title),
-        model: some(model),
-        prompt: some(prompt),
+        title: None,
+        model: some(fields.model),
+        prompt: some(fields.prompt),
+        thinking: fields.thinking.map(str::to_owned),
+        client_request_id: Some(fields.client_request_id.to_owned()),
     }
 }
 
@@ -118,13 +125,26 @@ mod tests {
 
     #[test]
     fn request_drops_empty_fields_and_the_base_of_a_checkout() {
-        let r = build_session_request(SessionMode::Worktree, " dev ", " ", "m", "do it\n");
+        let mut f = DraftFields {
+            mode: SessionMode::Worktree,
+            base_branch: " dev ",
+            model: " ",
+            thinking: Some("high"),
+            prompt: "do it\n",
+            client_request_id: "r1",
+        };
+        let r = build_session_request(&f);
         assert_eq!(r.base_branch.as_deref(), Some("dev"));
-        assert!(r.title.is_none());
+        assert!(r.model.is_none());
         assert_eq!(r.prompt.as_deref(), Some("do it"));
-        let r = build_session_request(SessionMode::Checkout, "dev", "t", "", "");
+        assert_eq!(r.thinking.as_deref(), Some("high"));
+        assert_eq!(r.client_request_id.as_deref(), Some("r1"));
+        f.mode = SessionMode::Checkout;
+        f.model = "m";
+        f.thinking = None;
+        let r = build_session_request(&f);
         assert!(r.base_branch.is_none());
-        assert_eq!(r.title.as_deref(), Some("t"));
-        assert!(r.model.is_none() && r.prompt.is_none());
+        assert_eq!(r.model.as_deref(), Some("m"));
+        assert!(r.thinking.is_none());
     }
 }

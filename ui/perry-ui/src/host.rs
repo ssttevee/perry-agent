@@ -49,6 +49,54 @@ pub trait Host: 'static {
     }
 }
 
+/// The wall clock of the system. A wasm build has no system clock, so it returns `0.0`.
+pub fn system_now_ms() -> f64 {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_millis() as f64)
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        0.0
+    }
+}
+
+/// The wall clock of the host, in milliseconds since the epoch.
+pub fn now_ms(cx: &App) -> f64 {
+    cx.try_global::<HostGlobal>()
+        .map_or_else(system_now_ms, |h| h.0.now_ms() as f64)
+}
+
+/// A new UUID-shaped id for an idempotent call. It has the clock of the host, a counter and
+/// random bytes from the standard hasher, so two drafts never get the same id.
+pub fn new_request_id(cx: &App) -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let ms = now_ms(cx) as u64;
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut h = RandomState::new().build_hasher();
+    h.write_u64(ms);
+    h.write_u64(n);
+    let r = h.finish();
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(r);
+    h2.write_u64(n);
+    let r2 = h2.finish();
+    // Version 7 layout: 48 bits of time, then random bits.
+    format!(
+        "{:08x}-{:04x}-7{:03x}-{:04x}-{:012x}",
+        (ms >> 16) as u32,
+        ms as u16,
+        (r >> 52) as u16 & 0xfff,
+        0x8000 | ((r2 >> 48) as u16 & 0x3fff),
+        (r2 ^ n.rotate_left(40)) & 0xffff_ffff_ffff
+    )
+}
+
 /// The local settings store of the app.
 #[derive(Clone)]
 pub struct LocalSettingsGlobal(pub LocalSettings);

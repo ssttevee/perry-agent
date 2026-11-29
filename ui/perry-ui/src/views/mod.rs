@@ -1,6 +1,7 @@
 //! The views. They use GPUI and the pure modules in `model`. They have no native-only code.
 
 pub mod dialogs;
+pub mod draft;
 pub mod modal;
 pub mod panel;
 pub mod router;
@@ -148,6 +149,8 @@ pub fn open_main_window(store: ClientStore, cx: &mut App) -> gpui::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod draft_tests;
 #[cfg(test)]
 mod first_commit_tests;
 #[cfg(test)]

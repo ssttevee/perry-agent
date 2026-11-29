@@ -7,6 +7,7 @@ use crate::theme::theme;
 use crate::views::dialogs::{
     AddServerDialog, ConfirmDialog, DialogEvent, ModelDialog, RenameDialog,
 };
+use crate::views::draft::{DraftEvent, DraftPane};
 use crate::views::panel::PanelUi;
 use crate::views::router::MainView;
 use crate::views::session::{PaneEvent, SessionPane};
@@ -57,6 +58,7 @@ pub struct PerryApp {
     pending_nav: Option<MainView>,
     /// The draft view is open. The inner value is the project that it starts with.
     draft: Option<Option<(ServerId, ProjectId)>>,
+    draft_pane: Option<(Entity<DraftPane>, Subscription)>,
     /// The tabs of the right panel for each session.
     panel: PanelModel,
     pub(super) panel_ui: PanelUi,
@@ -94,7 +96,7 @@ impl PerryApp {
                     if let Some(Some((server, _))) = this.draft
                         && this.model.read(cx).snapshot.server(server).is_none()
                     {
-                        this.draft = None;
+                        this.clear_draft();
                     }
                     // A move that waits for the answer of the guard must not open a view of a
                     // server that is gone.
@@ -139,6 +141,7 @@ impl PerryApp {
             settings: None,
             pending_nav: None,
             draft: None,
+            draft_pane: None,
             panel,
             panel_ui,
             back: None,
@@ -354,6 +357,16 @@ impl PerryApp {
         self.navigate(MainView::Settings { target, section }, window, cx);
     }
 
+    fn clear_draft(&mut self) {
+        self.draft = None;
+        self.draft_pane = None;
+    }
+
+    /// The draft pane, if the draft view is open.
+    pub fn draft_pane(&self) -> Option<&Entity<DraftPane>> {
+        self.draft_pane.as_ref().map(|(p, _)| p)
+    }
+
     fn open_draft_now(
         &mut self,
         project: Option<(ServerId, ProjectId)>,
@@ -361,13 +374,55 @@ impl PerryApp {
         cx: &mut Context<Self>,
     ) {
         self.sidebar_open = false;
+        // A draft that is open stays (the user keeps the text). A project that the caller
+        // gives replaces the choice of the draft.
+        if let Some((pane, _)) = &self.draft_pane
+            && self.draft.is_some()
+            && self.settings.is_none()
+        {
+            let pane = pane.clone();
+            if let Some(project) = project {
+                pane.update(cx, |p, cx| p.set_project(project, cx));
+            }
+            pane.update(cx, |p, cx| p.focus(window, cx));
+            cx.notify();
+            return;
+        }
         self.focus_root(window, cx);
         self.back = None;
+        // The draft starts with the project of the session that is open, if the caller gives none.
+        let project = project.or_else(|| {
+            let key = self.selected?;
+            let session = self.model.read(cx).snapshot.session(key)?;
+            Some((key.server, session.project_id))
+        });
         // Dropping the old panes closes their sessions.
         self.settings = None;
         self.pane = None;
         self.selected = None;
+        let model = self.model.clone();
+        let pane = cx.new(|cx| DraftPane::new(model, project, window, cx));
+        let sub =
+            cx.subscribe_in(
+                &pane,
+                window,
+                |this, _, event: &DraftEvent, window, cx| match event {
+                    DraftEvent::Created { key, restore } => {
+                        this.model.update(cx, |m, cx| m.refresh(cx));
+                        this.clear_draft();
+                        this.open_session(*key, window, cx);
+                        if let Some((text, error)) = restore
+                            && let Some((pane, _)) = &this.pane
+                        {
+                            pane.update(cx, |p, cx| {
+                                p.restore_prompt(text, error.as_deref(), window, cx)
+                            });
+                        }
+                    }
+                },
+            );
         self.draft = Some(project);
+        self.draft_pane = Some((pane, sub));
         cx.notify();
     }
 
@@ -393,7 +448,7 @@ impl PerryApp {
         // Dropping the old pane closes its session view.
         self.pane = None;
         self.selected = None;
-        self.draft = None;
+        self.clear_draft();
         let model = self.model.clone();
         let pane = cx.new(|cx| {
             let mut pane = SettingsPane::new(model, target, window, cx);
@@ -452,7 +507,7 @@ impl PerryApp {
         }
         self.settings = None;
         self.back = None;
-        self.draft = None;
+        self.clear_draft();
         // The old focus can be in a view that goes away. The key bindings of the shell need
         // the focus inside the root. The new pane takes the focus after this.
         self.focus_root(window, cx);
@@ -515,11 +570,6 @@ impl PerryApp {
             }
             DialogEvent::ServerAdded(id) => {
                 self.start_sign_in(*id, cx);
-            }
-            DialogEvent::SessionCreated(key) => {
-                self.model.update(cx, |m, cx| m.refresh(cx));
-                // The guard applies: the settings can have unsaved text.
-                self.open_session(*key, window, cx);
             }
         }
         cx.notify();
@@ -794,7 +844,10 @@ impl Render for PerryApp {
         });
         let main = match (&self.settings, &self.pane, self.draft) {
             (Some((settings, _)), _, _) => settings.clone().into_any_element(),
-            (None, _, Some(_)) => self.render_draft_placeholder(cx),
+            (None, _, Some(_)) => match &self.draft_pane {
+                Some((pane, _)) => pane.clone().into_any_element(),
+                None => self.render_empty(cx),
+            },
             (None, Some((pane, _)), None) => pane.clone().into_any_element(),
             (None, None, None) => self.render_empty(cx),
         };
@@ -944,19 +997,5 @@ impl Render for PerryApp {
             })
             .children(sidebar::render_overlay(self, cx))
             .children(self.modal.as_ref().map(|m| m.view.clone()))
-    }
-}
-
-impl PerryApp {
-    fn render_draft_placeholder(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex_1()
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(theme(cx).muted)
-            .child("The new session view comes with WI-034.")
-            .into_any_element()
     }
 }

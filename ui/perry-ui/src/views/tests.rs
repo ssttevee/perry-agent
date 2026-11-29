@@ -2,13 +2,13 @@
 //! that has cached data and no reachable server. They check that layout and paint do not
 //! panic, and that the views show the cached sessions.
 
-use super::dialogs::{AddServerDialog, ModelDialog, NewSessionDialog, RenameDialog};
+use super::dialogs::{AddServerDialog, ModelDialog, RenameDialog};
 use super::shell::PerryApp;
 use super::store_model::StoreModel;
 use crate::host::{Host, HostGlobal};
 use crate::model::selection::{Pos, Selection};
 use crate::model::testutil::{project, session, workspace};
-use crate::model::transcript::Row;
+use crate::model::transcript::{Row, WorkKind};
 use crate::theme::Theme;
 use futures::future::LocalBoxFuture;
 use gpui::{
@@ -113,10 +113,24 @@ async fn the_app_renders_cached_sessions_and_opens_one(cx: &mut TestAppContext) 
         .read_with(cx, |app, _| app.pane().cloned())
         .expect("a pane");
     let rows = pane.read_with(cx, |p, _| p.transcript().rows.clone());
-    assert!(matches!(&rows[0], Row::User { text } if text == "Please fix it"));
+    // The session runs: the user text, the reply, then one group for the tool call.
+    assert!(matches!(&rows[0], Row::User { text, .. } if text == "Please fix it"));
     assert!(matches!(&rows[1], Row::Assistant { blocks, .. } if blocks.len() == 5));
-    assert!(matches!(&rows[2], Row::Tool { output, .. } if output == "file.txt"));
+    assert!(matches!(
+        &rows[2],
+        Row::Work {
+            kind: WorkKind::Group,
+            ..
+        }
+    ));
     assert_eq!(rows.len(), 3);
+    let tools = pane.read_with(cx, |p, _| {
+        p.transcript()
+            .tool_rows()
+            .map(|t| t.output.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(tools, vec!["file.txt".to_owned()]);
 
     // A second draw must work with the same rows.
     draw(cx);
@@ -156,16 +170,8 @@ async fn the_dialogs_render(cx: &mut TestAppContext) {
         crate::widgets::input::bind_keys(cx);
     });
     let session = session(10, 1, 1, "running", "2026-03-01T00:00:00Z");
-    let choices = {
-        let snap = crate::model::snapshot::Snapshot::read(&store);
-        crate::model::forms::project_choices(&snap)
-    };
-    assert_eq!(choices.len(), 1);
     let s = store.clone();
     let (_, cx) = cx.add_window_view(|window, cx| AddServerDialog::new(s, window, cx));
-    draw(cx);
-    let s = store.clone();
-    let (_, cx) = cx.add_window_view(|window, cx| NewSessionDialog::new(s, choices, 0, window, cx));
     draw(cx);
     let s = store.clone();
     let (_, cx) = cx.add_window_view(|window, cx| RenameDialog::new(s, key, &session, window, cx));
@@ -208,20 +214,23 @@ async fn a_mouse_selection_in_the_transcript_copies_with_the_copy_key(cx: &mut T
     // The prompt input has the focus when the pane opens.
     assert_eq!(focus(cx), (false, true));
 
-    // Press the left button on the text of the first reply, then sweep down the list.
-    let x = px(700.);
-    let mut start = None;
-    let mut y = 40.;
-    while y < 700. {
-        cx.simulate_mouse_down(point(x, px(y)), MouseButton::Left, Modifiers::none());
-        if selection.read_with(cx, |m, _| m.dragging) {
-            start = Some(y);
-            break;
+    // Press the left button on the text of the first reply, then sweep down the list. The text
+    // column is centered and has a limited width, so the scan also moves in x.
+    let mut found = None;
+    'scan: for x in [800., 900., 1000., 1100., 1200., 1300.] {
+        let mut y = 40.;
+        while y < 700. {
+            cx.simulate_mouse_down(point(px(x), px(y)), MouseButton::Left, Modifiers::none());
+            if selection.read_with(cx, |m, _| m.dragging) {
+                found = Some((x, y));
+                break 'scan;
+            }
+            cx.simulate_mouse_up(point(px(x), px(y)), MouseButton::Left, Modifiers::none());
+            y += 4.;
         }
-        cx.simulate_mouse_up(point(x, px(y)), MouseButton::Left, Modifiers::none());
-        y += 4.;
     }
-    let start = start.expect("a mouse down on the transcript text");
+    let (x, start) = found.expect("a mouse down on the transcript text");
+    let x = px(x);
     let mut y = start;
     while y < 700. {
         cx.simulate_mouse_move(point(x, px(y)), None, Modifiers::none());
@@ -246,6 +255,8 @@ async fn a_mouse_selection_in_the_transcript_copies_with_the_copy_key(cx: &mut T
     // A click on the prompt input gives the focus back to the input.
     let bounds = cx.update(|window, _| window.viewport_size());
     let mut y = f32::from(bounds.height) - 10.;
+    // Click right of the footer chips, which open dialogs.
+    let x = px(1100.);
     while y > 0. && focus(cx) != (false, true) {
         cx.simulate_click(point(x, px(y)), Modifiers::none());
         y -= 8.;
@@ -281,10 +292,6 @@ async fn the_dialogs_keep_their_buttons_inside_a_small_window(cx: &mut TestAppCo
         super::bind_keys(cx);
     });
     let session = session(10, 1, 1, "running", "2026-03-01T00:00:00Z");
-    let choices = {
-        let snap = crate::model::snapshot::Snapshot::read(&store);
-        crate::model::forms::project_choices(&snap)
-    };
     let window = size(px(800.), px(500.));
     let check = |cx: &mut VisualTestContext, name: &str| {
         cx.simulate_resize(window);
@@ -301,9 +308,6 @@ async fn the_dialogs_keep_their_buttons_inside_a_small_window(cx: &mut TestAppCo
     let s = store.clone();
     let (_, cx) = cx.add_window_view(|window, cx| AddServerDialog::new(s, window, cx));
     check(cx, "add server");
-    let s = store.clone();
-    let (_, cx) = cx.add_window_view(|window, cx| NewSessionDialog::new(s, choices, 0, window, cx));
-    check(cx, "new session");
     let s = store.clone();
     let (_, cx) = cx.add_window_view(|window, cx| RenameDialog::new(s, key, &session, window, cx));
     check(cx, "rename");
@@ -653,7 +657,8 @@ async fn the_settings_open_with_a_key_hide_the_sidebar_and_go_back_with_escape(
     assert!(matches!(view(cx), Some(MainView::Settings { .. })));
     cx.simulate_keystrokes("escape");
     draw(cx);
-    assert_eq!(view(cx), Some(MainView::Draft(None)));
+    // The draft starts with the project of the session that was open.
+    assert!(matches!(view(cx), Some(MainView::Draft(Some(_)))));
     store.shutdown();
 }
 
@@ -678,5 +683,60 @@ async fn back_from_the_settings_skips_a_session_that_is_gone(cx: &mut TestAppCon
     draw(cx);
     let view = app.read_with(cx, |app, cx| app.main_view(cx));
     assert_eq!(view, None, "no pane for a missing session");
+    store.shutdown();
+}
+
+#[gpui::test]
+async fn a_work_log_expands_and_a_code_block_copies(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _enter = runtime.enter();
+    let (store, key) = cached_store();
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        cx.set_global(HostGlobal(Rc::new(NoHost)));
+        super::bind_keys(cx);
+    });
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let model = cx.new(|cx| StoreModel::new(store.clone(), cx));
+        PerryApp::new(model, window, cx)
+    });
+    cx.simulate_resize(size(px(1280.), px(900.)));
+    draw(cx);
+    app.update_in(cx, |app, window, cx| app.select(key, window, cx));
+    draw(cx);
+    let pane = app
+        .read_with(cx, |app, _| app.pane().cloned())
+        .expect("a pane");
+
+    // The group of the running turn is closed: its tool row is not on the screen.
+    let group = cx.debug_bounds("work:group:c1").expect("the group row");
+    assert!(cx.debug_bounds("tool:c1").is_none());
+    cx.simulate_click(group.center(), Modifiers::none());
+    draw(cx);
+    assert!(pane.read_with(cx, |p, _| p.test_expanded("group:c1")));
+    // The tool row shows. A click opens its output.
+    let tool = cx.debug_bounds("tool:c1").expect("the tool row");
+    assert!(!pane.read_with(cx, |p, _| p.test_expanded("c1")));
+    cx.simulate_click(tool.center(), Modifiers::none());
+    draw(cx);
+    assert!(pane.read_with(cx, |p, _| p.test_expanded("c1")));
+    // A click on the group closes the log again.
+    let group = cx.debug_bounds("work:group:c1").expect("the group row");
+    cx.simulate_click(group.center(), Modifiers::none());
+    draw(cx);
+    assert!(cx.debug_bounds("tool:c1").is_none());
+
+    // The copy button of the code block writes the code to the clipboard.
+    let copy = cx
+        .debug_bounds("copy-code-5")
+        .expect("the code copy button");
+    cx.simulate_click(copy.center(), Modifiers::none());
+    draw(cx);
+    let clip = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(clip.as_deref(), Some("fn main() {}"));
     store.shutdown();
 }

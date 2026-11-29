@@ -1,86 +1,245 @@
-//! The prompt box of the session view: the text input, the behavior choice and the send and
-//! abort buttons.
+//! The prompt box of the session view and of the draft: a card with the text input, a footer
+//! with controls, and a round send or stop button (design v2 section 6.2).
 
 use super::SessionPane;
+use super::transcript::column;
 use crate::model::prompt;
 use crate::theme::theme;
-use crate::widgets::{Kind, button};
-use gpui::{AnyElement, Context, IntoElement, div, prelude::*};
+use crate::widgets::{TextInput, icon};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, IntoElement, SharedString,
+    Stateful, Window, div, prelude::*, px,
+};
+use perry_client_core::QueuedPrompts;
+
+/// The size of the round buttons.
+const ROUND: f32 = 32.;
+
+/// A footer control: a small chip with a label. Add `.on_click(..)` to it.
+pub fn chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .h(px(28.))
+        .px_2()
+        .rounded_lg()
+        .text_size(px(12.))
+        .cursor_pointer()
+        .text_color(if active { t.text } else { t.muted })
+        .when(active, |d| d.bg(t.active))
+        .hover(|d| d.bg(t.hover))
+        .child(label.into())
+}
+
+/// The round send button. It is grey when `enabled` is false.
+pub fn send_button(
+    id: impl Into<ElementId>,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(ROUND))
+        .rounded_full()
+        .flex_none()
+        .bg(if enabled { t.primary } else { t.active })
+        .text_color(if enabled { t.on_primary } else { t.muted })
+        .when(enabled, |d| d.cursor_pointer().hover(|d| d.opacity(0.85)))
+        .child(icon("arrow-up").size(px(16.)))
+        .when(enabled, |d| d.on_click(on_click))
+}
+
+/// The round stop button (error color, square mark). It replaces the send button while the
+/// agent runs and the field is empty.
+pub fn stop_button(
+    id: impl Into<ElementId>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    div()
+        .debug_selector(|| "stop-button".to_owned())
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(ROUND))
+        .rounded_full()
+        .flex_none()
+        .bg(t.error)
+        .cursor_pointer()
+        .hover(|d| d.opacity(0.85))
+        .child(div().size(px(11.)).rounded(px(2.)).bg(t.on_primary))
+        .on_click(on_click)
+}
+
+/// The card: the input, and a footer with `controls` at the left and `action` at the right.
+pub fn prompt_card(
+    input: &Entity<TextInput>,
+    controls: Vec<AnyElement>,
+    action: AnyElement,
+    cx: &App,
+) -> Div {
+    let t = theme(cx);
+    div()
+        .w_full()
+        .rounded(px(16.))
+        .border_1()
+        .border_color(t.input_border)
+        .bg(t.card)
+        .flex()
+        .flex_col()
+        .child(div().px_2().pt_1().child(input.clone()))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .pb_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .children(controls),
+                )
+                .child(action),
+        )
+}
+
+/// Small cards for the prompts that pi still holds in its queue.
+pub fn queued_cards(queue: &QueuedPrompts, cx: &App) -> Option<AnyElement> {
+    if queue.is_empty() {
+        return None;
+    }
+    let t = theme(cx);
+    let card = |ix: usize, kind: &'static str, text: &String| {
+        div()
+            .id(("queued", ix))
+            .flex()
+            .flex_row()
+            .gap_2()
+            .items_center()
+            .px_3()
+            .py_1()
+            .rounded_lg()
+            .border_1()
+            .border_color(t.border)
+            .bg(t.card)
+            .text_size(px(12.))
+            .text_color(t.muted)
+            .child(div().flex_none().child(format!("Queued ({kind})")))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(t.text)
+                    .child(text.clone()),
+            )
+    };
+    let mut col = div().w_full().flex().flex_col().gap_1().pb_2();
+    for (i, text) in queue.steering.iter().enumerate() {
+        col = col.child(card(i, "steer", text));
+    }
+    for (i, text) in queue.follow_up.iter().enumerate() {
+        col = col.child(card(100 + i, "follow-up", text));
+    }
+    Some(col.into_any_element())
+}
 
 impl SessionPane {
     /// The box under the transcript. `running` is `true` while the agent works.
     pub(super) fn render_prompt_box(&self, running: bool, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx).clone();
         let behavior = prompt::normalize(self.behavior, running);
-        let mut modes = div().flex().flex_row().gap_1().items_center();
-        for (i, b) in prompt::allowed(running).iter().copied().enumerate() {
-            if prompt::allowed(running).len() > 1 {
-                modes = modes.child(
-                    button(
-                        ("mode", i),
-                        prompt::label(b),
-                        if b == behavior {
-                            Kind::Primary
-                        } else {
-                            Kind::Plain
-                        },
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.behavior = b;
-                        cx.notify();
-                    })),
+        let empty = !prompt::can_send(self.input.read(cx).text());
+        let mut controls: Vec<AnyElement> = Vec::new();
+        // The model picker. The model dialog also sets the thinking level.
+        let model = self
+            .model
+            .read(cx)
+            .snapshot
+            .session(self.key)
+            .and_then(|s| s.model.clone())
+            .unwrap_or_else(|| "default model".to_owned());
+        let key = self.key;
+        controls.push(
+            chip("model-picker", format!("{model} ▾"), false, cx)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(super::PaneEvent::SetModel(key));
+                }))
+                .into_any_element(),
+        );
+        if running {
+            for (i, b) in prompt::allowed(true).iter().copied().enumerate() {
+                controls.push(
+                    chip(("mode", i), prompt::label(b), b == behavior, cx)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.behavior = b;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
                 );
             }
         }
-        let send_label = prompt::label(behavior);
-        let input = self.input.clone();
+        let pane = cx.entity();
+        let action = if running && empty {
+            let pane = pane.clone();
+            stop_button(
+                "stop",
+                move |_, _, cx| pane.update(cx, |this, cx| this.abort(cx)),
+                cx,
+            )
+            .into_any_element()
+        } else {
+            let sending = self.sending;
+            send_button(
+                "send",
+                !empty && !sending,
+                move |_, window, cx| {
+                    pane.update(cx, |this, cx| {
+                        let text = this.input.read(cx).text().to_owned();
+                        this.send(text, window, cx);
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        };
+        let queued = self.view(cx).and_then(|v| queued_cards(&v.queue, cx));
         div()
             .flex_none()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .border_t_1()
-            .border_color(t.border)
-            .child(input.clone())
+            .w_full()
+            .px_4()
+            .pb_3()
             .child(
-                div()
+                column()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(modes)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .when(running, |d| {
-                                d.child(
-                                    button("abort", "Abort", Kind::Danger, cx)
-                                        .on_click(cx.listener(|this, _, _, cx| this.abort(cx))),
-                                )
-                            })
-                            .child(
-                                button(
-                                    "send",
-                                    if self.sending {
-                                        "Sending…"
-                                    } else {
-                                        send_label
-                                    },
-                                    Kind::Primary,
-                                    cx,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        let text = this.input.read(cx).text().to_owned();
-                                        this.send(text, window, cx);
-                                    },
-                                )),
-                            ),
-                    ),
+                    .flex_col()
+                    .children(queued)
+                    .child(prompt_card(&self.input, controls, action, cx)),
             )
             .into_any_element()
     }
