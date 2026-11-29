@@ -53,6 +53,85 @@ pub struct ToolRow {
     pub output: String,
     /// The diff of an `edit` result (from `details.diff`).
     pub diff: Option<Vec<DiffLine>>,
+    /// The link to the delegate session of a `delegate` call.
+    pub delegate: Option<DelegateLink>,
+}
+
+/// The state of a delegate, from the `details.status` of its tool events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelegateState {
+    Running,
+    Done,
+    Failed,
+    Aborted,
+}
+
+impl DelegateState {
+    /// The words of the runner: `starting`, `running`, `done`, `failed` and `aborted`. Other
+    /// words give `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "starting" | "running" => Some(Self::Running),
+            "done" => Some(Self::Done),
+            "failed" => Some(Self::Failed),
+            "aborted" => Some(Self::Aborted),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Aborted => "aborted",
+        }
+    }
+}
+
+/// What a `delegate` tool row knows about its delegate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegateLink {
+    /// The title from the arguments (`title`, else the first line of `task`).
+    pub title: String,
+    /// The delegate session ID from `details.session_id`. `None` until the first update.
+    pub session_id: Option<String>,
+    pub state: DelegateState,
+}
+
+/// Read the link of a `delegate` call. `details` is the `details` of the latest update or of
+/// the result. A missing or unknown status follows the state of the tool call.
+pub fn delegate_link(args: &Value, details: Option<&Value>, tool: ToolState) -> DelegateLink {
+    let text = |v: Option<&Value>| {
+        v.and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+    };
+    let title = text(args.get("title"))
+        .or_else(|| {
+            text(args.get("task")).map(|t| {
+                let line = t.lines().next().unwrap_or("");
+                let mut out: String = line.chars().take(60).collect();
+                if line.chars().count() > 60 {
+                    out.push('…');
+                }
+                out
+            })
+        })
+        .unwrap_or_else(|| "Delegate".to_owned());
+    let state = text(details.and_then(|d| d.get("status")))
+        .and_then(|s| DelegateState::parse(&s))
+        .unwrap_or(match tool {
+            ToolState::Pending | ToolState::Running => DelegateState::Running,
+            ToolState::Done => DelegateState::Done,
+            ToolState::Failed => DelegateState::Failed,
+        });
+    DelegateLink {
+        title,
+        session_id: text(details.and_then(|d| d.get("session_id"))),
+        state,
+    }
 }
 
 /// One entry of a work log.
@@ -329,9 +408,14 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
             (true, Some((text, _, _))) => truncate((*text).to_owned(), OUTPUT_LIMIT),
             _ => output,
         };
-        let details = live
+        // The live output is the partial result or the final result. A result message is the
+        // fallback. The live details win only when they have a session ID, so a start event
+        // does not hide the details of the message.
+        let live_details = live
             .and_then(|t| t.output.get("details"))
-            .or_else(|| result.and_then(|(_, _, d)| *d));
+            .filter(|d| !d.is_null());
+        let result_details = result.and_then(|(_, _, d)| *d);
+        let details = live_details.or(result_details);
         WorkItem::Tool(ToolRow {
             id: id.to_owned(),
             name: name.to_owned(),
@@ -344,6 +428,18 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
             } else {
                 None
             },
+            delegate: (name == "delegate").then(|| {
+                let mut link = delegate_link(args, details, state);
+                // A later update can lack the session ID. Keep the ID of the result.
+                if link.session_id.is_none() {
+                    link.session_id = result_details
+                        .and_then(|d| d.get("session_id"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                }
+                link
+            }),
         })
     };
     let mut pieces: Vec<Piece> = Vec::new();
@@ -436,6 +532,17 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
                         } else {
                             None
                         },
+                        delegate: (tool_name == "delegate").then(|| {
+                            delegate_link(
+                                &Value::Null,
+                                details.as_ref(),
+                                if *is_error {
+                                    ToolState::Failed
+                                } else {
+                                    ToolState::Done
+                                },
+                            )
+                        }),
                     })));
                 }
             }
@@ -958,6 +1065,7 @@ mod tests {
                 state: ToolState::Done,
                 output: String::new(),
                 diff: None,
+                delegate: None,
             })
         };
         let items = vec![
@@ -1176,5 +1284,158 @@ mod tests {
         ]);
         assert_eq!(t.blocks, vec!["q", "p1", "code"]);
         assert_eq!(t.block_start, vec![0, 1, 1]);
+    }
+
+    fn delegate_items(t: &Transcript) -> Vec<ToolRow> {
+        t.rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Work { items, .. } => Some(items.clone()),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|i| match i {
+                WorkItem::Tool(t) if t.name == "delegate" => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_delegate_link_reads_the_title_the_session_and_the_status() {
+        let args = json!({"task": "Check the logs\nand report", "title": "Logs"});
+        let details = json!({"session_id": "s-1", "status": "running"});
+        let link = delegate_link(&args, Some(&details), ToolState::Running);
+        assert_eq!(link.title, "Logs");
+        assert_eq!(link.session_id.as_deref(), Some("s-1"));
+        assert_eq!(link.state, DelegateState::Running);
+        // No title: the first line of the task. No details: the state of the tool call.
+        let link = delegate_link(
+            &json!({"task": "Check the logs\nmore"}),
+            None,
+            ToolState::Done,
+        );
+        assert_eq!(link.title, "Check the logs");
+        assert_eq!(link.session_id, None);
+        assert_eq!(link.state, DelegateState::Done);
+        // A bad status and no arguments.
+        let bad = json!({"status": "weird", "session_id": ""});
+        let link = delegate_link(&Value::Null, Some(&bad), ToolState::Failed);
+        assert_eq!(link.title, "Delegate");
+        assert_eq!(link.session_id, None);
+        assert_eq!(link.state, DelegateState::Failed);
+        for (word, state) in [
+            ("starting", DelegateState::Running),
+            ("done", DelegateState::Done),
+            ("failed", DelegateState::Failed),
+            ("aborted", DelegateState::Aborted),
+        ] {
+            assert_eq!(DelegateState::parse(word), Some(state));
+        }
+    }
+
+    #[test]
+    fn a_running_delegate_call_takes_its_session_from_the_partial_result() {
+        let mut view = running_view(vec![
+            user("go"),
+            assistant(vec![call_named(
+                "d1",
+                "delegate",
+                json!({"task": "t", "title": "Build"}),
+            )]),
+        ]);
+        view.tools.insert(
+            "d1".into(),
+            perry_client_core::session::ToolExecution {
+                name: "delegate".into(),
+                args: json!({}),
+                status: ToolStatus::Running,
+                output: json!({"content": [], "details": {"session_id": "c-9", "status": "running"}}),
+                parent: None,
+            },
+        );
+        let items = delegate_items(&Transcript::build(&view));
+        assert_eq!(items.len(), 1);
+        let link = items[0].delegate.as_ref().unwrap();
+        assert_eq!(link.title, "Build");
+        assert_eq!(link.session_id.as_deref(), Some("c-9"));
+        assert_eq!(link.state, DelegateState::Running);
+    }
+
+    #[test]
+    fn a_result_message_gives_the_final_status_and_a_lone_result_still_links() {
+        let details = json!({"session_id": "c-9", "status": "failed"});
+        let msg = Message::ToolResult {
+            tool_call_id: "d1".into(),
+            tool_name: "delegate".into(),
+            text: "boom".into(),
+            is_error: true,
+            details: Some(details.clone()),
+            timestamp: 3.0,
+        };
+        // With the call.
+        let view = SessionView {
+            messages: vec![
+                user("go"),
+                assistant(vec![call_named("d1", "delegate", json!({"title": "A"}))]),
+                msg.clone(),
+            ],
+            ..Default::default()
+        };
+        let items = delegate_items(&Transcript::build(&view));
+        let link = items[0].delegate.as_ref().unwrap();
+        assert_eq!(link.title, "A");
+        assert_eq!(link.state, DelegateState::Failed);
+        assert_eq!(link.session_id.as_deref(), Some("c-9"));
+        // A result with no call in the transcript.
+        let view = SessionView {
+            messages: vec![user("go"), msg],
+            ..Default::default()
+        };
+        let items = delegate_items(&Transcript::build(&view));
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].delegate.as_ref().unwrap().session_id.as_deref(),
+            Some("c-9")
+        );
+    }
+
+    #[test]
+    fn other_tools_have_no_delegate_link() {
+        let view = running_view(vec![user("go"), assistant(vec![call("c1")])]);
+        let t = Transcript::build(&view);
+        assert!(delegate_items(&t).is_empty());
+    }
+
+    #[test]
+    fn a_later_update_without_a_session_id_keeps_the_id_of_the_result() {
+        let mut view = SessionView {
+            messages: vec![
+                user("go"),
+                assistant(vec![call_named("d1", "delegate", json!({"title": "A"}))]),
+                Message::ToolResult {
+                    tool_call_id: "d1".into(),
+                    tool_name: "delegate".into(),
+                    text: "ok".into(),
+                    is_error: false,
+                    details: Some(json!({"session_id": "c-9", "status": "done"})),
+                    timestamp: 3.0,
+                },
+            ],
+            ..Default::default()
+        };
+        view.tools.insert(
+            "d1".into(),
+            perry_client_core::session::ToolExecution {
+                name: "delegate".into(),
+                args: json!({}),
+                status: ToolStatus::Running,
+                output: json!({"details": {"status": "running"}}),
+                parent: None,
+            },
+        );
+        let items = delegate_items(&Transcript::build(&view));
+        let link = items[0].delegate.as_ref().unwrap();
+        assert_eq!(link.session_id.as_deref(), Some("c-9"));
     }
 }

@@ -326,7 +326,7 @@ impl PerryApp {
             .model
             .read(cx)
             .snapshot
-            .session(key)
+            .any_session(key)
             .map(|s| WorkspaceKey {
                 server: key.server,
                 workspace: s.workspace_id,

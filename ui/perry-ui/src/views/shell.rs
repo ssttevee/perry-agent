@@ -298,7 +298,7 @@ impl PerryApp {
             .back
             .filter(|v| v.server().is_none_or(|s| snap.server(s).is_some()))
             .filter(|v| match v {
-                MainView::Session(key) => snap.session(*key).is_some(),
+                MainView::Session(key) => snap.any_session(*key).is_some(),
                 _ => true,
             });
         if let Some(view) = back {
@@ -522,10 +522,23 @@ impl PerryApp {
                 |this, _, event: &PaneEvent, window, cx| match event {
                     PaneEvent::Rename(key) => this.open_rename(*key, window, cx),
                     PaneEvent::SetModel(key) => this.open_model(*key, window, cx),
+                    PaneEvent::OpenInMain(key) => this.open_session(*key, window, cx),
+                    PaneEvent::OpenDelegate(key) => this.open_delegate_tab(*key, cx),
                 },
             );
         self.pane = Some((pane, sub));
         self.selected = Some(key);
+        // The list of the workspace has no delegates. Load those of the opened session. A test
+        // build skips this: the answer would wake the GPUI test scheduler from a tokio thread
+        // (see `store_model.rs`). The tests get delegates from the live events.
+        #[cfg(not(test))]
+        {
+            let store = self.store(cx);
+            cx.spawn(async move |_, _| {
+                let _ = store.load_delegates(key).await;
+            })
+            .detach();
+        }
         self.follow_session(key, cx);
         self.mark_open_seen(cx);
         cx.notify();
@@ -582,7 +595,7 @@ impl PerryApp {
     }
 
     fn open_rename(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.model.read(cx).snapshot.session(key).cloned() else {
+        let Some(session) = self.model.read(cx).snapshot.any_session(key).cloned() else {
             return;
         };
         let store = self.store(cx);
@@ -739,7 +752,7 @@ impl PerryApp {
             match view {
                 Some(MainView::Session(key)) => {
                     let snap = &self.model.read(cx).snapshot;
-                    let session = snap.session(key);
+                    let session = snap.any_session(key);
                     let title = session.map_or_else(|| "Session".to_owned(), session_title);
                     let project = snap.locate(key).map(|(_, p)| p.name.clone());
                     let branch = session
@@ -851,7 +864,7 @@ impl Render for PerryApp {
             (None, Some((pane, _)), None) => pane.clone().into_any_element(),
             (None, None, None) => self.render_empty(cx),
         };
-        let panel = self.render_panel(window_width, layout, cx);
+        let panel = self.render_panel(window_width, layout, window, cx);
         let (docked, sheet) = match layout {
             PanelLayout::Docked => (panel, None),
             _ => (None, panel),

@@ -192,7 +192,7 @@ impl SessionPane {
             .model
             .read(cx)
             .snapshot
-            .session(self.key)
+            .any_session(self.key)
             .and_then(|s| s.model.clone())
             .unwrap_or_else(|| "default model".to_owned());
         let key = self.key;

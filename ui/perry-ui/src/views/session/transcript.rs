@@ -4,10 +4,11 @@
 //! assistant markdown, hover rows with copy and time, the work log, thinking rows and code
 //! blocks with a header.
 
-use super::SessionPane;
+use super::{PaneEvent, SessionPane};
 use crate::model::markdown::{self, SpanStyle};
 use crate::model::transcript::{
-    DiffKind, DiffLine, Row, ToolRow, ToolState, WorkItem, WorkKind, clock_label,
+    DelegateLink, DelegateState, DiffKind, DiffLine, Row, ToolRow, ToolState, WorkItem, WorkKind,
+    clock_label,
 };
 use crate::theme::{CODE_FONT, theme};
 use crate::widgets::{SelectableText, chevron, icon};
@@ -15,6 +16,7 @@ use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, ElementId, FontWeight, HighlightStyle,
     IntoElement, SharedString, Stateful, UnderlineStyle, div, prelude::*, px, relative,
 };
+use perry_client_core::SessionKey;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -487,16 +489,114 @@ impl SessionPane {
         }
     }
 
-    /// The renderer of a tool row, chosen by the tool name. WI-036 adds an arm for `delegate`
-    /// that shows the delegate title, its status and an "Open" button. Until then, all tools
-    /// use the generic row.
+    /// The renderer of a tool row, chosen by the tool name. A `delegate` call shows the title
+    /// of the delegate, its status and an "Open" button. All other tools use the generic row.
     fn render_tool(&mut self, tool: &ToolRow, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        // One arm for now. WI-036 adds the arm for `delegate`.
-        #[allow(clippy::match_single_binding)]
-        match tool.name.as_str() {
-            // "delegate" => self.render_delegate_row(tool, ix, cx),  (WI-036)
+        match (tool.name.as_str(), &tool.delegate) {
+            ("delegate", Some(link)) => self.render_delegate_row(tool, link, ix, cx),
             _ => self.render_generic_tool(tool, ix, cx),
         }
+    }
+
+    /// A `delegate` row: the bot icon, the title, the status dot and "Open". A click on the
+    /// row shows the result text. "Open" shows the delegate in a panel tab. Without a session ID
+    /// (no update yet) the button is dimmed and does nothing.
+    fn render_delegate_row(
+        &mut self,
+        tool: &ToolRow,
+        link: &DelegateLink,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx).clone();
+        let open = self.expanded.contains(&tool.id);
+        let toggle_id = tool.id.clone();
+        let (dot, state_text) = match link.state {
+            DelegateState::Running => (t.warn, "running"),
+            DelegateState::Done => (t.ok, "done"),
+            DelegateState::Failed => (t.error, "failed"),
+            DelegateState::Aborted => (t.muted, "aborted"),
+        };
+        let target = link
+            .session_id
+            .as_deref()
+            .and_then(|id| id.parse().ok())
+            .map(|id| SessionKey::new(self.key.server, id));
+        let sid = |prefix: &str| SharedString::from(format!("{prefix}:{}", tool.id));
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .debug_selector({
+                        let id = tool.id.clone();
+                        move || format!("delegate-row:{id}")
+                    })
+                    .id(sid("delegate-row"))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .min_h(px(24.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(icon("bot").text_color(t.muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(t.text)
+                            .child(link.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(div().size(px(8.)).rounded_full().bg(dot))
+                            .child(state_text),
+                    )
+                    .child(
+                        div()
+                            .debug_selector({
+                                let id = tool.id.clone();
+                                move || format!("delegate-open:{id}")
+                            })
+                            .id(sid("delegate-open"))
+                            .flex_none()
+                            .px_2()
+                            .h(px(20.))
+                            .flex()
+                            .items_center()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(t.border)
+                            .when(target.is_some(), |d| {
+                                d.cursor_pointer()
+                                    .text_color(t.secondary)
+                                    .hover(|d| d.bg(t.hover))
+                            })
+                            .when(target.is_none(), |d| d.opacity(0.5))
+                            .child("Open")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(key) = target {
+                                    cx.emit(PaneEvent::OpenDelegate(key));
+                                }
+                            })),
+                    )
+                    .child(chevron(open, t.muted))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, ix, cx))),
+            )
+            .when(open, |d| d.child(self.render_tool_body(tool, cx)))
+            .into_any_element()
     }
 
     fn render_thinking(

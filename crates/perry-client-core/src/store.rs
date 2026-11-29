@@ -732,6 +732,20 @@ impl ClientStore {
         out
     }
 
+    /// All delegate sessions that the client knows on one server (any parent), in no set order.
+    /// [`Store::server_sessions`] has the top-level sessions.
+    pub fn server_delegates(&self, server: ServerId) -> Vec<Session> {
+        self.inner
+            .with(server, |s| {
+                s.sessions
+                    .iter()
+                    .filter(|x| x.parent_session_id.is_some())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn session_view(&self, key: SessionKey) -> Option<SessionView> {
         self.inner
             .with(key.server, |s| s.views.get(&key.id).cloned())
@@ -847,6 +861,20 @@ impl ClientStore {
     pub async fn load_delegates(&self, parent: SessionKey) -> Result<Vec<Session>> {
         let api = self.inner.require_api(parent.server)?;
         let items = api.delegates(parent.id).await?;
+        // The answer is the full list. A delegate that it does not have is gone.
+        let removed = self
+            .inner
+            .with(parent.server, |s| {
+                let before = s.sessions.len();
+                s.sessions.retain(|x| {
+                    x.parent_session_id != Some(parent.id) || items.iter().any(|i| i.id == x.id)
+                });
+                s.sessions.len() != before
+            })
+            .unwrap_or(false);
+        if removed {
+            self.inner.notify(Change::Sessions(parent.server));
+        }
         for item in &items {
             self.inner.upsert_session(parent.server, item.clone());
         }

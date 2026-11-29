@@ -7,7 +7,7 @@ use crate::model::snapshot::status_label;
 use crate::model::transcript::{MarkdownCache, Transcript, diff, format_duration};
 use crate::theme::theme;
 use crate::views::modal::modal_with_footer;
-use crate::views::store_model::{ModelEvent, StoreModel};
+use crate::views::store_model::{ModelEvent, SessionHold, StoreModel};
 use crate::widgets::input::focus_input;
 use crate::widgets::{Kind, SelectionModel, Submitted, TextInput, button, icon};
 use gpui::{
@@ -16,7 +16,7 @@ use gpui::{
     actions, div, list, prelude::*, px,
 };
 use perry_client_core::session::SyncStatus;
-use perry_client_core::{ClientStore, SessionKey, SessionView};
+use perry_client_core::{SessionKey, SessionView};
 use perry_protocol::{PromptBehavior, SessionStatus};
 use std::collections::HashSet;
 
@@ -36,6 +36,10 @@ actions!(perry_session, [CopySelection]);
 pub enum PaneEvent {
     Rename(SessionKey),
     SetModel(SessionKey),
+    /// The "Open in main view" button of a read-only pane (a delegate tab).
+    OpenInMain(SessionKey),
+    /// The "Open" button of a `delegate` row: show the delegate in a panel tab.
+    OpenDelegate(SessionKey),
 }
 
 impl EventEmitter<PaneEvent> for SessionPane {}
@@ -49,7 +53,6 @@ struct ActiveDialog {
 
 pub struct SessionPane {
     key: SessionKey,
-    store: ClientStore,
     model: Entity<StoreModel>,
     transcript: Transcript,
     md_cache: MarkdownCache,
@@ -66,20 +69,39 @@ pub struct SessionPane {
     /// Repaints once a second while the agent runs (the "Working for" timer).
     ticker: Option<Task<()>>,
     ui: Option<ActiveDialog>,
+    /// A read-only pane shows the live transcript only: no header, no prompt box and no dialog.
+    /// The delegate tab uses it.
+    read_only: bool,
     _subscriptions: Vec<Subscription>,
-}
-
-impl Drop for SessionPane {
-    fn drop(&mut self) {
-        // Stop the live updates of the session when the view goes away.
-        self.store.close_session(self.key);
-    }
+    /// Stops the live updates of the session when the last view of it goes away. It is the
+    /// last field, so the store closes the session after the pane has dropped the rest.
+    _hold: SessionHold,
 }
 
 impl SessionPane {
     pub fn new(
         key: SessionKey,
         model: Entity<StoreModel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_mode(key, model, false, window, cx)
+    }
+
+    /// A pane for the delegate tab: the live transcript, with no prompt box.
+    pub fn new_read_only(
+        key: SessionKey,
+        model: Entity<StoreModel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_mode(key, model, true, window, cx)
+    }
+
+    fn with_mode(
+        key: SessionKey,
+        model: Entity<StoreModel>,
+        read_only: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -103,7 +125,9 @@ impl SessionPane {
                 window,
                 move |this, _, event: &ModelEvent, window, cx| match event {
                     ModelEvent::Session(k) if *k == this.key => this.refresh(cx),
-                    ModelEvent::UiRequests(k) if *k == this.key => this.sync_dialog(window, cx),
+                    ModelEvent::UiRequests(k) if *k == this.key && !this.read_only => {
+                        this.sync_dialog(window, cx)
+                    }
                     ModelEvent::Lists => cx.notify(),
                     _ => {}
                 },
@@ -112,7 +136,6 @@ impl SessionPane {
         subs.push(cx.observe(&selection, |_, _, cx| cx.notify()));
         let mut pane = Self {
             key,
-            store: model.read(cx).store.clone(),
             model: model.clone(),
             transcript: Transcript::default(),
             md_cache: MarkdownCache::default(),
@@ -127,12 +150,23 @@ impl SessionPane {
             copied: None,
             ticker: None,
             ui: None,
+            read_only,
             _subscriptions: subs,
+            _hold: model.read(cx).hold_session(key),
         };
         // Open the session: the view shows the cached entries and the actor syncs it.
         let store = model.read(cx).store.clone();
+        let model_for_task = model.clone();
         cx.spawn(async move |this, cx| {
-            if let Err(e) = store.open_session(key).await {
+            let result = store.open_session(key).await;
+            // The pane can be gone before this task runs. Its hold has sent `Close` already, so
+            // close the session again if no other view holds it.
+            let held = model_for_task.read_with(cx, |m, _| m.is_held(key));
+            if !held {
+                store.close_session(key);
+                return;
+            }
+            if let Err(e) = result {
                 let _ = this.update(cx, |this, cx| {
                     this.error = Some(format!("Cannot open the session: {e}"));
                     cx.notify();
@@ -141,8 +175,10 @@ impl SessionPane {
         })
         .detach();
         pane.refresh(cx);
-        pane.sync_dialog(window, cx);
-        focus_input(&pane.input, window, cx);
+        if !read_only {
+            pane.sync_dialog(window, cx);
+            focus_input(&pane.input, window, cx);
+        }
         pane
     }
 
@@ -211,7 +247,7 @@ impl SessionPane {
         self.model
             .read(cx)
             .snapshot
-            .session(self.key)
+            .any_session(self.key)
             .is_some_and(|s| matches!(s.status, SessionStatus::Running | SessionStatus::WaitingUi))
             || self.view(cx).is_some_and(|v| v.running)
     }
@@ -386,7 +422,7 @@ impl SessionPane {
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let snap = &self.model.read(cx).snapshot;
-        let session = snap.session(self.key);
+        let session = snap.any_session(self.key);
         let (archived, status, usage) = match session {
             Some(s) => (
                 s.archived_at.is_some(),
@@ -466,6 +502,74 @@ impl SessionPane {
             .child(
                 action("archive", if archived { "Restore" } else { "Archive" })
                     .on_click(cx.listener(move |this, _, _, cx| this.archive(!archived, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// The bar under the transcript of a delegate tab: the model, the status and a button that
+    /// opens the delegate in the main view.
+    fn render_delegate_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx).clone();
+        let key = self.key;
+        let session = self.model.read(cx).snapshot.any_session(key).cloned();
+        let model = session
+            .as_ref()
+            .and_then(|s| s.model.clone())
+            .unwrap_or_else(|| "no model".to_owned());
+        let (dot, status) = match session.as_ref().map(|s| s.status) {
+            Some(SessionStatus::Running | SessionStatus::WaitingUi) => (t.warn, "running"),
+            Some(SessionStatus::Error) => (t.error, "error"),
+            Some(SessionStatus::Idle) => (t.ok, "idle"),
+            Some(SessionStatus::Stopped) => (t.muted, "stopped"),
+            None => (t.muted, "unknown"),
+        };
+        div()
+            .debug_selector(|| "delegate-bar".to_owned())
+            .flex_none()
+            .h(px(36.))
+            .px_3()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .border_t_1()
+            .border_color(t.border)
+            .text_size(px(12.))
+            .text_color(t.muted)
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(model),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(div().size(px(8.)).rounded_full().bg(dot))
+                    .child(status),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "delegate-open-main".to_owned())
+                    .id("delegate-open-main")
+                    .ml_auto()
+                    .flex_none()
+                    .px_2()
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_color(t.secondary)
+                    .hover(|d| d.bg(t.hover))
+                    .child("Open in main view")
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::OpenInMain(key)))),
             )
             .into_any_element()
     }
@@ -608,7 +712,7 @@ impl Render for SessionPane {
             .h_full()
             .flex()
             .flex_col()
-            .child(self.render_header(cx))
+            .when(!self.read_only, |d| d.child(self.render_header(cx)))
             .when_some(self.error.clone(), |d, e| {
                 d.child(
                     div()
@@ -643,7 +747,10 @@ impl Render for SessionPane {
                     ),
             )
             .children(self.render_working(cx))
-            .child(self.render_prompt_box(running, cx))
+            .when(!self.read_only, |d| {
+                d.child(self.render_prompt_box(running, cx))
+            })
+            .when(self.read_only, |d| d.child(self.render_delegate_bar(cx)))
             .children(self.render_ui_dialog(cx))
     }
 }

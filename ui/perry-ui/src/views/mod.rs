@@ -150,6 +150,8 @@ pub fn open_main_window(store: ClientStore, cx: &mut App) -> gpui::Result<()> {
 }
 
 #[cfg(test)]
+mod delegate_tests;
+#[cfg(test)]
 mod draft_tests;
 #[cfg(test)]
 mod first_commit_tests;
