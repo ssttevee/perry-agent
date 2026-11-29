@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 thiserror = "2.0"
-tokio = { version = "1.49", features = ["process", "fs"] }
+tokio = { version = "1.49", features = ["process", "fs", "io-util"] }
 tracing = "0.1"
 uuid = { version = "1.19", features = ["v4"] }
 
