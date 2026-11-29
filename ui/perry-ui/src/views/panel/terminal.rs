@@ -639,6 +639,9 @@ impl PerryApp {
         if let Some(session) = self.panel_session(cx) {
             self.panel_mut().close_tab(session, &tab);
             self.forget_file_state(session, &tab, cx);
+            if let PanelTab::Delegate(delegate) = &tab {
+                self.panel_ui.delegates.forget(*delegate);
+            }
         }
         cx.notify();
     }

@@ -3,7 +3,7 @@
 //!
 //! - `files.rs`: `PanelTab::Files` (WI-038)
 //! - `file.rs`: `PanelTab::File(path)` (WI-038)
-//! - `delegate.rs`: `PanelTab::Delegate(session)` (WI-036)
+//! - `delegate.rs`: `PanelTab::Delegate(session)` (WI-036). It shows a read-only session pane.
 //! - `terminal.rs`: `PanelTab::Terminal(id)` (WI-041)
 //!
 //! The entries show a placeholder text now. This file is the frame (WI-042): the tab bar, the
@@ -34,7 +34,7 @@ use crate::widgets::icon;
 use files::{FilesEvent, FilesPanel};
 use gpui::{
     AnyElement, App, AppContext as _, Context, CursorStyle, Entity, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, SharedString, div, prelude::*, px,
+    MouseDownEvent, MouseMoveEvent, SharedString, Window, div, prelude::*, px,
 };
 use perry_client_core::SessionKey;
 
@@ -65,6 +65,8 @@ pub(crate) struct PanelUi {
     files: Option<Entity<FilesPanel>>,
     /// The terminal tabs (WI-041).
     pub(crate) terminals: terminal::Terminals,
+    /// The panes of the delegate tabs (WI-036).
+    pub(crate) delegates: delegate::DelegatePanes,
 }
 
 impl PanelUi {
@@ -75,6 +77,7 @@ impl PanelUi {
             menu_open: false,
             files: None,
             terminals: terminal::Terminals::default(),
+            delegates: delegate::DelegatePanes::default(),
         }
     }
 
@@ -103,20 +106,28 @@ pub(crate) fn render_tab(
     tab: &PanelTab,
     key: SessionKey,
     files: &Entity<FilesPanel>,
+    app: &PerryApp,
     cx: &mut Context<PerryApp>,
 ) -> AnyElement {
     match tab {
         PanelTab::Files => files.update(cx, |files, cx| files.render_files(key, cx)),
         PanelTab::File(path) => files.update(cx, |files, cx| files.render_file(key, path, cx)),
-        PanelTab::Delegate(session) => delegate::render(*session, cx),
+        PanelTab::Delegate(session) => delegate::render(*session, app, cx),
         PanelTab::Terminal(id) => terminal::render(id, cx),
     }
 }
 
-/// The delegate sessions of a session, for the "+" menu. The server does not report delegates
-/// yet (WI-035 and WI-036), so the list is empty.
-fn delegates_of(_session: SessionKey, _cx: &App) -> Vec<SessionKey> {
-    Vec::new()
+/// The delegate sessions of a session, for the "+" menu. The client store keeps them. The
+/// list call of the workspace loads them, and `session_updated` events keep them current.
+fn delegates_of(app: &PerryApp, session: SessionKey, cx: &App) -> Vec<SessionKey> {
+    app.model
+        .read(cx)
+        .snapshot
+        .delegates_of(session)
+        .into_iter()
+        .filter(|d| d.archived_at.is_none())
+        .map(|d| SessionKey::new(session.server, d.id))
+        .collect()
 }
 
 impl PerryApp {
@@ -226,6 +237,17 @@ impl PerryApp {
         cx.notify();
     }
 
+    /// Ask the server for the delegates of a session. The list can miss a delegate that started
+    /// while the client was offline. The store puts the answer into the snapshot.
+    fn refresh_delegates(&mut self, session: SessionKey, cx: &mut Context<Self>) {
+        let store = self.store(cx);
+        cx.spawn(async move |_, _| {
+            // An error is not shown: the menu keeps the delegates that the client knows.
+            let _ = store.load_delegates(session).await;
+        })
+        .detach();
+    }
+
     /// The label of a tab.
     fn tab_label(&self, tab: &PanelTab, cx: &App) -> SharedString {
         match tab {
@@ -235,7 +257,7 @@ impl PerryApp {
                 .model
                 .read(cx)
                 .snapshot
-                .session(*key)
+                .any_session(*key)
                 .map(session_title)
                 .unwrap_or_else(|| "Delegate".to_owned())
                 .into(),
@@ -360,6 +382,7 @@ impl PerryApp {
                         && let Some(key) = this.panel_session(cx)
                     {
                         this.refresh_terminals(key, cx);
+                        this.refresh_delegates(key, cx);
                     }
                     cx.notify();
                 })),
@@ -435,7 +458,7 @@ impl PerryApp {
                 )),
             );
         }
-        for (i, delegate) in delegates_of(key, cx).into_iter().enumerate() {
+        for (i, delegate) in delegates_of(self, key, cx).into_iter().enumerate() {
             let label = self.tab_label(&PanelTab::Delegate(delegate), cx);
             menu = menu.child(item(("panel-menu-delegate", i), "bot", label).on_click(
                 cx.listener(move |this, _, _, cx| {
@@ -466,6 +489,7 @@ impl PerryApp {
         &mut self,
         window_width: f32,
         layout: PanelLayout,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let key = self.panel_session(cx).filter(|_| self.panel().is_open())?;
@@ -477,6 +501,9 @@ impl PerryApp {
         };
         let active = self.panel().session(key).and_then(|s| s.active.clone());
         let files = self.files_panel(cx);
+        if let Some(PanelTab::Delegate(delegate)) = &active {
+            self.ensure_delegate_pane(*delegate, window, cx);
+        }
         let content = match &active {
             Some(PanelTab::Terminal(id)) => div()
                 .id("panel-content")
@@ -487,7 +514,7 @@ impl PerryApp {
                 .id("panel-content")
                 .flex_1()
                 .min_h_0()
-                .child(render_tab(tab, key, &files, cx)),
+                .child(render_tab(tab, key, &files, self, cx)),
             None => div()
                 .id("panel-content")
                 .flex_1()
