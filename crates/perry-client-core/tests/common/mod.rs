@@ -12,8 +12,8 @@ use perry_client_core::Backoff;
 use perry_client_core::{ClientStore, MemoryCache, MemoryCredentials, Options, ServerId};
 use perry_protocol::client_ws::{ClientMsg, ResyncStatus, ServerMsg};
 use perry_protocol::rest::{
-    CreateChatRequest, CreateSessionRequest, PromptRequest, SetModelRequest, UiResponseRequest,
-    UpdateSessionRequest,
+    CreateChatRequest, CreateSessionRequest, CreateSideChatRequest, PromptRequest, SetModelRequest,
+    UiResponseRequest, UpdateSessionRequest,
 };
 use perry_protocol::{Session, SessionId};
 use serde_json::{Value, json};
@@ -89,6 +89,7 @@ struct FakeState {
     ui_responses: Vec<(String, UiResponseRequest)>,
     created: Vec<(String, CreateSessionRequest)>,
     chats: Vec<(String, CreateChatRequest)>,
+    side_chats: Vec<(String, CreateSideChatRequest)>,
     aborts: Vec<String>,
     models: Vec<(String, SetModelRequest)>,
     updates: Vec<(String, UpdateSessionRequest)>,
@@ -183,6 +184,8 @@ impl Fake {
             .route("/api/v1/workspaces/{ws}/session-marks", get(session_marks))
             .route("/api/v1/sessions/{s}/marks", axum::routing::put(put_marks))
             .route("/api/v1/sessions/{s}/delegates", get(delegates))
+            .route("/api/v1/sessions/{s}/children", get(children))
+            .route("/api/v1/sessions/{s}/side-chats", post(create_side_chat))
             .route("/api/v1/projects/{p}/sessions", post(create_session))
             .route(
                 "/api/v1/projects/{p}/initial-commit",
@@ -403,6 +406,11 @@ impl Fake {
         self.with(|s| s.created.clone())
     }
 
+    /// The side chats made through `POST /sessions/{s}/side-chats`, with the parent.
+    pub fn side_chats(&self) -> Vec<(String, CreateSideChatRequest)> {
+        self.with(|s| s.side_chats.clone())
+    }
+
     /// The chats made through `POST /workspaces/{ws}/sessions`, with the workspace.
     pub fn chats(&self) -> Vec<(String, CreateChatRequest)> {
         self.with(|s| s.chats.clone())
@@ -440,6 +448,60 @@ async fn delegates(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Respon
         .cloned()
         .collect();
     list(items)
+}
+
+#[derive(serde::Deserialize)]
+struct ChildrenQuery {
+    archived: Option<bool>,
+}
+
+/// `GET /sessions/{s}/children`: like the server, newest first, open children by default.
+async fn children(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    Query(q): Query<ChildrenQuery>,
+) -> Response {
+    auth!(sh, h);
+    let archived = q.archived == Some(true);
+    let mut items: Vec<Value> = sh
+        .state
+        .lock()
+        .unwrap()
+        .sessions
+        .iter()
+        .filter(|p| p["parent_session_id"] == s.as_str())
+        .filter(|p| p["archived_at"].is_string() == archived)
+        .cloned()
+        .collect();
+    items.sort_by(|a, b| {
+        (b["created_at"].as_str(), b["id"].as_str())
+            .cmp(&(a["created_at"].as_str(), a["id"].as_str()))
+    });
+    list(items)
+}
+
+async fn create_side_chat(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    axum::Json(req): axum::Json<CreateSideChatRequest>,
+) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let Some(parent) = st.sessions.iter().find(|x| x["id"] == s.as_str()).cloned() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let n = 7000 + st.side_chats.len() as u64;
+    let mut session = session_json(n, 0, 0, "idle", "2026-06-01T00:00:00Z");
+    session["workspace_id"] = parent["workspace_id"].clone();
+    session["project_id"] = parent["project_id"].clone();
+    session["trigger"] = json!("side_chat");
+    session["parent_session_id"] = json!(s);
+    session["created_at"] = json!("2026-06-01T00:00:00Z");
+    st.side_chats.push((s, req));
+    st.sessions.push(session.clone());
+    (StatusCode::CREATED, axum::Json(session)).into_response()
 }
 
 async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Response {

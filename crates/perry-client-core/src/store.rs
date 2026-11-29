@@ -16,15 +16,15 @@ use crate::settings::{ConfigTarget, ConfigWrite, SyncState, Synced};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use perry_protocol::rest::{
     AddMemberRequest, ChangesResponse, CreateChatRequest, CreateProjectRequest,
-    CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse, FileContent, FileDiff,
-    FilesResponse, ImageInput, ModelsResponse, PromptRequest, PutSessionMarks, SetModelRequest,
-    UiResponse, UiResponseRequest, UpdateMemberRequest, UpdateProjectRequest,
-    UpdateScheduleRequest, UpdateSessionRequest,
+    CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse, CreateSideChatRequest,
+    FileContent, FileDiff, FilesResponse, ImageInput, ModelsResponse, PromptRequest,
+    PutSessionMarks, SetModelRequest, UiResponse, UiResponseRequest, UpdateMemberRequest,
+    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, PromptBehavior, Role, Schedule, ScheduleId,
-    ScheduleRun, SecretInfo, Session, SessionId, SessionMarks, SessionStatus, User, UserId,
-    Workspace, WorkspaceId,
+    ScheduleRun, SecretInfo, Session, SessionId, SessionMarks, SessionStatus, SessionTrigger, User,
+    UserId, Workspace, WorkspaceId,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -851,23 +851,44 @@ impl ClientStore {
 
     /// The delegate sessions of a session that the client knows, oldest first. The live
     /// `session_updated` events keep them up to date. Call [`Store::load_delegates`] to get
-    /// the ones that the client has not seen.
+    /// the ones that the client has not seen. Side chats are not in it (see `side_chats`).
     pub fn delegates(&self, parent: SessionKey) -> Vec<Session> {
-        let mut out: Vec<Session> = self
-            .inner
-            .with(parent.server, |s| {
-                s.sessions
-                    .iter()
-                    .filter(|x| x.parent_session_id == Some(parent.id))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut out = self.child_sessions(parent, Some(SessionTrigger::Delegate));
         out.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
         out
     }
 
-    /// All delegate sessions that the client knows on one server (any parent), in no set order.
+    /// The side chats of a session that the client knows, newest first.
+    pub fn side_chats(&self, parent: SessionKey) -> Vec<Session> {
+        let mut out = self.child_sessions(parent, Some(SessionTrigger::SideChat));
+        out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
+        out
+    }
+
+    /// The children (delegates and side chats, archived ones too) of a session that the client
+    /// knows, newest first. Call [`Store::load_children`] to get the ones that the client has
+    /// not seen. Children never show in the top-level lists.
+    pub fn children(&self, parent: SessionKey) -> Vec<Session> {
+        let mut out = self.child_sessions(parent, None);
+        out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
+        out
+    }
+
+    fn child_sessions(&self, parent: SessionKey, trigger: Option<SessionTrigger>) -> Vec<Session> {
+        self.inner
+            .with(parent.server, |s| {
+                s.sessions
+                    .iter()
+                    .filter(|x| x.parent_session_id == Some(parent.id))
+                    .filter(|x| trigger.is_none_or(|t| x.trigger == t))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// All child sessions (delegates and side chats) that the client knows on one server (any
+    /// parent), in no set order.
     /// [`Store::server_sessions`] has the top-level sessions.
     pub fn server_delegates(&self, server: ServerId) -> Vec<Session> {
         self.inner
@@ -1015,7 +1036,9 @@ impl ClientStore {
             .with(parent.server, |s| {
                 let before = s.sessions.len();
                 s.sessions.retain(|x| {
-                    x.parent_session_id != Some(parent.id) || items.iter().any(|i| i.id == x.id)
+                    x.parent_session_id != Some(parent.id)
+                        || x.trigger != SessionTrigger::Delegate
+                        || items.iter().any(|i| i.id == x.id)
                 });
                 s.sessions.len() != before
             })
@@ -1027,6 +1050,50 @@ impl ClientStore {
             self.inner.upsert_session(parent.server, item.clone());
         }
         Ok(items)
+    }
+
+    /// Ask the server for the children (delegates and side chats) of a session. `archived`
+    /// chooses the archived or the open children. The sessions go into the store, so
+    /// [`Store::children`] shows them. They stay out of the top-level list.
+    pub async fn load_children(&self, parent: SessionKey, archived: bool) -> Result<Vec<Session>> {
+        let api = self.inner.require_api(parent.server)?;
+        let items = api.children(parent.id, Some(archived)).await?;
+        // The answer is the full list of its kind. A child of that kind that it does not have
+        // is gone (deleted, or it moved to the other list).
+        let removed = self
+            .inner
+            .with(parent.server, |s| {
+                let before = s.sessions.len();
+                s.sessions.retain(|x| {
+                    x.parent_session_id != Some(parent.id)
+                        || x.archived_at.is_some() != archived
+                        || items.iter().any(|i| i.id == x.id)
+                });
+                s.sessions.len() != before
+            })
+            .unwrap_or(false);
+        if removed {
+            self.inner.notify(Change::Sessions(parent.server));
+        }
+        for item in &items {
+            self.inner.upsert_session(parent.server, item.clone());
+        }
+        Ok(items)
+    }
+
+    /// Make a side chat of a session. The new session is in the store when this returns. The
+    /// parent gets its new `child_count` from the `session_updated` event of the server. Same
+    /// `prompt_error` rule as [`Store::create_session`].
+    pub async fn create_side_chat(
+        &self,
+        parent: SessionKey,
+        request: CreateSideChatRequest,
+    ) -> Result<CreateSessionResponse> {
+        let api = self.inner.require_api(parent.server)?;
+        let response = api.create_side_chat(parent.id, &request).await?;
+        self.inner
+            .upsert_session(parent.server, response.session.clone());
+        Ok(response)
     }
 
     /// Abort the current agent run of a session.

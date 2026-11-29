@@ -1031,3 +1031,157 @@ async fn restore_returns_where_the_worktree_branch_came_from() {
     assert_eq!(from, Some(perry_protocol::RestoredFrom::BaseTip));
     store.shutdown();
 }
+
+fn child_json(
+    n: u64,
+    parent: u64,
+    trigger: &str,
+    created: &str,
+    archived: bool,
+) -> serde_json::Value {
+    let mut v = session_json(n, 1, 2, "idle", created);
+    v["trigger"] = json!(trigger);
+    v["parent_session_id"] = json!(common::id(parent));
+    v["created_at"] = json!(created);
+    if archived {
+        v["archived_at"] = json!("2026-07-01T00:00:00Z");
+    }
+    v
+}
+
+#[tokio::test]
+async fn children_of_both_kinds_stay_out_of_the_lists_and_load_by_kind() {
+    let fake = fake_with_sessions(vec![
+        session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z"),
+        child_json(11, 10, "delegate", "2026-03-02T00:00:00Z", false),
+        child_json(12, 10, "side_chat", "2026-03-03T00:00:00Z", false),
+        child_json(13, 10, "side_chat", "2026-03-04T00:00:00Z", true),
+    ])
+    .await;
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("list", || !store.server_sessions(server).is_empty()).await;
+    let parent = SessionKey::new(server, sid(10));
+    assert!(store.children(parent).is_empty());
+
+    // The open children: newest first. The archived one is not in the answer.
+    let open = store.load_children(parent, false).await.unwrap();
+    assert_eq!(
+        open.iter().map(|s| s.id).collect::<Vec<_>>(),
+        vec![sid(12), sid(11)]
+    );
+    assert_eq!(
+        store
+            .delegates(parent)
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![sid(11)]
+    );
+    assert_eq!(
+        store
+            .side_chats(parent)
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![sid(12)]
+    );
+    // The archived list adds to the store and does not remove the open children.
+    let archived = store.load_children(parent, true).await.unwrap();
+    assert_eq!(
+        archived.iter().map(|s| s.id).collect::<Vec<_>>(),
+        vec![sid(13)]
+    );
+    assert_eq!(
+        store
+            .children(parent)
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![sid(13), sid(12), sid(11)]
+    );
+    // The delegates call does not remove the side chats.
+    store.load_delegates(parent).await.unwrap();
+    assert_eq!(store.children(parent).len(), 3);
+    // The top-level lists have the parent only.
+    assert_eq!(
+        store
+            .sessions(SessionFilter {
+                include_archived: true,
+                ..Default::default()
+            })
+            .len(),
+        1
+    );
+    assert_eq!(store.server_sessions(server).len(), 1);
+
+    // A child that the server dropped (deleted) goes out of the store with the next load.
+    fake.remove_session(&common::id(12));
+    store.load_children(parent, false).await.unwrap();
+    assert_eq!(
+        store
+            .children(parent)
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        vec![sid(13), sid(11)]
+    );
+    store.shutdown();
+}
+
+#[tokio::test]
+async fn create_side_chat_adds_the_child_and_the_parent_count_follows_rev() {
+    let mut parent_json = session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z");
+    parent_json["rev"] = json!(3);
+    let fake = fake_with_sessions(vec![parent_json.clone()]).await;
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("list", || !store.server_sessions(server).is_empty()).await;
+    wait_connected(&store, server).await;
+    let parent = SessionKey::new(server, sid(10));
+
+    let response = store
+        .create_side_chat(
+            parent,
+            perry_protocol::rest::CreateSideChatRequest {
+                prompt: Some("why?".into()),
+                client_request_id: Some("r1".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(response.prompt_error.is_none());
+    assert_eq!(response.session.parent_session_id, Some(sid(10)));
+    assert_eq!(fake.side_chats().len(), 1);
+    assert_eq!(fake.side_chats()[0].0, common::id(10));
+    assert_eq!(fake.side_chats()[0].1.prompt.as_deref(), Some("why?"));
+    assert_eq!(store.side_chats(parent).len(), 1);
+    assert_eq!(
+        store.server_sessions(server).len(),
+        1,
+        "a side chat is not top-level"
+    );
+
+    // The server sends the parent with `child_count` 1 and a higher rev. A late older event
+    // (rev 2, count 0) does not undo it.
+    let mut newer = parent_json.clone();
+    newer["rev"] = json!(4);
+    newer["child_count"] = json!(1);
+    fake.send(ServerMsg::SessionUpdated {
+        session: session_of(&newer),
+    });
+    wait_until("count", || {
+        store.server_sessions(server)[0].child_count == 1
+    })
+    .await;
+    let mut older = parent_json;
+    older["rev"] = json!(2);
+    older["child_count"] = json!(0);
+    fake.send(ServerMsg::SessionUpdated {
+        session: session_of(&older),
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let now = &store.server_sessions(server)[0];
+    assert_eq!((now.child_count, now.rev), (1, 4));
+    store.shutdown();
+}
