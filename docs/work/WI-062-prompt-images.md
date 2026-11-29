@@ -1,8 +1,8 @@
 # WI-062: Prompt images (UI)
 
 - Status: todo
-- Wave: 17
-- Depends on: WI-061
+- Wave: 18
+- Depends on: WI-061, WI-065
 - Path: `ui/perry-ui`, `ui/web`, `ui/desktop`, `ui/fixture`, `crates/perry-client-core` (if needed)
 - Branch: —
 

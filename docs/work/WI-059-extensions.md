@@ -2,7 +2,7 @@
 
 - Status: todo
 - Wave: 17
-- Depends on: WI-057, WI-058
+- Depends on: WI-057, WI-058, WI-060
 - Path: `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-layers`, `crates/perry-client-core`, `ui/perry-ui`, `ui/fixture`, `docker/runner`
 - Branch: —
 
@@ -12,9 +12,10 @@ List the pi packages and extensions of a workspace, and show their options as fo
 
 ## Scope
 
-- First check in the `perry-runner:dev` image that the SDK path works: `DefaultResourceLoader({cwd, agentDir})`, `reload()`, `getExtensions()`, with the project trust that Perry forces. Write the result in the log. Fallback: parse "Extension CLI Flags:" of `pi --help`.
+- First check in the `perry-runner:dev` image: (1) the SDK path `DefaultResourceLoader({cwd, agentDir})`, `reload()`, `getExtensions()`, with the project trust that Perry forces; (2) an unknown settings key survives the settings load and reaches `pi.getSettings()` (a fixture extension that reads it). Write the results in the log. If (1) fails, ship the packages list and the settings convention, and move flags to the backlog.
+- Discovery runs with the same `cwd`, agent dir, layers and trust as a session of the target, with a 20 s time limit and a memory limit. Show its errors on the page.
 - An introspection script in the runner image. Runner request `extensions {cwd}` → `extensions_result {extensions: [{path, package, bundled, flags, commands, tools, settings?: {key, schema}}], packages: [{source, installed, version?}]}`. Use the WI-060 short-process helper rules for the cache (60 s, dropped by `sync_config`).
-- Flag values from the merged layer key `perryExtensionFlags`. At each pi start, pass only flags that a loaded extension registers; log and skip the others.
+- Flag values from the merged layer key `perryExtensionFlags`. At each pi start with flag values, pass only flags that a loaded extension registers. Use the cache only when it has the current layer generation and `cwd`; else run discovery first. If discovery fails, start with no flags and show a warning in the session.
 - REST `GET /workspaces/{ws}/extensions?project=` (`View`) and the global view for instance admins.
 - UI: "Extensions" pages in the workspace and Instance groups: the packages list (add and remove entries of the layer `packages`), one card for each extension (source, commands, tools, flag controls, the settings form from its schema with the WI-058 widget). A note that changes apply to new sessions.
 - Document the `package.json` convention in `docs/design.md` and in a short `docs/extensions.md` for extension authors.

@@ -2,7 +2,7 @@
 
 - Status: todo
 - Wave: 17
-- Depends on: WI-061, WI-063
+- Depends on: WI-061, WI-066
 - Path: `ui/perry-ui`, `ui/fixture`
 - Branch: —
 
@@ -13,7 +13,7 @@ Show merge back and the side chat context in the UI, and fix the small side chat
 ## Scope
 
 - "Merge back" in the side chat tab header; off with a reason when a rule fails; an error message on 409.
-- The parent prompt box chip "Context from <side chat title>" with "x" (cancel) while a merge is pending. A steer or follow-up while pending shows the rule.
+- The parent prompt box chip "Context from <side chat title>" with "x" (cancel) while a merge is pending. After a failed delivery the chip stays with the text "The context was not sent. It will go with the next prompt." A steer or follow-up while pending shows the rule.
 - Rows for the custom types `perry-side-chat-context` and `perry-merge-back` (collapsed, click to open), through the WI-061 custom message hook.
 - The "+" menu: a separator between the actions and the children; side chat titles. The Children tab says "idle" for an idle side chat.
 - `/side` in the command menu if WI-061 did not add it.
