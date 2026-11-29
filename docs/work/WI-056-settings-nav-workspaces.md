@@ -30,4 +30,17 @@ Keep all settings sections visible, add a workspace switcher to the settings nav
 
 ## Log
 
+### Plan
+
+Codex plan (gpt-6.1-terra), short form:
+
+- Keep `SettingsTarget` as the scope. The pane changes it through `SettingsEvent::Open`, and the shell applies the unsaved-text guard.
+- Client core: add REST calls and store methods (create, update, archive, delete) and `ActorCmd::WatchWorkspace`. Handle the command in all actor states.
+- Move the popover tree into a shared widget. The widget takes a snapshot, the filter input and the current workspace. The host owns the popover state and handles the actions.
+- `NewWorkspaceDialog` is a shell modal like `AddServerDialog`. The sidebar, the settings switcher and the server rows emit one action with the server.
+- Nav order: workspace group, Instance group (named with the server), App group.
+- Pick keeps the section when the new target has it. Cancel of the guard leaves everything as it was.
+- Remove the page titles. Use a card without a title for the main list.
+- Tests: client core create then update push; GPUI tests for each criterion.
+
 ## Follow-ups
