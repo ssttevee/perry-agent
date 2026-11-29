@@ -1,10 +1,10 @@
 # WI-028: Repair projects without a first commit
 
-- Status: todo
+- Status: in-progress
 - Wave: 7
 - Depends on: WI-027
 - Path: `crates/perry-git`, `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/perry-ui`
-- Branch:
+- Branch: ssttevee/repair-first-commit-project
 
 ## Goal
 
