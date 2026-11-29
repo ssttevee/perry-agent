@@ -92,6 +92,15 @@ Not changed:
 - The read tool positions are the index among the items of the current transcript. A parent that rewrites its history (a `/tree` jump in the same file keeps append order, so positions stay) is not handled specially.
 - No live check with `strata` (the orchestrator does it).
 
+### Orchestrator live check (2026-11-29, strata iq3_s)
+
+- New runner image built from main (the renamed extension directory copies and loads).
+- Chat session made `notes.txt` ("hello"). Side chat: title "Side chat 1", `fork_entry_id` = the last parent entry.
+- The parent appended "banana". The side chat prompt got a `perry-side-chat-context` message with the user line, "File change: notes.txt" and the assistant line, `through_entry_id` set. The side chat named "banana".
+- The title changed to the first 48 characters of the first prompt.
+- `read_main_session` gave the parent items, newest first, with "idle". After a runner recreate it gave "its process is stopped; this is the saved transcript".
+- After the runner recreate, the next side chat prompt had no repeated context block (the cursor came from the file).
+
 ## Follow-ups
 - WI-066 (merge back) needs from this item:
   - Locks: use `api/side_chats.rs` (`lock_side_chat` takes the parent lock and then the side chat lock). The merge must take the parent lock first, then the lock of the side chat, as section 5.0 says. A parent prompt must take the parent lock while a merge is pending (not done here).
