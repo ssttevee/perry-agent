@@ -87,7 +87,10 @@ projects(id, workspace_id, slug, name, git_url, default_branch, path, created_at
 sessions(id, workspace_id, project_id, pi_session_id, pi_session_file, title, cwd,
          worktree_id NULL, model, status[idle|running|waiting_ui|error|stopped],
          trigger[manual|schedule], schedule_run_id NULL, created_by, created_at,
-         last_activity_at, archived_at, cost_usd, tokens_in, tokens_out)
+         last_activity_at, archived_at, cost_usd, tokens_in, tokens_out,
+         activity_rev, last_prompt_at NULL, last_run_ended_at NULL)
+session_marks(user_id, session_id, settled_rev NULL, settled_at NULL, unsettled_at NULL,
+              seen_rev NULL)                       -- per user; cascade on delete
 worktrees(id, project_id, path, branch, base_branch, created_at, removed_at)
 session_prompts(id, session_id, user_id, kind[prompt|steer|follow_up], text, sent_at)
 schedules(id, workspace_id, project_id NULL, name, cron, timezone, prompt, model,
@@ -98,6 +101,8 @@ schedule_runs(id, schedule_id, session_id NULL, planned_at, started_at, finished
 config_files(id, scope[global|workspace], workspace_id NULL, path, content, updated_by, updated_at)
 secrets(id, scope[global|workspace|user], owner_id, name, value_encrypted, updated_at)
 ```
+
+`activity_rev` counts the meaningful activity of a session: a recorded prompt, the end of an agent run (`agent_end`), the start of a UI request and the change to `error`. An idle stop, usage updates and tool events do not change it (`last_activity_at` changes for them). `session_marks` keeps the settle and seen state of each user. The rules that use these fields are in `docs/design-v2.md` section 4.4. The client-core helper `mailbox_state` is the one place for them.
 
 Pi stores the session content in its own JSONL files. Perry does not copy the content into SQLite. The `sessions` table is an index. Pi does not know about users, so `session_prompts` records who sent each prompt.
 
@@ -358,6 +363,8 @@ GET|POST          /workspaces/{ws}/members
 PATCH|DELETE      /workspaces/{ws}/members/{user}
 GET|POST          /workspaces/{ws}/projects
 GET|PATCH|DELETE  /projects/{p}
+GET               /workspaces/{ws}/session-marks {items: [SessionMarks]} of the caller
+PUT               /sessions/{s}/marks            {settled?, seen?} → SessionMarks; View right
 POST  /projects/{p}/initial-commit     (editor or owner) -> {created}
 
 GET   /workspaces/{ws}/sessions?project=&status=&trigger=&archived=
@@ -393,7 +400,7 @@ GET  /ws                               client WebSocket
 Client WebSocket messages:
 
 - Client to server: `subscribe {topics}`, `unsubscribe {topics}`, `resync {session_id, epoch, last_seq}`, `ping`.
-- Server to client: `session_event {session_id, epoch, seq, event}`, `resync_result {session_id, epoch, status, last_seq}`, `gap {session_id}`, `session_updated {session}`, `workspace_updated {workspace}`, `ui_request {session_id, request}`, `ui_resolved {session_id, request_id}`, `schedule_run {run}`, `pong`.
+- Server to client: `session_event {session_id, epoch, seq, event}`, `resync_result {session_id, epoch, status, last_seq}`, `gap {session_id}`, `session_updated {session}`, `workspace_updated {workspace}`, `ui_request {session_id, request}`, `ui_resolved {session_id, request_id}`, `schedule_run {run}`, `session_marks {marks}` (only to the connections of the user that owns the marks), `pong`.
 - Topics: `workspace:<id>`, `session:<id>`.
 
 Runner protocol (server to runner WebSocket, JSON):

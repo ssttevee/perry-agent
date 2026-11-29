@@ -7,6 +7,7 @@
 //! - workspaces and members: `workspaces.rs`
 //! - projects and worktrees: `projects.rs`
 //! - sessions and prompts: `sessions.rs`
+//! - session marks (settle and seen): `marks.rs`
 //! - schedules and runs: `schedules.rs`
 //! - config files and secrets: `config.rs`
 //! - access checks: `access.rs` (`member_role`, `can`)
@@ -25,6 +26,7 @@ mod config;
 mod crypto;
 mod enums;
 mod error;
+mod marks;
 mod models;
 mod projects;
 mod schedules;

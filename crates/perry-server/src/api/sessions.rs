@@ -379,6 +379,7 @@ pub(crate) async fn send_prompt(
     check_rpc(st.runner.rpc(ws, sid, command).await?)?;
     // Pi has the prompt. Do not fail the request if the audit row fails: a retry would send
     // the prompt twice.
+    // The callers publish `session_updated` after this. It carries the new `activity_rev`.
     if let Err(err) = st
         .db
         .add_session_prompt(&row.id, user_id, mapping::prompt_kind_to_db(behavior), text)

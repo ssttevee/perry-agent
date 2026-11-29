@@ -13,7 +13,7 @@
 //! - `state`: [`AppState`], access checks, publishing, the runner event pump.
 //! - `runner`: the [`RunnerClient`] trait. `fake` has a fake for tests.
 //! - `hub`: WebSocket connections, subscriptions, resync order, pending UI requests.
-//! - `workspaces`, `projects`, `sessions`, `schedules`, `config`, `secrets`, `meta`, `ws`: the handlers.
+//! - `workspaces`, `projects`, `sessions`, `marks`, `schedules`, `config`, `secrets`, `meta`, `ws`: the handlers.
 //! - `mapping`: `db` rows to `perry-protocol` types.
 //! - `error`, `extract`: the error body and the request extractors.
 
@@ -24,6 +24,7 @@ pub mod fake;
 mod files;
 mod hub;
 pub(crate) mod mapping;
+mod marks;
 mod meta;
 mod projects;
 pub mod runner;
@@ -114,6 +115,8 @@ pub fn router(state: AppState) -> Router {
                 .patch(sessions::update)
                 .delete(sessions::delete),
         )
+        .route("/workspaces/{ws}/session-marks", get(marks::list))
+        .route("/sessions/{s}/marks", axum::routing::put(marks::put))
         .route("/sessions/{s}/entries", get(sessions::entries))
         .route("/sessions/{s}/prompt", post(sessions::prompt))
         .route("/sessions/{s}/abort", post(sessions::abort))

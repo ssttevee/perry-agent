@@ -328,6 +328,7 @@ impl AppState {
                 seq,
                 event,
             } => {
+                let run_ended = event.get("type").and_then(|v| v.as_str()) == Some("agent_end");
                 self.hub.publish(
                     workspace_id,
                     &[Topic::Session(session_id)],
@@ -338,6 +339,20 @@ impl AppState {
                         event,
                     },
                 );
+                if run_ended
+                    && self
+                        .runner_session(workspace_id, session_id)
+                        .await
+                        .is_some()
+                {
+                    // The end of a run is meaningful activity (design v2 section 4.4). The
+                    // check above keeps a runner from changing a session of another workspace.
+                    match self.db.record_run_end(&session_id.to_string()).await {
+                        Ok(row) => self.publish_session_updated(&row).await,
+                        Err(DbError::NotFound) => {}
+                        Err(err) => tracing::error!(%err, "cannot record the end of a run"),
+                    }
+                }
             }
             RunnerEvent::Gap {
                 workspace_id,
@@ -369,6 +384,11 @@ impl AppState {
                         request,
                     },
                 );
+                // The start of a UI request is meaningful activity. A request that the hub
+                // already knows returned above, so a replay does not count twice.
+                if let Err(err) = self.db.record_ui_request(&session.id).await {
+                    tracing::error!(%err, "cannot record a UI request");
+                }
                 self.set_status(&session, SessionStatus::WaitingUi).await;
             }
             RunnerEvent::SessionState {

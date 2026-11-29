@@ -51,6 +51,7 @@ Server to client:
 {"type": "ui_request", "session_id": "…", "request": {"type": "extension_ui_request", "id": "r1", "method": "confirm"}}
 {"type": "ui_resolved", "session_id": "…", "request_id": "r1"}
 {"type": "schedule_run", "run": {"id": "…"}}
+{"type": "session_marks", "marks": {"session_id": "…", "settled_rev": 3, "seen_rev": 3}}
 {"type": "resync_result", "session_id": "…", "status": "replayed", "last_seq": 90, "epoch": "k3j9x"}
 {"type": "gap", "session_id": "…"}
 {"type": "error", "code": "forbidden", "message": "no access"}
@@ -58,6 +59,12 @@ Server to client:
 ```
 
 (`session`, `workspace` and `run` show only some fields here. See `model.rs`.)
+
+### Session marks
+
+`SessionMarks` is the settle and seen state of one session for one user: `settled_rev`, `settled_at`, `unsettled_at` and `seen_rev` (missing means "no value"). The server sends `session_marks` only to the connections of the user that owns the marks, after `PUT /sessions/{s}/marks` (`PutSessionMarks {settled?, seen?}`). A client loads the marks with `GET /workspaces/{ws}/session-marks`.
+
+`Session` has three fields for the rules of the mailbox: `activity_rev` (a counter, 0 when missing), `last_prompt_at` and `last_run_ended_at`. The server adds 1 to `activity_rev` for a recorded prompt, `agent_end`, the start of a UI request and the change to `error`. Nothing else changes it. See `docs/design-v2.md` section 4.4 for the rules.
 
 ### Epoch
 

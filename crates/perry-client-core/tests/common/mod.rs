@@ -87,6 +87,9 @@ struct FakeState {
     models: Vec<(String, SetModelRequest)>,
     updates: Vec<(String, UpdateSessionRequest)>,
     client_msgs: Vec<ClientMsg>,
+    /// The marks of the user, by session ID.
+    marks: HashMap<String, Value>,
+    marks_puts: Vec<(String, perry_protocol::rest::PutSessionMarks)>,
 }
 
 pub struct Shared {
@@ -161,6 +164,8 @@ impl Fake {
             .route("/api/v1/workspaces", get(workspaces))
             .route("/api/v1/workspaces/{ws}/projects", get(projects))
             .route("/api/v1/workspaces/{ws}/sessions", get(sessions))
+            .route("/api/v1/workspaces/{ws}/session-marks", get(session_marks))
+            .route("/api/v1/sessions/{s}/marks", axum::routing::put(put_marks))
             .route("/api/v1/projects/{p}/sessions", post(create_session))
             .route(
                 "/api/v1/projects/{p}/initial-commit",
@@ -206,6 +211,22 @@ impl Fake {
 
     pub fn add_session(&self, v: Value) {
         self.with(|s| s.sessions.push(v));
+    }
+
+    /// Set the marks that the server returns for a session.
+    pub fn set_marks(&self, session: &str, marks: Value) {
+        self.with(|s| {
+            s.marks.insert(session.to_owned(), marks);
+        });
+    }
+
+    pub fn marks_puts(&self) -> Vec<(String, perry_protocol::rest::PutSessionMarks)> {
+        self.with(|s| s.marks_puts.clone())
+    }
+
+    /// Remove a session from the lists of the server.
+    pub fn remove_session(&self, session: &str) {
+        self.with(|s| s.sessions.retain(|x| x["id"] != session));
     }
 
     pub fn set_entries(&self, session: SessionId, entries: Vec<Value>) {
@@ -348,6 +369,64 @@ async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Respon
         .cloned()
         .collect();
     list(items)
+}
+
+async fn session_marks(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Response {
+    auth!(sh, h);
+    let st = sh.state.lock().unwrap();
+    let items = st
+        .sessions
+        .iter()
+        .filter(|x| x["workspace_id"] == ws.as_str())
+        .filter_map(|x| st.marks.get(x["id"].as_str()?).cloned())
+        .collect();
+    list(items)
+}
+
+async fn put_marks(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    axum::Json(req): axum::Json<perry_protocol::rest::PutSessionMarks>,
+) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let Some(rev) = st
+        .sessions
+        .iter()
+        .find(|x| x["id"] == s.as_str())
+        .map(|x| x["activity_rev"].as_u64().unwrap_or(0))
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            r#"{"code":"not_found","message":"no"}"#,
+        )
+            .into_response();
+    };
+    let marks = st
+        .marks
+        .entry(s.clone())
+        .or_insert_with(|| json!({"session_id": s}));
+    match req.settled {
+        Some(true) => {
+            marks["settled_rev"] = json!(rev);
+            marks["settled_at"] = json!("2026-07-01T00:00:00Z");
+        }
+        Some(false) => {
+            marks["settled_rev"] = Value::Null;
+            marks["settled_at"] = Value::Null;
+            marks["unsettled_at"] = json!("2026-07-01T00:00:00Z");
+        }
+        None => {}
+    }
+    match req.seen {
+        Some(true) => marks["seen_rev"] = json!(rev),
+        Some(false) => marks["seen_rev"] = Value::Null,
+        None => {}
+    }
+    let out = marks.clone();
+    st.marks_puts.push((s, req));
+    axum::Json(out).into_response()
 }
 
 async fn create_session(

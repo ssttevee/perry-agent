@@ -137,6 +137,19 @@ pub fn session(row: &d::Session, worktree_row: Option<&d::Worktree>) -> ApiResul
         cost_usd: row.cost_usd,
         tokens_in: row.tokens_in.max(0) as u64,
         tokens_out: row.tokens_out.max(0) as u64,
+        activity_rev: row.activity_rev.max(0) as u64,
+        last_prompt_at: row.last_prompt_at.clone(),
+        last_run_ended_at: row.last_run_ended_at.clone(),
+    })
+}
+
+pub fn session_marks(row: &d::SessionMarks) -> ApiResult<p::SessionMarks> {
+    Ok(p::SessionMarks {
+        session_id: id(&row.session_id)?,
+        settled_rev: row.settled_rev.map(|v| v.max(0) as u64),
+        settled_at: row.settled_at.clone(),
+        unsettled_at: row.unsettled_at.clone(),
+        seen_rev: row.seen_rev.map(|v| v.max(0) as u64),
     })
 }
 
