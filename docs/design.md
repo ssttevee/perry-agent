@@ -368,6 +368,10 @@ POST  /sessions/{s}/prompt             {text, behavior: prompt|steer|follow_up, 
 POST  /sessions/{s}/abort
 POST  /sessions/{s}/model              {provider, model_id, thinking?}
 POST  /sessions/{s}/ui-response        {request_id, value|confirmed|cancelled}
+GET   /sessions/{s}/files?path=        {items: [{name, kind, size}], truncated}   (View)
+GET   /sessions/{s}/files/content?path=  {path, size, binary, too_large, text}    (View)
+GET   /sessions/{s}/changes            {items: [{path, status, old_path?, additions?, deletions?, binary}]}   (View)
+GET   /sessions/{s}/changes/diff?path= {path, diff, truncated}                    (View)
 
 GET|POST          /workspaces/{ws}/schedules
 GET|PATCH|DELETE  /schedules/{id}
@@ -394,9 +398,10 @@ Client WebSocket messages:
 
 Runner protocol (server to runner WebSocket, JSON):
 
-- Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `write_layers {files}`, `sync_config {layers, secrets}`, `remove_session {session_id}`, `ping`.
+- Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `fs {cwd, op}`, `write_layers {files}`, `sync_config {layers, secrets}`, `remove_session {session_id}`, `ping`.
 - `sync_config` carries the full layers and the merged secrets in one message, so that layers and secrets do not get out of step. The server sends it when a runner connects and after each change.
-- Runner to server: `hello_ack {runner_version, protocol}`, `session_event {session_id, epoch, seq, event}`, `session_state`, `ui_request`, `git_result`, `error`, `pong`.
+- Runner to server: `hello_ack {runner_version, protocol}`, `session_event {session_id, epoch, seq, event}`, `session_state`, `ui_request`, `git_result`, `fs_result`, `error`, `pong`.
+- `fs` has the ops `list`, `read`, `changes` and `diff`. Paths are relative to the session `cwd`. The details are in `docs/design-v2.md` section 8.2.
 - Each request has an `id`. Each response echoes it.
 - `session_started`, `session_state`, `resync`, `resync_result` and `rpc_result` also carry the `epoch`.
 

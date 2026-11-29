@@ -98,6 +98,7 @@ Server to runner:
 {"type": "resync", "id": 6, "session_id": "…", "since_seq": 12, "epoch": "k3j9x"}
 {"type": "remove_session", "id": 11, "session_id": "…"}
 {"type": "git", "id": 7, "op": {"op": "worktree_add", "repo_path": "/ws/projects/app", "worktree_path": "/ws/worktrees/app/fix", "branch": "perry/fix", "base_branch": "main"}}
+{"type": "fs", "id": 12, "cwd": "/ws/projects/app", "op": {"op": "list", "path": "src"}}
 {"type": "write_layers", "id": 8, "files": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}, {"scope": "workspace", "path": "old.md", "content": null}]}
 {"type": "sync_config", "id": 10, "layers": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}], "secrets": {"provider_keys": {"anthropic": "k"}, "git_credentials": [{"host": "github.com", "username": "x-access-token", "password": "t"}]}}
 {"type": "ping", "id": 9}
@@ -120,6 +121,7 @@ Runner to server:
 {"type": "ui_request", "session_id": "…", "request": {"id": "r1"}}
 {"type": "resync_result", "id": 6, "session_id": "…", "status": "replayed", "last_seq": 20, "epoch": "k3j9x"}
 {"type": "git_result", "id": 7, "result": {"op": "status", "status": {"branch": "perry/fix", "ahead": 2, "behind": 0, "changed_files": 1}}}
+{"type": "fs_result", "id": 12, "result": {"op": "list", "truncated": false, "items": [{"name": "main.rs", "kind": "file", "size": 10}]}}
 {"type": "error", "id": 2, "code": "spawn_failed", "message": "no pi"}
 {"type": "pong", "id": 9}
 ```
@@ -133,8 +135,28 @@ Response map:
 | `rpc` | `rpc_result` (with the `epoch` and `last_seq` from before the command) |
 | `resync` | replayed `session_event` messages, then `resync_result` |
 | `git` | `git_result` |
+| `fs` | `fs_result` |
 | `ping` | `pong` |
 | any | `error` with the same `id` |
+
+## Files
+
+The Files API shows the files of the `cwd` of a session (design-v2 section 8.2). All four endpoints need the `View` right. The session does not need to run: the server sends the stored `cwd` to the runner in an `fs` message.
+
+| Endpoint | `fs` op | Answer |
+|---|---|---|
+| `GET /sessions/{s}/files?path=<dir>` | `list` | `{items: [{name, kind: file\|dir\|symlink, size}], truncated}` |
+| `GET /sessions/{s}/files/content?path=<file>` | `read` | `{path, size, binary, too_large, text?}` |
+| `GET /sessions/{s}/changes` | `changes` | `{items: [{path, status, old_path?, additions?, deletions?, binary}]}` |
+| `GET /sessions/{s}/changes/diff?path=<file>` | `diff` | `{path, diff, truncated}` |
+
+Rules:
+
+- A path is relative to the `cwd`. A missing `path` for `list` means the `cwd`.
+- The runner rejects an absolute path, a `..` component and a `.git` component. It resolves the path with all symlinks and rejects it when the result is not under the canonical `cwd`. A `diff` does not resolve the last component, so it works for a deleted file. A list hides `.git`.
+- Limits: a list has at most 5000 entries (`truncated: true` above that). A file has at most 1 MiB (`too_large: true`, no `text`). A diff has at most 1 MiB (`truncated: true`). A file that is not valid UTF-8, or has a NUL byte in its first 8000 bytes, is `binary: true` and has no `text`.
+- `status` is `added`, `modified`, `deleted`, `renamed` or `untracked`. Staged and unstaged changes are combined. A renamed file has `old_path`. A binary file has `binary: true` and no counts. With an unborn `HEAD` the runner compares with the empty tree.
+- Errors: `400 invalid_path` (a bad path, not a directory, not a file), `404 not_found`, `409 not_a_repository`, `502 runner_error`, `503 runner_unavailable`, `504 runner_timeout`. A user without access to the workspace gets `404 not_found`.
 
 ## REST examples
 

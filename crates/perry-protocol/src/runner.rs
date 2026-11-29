@@ -79,6 +79,14 @@ pub enum ServerToRunner {
     },
     /// Run a git operation. Response: `git_result`.
     Git { id: RequestId, op: GitOp },
+    /// Read the file system of a session `cwd` (design-v2 section 8.2). Response: `fs_result`.
+    ///
+    /// `cwd` is the working directory of the session. The runner needs no pi process.
+    Fs {
+        id: RequestId,
+        cwd: String,
+        op: FsOp,
+    },
     /// Write layer files and build the agent dir again. Response: `ack`.
     WriteLayers {
         id: RequestId,
@@ -181,6 +189,10 @@ pub enum RunnerToServer {
         id: RequestId,
         result: GitResult,
     },
+    FsResult {
+        id: RequestId,
+        result: FsResult,
+    },
     Error {
         /// Set when the error answers a request.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,6 +238,42 @@ pub enum GitOp {
     },
     /// Make an empty first commit if HEAD of the repository has no commit.
     InitialCommit { repo_path: String },
+}
+
+/// A file system operation inside a session `cwd`. Paths are relative to the `cwd`.
+///
+/// The runner rejects absolute paths, `..` components, `.git` components and every path whose
+/// resolved target (with all symlinks) is not under the canonical `cwd`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum FsOp {
+    /// List a directory (at most 5000 entries). An empty path is the `cwd`.
+    List { path: String },
+    /// Read a file (at most 1 MiB).
+    Read { path: String },
+    /// Changed files against `HEAD`, with the untracked files.
+    Changes,
+    /// Unified diff of one file against `HEAD` (at most 1 MiB).
+    Diff { path: String },
+}
+
+/// Result of a file system operation. The `op` field names the operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum FsResult {
+    List {
+        items: Vec<crate::rest::FileEntry>,
+        truncated: bool,
+    },
+    Read {
+        content: crate::rest::FileContent,
+    },
+    Changes {
+        items: Vec<crate::rest::FileChange>,
+    },
+    Diff {
+        diff: crate::rest::FileDiff,
+    },
 }
 
 /// Result of a git operation. The `op` field names the operation.

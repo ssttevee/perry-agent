@@ -8,7 +8,9 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
-use perry_protocol::runner::{GitOp, GitResult, LayerFile, RunnerToServer, ServerToRunner};
+use perry_protocol::runner::{
+    FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerToServer, ServerToRunner,
+};
 use perry_protocol::{ConfigScope, RUNNER_PROTOCOL_VERSION, RequestId, SessionId, SessionStatus};
 use perry_runner::client::{ClientConfig, ClientError, ClientEvent, RunnerClient, StartSession};
 use perry_runner::{Daemon, DaemonConfig};
@@ -307,6 +309,48 @@ async fn full_flow() {
         }
         other => panic!("unexpected {other:?}"),
     }
+
+    // The file system operations run in the worktree. No pi process is needed.
+    std::fs::write(wt.join("a.txt"), "a\nb\n").unwrap();
+    let cwd = wt.display().to_string();
+    match client.fs(cwd.clone(), FsOp::Changes).await.unwrap() {
+        FsResult::Changes { items } => {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].path, "a.txt");
+            assert_eq!(items[0].additions, Some(1));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    match client
+        .fs(
+            cwd.clone(),
+            FsOp::List {
+                path: String::new(),
+            },
+        )
+        .await
+        .unwrap()
+    {
+        FsResult::List { items, truncated } => {
+            assert!(!truncated);
+            assert_eq!(items.len(), 1);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    let err = client
+        .fs(
+            cwd,
+            FsOp::Read {
+                path: "../x".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, perry_runner::client::ClientError::Remote { code, .. } if code == "invalid_path"),
+        "{err:?}"
+    );
+    std::fs::write(wt.join("a.txt"), "a\n").unwrap();
 
     // Start a session in the worktree. The index data comes back.
     let sid = SessionId::new();

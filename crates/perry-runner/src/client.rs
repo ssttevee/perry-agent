@@ -31,7 +31,7 @@ use futures_util::{SinkExt, StreamExt};
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
 use perry_protocol::runner::{
-    GitOp, GitResult, LayerFile, RunnerSecrets, RunnerToServer, ServerToRunner,
+    FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerSecrets, RunnerToServer, ServerToRunner,
 };
 use perry_protocol::{RUNNER_PROTOCOL_VERSION, RequestId, SessionId, SessionStatus};
 use serde_json::Value;
@@ -646,6 +646,21 @@ impl RunnerClient {
         }
     }
 
+    /// Run a file system operation in the directory `cwd` of a session.
+    pub async fn fs(&self, cwd: String, op: FsOp) -> Result<FsResult, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::Fs { id, cwd, op },
+                self.config.git_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::FsResult { result, .. } => Ok(result),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// Write layer files and build the agent dir again.
     pub async fn write_layers(&self, files: Vec<LayerFile>) -> Result<(), ClientError> {
         let r = self
@@ -1154,7 +1169,8 @@ impl Conn<'_> {
             | RunnerToServer::Pong { id }
             | RunnerToServer::SessionStarted { id, .. }
             | RunnerToServer::RpcResult { id, .. }
-            | RunnerToServer::GitResult { id, .. } => {
+            | RunnerToServer::GitResult { id, .. }
+            | RunnerToServer::FsResult { id, .. } => {
                 // Rebuild the message for the waiting caller.
                 let msg = serde_json::from_str::<RunnerToServer>(text).expect("parsed above");
                 self.resolve(id, Ok(msg));

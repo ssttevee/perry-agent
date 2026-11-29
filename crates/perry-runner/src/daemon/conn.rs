@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::forward::{self, Ctrl, Start};
-use super::{OpError, State, git_ops, layer_ops};
+use super::{OpError, State, fs, git_ops, layer_ops};
 use crate::backend::SessionConfig;
 use crate::commands;
 use crate::error::Error;
@@ -260,6 +260,15 @@ impl Core {
                     let result = git_ops::run(&core.state.git, op)
                         .await
                         .map(|result| RunnerToServer::GitResult { id, result });
+                    core.reply(id, result).await;
+                });
+            }
+            ServerToRunner::Fs { id, cwd, op } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let result = fs::run(&core.state.git, cwd, op)
+                        .await
+                        .map(|result| RunnerToServer::FsResult { id, result });
                     core.reply(id, result).await;
                 });
             }

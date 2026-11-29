@@ -374,3 +374,106 @@ pub struct PutConfigFileRequest {
 pub struct PutSecretRequest {
     pub value: String,
 }
+
+// ---- files (design-v2 section 8.2) ----
+
+/// Kind of a directory entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    File,
+    Dir,
+    Symlink,
+}
+
+/// One entry of a directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub kind: FileKind,
+    /// Size in bytes. For a directory it is the size that the file system reports.
+    pub size: u64,
+}
+
+/// Query of `GET /sessions/{s}/files`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesQuery {
+    /// Directory relative to the session `cwd`. Missing or empty means the `cwd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// Query of `GET /sessions/{s}/files/content` and `GET /sessions/{s}/changes/diff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePathQuery {
+    /// File relative to the session `cwd`.
+    pub path: String,
+}
+
+/// Response of `GET /sessions/{s}/files`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesResponse {
+    pub items: Vec<FileEntry>,
+    /// `true` when the directory has more entries than the limit (5000).
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// Response of `GET /sessions/{s}/files/content`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileContent {
+    pub path: String,
+    pub size: u64,
+    /// `true` when the file is not valid UTF-8 text. `text` is then missing.
+    pub binary: bool,
+    /// `true` when the file is larger than 1 MiB. `text` is then missing.
+    pub too_large: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// Kind of change of a file against `HEAD`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Untracked,
+}
+
+/// One changed file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub path: String,
+    pub status: ChangeStatus,
+    /// The old path of a renamed file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    /// Lines added. Missing for a binary file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additions: Option<u32>,
+    /// Lines removed. Missing for a binary file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletions: Option<u32>,
+    #[serde(default)]
+    pub binary: bool,
+}
+
+/// Response of `GET /sessions/{s}/changes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangesResponse {
+    pub items: Vec<FileChange>,
+}
+
+/// Response of `GET /sessions/{s}/changes/diff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDiff {
+    pub path: String,
+    /// Unified diff against `HEAD`. Empty when the file has no change.
+    pub diff: String,
+    /// `true` when the diff is larger than 1 MiB and the server cut it.
+    #[serde(default)]
+    pub truncated: bool,
+}

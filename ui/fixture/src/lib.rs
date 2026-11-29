@@ -164,6 +164,7 @@ impl FixtureServer {
             .route("/api/v1/auth/login", get(login))
             .route("/api/v1/auth/token", post(token))
             .merge(settings_routes())
+            .merge(files_routes())
             .route("/api/v1/ws", get(ws_handler))
             .with_state(shared.clone());
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
@@ -305,6 +306,14 @@ fn settings_routes() -> Router<Arc<Shared>> {
         )
 }
 
+fn files_routes() -> Router<Arc<Shared>> {
+    Router::new()
+        .route("/api/v1/sessions/{s}/files", get(files::list))
+        .route("/api/v1/sessions/{s}/files/content", get(files::content))
+        .route("/api/v1/sessions/{s}/changes", get(files::changes))
+        .route("/api/v1/sessions/{s}/changes/diff", get(files::diff))
+}
+
 fn authorized(headers: &HeaderMap) -> bool {
     headers
         .get(header::AUTHORIZATION)
@@ -324,6 +333,7 @@ macro_rules! auth {
     };
 }
 
+mod files;
 mod settings;
 
 fn not_found() -> Response {

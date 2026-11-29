@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
-use perry_protocol::runner::{GitOp, GitResult, LayerFile, RunnerSecrets};
+use perry_protocol::runner::{FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerSecrets};
 use perry_protocol::{SessionId, SessionStatus, WorkspaceId};
 use perry_runner::client::{
     ClientConfig, ClientError, ClientEvent, ConnectionState, RunnerClient as Client,
@@ -1106,6 +1106,19 @@ impl RunnerClient for RunnerPool {
 
     async fn git(&self, workspace: WorkspaceId, op: GitOp) -> Result<GitResult, RunnerError> {
         self.client(workspace).await?.git(op).await.map_err(map_err)
+    }
+
+    async fn fs(
+        &self,
+        workspace: WorkspaceId,
+        cwd: String,
+        op: FsOp,
+    ) -> Result<FsResult, RunnerError> {
+        self.client(workspace)
+            .await?
+            .fs(cwd, op)
+            .await
+            .map_err(map_err)
     }
 
     async fn write_layers(
