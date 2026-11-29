@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::forward::{self, Ctrl, Start};
-use super::{OpError, State, fs, git_ops, layer_ops};
+use super::{OpError, State, fs, git_ops, layer_ops, secret_ops};
 use crate::backend::SessionConfig;
 use crate::commands;
 use crate::error::Error;
@@ -660,12 +660,7 @@ impl Core {
     ) -> Result<RunnerToServer, OpError> {
         let key = session_id.to_string();
         let config = &self.state.config;
-        let mut session_env = std::collections::BTreeMap::new();
-        session_env.insert(
-            "PI_CODING_AGENT_DIR".to_owned(),
-            config.agent_dir().display().to_string(),
-        );
-        session_env.extend(env);
+        let session_env = build_session_env(config, env);
         let session_config = SessionConfig {
             cwd: PathBuf::from(cwd),
             env: session_env,
@@ -817,4 +812,48 @@ async fn serve_healthz(stream: &tokio::net::TcpStream, wait: std::time::Duration
         }
     }
     true
+}
+
+/// The environment of a pi process.
+///
+/// Git in the session (the bash tool of pi) uses the credential file of the runner. The
+/// git variables hold the path of the file, never a secret. They win over `env`.
+fn build_session_env(
+    config: &super::DaemonConfig,
+    env: std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    let mut session_env = std::collections::BTreeMap::new();
+    session_env.insert(
+        "PI_CODING_AGENT_DIR".to_owned(),
+        config.agent_dir().display().to_string(),
+    );
+    session_env.extend(env);
+    session_env.extend(
+        secret_ops::git_env(&config.ws_root)
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v)),
+    );
+    session_env
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+
+    #[test]
+    fn session_env_has_the_git_helper_and_no_secret() {
+        let config = super::super::DaemonConfig::new("tok", "/ws");
+        let mut given = std::collections::BTreeMap::new();
+        given.insert("GIT_CONFIG_COUNT".to_owned(), "9".to_owned());
+        given.insert("KEEP".to_owned(), "1".to_owned());
+        let env = build_session_env(&config, given);
+        assert_eq!(env["GIT_CONFIG_COUNT"], "1", "the runner value wins");
+        assert_eq!(env["KEEP"], "1");
+        assert_eq!(env["GIT_CONFIG_KEY_0"], "credential.helper");
+        assert_eq!(
+            env["GIT_CONFIG_VALUE_0"],
+            "store --file=/ws/.config/git-credentials"
+        );
+        assert!(!env.values().any(|v| v.contains("tok") && v != "1"));
+    }
 }
