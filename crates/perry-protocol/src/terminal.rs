@@ -18,6 +18,13 @@ pub const MAX_ROWS: u16 = 200;
 /// Most bytes in one `terminal_input` message (decoded).
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 
+/// Most open terminals of one session. The server answers 409 above this.
+pub const MAX_TERMINALS_PER_SESSION: usize = 8;
+/// The input of one terminal that the server relays, in bytes for each second.
+pub const INPUT_BYTES_PER_SECOND: u64 = 1024 * 1024;
+/// The burst of the input limit, in bytes (one second of the rate).
+pub const INPUT_BURST_BYTES: u64 = 1024 * 1024;
+
 /// Check a size against the limits.
 pub fn size_is_valid(cols: u16, rows: u16) -> bool {
     (MIN_COLS..=MAX_COLS).contains(&cols) && (MIN_ROWS..=MAX_ROWS).contains(&rows)

@@ -17,18 +17,26 @@
 //!   server calls `terminal_subscribe` for each watcher and `terminal_unsubscribe` when the
 //!   last watcher goes.
 //! - Terminals do not live through a runner restart: the registry then ends them with the
-//!   reason `runner_restarted`. A restart of the server forgets the registry. The terminals
-//!   of the old registry stay in the runner until the timeout of 24 hours (see the follow-ups
-//!   of WI-039).
+//!   reason `runner_restarted`.
+//! - A restart of the server forgets the registry. On each connect to a runner the server asks
+//!   it for `terminal_list` and adds the terminals that it does not know
+//!   ([`Registry::recover`]). The runner keeps the title, the creator and the time.
+//! - A session has at most [`MAX_TERMINALS_PER_SESSION`] terminals. A create reserves a slot
+//!   before it calls the runner, so that parallel creates cannot pass the limit.
+//! - The input of a terminal has a token bucket (1 MiB/s, burst 1 MiB). A client that goes over
+//!   it gets an `error` message with the code `rate_limited` and the bytes are dropped.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use axum::Json;
 use axum::extract::State;
 use perry_protocol::client_ws::ServerMsg;
 use perry_protocol::rest::{CreateTerminalRequest, List};
-use perry_protocol::terminal::{self, MAX_INPUT_BYTES};
+use perry_protocol::terminal::{
+    self, INPUT_BURST_BYTES, INPUT_BYTES_PER_SECOND, MAX_INPUT_BYTES, MAX_TERMINALS_PER_SESSION,
+};
 use perry_protocol::{
     SessionId, Terminal, TerminalExitReason, TerminalId, Topic, UserId, WorkspaceId,
 };
@@ -67,10 +75,47 @@ struct Entry {
     /// Runner calls that change the watch state of this terminal (`terminal_subscribe` and
     /// `terminal_unsubscribe`) hold this lock, so that they reach the runner in order.
     ops: Arc<tokio::sync::Mutex<()>>,
+    /// The token bucket of the input.
+    bucket: Bucket,
+}
+
+/// A token bucket for the input bytes of one terminal.
+struct Bucket {
+    tokens: f64,
+    last: Option<Instant>,
+}
+
+impl Default for Bucket {
+    fn default() -> Self {
+        Self {
+            tokens: INPUT_BURST_BYTES as f64,
+            last: None,
+        }
+    }
+}
+
+impl Bucket {
+    /// Take `bytes` at time `now`. `false` when the bucket does not have them.
+    fn take(&mut self, bytes: usize, now: Instant) -> bool {
+        if let Some(last) = self.last {
+            let secs = now.saturating_duration_since(last).as_secs_f64();
+            self.tokens =
+                (self.tokens + secs * INPUT_BYTES_PER_SECOND as f64).min(INPUT_BURST_BYTES as f64);
+        }
+        self.last = Some(now);
+        if self.tokens >= bytes as f64 {
+            self.tokens -= bytes as f64;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 #[derive(Default)]
 struct Inner {
+    /// Creates that passed `reserve` and wait for the runner.
+    pending: HashMap<SessionId, usize>,
     entries: HashMap<TerminalId, Entry>,
     /// The number of terminals that the server made for each session. It numbers the titles.
     counters: HashMap<SessionId, u32>,
@@ -100,7 +145,57 @@ impl Registry {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Add a terminal that the runner opened.
+    /// Reserve a slot for a new terminal of a session and make its title. `None` when the
+    /// session has [`MAX_TERMINALS_PER_SESSION`] open or opening terminals. Call
+    /// [`Registry::commit`] or [`Registry::cancel`] after it.
+    pub fn reserve(&self, session_id: SessionId) -> Option<String> {
+        let mut inner = self.lock();
+        let open = inner
+            .entries
+            .values()
+            .filter(|e| e.terminal.session_id == session_id)
+            .count();
+        let pending = inner.pending.get(&session_id).copied().unwrap_or(0);
+        if open + pending >= MAX_TERMINALS_PER_SESSION {
+            return None;
+        }
+        *inner.pending.entry(session_id).or_insert(0) += 1;
+        let n = inner.counters.entry(session_id).or_insert(0);
+        *n += 1;
+        Some(format!("Terminal {n}"))
+    }
+
+    /// The runner did not open the terminal. Free the slot.
+    pub fn cancel(&self, session_id: SessionId) {
+        self.release_slot(&mut self.lock(), session_id);
+    }
+
+    fn release_slot(&self, inner: &mut Inner, session_id: SessionId) {
+        if let Some(n) = inner.pending.get_mut(&session_id) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                inner.pending.remove(&session_id);
+            }
+        }
+    }
+
+    /// The runner opened the terminal. Add it and use the slot.
+    pub fn commit(&self, id: TerminalId, workspace: WorkspaceId, terminal: Terminal) -> Terminal {
+        let mut inner = self.lock();
+        self.release_slot(&mut inner, terminal.session_id);
+        // A recovery can have added the terminal while the open call was on its way.
+        if let Some(entry) = inner.entries.get(&id) {
+            return entry.terminal.clone();
+        }
+        inner
+            .entries
+            .insert(id, new_entry(workspace, terminal.clone()));
+        terminal
+    }
+
+    /// Add a terminal that the runner opened, with a new title. (Tests; the REST create uses
+    /// `reserve` and `commit`.)
+    #[cfg(test)]
     pub fn insert(
         &self,
         id: TerminalId,
@@ -109,28 +204,67 @@ impl Registry {
         created_by: Option<UserId>,
         created_at: String,
     ) -> Terminal {
-        let mut inner = self.lock();
-        let n = inner.counters.entry(session_id).or_insert(0);
-        *n += 1;
+        let title = {
+            let mut inner = self.lock();
+            let n = inner.counters.entry(session_id).or_insert(0);
+            *n += 1;
+            format!("Terminal {n}")
+        };
         let terminal = Terminal {
             id,
             session_id,
-            title: format!("Terminal {n}"),
+            title,
             created_by,
             created_at,
             exited: false,
         };
-        inner.entries.insert(
-            id,
-            Entry {
-                terminal: terminal.clone(),
-                workspace,
-                next: None,
-                watchers: HashMap::new(),
-                ops: Arc::default(),
-            },
-        );
+        self.lock()
+            .entries
+            .insert(id, new_entry(workspace, terminal.clone()));
         terminal
+    }
+
+    /// Add the terminals of a runner that the registry does not know (after a server restart).
+    /// The caller checked that each session exists in the workspace and is not archived.
+    /// A known terminal stays as it is, with its watchers. The title counter of a session
+    /// goes up to the highest number in the recovered titles. Returns the terminals added.
+    pub fn recover(&self, workspace: WorkspaceId, terminals: Vec<Terminal>) -> Vec<Terminal> {
+        let mut inner = self.lock();
+        let mut added = Vec::new();
+        for mut terminal in terminals {
+            if terminal.exited || inner.entries.contains_key(&terminal.id) {
+                continue;
+            }
+            if let Some(n) = terminal
+                .title
+                .strip_prefix("Terminal ")
+                .and_then(|n| n.parse::<u32>().ok())
+            {
+                let counter = inner.counters.entry(terminal.session_id).or_insert(0);
+                *counter = (*counter).max(n);
+            } else if terminal.title.is_empty() {
+                let counter = inner.counters.entry(terminal.session_id).or_insert(0);
+                *counter += 1;
+                terminal.title = format!("Terminal {counter}");
+            }
+            if terminal.created_at.is_empty() {
+                terminal.created_at = crate::db::now();
+            }
+            inner
+                .entries
+                .insert(terminal.id, new_entry(workspace, terminal.clone()));
+            added.push(terminal);
+        }
+        added
+    }
+
+    /// Take `bytes` of input for a terminal at time `now`. `false` when the terminal is over
+    /// its limit (or not in the registry).
+    pub fn take_input(&self, id: TerminalId, bytes: usize, now: Instant) -> bool {
+        self.lock()
+            .entries
+            .get_mut(&id)
+            .is_some_and(|e| e.bucket.take(bytes, now))
     }
 
     /// A terminal and its workspace.
@@ -456,6 +590,17 @@ impl Registry {
     }
 }
 
+fn new_entry(workspace: WorkspaceId, terminal: Terminal) -> Entry {
+    Entry {
+        terminal,
+        workspace,
+        next: None,
+        watchers: HashMap::new(),
+        ops: Arc::default(),
+        bucket: Bucket::default(),
+    }
+}
+
 /// The terminal as idle, when it has no watcher.
 fn idle_of(entry: &mut Entry) -> Option<Idle> {
     if entry.watchers.is_empty() {
@@ -522,6 +667,46 @@ impl AppState {
                     tracing::debug!(%err, terminal = %id, "cannot unsubscribe from a terminal");
                 }
             });
+        }
+    }
+}
+
+impl AppState {
+    /// Rebuild the registry of the terminals of a workspace from its runner (after a server
+    /// restart or a reconnect). A runner that is not connected has no terminals to list.
+    /// A terminal of an unknown or archived session is closed in the runner.
+    pub async fn recover_terminals(&self, workspace: WorkspaceId) {
+        let list = match self.runner.terminal_list(workspace).await {
+            Ok(list) => list,
+            Err(err) => {
+                tracing::warn!(%err, %workspace, "cannot list the terminals of the runner");
+                return;
+            }
+        };
+        let mut valid = Vec::new();
+        for terminal in list {
+            let row = self.db.get_session(&terminal.session_id.to_string()).await;
+            match row {
+                Ok(Some(row))
+                    if row.workspace_id == workspace.to_string() && row.archived_at.is_none() =>
+                {
+                    valid.push(terminal)
+                }
+                Ok(_) => {
+                    // The session is gone or archived: the terminal is an orphan.
+                    if let Err(err) = self.runner.terminal_close(workspace, terminal.id).await {
+                        tracing::debug!(%err, terminal = %terminal.id, "cannot close an orphan terminal");
+                    }
+                }
+                Err(err) => {
+                    tracing::error!(%err, "cannot load a session to recover its terminals");
+                    return;
+                }
+            }
+        }
+        let added = self.terminals.recover(workspace, valid);
+        if !added.is_empty() {
+            tracing::info!(%workspace, count = added.len(), "recovered terminals from the runner");
         }
     }
 }
@@ -607,7 +792,15 @@ pub async fn create(
     check_size(req.cols, req.rows)?;
     let ws: WorkspaceId = mapping::id(&workspace.id)?;
     let id = TerminalId::from_uuid(uuid::Uuid::now_v7()).map_err(ApiErr::internal)?;
-    st.runner
+    let title = st.terminals.reserve(sid).ok_or_else(|| {
+        ApiErr::conflict(format!(
+            "a session has at most {MAX_TERMINALS_PER_SESSION} terminals"
+        ))
+    })?;
+    let created_by: Option<UserId> = user.user_id.parse().ok();
+    let created_at = crate::db::now();
+    let opened = st
+        .runner
         .terminal_open(
             ws,
             TerminalOpen {
@@ -616,16 +809,27 @@ pub async fn create(
                 cwd: row.cwd.clone(),
                 cols: req.cols,
                 rows: req.rows,
+                title: Some(title.clone()),
+                created_by,
+                created_at: Some(created_at.clone()),
             },
         )
-        .await?;
-    let created_by = user.user_id.parse().ok();
-    Ok(Json(st.terminals.insert(
+        .await;
+    if let Err(err) = opened {
+        st.terminals.cancel(sid);
+        return Err(err.into());
+    }
+    Ok(Json(st.terminals.commit(
         id,
         ws,
-        sid,
-        created_by,
-        crate::db::now(),
+        Terminal {
+            id,
+            session_id: sid,
+            title,
+            created_by,
+            created_at,
+            exited: false,
+        },
     )))
 }
 
@@ -738,6 +942,13 @@ pub async fn input(
             .filter(|b| b.len() <= MAX_INPUT_BYTES)
             .ok_or_else(|| ApiErr::bad_request("data must be base64 text of at most 64 KiB"))?;
         let (_, workspace) = authorize_edit(st, user, id).await?;
+        if !st.terminals.take_input(id, bytes.len(), Instant::now()) {
+            return Err(ApiErr::new(
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "the terminal input is over the limit of 1 MiB per second; the bytes were dropped",
+            ));
+        }
         st.runner.terminal_input(workspace, id, bytes).await?;
         Ok::<(), ApiErr>(())
     }
@@ -822,6 +1033,89 @@ mod tests {
             out.push(msg);
         }
         out
+    }
+
+    #[test]
+    fn the_input_bucket_gives_a_burst_and_refills_with_time() {
+        let reg = Registry::default();
+        let (ws, session, id) = ids();
+        reg.insert(id, ws, session, None, "t".to_owned());
+        let t0 = Instant::now();
+        let burst = INPUT_BURST_BYTES as usize;
+        assert!(reg.take_input(id, burst, t0), "the whole burst passes");
+        assert!(!reg.take_input(id, 1, t0), "then nothing");
+        // Half a second gives half a MiB.
+        let t1 = t0 + std::time::Duration::from_millis(500);
+        assert!(!reg.take_input(id, burst / 2 + 1024, t1));
+        assert!(reg.take_input(id, burst / 2 - 1024, t1));
+        // The bucket never holds more than the burst.
+        let t2 = t1 + std::time::Duration::from_secs(60);
+        assert!(!reg.take_input(id, burst + 1, t2));
+        assert!(reg.take_input(id, burst, t2));
+        // Another terminal has its own bucket. An unknown one gets nothing.
+        let other = TerminalId::from_uuid(uuid::Uuid::now_v7()).unwrap();
+        reg.insert(other, ws, session, None, "t".to_owned());
+        assert!(reg.take_input(other, burst, t2));
+        let unknown = TerminalId::from_uuid(uuid::Uuid::now_v7()).unwrap();
+        assert!(!reg.take_input(unknown, 1, t2));
+    }
+
+    #[test]
+    fn reserve_counts_open_and_opening_terminals_and_cancel_frees_a_slot() {
+        let reg = Registry::default();
+        let (ws, session, _) = ids();
+        let mut titles = Vec::new();
+        for _ in 0..MAX_TERMINALS_PER_SESSION {
+            titles.push(reg.reserve(session).expect("a slot"));
+        }
+        assert_eq!(titles[0], "Terminal 1");
+        assert_eq!(titles[7], "Terminal 8");
+        assert!(reg.reserve(session).is_none());
+        reg.cancel(session);
+        assert!(reg.reserve(session).is_some());
+        // Another session has its own slots.
+        let (_, other, _) = ids();
+        assert!(reg.reserve(other).is_some());
+        // Commit keeps the slot used and does not add one.
+        let id = TerminalId::from_uuid(uuid::Uuid::now_v7()).unwrap();
+        reg.commit(
+            id,
+            ws,
+            Terminal {
+                id,
+                session_id: session,
+                title: "Terminal 1".to_owned(),
+                created_by: None,
+                created_at: "t".to_owned(),
+                exited: false,
+            },
+        );
+        assert!(reg.reserve(session).is_none(), "7 opening + 1 open");
+    }
+
+    #[test]
+    fn recover_adds_unknown_terminals_and_keeps_known_ones() {
+        let reg = Registry::default();
+        let (ws, session, known) = ids();
+        open(&reg, ws, session, known);
+        let new = TerminalId::from_uuid(uuid::Uuid::now_v7()).unwrap();
+        let mk = |id: TerminalId, title: &str| Terminal {
+            id,
+            session_id: session,
+            title: title.to_owned(),
+            created_by: None,
+            created_at: String::new(),
+            exited: false,
+        };
+        let added = reg.recover(ws, vec![mk(known, "Other"), mk(new, "Terminal 5")]);
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].id, new);
+        assert!(!added[0].created_at.is_empty(), "a missing time is filled");
+        assert_eq!(reg.list(session).len(), 2);
+        // The title counter goes on after the highest recovered number.
+        assert_eq!(reg.reserve(session).as_deref(), Some("Terminal 6"));
+        // The same list again adds nothing.
+        assert!(reg.recover(ws, vec![mk(new, "Terminal 5")]).is_empty());
     }
 
     fn open(reg: &Registry, ws: WorkspaceId, session: SessionId, id: TerminalId) {

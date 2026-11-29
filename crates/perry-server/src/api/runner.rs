@@ -98,6 +98,10 @@ pub struct TerminalOpen {
     pub cwd: String,
     pub cols: u16,
     pub rows: u16,
+    /// The title, creator and time that the runner keeps for `terminal_list`.
+    pub title: Option<String>,
+    pub created_by: Option<perry_protocol::UserId>,
+    pub created_at: Option<String>,
 }
 
 /// The kept output of a terminal.
@@ -271,6 +275,15 @@ pub trait RunnerClient: Send + Sync + 'static {
         _workspace: WorkspaceId,
         _request: TerminalOpen,
     ) -> Result<(), RunnerError> {
+        unavailable_terminal()
+    }
+
+    /// The terminals that the runner holds. The server rebuilds its registry from it after a
+    /// restart. The default body fails.
+    async fn terminal_list(
+        &self,
+        _workspace: WorkspaceId,
+    ) -> Result<Vec<perry_protocol::Terminal>, RunnerError> {
         unavailable_terminal()
     }
 
