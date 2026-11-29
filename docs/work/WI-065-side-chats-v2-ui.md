@@ -93,3 +93,20 @@ Not done:
 - Merge notice: keep the side chat id with the notice and clear it when the parent no longer has that pending merge.
 - Menu labels: a shrinkable label with an ellipsis.
 - Stats: find why the refresh at pane start gives zero, and refresh when the session is ready.
+
+### Review (codex gpt-6.1-terra, high, role review)
+
+Fixed:
+
+- P2: the merge notice stayed when the parent dropped the merge before the pane saw it. The notice now keeps the `rev` of the parent from the merge call and clears when a snapshot with this `rev` or a newer one has no merge of this side chat.
+- P2: an old cache of a side chat can hold the parent history (the cache has no entry ids). A side chat with a fork point does not use the cache at open; its entries load next.
+- P3: the clear only removes the merge notice, not a newer notice.
+
+### Done
+
+- Cause of the "Working" row that did not end: pi lists the messages of the run in `agent_end`. A `custom` message is not known to `pi-codes`, so the typed parse of the event failed. The event went to `unknown_events` and `running` stayed true. A turn with no custom message parsed well. `apply_event` now handles `agent_start` and `agent_end` by `type` before the parse. The fixture lists the custom messages in `agent_end` now, like pi. Tests: `agent_end_with_a_custom_message_ends_the_turn` (core) and `a_turn_with_a_custom_message_ends_in_the_pane` (GPUI, failed before the fix).
+- A side chat shows only the entries after `fork_entry_id` (`entries_after_fork` in the client core, used by `load_entries`). If the id is not in the entries, nothing is cut. No "Forked from" row. Test: `the_side_chat_pane_does_not_repeat_the_history_of_the_parent`. The fixture entries of session 10 have ids now.
+- The merge notice of the side chat clears when the merge is delivered, cancelled or replaced (test in `merge_back_is_off_until_a_turn_ends_and_the_chip_can_be_cancelled`).
+- "+" menu labels: a shrinkable label with an ellipsis. No GPUI test (the width check needs text measure). Check it in Chrome.
+- Stats: the refresh ran at the start of the pane and could finish before `open_session` put the cached view in the store, which replaced the stats. The pane now loads the stats after `open_session`. A session with no live pi has no stats, and the strip keeps the totals of the list.
+- Not done (follow-up 6): after a page reload the open side chat tab is gone. The panel tabs are not saved. The side chat is in the children list.
