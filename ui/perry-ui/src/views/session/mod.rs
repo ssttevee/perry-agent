@@ -548,6 +548,12 @@ impl SessionPane {
         cx: &mut Context<Self>,
     ) {
         let has_images = !self.attach.items.is_empty();
+        // The setting can change after the images were added: check it again at the send.
+        if has_images && self.images_blocked(cx) {
+            self.error = Some(attachments::BLOCKED.to_owned());
+            cx.notify();
+            return;
+        }
         if self.sending || !(prompt::can_send(&text) || has_images) {
             return;
         }

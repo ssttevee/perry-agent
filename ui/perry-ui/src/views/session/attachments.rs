@@ -26,6 +26,9 @@ const CHIP_PREVIEW: f32 = 44.;
 /// The height of a preview in the transcript.
 const ROW_PREVIEW: f32 = 96.;
 
+/// The most decoded transcript images that a pane keeps.
+const DECODED_LIMIT: usize = 32;
+
 pub(super) const BLOCKED: &str = "Images are blocked in the pi settings (images.blockImages).";
 
 /// The state of the images of one pane.
@@ -438,6 +441,11 @@ impl SessionPane {
     fn decode_user_image(&mut self, image: &UserImage) -> Arc<gpui::Image> {
         use base64::Engine as _;
         let key = Arc::as_ptr(&image.data) as *const u8 as usize;
+        // A resync of the transcript can make new `Arc` values for the same images. Keep the
+        // cache small: the next render decodes again what it needs.
+        if self.attach.decoded.len() >= DECODED_LIMIT {
+            self.attach.decoded.clear();
+        }
         if let Some((_, decoded)) = self.attach.decoded.get(&key) {
             return decoded.clone();
         }

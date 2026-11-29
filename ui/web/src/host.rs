@@ -4,6 +4,7 @@ use crate::LOGIN_PATH;
 use futures::FutureExt as _;
 use futures::future::LocalBoxFuture;
 use perry_client_core::{ClientStore, ServerId};
+use perry_ui::model::attachments::{MAX_IMAGE_BYTES, MAX_IMAGES, size_label};
 use perry_ui::model::local_settings::LocalSettingsBackend;
 use std::rc::Rc;
 
@@ -144,21 +145,37 @@ impl perry_ui::Host for WebHost {
                 }
             }
         };
-        // Only one of the two events fires. The other closure stays: it is small.
-        let on_change = Closure::once_into_js({
+        // The closures live until the future ends. The future runs after the event handler
+        // has returned, so dropping them there is safe.
+        let on_change = {
             let finish = finish.clone();
-            move || finish(true)
-        });
-        let on_cancel = Closure::once_into_js(move || finish(false));
-        let _ = input.add_event_listener_with_callback("change", on_change.unchecked_ref());
-        let _ = input.add_event_listener_with_callback("cancel", on_cancel.unchecked_ref());
+            Closure::<dyn FnMut()>::new(move || finish(true))
+        };
+        let on_cancel = Closure::<dyn FnMut()>::new(move || finish(false));
+        let _ =
+            input.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref());
+        let _ =
+            input.add_event_listener_with_callback("cancel", on_cancel.as_ref().unchecked_ref());
         // The click opens the chooser. It runs inside the click of the user.
         input.click();
         Some(
             async move {
+                let _keep = (on_change, on_cancel, input);
                 let files = rx
                     .await
                     .map_err(|_| "The file chooser closed.".to_owned())?;
+                // Check the count and the sizes before reading any file into memory.
+                if files.len() > MAX_IMAGES {
+                    return Err(format!("A prompt can have {MAX_IMAGES} images at most."));
+                }
+                if let Some(big) = files.iter().find(|f| f.size() > MAX_IMAGE_BYTES as f64) {
+                    return Err(format!(
+                        "{} is {}. An image can have {} at most.",
+                        big.name(),
+                        size_label(big.size() as usize),
+                        size_label(MAX_IMAGE_BYTES)
+                    ));
+                }
                 let mut out = Vec::new();
                 for file in files {
                     let buffer = wasm_bindgen_futures::JsFuture::from(file.array_buffer())
