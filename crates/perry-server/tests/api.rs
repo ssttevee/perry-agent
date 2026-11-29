@@ -881,6 +881,71 @@ async fn runner_failures_leave_no_rows() {
 }
 
 #[tokio::test]
+async fn initial_commit_repairs_a_project() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let bob = h.user("bob", false).await;
+    let viewer = h.user("viewer", false).await;
+    let stranger = h.user("stranger", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    h.member(&alice, &ws, &bob, "editor").await;
+    h.member(&alice, &ws, &viewer, "viewer").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let path = format!("/projects/{project}/initial-commit");
+
+    // The owner and the editor can repair. The runner gets the stored path.
+    let (st, v) = h.post(&alice, &path, json!({})).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v, json!({"created": true}));
+    let (st, _) = h.post(&bob, &path, json!({})).await;
+    assert_eq!(st, StatusCode::OK);
+    let repo_paths: Vec<String> = h
+        .runner
+        .calls()
+        .iter()
+        .filter_map(|c| match c {
+            Call::Git {
+                op: perry_protocol::runner::GitOp::InitialCommit { repo_path },
+                ..
+            } => Some(repo_path.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(repo_paths.len(), 2);
+    assert!(repo_paths[0].ends_with("/projects/app"), "{repo_paths:?}");
+
+    // A project with a commit gives created = false.
+    h.runner.set_initial_commit_exists(true);
+    let (st, v) = h.post(&alice, &path, json!({})).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v, json!({"created": false}));
+
+    // A viewer gets 403. A stranger and an unknown project get 404.
+    let (st, _) = h.post(&viewer, &path, json!({})).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = h.post(&stranger, &path, json!({})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let unknown = format!(
+        "/projects/{}/initial-commit",
+        perry_protocol::ProjectId::new()
+    );
+    let (st, _) = h.post(&alice, &unknown, json!({})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Runner failures keep the usual status codes.
+    h.runner.fail_next_git(RunnerError::Timeout);
+    let (st, v) = h.post(&alice, &path, json!({})).await;
+    assert_eq!(st, StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(v["code"], "runner_timeout");
+    h.runner.fail_next_git(RunnerError::Rejected {
+        code: "git_failed".to_owned(),
+        message: "boom".to_owned(),
+    });
+    let (st, _) = h.post(&alice, &path, json!({})).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
 async fn session_operations() {
     let mut h = harness().await;
     let alice = h.user("alice", false).await;

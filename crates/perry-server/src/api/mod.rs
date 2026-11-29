@@ -102,6 +102,10 @@ pub fn router(state: AppState) -> Router {
                 .delete(projects::delete),
         )
         .route("/workspaces/{ws}/sessions", get(sessions::list))
+        .route(
+            "/projects/{p}/initial-commit",
+            post(projects::initial_commit),
+        )
         .route("/projects/{p}/sessions", post(sessions::create))
         .route(
             "/sessions/{s}",
