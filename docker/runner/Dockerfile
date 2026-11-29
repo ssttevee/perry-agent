@@ -46,6 +46,8 @@ RUN npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${PI_VERSIO
     && pi --version
 
 COPY --from=build /out/perry-runner /usr/local/bin/perry-runner
+# The pi extension for the `delegate` tool. The runner adds `--extension` for it.
+COPY docker/runner/pi/delegate/index.ts docker/runner/pi/delegate/package.json /opt/perry/pi/delegate/
 COPY docker/runner/entrypoint.sh /usr/local/bin/perry-entrypoint
 RUN chmod 0755 /usr/local/bin/perry-entrypoint
 

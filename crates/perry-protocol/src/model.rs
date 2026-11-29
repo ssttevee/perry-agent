@@ -33,6 +33,8 @@ pub enum SessionStatus {
 pub enum SessionTrigger {
     Manual,
     Schedule,
+    /// A child session that a `delegate` tool call made (design-v2 section 7).
+    Delegate,
 }
 
 /// Where a new session runs (design section 11).
@@ -179,6 +181,9 @@ pub struct Session {
     pub status: SessionStatus,
     pub trigger: SessionTrigger,
     pub schedule_run_id: Option<ScheduleRunId>,
+    /// The parent of a delegate session. `None` for all other sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<SessionId>,
     pub created_by: Option<UserId>,
     pub created_at: Timestamp,
     pub last_activity_at: Option<Timestamp>,

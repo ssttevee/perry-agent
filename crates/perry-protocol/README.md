@@ -134,11 +134,14 @@ Server to runner:
 {"type": "terminal_close", "id": 13, "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1"}
 {"type": "terminal_subscribe", "id": 14, "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1"}
 {"type": "terminal_unsubscribe", "id": 15, "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1"}
+{"type": "response", "rid": "r-1", "result": {"type": "delegate_created", "session_id": "…"}}
 ```
 
 `terminal_input` and `terminal_resize` have no response. The runner ignores a size outside the limits and input for an unknown terminal.
 
 `terminal_subscribe` returns `terminal_replay`. The first one of a connection also starts the live `terminal_output` messages. A later one gives a new replay, and the live messages go on without a break. The receiver skips the live bytes that are before the end of the replay, by their offsets. After each replay the runner sends `SIGWINCH` to the foreground process group of the shell. When the connection ends, the runner removes its watches. A terminal ends on `terminal_close`, when the shell exits, on `remove_session` of its session, and after 24 hours without a watcher. The runner then sends `terminal_exited` to the connections that watch it.
+
+`start_session` has an optional `delegate` flag (default `false`). The runner sets `PERRY_DELEGATE_DEPTH=1` for a delegate session, so the delegate has no `delegate` tool.
 
 `remove_session` stops the pi process of a session and drops its buffer. A session that the runner does not know is not an error: the runner answers `ack`. A later `start_session` for the same ID makes a new epoch.
 
@@ -163,9 +166,18 @@ Runner to server:
 {"type": "terminal_replay", "id": 14, "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "offset": 0, "data": "aGkK"}
 {"type": "terminal_output", "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "offset": 3, "data": "aGkK"}
 {"type": "terminal_exited", "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "code": 0, "reason": "exited"}
+{"type": "request", "rid": "r-1", "body": {"type": "create_delegate", "delegate_key": "<parent>/<toolCallId>", "parent_session_id": "…", "task": "do it", "title": "T", "model": "m"}}
 ```
 
 `boot_id` names the runner process. It stays the same while the process runs. A new value after a reconnect means a restart: the terminals are gone.
+
+### Runner requests
+
+The runner can ask the server for work. A runner request is `request` with a `rid` and a `body`. The server answers with `response` and the same `rid`. `rid` has the prefix `r-`, so it never clashes with the numeric `id` of a server request. The only body today is `create_delegate`. The result is `delegate_created {session_id}` or `error {code, message}`.
+
+- The server handles each request in its own task. It never blocks the reader of the connection.
+- The runner waits 30 s for the response. When the connection drops, all open runner requests fail with `disconnected`.
+- `delegate_key` is unique. A second request with the same key returns the same session and does not start it again.
 
 Response map:
 

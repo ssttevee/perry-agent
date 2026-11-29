@@ -36,7 +36,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
-use perry_protocol::runner::{FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerSecrets};
+use perry_protocol::runner::{
+    FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerResponse, RunnerSecrets,
+};
 use perry_protocol::{SessionId, SessionStatus, TerminalId, WorkspaceId};
 use perry_runner::client::{
     ClientConfig, ClientError, ClientEvent, ConnectionState, RunnerClient as Client,
@@ -46,8 +48,8 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock, broadcast, mpsc, watch};
 
 use super::host::{HostError, WorkspaceHost};
 use crate::api::runner::{
-    ReplayedEvent, ResyncOutcome, RunnerClient, RunnerError, RunnerEvent, SessionStarted,
-    StartSession, TerminalOpen, TerminalReplay, Watermark,
+    ReplayedEvent, ResyncOutcome, RunnerClient, RunnerError, RunnerEvent, RunnerRequestHandler,
+    SessionStarted, StartSession, TerminalOpen, TerminalReplay, Watermark,
 };
 use crate::db::{self, Db, SessionFilter, UpdateSession};
 use crate::docker::RunnerEndpoint;
@@ -374,6 +376,8 @@ pub struct RunnerPool {
     boots: Arc<Mutex<HashMap<WorkspaceId, String>>>,
     /// For each workspace: `true` after the runner was removed for a delete.
     lifecycle: Mutex<HashMap<WorkspaceId, Arc<RwLock<bool>>>>,
+    /// Answers the requests of the runners (set by the app after the state exists).
+    request_handler: Arc<std::sync::OnceLock<Arc<dyn RunnerRequestHandler>>>,
 }
 
 fn map_err(err: ClientError) -> RunnerError {
@@ -409,7 +413,14 @@ impl RunnerPool {
             hold_max_quiet: SESSION_HOLD_MAX_QUIET,
             boots: Arc::default(),
             lifecycle: Mutex::new(HashMap::new()),
+            request_handler: Arc::new(std::sync::OnceLock::new()),
         })
+    }
+
+    /// Set the handler of the runner requests. Call it once. A request that comes before it
+    /// gets an `unavailable` error.
+    pub fn set_request_handler(&self, handler: Arc<dyn RunnerRequestHandler>) {
+        let _ = self.request_handler.set(handler);
     }
 
     fn lifecycle(&self, ws: WorkspaceId) -> Arc<RwLock<bool>> {
@@ -493,6 +504,7 @@ impl RunnerPool {
                         self.host.clone(),
                         self.on_connect.clone(),
                         self.boots.clone(),
+                        self.request_handler.clone(),
                     ));
                     *guard = Some(Entry {
                         client: client.clone(),
@@ -874,6 +886,7 @@ async fn pump(
     host: Arc<dyn WorkspaceHost>,
     hook: Option<Arc<dyn RunnerConnectHook>>,
     boots: Arc<Mutex<HashMap<WorkspaceId, String>>>,
+    handler: Arc<std::sync::OnceLock<Arc<dyn RunnerRequestHandler>>>,
 ) {
     let mut connects = 0u64;
     let mut last_write: HashMap<SessionId, Instant> = HashMap::new();
@@ -1046,6 +1059,23 @@ async fn pump(
                 tracing::warn!(workspace = %ws, code, message, "runner error");
                 None
             }
+            ClientEvent::Request { rid, body } => {
+                // The handler can call this runner (`start_session`). Run it in its own task.
+                // The pump goes on and the connection reader never waits for the handler.
+                let client = client.clone();
+                let handler = handler.get().cloned();
+                tokio::spawn(async move {
+                    let result = match handler {
+                        Some(handler) => handler.handle(ws, body).await,
+                        None => RunnerResponse::Error {
+                            code: "unavailable".to_owned(),
+                            message: "the server cannot handle runner requests yet".to_owned(),
+                        },
+                    };
+                    client.respond(rid, result);
+                });
+                None
+            }
         };
         if let Some(live) = live {
             let _ = out.send(live);
@@ -1082,6 +1112,7 @@ impl RunnerClient for RunnerPool {
                     pi_session_file: request.pi_session_file,
                     model: request.model,
                     env: request.env,
+                    delegate: request.delegate,
                 },
             )
             .await

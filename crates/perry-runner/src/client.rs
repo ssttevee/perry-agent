@@ -31,7 +31,8 @@ use futures_util::{SinkExt, StreamExt};
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
 use perry_protocol::runner::{
-    FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerSecrets, RunnerToServer, ServerToRunner,
+    FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerRequest, RunnerResponse, RunnerSecrets,
+    RunnerToServer, ServerToRunner,
 };
 use perry_protocol::{
     RUNNER_PROTOCOL_VERSION, RequestId, SessionId, SessionStatus, TerminalExitReason, TerminalId,
@@ -167,6 +168,9 @@ pub enum ClientEvent {
     SessionUnknown { session_id: SessionId },
     /// An error that no request caused (for example a rejected `hello`).
     Error { code: String, message: String },
+    /// A request of the runner. Answer it with [`RunnerClient::respond`], from another task:
+    /// the reader of the event channel must not wait for the answer.
+    Request { rid: String, body: RunnerRequest },
     /// Live output of a terminal. `offset` is the byte offset of the first byte. A client
     /// that watches terminals uses the offsets to find lost output.
     TerminalOutput {
@@ -198,6 +202,8 @@ pub struct StartSession {
     pub pi_session_file: Option<String>,
     pub model: Option<String>,
     pub env: BTreeMap<String, String>,
+    /// The session is a delegate (the pi process has no `delegate` tool).
+    pub delegate: bool,
 }
 
 /// The answer to `start_session`: the data for the `sessions` index.
@@ -283,8 +289,8 @@ enum Cmd {
         msg: ServerToRunner,
         reply: ReplayReply,
     },
-    /// A message without a response (`terminal_input`, `terminal_resize`). It is dropped when
-    /// the connection is down.
+    /// A message without a response (`terminal_input`, `terminal_resize`, or the answer to a
+    /// runner request). It is dropped when the connection is down.
     Send(ServerToRunner),
     Forget(RequestId),
     Shutdown,
@@ -464,6 +470,7 @@ impl RunnerClient {
             pi_session_file,
             model,
             env,
+            delegate,
             ..
         } = params;
         let resp = self
@@ -475,6 +482,7 @@ impl RunnerClient {
                     pi_session_file,
                     model,
                     env,
+                    delegate,
                 },
                 self.config.request_timeout,
                 None,
@@ -825,6 +833,17 @@ impl RunnerClient {
         expect_ack(r)
     }
 
+    /// Answer a runner request ([`ClientEvent::Request`]). The answer goes out on the
+    /// connection that is up now. When the connection is down, the runner has already failed
+    /// the request with `disconnected`, so the answer is dropped.
+    pub fn respond(&self, rid: impl Into<String>, result: RunnerResponse) {
+        let msg = ServerToRunner::Response {
+            rid: rid.into(),
+            result,
+        };
+        let _ = self.cmds.send(Cmd::Send(msg));
+    }
+
     /// Check the connection.
     pub async fn ping(&self) -> Result<(), ClientError> {
         let r = self
@@ -963,7 +982,7 @@ async fn actor(
                         Some(Cmd::Replay { reply, .. }) => {
                             let _ = reply.send(Err(ClientError::NotConnected));
                         }
-                        Some(Cmd::Send(_)) | Some(Cmd::Forget(_)) => {}
+                        Some(Cmd::Send(_) | Cmd::Forget(_)) => {}
                     },
                 }
             }
@@ -1012,7 +1031,7 @@ async fn actor(
                     Some(Cmd::Replay { reply, .. }) => {
                         let _ = reply.send(Err(ClientError::NotConnected));
                     }
-                    Some(Cmd::Send(_)) | Some(Cmd::Forget(_)) => {}
+                    Some(Cmd::Send(_) | Cmd::Forget(_)) => {}
                 },
             }
         }
@@ -1206,6 +1225,9 @@ impl Conn<'_> {
                     session_id,
                     request,
                 });
+            }
+            RunnerToServer::Request { rid, body } => {
+                self.emit_control(ClientEvent::Request { rid, body });
             }
             RunnerToServer::ResyncResult {
                 id,

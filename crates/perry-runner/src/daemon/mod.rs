@@ -23,6 +23,7 @@ use tokio::sync::{Mutex, watch};
 
 pub use config::{ConfigError, DEFAULT_LISTEN, DEFAULT_WS_ROOT, DaemonConfig};
 
+use crate::delegates::Delegates;
 use crate::error::Error;
 use crate::pi::PiBackend;
 use crate::supervisor::SessionSupervisor;
@@ -72,6 +73,7 @@ impl From<Error> for OpError {
 pub(crate) struct State {
     pub config: DaemonConfig,
     pub supervisor: SessionSupervisor<PiBackend>,
+    pub delegates: Delegates,
     pub git: Git,
     /// The shells on a PTY (design-v2 section 8.3).
     pub terminals: Arc<Terminals>,
@@ -122,14 +124,23 @@ pub struct Daemon {
 impl Daemon {
     /// Make the daemon. Call it inside a Tokio runtime.
     pub fn new(config: DaemonConfig) -> Self {
-        let backend = PiBackend::new(config.pi_bin.clone());
+        let mut backend = PiBackend::new(config.pi_bin.clone());
+        if let Some(extension) = &config.delegate_extension {
+            backend =
+                backend.with_extra_args(["--extension".into(), extension.clone().into_os_string()]);
+        }
         let supervisor = SessionSupervisor::new(backend, config.supervisor.clone());
+        let delegates = Delegates::new(config.delegates.clone());
+        if let Err(e) = delegates.start(supervisor.clone()) {
+            tracing::error!(error = %e, "cannot start the delegate service; delegates are off");
+        }
         let git = git_with_credentials(&config.ws_root);
         let terminals = Terminals::new(config.terminal.clone());
         let (generation, _) = watch::channel(0);
         Self {
             state: Arc::new(State {
                 supervisor,
+                delegates,
                 config,
                 git,
                 terminals,
@@ -149,6 +160,11 @@ impl Daemon {
     /// The terminals of the runner (for tests and for the shutdown).
     pub fn terminals(&self) -> Arc<Terminals> {
         self.state.terminals.clone()
+    }
+
+    /// The delegate service (for tests).
+    pub fn delegates(&self) -> &Delegates {
+        &self.state.delegates
     }
 
     /// Accept connections until the future is dropped.

@@ -166,6 +166,7 @@ impl Fake {
             .route("/api/v1/workspaces/{ws}/sessions", get(sessions))
             .route("/api/v1/workspaces/{ws}/session-marks", get(session_marks))
             .route("/api/v1/sessions/{s}/marks", axum::routing::put(put_marks))
+            .route("/api/v1/sessions/{s}/delegates", get(delegates))
             .route("/api/v1/projects/{p}/sessions", post(create_session))
             .route(
                 "/api/v1/projects/{p}/initial-commit",
@@ -357,6 +358,20 @@ async fn projects(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Respon
     list(items)
 }
 
+async fn delegates(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {
+    auth!(sh, h);
+    let items = sh
+        .state
+        .lock()
+        .unwrap()
+        .sessions
+        .iter()
+        .filter(|p| p["parent_session_id"] == s.as_str())
+        .cloned()
+        .collect();
+    list(items)
+}
+
 async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Response {
     auth!(sh, h);
     let items = sh
@@ -366,6 +381,8 @@ async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Respon
         .sessions
         .iter()
         .filter(|p| p["workspace_id"] == ws.as_str())
+        // Like the server: delegate sessions are not in the list of the workspace.
+        .filter(|p| p["parent_session_id"].is_null())
         .cloned()
         .collect();
     list(items)

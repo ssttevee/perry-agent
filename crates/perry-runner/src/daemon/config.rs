@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::delegates::{DEFAULT_EXTENSION, DelegateSettings};
 use crate::supervisor::SupervisorConfig;
 use crate::terminal::TerminalConfig;
 
@@ -32,6 +33,11 @@ pub struct DaemonConfig {
     pub workspace_id: Option<String>,
     /// Settings of the terminals.
     pub terminal: TerminalConfig,
+    /// The pi extension for the `delegate` tool. Each pi process gets `--extension <path>`.
+    /// `None` starts pi without it.
+    pub delegate_extension: Option<PathBuf>,
+    /// Settings of the delegate service.
+    pub delegates: DelegateSettings,
 }
 
 impl fmt::Debug for DaemonConfig {
@@ -44,6 +50,7 @@ impl fmt::Debug for DaemonConfig {
             .field("supervisor", &self.supervisor)
             .field("hello_timeout", &self.hello_timeout)
             .field("workspace_id", &self.workspace_id)
+            .field("delegate_extension", &self.delegate_extension)
             .finish()
     }
 }
@@ -69,6 +76,8 @@ impl DaemonConfig {
             hello_timeout: Duration::from_secs(10),
             workspace_id: None,
             terminal: TerminalConfig::default(),
+            delegate_extension: None,
+            delegates: DelegateSettings::default(),
         }
     }
 
@@ -84,6 +93,7 @@ impl DaemonConfig {
     /// | `PERRY_IDLE_TIMEOUT_SECS` | `1800` | Idle stop of a pi process. |
     /// | `PERRY_HARD_IDLE_TIMEOUT_SECS` | `7200` | Stop after no event at all. `0` turns it off. |
     /// | `PERRY_BUFFER_CAPACITY` | `10000` | Events kept for each session. |
+    /// | `PERRY_DELEGATE_EXTENSION` | `/opt/perry/pi/delegate/index.ts` if it exists | The delegate extension. An empty value turns it off. |
     pub fn from_env() -> Result<Self, ConfigError> {
         let get = |name: &'static str| std::env::var(name).ok().filter(|v| !v.is_empty());
         let token = get("PERRY_RUNNER_TOKEN").ok_or(ConfigError::Missing("PERRY_RUNNER_TOKEN"))?;
@@ -118,6 +128,14 @@ impl DaemonConfig {
         if let Some(n) = number("PERRY_BUFFER_CAPACITY")? {
             config.supervisor.buffer_capacity = usize::try_from(n).unwrap_or(usize::MAX);
         }
+        config.delegate_extension = match std::env::var("PERRY_DELEGATE_EXTENSION") {
+            Ok(v) if v.is_empty() => None,
+            Ok(v) => Some(v.into()),
+            Err(_) => {
+                let default = PathBuf::from(DEFAULT_EXTENSION);
+                default.exists().then_some(default)
+            }
+        };
         Ok(config)
     }
 

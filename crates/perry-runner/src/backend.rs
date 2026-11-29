@@ -1,14 +1,27 @@
 //! The adapter trait that hides the agent (pi) from the rest of the runner.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::error::Result;
+
+/// Makes extra environment values each time the backend starts a process. The values win over
+/// `SessionConfig::env`. The delegate service uses it for a new token at each process start.
+#[derive(Clone)]
+pub struct EnvHook(pub Arc<dyn Fn() -> BTreeMap<String, String> + Send + Sync>);
+
+impl fmt::Debug for EnvHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EnvHook(..)")
+    }
+}
 
 /// How to start one agent session.
 #[derive(Debug, Clone, Default)]
@@ -23,6 +36,8 @@ pub struct SessionConfig {
     pub session_file: Option<PathBuf>,
     /// Model id for `--model`.
     pub model: Option<String>,
+    /// Environment that the backend asks for at each process start.
+    pub env_hook: Option<EnvHook>,
 }
 
 /// The raw events of one running agent process.

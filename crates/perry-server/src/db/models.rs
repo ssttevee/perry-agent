@@ -193,6 +193,10 @@ pub struct Session {
     pub activity_rev: i64,
     pub last_prompt_at: Option<String>,
     pub last_run_ended_at: Option<String>,
+    /// The parent of a delegate session. `None` for all other sessions.
+    pub parent_session_id: Option<String>,
+    /// `<parent_session_id>/<toolCallId>` of a delegate session. Unique.
+    pub delegate_key: Option<String>,
 }
 
 /// The settle and seen state of one session for one user.
@@ -204,6 +208,16 @@ pub struct SessionMarks {
     pub settled_at: Option<String>,
     pub unsettled_at: Option<String>,
     pub seen_rev: Option<i64>,
+}
+
+/// Input to create a delegate session ([`Db::create_delegate_session`]). The session gets
+/// the workspace, project, `cwd` and creator of its parent, and no worktree.
+#[derive(Debug, Clone)]
+pub struct NewDelegateSession {
+    pub parent_session_id: String,
+    pub delegate_key: String,
+    pub title: Option<String>,
+    pub model: Option<String>,
 }
 
 /// Input to create a session.
@@ -233,6 +247,8 @@ pub struct UpdateSession {
 /// Filter for session lists. Order: `last_activity_at` descending, then `id` descending.
 #[derive(Debug, Clone, Default)]
 pub struct SessionFilter {
+    /// Which delegate sessions the list has. The default has all sessions.
+    pub delegates: DelegateFilter,
     pub workspace_id: Option<String>,
     pub project_id: Option<String>,
     pub status: Option<SessionStatus>,
@@ -241,6 +257,18 @@ pub struct SessionFilter {
     pub archived: Option<bool>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+}
+
+/// Which delegate sessions a session list has.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum DelegateFilter {
+    /// All sessions, delegates too.
+    #[default]
+    Include,
+    /// Sessions without a parent.
+    Exclude,
+    /// The delegates of one parent.
+    Of(String),
 }
 
 /// A prompt that a user sent to a session.

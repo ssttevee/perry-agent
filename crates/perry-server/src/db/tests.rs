@@ -87,6 +87,69 @@ async fn migrations_run_twice() {
     db.migrate().await.unwrap();
 }
 
+/// A database with data at migration 0002 gets 0003 (session marks) and 0004 (delegates) in
+/// order. The rows, the prompts and the foreign keys stay. Both new column sets work.
+#[tokio::test]
+async fn migrations_0003_and_0004_keep_existing_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("perry.db");
+    let db = Db::open(&path, key()).await.unwrap();
+    // Apply only the migrations up to 0002.
+    let mut old = sqlx::migrate!("./migrations");
+    let all = old.migrations.to_vec();
+    assert!(all.iter().any(|m| m.version == 3) && all.iter().any(|m| m.version == 4));
+    old.migrations = std::borrow::Cow::Owned(all.into_iter().filter(|m| m.version <= 2).collect());
+    old.run(db.pool()).await.unwrap();
+    for sql in [
+        "INSERT INTO users (id, oidc_issuer, oidc_sub, created_at, last_seen_at) VALUES ('u', 'i', 's', 't', 't')",
+        "INSERT INTO workspaces (id, slug, name, owner_id, created_at) VALUES ('w', 'w', 'W', 'u', 't')",
+        "INSERT INTO projects (id, workspace_id, slug, name, path, created_at) VALUES ('p', 'w', 'p', 'P', '/p', 't')",
+        "INSERT INTO sessions (id, workspace_id, project_id, cwd, created_by, created_at, last_activity_at) VALUES ('s1', 'w', 'p', '/p', 'u', 't', 't')",
+        "INSERT INTO session_prompts (id, session_id, user_id, kind, text, sent_at) VALUES ('sp', 's1', 'u', 'prompt', 'hi', 't')",
+    ] {
+        sqlx::query(sql).execute(db.pool()).await.unwrap();
+    }
+    // Apply all migrations: 0003 and 0004 run, in order.
+    db.migrate().await.unwrap();
+    let versions: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(versions, vec![1, 2, 3, 4]);
+    let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(prompts, 1);
+    let rev: i64 = sqlx::query_scalar("SELECT activity_rev FROM sessions WHERE id = 's1'")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(rev, 0);
+    // The delegate trigger and the marks table work on the migrated data.
+    let (child, created) = db
+        .create_delegate_session(NewDelegateSession {
+            parent_session_id: "s1".into(),
+            delegate_key: "s1/call-1".into(),
+            title: None,
+            model: None,
+        })
+        .await
+        .unwrap();
+    assert!(created);
+    assert_eq!(child.parent_session_id.as_deref(), Some("s1"));
+    sqlx::query("INSERT INTO session_marks (user_id, session_id, seen_rev) VALUES ('u', 's1', 0)")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let fk: Vec<(String,)> = sqlx::query_as("SELECT 'x' FROM pragma_foreign_key_check")
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+    assert!(fk.is_empty());
+}
+
 #[tokio::test]
 async fn file_database_uses_wal_and_foreign_keys() {
     let dir = tempfile::tempdir().unwrap();

@@ -13,7 +13,12 @@ client = []
 
 [dependencies]
 anyhow = "1.0"
+bytes = "1.12"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+getrandom = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1.13", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 nix = { version = "0.32", features = ["signal"] }
 portable-pty = "0.9"
 perry-git = { path = "../perry-git" }

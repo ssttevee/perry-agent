@@ -184,6 +184,12 @@ pub struct ListSessionsQuery {
     /// `true` shows archived sessions only. Missing or `false` shows active sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// Only the delegates of this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionId>,
+    /// `true` also lists delegate sessions. Without it (and without `parent`) they are left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_delegates: Option<bool>,
 }
 
 /// Body of `PUT /sessions/{s}/marks`. A missing field keeps its value.

@@ -89,6 +89,7 @@ impl AgentBackend for PiBackend {
         cmd.args(self.args_for(config))
             .current_dir(&config.cwd)
             .envs(&config.env)
+            .envs(config.env_hook.iter().flat_map(|h| (h.0)()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

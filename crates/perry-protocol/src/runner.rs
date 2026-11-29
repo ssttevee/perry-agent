@@ -39,6 +39,9 @@ pub enum ServerToRunner {
         /// Extra environment for the pi process (provider keys from secrets).
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         env: BTreeMap<String, String>,
+        /// `true` for a delegate session. The delegate has no `delegate` tool (depth 1).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        delegate: bool,
     },
     /// Stop the pi process of a session. Response: `ack`.
     StopSession {
@@ -147,6 +150,9 @@ pub enum ServerToRunner {
         id: RequestId,
         terminal_id: TerminalId,
     },
+    /// The answer to a runner request ([`RunnerToServer::Request`]). `rid` is the `rid` of
+    /// the request. A result of `error` means that the server refused or failed the request.
+    Response { rid: String, result: RunnerResponse },
 }
 
 /// Message from runner to server.
@@ -272,6 +278,41 @@ pub enum RunnerToServer {
         code: Option<i32>,
         reason: TerminalExitReason,
     },
+    /// A request from the runner to the server (design-v2 section 7.2.1). The server answers
+    /// with `response` and the same `rid`. `rid` has the prefix `r-`, so it cannot clash with
+    /// the numeric ids of the server requests.
+    Request {
+        rid: String,
+        body: RunnerRequest,
+    },
+}
+
+/// The body of a runner request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RunnerRequest {
+    /// Make a delegate session of `parent_session_id` and start it with `task` as its prompt.
+    /// Response: `delegate_created`.
+    ///
+    /// `delegate_key` is `<parent_session_id>/<toolCallId>`. A second request with the same key
+    /// returns the same session and does not start it again.
+    CreateDelegate {
+        delegate_key: String,
+        parent_session_id: SessionId,
+        task: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+}
+
+/// The result of a runner request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RunnerResponse {
+    DelegateCreated { session_id: SessionId },
+    Error { code: String, message: String },
 }
 
 /// A git operation for the runner. The `op` field selects the operation.

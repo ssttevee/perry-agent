@@ -1568,3 +1568,111 @@ async fn the_app_does_not_start_with_a_bad_web_dir() {
         assert!(err.contains(web.to_str().unwrap()), "{err}");
     }
 }
+
+/// One HTTP call to the loopback API of a runner, as the pi extension makes it.
+async fn extension_call(
+    base: &str,
+    method: Method,
+    path: &str,
+    token: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = reqwest::Client::new()
+        .request(method, format!("{base}{path}"))
+        .bearer_auth(token);
+    if let Some(body) = body {
+        req = req.json(&body);
+    }
+    let res = req.send().await.unwrap();
+    let status = res.status();
+    (status, res.json::<Value>().await.unwrap_or(Value::Null))
+}
+
+/// The whole delegate path with a real pool and runner daemon: the extension (played by the
+/// test) asks the runner, the runner sends `create_delegate` on the server connection, the
+/// server handles it in its own task (it calls `start_session` and `prompt` on the same
+/// connection) and answers, and the result comes back through the long poll.
+#[tokio::test]
+async fn a_delegate_runs_through_the_runner_request_path() {
+    let s = Server::new().await;
+    let ws = s.workspace("alice", "team").await;
+    let project = s.project("alice", &ws, "app").await;
+    let parent = s
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let parent_id = parent["id"].as_str().unwrap().to_owned();
+    let (url, token) = {
+        let running = s.host.running.lock().unwrap();
+        let delegates = running.get(&ws).unwrap().daemon.delegates().clone();
+        (
+            delegates.url().unwrap().to_owned(),
+            delegates.issue_token(parent_id.parse().unwrap(), 0),
+        )
+    };
+    let body = json!({"parent_session_id": parent_id, "tool_call_id": "call-1",
+                      "task": "write the part", "title": "Part", "model": "fake-model"});
+    let (status, made) =
+        extension_call(&url, Method::POST, "/delegates", &token, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let delegate_id = made["session_id"].as_str().unwrap().to_owned();
+
+    // The same key gives the same session.
+    let (status, again) =
+        extension_call(&url, Method::POST, "/delegates", &token, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["session_id"], made["session_id"]);
+
+    // The long poll answers when the first run ends.
+    let mut result = Value::Null;
+    for _ in 0..40 {
+        let (status, v) = extension_call(
+            &url,
+            Method::GET,
+            &format!("/delegates/{delegate_id}/result"),
+            &token,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        if v["status"] != "running" {
+            result = v;
+            break;
+        }
+    }
+    assert_eq!(result["status"], "done", "{result}");
+    assert_eq!(result["text"], "answer to write the part");
+
+    // The delegate is a normal session with a parent. The top-level list leaves it out.
+    let (_, one) = s.get("alice", &format!("/sessions/{delegate_id}")).await;
+    assert_eq!(one["parent_session_id"], json!(parent_id));
+    assert_eq!(one["trigger"], "delegate");
+    assert_eq!(one["title"], "Part");
+    assert!(one["worktree"].is_null());
+    let (_, list) = s
+        .get("alice", &format!("/sessions/{parent_id}/delegates"))
+        .await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    let (_, top) = s.get("alice", &format!("/workspaces/{ws}/sessions")).await;
+    assert_eq!(top["items"].as_array().unwrap().len(), 1);
+
+    // A parent that the server does not know gets an error from the server.
+    let missing = uuid::Uuid::now_v7().to_string();
+    let other_token = {
+        let running = s.host.running.lock().unwrap();
+        running
+            .get(&ws)
+            .unwrap()
+            .daemon
+            .delegates()
+            .issue_token(missing.parse().unwrap(), 0)
+    };
+    let (status, v) = extension_call(
+        &url,
+        Method::POST,
+        "/delegates",
+        &other_token,
+        Some(json!({"parent_session_id": missing, "tool_call_id": "x", "task": "t"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+}

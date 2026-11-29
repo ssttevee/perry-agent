@@ -2277,7 +2277,12 @@ name = "perry-runner"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "futures-util",
+ "getrandom 0.3.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "nix 0.32.0",
  "perry-git",
  "perry-layers",

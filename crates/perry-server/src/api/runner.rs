@@ -19,7 +19,9 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
-use perry_protocol::runner::{FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerSecrets};
+use perry_protocol::runner::{
+    FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerRequest, RunnerResponse, RunnerSecrets,
+};
 use perry_protocol::{SessionId, SessionStatus, TerminalExitReason, TerminalId, WorkspaceId};
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -46,6 +48,8 @@ pub struct StartSession {
     pub pi_session_file: Option<String>,
     pub model: Option<String>,
     pub env: BTreeMap<String, String>,
+    /// The session is a delegate: the pi process gets no `delegate` tool.
+    pub delegate: bool,
 }
 
 /// The answer to `start_session`.
@@ -331,6 +335,15 @@ fn unavailable_terminal<T>() -> Result<T, RunnerError> {
     Err(RunnerError::Unavailable(
         "this runner client has no terminals".to_owned(),
     ))
+}
+
+/// Answers the requests of a runner (`create_delegate`, design-v2 section 7.2.1).
+///
+/// The pool calls it in a task of its own for each request. It never blocks the reader of the
+/// connection. The handler can call the runner (for example `start_session`).
+#[async_trait]
+pub trait RunnerRequestHandler: Send + Sync + 'static {
+    async fn handle(&self, workspace: WorkspaceId, body: RunnerRequest) -> RunnerResponse;
 }
 
 /// A runner client that fails every call. The server uses it until the real client exists.

@@ -16,6 +16,11 @@ use crate::backend::{AgentBackend, AgentSession, SessionConfig};
 use crate::buffer::{EventBuffer, SeqEvent};
 use crate::error::{Error, Result};
 
+/// Sees each event of each session, in order, before the event goes into the buffer. It runs
+/// under the lock of the session, so it must not block and must not call the supervisor.
+/// The delegate service uses it for the first-run state machine.
+pub type Observer = Arc<dyn Fn(&str, &Value) + Send + Sync>;
+
 /// Type of the synthetic event that the supervisor adds when a process stops.
 /// It has a `reason` field: `idle`, `requested` or `exited`.
 pub const SESSION_STOPPED_EVENT: &str = "perry_session_stopped";
@@ -107,6 +112,9 @@ impl PendingUi {
 }
 
 struct Shared {
+    /// The id of the session.
+    id: String,
+    observer: Option<Observer>,
     /// Names the event stream. The supervisor makes it when it creates the session entry. It
     /// stays the same for idle stops and process restarts, because the buffer and `seq` stay.
     /// A new entry (a new runner process, or a session removed and created again) gets a new
@@ -155,6 +163,9 @@ impl Shared {
             }
             _ => {}
         }
+        if let Some(observer) = &self.observer {
+            observer(&self.id, &event);
+        }
         let item = self.buffer.push(event);
         // No receiver is fine.
         let _ = self.tx.send(item);
@@ -198,6 +209,7 @@ struct Entry<B: AgentBackend> {
 struct Inner<B: AgentBackend> {
     backend: B,
     config: SupervisorConfig,
+    observer: std::sync::OnceLock<Observer>,
     sessions: Mutex<HashMap<String, Arc<Entry<B>>>>,
 }
 
@@ -231,10 +243,17 @@ impl<B: AgentBackend> SessionSupervisor<B> {
         let inner = Arc::new(Inner {
             backend,
             config,
+            observer: std::sync::OnceLock::new(),
             sessions: Mutex::new(HashMap::new()),
         });
         tokio::spawn(idle_monitor(Arc::downgrade(&inner), interval));
         Self { inner }
+    }
+
+    /// Set the observer of all session events. Call it once, before the first session is
+    /// created. A second call is ignored.
+    pub fn set_observer(&self, observer: Observer) {
+        let _ = self.inner.observer.set(observer);
     }
 
     fn entry(&self, id: &str) -> Result<Arc<Entry<B>>> {
@@ -268,6 +287,8 @@ impl<B: AgentBackend> SessionSupervisor<B> {
         let id = id.into();
         let (tx, _) = broadcast::channel(self.inner.config.buffer_capacity.clamp(16, 65_536));
         let shared = Arc::new(Mutex::new(Shared {
+            id: id.clone(),
+            observer: self.inner.observer.get().cloned(),
             epoch: new_epoch(),
             buffer: EventBuffer::new(self.inner.config.buffer_capacity),
             tx,

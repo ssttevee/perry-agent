@@ -4,7 +4,8 @@
 //!
 //! The scripted agent answers each prompt with a streamed markdown reply. A prompt with the
 //! word `tool` also runs a fake tool call. A prompt with the word `ask` also sends an extension
-//! UI `confirm` request and waits for the answer. An abort ends the turn.
+//! UI `confirm` request and waits for the answer. A prompt with the word `delegate` also runs a
+//! fake `delegate` tool call and a child session (see `delegates.rs`). An abort ends the turn.
 //!
 //! Both servers of the CLI use the same IDs on purpose: the client must keep them apart.
 
@@ -158,6 +159,7 @@ impl FixtureServer {
             .route("/api/v1/workspaces/{ws}/sessions", get(sessions))
             .route("/api/v1/projects/{p}/sessions", post(create_session))
             .route("/api/v1/projects/{p}/initial-commit", post(initial_commit))
+            .route("/api/v1/sessions/{s}/delegates", get(delegates::delegates))
             .route("/api/v1/sessions/{s}/entries", get(entries))
             .route("/api/v1/sessions/{s}/prompt", post(prompt))
             .route("/api/v1/sessions/{s}/ui-response", post(ui_response))
@@ -338,6 +340,7 @@ macro_rules! auth {
     };
 }
 
+mod delegates;
 mod files;
 mod marks;
 mod settings;
@@ -374,7 +377,12 @@ async fn projects(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Respon
     list(items)
 }
 
-async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Response {
+async fn sessions(
+    State(sh): St,
+    h: HeaderMap,
+    Path(ws): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
     auth!(h);
     let items = sh
         .state
@@ -383,6 +391,7 @@ async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Respon
         .sessions
         .iter()
         .filter(|p| p["workspace_id"] == ws.as_str())
+        .filter(|p| delegates::in_list(p, &query))
         .cloned()
         .collect();
     list(items)
@@ -457,6 +466,7 @@ async fn run_turn(sh: Arc<Shared>, sid: String, text: String) {
     );
     let wants_tool = text.contains("tool");
     let wants_ask = text.contains("ask");
+    let wants_delegate = text.contains("delegate");
     let mut reply = format!("You said: {text}\n\n");
     stream_text(&sh, &sid, &mut reply, REPLY).await;
     if wants_tool && !is_aborted(&sh, &sid) {
@@ -497,6 +507,10 @@ async fn run_turn(sh: Arc<Shared>, sid: String, text: String) {
             "content": [{"type": "text", "text": "total 8\ndrwxr-xr-x  3 user  staff  96 Mar  1 build\n-rw-r--r--  1 user  staff  12 Mar  1 Cargo.toml\n"}],
             "isError": false, "timestamp": clock()}}),
         );
+        reply = String::new();
+    }
+    if wants_delegate && !is_aborted(&sh, &sid) {
+        delegates::run_tool_call(&sh, &sid, "Check the build logs and report.").await;
         reply = String::new();
     }
     let mut ask_result = None;

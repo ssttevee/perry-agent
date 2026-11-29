@@ -91,7 +91,7 @@ text_enum! {
 }
 text_enum! {
     /// What started a session.
-    SessionTrigger { Manual => "manual", Schedule => "schedule" }
+    SessionTrigger { Manual => "manual", Schedule => "schedule", Delegate => "delegate" }
 }
 text_enum! {
     /// Kind of a prompt that a user sent.
