@@ -141,10 +141,12 @@ async fn schema(State(sh): St, h: HeaderMap, Path(_ws): Path<String>) -> Respons
 
 fn sensitive(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    ["key", "secret", "password", "auth"]
+    if ["reservetokens", "keeprecenttokens"].contains(&n.as_str()) {
+        return false;
+    }
+    ["key", "token", "secret", "password", "auth"]
         .iter()
         .any(|w| n.contains(w))
-        || (n.contains("token") && !n.ends_with("tokens"))
 }
 
 fn redact(key: &str, v: &Value) -> Value {

@@ -371,7 +371,8 @@ async fn values_are_redacted() {
     let t = team().await;
     t.put_global(
         r#"{"httpProxy": "http://u:p@proxy", "apiKeyHelper": "cat /secret",
-            "compaction": {"reserveTokens": 100, "authToken": "t0p"}}"#,
+            "compaction": {"reserveTokens": 100, "authToken": "t0p",
+                           "accessTokens": ["a1b2"]}}"#,
     )
     .await;
     t.put_ws(r#"{"retry": {"Password": "x", "maxRetries": 2}, "myAuth": {"a": 1}}"#)
@@ -390,7 +391,8 @@ async fn values_are_redacted() {
     assert_eq!(values["myAuth"]["workspace"], "<redacted>");
     // No secret text anywhere in the answer.
     let text = v.to_string();
-    for secret in ["cat /secret", "t0p"] {
+    assert_eq!(values["compaction"]["global"]["accessTokens"], "<redacted>");
+    for secret in ["cat /secret", "t0p", "a1b2"] {
         assert!(!text.contains(secret), "{text}");
     }
 }
@@ -524,4 +526,27 @@ async fn mcp_json_is_a_config_file_and_a_bad_one_is_refused() {
         .map(|f| f["path"].as_str().unwrap())
         .collect();
     assert_eq!(paths, ["mcp.json"]);
+}
+
+#[tokio::test]
+async fn merged_values_include_the_resource_directories_of_the_layers() {
+    let t = team().await;
+    t.h.db
+        .put_config_file(
+            ConfigScope::Global,
+            None,
+            "skills/a/SKILL.md",
+            "secret skill text",
+            &t.admin,
+        )
+        .await
+        .unwrap();
+    t.put_ws(r#"{"skills": ["mine"]}"#).await;
+    let (_, v) = t.h.get(&t.owner, &t.values_path()).await;
+    assert_eq!(
+        v["values"]["skills"]["merged"],
+        json!(["/ws/.config/global/skills", "/ws/.config/workspace/mine"])
+    );
+    // The file text of the global layer does not show.
+    assert!(!v.to_string().contains("secret skill text"), "{v}");
 }

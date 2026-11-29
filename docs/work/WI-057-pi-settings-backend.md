@@ -41,4 +41,12 @@ Codex (gpt-6.1-terra, design role) gave this plan. I followed it.
 - Old runners answer `unsupported`: the server gives 501.
 - Client core: calls, a cache with generation and ticket (like the model cache), and a drop on config writes.
 
+### Review
+
+Codex (gpt-6.1-terra, review role) found one P1 and two P2 findings. All three are fixed.
+
+- P1: the redaction exempted every name that ends in `tokens`, so `accessTokens` was readable. Now only `reserveTokens` and `keepRecentTokens` are exempt. A test covers `accessTokens`.
+- P2: `merged` ignored the resource directories (`skills/` and so on). `merged_settings_view` now takes the layer files (names only, except `settings.json`). A test covers it.
+- P2: runner errors had absolute package paths, and viewers can read them. The error text has no path now. The runner logs the path. A test covers it.
+
 ## Follow-ups

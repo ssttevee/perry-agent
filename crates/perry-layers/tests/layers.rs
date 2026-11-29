@@ -689,15 +689,21 @@ fn mcp_json_is_owned_and_removed_when_stale() {
 
 #[test]
 fn merged_settings_view_matches_the_plan() {
-    let g = br#"{"retry": {"enabled": true, "maxRetries": 5}, "skills": ["s"]}"#;
-    let w = br#"{"retry": {"maxRetries": 1}}"#;
-    let view = perry_layers::merged_settings_view(Path::new("/ws"), Some(g), Some(w)).unwrap();
-    let plan = settings_of(
-        Path::new("/ws"),
-        &files(&[("settings.json", std::str::from_utf8(g).unwrap())]),
-        &files(&[("settings.json", std::str::from_utf8(w).unwrap())]),
-    );
-    assert_eq!(view, plan);
+    let g = files(&[
+        (
+            "settings.json",
+            r#"{"retry": {"enabled": true, "maxRetries": 5}, "skills": ["s"]}"#,
+        ),
+        ("skills/a/SKILL.md", ""),
+    ]);
+    let w = files(&[("settings.json", r#"{"retry": {"maxRetries": 1}}"#)]);
+    let view = perry_layers::merged_settings_view(Path::new("/ws"), &g, &w).unwrap();
+    assert_eq!(view, settings_of(Path::new("/ws"), &g, &w));
     assert_eq!(view["retry"], json!({"enabled": true, "maxRetries": 1}));
     assert_eq!(view["defaultProjectTrust"], "always");
+    // The conventional directory of the global layer is in the list.
+    assert_eq!(
+        view["skills"],
+        json!(["/ws/.config/global/skills", "/ws/.config/global/s"])
+    );
 }

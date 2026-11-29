@@ -1763,6 +1763,7 @@ async fn pi_schemas_errors_for_a_missing_or_broken_package() {
     let (client, _rx) = fx.client().await;
     let err = client.pi_schemas().await.unwrap_err().to_string();
     assert!(err.contains("pi_schemas_failed"), "{err}");
+    assert!(!err.contains("fake_pi"), "{err}");
     client.shutdown().await;
     fx.finish().await;
     // A settings schema that is not JSON.
@@ -1778,6 +1779,8 @@ async fn pi_schemas_errors_for_a_missing_or_broken_package() {
     let (client, _rx) = fx.client().await;
     let err = client.pi_schemas().await.unwrap_err().to_string();
     assert!(err.contains("not valid JSON"), "{err}");
+    // The error text has no path of the runner.
+    assert!(!err.contains("node_modules"), "{err}");
     client.shutdown().await;
     fx.finish().await;
 }

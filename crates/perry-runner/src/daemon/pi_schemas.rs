@@ -44,13 +44,24 @@ pub(crate) fn find_package_dir(pi_bin: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// Read one JSON file. The error text has no path: the server shows it to workspace viewers.
+/// The runner logs the details.
 fn read_json(path: &Path) -> Result<Value, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("cannot read {path:?}: {e}"))?;
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let fail = |why: String| {
+        tracing::warn!(path = %path.display(), %why, "cannot read a pi schema file");
+        why
+    };
+    let meta = std::fs::metadata(path).map_err(|e| fail(format!("cannot read {name}: {e}")))?;
     if meta.len() > MAX_SCHEMA_BYTES {
-        return Err(format!("{path:?} is larger than {MAX_SCHEMA_BYTES} bytes"));
+        return Err(fail(format!(
+            "{name} is larger than {MAX_SCHEMA_BYTES} bytes"
+        )));
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {path:?}: {e}"))?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("{path:?} is not valid JSON: {e}"))
+    let bytes = std::fs::read(path).map_err(|e| fail(format!("cannot read {name}: {e}")))?;
+    serde_json::from_slice(&bytes).map_err(|e| fail(format!("{name} is not valid JSON: {e}")))
 }
 
 /// The version from `package.json` of the package, or `unknown`.
@@ -64,9 +75,10 @@ fn package_version(dir: &Path) -> String {
 /// Read the schemas. This blocks: call it from `spawn_blocking`.
 pub(crate) fn read(id: RequestId, pi_bin: &Path) -> Result<RunnerToServer, OpError> {
     let dir = find_package_dir(pi_bin).ok_or_else(|| {
+        tracing::warn!(pi_bin = %pi_bin.display(), "cannot find the pi package files");
         OpError::new(
             "pi_schemas_failed",
-            format!("cannot find the pi package files for {pi_bin:?}"),
+            "cannot find the schema files of the pi package",
         )
     })?;
     let settings =

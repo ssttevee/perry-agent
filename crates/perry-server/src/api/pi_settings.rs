@@ -233,19 +233,23 @@ fn schema_keys(schema: &Value) -> Vec<String> {
 
 // ---- redaction ----
 
+/// Names of token counts in the pi settings schema. They are numbers, not secrets.
+const TOKEN_COUNT_NAMES: [&str; 2] = ["reservetokens", "keeprecenttokens"];
+
 /// True if a key name can hold a secret: it contains `key`, `token`, `secret`, `password` or
 /// `auth`, in any letter case.
 ///
-/// One exception: a name that ends in `Tokens` (a count, such as `reserveTokens` or
-/// `keepRecentTokens`) is not a secret. Without it the form could not show the compaction
-/// limits.
+/// Two names are exempt: `reserveTokens` and `keepRecentTokens` (the compaction limits, which
+/// are token counts). Without them the form could not show the limits. No other name is
+/// exempt, so a new key that holds a token still shows as redacted.
 pub fn is_sensitive_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    let count = lower.ends_with("tokens");
-    ["key", "secret", "password", "auth"]
+    if TOKEN_COUNT_NAMES.contains(&lower.as_str()) {
+        return false;
+    }
+    ["key", "token", "secret", "password", "auth"]
         .iter()
         .any(|w| lower.contains(w))
-        || (!count && lower.contains("token"))
 }
 
 /// Replace each value whose key path has a sensitive name with `"<redacted>"`.
@@ -322,6 +326,28 @@ async fn layer_settings(
     }
 }
 
+/// Layer files for the merge: the given settings (already filtered), and the other files of
+/// the layer by name only. The merge needs the names to add the resource directories.
+async fn layer_files(
+    st: &AppState,
+    scope: ConfigScope,
+    owner: Option<&str>,
+    settings: &Map<String, Value>,
+) -> ApiResult<perry_layers::LayerFiles> {
+    let internal = |e: perry_layers::LayerError| ApiErr::internal(e.to_string());
+    let mut files = perry_layers::LayerFiles::new();
+    for row in st.db.list_config_files(scope, owner).await? {
+        if row.path != "settings.json" {
+            files.insert(row.path, Vec::new()).map_err(internal)?;
+        }
+    }
+    if !settings.is_empty() {
+        let bytes = serde_json::to_vec(settings).expect("a JSON object always serializes");
+        files.insert("settings.json", bytes).map_err(internal)?;
+    }
+    Ok(files)
+}
+
 /// `GET /workspaces/{ws}/pi/settings`.
 ///
 /// Needs the right to edit the workspace config files. Global values show only for keys that
@@ -348,13 +374,10 @@ pub async fn values(
         .filter(|(k, _)| known.contains(k))
         .collect();
 
-    let to_bytes = |m: &Map<String, Value>| {
-        (!m.is_empty()).then(|| serde_json::to_vec(m).expect("a JSON object always serializes"))
-    };
     let merged = perry_layers::merged_settings_view(
         std::path::Path::new(&st.ws_root),
-        to_bytes(&global).as_deref(),
-        to_bytes(&workspace_map).as_deref(),
+        &layer_files(&st, ConfigScope::Global, None, &global).await?,
+        &layer_files(&st, ConfigScope::Workspace, Some(&id), &workspace_map).await?,
     )
     .map_err(|e| ApiErr::internal(e.to_string()))?;
 
