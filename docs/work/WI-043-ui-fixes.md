@@ -27,3 +27,19 @@ Fix the UI bugs 1, 2, 4, 6, 9 and 10 of `docs/design-v3.md` section 2, and do th
 - The orchestrator checks the fixes in Chrome after the merge.
 
 ## Log
+
+### Plan (codex gpt-6.1-terra, high)
+
+1. `ui: fix shelf toggle hang`: a GPUI test that clicks each shelf, draws, and checks the saved state. Isolate the cause (settings write, scroll container with a relative maximum height, chevron).
+2. `ui: fix panel tab close hit area`: put the icon and the "x" in one positioned slot. Hit test.
+3. `ui: limit draft projects to the workspace`: `project_choices` takes the current workspace. Project name only.
+4. `terminal: add theme palette`: palette API in `perry-terminal`; map the Perry theme; update on theme change.
+5. `ui: polish thinking and code headers`: `brain.svg`; find where the code language is lost.
+6. `ui: show the parent model for delegates`.
+7. `ui: fix panel menu focus handling`: reproduce first, then fix.
+8. `server: expose session prompt authors`: `GET /sessions/{s}/prompts`, client-core call, fixture route.
+9. `ui: show prompt sender and local time`: match by order and text; no author when the match is uncertain.
+10. `ui: open markdown links` through `Host::open_url`.
+11. `ui: close overlays with escape`: topmost overlay first; Tab order.
+12. `ui: adjust delegate main view actions`: hide Archive and the settle key, add the parent link.
+13. `ui: fold repeated provider errors`: one error row with a count, in one turn only.
