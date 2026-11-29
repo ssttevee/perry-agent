@@ -1,0 +1,97 @@
+//! The assets of the app: the Lucide icons (ISC license, see `assets/icons/LICENSE`). The files
+//! are in the binary, so the same source works on the desktop and on the web (wasm).
+//!
+//! Add an icon only when a view uses it. Copy the SVG from the `lucide-static` package into
+//! `assets/icons/` and add one line to `ICONS`.
+
+use gpui::{AssetSource, SharedString};
+use std::borrow::Cow;
+
+/// Icon name and SVG bytes. The name is the file name without `.svg`.
+const ICONS: &[(&str, &[u8])] = &[
+    ("arrow-up", include_bytes!("../assets/icons/arrow-up.svg")),
+    ("bot", include_bytes!("../assets/icons/bot.svg")),
+    ("check", include_bytes!("../assets/icons/check.svg")),
+    ("chevron-down", include_bytes!("../assets/icons/chevron-down.svg")),
+    ("chevron-right", include_bytes!("../assets/icons/chevron-right.svg")),
+    ("chevron-up", include_bytes!("../assets/icons/chevron-up.svg")),
+    ("circle-stop", include_bytes!("../assets/icons/circle-stop.svg")),
+    ("clock", include_bytes!("../assets/icons/clock.svg")),
+    ("copy", include_bytes!("../assets/icons/copy.svg")),
+    ("file", include_bytes!("../assets/icons/file.svg")),
+    ("file-diff", include_bytes!("../assets/icons/file-diff.svg")),
+    ("folder", include_bytes!("../assets/icons/folder.svg")),
+    ("funnel", include_bytes!("../assets/icons/funnel.svg")),
+    ("git-branch", include_bytes!("../assets/icons/git-branch.svg")),
+    ("panel-right", include_bytes!("../assets/icons/panel-right.svg")),
+    ("plus", include_bytes!("../assets/icons/plus.svg")),
+    ("refresh-cw", include_bytes!("../assets/icons/refresh-cw.svg")),
+    ("search", include_bytes!("../assets/icons/search.svg")),
+    ("settings", include_bytes!("../assets/icons/settings.svg")),
+    ("terminal", include_bytes!("../assets/icons/terminal.svg")),
+    ("undo-2", include_bytes!("../assets/icons/undo-2.svg")),
+    ("x", include_bytes!("../assets/icons/x.svg")),
+];
+
+/// The asset path of an icon.
+pub fn icon_path(name: &str) -> String {
+    format!("icons/{name}.svg")
+}
+
+/// The names of all icons that the app has.
+pub fn icon_names() -> impl Iterator<Item = &'static str> {
+    ICONS.iter().map(|(name, _)| *name)
+}
+
+/// The `AssetSource` of the app. Give it to `Application::with_assets`.
+#[derive(Clone, Copy, Default)]
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        let Some(name) = path
+            .strip_prefix("icons/")
+            .and_then(|p| p.strip_suffix(".svg"))
+        else {
+            return Ok(None);
+        };
+        Ok(ICONS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, bytes)| Cow::Borrowed(*bytes)))
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        if path.trim_end_matches('/') != "icons" {
+            return Ok(Vec::new());
+        }
+        Ok(ICONS
+            .iter()
+            .map(|(n, _)| SharedString::from(icon_path(n)))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_loads_and_is_svg() {
+        for name in icon_names() {
+            let bytes = Assets.load(&icon_path(name)).unwrap().unwrap();
+            assert!(std::str::from_utf8(&bytes).unwrap().contains("<svg"), "{name}");
+        }
+    }
+
+    #[test]
+    fn unknown_paths_give_none() {
+        assert!(Assets.load("icons/nope.svg").unwrap().is_none());
+        assert!(Assets.load("fonts/x.ttf").unwrap().is_none());
+    }
+
+    #[test]
+    fn list_names_all_icons() {
+        assert_eq!(Assets.list("icons").unwrap().len(), icon_names().count());
+    }
+}

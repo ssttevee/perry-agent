@@ -27,3 +27,14 @@ Make the visible base of the new UI on the interfaces of WI-031: the theme with 
 - `ui/` passes fmt, clippy and tests, and the wasm check of `scripts/check-all.sh`.
 
 ## Log
+
+### Plan (codex/gpt-6.1-terra, high)
+
+- Theme: keep `Theme` as the GPUI global and the field names. Add the tokens of section 9.5, with `light()` and `dark()`. `ThemeChoice` (Light, Dark, System) is a `SettingKey` with the default System. System follows the GPUI window appearance with `observe_window_appearance`. The pinned `gpui_web` already reads `prefers-color-scheme`, so the web build needs no extra code.
+- Icons: a static table with `include_bytes!` behind an `AssetSource`, an `icon(name)` helper on `svg()`, and `with_assets` on the desktop and the web application.
+- Shell: 256 px sidebar, 52 px top bar, Draft placeholder, Settings hides the sidebar, Settings button at the bottom of the sidebar, actions and key bindings for `mod+alt+b`, `mod+,` and `Escape` (the guard applies).
+- Right panel: `PanelModel` per session, 40 px tab bar, "+" menu, 4 px handle with a drag that clamps the width (360 px to 70 %), overlay sheet below 980 px, full-screen sheet below 700 px. Keys for the width and the open state in the local settings.
+- Flaky test: the likely cause is `store_model.rs`. A GPUI foreground task awaits the store change channel, and a tokio worker wakes it while the test scheduler runs on another thread. Confirm by repeated runs, then give tests a way to avoid the wake from the tokio thread.
+- Tests: theme switch and System, panel toggle, persistence, drag limits, tab isolation, settings route and Escape, widths around 980 px and 700 px, and a pure test of the width clamp.
+- Risks: the lifetime of the appearance subscription, a pointer release outside the handle, the guard on the way back from Settings.
+
