@@ -97,6 +97,8 @@ pub struct Shared {
     tx: broadcast::Sender<Push>,
     blocked: AtomicBool,
     fail_entries: AtomicBool,
+    /// When set, `POST /projects/{p}/sessions` waits for this gate before it answers.
+    create_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     conns: AtomicUsize,
     total_conns: AtomicUsize,
 }
@@ -151,6 +153,7 @@ impl Fake {
             tx,
             blocked: AtomicBool::new(false),
             fail_entries: AtomicBool::new(false),
+            create_gate: Mutex::new(None),
             conns: AtomicUsize::new(0),
             total_conns: AtomicUsize::new(0),
         });
@@ -212,6 +215,15 @@ impl Fake {
 
     pub fn add_session(&self, v: Value) {
         self.with(|s| s.sessions.push(v));
+    }
+
+    /// Replace the stored session with the same `id`.
+    pub fn replace_session(&self, v: Value) {
+        self.with(|s| {
+            if let Some(x) = s.sessions.iter_mut().find(|x| x["id"] == v["id"]) {
+                *x = v;
+            }
+        });
     }
 
     /// Set the marks that the server returns for a session.
@@ -285,6 +297,15 @@ impl Fake {
 
     pub fn send(&self, msg: ServerMsg) {
         let _ = self.shared.tx.send(Push::Msg(Box::new(msg)));
+    }
+
+    /// Make `POST /projects/{p}/sessions` store the session and then wait. The answer is the
+    /// session as it was stored (so it gets older while the gate is closed). Call
+    /// `notify_one` on the gate to send the answer.
+    pub fn gate_create(&self) -> Arc<tokio::sync::Notify> {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *self.shared.create_gate.lock().unwrap() = Some(gate.clone());
+        gate
     }
 
     /// Close all WebSocket connections.
@@ -453,18 +474,25 @@ async fn create_session(
     axum::Json(req): axum::Json<CreateSessionRequest>,
 ) -> Response {
     auth!(sh, h);
-    let mut st = sh.state.lock().unwrap();
-    let ws = st
-        .projects
-        .iter()
-        .find(|x| x["id"] == p.as_str())
-        .map(|x| x["workspace_id"].clone());
-    let n = 5000 + st.created.len() as u64;
-    let mut session = session_json(n, 0, 0, "idle", "2026-06-01T00:00:00Z");
-    session["workspace_id"] = ws.unwrap_or(Value::Null);
-    session["project_id"] = Value::String(p.clone());
-    st.created.push((p, req));
-    st.sessions.push(session.clone());
+    let session = {
+        let mut st = sh.state.lock().unwrap();
+        let ws = st
+            .projects
+            .iter()
+            .find(|x| x["id"] == p.as_str())
+            .map(|x| x["workspace_id"].clone());
+        let n = 5000 + st.created.len() as u64;
+        let mut session = session_json(n, 0, 0, "idle", "2026-06-01T00:00:00Z");
+        session["workspace_id"] = ws.unwrap_or(Value::Null);
+        session["project_id"] = Value::String(p.clone());
+        st.created.push((p, req));
+        st.sessions.push(session.clone());
+        session
+    };
+    let gate = sh.create_gate.lock().unwrap().clone();
+    if let Some(gate) = gate {
+        gate.notified().await;
+    }
     axum::Json(session).into_response()
 }
 

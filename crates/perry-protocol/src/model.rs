@@ -194,6 +194,10 @@ pub struct Session {
     /// Counter of meaningful activity. See design v2 section 4.4. Only the server changes it.
     #[serde(default)]
     pub activity_rev: u64,
+    /// Counter that the server raises at each change of the session row. A client keeps the
+    /// value with the highest `rev`. 0 when missing.
+    #[serde(default)]
+    pub rev: u64,
     /// The time of the last recorded prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_prompt_at: Option<Timestamp>,

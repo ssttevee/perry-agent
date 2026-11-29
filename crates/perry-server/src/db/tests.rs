@@ -110,14 +110,14 @@ async fn migrations_0003_and_0004_keep_existing_data() {
     ] {
         sqlx::query(sql).execute(db.pool()).await.unwrap();
     }
-    // Apply all migrations: 0003, 0004 and 0005 run, in order.
+    // Apply all migrations: 0003 to 0006 run, in order.
     db.migrate().await.unwrap();
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
             .fetch_all(db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
     let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
         .fetch_one(db.pool())
         .await
@@ -128,6 +128,12 @@ async fn migrations_0003_and_0004_keep_existing_data() {
         .await
         .unwrap();
     assert_eq!(rev, 0);
+    // The row from before 0006 has `rev` 0.
+    let row_rev: i64 = sqlx::query_scalar("SELECT rev FROM sessions WHERE id = 's1'")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(row_rev, 0);
     // The delegate trigger and the marks table work on the migrated data.
     let (child, created) = db
         .create_delegate_session(NewDelegateSession {
@@ -1582,4 +1588,43 @@ async fn prompt_lookup() {
         .unwrap();
     assert_eq!(db.get_session_prompt(&pr.id).await.unwrap().unwrap(), pr);
     assert!(db.get_session_prompt("ghost").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn session_rev_rises_with_each_change_of_the_row() {
+    let db = db().await;
+    let alice = user(&db, "alice", false).await;
+    let ws = workspace(&db, "home", &alice).await;
+    let p = project(&db, &ws, "one").await;
+    let s = db.create_session(new_session(&p, &alice)).await.unwrap();
+    assert_eq!(s.rev, 0);
+
+    // The row that `UPDATE ... RETURNING` gives already has the new `rev`.
+    let a = db
+        .update_session(
+            &s.id,
+            UpdateSession {
+                status: Some(SessionStatus::Running),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(a.rev, 1);
+    let b = db.record_run_end(&s.id).await.unwrap();
+    assert_eq!(b.rev, 2);
+    let c = db.record_ui_request(&s.id).await.unwrap();
+    assert_eq!(c.rev, 3);
+    let d = db.add_session_usage(&s.id, 0.5, 1, 2).await.unwrap();
+    assert_eq!(d.rev, 4);
+    db.add_session_prompt(&s.id, &alice.id, PromptKind::Prompt, "hi")
+        .await
+        .unwrap();
+    assert_eq!(db.get_session(&s.id).await.unwrap().unwrap().rev, 5);
+    let e = db.archive_session(&s.id).await.unwrap();
+    assert_eq!(e.rev, 6);
+    let f = db.unarchive_session(&s.id).await.unwrap();
+    assert_eq!(f.rev, 7);
+    // A read does not change it.
+    assert_eq!(db.get_session(&s.id).await.unwrap().unwrap().rev, 7);
 }

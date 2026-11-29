@@ -191,6 +191,8 @@ pub struct Session {
     pub tokens_out: i64,
     /// Counter of meaningful activity (design v2 section 4.4).
     pub activity_rev: i64,
+    /// Counter that every change of the row raises. Orders `Session` values for clients.
+    pub rev: i64,
     pub last_prompt_at: Option<String>,
     pub last_run_ended_at: Option<String>,
     /// The parent of a delegate session. `None` for all other sessions.

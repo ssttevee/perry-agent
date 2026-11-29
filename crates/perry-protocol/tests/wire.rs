@@ -111,6 +111,7 @@ fn test_session() -> Session {
         tokens_in: 10,
         tokens_out: 20,
         activity_rev: 3,
+        rev: 5,
         last_prompt_at: Some("2026-11-28T10:01:00Z".into()),
         last_run_ended_at: None,
     }
@@ -125,7 +126,7 @@ fn test_session_json() -> Value {
            "model": null, "status": "waiting_ui", "trigger": "schedule", "schedule_run_id": RUN,
            "created_by": USER, "created_at": "2026-11-28T10:00:00Z", "last_activity_at": null,
            "archived_at": null, "cost_usd": 0.5, "tokens_in": 10, "tokens_out": 20,
-           "activity_rev": 3, "last_prompt_at": "2026-11-28T10:01:00Z"})
+           "activity_rev": 3, "rev": 5, "last_prompt_at": "2026-11-28T10:01:00Z"})
 }
 
 fn test_run() -> ScheduleRun {

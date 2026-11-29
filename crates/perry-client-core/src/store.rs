@@ -326,17 +326,26 @@ impl Inner {
     }
 
     pub fn set_sessions(&self, server: ServerId, workspace: WorkspaceId, items: Vec<Session>) {
-        warn_cache(
-            "sessions",
-            self.cache.replace_sessions(server, workspace, &items),
-        );
         self.with(server, |s| {
+            // A row that the store holds with a higher `rev` is newer than the list (an event
+            // came while the list was in transit). Keep it. A list that is newer replaces it.
+            let items: Vec<Session> = items
+                .into_iter()
+                .map(|item| match s.sessions.iter().find(|x| x.id == item.id) {
+                    Some(old) if old.rev > item.rev => old.clone(),
+                    _ => item,
+                })
+                .collect();
             // The list does not have delegate sessions. Keep those that a `session_updated`
             // event or a delegates call gave us, unless the new list has them.
             s.sessions.retain(|x| {
                 x.workspace_id != workspace
                     || (x.parent_session_id.is_some() && !items.iter().any(|i| i.id == x.id))
             });
+            warn_cache(
+                "sessions",
+                self.cache.replace_sessions(server, workspace, &items),
+            );
             s.sessions.extend(items);
             // A session that is gone takes its marks with it.
             let known: std::collections::HashSet<SessionId> =
@@ -391,16 +400,38 @@ impl Inner {
         self.notify(Change::SessionMarks(server));
     }
 
+    /// Apply a session from an answer, an event, a list or the cache.
+    ///
+    /// The server raises `rev` at each change of the row, so a value with a lower `rev` than
+    /// the stored one is older and is dropped. An equal `rev` is the same row state (or an
+    /// older server that sends no `rev`), so the last one wins.
     pub fn upsert_session(&self, server: ServerId, item: Session) {
-        warn_cache("session", self.cache.upsert_session(server, &item));
         let id = item.id;
         let drop_ui = item.status != SessionStatus::WaitingUi;
-        self.with(server, |s| {
-            match s.sessions.iter_mut().find(|x| x.id == item.id) {
-                Some(x) => *x = item,
-                None => s.sessions.push(item),
-            }
-        });
+        let accepted = self
+            .with(server, |s| {
+                let accepted = match s.sessions.iter_mut().find(|x| x.id == item.id) {
+                    Some(x) if x.rev > item.rev => false,
+                    Some(x) => {
+                        *x = item.clone();
+                        true
+                    }
+                    None => {
+                        s.sessions.push(item.clone());
+                        true
+                    }
+                };
+                // The cache write stays inside the lock, so an older row cannot follow a
+                // newer one into the cache.
+                if accepted {
+                    warn_cache("session", self.cache.upsert_session(server, &item));
+                }
+                accepted
+            })
+            .unwrap_or(false);
+        if !accepted {
+            return;
+        }
         self.notify(Change::Sessions(server));
         if drop_ui {
             self.clear_ui_requests(SessionKey::new(server, id));

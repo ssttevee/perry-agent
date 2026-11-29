@@ -139,6 +139,7 @@ pub fn session(row: &d::Session, worktree_row: Option<&d::Worktree>) -> ApiResul
         tokens_in: row.tokens_in.max(0) as u64,
         tokens_out: row.tokens_out.max(0) as u64,
         activity_rev: row.activity_rev.max(0) as u64,
+        rev: row.rev.max(0) as u64,
         last_prompt_at: row.last_prompt_at.clone(),
         last_run_ended_at: row.last_run_ended_at.clone(),
     })
