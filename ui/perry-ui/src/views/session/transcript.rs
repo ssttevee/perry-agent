@@ -542,7 +542,7 @@ impl SessionPane {
                     .cursor_pointer()
                     .text_size(px(12.))
                     .text_color(t.muted)
-                    .child(icon("bot").text_color(t.muted))
+                    .child(icon("bot", t.muted))
                     .child(
                         div()
                             .flex_1()
