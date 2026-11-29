@@ -876,6 +876,40 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_is_a_row_with_no_project_and_the_chats_entry_filters_it() {
+        let now = at(NOW);
+        let ts = "2026-11-27T10:00:00Z";
+        let mut chat = sess(3, 1, "idle", 1, ts, ts);
+        chat.project_id = None;
+        chat.cwd = "/ws/chats/s-1".into();
+        let snap = one_workspace(vec![sess(1, 1, "idle", 1, ts, ts), chat]);
+        let all = build_mailbox(&snap, key(1, 1), &[], now);
+        assert_eq!(all.active.len(), 2);
+        let row = all.active.iter().find(|r| r.key == skey(1, 3)).unwrap();
+        assert_eq!(row.project_id, None);
+        assert_eq!(row.project, "Chat");
+        // A project filter does not show chats. The chats entry shows only chats.
+        let api = build_mailbox(&snap, key(1, 1), &[id(1).parse().unwrap()], now);
+        assert_eq!(api.active.len(), 1);
+        let only = build_mailbox(&snap, key(1, 1), &[chats_id()], now);
+        assert_eq!(only.active.len(), 1);
+        assert_eq!(only.active[0].key, skey(1, 3));
+        // Both entries together show both.
+        let both = build_mailbox(&snap, key(1, 1), &[id(1).parse().unwrap(), chats_id()], now);
+        assert_eq!(both.active.len(), 2);
+        // The chats entry is not a project: the filter keeps it, and the badge has an icon.
+        let projects = vec![project(1, 1, "api")];
+        let mut sel = vec![chats_id(), id(9).parse().unwrap()];
+        prune_selection(&mut sel, &projects);
+        assert_eq!(sel, vec![chats_id()]);
+        assert_eq!(filter_badge(&sel, &projects), FilterBadge::Chats);
+        assert_eq!(draft_project(&sel), Some(chats_id()));
+        assert_ne!(chats_id(), id(1).parse().unwrap());
+        // A search for "chat" finds the chat by its project label.
+        assert_eq!(search_results(&all, "chat").len(), 1);
+    }
+
+    #[test]
     fn search_ignores_case_matches_three_fields_and_includes_settled() {
         let now = at(NOW);
         let ts = "2026-11-27T10:00:00Z";

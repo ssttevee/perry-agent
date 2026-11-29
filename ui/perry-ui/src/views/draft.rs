@@ -457,13 +457,13 @@ impl DraftPane {
                 // "No project (chat)" is first. It needs a workspace.
                 if self.chat_workspace(cx).is_some() {
                     list = list.child(
-                        chip("draft-project-chat", CHAT_LABEL, self.chat, cx).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        chip("draft-project-chat", CHAT_LABEL, self.chat, cx)
+                            .debug_selector(|| "draft-project-chat".to_owned())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.set_chat(cx);
                                 this.panel = None;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     );
                 }
                 if choices.is_empty() {
@@ -528,6 +528,7 @@ impl Render for DraftPane {
         let worktree = self.mode == SessionMode::Worktree && !self.chat;
         let mut controls: Vec<AnyElement> = vec![
             menu_chip("draft-project-picker", project_label, cx)
+                .debug_selector(|| "draft-project-picker".to_owned())
                 .on_click(cx.listener(|this, _, _, cx| {
                     if !this.busy {
                         this.toggle_panel(Panel::Projects, cx);
@@ -539,6 +540,7 @@ impl Render for DraftPane {
         if !self.chat {
             controls.push(
                 chip("draft-mode-local", "Local", !worktree, cx)
+                    .debug_selector(|| "draft-mode-local".to_owned())
                     .on_click(
                         cx.listener(|this, _, _, cx| this.set_mode(SessionMode::Checkout, cx)),
                     )
@@ -546,6 +548,7 @@ impl Render for DraftPane {
             );
             controls.push(
                 chip("draft-mode-worktree", "Worktree", worktree, cx)
+                    .debug_selector(|| "draft-mode-worktree".to_owned())
                     .on_click(
                         cx.listener(|this, _, _, cx| this.set_mode(SessionMode::Worktree, cx)),
                     )

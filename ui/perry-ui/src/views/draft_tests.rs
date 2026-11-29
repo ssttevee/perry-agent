@@ -643,3 +643,80 @@ async fn the_top_bar_shows_the_worktree_status_and_loads_it_again_after_a_tool_c
     assert_eq!(rig.fixture.worktree_status_requests(), 2);
     rig.store.shutdown();
 }
+
+#[gpui::test]
+async fn the_draft_starts_a_chat_from_the_project_list(cx: &mut TestAppContext) {
+    let rig = Rig::start(cx, |_| {});
+    let model = rig.model(cx);
+    let (draft, cx) = rig.draft(cx, model, 0);
+    let events = capture(cx, &draft);
+    // The project list has "No project (chat)" at the top.
+    assert!(shown(cx, "draft-mode-worktree"));
+    click(cx, "draft-project-picker");
+    click(cx, "draft-project-chat");
+    assert!(draft.read_with(cx, |d, _| d.is_chat()));
+    // A chat has no mode and no base branch.
+    assert!(!shown(cx, "draft-mode-local"));
+    assert!(!shown(cx, "draft-mode-worktree"));
+
+    let before = rig.fixture.session_count();
+    draft.update_in(cx, |d, window, cx| {
+        d.test_set_text("Hello chat", window, cx)
+    });
+    draft.update(cx, |d, cx| d.test_send_input(cx));
+    wait_for(cx, "the chat", |_| !events.lock().unwrap().is_empty());
+    let creates = rig.fixture.creates();
+    assert_eq!(creates.len(), 1);
+    assert_eq!(creates[0]["prompt"], "Hello chat");
+    assert!(creates[0].get("mode").is_none(), "{}", creates[0]);
+    assert!(creates[0]["client_request_id"].as_str().unwrap().len() >= 32);
+    assert_eq!(rig.fixture.session_count(), before + 1);
+    let DraftEvent::Created { key, restore } = events.lock().unwrap()[0].clone();
+    assert!(restore.is_none());
+    let session = rig.store.server_sessions(key.server);
+    let chat = session
+        .iter()
+        .find(|s| s.id == key.id)
+        .expect("in the store");
+    assert_eq!(chat.project_id, None);
+    assert!(chat.worktree.is_none());
+
+    // A project in the list ends the chat mode.
+    click(cx, "draft-project-picker");
+    draft.update(cx, |d, cx| {
+        let project = d.project().unwrap();
+        d.test_set_project(project, cx)
+    });
+    assert!(!draft.read_with(cx, |d, _| d.is_chat()));
+    assert!(shown(cx, "draft-mode-worktree"));
+    rig.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_failed_chat_create_keeps_the_text_and_reuses_the_id(cx: &mut TestAppContext) {
+    let rig = Rig::start(cx, |_| {});
+    let model = rig.model(cx);
+    let (draft, cx) = rig.draft(cx, model, 0);
+    let events = capture(cx, &draft);
+    draft.update(cx, |d, cx| d.test_set_chat(cx));
+    draft.update_in(cx, |d, window, cx| d.test_set_text("Keep me", window, cx));
+    let id = draft.read_with(cx, |d, _| d.test_request_id().to_owned());
+    let base = rig.fixture.session_count();
+    rig.fixture.fail_next_create(FailCreate::LostAnswer);
+    draft.update(cx, |d, cx| d.test_send_input(cx));
+    wait_for(cx, "the lost answer", |cx| {
+        draft.read_with(cx, |d, _| d.test_error().is_some() && !d.test_busy())
+    });
+    assert_eq!(draft.read_with(cx, |d, cx| d.test_text(cx)), "Keep me");
+    assert_eq!(rig.fixture.session_count(), base + 1);
+    draft.update(cx, |d, cx| d.test_send_input(cx));
+    wait_for(cx, "the retry", |_| !events.lock().unwrap().is_empty());
+    assert_eq!(rig.fixture.session_count(), base + 1);
+    assert!(
+        rig.fixture
+            .creates()
+            .iter()
+            .all(|c| c["client_request_id"] == id.as_str())
+    );
+    rig.store.shutdown();
+}

@@ -160,6 +160,7 @@ impl PerryApp {
         if query.trim().is_empty() || "chats".contains(&query.trim().to_lowercase()) {
             list = list.child(
                 row(("filter-row", shown.len() + 1))
+                    .debug_selector(|| "filter-chats".to_owned())
                     .child(icon("message-circle", t.secondary))
                     .child(div().flex_1().child("Chats"))
                     .when(chats_on, |d| d.child(icon("check", t.secondary)))
