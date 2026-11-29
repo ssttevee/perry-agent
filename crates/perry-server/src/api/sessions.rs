@@ -207,7 +207,11 @@ async fn replay(
         ));
     }
     // Read the row again: the first call can have changed its status.
-    let row = st.db.get_session(&row.id).await?.unwrap_or_else(|| row.clone());
+    let row = st
+        .db
+        .get_session(&row.id)
+        .await?
+        .unwrap_or_else(|| row.clone());
     Ok((
         StatusCode::OK,
         Json(CreateSessionResponse {
