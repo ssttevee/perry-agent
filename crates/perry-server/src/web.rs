@@ -155,9 +155,71 @@ fn mark(mut response: Response) -> Response {
     response
 }
 
+/// What a request path means after the percent-decoding and the cleaning of the segments.
+enum Target {
+    /// `/` or `index.html`: the app page. It needs a session.
+    Index,
+    /// The precompressed copies of `index.html`: not served as files.
+    Hidden,
+    /// Under `/api`, or with `..` in it: never a file.
+    Refused,
+    /// Anything else: look for a file.
+    File,
+}
+
+/// Decode the path like the file service does, then classify it. The file service decodes
+/// the path itself. So the checks must work on the decoded segments, not on the raw path.
+fn classify(raw_path: &str) -> Target {
+    let decoded = percent_encoding::percent_decode_str(raw_path).decode_utf8_lossy();
+    let segments: Vec<&str> = decoded
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if segments.contains(&"..") || segments.iter().any(|s| s.contains('\0')) {
+        return Target::Refused;
+    }
+    match segments.as_slice() {
+        [] => Target::Index,
+        [first, ..] if *first == "api" => Target::Refused,
+        [one] => {
+            let one = one.to_ascii_lowercase();
+            if one == "index.html" {
+                Target::Index
+            } else if one == "index.html.br" || one == "index.html.gz" {
+                Target::Hidden
+            } else {
+                Target::File
+            }
+        }
+        _ => Target::File,
+    }
+}
+
+/// A 404 with a body type, so that the JSON error layer keeps it. The answer depends on the
+/// `Accept` header (the fall back), so it has `Vary: Accept`.
+fn not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::VARY, "Accept"),
+        ],
+        "not found",
+    )
+        .into_response()
+}
+
+fn copy_request(parts: &axum::http::request::Parts) -> Request {
+    let mut r = Request::new(axum::body::Body::empty());
+    *r.method_mut() = parts.method.clone();
+    *r.uri_mut() = parts.uri.clone();
+    *r.headers_mut() = parts.headers.clone();
+    r
+}
+
 async fn serve(State(state): State<Installed>, req: Request) -> Response {
-    let path = req.uri().path().to_owned();
-    if is_api_path(&path) {
+    if is_api_path(req.uri().path()) {
         return StatusCode::NOT_FOUND.into_response();
     }
     if !matches!(*req.method(), Method::GET | Method::HEAD) {
@@ -167,34 +229,46 @@ async fn serve(State(state): State<Installed>, req: Request) -> Response {
         )
             .into_response();
     }
+    let target = classify(req.uri().path());
     let wants_html = accepts_html(req.headers());
-    let (parts, body) = req.into_parts();
-    let rebuild = |parts: &axum::http::request::Parts| {
-        let mut r = Request::new(axum::body::Body::empty());
-        *r.method_mut() = parts.method.clone();
-        *r.uri_mut() = parts.uri.clone();
-        *r.headers_mut() = parts.headers.clone();
-        r
+    let (parts, _body) = req.into_parts();
+    let index = || async {
+        let mut response = mark(
+            state
+                .index
+                .clone()
+                .oneshot(copy_request(&parts))
+                .await
+                .into_response(),
+        );
+        // The same URL can give the page or a 404, by `Accept`.
+        response
+            .headers_mut()
+            .append(header::VARY, HeaderValue::from_static("Accept"));
+        response
     };
-    drop(body);
-    let index = |state: &Installed, parts: &axum::http::request::Parts| {
-        let index = state.index.clone();
-        let req = rebuild(parts);
-        async move { mark(index.oneshot(req).await.into_response()) }
-    };
-    if path == "/" || path == "/index.html" {
-        return index(&state, &parts).await;
+    match target {
+        Target::Index => return index().await,
+        Target::Refused | Target::Hidden => {
+            return if wants_html && matches!(target, Target::Hidden) {
+                index().await
+            } else {
+                not_found()
+            };
+        }
+        Target::File => {}
     }
-    let found = state.files.clone().oneshot(rebuild(&parts)).await;
+    let found = state.files.clone().oneshot(copy_request(&parts)).await;
     let response = match found {
         Ok(r) => r.map(axum::body::Body::new),
         Err(never) => match never {},
     };
     if response.status() == StatusCode::NOT_FOUND {
-        if wants_html {
-            return index(&state, &parts).await;
-        }
-        return response;
+        return if wants_html {
+            index().await
+        } else {
+            not_found()
+        };
     }
     mark(response)
 }
@@ -448,10 +522,56 @@ mod tests {
             "/%2e%2e%2fsecret.txt",
             "/sub/../../secret.txt",
             "/%5c..%5csecret.txt",
+            "/sub/%2e%2e/%2e%2e/secret.txt",
         ] {
             let res = get(&app, path, &[]).await;
             assert_ne!(res.status(), StatusCode::OK, "{path}");
             assert!(!body(res).await.contains("secret"), "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn encoded_paths_cannot_skip_the_checks() {
+        let dir = site();
+        std::fs::create_dir(dir.path().join("api")).unwrap();
+        std::fs::write(dir.path().join("api/x.js"), "leak").unwrap();
+        std::fs::write(dir.path().join("index.html.br"), "brotli index").unwrap();
+        std::fs::write(dir.path().join("index.html.gz"), "gzip index").unwrap();
+        let app = app(Some(dir.path())).await;
+        // The index needs a session, also with an encoded name.
+        for path in [
+            "/%69ndex.html",
+            "/INDEX.HTML",
+            "/./index.html",
+            "/sub/../index.html",
+        ] {
+            let res = get(&app, path, &[("accept-encoding", "br")]).await;
+            assert_ne!(res.status(), StatusCode::OK, "{path}");
+            assert!(!body(res).await.contains("index"), "{path}");
+        }
+        // Nobody reads the compressed copies of the index as files.
+        for path in ["/index.html.br", "/index.html.gz", "/%69ndex.html.br"] {
+            let res = get(&app, path, &[DEV]).await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        // An encoded `api` is still the API.
+        for path in ["/%61pi/x.js", "/%61pi", "/%2Fapi/x.js"] {
+            let res = get(&app, path, &[]).await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+            assert!(!body(res).await.contains("leak"), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn answers_that_depend_on_accept_say_so() {
+        let dir = site();
+        let app = app(Some(dir.path())).await;
+        let res = get(&app, "/missing", &[]).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert!(header_of(&res, "vary").contains("Accept"));
+        let res = get(&app, "/missing", &[HTML, DEV]).await;
+        assert!(header_of(&res, "vary").contains("Accept"));
+        let res = get(&app, "/", &[HTML, DEV]).await;
+        assert!(header_of(&res, "vary").contains("Accept"));
     }
 }

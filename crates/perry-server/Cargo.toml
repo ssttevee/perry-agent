@@ -24,6 +24,7 @@ perry-layers = { path = "../perry-layers" }
 perry-protocol = { path = "../perry-protocol" }
 perry-runner = { path = "../perry-runner", features = ["client"] }
 perry-scheduler = { path = "../perry-scheduler" }
+percent-encoding = "2.3"
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
 serde = { version = "1.0", features = ["derive"] }
