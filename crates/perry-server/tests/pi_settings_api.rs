@@ -493,3 +493,35 @@ fn never_sends_settings_rpc_commands() {
     walk(&src, &mut hits);
     assert!(hits.is_empty(), "{hits:?}");
 }
+
+#[tokio::test]
+async fn mcp_json_is_a_config_file_and_a_bad_one_is_refused() {
+    let t = team().await;
+    let base = format!("/workspaces/{}/config/files/mcp.json", t.ws);
+    let put = |content: &str| {
+        t.h.call(
+            Some(&t.editor),
+            Method::PUT,
+            &base,
+            Some(json!({"content": content})),
+        )
+    };
+    let (st, v) = put(r#"{"mcpServers": {"a": {"command": "x"}}}"#).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, v) = put(r#"{"mcpServers": []}"#).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["message"].as_str().unwrap().contains("mcp.json"), "{v}");
+    let (st, v) = put("{").await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    // It shows in the config file list of the workspace.
+    let (_, list) =
+        t.h.get(&t.viewer, &format!("/workspaces/{}/config/files", t.ws))
+            .await;
+    let paths: Vec<_> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["mcp.json"]);
+}
