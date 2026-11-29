@@ -312,7 +312,12 @@ impl Inner {
             self.cache.replace_sessions(server, workspace, &items),
         );
         self.with(server, |s| {
-            s.sessions.retain(|x| x.workspace_id != workspace);
+            // The list does not have delegate sessions. Keep those that a `session_updated`
+            // event or a delegates call gave us, unless the new list has them.
+            s.sessions.retain(|x| {
+                x.workspace_id != workspace
+                    || (x.parent_session_id.is_some() && !items.iter().any(|i| i.id == x.id))
+            });
             s.sessions.extend(items);
         });
         self.notify(Change::Sessions(server));
@@ -542,10 +547,16 @@ impl ClientStore {
             .unwrap_or_default()
     }
 
-    /// The sessions of one server.
+    /// The top-level sessions of one server. Delegate sessions are not in it (see `delegates`).
     pub fn server_sessions(&self, server: ServerId) -> Vec<Session> {
         self.inner
-            .with(server, |s| s.sessions.clone())
+            .with(server, |s| {
+                s.sessions
+                    .iter()
+                    .filter(|x| x.parent_session_id.is_none())
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -562,6 +573,8 @@ impl ClientStore {
                     session: x.clone(),
                 })
             })
+            // Delegate sessions are not top-level sessions. See `delegates`.
+            .filter(|m| m.session.parent_session_id.is_none())
             .filter(|m| filter.include_archived || m.session.archived_at.is_none())
             .filter(|m| {
                 !filter.active_only
@@ -584,6 +597,24 @@ impl ClientStore {
                 .then(a.server.cmp(&b.server))
                 .then(a.session.id.cmp(&b.session.id))
         });
+        out
+    }
+
+    /// The delegate sessions of a session that the client knows, oldest first. The live
+    /// `session_updated` events keep them up to date. Call [`Store::load_delegates`] to get
+    /// the ones that the client has not seen.
+    pub fn delegates(&self, parent: SessionKey) -> Vec<Session> {
+        let mut out: Vec<Session> = self
+            .inner
+            .with(parent.server, |s| {
+                s.sessions
+                    .iter()
+                    .filter(|x| x.parent_session_id == Some(parent.id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
         out
     }
 
@@ -693,6 +724,17 @@ impl ClientStore {
     pub async fn initial_commit(&self, server: ServerId, project: ProjectId) -> Result<bool> {
         let api = self.inner.require_api(server)?;
         Ok(api.initial_commit(project).await?.created)
+    }
+
+    /// Ask the server for the delegate sessions of a session. The sessions go into the store,
+    /// so [`Store::delegates`] shows them. They stay out of the top-level list.
+    pub async fn load_delegates(&self, parent: SessionKey) -> Result<Vec<Session>> {
+        let api = self.inner.require_api(parent.server)?;
+        let items = api.delegates(parent.id).await?;
+        for item in &items {
+            self.inner.upsert_session(parent.server, item.clone());
+        }
+        Ok(items)
     }
 
     /// Abort the current agent run of a session.

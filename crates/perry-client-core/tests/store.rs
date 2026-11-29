@@ -918,3 +918,35 @@ async fn abort_model_rename_and_archive_reach_the_server() {
     assert!(store.rename_session(missing, "x").await.is_err());
     store.shutdown();
 }
+
+#[tokio::test]
+async fn delegates_stay_out_of_the_top_level_lists() {
+    let mut child = session_json(11, 1, 2, "running", "2026-03-02T00:00:00Z");
+    child["trigger"] = json!("delegate");
+    child["parent_session_id"] = json!(common::id(10));
+    let fake = fake_with_sessions(vec![
+        session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z"),
+        child,
+    ])
+    .await;
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("list", || !store.server_sessions(server).is_empty()).await;
+    let parent = SessionKey::new(server, sid(10));
+
+    // The list of the workspace has no delegates, and the store knows none yet.
+    assert_eq!(store.sessions(SessionFilter::default()).len(), 1);
+    assert!(store.delegates(parent).is_empty());
+
+    // The delegates call fills the store. The top-level lists stay the same.
+    let loaded = store.load_delegates(parent).await.unwrap();
+    assert_eq!(loaded.len(), 1);
+    let delegates = store.delegates(parent);
+    assert_eq!(delegates.len(), 1);
+    assert_eq!(delegates[0].id, sid(11));
+    assert_eq!(delegates[0].parent_session_id, Some(sid(10)));
+    assert_eq!(store.sessions(SessionFilter::default()).len(), 1);
+    assert_eq!(store.server_sessions(server).len(), 1);
+
+    store.shutdown();
+}
