@@ -80,6 +80,7 @@ async fn run(st: AppState, user: AuthenticatedUser, socket: WebSocket) {
         _ = &mut writer => {}
     }
     st.hub.unregister(id);
+    super::terminals::disconnect(&st, id);
     writer.abort();
 }
 
@@ -101,6 +102,7 @@ async fn authorize_topic(
             st.authorize(user, &ws.to_string(), Action::View).await?;
             Ok(*ws)
         }
+        Topic::Terminal(id) => Ok(super::terminals::authorize_view(st, user, *id).await?.1),
         Topic::Session(sid) => {
             let (row, _) = st
                 .session_access(user, &sid.to_string(), Action::View, false)
@@ -115,6 +117,10 @@ async fn handle(st: &AppState, user: &AuthenticatedUser, conn: ConnId, msg: Clie
         ClientMsg::Ping => st.hub.send_to(conn, ServerMsg::Pong),
         ClientMsg::Subscribe { topics } => {
             for topic in topics {
+                if let Topic::Terminal(id) = topic {
+                    super::terminals::watch(st, user, conn, id).await;
+                    continue;
+                }
                 match authorize_topic(st, user, &topic).await {
                     // The hub queues the open UI requests of a session with the subscription.
                     Ok(ws) => st.hub.subscribe_with_pending(conn, topic, ws),
@@ -124,6 +130,10 @@ async fn handle(st: &AppState, user: &AuthenticatedUser, conn: ConnId, msg: Clie
         }
         ClientMsg::Unsubscribe { topics } => {
             for topic in &topics {
+                if let Topic::Terminal(id) = topic {
+                    super::terminals::unwatch(st, conn, *id);
+                    continue;
+                }
                 st.hub.unsubscribe(conn, topic);
             }
         }
@@ -132,6 +142,14 @@ async fn handle(st: &AppState, user: &AuthenticatedUser, conn: ConnId, msg: Clie
             last_seq,
             epoch,
         } => resync(st, user, conn, session_id, last_seq, epoch).await,
+        ClientMsg::TerminalInput { terminal_id, data } => {
+            super::terminals::input(st, user, conn, terminal_id, &data).await;
+        }
+        ClientMsg::TerminalResize {
+            terminal_id,
+            cols,
+            rows,
+        } => super::terminals::resize(st, user, conn, terminal_id, cols, rows).await,
     }
 }
 

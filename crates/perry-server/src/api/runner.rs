@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
 use perry_protocol::runner::{GitOp, GitResult, LayerFile, RunnerSecrets};
-use perry_protocol::{SessionId, SessionStatus, WorkspaceId};
+use perry_protocol::{SessionId, SessionStatus, TerminalExitReason, TerminalId, WorkspaceId};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -86,6 +86,24 @@ pub struct ResyncOutcome {
     pub epoch: Option<String>,
 }
 
+/// Arguments to start a terminal (a shell on a PTY) in the runner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalOpen {
+    pub terminal_id: TerminalId,
+    pub session_id: SessionId,
+    pub cwd: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// The kept output of a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalReplay {
+    /// The byte offset of the first byte of `data`.
+    pub offset: u64,
+    pub data: Vec<u8>,
+}
+
 /// A live message from a runner. It is not an answer to a request.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunnerEvent {
@@ -114,6 +132,29 @@ pub enum RunnerEvent {
         session_id: SessionId,
         request: Value,
     },
+    /// Live output of a terminal. `offset` is the byte offset of the first byte.
+    TerminalOutput {
+        workspace_id: WorkspaceId,
+        terminal_id: TerminalId,
+        offset: u64,
+        data: Vec<u8>,
+    },
+    /// A terminal ended. It is the last event of the terminal.
+    TerminalExited {
+        workspace_id: WorkspaceId,
+        terminal_id: TerminalId,
+        code: Option<i32>,
+        reason: TerminalExitReason,
+    },
+    /// The server connected to the runner of a workspace. `restarted` is `true` when the
+    /// runner is a new process: its terminals are gone. When it is `false`, the runner kept
+    /// its terminals, but it lost the watches of the old connection.
+    RunnerConnected {
+        workspace_id: WorkspaceId,
+        restarted: bool,
+    },
+    /// The runner of a workspace stopped. Its terminals are gone.
+    RunnerStopped { workspace_id: WorkspaceId },
 }
 
 /// The API view of the runners of all workspaces.
@@ -206,9 +247,76 @@ pub trait RunnerClient: Send + Sync + 'static {
         ))
     }
 
+    /// Start a terminal in the runner (design-v2 section 8.3). The default body fails.
+    async fn terminal_open(
+        &self,
+        _workspace: WorkspaceId,
+        _request: TerminalOpen,
+    ) -> Result<(), RunnerError> {
+        unavailable_terminal()
+    }
+
+    /// Write bytes to a terminal. The call does not wait for the answer of the runner.
+    async fn terminal_input(
+        &self,
+        _workspace: WorkspaceId,
+        _terminal: TerminalId,
+        _data: Vec<u8>,
+    ) -> Result<(), RunnerError> {
+        unavailable_terminal()
+    }
+
+    /// Set the size of a terminal. The call does not wait for the answer of the runner.
+    async fn terminal_resize(
+        &self,
+        _workspace: WorkspaceId,
+        _terminal: TerminalId,
+        _cols: u16,
+        _rows: u16,
+    ) -> Result<(), RunnerError> {
+        unavailable_terminal()
+    }
+
+    /// End a terminal. An unknown terminal is a success.
+    async fn terminal_close(
+        &self,
+        _workspace: WorkspaceId,
+        _terminal: TerminalId,
+    ) -> Result<(), RunnerError> {
+        unavailable_terminal()
+    }
+
+    /// Get the replay of a terminal. The first call also starts the live
+    /// [`RunnerEvent::TerminalOutput`] events and holds the runner active. A later call gives
+    /// a new replay and the live events go on without a break: the caller skips the bytes
+    /// that are before the end of the replay. Fails with the code `unknown_terminal` when the
+    /// runner does not have the terminal.
+    async fn terminal_subscribe(
+        &self,
+        _workspace: WorkspaceId,
+        _terminal: TerminalId,
+    ) -> Result<TerminalReplay, RunnerError> {
+        unavailable_terminal()
+    }
+
+    /// Stop the live output of a terminal. The runner is no longer held for it.
+    async fn terminal_unsubscribe(
+        &self,
+        _workspace: WorkspaceId,
+        _terminal: TerminalId,
+    ) -> Result<(), RunnerError> {
+        unavailable_terminal()
+    }
+
     /// Subscribe to the live messages of all runners. A slow receiver can lose messages
     /// (`RecvError::Lagged`). Clients find the gap with the `seq` numbers.
     fn events(&self) -> broadcast::Receiver<RunnerEvent>;
+}
+
+fn unavailable_terminal<T>() -> Result<T, RunnerError> {
+    Err(RunnerError::Unavailable(
+        "this runner client has no terminals".to_owned(),
+    ))
 }
 
 /// A runner client that fails every call. The server uses it until the real client exists.
