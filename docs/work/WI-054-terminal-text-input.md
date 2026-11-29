@@ -1,10 +1,10 @@
 # WI-054: Terminal text input
 
-- Status: todo
+- Status: in-progress
 - Wave: 12
 - Depends on: —
 - Path: `ui/terminal`, `ui/perry-ui` (`views/panel/terminal.rs`)
-- Branch:
+- Branch: ssttevee/fix-terminal-text-input
 
 ## Goal
 
