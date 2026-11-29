@@ -860,6 +860,21 @@ impl RunnerClient {
         }
     }
 
+    /// Make or remove a chat directory (WI-046). Both are idempotent.
+    pub async fn chat_dir(&self, op: perry_protocol::runner::ChatDirOp) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::ChatDir { id, op },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::Ack { .. } => Ok(()),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// List the models of pi in `cwd`, with the thinking levels of each model.
     pub async fn models(&self, cwd: String) -> Result<Vec<ModelInfo>, ClientError> {
         let r = self
