@@ -7,7 +7,7 @@
 use super::SessionPane;
 use super::parity_view::CustomMessage;
 use crate::model::merge::{
-    Attempt, NOT_SENT, PENDING_RULE, chip_label, delivery_failed, merge_back_reason, pending_title,
+    NOT_SENT, PENDING_RULE, chip_label, delivery_failed, merge_back_reason, pending_title,
     row_title,
 };
 use crate::model::snapshot::session_title;
@@ -22,8 +22,6 @@ use perry_protocol::{PendingMerge, PromptBehavior};
 pub(super) struct MergeUi {
     /// A merge or a cancel call runs.
     busy: bool,
-    /// The merge that the last normal prompt carried.
-    attempt: Option<Attempt>,
 }
 
 impl SessionPane {
@@ -54,23 +52,6 @@ impl SessionPane {
     ) -> Option<&'static str> {
         (behavior != PromptBehavior::Prompt && self.pending_merge(cx).is_some())
             .then_some(PENDING_RULE)
-    }
-
-    /// The merge that a normal prompt carries now. Call it before the send.
-    pub(super) fn merge_attempt(&self, cx: &gpui::App) -> Option<Attempt> {
-        let session = self.model.read(cx).snapshot.any_session(self.key)?;
-        let pending = session.pending_merge.as_ref()?;
-        Some(Attempt {
-            side_chat_id: pending.side_chat_id,
-            created_at: pending.created_at.clone(),
-            run_ended_before: session.last_run_ended_at.clone(),
-        })
-    }
-
-    pub(super) fn set_merge_attempt(&mut self, attempt: Option<Attempt>) {
-        if attempt.is_some() {
-            self.merge.attempt = attempt;
-        }
     }
 
     /// "Merge back": add what the side chat did to the next prompt of the parent.
@@ -115,7 +96,6 @@ impl SessionPane {
             let result = store.cancel_pending_merge(key).await;
             let _ = this.update(cx, |this, cx| {
                 this.merge.busy = false;
-                this.merge.attempt = None;
                 if let Err(e) = result {
                     this.error = Some(format!("Cannot remove the context: {e}"));
                 }
@@ -168,12 +148,7 @@ impl SessionPane {
         let pending = self.pending_merge(cx)?;
         let t = theme(cx).clone();
         let snap = &self.model.read(cx).snapshot;
-        let failed = self
-            .merge
-            .attempt
-            .as_ref()
-            .zip(snap.any_session(self.key))
-            .is_some_and(|(a, s)| delivery_failed(a, s));
+        let failed = snap.any_session(self.key).is_some_and(delivery_failed);
         // The title now, from the snapshot, else the title that the server sent.
         let title = snap
             .any_session(SessionKey::new(self.key.server, pending.side_chat_id))

@@ -52,7 +52,9 @@ async fn merge_back(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Respo
         if side["archived_at"].is_string() {
             return conflict("the session is archived");
         }
-        if side["status"] != "idle" || side["last_run_ended_at"].is_null() {
+        if !matches!(side["status"].as_str(), Some("idle" | "stopped"))
+            || side["last_run_ended_at"].is_null()
+        {
             return conflict("Complete a turn in this side chat before you merge it back.");
         }
         let Some(parent) = st
@@ -62,7 +64,7 @@ async fn merge_back(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Respo
         else {
             return not_found();
         };
-        if parent["status"] != "idle" {
+        if !matches!(parent["status"].as_str(), Some("idle" | "stopped")) {
             return conflict(
                 "Finish or stop the work of the main session and clear its queue before you merge back.",
             );
@@ -78,7 +80,7 @@ async fn merge_back(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Respo
         parent["pending_merge"] = json!({
             "side_chat_id": s,
             "title": side["title"],
-            "created_at": "2026-06-01T00:00:00Z",
+            "created_at": super::marks::now(),
         });
         bump(parent);
         parent.clone()

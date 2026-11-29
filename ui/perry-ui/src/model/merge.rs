@@ -2,7 +2,8 @@
 //! merge rows (design-v4 section 5.3 and 5.5). The server is the authority. These rules only
 //! show a reason early, from what the snapshot knows. It does not use GPUI.
 
-use perry_protocol::{Session, SessionId, SessionStatus};
+use perry_client_core::mailbox::parse_time_ms;
+use perry_protocol::{Session, SessionStatus};
 
 /// The text that the server and the UI show when a steer or a follow-up meets a pending merge.
 pub const PENDING_RULE: &str = "Send a normal prompt to apply the pending context.";
@@ -59,25 +60,26 @@ pub fn pending_title(title: Option<&str>) -> String {
     }
 }
 
-/// The merge that a normal prompt carried, kept to find a delivery that did not happen.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Attempt {
-    pub side_chat_id: SessionId,
-    pub created_at: String,
-    /// `last_run_ended_at` of the parent when the prompt was sent.
-    pub run_ended_before: Option<String>,
-}
-
-/// True when the prompt with the merge ended its turn and the same merge is still pending.
-/// While the turn runs, a pending merge does not show a failure.
-pub fn delivery_failed(attempt: &Attempt, parent: &Session) -> bool {
+/// True when a turn of the parent ended after the merge was made and the merge is still
+/// pending: the prompt of that turn did not carry it. The check uses only the session, so it
+/// also works after a reload and in another client. While the parent works, it is false.
+pub fn delivery_failed(parent: &Session) -> bool {
     let Some(pending) = &parent.pending_merge else {
         return false;
     };
-    pending.side_chat_id == attempt.side_chat_id
-        && pending.created_at == attempt.created_at
-        && quiet(parent.status)
-        && parent.last_run_ended_at != attempt.run_ended_before
+    if matches!(
+        parent.status,
+        SessionStatus::Running | SessionStatus::WaitingUi
+    ) {
+        return false;
+    }
+    match (
+        parent.last_run_ended_at.as_deref().and_then(parse_time_ms),
+        parse_time_ms(&pending.created_at),
+    ) {
+        (Some(ended), Some(created)) => ended > created,
+        _ => false,
+    }
 }
 
 /// The title of the row "Context from <title>". `kind` is the custom type.
@@ -165,22 +167,22 @@ mod tests {
     }
 
     #[test]
-    fn a_delivery_failed_only_after_the_turn_ended_with_the_same_merge() {
-        let attempt = Attempt {
-            side_chat_id: id(20).parse().unwrap(),
-            created_at: "2026-11-01T00:00:00Z".to_owned(),
-            run_ended_before: None,
-        };
+    fn a_delivery_failed_when_a_turn_ended_after_the_merge_and_it_is_still_pending() {
         let mut p = parent("idle", Some(20));
-        // The turn did not end yet.
-        assert!(!delivery_failed(&attempt, &p));
+        // No turn ended after the merge.
+        assert!(!delivery_failed(&p));
+        p.last_run_ended_at = Some("2026-10-31T00:00:00Z".to_owned());
+        assert!(!delivery_failed(&p));
         p.last_run_ended_at = Some("2026-11-01T00:05:00Z".to_owned());
-        assert!(delivery_failed(&attempt, &p));
+        assert!(delivery_failed(&p));
+        // A turn that ended with an error counts too. A running turn does not.
+        p.status = SessionStatus::Error;
+        assert!(delivery_failed(&p));
         p.status = SessionStatus::Running;
-        assert!(!delivery_failed(&attempt, &p));
+        assert!(!delivery_failed(&p));
         p.status = SessionStatus::Idle;
         p.pending_merge = None;
-        assert!(!delivery_failed(&attempt, &p));
+        assert!(!delivery_failed(&p));
     }
 
     #[test]

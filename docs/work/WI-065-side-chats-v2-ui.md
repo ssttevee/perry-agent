@@ -35,4 +35,14 @@ Show merge back and the side chat context in the UI, and fix the small side chat
 - "+" menu separator, "idle" in the children tab, trim of the title in the server (with a test). `/side` already exists.
 - Tests: GPUI tests with the fixture for each item.
 
+### Review (codex gpt-6.1-terra, high, role review)
+
+Fixed:
+
+- P1: the "not sent" note came from state in the pane, so a reopened pane or another client lost it. The check now uses only the session: a turn of the parent ended after `pending_merge.created_at` and the merge is still pending (`delivery_failed` in `model/merge.rs`).
+- P2: a parent turn that ended in `Error` showed no note. Only a running parent hides it now. Test added.
+- P2: the fixture refused a stopped side chat or parent. It accepts `idle` and `stopped`, like the server.
+
+Not changed: none open.
+
 ## Follow-ups

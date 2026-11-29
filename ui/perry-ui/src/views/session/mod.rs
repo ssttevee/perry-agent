@@ -541,9 +541,6 @@ impl SessionPane {
             cx.notify();
             return;
         }
-        let attempt = (behavior == PromptBehavior::Prompt)
-            .then(|| self.merge_attempt(cx))
-            .flatten();
         let store = self.model.read(cx).store.clone();
         let key = self.key;
         cx.spawn_in(window, async move |this, cx| {
@@ -552,7 +549,6 @@ impl SessionPane {
                 this.sending = false;
                 match result {
                     Ok(()) => {
-                        this.set_merge_attempt(attempt);
                         let input = this.input.clone();
                         // Keep a new draft that the user typed while the request ran.
                         if input.read(cx).text() == text {
