@@ -206,6 +206,7 @@ impl FixtureServer {
             .merge(settings_routes())
             .merge(files_routes())
             .merge(marks::routes())
+            .merge(merge::routes())
             .merge(models::routes())
             .merge(terminal::routes())
             .route("/api/v1/ws", get(ws_handler))
@@ -521,6 +522,7 @@ mod children;
 mod delegates;
 mod files;
 mod marks;
+mod merge;
 mod models;
 mod settings;
 mod terminal;
@@ -798,6 +800,9 @@ async fn prompt(
 ) -> Response {
     auth!(h);
     let text = req["text"].as_str().unwrap_or("").to_owned();
+    if let Some(refused) = merge::before_prompt(&sh, &s, &req) {
+        return refused;
+    }
     children::name_side_chat(&sh, &s, &text);
     let running = {
         let mut st = sh.state.lock().unwrap();
