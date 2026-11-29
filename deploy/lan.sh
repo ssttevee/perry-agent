@@ -35,7 +35,14 @@ END="# perry-lan-end"
 log() { echo "lan: $*" >&2; }
 die() { echo "lan: $*" >&2; exit 1; }
 
-compose() { docker compose -f "$HERE/compose.yaml" --env-file "$ENVF" "$@"; }
+# Compose lets exported shell variables win over the env file. Remove the Perry variables, so
+# that only $ENVF decides the names and the bind address.
+compose() {
+    env -u PERRY_PROJECT -u PERRY_NETWORK -u PERRY_HOST -u PERRY_AUTH_HOST -u PERRY_APPS_DOMAIN \
+        -u PERRY_HTTPS_PORT -u PERRY_SERVER_IMAGE -u AUTHELIA_IMAGE -u CADDY_IMAGE \
+        -u PERRY_GEN_DIR -u PERRY_BIND_ADDR -u PERRY_CA_HOST_PORT -u PERRY_CA_PORT \
+        docker compose -f "$HERE/compose.yaml" --env-file "$ENVF" "$@"
+}
 env_get() { sed -n "s/^$2=//p" "$1" | head -n 1; }
 
 usage() {
@@ -133,8 +140,38 @@ EXT
     rm -f "$tls/tls.csr" "$ext" "$tls/ca.srl"
 }
 
-apply() {
-    compose up -d --force-recreate --no-build --wait --wait-timeout 120 >&2
+# Start the stack, then check that the HTTPS port has the wanted bind address.
+apply() { # expected-bind-address
+    compose up -d --force-recreate --no-build --wait --wait-timeout 120 >&2 || return 1
+    local port got
+    port="$(env_get "$ENVF" PERRY_HTTPS_PORT)"
+    got="$(compose port caddy "$port" 2>/dev/null | head -n 1)"
+    got="${got%:*}"
+    if [ "$got" != "$1" ] && ! { [ "$1" = "0.0.0.0" ] && [ "$got" = "::" ]; }; then
+        log "the HTTPS port listens on '$got', not on $1"
+        return 1
+    fi
+}
+
+# Restore the files from the snapshot of this run. The EXIT trap runs it after any failure.
+ROLLBACK_DIR=""
+CREATED_LOCAL=0
+rollback() {
+    [ -n "$ROLLBACK_DIR" ] || return 0
+    local prev="$ROLLBACK_DIR"
+    ROLLBACK_DIR=""
+    log "the switch failed. Restore the previous files."
+    cp -p "$prev/compose.env" "$ENVF"
+    cp -p "$prev/perry-server.toml" "$TOML"
+    cp -p "$prev/configuration.yml" "$AUTHCFG"
+    cp -p "$prev/tls.crt" "$GEN/tls/tls.crt"
+    cp -p "$prev/tls.key" "$GEN/tls/tls.key"
+    if [ -f "$prev/lan.state" ]; then cp -p "$prev/lan.state" "$STATE"; else rm -f "$STATE"; fi
+    if [ "$CREATED_LOCAL" = 1 ]; then rm -f "$ENVF.local" "$TOML.local"; fi
+    local bind
+    bind="$(env_get "$ENVF" PERRY_BIND_ADDR)"
+    apply "${bind:-127.0.0.1}" || log "the stack did not start with the previous files. Check: docker compose logs. The ports can be open: run deploy/lan.sh off or docker compose down."
+    rm -rf "$prev"
 }
 
 cmd_on() {
@@ -148,9 +185,21 @@ cmd_on() {
     bind="${PERRY_LAN_BIND:-$ip}"
     ca_port="${PERRY_CA_HOST_PORT:-9080}"
 
+    # Keep a copy of the current files. The EXIT trap rolls back to it after any failure.
+    local prev="$GEN/.lan-prev"
+    rm -rf "$prev"
+    mkdir -p "$prev"
+    cp -p "$ENVF" "$TOML" "$AUTHCFG" "$GEN/tls/tls.crt" "$GEN/tls/tls.key" "$prev/"
+    [ ! -f "$STATE" ] || cp -p "$STATE" "$prev/lan.state"
+    ROLLBACK_DIR="$prev"
+    trap rollback EXIT
+
     # The first "on" keeps the local files. "off" restores them.
-    [ -f "$ENVF.local" ] || cp -p "$ENVF" "$ENVF.local"
-    [ -f "$TOML.local" ] || cp -p "$TOML" "$TOML.local"
+    if [ ! -f "$ENVF.local" ] || [ ! -f "$TOML.local" ]; then
+        cp -p "$ENVF" "$ENVF.local"
+        cp -p "$TOML" "$TOML.local"
+        CREATED_LOCAL=1
+    fi
     local local_domain local_main
     local_main="$(env_get "$ENVF.local" PERRY_HOST)"
     port="$(env_get "$ENVF.local" PERRY_HTTPS_PORT)"
@@ -160,13 +209,6 @@ cmd_on() {
     urls "$local_domain" "$port"
     local local_auth_url="$AUTH_URL"
     urls "$domain" "$port"
-
-    # Keep a copy to roll back if the start fails.
-    local prev="$GEN/.lan-prev"
-    rm -rf "$prev"
-    mkdir -p "$prev"
-    cp -p "$ENVF" "$TOML" "$AUTHCFG" "$GEN/tls/tls.crt" "$GEN/tls/tls.key" "$prev/"
-    [ ! -f "$STATE" ] || cp -p "$STATE" "$prev/lan.state"
 
     log "make the server certificate for $domain"
     make_leaf "$local_domain" "$domain"
@@ -197,17 +239,8 @@ identity_issuer = \"$local_auth_url\"|" \
         "$ip" "$domain" "$bind" "$ca_port" "$port" > "$STATE"
 
     log "start the stack (this can take a minute)"
-    if ! apply; then
-        log "the start failed. Roll back to the previous files."
-        cp -p "$prev/compose.env" "$ENVF"
-        cp -p "$prev/perry-server.toml" "$TOML"
-        cp -p "$prev/configuration.yml" "$AUTHCFG"
-        cp -p "$prev/tls.crt" "$GEN/tls/tls.crt"
-        cp -p "$prev/tls.key" "$GEN/tls/tls.key"
-        if [ -f "$prev/lan.state" ]; then cp -p "$prev/lan.state" "$STATE"; else rm -f "$STATE"; fi
-        apply || log "the roll back start failed too. Check: docker compose logs"
-        die "LAN mode is not on."
-    fi
+    apply "$bind" || die "the start failed."
+    ROLLBACK_DIR=""
     rm -rf "$prev"
 
     log "check the HTTPS site and the CA download"
@@ -247,10 +280,14 @@ cmd_off() {
     cp -p "$ENVF.local" "$ENVF"
     cp -p "$TOML.local" "$TOML"
     strip_auth_block
-    rm -f "$STATE"
     log "start the stack with the local settings"
-    apply || die "the start failed. Check: docker compose logs"
-    rm -f "$ENVF.local" "$TOML.local"
+    local bind
+    bind="$(env_get "$ENVF" PERRY_BIND_ADDR)"
+    if ! apply "${bind:-127.0.0.1}"; then
+        log "WARNING: the start failed. The LAN ports can still be open."
+        die "LAN mode state is kept. Fix the problem and run deploy/lan.sh off again, or run docker compose down."
+    fi
+    rm -f "$STATE" "$ENVF.local" "$TOML.local"
     log "LAN mode is off. The ports listen on loopback only."
     local host port
     host="$(env_get "$ENVF" PERRY_HOST)"
