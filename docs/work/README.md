@@ -94,7 +94,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-063](WI-063-side-chats-v2-backend.md) | Side chats v2 backend: context and read tool | 15 | — | done |
 | [WI-067](WI-067-lan-mode.md) | LAN mode for phone tests | 15 | — | todo |
 | [WI-058](WI-058-pi-settings-form.md) | Pi settings form (UI) | 16 | 056, 057 | done |
-| [WI-061](WI-061-pi-parity-ui.md) | Pi parity UI | 16 | 060 | todo |
+| [WI-061](WI-061-pi-parity-ui.md) | Pi parity UI | 16 | 060 | done |
 | [WI-066](WI-066-side-chats-merge-back.md) | Side chats v2 backend: merge back | 16 | 063 | done |
 | [WI-059](WI-059-extensions.md) | Extensions and dynamic options | 17 | 057, 058, 060 | todo |
 | [WI-064](WI-064-fork-from-message.md) | Fork from a message | 17 | 060, 061 | todo |

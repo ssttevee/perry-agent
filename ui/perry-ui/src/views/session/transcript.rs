@@ -4,9 +4,11 @@
 //! assistant markdown, hover rows with copy and time, the work log, thinking rows and code
 //! blocks with a header.
 
+use super::parity_view::CustomMessage;
 use super::{PaneEvent, SessionPane};
 use crate::host::utc_offset_minutes;
 use crate::model::markdown::{self, SpanStyle};
+use crate::model::stats::tokens_label;
 use crate::model::transcript::{
     DelegateLink, DelegateState, DiffKind, DiffLine, Row, ToolRow, ToolState, WorkItem, WorkKind,
     clock_label,
@@ -155,7 +157,7 @@ impl SessionPane {
             }))
     }
 
-    fn render_markdown(
+    pub(super) fn render_markdown(
         &mut self,
         blocks: &[markdown::Block],
         first_block: usize,
@@ -274,7 +276,7 @@ impl SessionPane {
             .into_any_element()
     }
 
-    fn toggle(&mut self, key: &str, ix: usize, cx: &mut Context<Self>) {
+    pub(super) fn toggle(&mut self, key: &str, ix: usize, cx: &mut Context<Self>) {
         if !self.expanded.remove(key) {
             self.expanded.insert(key.to_owned());
         }
@@ -441,6 +443,54 @@ impl SessionPane {
                     .child(text)
                     .into_any_element(),
             ),
+            Row::Custom {
+                id,
+                custom_type,
+                blocks,
+                details,
+            } => outer(self.render_custom_message(
+                &CustomMessage {
+                    ix,
+                    id: &id,
+                    custom_type: &custom_type,
+                    blocks: &blocks,
+                    details: details.as_ref(),
+                    first_block,
+                },
+                cx,
+            )),
+            Row::Compaction {
+                id,
+                summary,
+                tokens_before,
+            } => {
+                let title = if tokens_before > 0 {
+                    format!(
+                        "Context compacted ({} tokens before)",
+                        tokens_label(tokens_before)
+                    )
+                } else {
+                    "Context compacted".to_owned()
+                };
+                outer(self.render_summary_row(ix, &id, title, summary, cx))
+            }
+            Row::BranchSummary { id, summary } => outer(self.render_summary_row(
+                ix,
+                &id,
+                "Summary of the branch that you left".to_owned(),
+                summary,
+                cx,
+            )),
+            Row::Compacting { reason } => outer(self.render_compacting_row(&reason, cx)),
+            Row::Retry {
+                attempt,
+                max_attempts,
+                error,
+            } => outer(self.render_retry_row(attempt, max_attempts, &error, cx)),
+            Row::LiveBash { output } => outer(self.render_live_bash_row(&output, cx)),
+            Row::ExtensionError {
+                extension, text, ..
+            } => outer(self.render_extension_error_row(&extension, &text, cx)),
             Row::Error { text, count } => outer(
                 div()
                     .px_3()

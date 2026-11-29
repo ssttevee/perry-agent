@@ -1,6 +1,7 @@
 //! View model logic. These modules do not use GPUI, so unit tests run without a window.
 
 pub mod children;
+pub mod command_menu;
 pub mod dialog;
 pub mod file_diff;
 pub mod files;
@@ -16,6 +17,7 @@ pub mod selection;
 pub mod senders;
 pub mod settings;
 pub mod snapshot;
+pub mod stats;
 pub mod transcript;
 pub mod worktree_status;
 

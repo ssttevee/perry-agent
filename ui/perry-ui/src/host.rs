@@ -48,6 +48,19 @@ pub trait Host: 'static {
         0
     }
 
+    /// Give a file to the user: a browser download (web) or a file in the Downloads folder
+    /// (desktop). Returns a short text that tells the user where the file is. The default
+    /// cannot save.
+    fn save_file(
+        &self,
+        file_name: &str,
+        mime_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<String, String> {
+        let _ = (file_name, mime_type, bytes);
+        Err("This app cannot save files.".to_owned())
+    }
+
     /// The storage for the local settings (see `model::local_settings`). The app asks once, in
     /// `views::install`. The desktop keeps them in the client cache and the web app in
     /// `localStorage`. The default keeps them in memory only.

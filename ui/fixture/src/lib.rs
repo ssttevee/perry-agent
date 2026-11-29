@@ -300,6 +300,11 @@ impl FixtureServer {
         self.shared.state.lock().unwrap().parity.reload_busy = busy;
     }
 
+    /// Hold the compaction (the `compaction_end` event waits) or let it end.
+    pub fn set_compact_hold(&self, hold: bool) {
+        self.shared.state.lock().unwrap().parity.compact_hold = hold;
+    }
+
     /// The IDs of the sessions that got an abort call.
     pub fn aborted(&self) -> Vec<String> {
         self.shared
@@ -854,8 +859,8 @@ async fn prompt(
         Some(false) => {
             tokio::spawn(run_turn(sh.clone(), s, text));
         }
-        // A busy session takes the text as a queued message. The fixture only records it.
-        Some(true) => {}
+        // A busy session takes the text as a queued message (the parity module keeps the queue).
+        Some(true) => parity::queue_prompt(&sh, &s, &req),
     }
     axum::Json(json!({})).into_response()
 }

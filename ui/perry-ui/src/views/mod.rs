@@ -180,6 +180,8 @@ mod draft_tests;
 #[cfg(test)]
 mod first_commit_tests;
 #[cfg(test)]
+mod parity_tests;
+#[cfg(test)]
 mod side_chat_tests;
 #[cfg(test)]
 mod tests;
