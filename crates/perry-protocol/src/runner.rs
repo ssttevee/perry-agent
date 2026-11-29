@@ -33,6 +33,24 @@ pub struct SideChatOf {
     pub fork_entry_id: Option<String>,
 }
 
+/// The key in a `prompt` command (`ServerToRunner::Rpc`) that carries a pending merge back
+/// (WI-066). The value is a [`MergeBackContext`]. The runner removes the key before it sends
+/// the command to pi, keeps the context for the session until the prompt ends, and hands it
+/// to the Perry extension on the loopback.
+pub const MERGE_BACK_COMMAND_KEY: &str = "perry_merge_back";
+
+/// The `customType` of the custom message that holds a merge back in the pi transcript. The
+/// message has `details.merge_id`.
+pub const MERGE_BACK_CUSTOM_TYPE: &str = "perry-merge-back";
+
+/// Context of a side chat that goes with the next prompt of its parent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeBackContext {
+    pub merge_id: String,
+    pub side_chat_id: SessionId,
+    pub text: String,
+}
+
 /// Message from server to runner.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

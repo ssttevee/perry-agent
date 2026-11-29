@@ -713,6 +713,20 @@ pub(crate) async fn send_prompt(
     behavior: p::PromptBehavior,
     images: &[ImageInput],
 ) -> ApiResult<()> {
+    send_prompt_with(st, user_id, row, text, behavior, images, None).await
+}
+
+/// [`send_prompt`] with the pending merge back of the session (WI-066). The runner takes the
+/// context out of the command and keeps it until the prompt ends.
+pub(crate) async fn send_prompt_with(
+    st: &AppState,
+    user_id: &str,
+    row: &db::Session,
+    text: &str,
+    behavior: p::PromptBehavior,
+    images: &[ImageInput],
+    merge: Option<&perry_protocol::runner::MergeBackContext>,
+) -> ApiResult<()> {
     let row = ensure_started(st, row).await?;
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
     let sid: SessionId = mapping::id(&row.id)?;
@@ -727,6 +741,9 @@ pub(crate) async fn send_prompt(
             .iter()
             .map(|i| json!({"type": "image", "data": i.data, "mimeType": i.mime_type}))
             .collect();
+    }
+    if let Some(merge) = merge {
+        command[perry_protocol::runner::MERGE_BACK_COMMAND_KEY] = json!(merge);
     }
     check_rpc(st.runner.rpc(ws, sid, command).await?)?;
     // Pi has the prompt. Do not fail the request if the audit row fails: a retry would send
@@ -763,13 +780,35 @@ pub async fn prompt(
     }
     // A side chat: the parent lock, then the side chat lock (design-v4 section 5.0).
     let (_side_chat_locks, row) = super::side_chats::lock_side_chat(&st, &row).await?;
-    send_prompt(
+    // A main session takes its own lock, so that a merge back cannot change between the check
+    // for a pending merge and the send (WI-066). The lock stays until pi accepts the prompt.
+    let _own_lock = if row.is_child() {
+        None
+    } else {
+        Some(st.parent_lock(&row.id).lock_owned().await)
+    };
+    let row = if _own_lock.is_some() {
+        let fresh = st
+            .db
+            .get_session(&row.id)
+            .await?
+            .ok_or_else(|| ApiErr::not_found("session"))?;
+        if fresh.archived_at.is_some() {
+            return Err(ApiErr::conflict("the session is archived"));
+        }
+        fresh
+    } else {
+        row
+    };
+    let merge = super::merge_back::prepare_delivery(&st, &row, req.behavior).await?;
+    send_prompt_with(
         &st,
         &user.user_id,
         &row,
         &req.text,
         req.behavior,
         &req.images,
+        merge.as_ref(),
     )
     .await?;
     if let Some(row) = st.db.get_session(&row.id).await? {
@@ -888,6 +927,8 @@ pub async fn entries(
         .get("cursor")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // A pending merge whose message the entries have is delivered (WI-066).
+    super::merge_back::reconcile(&st, &row, &entries).await;
     Ok(Json(EntriesResponse {
         entries,
         cursor,
@@ -1035,6 +1076,8 @@ async fn archive_locked(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
     let marked_here = row.archived_at.is_none();
     if marked_here {
         st.db.archive_session(&row.id).await?;
+        // A pending merge of this session (as the parent or as the side chat) goes away.
+        super::merge_back::cancel_on_archive(st, &row).await;
     }
     let finish = async {
         for delegate in &open_children {

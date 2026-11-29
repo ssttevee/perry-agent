@@ -117,6 +117,7 @@ fn test_session() -> Session {
         last_run_ended_at: None,
         child_count: 2,
         fork_entry_id: None,
+        pending_merge: None,
     }
 }
 
