@@ -85,6 +85,36 @@ impl perry_ui::Host for WebHost {
         true
     }
 
+    fn save_file(
+        &self,
+        file_name: &str,
+        mime_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<String, String> {
+        use wasm_bindgen::JsCast as _;
+        let js_error = |e: wasm_bindgen::JsValue| format!("{e:?}");
+        let array = js_sys::Uint8Array::from(bytes.as_slice());
+        let parts = js_sys::Array::of1(&array);
+        let options = web_sys::BlobPropertyBag::new();
+        options.set_type(mime_type);
+        let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options)
+            .map_err(js_error)?;
+        let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js_error)?;
+        let document = web_sys::window()
+            .and_then(|w| w.document())
+            .ok_or_else(|| "The page has no document.".to_owned())?;
+        let link = document
+            .create_element("a")
+            .map_err(js_error)?
+            .dyn_into::<web_sys::HtmlAnchorElement>()
+            .map_err(|_| "Cannot make a download link.".to_owned())?;
+        link.set_href(&url);
+        link.set_download(file_name);
+        link.click();
+        let _ = web_sys::Url::revoke_object_url(&url);
+        Ok(format!("The browser downloads {file_name}."))
+    }
+
     fn local_settings(&self) -> Rc<dyn LocalSettingsBackend> {
         Rc::new(crate::settings::LocalStorageSettings)
     }
