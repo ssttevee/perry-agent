@@ -1,10 +1,10 @@
 # WI-053: Runtime follow-ups
 
-- Status: todo
+- Status: in-progress
 - Wave: 12
 - Depends on: WI-044
 - Path: `crates/perry-runner`, `crates/perry-server`, `docker/`, `scripts/check-all.sh`
-- Branch:
+- Branch: ssttevee/runtime-follow-ups
 
 ## Goal
 
