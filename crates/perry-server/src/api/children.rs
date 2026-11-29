@@ -123,6 +123,11 @@ pub async fn create_side_chat(
     if !created {
         return replay(&st, &row, &parent.id).await;
     }
+    // The parent lock is held. Take the lock of the new side chat too (the lock order of
+    // `side_chats.rs`), so that nothing that runs on the new row can start before this call
+    // has finished its start and its first prompt.
+    let side_chat_lock = st.parent_lock(&row.id);
+    let _side_chat_guard = side_chat_lock.lock().await;
     let row = match start(&st, &parent, &row).await {
         Ok(row) => row,
         Err(err) => {
@@ -185,6 +190,7 @@ async fn start(st: &AppState, parent: &db::Session, row: &db::Session) -> ApiRes
                 env: Default::default(),
                 delegate: true,
                 fork_from: parent.pi_session_file.clone(),
+                side_chat_of: super::side_chats::side_chat_of(st, row).await?,
             },
         )
         .await?;
@@ -197,6 +203,7 @@ async fn start(st: &AppState, parent: &db::Session, row: &db::Session) -> ApiRes
             UpdateSession {
                 pi_session_id: Some(started.pi_session_id),
                 pi_session_file: Some(started.pi_session_file),
+                fork_entry_id: started.fork_entry_id.map(Some),
                 ..Default::default()
             },
         )

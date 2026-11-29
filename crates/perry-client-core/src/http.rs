@@ -5,13 +5,13 @@ use crate::settings::{ConfigTarget, ConfigWrite, SyncState, Synced, encode_path}
 use perry_protocol::rest::{
     AddMemberRequest, ApiError, ChangesResponse, CreateChatRequest, CreateProjectRequest,
     CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse, CreateSideChatRequest,
-    CreateTerminalRequest, Empty, EntriesQuery, EntriesResponse, FileContent, FileDiff,
-    FilePathQuery, FilesQuery, FilesResponse, InitialCommitResponse, List, ListChildrenQuery,
-    MeResponse, ModelsResponse, PiGlobalSettingsResponse, PiSettingsResponse,
+    CreateTerminalRequest, CreateWorkspaceRequest, Empty, EntriesQuery, EntriesResponse,
+    FileContent, FileDiff, FilePathQuery, FilesQuery, FilesResponse, InitialCommitResponse, List,
+    ListChildrenQuery, MeResponse, ModelsResponse, PiGlobalSettingsResponse, PiSettingsResponse,
     PiSettingsSchemaResponse, PromptRequest, PutConfigFileRequest, PutSecretRequest,
     PutSessionMarks, RunScheduleResponse, SessionPromptItem, SetModelRequest, UiResponseRequest,
     UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
-    VersionResponse,
+    UpdateWorkspaceRequest, VersionResponse,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, Schedule, ScheduleId, ScheduleRun, SecretInfo, Session,
@@ -144,6 +144,30 @@ impl Api {
             &serde_json::json!({}),
         )
         .await
+    }
+
+    /// `POST /workspaces`: make a workspace. The user becomes the owner.
+    pub async fn create_workspace(&self, request: &CreateWorkspaceRequest) -> Result<Workspace> {
+        self.post("/workspaces", request).await
+    }
+
+    /// `PATCH /workspaces/{ws}`: rename, set the runner image, archive or restore.
+    pub async fn update_workspace(
+        &self,
+        workspace: WorkspaceId,
+        request: &UpdateWorkspaceRequest,
+    ) -> Result<Workspace> {
+        let rb = self
+            .request(Method::PATCH, &format!("/workspaces/{workspace}"))
+            .json(request);
+        self.send(rb).await
+    }
+
+    /// `DELETE /workspaces/{ws}`: remove the workspace and all its data.
+    pub async fn delete_workspace(&self, workspace: WorkspaceId) -> Result<()> {
+        let rb = self.request(Method::DELETE, &format!("/workspaces/{workspace}"));
+        let _: Empty = self.send(rb).await?;
+        Ok(())
     }
 
     pub async fn projects(&self, workspace: WorkspaceId) -> Result<Vec<Project>> {

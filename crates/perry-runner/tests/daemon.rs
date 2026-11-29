@@ -1091,6 +1091,7 @@ async fn a_crashed_session_is_an_error_for_a_later_connection() {
             env: Default::default(),
             delegate: false,
             fork_from: None,
+            side_chat_of: None,
         },
     )
     .await;

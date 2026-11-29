@@ -24,6 +24,9 @@
 //! file into the new session file. `--fork` with `--session` is an error (exit code 2).
 //!
 //! - `FAKE_PI_LOG`: append one JSON line with the start arguments to this file.
+//! - `FAKE_PI_REAL_ENTRIES=1`: `get_entries` returns the entries of the session file (all lines
+//!   that are not the `session` header), after the entry `since` when it is given. An unknown
+//!   `since` is an error, like in pi.
 //! - `FAKE_PI_IGNORE_EOF=1`: keep running after stdin closes (only SIGTERM stops it).
 
 use std::io::{BufRead, Write};
@@ -106,6 +109,8 @@ fn main() {
                 "url": std::env::var("PERRY_DELEGATE_URL").ok(),
                 "token": std::env::var("PERRY_DELEGATE_TOKEN").ok(),
                 "depth": std::env::var("PERRY_DELEGATE_DEPTH").ok(),
+                "kind": std::env::var("PERRY_SESSION_KIND").ok(),
+                "parent": std::env::var("PERRY_PARENT_SESSION_ID").ok(),
             },
             "sessionFile": session_file,
         });
@@ -247,6 +252,31 @@ fn main() {
                             true,
                             json!({"levels": levels}),
                         );
+                    }
+                    "get_entries" if std::env::var("FAKE_PI_REAL_ENTRIES").is_ok() => {
+                        let text = std::fs::read_to_string(&session_file).unwrap_or_default();
+                        let mut entries: Vec<Value> = text
+                            .lines()
+                            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                            .filter(|v| v["type"] != "session")
+                            .collect();
+                        let mut known = true;
+                        if let Some(since) = cmd["since"].as_str() {
+                            match entries.iter().position(|e| e["id"] == since) {
+                                Some(at) => entries = entries.split_off(at + 1),
+                                None => known = false,
+                            }
+                        }
+                        if known {
+                            let leaf = entries.last().map(|e| e["id"].clone());
+                            reply(
+                                "get_entries",
+                                true,
+                                json!({"entries": entries, "leafId": leaf}),
+                            );
+                        } else {
+                            reply("get_entries", false, json!(null));
+                        }
                     }
                     "get_entries" => reply(
                         "get_entries",

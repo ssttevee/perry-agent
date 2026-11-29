@@ -4,9 +4,7 @@
 //! The view talks to the store and the host itself. The "Add server" dialog belongs to the shell,
 //! so the view sends `SectionEvent::AddServer`.
 
-use super::common::{
-    Flash, SectionEvent, button_row, muted, rows_stack, section_card, settings_row,
-};
+use super::common::{Flash, SectionEvent, button_row, muted, rows_card, rows_stack, settings_row};
 use super::{Section, SettingsTarget};
 use crate::host::host;
 use crate::model::snapshot::{ServerSnapshot, status_label};
@@ -263,6 +261,13 @@ impl ServersView {
             .child(button(("rename", i), "Rename", Kind::Plain, cx).on_click(
                 cx.listener(move |this, _, window, cx| this.start_rename(id, window, cx)),
             ))
+            .when(matches!(s.status, ConnectionStatus::Connected), |d| {
+                d.child(
+                    button(("newws", i), "New workspace…", Kind::Plain, cx).on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(SectionEvent::NewWorkspace(id))),
+                    ),
+                )
+            })
             .child(
                 button(("globalcfg", i), "Global config", Kind::Plain, cx).on_click(cx.listener(
                     move |_, _, _, cx| {
@@ -347,7 +352,7 @@ impl Render for ServersView {
                 ),
             );
         }
-        body.child(section_card("Servers", rows, cx))
+        body.child(rows_card(rows, cx))
     }
 }
 

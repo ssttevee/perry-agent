@@ -28,6 +28,20 @@ pub struct PiSchemas {
     pub models: Option<Value>,
 }
 
+/// The parent of a side chat, as the server gives it with `start_session`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SideChatOf {
+    pub parent_session_id: SessionId,
+    /// The pi session file of the parent now. `None` when the parent has no file yet. The
+    /// runner reads it when the parent has no live process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_pi_session_file: Option<String>,
+    /// The fork point that the server stored (`Session.fork_entry_id`). `None` at the first
+    /// start, and for a side chat of a parent that had no entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_entry_id: Option<String>,
+}
+
 /// Message from server to runner.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -58,6 +72,10 @@ pub enum ServerToRunner {
         /// Ignored when `pi_session_file` is set.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fork_from: Option<String>,
+        /// Set for each start of a side chat (the first fork and each later resume). The runner
+        /// gives the side chat its parent for the context hook and the read tool.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side_chat_of: Option<SideChatOf>,
     },
     /// Stop the pi process of a session. Response: `ack`.
     StopSession {
@@ -220,6 +238,10 @@ pub enum RunnerToServer {
         /// The newest `seq` of the session at this time (0 for none).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_seq: Option<u64>,
+        /// For a side chat that the runner forked in this start: the id of the last entry that
+        /// came from the parent (the fork point). `None` in all other cases.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fork_entry_id: Option<String>,
     },
     /// The raw pi response to an `rpc` command.
     ///

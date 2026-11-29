@@ -49,7 +49,7 @@ Runner environment variables:
 | `PERRY_IDLE_TIMEOUT_SECS` | `1800` | Stop a pi process that is idle for this long. |
 | `PERRY_HARD_IDLE_TIMEOUT_SECS` | `7200` | Stop a pi process that sent no event for this long. `0` turns it off. |
 | `PERRY_BUFFER_CAPACITY` | `10000` | Events kept for each session. |
-| `PERRY_DELEGATE_EXTENSION` | `/opt/perry/pi/delegate/index.ts` | The pi extension with the `delegate` tool. An empty value turns it off. |
+| `PERRY_DELEGATE_EXTENSION` | `/opt/perry/pi/perry/index.ts` | The pi extension with the `delegate` tool. An empty value turns it off. |
 | `RUST_LOG` | `info` | Log filter. |
 
 `perry-runner hello-probe` connects to the daemon on `PERRY_PROBE_URL` (default `ws://127.0.0.1:7070`) with `PERRY_RUNNER_TOKEN`. It does the handshake and a ping, and exits with 0 on success.
@@ -64,11 +64,12 @@ Arguments after the image name go to `dockerd`.
 
 ## Delegates
 
-The image holds the pi extension `delegate` at `/opt/perry/pi/delegate/` (TypeScript, loaded by pi without a build step). The runner starts each pi process with `--extension /opt/perry/pi/delegate/index.ts`.
+The image holds the Perry pi extension at `/opt/perry/pi/perry/` (`index.ts`, `delegate.ts` and `side-chat.ts`; TypeScript, loaded by pi without a build step). The runner starts each pi process with `--extension /opt/perry/pi/perry/index.ts`.
 
 - The runner listens on a loopback port (random, `127.0.0.1` only) for the extension. It makes a token for each pi process and gives it to pi in `PERRY_DELEGATE_TOKEN`, with `PERRY_SESSION_ID`, `PERRY_DELEGATE_URL` and `PERRY_DELEGATE_DEPTH`.
 - The extension registers the tool `delegate` only when `PERRY_DELEGATE_DEPTH` is `0`. A delegate session has depth `1`.
-- To test the extension without pi: `node --test docker/runner/pi/delegate/index.test.mjs` (Node 22.18 or newer).
+- A side chat also gets `PERRY_SESSION_KIND=side_chat` and `PERRY_PARENT_SESSION_ID`. Then the extension adds a `before_agent_start` hook (the context of the main session as the custom message `perry-side-chat-context`) and the tool `read_main_session`. Both use the loopback routes `/side-chat/context` and `/side-chat/parent/entries`.
+- To test the extension without pi: `node --test docker/runner/pi/perry/*.test.mjs` (Node 22.18 or newer).
 
 ## Entrypoint
 

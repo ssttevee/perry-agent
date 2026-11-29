@@ -17,9 +17,10 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use perry_protocol::rest::{
     AddMemberRequest, ChangesResponse, CreateChatRequest, CreateProjectRequest,
     CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse, CreateSideChatRequest,
-    FileContent, FileDiff, FilesResponse, ImageInput, ModelsResponse, PromptRequest,
-    PutSessionMarks, SetModelRequest, UiResponse, UiResponseRequest, UpdateMemberRequest,
-    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
+    CreateWorkspaceRequest, FileContent, FileDiff, FilesResponse, ImageInput, ModelsResponse,
+    PromptRequest, PutSessionMarks, SetModelRequest, UiResponse, UiResponseRequest,
+    UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
+    UpdateWorkspaceRequest,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, PromptBehavior, Role, Schedule, ScheduleId,
@@ -1250,6 +1251,63 @@ impl ClientStore {
             .await?;
         self.inner.upsert_workspace(server, item.clone());
         Ok(item)
+    }
+
+    /// Make a workspace (`POST /workspaces`). The answer goes into the cache, and the actor
+    /// subscribes to the workspace at once, because the server pushes to subscribers only.
+    pub async fn create_workspace(
+        &self,
+        server: ServerId,
+        request: CreateWorkspaceRequest,
+    ) -> Result<Workspace> {
+        let item = self
+            .inner
+            .require_api(server)?
+            .create_workspace(&request)
+            .await?;
+        self.inner.upsert_workspace(server, item.clone());
+        self.inner.with(server, |s| {
+            let _ = s.cmd.unbounded_send(ActorCmd::WatchWorkspace(item.clone()));
+        });
+        Ok(item)
+    }
+
+    /// Change a workspace (`PATCH /workspaces/{ws}`). The answer updates the cache.
+    pub async fn update_workspace(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        request: UpdateWorkspaceRequest,
+    ) -> Result<Workspace> {
+        let item = self
+            .inner
+            .require_api(server)?
+            .update_workspace(workspace, &request)
+            .await?;
+        self.inner.upsert_workspace(server, item.clone());
+        Ok(item)
+    }
+
+    /// Archive a workspace. The lists of the UI do not show an archived workspace.
+    pub async fn archive_workspace(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+    ) -> Result<Workspace> {
+        let request = UpdateWorkspaceRequest {
+            archived: Some(true),
+            ..Default::default()
+        };
+        self.update_workspace(server, workspace, request).await
+    }
+
+    /// Delete a workspace with all its data (`DELETE /workspaces/{ws}`), then reload the list.
+    pub async fn delete_workspace(&self, server: ServerId, workspace: WorkspaceId) -> Result<()> {
+        let api = self.inner.require_api(server)?;
+        api.delete_workspace(workspace).await?;
+        let items = api.workspaces().await?;
+        self.inner.set_workspaces(server, items);
+        Ok(())
     }
 
     pub async fn members(&self, server: ServerId, workspace: WorkspaceId) -> Result<Vec<Member>> {

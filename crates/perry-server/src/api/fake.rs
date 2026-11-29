@@ -128,6 +128,7 @@ struct Inner {
     models_reply: Option<Vec<perry_protocol::ModelInfo>>,
     initial_commit_exists: bool,
     fail_start: Option<RunnerError>,
+    fork_entry_id: Option<String>,
     fail_stop: Option<RunnerError>,
     fail_sync: Option<RunnerError>,
     sync_delay: std::time::Duration,
@@ -297,6 +298,11 @@ impl FakeRunner {
         self.lock().fail_start = Some(error);
     }
 
+    /// The fork point that the next side chat starts report.
+    pub fn set_fork_entry_id(&self, id: Option<String>) {
+        self.lock().fork_entry_id = id;
+    }
+
     /// Set the replay that the next `terminal_subscribe` calls return.
     pub fn set_terminal_replay(&self, offset: u64, data: &[u8]) {
         self.lock().terminal_replay = Some(TerminalReplay {
@@ -357,6 +363,7 @@ impl RunnerClient for FakeRunner {
             pi_session_file: Some(format!("/ws/sessions/{session}.jsonl")),
             epoch: None,
             last_seq: None,
+            fork_entry_id: self.lock().fork_entry_id.clone(),
         })
     }
 
