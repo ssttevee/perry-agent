@@ -71,6 +71,15 @@ Steps for the user:
 
 Note: the running stack needs the new server image (with `identity_issuer`) before `lan.sh on`. Rebuild with `docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env up -d --build`. The compose file change recreates Caddy once (adds the CA port with a random loopback port).
 
+### Orchestrator check (2026-11-29)
+
+Merged as 1f8bcc4. Final deploy with protocol version 4 and a new runner image.
+
+- `lan.sh status` shows local mode, the URL https://perry.localhost:9443, and loopback-only ports.
+- In local mode the CA port has a random loopback host port (32773 in this run). `/perry-ca.crt` answers 200 on it. `lan.sh on` sets the fixed port 9080.
+- Login and a prompt work after the deploy (`strata` answered "READY").
+- Not checked by the orchestrator: `lan.sh on` and a real phone. The user does these steps (see deploy/README.md, "Test on a phone").
+
 ## Follow-ups
 
 - The local CA and leaf are valid for 30 days. `lan.sh on` refuses an expiring CA. A `lan.sh renew` helper could remake them without reset.
