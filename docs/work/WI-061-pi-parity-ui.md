@@ -28,4 +28,18 @@ Show the WI-060 features in the session view. See `docs/design-v4.md` section 7.
 
 ## Log
 
+### Plan
+
+Codex made the plan. I changed three points (the reasons are in "Done").
+
+- Model (no GPUI types): `model/command_menu.rs` (merge the endpoint commands with the Perry actions, filter, selection) and new helpers in `model/prompt.rs` (parse `!` and `!!`, restore queue texts).
+- Rows: the placeholder notes become `Row::Custom`, `Row::Compaction` and `Row::BranchSummary`. Live state from `ParityView` becomes rows at the end of the list: `Row::Compacting`, `Row::Retry`, `Row::LiveBash`, `Row::ExtensionError`.
+- Custom message hook: `render_custom_message` in `views/session/transcript.rs` is the one place that maps a `customType` to a renderer. WI-065 adds its two types there.
+- `TextInput` gets an opt-in key capture mode: it emits `KeyEvent` for Up, Down, Tab, Escape and Alt+Enter, and the owner can consume the key. Alt+Enter has a new binding.
+- Extension UI: toasts, status chips and widget lines in the session pane. The pane keeps the last shown `seq`, so a replay does not show a toast again.
+- Stats: `refresh_stats` when a pane opens. The meter and the popover are in the session strip above the transcript. The strip has one line on a phone.
+- Session menu: "Export as HTML" and "Copy last answer". `Host::save_file` is new (web: browser download; desktop: the Downloads folder).
+- Fixture and GPUI tests with the `Rig` pattern of `side_chat_tests.rs`.
+
+
 ## Follow-ups
