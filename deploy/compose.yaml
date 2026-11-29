@@ -62,8 +62,9 @@ services:
     ports:
       - "${PERRY_BIND_ADDR:-127.0.0.1}:${PERRY_HTTPS_PORT}:${PERRY_HTTPS_PORT}"
       # Plain HTTP port that serves only the public CA certificate (for a phone).
-      # See deploy/lan.sh and the section "Test on a phone" in deploy/README.md.
-      - "${PERRY_BIND_ADDR:-127.0.0.1}:${PERRY_CA_PORT:-9080}:${PERRY_CA_PORT:-9080}"
+      # The host port is random until deploy/lan.sh sets PERRY_CA_HOST_PORT.
+      # See the section "Test on a phone" in deploy/README.md.
+      - "${PERRY_BIND_ADDR:-127.0.0.1}:${PERRY_CA_HOST_PORT:-}:${PERRY_CA_PORT:-9080}"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ${PERRY_GEN_DIR:-./.generated}/tls:/certs:ro
