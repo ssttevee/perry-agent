@@ -1,10 +1,10 @@
 # WI-061: Pi parity UI
 
-- Status: todo
+- Status: in-progress
 - Wave: 16
 - Depends on: WI-060
 - Path: `ui/perry-ui`, `ui/fixture`
-- Branch: —
+- Branch: `ssttevee/pi-parity-session-ui`
 
 ## Goal
 
