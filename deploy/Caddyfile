@@ -27,3 +27,18 @@
 	import tls
 	reverse_proxy authelia:9091
 }
+
+# Plain HTTP. It serves only the public CA certificate, so that a phone can install it.
+# The key of the CA is in the same directory, so this site matches one exact path.
+# HTTP does not prove who sent the file. Compare the fingerprint (see README).
+http://:{$PERRY_CA_PORT:9080} {
+	handle /perry-ca.crt {
+		rewrite * /ca.crt
+		root * /certs
+		header Content-Type application/x-x509-ca-cert
+		file_server
+	}
+	handle {
+		respond "Not found" 404
+	}
+}
