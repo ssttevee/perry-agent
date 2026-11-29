@@ -995,7 +995,37 @@ async fn a_narrow_window_shows_the_list_and_then_one_page(cx: &mut TestAppContex
     env.store.shutdown();
 }
 
-#[test]
-fn rows_have_one_column_below_512_px() {
-    assert!(super::common::ROW_STACK_WIDTH == 512.);
+#[gpui::test]
+async fn rows_have_one_column_below_512_px(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let stack = |cx: &mut VisualTestContext, width: f32| {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(800.)));
+        cx.update(|window, _| super::common::rows_stack(window))
+    };
+    // The navigation takes 240 px and the column has 16 px of padding on each side.
+    assert!(!stack(cx, 1280.));
+    assert!(!stack(cx, 800.));
+    assert!(stack(cx, 760.));
+    // The narrow layout has no navigation next to the page.
+    assert!(!stack(cx, 650.));
+    assert!(stack(cx, 500.));
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_admin_state_is_asked_again_after_a_reconnect(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    wait_for(cx, "me", |cx| {
+        pane.read_with(cx, |p, _| p.test_admin() == Some(false))
+    });
+    // The user signs in again as an admin: the pane learns it at the next connection.
+    env.fixture.set_admin(true);
+    env.store.reconnect(env.server);
+    wait_for(cx, "admin", |cx| {
+        pane.read_with(cx, |p, _| p.test_admin() == Some(true))
+    });
+    env.store.shutdown();
 }

@@ -98,18 +98,6 @@ impl Section {
         }
     }
 
-    fn is_workspace(self) -> bool {
-        matches!(
-            self,
-            Section::WorkspaceGeneral
-                | Section::Members
-                | Section::Projects
-                | Section::Schedules
-                | Section::Config
-                | Section::Secrets
-        )
-    }
-
     fn is_app(self) -> bool {
         matches!(self, Section::AppGeneral | Section::Servers)
     }
@@ -145,6 +133,9 @@ pub struct SettingsPane {
     flash: Option<Flash>,
     recreating: bool,
     confirm_recreate: bool,
+    /// The server was connected at the last change. A new connection (after a sign-in) asks
+    /// `GET /me` again, because the user can be another one.
+    was_connected: bool,
     _subs: Vec<Subscription>,
     child_subs: Vec<Subscription>,
 }
@@ -179,8 +170,10 @@ impl SettingsPane {
             flash: None,
             recreating: false,
             confirm_recreate: false,
+            was_connected: false,
             _subs: vec![cx.observe_in(&model, window, |this, _, window, cx| {
                 this.retarget_if_gone(window, cx);
+                this.refresh_me_on_connect(window, cx);
                 this.push_caps(cx);
                 cx.notify();
             })],
@@ -188,9 +181,29 @@ impl SettingsPane {
             model,
             target,
         };
+        pane.was_connected = pane.server_connected(cx);
         pane.ask_me(window, cx);
         pane.ensure_section(window, cx);
         pane
+    }
+
+    fn server_connected(&self, cx: &gpui::App) -> bool {
+        self.target.server().is_some_and(|s| {
+            self.model
+                .read(cx)
+                .snapshot
+                .server(s)
+                .is_some_and(|s| s.status == perry_client_core::ConnectionStatus::Connected)
+        })
+    }
+
+    /// After a sign-in or a reconnect the user can be another one: ask `GET /me` again.
+    fn refresh_me_on_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let connected = self.server_connected(cx);
+        if connected && !self.was_connected {
+            self.ask_me(window, cx);
+        }
+        self.was_connected = connected;
     }
 
     /// Ask the server who the user is. The app settings have no server and do not ask.
@@ -202,10 +215,17 @@ impl SettingsPane {
         spawn_op(
             window,
             cx,
-            async move { store.me(server).await },
-            |this, result, window, cx| {
+            async move { store.me(server).await.map(|user| (server, user)) },
+            move |this, result, window, cx| {
+                // The answer of an old target does not count.
+                if this.ctx.as_ref().map(|c| c.server) != Some(server) {
+                    return;
+                }
                 match result {
-                    Ok(user) => this.is_admin = Some(user.is_admin),
+                    Ok((_, user)) => {
+                        this.is_admin = Some(user.is_admin);
+                        this.me_error = None;
+                    }
                     Err(e) => {
                         // Without the answer the pane acts as for a user who is not an admin.
                         this.is_admin = Some(false);
