@@ -108,18 +108,18 @@ impl Snapshot {
         out
     }
 
-    /// The names of the workspace and project of a session, if known.
-    pub fn locate(&self, key: SessionKey) -> Option<(&Workspace, &Project)> {
+    /// The workspace and the project of a session, if known. A chat has no project.
+    pub fn locate(&self, key: SessionKey) -> Option<(&Workspace, Option<&Project>)> {
         let server = self.server(key.server)?;
         let session = self.any_session(key)?;
         let ws = server
             .workspaces
             .iter()
             .find(|w| w.id == session.workspace_id)?;
-        let project = server
-            .projects
-            .iter()
-            .find(|p| p.id == session.project_id)?;
+        let project = match session.project_id {
+            Some(id) => Some(server.projects.iter().find(|p| p.id == id)?),
+            None => None,
+        };
         Some((ws, project))
     }
 }

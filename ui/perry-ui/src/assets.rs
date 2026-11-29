@@ -51,6 +51,10 @@ const ICONS: &[(&str, &[u8])] = &[
         "panel-right",
         include_bytes!("../assets/icons/panel-right.svg"),
     ),
+    (
+        "message-circle",
+        include_bytes!("../assets/icons/message-circle.svg"),
+    ),
     ("plus", include_bytes!("../assets/icons/plus.svg")),
     (
         "refresh-cw",

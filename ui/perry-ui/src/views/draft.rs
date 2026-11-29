@@ -13,7 +13,8 @@
 
 use crate::host::new_request_id;
 use crate::model::forms::{
-    DraftFields, ProjectChoice, build_session_request, project_choices, workspace_project_choices,
+    DraftFields, ProjectChoice, build_chat_request, build_session_request, project_choices,
+    workspace_project_choices,
 };
 use crate::model::prompt;
 use crate::theme::theme;
@@ -46,6 +47,9 @@ impl EventEmitter<DraftEvent> for DraftPane {}
 const FIRST_COMMIT_HINT: &str = "The project has no commit yet, so a worktree has no base. \
      Make an empty first commit, or choose \"Local\".";
 
+/// The entry of the project list that starts a chat.
+const CHAT_LABEL: &str = "No project (chat)";
+
 /// Which small panel is open above the prompt box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Panel {
@@ -57,6 +61,9 @@ pub struct DraftPane {
     store: ClientStore,
     model: Entity<StoreModel>,
     selected: Option<(ServerId, ProjectId)>,
+    /// The draft starts a chat (a session without a project). `selected` stays for the
+    /// moment that the user picks a project again.
+    chat: bool,
     /// The workspace whose projects the list shows. `None` shows all workspaces.
     workspace: Option<(ServerId, WorkspaceId)>,
     mode: SessionMode,
@@ -117,6 +124,7 @@ impl DraftPane {
             store: model.read(cx).store.clone(),
             model,
             selected,
+            chat: false,
             workspace,
             mode: SessionMode::Worktree,
             base,
@@ -132,8 +140,8 @@ impl DraftPane {
         }
     }
 
-    /// The projects that the list offers: those of the current workspace. WI-046 adds the
-    /// "No project (chat)" entry at the top of this list.
+    /// The projects that the list offers: those of the current workspace. The entry
+    /// "No project (chat)" comes before them (see `render_panel`).
     fn choices(&self, cx: &gpui::App) -> Vec<ProjectChoice> {
         let snap = &self.model.read(cx).snapshot;
         match self.workspace {
@@ -168,6 +176,27 @@ impl DraftPane {
         cx.notify();
     }
 
+    /// Start a chat: a session without a project. Needs a workspace (`set_workspace`).
+    pub fn set_chat(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.chat {
+            return;
+        }
+        self.chat = true;
+        self.clear_repair();
+        cx.notify();
+    }
+
+    /// The draft starts a chat.
+    pub fn is_chat(&self) -> bool {
+        self.chat
+    }
+
+    /// The workspace of a chat: the workspace of the list, else the one of the project.
+    fn chat_workspace(&self, cx: &gpui::App) -> Option<(ServerId, WorkspaceId)> {
+        self.workspace
+            .or_else(|| self.choice(cx).map(|c| (c.server, c.workspace)))
+    }
+
     /// The project that the draft starts with.
     pub fn project(&self) -> Option<(ServerId, ProjectId)> {
         self.selected
@@ -175,7 +204,7 @@ impl DraftPane {
 
     /// Start with another project. Ignored during a request.
     pub fn set_project(&mut self, project: (ServerId, ProjectId), cx: &mut Context<Self>) {
-        if self.busy || self.selected == Some(project) {
+        if self.busy || (self.selected == Some(project) && !self.chat) {
             return;
         }
         let known = project_choices(&self.model.read(cx).snapshot)
@@ -183,6 +212,7 @@ impl DraftPane {
             .find(|c| (c.server, c.project.id) == project);
         if let Some(c) = known {
             self.selected = Some(project);
+            self.chat = false;
             self.workspace = Some((c.server, c.workspace));
             let target = workspace_of(&self.model.read(cx).snapshot, project.0, project.1);
             self.picker.update(cx, |p, cx| p.set_target(target, cx));
@@ -220,6 +250,10 @@ impl DraftPane {
 
     fn send(&mut self, text: String, cx: &mut Context<Self>) {
         if self.busy || !prompt::can_send(&text) {
+            return;
+        }
+        if self.chat {
+            self.send_chat(text, cx);
             return;
         }
         let Some(choice) = self.choice(cx) else {
@@ -277,6 +311,60 @@ impl DraftPane {
                         this.error = Some(format!(
                             "Cannot create the session: {message}. {FIRST_COMMIT_HINT}"
                         ));
+                    }
+                    Err(e) => this.error = Some(create_failure(&e)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Create a chat in the workspace of the list. The rules are those of a project session:
+    /// the same request id for each try, and the same handling of `prompt_error`.
+    fn send_chat(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some((server, workspace)) = self.chat_workspace(cx) else {
+            self.error = Some("There is no workspace for a chat.".to_owned());
+            cx.notify();
+            return;
+        };
+        let model_text = self.picker.read(cx).model_text().unwrap_or_default();
+        let thinking = self.picker.read(cx).thinking().map(str::to_owned);
+        let request = build_chat_request(&DraftFields {
+            mode: self.mode,
+            base_branch: "",
+            model: &model_text,
+            thinking: thinking.as_deref(),
+            prompt: &text,
+            client_request_id: &self.request_id,
+        });
+        self.busy = true;
+        self.error = None;
+        self.notice = None;
+        self.panel = None;
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let result = store.create_chat(server, workspace, request).await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(response) => {
+                        let key = SessionKey::new(server, response.session.id);
+                        let current = this.input.read(cx).text().to_owned();
+                        let restore = match response.prompt_error {
+                            Some(e) => Some((
+                                text.clone(),
+                                Some(format!(
+                                    "The chat was made, but the prompt was not sent: {e}"
+                                )),
+                            )),
+                            None if current != text && !current.trim().is_empty() => {
+                                Some((current, None))
+                            }
+                            None => None,
+                        };
+                        cx.emit(DraftEvent::Created { key, restore });
                     }
                     Err(e) => this.error = Some(create_failure(&e)),
                 }
@@ -366,11 +454,23 @@ impl DraftPane {
                     .max_h(px(200.))
                     .overflow_y_scroll();
                 let choices = self.choices(cx);
+                // "No project (chat)" is first. It needs a workspace.
+                if self.chat_workspace(cx).is_some() {
+                    list = list.child(
+                        chip("draft-project-chat", CHAT_LABEL, self.chat, cx).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.set_chat(cx);
+                                this.panel = None;
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
                 if choices.is_empty() {
                     list = list.child(div().text_color(t.muted).child("No projects yet."));
                 }
                 for (i, c) in choices.iter().enumerate() {
-                    let on = self.selected == Some((c.server, c.project.id));
+                    let on = !self.chat && self.selected == Some((c.server, c.project.id));
                     let target = (c.server, c.project.id);
                     list = list.child(
                         chip(("draft-project", i), c.label.clone(), on, cx).on_click(cx.listener(
@@ -419,10 +519,13 @@ impl Render for DraftPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
         let empty = !prompt::can_send(self.input.read(cx).text());
-        let project_label = self
-            .choice(cx)
-            .map_or_else(|| "No project".to_owned(), |c| c.label);
-        let worktree = self.mode == SessionMode::Worktree;
+        let project_label = if self.chat {
+            CHAT_LABEL.to_owned()
+        } else {
+            self.choice(cx)
+                .map_or_else(|| "No project".to_owned(), |c| c.label)
+        };
+        let worktree = self.mode == SessionMode::Worktree && !self.chat;
         let mut controls: Vec<AnyElement> = vec![
             menu_chip("draft-project-picker", project_label, cx)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -431,13 +534,24 @@ impl Render for DraftPane {
                     }
                 }))
                 .into_any_element(),
-            chip("draft-mode-local", "Local", !worktree, cx)
-                .on_click(cx.listener(|this, _, _, cx| this.set_mode(SessionMode::Checkout, cx)))
-                .into_any_element(),
-            chip("draft-mode-worktree", "Worktree", worktree, cx)
-                .on_click(cx.listener(|this, _, _, cx| this.set_mode(SessionMode::Worktree, cx)))
-                .into_any_element(),
         ];
+        // A chat has no checkout and no worktree: no mode and no base branch.
+        if !self.chat {
+            controls.push(
+                chip("draft-mode-local", "Local", !worktree, cx)
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.set_mode(SessionMode::Checkout, cx)),
+                    )
+                    .into_any_element(),
+            );
+            controls.push(
+                chip("draft-mode-worktree", "Worktree", worktree, cx)
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.set_mode(SessionMode::Worktree, cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
         if worktree {
             controls.push(
                 div()
@@ -545,6 +659,9 @@ impl DraftPane {
         cx: &mut Context<Self>,
     ) {
         self.set_project(project, cx);
+    }
+    pub(crate) fn test_set_chat(&mut self, cx: &mut Context<Self>) {
+        self.set_chat(cx);
     }
     pub(crate) fn test_set_mode(&mut self, mode: SessionMode, cx: &mut Context<Self>) {
         self.set_mode(mode, cx);

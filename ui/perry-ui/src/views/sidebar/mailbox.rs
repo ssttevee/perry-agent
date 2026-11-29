@@ -1,9 +1,9 @@
 //! The mailbox: Active rows (or the search results) and the Working and Settled shelves at the
 //! bottom (section 4.3).
 
-use super::{CARD_HEIGHT, SHELF_HEADER_HEIGHT, SLIM_HEIGHT, badge};
+use super::{CARD_HEIGHT, SHELF_HEADER_HEIGHT, SLIM_HEIGHT, row_badge};
 use crate::model::mailbox::{
-    MailboxRow, RowStatus, SETTLED_NEXT_PAGE, initial, needs_fast_tick, row_status, settled_limit,
+    MailboxRow, RowStatus, SETTLED_NEXT_PAGE, needs_fast_tick, row_status, settled_limit,
     shelf_view, status_text,
 };
 use crate::theme::theme;
@@ -295,7 +295,7 @@ impl PerryApp {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(badge(initial(&row.project), false, &t))
+                    .child(row_badge(row, false, &t))
                     .child(
                         div()
                             .flex_1()
@@ -365,7 +365,7 @@ impl PerryApp {
             .when(selected, |d| d.bg(t.selected))
             .when(highlighted, |d| d.bg(t.active))
             .hover(|d| d.bg(t.hover))
-            .child(badge(initial(&row.project), true, &t))
+            .child(row_badge(row, true, &t))
             .child(
                 div()
                     .flex_1()

@@ -2,7 +2,7 @@
 
 use super::{FILTER_POPOVER_TOP, Popover, badge, icon_button};
 use crate::model::mailbox::{
-    FilterBadge, filter_badge, filter_projects, toggle_project, workspace_projects,
+    FilterBadge, chats_id, filter_badge, filter_projects, toggle_project, workspace_projects,
 };
 use crate::theme::theme;
 use crate::views::shell::PerryApp;
@@ -24,6 +24,7 @@ impl PerryApp {
         let filtered = badge_kind != FilterBadge::All;
         let content: AnyElement = match badge_kind {
             FilterBadge::All => icon("folder", t.secondary).into_any_element(),
+            FilterBadge::Chats => icon("message-circle", t.secondary).into_any_element(),
             FilterBadge::One(c) => div()
                 .text_size(px(12.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -149,6 +150,22 @@ impl PerryApp {
                     .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                         let mut filter = this.sidebar.filter.clone();
                         toggle_project(&mut filter, id, e.modifiers().shift);
+                        this.set_filter(filter, cx);
+                    })),
+            );
+        }
+        // The row of the chats (sessions without a project). It follows the projects.
+        let chats = chats_id();
+        let chats_on = self.sidebar.filter.contains(&chats);
+        if query.trim().is_empty() || "chats".contains(&query.trim().to_lowercase()) {
+            list = list.child(
+                row(("filter-row", shown.len() + 1))
+                    .child(icon("message-circle", t.secondary))
+                    .child(div().flex_1().child("Chats"))
+                    .when(chats_on, |d| d.child(icon("check", t.secondary)))
+                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                        let mut filter = this.sidebar.filter.clone();
+                        toggle_project(&mut filter, chats, e.modifiers().shift);
                         this.set_filter(filter, cx);
                     })),
             );

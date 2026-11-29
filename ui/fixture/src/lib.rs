@@ -182,7 +182,10 @@ impl FixtureServer {
             )
             .route("/api/v1/workspaces", get(workspaces))
             .route("/api/v1/workspaces/{ws}/projects", get(projects))
-            .route("/api/v1/workspaces/{ws}/sessions", get(sessions))
+            .route(
+                "/api/v1/workspaces/{ws}/sessions",
+                get(sessions).post(create_chat),
+            )
             .route("/api/v1/projects/{p}/sessions", post(create_session))
             .route("/api/v1/projects/{p}/initial-commit", post(initial_commit))
             .route("/api/v1/sessions/{s}/delegates", get(delegates::delegates))
@@ -873,9 +876,30 @@ async fn create_session(
     axum::Json(req): axum::Json<Value>,
 ) -> Response {
     auth!(h);
+    create(sh, Some(p), req).await
+}
+
+/// `POST /workspaces/{ws}/sessions`: a chat, a session without a project.
+async fn create_chat(
+    State(sh): St,
+    h: HeaderMap,
+    Path(ws): Path<String>,
+    axum::Json(req): axum::Json<Value>,
+) -> Response {
+    auth!(h);
+    if ws != id(1) {
+        return not_found();
+    }
+    create(sh, None, req).await
+}
+
+/// The create of a project session (`project` is set) or of a chat (`None`).
+async fn create(sh: Arc<Shared>, project: Option<String>, req: Value) -> Response {
     let (session, text, fail) = {
         let mut st = sh.state.lock().unwrap();
-        if !st.projects.iter().any(|x| x["id"] == p.as_str()) {
+        if let Some(p) = &project
+            && !st.projects.iter().any(|x| x["id"] == p.as_str())
+        {
             return not_found();
         }
         let fail = st.fail_create.take();
@@ -891,7 +915,10 @@ async fn create_session(
             st.creates.push(req.clone());
             return axum::Json(found).into_response();
         }
-        if req["mode"] == "worktree" && st.unborn.contains(&p) {
+        if req["mode"] == "worktree"
+            && let Some(p) = &project
+            && st.unborn.contains(p)
+        {
             return (
                 StatusCode::CONFLICT,
                 [("content-type", "application/json")],
@@ -908,14 +935,19 @@ async fn create_session(
             "idle",
             "2026-06-01T00:00:00Z",
         );
-        session["project_id"] = json!(p);
+        session["project_id"] = json!(project);
+        if project.is_none() {
+            session["cwd"] = json!(format!("/ws/chats/s-{n}"));
+        }
         if req["title"].as_str().is_none_or(str::is_empty) {
             session["title"] = Value::Null;
         }
         if let Some(m) = req["model"].as_str() {
             session["model"] = json!(m);
         }
-        if req["mode"] == "worktree" {
+        if req["mode"] == "worktree"
+            && let Some(p) = &project
+        {
             let base = req["base_branch"].as_str().unwrap_or("main");
             session["worktree"] = json!({"id": id(n + 5000), "project_id": p,
                 "path": format!("/ws/worktrees/s{n}"), "branch": format!("perry/s{n}"),

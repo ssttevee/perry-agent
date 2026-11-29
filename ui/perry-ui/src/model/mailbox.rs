@@ -227,6 +227,17 @@ pub fn initial(name: &str) -> char {
         .unwrap_or('?')
 }
 
+/// The filter entry (and draft target) for chats: sessions without a project.
+///
+/// The project filter holds project IDs, and the stored setting has the same shape. This
+/// value is a valid UUID v7 with a timestamp of zero, so no real project has it. A draft
+/// target with this value means "No project (chat)".
+pub fn chats_id() -> ProjectId {
+    "00000000-0000-7000-8000-000000000000"
+        .parse()
+        .expect("the chats ID is a valid UUID v7")
+}
+
 /// A click on a project row. Without `additive`, the project becomes the only selected one.
 /// With `additive` (Shift), the project is added or removed.
 pub fn toggle_project(selected: &mut Vec<ProjectId>, id: ProjectId, additive: bool) {
@@ -243,7 +254,7 @@ pub fn toggle_project(selected: &mut Vec<ProjectId>, id: ProjectId, additive: bo
 
 /// Remove the projects that do not exist in the workspace any more.
 pub fn prune_selection(selected: &mut Vec<ProjectId>, projects: &[Project]) {
-    selected.retain(|id| projects.iter().any(|p| p.id == *id));
+    selected.retain(|id| *id == chats_id() || projects.iter().any(|p| p.id == *id));
 }
 
 /// The look of the project filter button.
@@ -255,6 +266,8 @@ pub enum FilterBadge {
     One(char),
     /// Two or more projects: two stacked letters.
     Many(char, char),
+    /// Only chats: a chat icon.
+    Chats,
 }
 
 pub fn filter_badge(selected: &[ProjectId], projects: &[Project]) -> FilterBadge {
@@ -264,6 +277,7 @@ pub fn filter_badge(selected: &[ProjectId], projects: &[Project]) -> FilterBadge
         .map(|p| initial(&p.name))
         .collect();
     match letters.as_slice() {
+        [] if selected.contains(&chats_id()) => FilterBadge::Chats,
         [] => FilterBadge::All,
         [a] => FilterBadge::One(*a),
         [a, b, ..] => FilterBadge::Many(*a, *b),
@@ -294,7 +308,9 @@ pub fn draft_project(selected: &[ProjectId]) -> Option<ProjectId> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MailboxRow {
     pub key: SessionKey,
-    pub project_id: ProjectId,
+    /// `None` for a chat.
+    pub project_id: Option<ProjectId>,
+    /// The name of the project. "Chat" for a chat.
     pub project: String,
     pub title: String,
     /// The branch of the worktree, if any.
@@ -360,7 +376,11 @@ pub fn build_mailbox(
         {
             continue;
         }
-        if !projects.is_empty() && !projects.contains(&s.project_id) {
+        let wanted = match s.project_id {
+            Some(p) => projects.contains(&p),
+            None => projects.contains(&chats_id()),
+        };
+        if !projects.is_empty() && !wanted {
             continue;
         }
         let marks = server.marks.get(&s.id);
@@ -381,11 +401,14 @@ pub fn build_mailbox(
         let row = MailboxRow {
             key: SessionKey::new(server.id, s.id),
             project_id: s.project_id,
-            project: server
-                .projects
-                .iter()
-                .find(|p| p.id == s.project_id)
-                .map_or_else(|| "?".to_owned(), |p| p.name.clone()),
+            project: match s.project_id {
+                None => "Chat".to_owned(),
+                Some(id) => server
+                    .projects
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map_or_else(|| "?".to_owned(), |p| p.name.clone()),
+            },
             title: session_title(s),
             branch: s.worktree.as_ref().map(|w| w.branch.clone()),
             model: s.model.clone(),

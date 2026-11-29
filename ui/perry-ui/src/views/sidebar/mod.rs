@@ -636,6 +636,27 @@ fn icon_button(id: &'static str, t: &crate::theme::Theme) -> gpui::Stateful<gpui
         .hover(|d| d.bg(t.hover))
 }
 
+/// The badge of a mailbox row: the chat icon for a chat, else the initial of the project.
+fn row_badge(
+    row: &crate::model::mailbox::MailboxRow,
+    dim: bool,
+    t: &crate::theme::Theme,
+) -> gpui::Div {
+    if row.project_id.is_some() {
+        return badge(crate::model::mailbox::initial(&row.project), dim, t);
+    }
+    div()
+        .size(px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(
+            "message-circle",
+            if dim { t.muted } else { t.secondary },
+        ))
+}
+
 /// The badge with the initial of a project.
 fn badge(initial: char, dim: bool, t: &crate::theme::Theme) -> gpui::Div {
     div()
