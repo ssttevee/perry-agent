@@ -75,6 +75,11 @@ pub enum ServerMsg {
     ScheduleRun {
         run: ScheduleRun,
     },
+    /// The marks of one session changed. The server sends it only to the connections of the
+    /// user that the marks belong to.
+    SessionMarks {
+        marks: SessionMarks,
+    },
     /// Answer to `resync`. `last_seq` is the newest `seq` that the server knows.
     ResyncResult {
         session_id: SessionId,

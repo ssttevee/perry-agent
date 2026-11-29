@@ -186,6 +186,32 @@ pub struct Session {
     pub cost_usd: f64,
     pub tokens_in: u64,
     pub tokens_out: u64,
+    /// Counter of meaningful activity. See design v2 section 4.4. Only the server changes it.
+    #[serde(default)]
+    pub activity_rev: u64,
+    /// The time of the last recorded prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_prompt_at: Option<Timestamp>,
+    /// The time of the last run end (`agent_end`) or change to `error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_ended_at: Option<Timestamp>,
+}
+
+/// The settle and seen state of one session for one user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMarks {
+    pub session_id: SessionId,
+    /// The `activity_rev` at the time of the settle. `None` when the session is not settled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_rev: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at: Option<Timestamp>,
+    /// The time of the last explicit unsettle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsettled_at: Option<Timestamp>,
+    /// The `activity_rev` that the user has seen. `None` when the user has seen nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_rev: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -109,6 +109,9 @@ fn test_session() -> Session {
         cost_usd: 0.5,
         tokens_in: 10,
         tokens_out: 20,
+        activity_rev: 3,
+        last_prompt_at: Some("2026-11-28T10:01:00Z".into()),
+        last_run_ended_at: None,
     }
 }
 
@@ -120,7 +123,8 @@ fn test_session_json() -> Value {
                         "created_at": "2026-11-28T10:00:00Z", "removed_at": null},
            "model": null, "status": "waiting_ui", "trigger": "schedule", "schedule_run_id": RUN,
            "created_by": USER, "created_at": "2026-11-28T10:00:00Z", "last_activity_at": null,
-           "archived_at": null, "cost_usd": 0.5, "tokens_in": 10, "tokens_out": 20})
+           "archived_at": null, "cost_usd": 0.5, "tokens_in": 10, "tokens_out": 20,
+           "activity_rev": 3, "last_prompt_at": "2026-11-28T10:01:00Z"})
 }
 
 fn test_run() -> ScheduleRun {
@@ -291,6 +295,19 @@ fn server_msg_all_variants() {
     check(
         ServerMsg::ScheduleRun { run: test_run() },
         json!({"type": "schedule_run", "run": test_run_json()}),
+    );
+    check(
+        ServerMsg::SessionMarks {
+            marks: SessionMarks {
+                session_id: session(),
+                settled_rev: Some(2),
+                settled_at: Some("2026-11-28T10:02:00Z".into()),
+                unsettled_at: None,
+                seen_rev: None,
+            },
+        },
+        json!({"type": "session_marks", "marks": {"session_id": SESSION, "settled_rev": 2,
+               "settled_at": "2026-11-28T10:02:00Z"}}),
     );
     check(
         ServerMsg::ResyncResult {
@@ -724,6 +741,14 @@ fn rest_requests() {
         },
         json!({"project": PROJECT, "status": "idle", "archived": false}),
     );
+    check(
+        PutSessionMarks {
+            settled: Some(true),
+            seen: Some(false),
+        },
+        json!({"settled": true, "seen": false}),
+    );
+    check(PutSessionMarks::default(), json!({}));
     check(
         CreateProjectRequest {
             slug: "app".into(),

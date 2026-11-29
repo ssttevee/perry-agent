@@ -186,6 +186,17 @@ pub struct ListSessionsQuery {
     pub archived: Option<bool>,
 }
 
+/// Body of `PUT /sessions/{s}/marks`. A missing field keeps its value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutSessionMarks {
+    /// `true` settles the session. `false` unsettles it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<bool>,
+    /// `true` marks the session as seen. `false` clears the seen state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<bool>,
+}
+
 /// Body of `POST /projects/{p}/sessions`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateSessionRequest {
