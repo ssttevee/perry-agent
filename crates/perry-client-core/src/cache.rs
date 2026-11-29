@@ -393,6 +393,16 @@ mod sqlite {
                 .map_err(db_err)
         }
 
+        /// Remove a local setting. The call is fine when the key is not set.
+        pub fn remove_local_setting(&self, key: &str) -> Result<()> {
+            self.conn
+                .lock()
+                .unwrap()
+                .execute("DELETE FROM local_settings WHERE key = ?1", params![key])
+                .map_err(db_err)?;
+            Ok(())
+        }
+
         /// Write a local setting. It replaces the old value.
         pub fn set_local_setting(&self, key: &str, value: &str) -> Result<()> {
             self.conn
@@ -656,10 +666,14 @@ mod tests {
             cache.set_local_setting("a", "1").unwrap();
             cache.set_local_setting("a", "2").unwrap();
             cache.set_local_setting("b", "x").unwrap();
+            cache.set_local_setting("c", "y").unwrap();
+            cache.remove_local_setting("c").unwrap();
+            cache.remove_local_setting("never").unwrap();
         }
         let cache = SqliteCache::open(&path).unwrap();
         assert_eq!(cache.get_local_setting("a").unwrap().as_deref(), Some("2"));
         assert_eq!(cache.get_local_setting("b").unwrap().as_deref(), Some("x"));
+        assert_eq!(cache.get_local_setting("c").unwrap(), None);
         drop(cache);
         let _ = std::fs::remove_dir_all(&dir);
     }
