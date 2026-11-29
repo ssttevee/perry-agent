@@ -314,6 +314,15 @@ impl DraftPane {
         cx.notify();
     }
 
+    /// Close the list above the prompt box (`Escape`). Returns `true` if one was open.
+    pub(crate) fn close_panel(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.panel.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
     fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.panel = if self.panel == Some(panel) {
             None

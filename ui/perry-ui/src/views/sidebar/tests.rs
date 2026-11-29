@@ -415,6 +415,84 @@ async fn the_draft_project_list_shows_the_projects_of_the_current_workspace_by_n
     assert_eq!(selected.map(|(s, _)| s), Some(env.servers[0]));
 }
 
+#[gpui::test]
+async fn escape_closes_the_topmost_dialog_or_popover_first(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    // A popover alone.
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_popover(Popover::Switcher, window, cx)
+    });
+    draw(cx);
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_popover()),
+        Some(Popover::Switcher)
+    );
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(env.app.read_with(cx, |app, _| app.test_popover()), None);
+    // A dialog over a popover: the dialog closes first, then the popover.
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_popover(Popover::ProjectFilter, window, cx);
+        app.open_add_server(window, cx);
+    });
+    draw(cx);
+    assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(!env.app.read_with(cx, |app, _| app.test_has_modal()));
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_popover()),
+        Some(Popover::ProjectFilter)
+    );
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(env.app.read_with(cx, |app, _| app.test_popover()), None);
+    // Nothing is open: Escape changes nothing and does not fail.
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(!env.app.read_with(cx, |app, _| app.test_has_modal()));
+}
+
+#[gpui::test]
+async fn tab_and_shift_tab_move_between_the_fields_of_a_dialog(cx: &mut TestAppContext) {
+    use crate::views::dialogs::AddServerDialog;
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    env.app
+        .update_in(cx, |app, window, cx| app.open_add_server(window, cx));
+    draw(cx);
+    let dialog = env
+        .app
+        .read_with(cx, |app, _| app.test_modal_view())
+        .and_then(|v| v.downcast::<AddServerDialog>().ok())
+        .expect("the add server dialog");
+    let at = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| dialog.read(cx).focused_field(window, cx))
+    };
+    // The dialog starts in the URL field. The name field is under it.
+    assert_eq!(at(cx), "url");
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    assert_eq!(at(cx), "name");
+    cx.simulate_keystrokes("shift-tab");
+    draw(cx);
+    assert_eq!(at(cx), "url");
+    // Shift+Tab at the first field does not leave the dialog.
+    cx.simulate_keystrokes("shift-tab");
+    draw(cx);
+    assert_eq!(at(cx), "url");
+    // Tab at the last field does not leave the dialog.
+    for _ in 0..4 {
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+    }
+    assert_eq!(at(cx), "name");
+    assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
+}
+
 /// Click the element with the debug selector `selector`.
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx

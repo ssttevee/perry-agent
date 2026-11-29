@@ -612,6 +612,16 @@ impl PerryApp {
 
     /// The tab "x". A running terminal asks first. A viewer and an ended terminal close the
     /// tab on this client only.
+    /// Close the close question or the error of a terminal (`Escape`). Returns `true` if one
+    /// was open.
+    pub(crate) fn close_terminal_question(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.panel_ui.terminals.overlay.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
     pub(crate) fn close_tab_request(
         &mut self,
         tab: crate::model::panel::PanelTab,

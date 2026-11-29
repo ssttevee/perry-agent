@@ -207,7 +207,8 @@ impl TextInput {
             multiline,
             enter_newline: false,
             rows,
-            focus_handle: cx.focus_handle(),
+            // A tab stop, so Tab reaches the field in a dialog (the order is the order on screen).
+            focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
             placeholder: placeholder.to_string().into(),
             selected_range: 0..0,

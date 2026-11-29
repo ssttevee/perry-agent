@@ -265,6 +265,16 @@ impl PerryApp {
         }
     }
 
+    /// Close the "+" menu (`Escape`). Returns `true` if it was open.
+    pub(crate) fn close_plus_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.panel_ui.menu_open {
+            return false;
+        }
+        self.panel_ui.menu_open = false;
+        cx.notify();
+        true
+    }
+
     fn render_tab_bar(&self, key: SessionKey, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let tabs = self.panel().session(key).cloned().unwrap_or_default();

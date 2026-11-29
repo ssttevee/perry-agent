@@ -438,6 +438,15 @@ impl SessionPane {
         .detach();
     }
 
+    /// Cancel the request dialog of the agent (`Escape`). Returns `true` if one was open.
+    pub(crate) fn dismiss_dialog(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.ui.is_none() {
+            return false;
+        }
+        self.answer(dialog::cancelled(), cx);
+        true
+    }
+
     fn answer(&mut self, response: perry_protocol::rest::UiResponse, cx: &mut Context<Self>) {
         let Some(active) = self.ui.as_mut() else {
             return;

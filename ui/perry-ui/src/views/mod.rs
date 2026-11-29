@@ -33,6 +33,9 @@ actions!(
         ToggleRightPanel,
         OpenSettings,
         CloseSettings,
+        CloseOverlay,
+        FocusNext,
+        FocusPrev,
         NewSession,
         SettleSession,
         ShowTerminal
@@ -81,7 +84,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     perry_terminal::bind_keys(cx);
     // `load` resolves `secondary-` with the host OS: Cmd on macOS, Ctrl elsewhere.
     let pane = Rc::new(KeyBindingContextPredicate::parse("SessionPane").unwrap());
-    let settings = Rc::new(KeyBindingContextPredicate::parse("Settings").unwrap());
+    let app = Rc::new(KeyBindingContextPredicate::parse("PerryApp").unwrap());
+    let modal = Rc::new(KeyBindingContextPredicate::parse("Modal").unwrap());
     let bindings = [
         KeyBinding::load(
             "secondary-c",
@@ -111,10 +115,23 @@ pub(crate) fn bind_keys(cx: &mut App) {
             cx,
         ),
         KeyBinding::load("secondary-j", Box::new(ShowTerminal), None, false, None, cx),
+        // Escape closes the topmost dialog or popover. With none open, it closes the settings.
+        // With nothing to close, the key goes on to the focused view (the terminal sends it to
+        // the shell).
+        KeyBinding::load("escape", Box::new(CloseOverlay), Some(app), false, None, cx),
+        // Tab and Shift+Tab move the focus in a dialog.
         KeyBinding::load(
-            "escape",
-            Box::new(CloseSettings),
-            Some(settings),
+            "tab",
+            Box::new(FocusNext),
+            Some(modal.clone()),
+            false,
+            None,
+            cx,
+        ),
+        KeyBinding::load(
+            "shift-tab",
+            Box::new(FocusPrev),
+            Some(modal),
             false,
             None,
             cx,

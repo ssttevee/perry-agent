@@ -89,6 +89,11 @@ pub(crate) struct SidebarState {
 }
 
 impl SidebarState {
+    /// `true` if a popover (the switcher or the project filter) is open.
+    pub(crate) fn popover_open(&self) -> bool {
+        self.popover.is_some()
+    }
+
     /// Make the state. It returns the subscriptions that the app must keep.
     pub(crate) fn new(
         window: &mut Window,
