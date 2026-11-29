@@ -414,8 +414,14 @@ impl SessionPane {
         let new = Transcript::build_with(&view, &mut self.md_cache);
         let d = diff(&self.transcript.rows, &new.rows);
         if !d.is_empty() {
-            // The index of a pinned row is wrong after a change at or before it.
-            if self.active_row.is_some_and(|ix| d.start <= ix) {
+            // The index of a pinned row is wrong after rows before it change, or after rows
+            // move it. A change of the row itself (a streamed reply) keeps the pin.
+            let removed = d.removed;
+            let inserted = d.inserted;
+            if self
+                .active_row
+                .is_some_and(|ix| d.start < ix || (d.start == ix && removed != inserted))
+            {
                 self.active_row = None;
             }
             self.list_state

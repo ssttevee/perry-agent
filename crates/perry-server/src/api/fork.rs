@@ -82,12 +82,23 @@ pub async fn fork(
     let ws: WorkspaceId = mapping::id(&source.workspace_id)?;
     let place = prepare(&st, ws, &source).await?;
 
-    let row = match st
+    // One workspace-wide step: choose the title and store the row, so that two forks of
+    // different sources do not pick the same number.
+    static TITLE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let title_guard = TITLE_LOCK.lock().await;
+    let title = match unique_title(&st, &source, fork_title(source.title.as_deref())).await {
+        Ok(title) => title,
+        Err(err) => {
+            undo_place(&st, ws, &place).await;
+            return Err(err);
+        }
+    };
+    let created = st
         .db
         .create_session(NewSession {
             workspace_id: source.workspace_id.clone(),
             project_id: source.project_id.clone(),
-            title: unique_title(&st, &source, fork_title(source.title.as_deref())).await?,
+            title,
             cwd: place.cwd().to_owned(),
             worktree_id: match &place {
                 Place::Worktree(parts) => Some(parts.1.id.clone()),
@@ -99,8 +110,9 @@ pub async fn fork(
             created_by: user.user_id.clone(),
             client_request_id: None,
         })
-        .await
-    {
+        .await;
+    drop(title_guard);
+    let row = match created {
         Ok(row) => row,
         Err(err) => {
             undo_place(&st, ws, &place).await;

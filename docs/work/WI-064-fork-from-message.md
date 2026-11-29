@@ -131,6 +131,7 @@ What I did:
 - Viewers: `can_fork` is false when the workspace `my_role` is viewer (the client knows it from the workspace). When the role is not known the buttons stay and the server answers 403. An instance admin who is a viewer member loses the buttons (the pane does not know the admin flag).
 - Fork titles: the server gives a repeated title a number ("Fork of X (2)", "Fork of X (3)"), based on the titles of the open top-level sessions of the workspace. The fixture keeps "Fork of X".
 - Tests: GPUI (`fork_tests.rs`): pin, move and unpin at 390 and 1400 px, a tap on a fork button still forks, a viewer has no fork buttons. Server: numbered titles.
+- Review (codex gpt-6.1-terra, high): fixed three findings. (P2) Two forks of different sources could pick the same number: the title choice and the insert now run under one process-wide lock. (P2) A streamed reply cleared a pinned row: the pin is now kept when only the pinned row changes, and cleared when rows before it change or rows move it. (P3) A drag selection ended in a click that pinned the row: `tap_row` ignores a click while a selection exists.
 - Not verified: a real touch screen. The GPUI tests use mouse clicks. The orchestrator checks at 390 px with touch emulation (DPR 3), also a tap on empty space, a tap on the copy button, and text selection by long press or drag.
 
 ## Follow-ups

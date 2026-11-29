@@ -120,6 +120,10 @@ impl SessionPane {
     /// it keeps one rule for touch, phone width and a pen. Hover still works.
     pub(super) fn tap_row(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.row_tapped = true;
+        // A drag that selected text ends in a click. A selection is not a tap.
+        if self.selection.read(cx).selection.is_some() {
+            return;
+        }
         if self.active_row != Some(ix) {
             self.active_row = Some(ix);
             cx.notify();
