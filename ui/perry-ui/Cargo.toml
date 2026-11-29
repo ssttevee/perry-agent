@@ -11,6 +11,7 @@ description = "Perry UI: views and widgets on GPUI. It has no native-only code, 
 gpui.workspace = true
 perry-protocol.workspace = true
 futures.workspace = true
+serde = "1.0"
 serde_json.workspace = true
 tracing.workspace = true
 unicode-segmentation.workspace = true

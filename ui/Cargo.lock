@@ -3983,6 +3983,7 @@ dependencies = [
  "perry-client-core",
  "perry-fixture",
  "perry-protocol",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",

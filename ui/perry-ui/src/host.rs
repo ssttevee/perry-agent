@@ -1,6 +1,7 @@
 //! What the views need from the platform. The desktop implements it with the system browser and
 //! the sign-in helper of the client core.
 
+use crate::model::local_settings::{LocalSettings, LocalSettingsBackend, MemorySettings};
 use futures::future::LocalBoxFuture;
 use gpui::{App, Global};
 use perry_client_core::{ClientStore, ServerId};
@@ -21,6 +22,28 @@ pub trait Host: 'static {
     /// The web app is like this: its one server is the origin of the page.
     fn single_server(&self) -> bool {
         false
+    }
+
+    /// The storage for the local settings (see `model::local_settings`). The app asks once, in
+    /// `views::install`. The desktop keeps them in the client cache and the web app in
+    /// `localStorage`. The default keeps them in memory only.
+    fn local_settings(&self) -> Rc<dyn LocalSettingsBackend> {
+        Rc::new(MemorySettings::default())
+    }
+}
+
+/// The local settings store of the app.
+#[derive(Clone)]
+pub struct LocalSettingsGlobal(pub LocalSettings);
+
+impl Global for LocalSettingsGlobal {}
+
+/// The local settings store. `views::install` makes it from the host. Without `install` (in a
+/// test) the call makes a store from the host each time.
+pub fn local_settings(cx: &App) -> LocalSettings {
+    match cx.try_global::<LocalSettingsGlobal>() {
+        Some(g) => g.0.clone(),
+        None => LocalSettings::new(host(cx).local_settings()),
     }
 }
 
