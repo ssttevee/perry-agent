@@ -82,12 +82,23 @@ pub async fn fork(
     let ws: WorkspaceId = mapping::id(&source.workspace_id)?;
     let place = prepare(&st, ws, &source).await?;
 
-    let row = match st
+    // One workspace-wide step: choose the title and store the row, so that two forks of
+    // different sources do not pick the same number.
+    static TITLE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let title_guard = TITLE_LOCK.lock().await;
+    let title = match unique_title(&st, &source, fork_title(source.title.as_deref())).await {
+        Ok(title) => title,
+        Err(err) => {
+            undo_place(&st, ws, &place).await;
+            return Err(err);
+        }
+    };
+    let created = st
         .db
         .create_session(NewSession {
             workspace_id: source.workspace_id.clone(),
             project_id: source.project_id.clone(),
-            title: fork_title(source.title.as_deref()),
+            title,
             cwd: place.cwd().to_owned(),
             worktree_id: match &place {
                 Place::Worktree(parts) => Some(parts.1.id.clone()),
@@ -99,8 +110,9 @@ pub async fn fork(
             created_by: user.user_id.clone(),
             client_request_id: None,
         })
-        .await
-    {
+        .await;
+    drop(title_guard);
+    let row = match created {
         Ok(row) => row,
         Err(err) => {
             undo_place(&st, ws, &place).await;
@@ -293,6 +305,38 @@ fn fork_title(source: Option<&str>) -> Option<String> {
     })
 }
 
+/// Make the title different from the titles of the other sessions of the workspace: a second
+/// fork of "X" is "Fork of X (2)", a third one "Fork of X (3)". A missing title stays missing.
+async fn unique_title(
+    st: &AppState,
+    source: &db::Session,
+    title: Option<String>,
+) -> ApiResult<Option<String>> {
+    let Some(base) = title else { return Ok(None) };
+    let rows = st
+        .db
+        .list_sessions(db::SessionFilter {
+            delegates: db::DelegateFilter::Exclude,
+            workspace_id: Some(source.workspace_id.clone()),
+            archived: Some(false),
+            ..Default::default()
+        })
+        .await?;
+    let taken: std::collections::HashSet<&str> =
+        rows.iter().filter_map(|r| r.title.as_deref()).collect();
+    Ok(Some(next_free(&base, &taken)))
+}
+
+fn next_free(base: &str, taken: &std::collections::HashSet<&str>) -> String {
+    if !taken.contains(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{base} ({n})"))
+        .find(|t| !taken.contains(t.as_str()))
+        .expect("an unbounded range has a free number")
+}
+
 /// Map the error of a fork request. These codes have a meaning for the client.
 fn fork_err(err: RunnerError) -> ApiErr {
     match err {
@@ -317,6 +361,16 @@ fn fork_err(err: RunnerError) -> ApiErr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_title_gets_a_number() {
+        let none = std::collections::HashSet::new();
+        assert_eq!(next_free("Fork of X", &none), "Fork of X");
+        let one: std::collections::HashSet<&str> = ["Fork of X"].into();
+        assert_eq!(next_free("Fork of X", &one), "Fork of X (2)");
+        let two: std::collections::HashSet<&str> = ["Fork of X", "Fork of X (2)"].into();
+        assert_eq!(next_free("Fork of X", &two), "Fork of X (3)");
+    }
 
     #[test]
     fn the_title_of_a_fork() {

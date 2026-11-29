@@ -540,3 +540,22 @@ async fn a_fork_waits_for_the_source_lock_and_then_sees_the_archive() {
     assert_eq!(st, StatusCode::CONFLICT, "{v}");
     assert!(h.fork_calls().is_empty());
 }
+
+#[tokio::test]
+async fn forks_of_the_same_session_get_numbered_titles() {
+    let h = H::new().await;
+    let id = h.chat(json!({"title": "Talk"})).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut titles = Vec::new();
+    for _ in 0..3 {
+        let (st, v) = h.fork(&h.editor, &id, "e1").await;
+        assert_eq!(st, StatusCode::CREATED, "{v}");
+        titles.push(v["title"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        titles,
+        ["Fork of Talk", "Fork of Talk (2)", "Fork of Talk (3)"]
+    );
+}

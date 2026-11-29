@@ -251,7 +251,7 @@ impl SessionPane {
     /// The row that shows when the pointer is over a message: a label, the time and a copy button.
     fn hover_row(
         &self,
-        group: &SharedString,
+        ix: usize,
         label: Option<&str>,
         time: Option<f64>,
         (copy_id, copy_text): (String, String),
@@ -259,6 +259,8 @@ impl SessionPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx).clone();
+        let group: SharedString = format!("row-{ix}").into();
+        let pinned = self.active_row == Some(ix);
         let copy = self.copy_button(copy_id, copy_text, cx);
         div()
             .flex()
@@ -268,8 +270,11 @@ impl SessionPane {
             .h(px(22.))
             .text_size(px(11.))
             .text_color(t.muted)
-            .invisible()
-            .group_hover(group.clone(), |d| d.visible())
+            // A pinned row (a tap) stays visible. Else only hover shows it. `visible` and
+            // `invisible` are safe to switch; a `display` change in `group_hover` is not.
+            .when(!pinned, |d| {
+                d.invisible().group_hover(group.clone(), |d| d.visible())
+            })
             .children(label.map(|l| l.to_owned()))
             .children(time.map(|ms| clock_label(ms, utc_offset_minutes(cx, ms))))
             .child(copy)
@@ -293,10 +298,14 @@ impl SessionPane {
         };
         let first_block = self.transcript.block_start.get(ix).copied().unwrap_or(0);
         let group: SharedString = format!("row-{ix}").into();
+        // A tap on a message pins its action row (a touch screen has no hover).
+        let tappable = matches!(row, Row::User { .. } | Row::Assistant { .. });
+        let tap = cx.listener(move |this, _, _, cx| this.tap_row(ix, cx));
         let outer = |inner: AnyElement| {
             div()
                 .debug_selector(move || format!("row-{ix}"))
                 .id(("row", ix))
+                .when(tappable, |d| d.on_click(tap))
                 .w_full()
                 .px_4()
                 .py_1()
@@ -316,7 +325,7 @@ impl SessionPane {
                 let clipped = long && !open;
                 let sender = self.row_senders.get(&ix).cloned();
                 let hover = self.hover_row(
-                    &group,
+                    ix,
                     sender.as_deref(),
                     time,
                     (format!("copy-user-{ix}"), text.clone()),
@@ -378,7 +387,7 @@ impl SessionPane {
                     .collect::<Vec<_>>()
                     .join("\n\n");
                 let hover = self.hover_row(
-                    &group,
+                    ix,
                     None,
                     time,
                     (format!("copy-reply-{ix}"), copy_text),
