@@ -76,6 +76,7 @@ struct State_ {
     models: models::Models,
     parity: parity::Parity,
     pi_settings: pi_settings::PiSettings,
+    extensions: extensions::Extensions,
     terminals: terminal::Terminals,
     /// The `restored_from` value that a restore (`archived: false`) answers with.
     restored_from: Option<String>,
@@ -216,6 +217,7 @@ impl FixtureServer {
             .merge(models::routes())
             .merge(parity::routes())
             .merge(pi_settings::routes())
+            .merge(extensions::routes())
             .merge(terminal::routes())
             .route("/api/v1/ws", get(ws_handler))
             .with_state(shared.clone());
@@ -272,6 +274,21 @@ impl FixtureServer {
     /// Make the pi settings schema call answer `501` (an old runner), or work again.
     pub fn set_pi_schema_unsupported(&self, on: bool) {
         self.shared.state.lock().unwrap().pi_settings.unsupported = on;
+    }
+
+    /// The number of extension discovery calls.
+    pub fn extension_requests(&self) -> u32 {
+        self.shared.state.lock().unwrap().extensions.requests
+    }
+
+    /// Make the extension discovery answer `501` (an old runner), or work again.
+    pub fn set_extensions_unsupported(&self, on: bool) {
+        self.shared.state.lock().unwrap().extensions.unsupported = on;
+    }
+
+    /// Make the extension discovery answer with this error text (or work again with `None`).
+    pub fn set_extensions_failure(&self, text: Option<&str>) {
+        self.shared.state.lock().unwrap().extensions.failure = text.map(str::to_owned);
     }
 
     /// The number of `GET /workspaces/{ws}/models` calls.
@@ -559,6 +576,7 @@ macro_rules! auth {
 
 mod children;
 mod delegates;
+mod extensions;
 mod files;
 mod marks;
 mod merge;

@@ -34,6 +34,28 @@ fn deep_merge_and_workspace_scalar_wins() {
 }
 
 #[test]
+fn extension_flags_merge_by_name_and_the_workspace_wins() {
+    // WI-059: `perryExtensionFlags` is a map from the flag name to a value. The merge keeps the
+    // global flags that the workspace does not name, and a workspace `false` wins over `true`.
+    let g = files(&[(
+        "settings.json",
+        r#"{"perryExtensionFlags":{"plan":true,"label":"global","only-global":true}}"#,
+    )]);
+    let w = files(&[(
+        "settings.json",
+        r#"{"perryExtensionFlags":{"plan":false,"label":"ws"}}"#,
+    )]);
+    let s = settings_of(Path::new("/ws"), &g, &w);
+    assert_eq!(
+        s["perryExtensionFlags"],
+        json!({"plan": false, "label": "ws", "only-global": true})
+    );
+    // The same key in one layer only comes through unchanged.
+    let s = settings_of(Path::new("/ws"), &g, &LayerFiles::new());
+    assert_eq!(s["perryExtensionFlags"]["plan"], true);
+}
+
+#[test]
 fn trust_is_always_set_and_overrides_layers() {
     let w = files(&[("settings.json", r#"{"defaultProjectTrust":"never"}"#)]);
     let s = settings_of(Path::new("/ws"), &LayerFiles::new(), &w);

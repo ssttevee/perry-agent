@@ -1,0 +1,11 @@
+{
+  "name": "perry-options-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "keywords": ["pi-package"],
+  "pi": { "extensions": ["./index.ts"] },
+  "perry": {
+    "settings": { "key": "perryOptionsExample", "schema": "./settings.schema.json" }
+  }
+}

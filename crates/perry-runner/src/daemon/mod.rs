@@ -14,7 +14,7 @@ mod forward;
 pub mod fs;
 pub mod git_ops;
 pub mod layer_ops;
-mod pi_schemas;
+pub(crate) mod pi_schemas;
 pub mod secret_ops;
 mod terminal_ops;
 
@@ -89,6 +89,10 @@ pub(crate) struct State {
     pub models: crate::models::ModelCache,
     /// The slash command lists of the short command queries. A layer change drops it.
     pub commands: crate::slash_commands::CommandCache,
+    /// The extension discovery results. A layer change drops it.
+    pub extensions: Arc<crate::extensions::ExtensionCache>,
+    /// How to run the extension discovery.
+    pub discovery: crate::extensions::Discovery,
     /// Grows with each authenticated connection. An older connection closes itself.
     pub generation: watch::Sender<u64>,
     /// One lock for each session. A request of a session holds it while it runs.
@@ -145,6 +149,14 @@ impl Daemon {
         let git = git_with_credentials(&config.ws_root);
         let terminals = Terminals::new(config.terminal.clone());
         let (generation, _) = watch::channel(0);
+        let discovery = crate::extensions::Discovery {
+            node_bin: config.node_bin.clone(),
+            script: config.introspect_script.clone(),
+            pi_bin: config.pi_bin.clone(),
+            agent_dir: config.agent_dir(),
+            bundled: config.delegate_extension.clone(),
+            timeout: config.discovery_timeout,
+        };
         Self {
             state: Arc::new(State {
                 supervisor,
@@ -156,6 +168,8 @@ impl Daemon {
                 layers_lock: Mutex::new(()),
                 models: crate::models::ModelCache::default(),
                 commands: Default::default(),
+                extensions: Arc::default(),
+                discovery,
                 generation,
                 session_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
             }),

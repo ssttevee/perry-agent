@@ -345,6 +345,9 @@ impl Core {
                 let core = self.clone();
                 tokio::spawn(async move {
                     let _guard = core.state.layers_lock.lock().await;
+                    // Bump the cache generation before the write too: a pi start that runs
+                    // during the write must not trust a discovery result (WI-059).
+                    core.state.extensions.clear();
                     let root = core.state.config.ws_root.clone();
                     let result =
                         tokio::task::spawn_blocking(move || layer_ops::write_layers(root, files))
@@ -353,6 +356,7 @@ impl Core {
                             .map(|()| RunnerToServer::Ack { id });
                     core.state.models.clear();
                     core.state.commands.clear();
+                    core.state.extensions.clear();
                     core.reply(id, result).await;
                 });
             }
@@ -364,6 +368,7 @@ impl Core {
                 let core = self.clone();
                 tokio::spawn(async move {
                     let _guard = core.state.layers_lock.lock().await;
+                    core.state.extensions.clear();
                     let root = core.state.config.ws_root.clone();
                     let result = tokio::task::spawn_blocking(move || {
                         layer_ops::sync_config(root, layers, secrets)
@@ -373,6 +378,7 @@ impl Core {
                     .map(|()| RunnerToServer::Ack { id });
                     core.state.models.clear();
                     core.state.commands.clear();
+                    core.state.extensions.clear();
                     core.reply(id, result).await;
                 });
             }
@@ -419,6 +425,20 @@ impl Core {
                     .await
                     .map(|commands| RunnerToServer::CommandsResult { id, commands })
                     .map_err(|e| OpError::new("commands_failed", e.to_string()));
+                    core.reply(id, result).await;
+                });
+            }
+            ServerToRunner::Extensions { id, cwd } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let result = crate::extensions::cached(
+                        &core.state.extensions,
+                        &core.state.discovery,
+                        std::path::Path::new(&cwd),
+                    )
+                    .await
+                    .map(|info| RunnerToServer::ExtensionsResult { id, info })
+                    .map_err(|e| OpError::new("extensions_failed", e.to_string()));
                     core.reply(id, result).await;
                 });
             }
@@ -873,6 +893,12 @@ impl Core {
             fork_from: fork_source,
             model,
             no_session: false,
+            extra_args: Vec::new(),
+            args_hook: Some(crate::extensions::args_hook(
+                self.state.extensions.clone(),
+                self.state.discovery.clone(),
+                config.agent_dir().join("settings.json"),
+            )),
             // The delegate values win over `env`: the server cannot set the token.
             env_hook: self.state.delegates.prepare_session_of(
                 session_id,
