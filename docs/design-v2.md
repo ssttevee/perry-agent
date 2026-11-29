@@ -286,7 +286,13 @@ For each delegate, the runner keeps `starting → running → done | failed | ab
 - After a runner restart, the server sends `terminal_exited {terminal_id, code: null, reason: "runner_restarted"}` for the terminals it knew.
 - Activity guard: a terminal with at least one watcher holds an activity guard for its runner (with the same cap as the session guard). A terminal without a watcher holds no guard; the idle stop can stop the runner, and that ends the terminal.
 - Size: only a client with the `Edit` right and a visible terminal tab sends sizes. The server applies the last size that such a client sent. The limits are 2 to 500 columns and 1 to 200 rows; other values get an error.
-- PTY crate: the implementer selects it and checks that it builds and runs in the runner image (Linux, the image target).
+- PTY crate: `portable-pty` 0.9. It builds on Linux and macOS and it has no `unsafe` code in Perry (the workspace forbids `unsafe_code`). The runner image needs no extra package.
+- Implementation notes (WI-039):
+  - `seq` in the client messages and `offset` in the runner messages are the same number: the byte offset of the first byte of `data`.
+  - `terminal_input` and `terminal_resize` have no response on the runner link. `terminal_open`, `terminal_close`, `terminal_subscribe` and `terminal_unsubscribe` have a response.
+  - The first `terminal_subscribe` of a runner connection starts the live `terminal_output` stream. Each later one only returns a new replay. The server skips the live bytes that the replay holds, by their offsets.
+  - `hello_ack` has a `boot_id` for the runner process. A new `boot_id` means a runner restart. After a reconnect to the same process, the server sends `terminal_gap` to the watchers, and they subscribe again.
+  - The server keeps the list of terminals in memory. A terminal that ended is removed from the list. After a server restart, the runner keeps its terminals until the 24 hour timeout, but the server does not list them.
 - REST:
   - `POST /sessions/{s}/terminals {cols, rows}` → `Terminal {id, session_id, title, created_by, created_at, exited}` (`Edit` right).
   - `GET /sessions/{s}/terminals` → the open terminals.

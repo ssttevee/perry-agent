@@ -9,6 +9,7 @@ Modules:
 - `rest`: REST request and response bodies (design section 14).
 - `client_ws`: `ClientMsg` and `ServerMsg` for `GET /api/v1/ws`.
 - `runner`: `ServerToRunner` and `RunnerToServer` for the runner WebSocket.
+- `terminal`: limits and base64 helpers for terminal messages.
 - `patch`: helper for `PATCH` bodies.
 
 Constants: `PROTOCOL_VERSION` and `RUNNER_PROTOCOL_VERSION` (both `1`).
@@ -29,7 +30,7 @@ Feature `generate`: adds `new()` to the ID types (UUID v7 from the system clock 
 
 ## Topics
 
-A topic is a string: `workspace:<id>` or `session:<id>`.
+A topic is a string: `workspace:<id>`, `session:<id>` or `terminal:<id>`.
 
 ## Client WebSocket
 
@@ -40,6 +41,8 @@ Client to server:
 {"type": "unsubscribe", "topics": ["session:018f6b2e-7c3c-7000-8000-000000000002"]}
 {"type": "resync", "session_id": "018f6b2e-7c3c-7000-8000-000000000002", "last_seq": 41, "epoch": "k3j9x"}
 {"type": "ping"}
+{"type": "terminal_input", "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "data": "bHMK"}
+{"type": "terminal_resize", "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "cols": 80, "rows": 24}
 ```
 
 Server to client:
@@ -55,9 +58,25 @@ Server to client:
 {"type": "gap", "session_id": "…"}
 {"type": "error", "code": "forbidden", "message": "no access"}
 {"type": "pong"}
+{"type": "terminal_replay", "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "seq": 0, "data": "aGkK"}
+{"type": "terminal_output", "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "seq": 3, "data": "aGkK"}
+{"type": "terminal_gap", "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1"}
+{"type": "terminal_exited", "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "code": null, "reason": "runner_restarted"}
 ```
 
 (`session`, `workspace` and `run` show only some fields here. See `model.rs`.)
+
+### Terminals
+
+A terminal is a shell on a PTY in the runner (`docs/design-v2.md` section 8.3). The `Edit` right makes, closes, types in and resizes a terminal. The `View` right lists and watches it.
+
+- `POST /sessions/{s}/terminals` takes `{cols, rows}` (2 to 500 columns, 1 to 200 rows) and returns a `Terminal {id, session_id, title, created_by, created_at, exited}`. `GET /sessions/{s}/terminals` returns the open terminals. `DELETE /terminals/{t}` closes one and returns it with `exited: true`.
+- `data` is base64 text (standard alphabet, with padding). `seq` is the byte offset of the first byte of `data`. The first byte of a terminal has offset 0.
+- A `subscribe` to `terminal:<id>` gives one `terminal_replay` (the kept output, at most 512 KiB, from `seq`) and then live `terminal_output` messages. The `seq` of the first output is the end of the replay. When the runner dropped old output, the replay starts after the next `\n`.
+- The client resets its terminal when it gets a replay. A `terminal_output` with a `seq` that is not the next expected offset means lost output: the client sends `unsubscribe` and `subscribe`.
+- The server sends `terminal_gap` when it dropped output for the connection (the queue was full, or the runner link lost output). It sends no more output of the terminal to that connection until the client subscribes again.
+- `terminal_exited` is the last message. `reason` is `exited` (`code` has the exit status), `closed`, `session_archived`, `timeout` (24 hours without a watcher) or `runner_restarted`.
+- Errors: `forbidden` (no `Edit` right), `not_found` (unknown terminal, or no `View` right), `invalid_request` (bad size or data).
 
 ### Epoch
 
@@ -101,7 +120,17 @@ Server to runner:
 {"type": "write_layers", "id": 8, "files": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}, {"scope": "workspace", "path": "old.md", "content": null}]}
 {"type": "sync_config", "id": 10, "layers": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}], "secrets": {"provider_keys": {"anthropic": "k"}, "git_credentials": [{"host": "github.com", "username": "x-access-token", "password": "t"}]}}
 {"type": "ping", "id": 9}
+{"type": "terminal_open", "id": 12, "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "session_id": "…", "cwd": "/ws/projects/app", "cols": 80, "rows": 24}
+{"type": "terminal_input", "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "data": "bHMK"}
+{"type": "terminal_resize", "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "cols": 100, "rows": 30}
+{"type": "terminal_close", "id": 13, "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1"}
+{"type": "terminal_subscribe", "id": 14, "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1"}
+{"type": "terminal_unsubscribe", "id": 15, "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1"}
 ```
+
+`terminal_input` and `terminal_resize` have no response. The runner ignores a size outside the limits and input for an unknown terminal.
+
+`terminal_subscribe` returns `terminal_replay`. The first one of a connection also starts the live `terminal_output` messages. A later one gives a new replay, and the live messages go on without a break. The receiver skips the live bytes that are before the end of the replay, by their offsets. After each replay the runner sends `SIGWINCH` to the foreground process group of the shell. When the connection ends, the runner removes its watches. A terminal ends on `terminal_close`, when the shell exits, on `remove_session` of its session, and after 24 hours without a watcher. The runner then sends `terminal_exited` to the connections that watch it.
 
 `remove_session` stops the pi process of a session and drops its buffer. A session that the runner does not know is not an error: the runner answers `ack`. A later `start_session` for the same ID makes a new epoch.
 
@@ -110,7 +139,7 @@ Server to runner:
 Runner to server:
 
 ```json
-{"type": "hello_ack", "runner_version": "0.1.0", "protocol": 1}
+{"type": "hello_ack", "runner_version": "0.1.0", "protocol": 1, "boot_id": "18c3f-1a2b"}
 {"type": "session_started", "id": 1, "session_id": "…", "pi_session_id": "pi-1", "pi_session_file": "/ws/sessions/a.jsonl", "epoch": "k3j9x", "last_seq": 0}
 {"type": "ack", "id": 3}
 {"type": "rpc_result", "id": 4, "session_id": "…", "response": {"type": "response", "success": true}, "epoch": "k3j9x", "last_seq": 9}
@@ -122,7 +151,12 @@ Runner to server:
 {"type": "git_result", "id": 7, "result": {"op": "status", "status": {"branch": "perry/fix", "ahead": 2, "behind": 0, "changed_files": 1}}}
 {"type": "error", "id": 2, "code": "spawn_failed", "message": "no pi"}
 {"type": "pong", "id": 9}
+{"type": "terminal_replay", "id": 14, "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "offset": 0, "data": "aGkK"}
+{"type": "terminal_output", "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "offset": 3, "data": "aGkK"}
+{"type": "terminal_exited", "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "code": 0, "reason": "exited"}
 ```
+
+`boot_id` names the runner process. It stays the same while the process runs. A new value after a reconnect means a restart: the terminals are gone.
 
 Response map:
 
@@ -134,6 +168,9 @@ Response map:
 | `resync` | replayed `session_event` messages, then `resync_result` |
 | `git` | `git_result` |
 | `ping` | `pong` |
+| `terminal_open`, `terminal_close`, `terminal_unsubscribe` | `ack` |
+| `terminal_subscribe` | `terminal_replay` (error code `unknown_terminal`) |
+| `terminal_input`, `terminal_resize` | none |
 | any | `error` with the same `id` |
 
 ## REST examples
