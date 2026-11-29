@@ -44,6 +44,23 @@ pub enum Error {
         /// The base branch of the worktree.
         base: String,
     },
+    /// A checkout needs a branch that is neither local nor on `origin`.
+    #[error("branch {branch:?} does not exist locally or on origin")]
+    BranchMissing {
+        /// The branch.
+        branch: String,
+    },
+    /// A checkout cannot run, because the working tree has changes to tracked files.
+    #[error("the working tree has uncommitted changes, so the branch cannot change")]
+    DirtyTree,
+    /// A checkout cannot run, because another worktree has the branch.
+    #[error("branch {branch:?} is checked out in another worktree: {path}")]
+    BranchInUse {
+        /// The branch.
+        branch: String,
+        /// The other worktree.
+        path: String,
+    },
     /// The caller gave a value that is not safe or not valid.
     #[error("invalid input: {0}")]
     InvalidInput(String),

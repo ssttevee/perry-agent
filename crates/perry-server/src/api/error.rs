@@ -120,14 +120,24 @@ impl From<RunnerError> for ApiErr {
             RunnerError::Rejected { code, message } if code == "base_not_commit" => {
                 Self::new(StatusCode::CONFLICT, "base_not_commit", message)
             }
-            // A restore cannot make the worktree: the path is used, or the base branch is gone.
+            // A restore or a checkout cannot run: the path is used, a branch is gone or in
+            // use, or the tree has changes. The user can fix each of these.
             RunnerError::Rejected { code, message }
-                if code == "worktree_path_exists" || code == "base_missing" =>
-            {
-                let code: &'static str = if code == "base_missing" {
-                    "base_missing"
-                } else {
+                if matches!(
+                    code.as_str(),
                     "worktree_path_exists"
+                        | "base_missing"
+                        | "branch_missing"
+                        | "dirty_tree"
+                        | "branch_in_use"
+                ) =>
+            {
+                let code: &'static str = match code.as_str() {
+                    "base_missing" => "base_missing",
+                    "branch_missing" => "branch_missing",
+                    "dirty_tree" => "dirty_tree",
+                    "branch_in_use" => "branch_in_use",
+                    _ => "worktree_path_exists",
                 };
                 Self::new(StatusCode::CONFLICT, code, message)
             }

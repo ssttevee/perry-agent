@@ -1422,3 +1422,72 @@ async fn epoch_lives_with_the_session_entry_and_changes_after_remove() {
     client.shutdown().await;
     fx.finish().await;
 }
+
+#[tokio::test]
+async fn checkout_a_fixed_branch_from_a_bare_origin() {
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    let source = source_repo(fx.dir.path());
+    let bare = fx.dir.path().join("origin.git");
+    git(
+        fx.dir.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            source.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
+    let project = fx.ws().join("projects/app");
+    client
+        .git(GitOp::Clone {
+            url: bare.display().to_string(),
+            path: project.display().to_string(),
+            branch: None,
+        })
+        .await
+        .unwrap();
+    // A branch that someone pushes to the origin after the clone.
+    git(&source, &["checkout", "-q", "-b", "release"]);
+    std::fs::write(source.join("r.txt"), "r\n").unwrap();
+    git(&source, &["add", "."]);
+    git(&source, &["commit", "-q", "-m", "release"]);
+    git(&source, &["push", "-q", bare.to_str().unwrap(), "release"]);
+
+    let op = |branch: &str| GitOp::Checkout {
+        repo_path: project.display().to_string(),
+        branch: branch.to_owned(),
+    };
+    let r = client.git(op("release")).await.unwrap();
+    assert!(
+        matches!(r, GitResult::Checkout { ref commit } if commit.len() == 40),
+        "{r:?}"
+    );
+    assert!(project.join("r.txt").exists());
+    // A repeated call is safe. A changed tracked file blocks a change of the branch.
+    client.git(op("release")).await.unwrap();
+    std::fs::write(project.join("a.txt"), "dirty\n").unwrap();
+    let r = client.git(op("main")).await;
+    assert!(
+        matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "dirty_tree"),
+        "{r:?}"
+    );
+    git(&project, &["checkout", "--", "a.txt"]);
+    client.git(op("main")).await.unwrap();
+    assert!(!project.join("r.txt").exists());
+    let r = client.git(op("missing")).await;
+    assert!(
+        matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "branch_missing"),
+        "{r:?}"
+    );
+    let r = client
+        .git(GitOp::Checkout {
+            repo_path: "relative".into(),
+            branch: "main".into(),
+        })
+        .await;
+    assert!(matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "invalid_input"));
+    client.shutdown().await;
+    fx.finish().await;
+}

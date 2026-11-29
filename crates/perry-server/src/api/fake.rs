@@ -471,6 +471,9 @@ impl RunnerClient for FakeRunner {
             GitOp::InitialCommit { .. } => GitResult::InitialCommit {
                 created: !self.lock().initial_commit_exists,
             },
+            GitOp::Checkout { .. } => GitResult::Checkout {
+                commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            },
             GitOp::Status { .. } => GitResult::Status {
                 status: self.lock().git_status.clone().unwrap_or(
                     perry_protocol::runner::WorktreeStatus {

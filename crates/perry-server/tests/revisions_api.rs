@@ -450,3 +450,76 @@ async fn bump_scheduler_revision(h: &H, id: &str) {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_fixed_branch_edit_keeps_the_branch_valid() {
+    let h = harness().await;
+    let owner = h.user("owner", "o@x.test", false).await;
+    let ws = h.workspace(&owner, "w").await;
+    let r = h
+        .call(
+            &owner,
+            Method::POST,
+            &format!("/workspaces/{ws}/projects"),
+            &[],
+            Some(json!({"slug": "app", "name": "app"})),
+        )
+        .await;
+    let project = r.body["project"]["id"]
+        .as_str()
+        .or_else(|| r.body["id"].as_str())
+        .unwrap()
+        .to_owned();
+    let r = h
+        .call(
+            &owner,
+            Method::POST,
+            &format!("/workspaces/{ws}/schedules"),
+            &[],
+            Some(
+                json!({"name": "Nightly", "project_id": project, "cron": "0 3 * * *",
+                        "timezone": "UTC", "prompt": "Run", "worktree_mode": "fresh_worktree",
+                        "overlap": "skip", "catch_up": "skip"}),
+            ),
+        )
+        .await;
+    let id = r.body["id"].as_str().unwrap().to_owned();
+    let path = format!("/schedules/{id}");
+    let patch = |body: serde_json::Value| {
+        let (h, owner, path) = (&h, &owner, path.clone());
+        async move { h.call(owner, Method::PATCH, &path, &[], Some(body)).await }
+    };
+    // A new fixed_branch schedule needs a valid branch.
+    for bad in [
+        json!({"worktree_mode": "fixed_branch"}),
+        json!({"worktree_mode": "fixed_branch", "branch": "a..b"}),
+        json!({"worktree_mode": "fixed_branch", "branch": "has space"}),
+        json!({"worktree_mode": "fixed_branch", "branch": ""}),
+    ] {
+        let r = patch(bad.clone()).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}: {}", r.body);
+    }
+    let r = patch(json!({"worktree_mode": "fixed_branch", "branch": "release/1.0"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["branch"], "release/1.0");
+    // The branch cannot become empty or invalid while the mode stays fixed_branch.
+    for bad in [json!({"branch": null}), json!({"branch": "x.lock"})] {
+        let r = patch(bad.clone()).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}: {}", r.body);
+    }
+    // A tick-like scheduler write does not break a conditional edit.
+    bump_scheduler_revision(&h, &id).await;
+    let cur = h.get(&owner, &path).await.body["revision"].to_string();
+    let rev: &'static str = Box::leak(cur.into_boxed_str());
+    let r = h
+        .call(
+            &owner,
+            Method::PATCH,
+            &path,
+            &[("if-match", rev)],
+            Some(json!({"branch": "release/2.0"})),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["branch"], "release/2.0");
+}

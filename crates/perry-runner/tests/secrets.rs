@@ -225,3 +225,98 @@ fn a_failed_sync_does_not_claim_an_oauth_entry() {
     sync_config(root.clone(), vec![], keys(&[])).unwrap();
     assert!(auth(&root).get("openai").is_none());
 }
+
+fn git(dir: &Path, root: &Path, args: &[&str], stdin: Option<&str>) -> (bool, String, String) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new("git");
+    cmd.args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in perry_runner::daemon::secret_ops::git_env(root) {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.unwrap_or("").as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The environment of a session makes git find the credential through the store helper,
+/// and a push to a local bare repository works with that environment.
+#[test]
+fn git_with_the_session_environment_uses_the_credential_file() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("my ws's root");
+    let mut s = keys(&[]);
+    s.git_credentials.push(GitCredential {
+        host: "git.example.invalid".into(),
+        username: "bot".into(),
+        password: "s3cr3t-token".into(),
+    });
+    sync_config(root.clone(), vec![], s).unwrap();
+
+    let (ok, out, err) = git(
+        dir.path(),
+        &root,
+        &["credential", "fill"],
+        Some("protocol=https\nhost=git.example.invalid\n\n"),
+    );
+    assert!(ok, "{err}");
+    assert!(out.contains("username=bot"), "{out}");
+    assert!(out.contains("password=s3cr3t-token"), "{out}");
+    // The secret is only in the file. It is not in the helper setting.
+    let env_text: String = perry_runner::daemon::secret_ops::git_env(&root)
+        .iter()
+        .map(|(k, v)| format!("{k}={v}\n"))
+        .collect();
+    assert!(!env_text.contains("s3cr3t-token"));
+
+    // Push to a local bare repository.
+    let bare = dir.path().join("remote.git");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    assert!(
+        git(
+            dir.path(),
+            &root,
+            &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()],
+            None
+        )
+        .0
+    );
+    assert!(git(&work, &root, &["init", "-q", "-b", "main"], None).0);
+    std::fs::write(work.join("a.txt"), "a").unwrap();
+    assert!(git(&work, &root, &["add", "."], None).0);
+    assert!(git(&work, &root, &["commit", "-q", "-m", "one"], None).0);
+    assert!(
+        git(
+            &work,
+            &root,
+            &["remote", "add", "origin", bare.to_str().unwrap()],
+            None
+        )
+        .0
+    );
+    let (ok, out, err) = git(&work, &root, &["push", "origin", "main"], None);
+    assert!(ok, "{err}");
+    assert!(!out.contains("s3cr3t-token") && !err.contains("s3cr3t-token"));
+}

@@ -32,9 +32,18 @@ pub fn git_env(ws_root: &Path) -> [(&'static str, String); 3] {
         ("GIT_CONFIG_KEY_0", "credential.helper".to_owned()),
         (
             "GIT_CONFIG_VALUE_0",
-            format!("store --file={}", ws_root.join(GIT_CREDENTIALS).display()),
+            format!(
+                "store --file={}",
+                shell_quote(&ws_root.join(GIT_CREDENTIALS).display().to_string())
+            ),
         ),
     ]
+}
+
+/// Quote a text for `sh`. Git runs a credential helper through a shell, so a path with a space
+/// or a shell character must be quoted.
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// Check a provider name: 1 to 128 characters of `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`.

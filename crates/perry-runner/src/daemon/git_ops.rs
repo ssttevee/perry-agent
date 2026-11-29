@@ -50,6 +50,9 @@ fn git_error(e: perry_git::Error) -> OpError {
         perry_git::Error::BaseNotCommit { .. } => "base_not_commit",
         perry_git::Error::PathExists { .. } => "worktree_path_exists",
         perry_git::Error::BaseMissing { .. } => "base_missing",
+        perry_git::Error::BranchMissing { .. } => "branch_missing",
+        perry_git::Error::DirtyTree => "dirty_tree",
+        perry_git::Error::BranchInUse { .. } => "branch_in_use",
         _ => "git_failed",
     };
     // Log the kind only. The text can hold a URL.
@@ -173,6 +176,15 @@ pub async fn run(git: &Git, op: GitOp) -> Result<GitResult, OpError> {
             tracing::info!(path = %repo.display(), "git initial commit");
             let created = git.make_initial_commit(&repo).await.map_err(git_error)?;
             Ok(GitResult::InitialCommit { created })
+        }
+        GitOp::Checkout { repo_path, branch } => {
+            let repo = absolute(&repo_path, "repo_path")?;
+            tracing::info!(path = %repo.display(), %branch, "git checkout");
+            let commit = git
+                .checkout_branch(&repo, &branch)
+                .await
+                .map_err(git_error)?;
+            Ok(GitResult::Checkout { commit })
         }
         GitOp::Status {
             worktree_path,

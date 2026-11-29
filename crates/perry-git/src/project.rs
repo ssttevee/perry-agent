@@ -56,6 +56,87 @@ impl Git {
         }
     }
 
+    /// Check out `branch` in the checkout at `repo`. Return the commit at HEAD.
+    ///
+    /// - The function does nothing if the checkout is already on the branch.
+    /// - A local branch is used as it is. Perry does not reset it and does not pull.
+    /// - If only `origin` has the branch, the function fetches it and makes a local
+    ///   branch that tracks it. A failed fetch is not an error if `origin/<branch>` is
+    ///   already known.
+    /// - It fails with [`Error::DirtyTree`] if a tracked file has changes. Untracked files do
+    ///   not matter, because git never overwrites them silently.
+    /// - It fails with [`Error::BranchInUse`] if another worktree has the branch, and with
+    ///   [`Error::BranchMissing`] if the branch is nowhere.
+    ///
+    /// Perry never forces the checkout.
+    pub async fn checkout_branch(&self, repo: &Path, branch: &str) -> Result<String> {
+        crate::command::check_ref_arg(branch, "branch")?;
+        self.run(None, args!["check-ref-format", "--branch", branch])
+            .await
+            .map_err(|_| Error::InvalidInput(format!("bad branch name: {branch:?}")))?;
+
+        if self.current_branch(repo).await?.as_deref() != Some(branch) {
+            let status = self
+                .run(
+                    Some(repo),
+                    args!["status", "--porcelain", "--untracked-files=no"],
+                )
+                .await?;
+            if !status.iter().all(u8::is_ascii_whitespace) {
+                return Err(Error::DirtyTree);
+            }
+            let repo_canon = tokio::fs::canonicalize(repo).await.map_err(Error::Io)?;
+            for wt in self.list_worktrees(repo).await? {
+                let same = tokio::fs::canonicalize(&wt.path)
+                    .await
+                    .is_ok_and(|p| p == repo_canon);
+                if !same && wt.branch.as_deref() == Some(branch) {
+                    return Err(Error::BranchInUse {
+                        branch: branch.to_owned(),
+                        path: wt.path.display().to_string(),
+                    });
+                }
+            }
+            let local = format!("refs/heads/{branch}");
+            if self.resolve_commit(repo, &local).await?.is_some() {
+                self.run(Some(repo), args!["checkout", "-q", branch, "--"])
+                    .await?;
+            } else {
+                let remote = format!("refs/remotes/origin/{branch}");
+                let missing = || Error::BranchMissing {
+                    branch: branch.to_owned(),
+                };
+                let has_origin = self
+                    .output(Some(repo), args!["config", "--get", "remote.origin.url"])
+                    .await?
+                    .status
+                    .success();
+                if !has_origin {
+                    return Err(missing());
+                }
+                let refspec = format!("+refs/heads/{branch}:{remote}");
+                let fetched = self
+                    .run(Some(repo), args!["fetch", "-q", "origin", refspec])
+                    .await;
+                if self.resolve_commit(repo, &remote).await?.is_none() {
+                    return Err(match fetched {
+                        // Network and credential failures keep their message.
+                        Err(e @ Error::Command { .. }) if !is_missing_ref(&e) => e,
+                        _ => missing(),
+                    });
+                }
+                self.run(
+                    Some(repo),
+                    args!["checkout", "-q", "-b", branch, "--track", remote.as_str()],
+                )
+                .await?;
+            }
+        }
+        self.resolve_commit(repo, "HEAD")
+            .await?
+            .ok_or_else(|| Error::Parse("HEAD has no commit".to_owned()))
+    }
+
     /// Create a repository at `path` with one empty first commit.
     ///
     /// If HEAD already has a commit, the function adds none.
@@ -125,4 +206,9 @@ impl Git {
             }
         }
     }
+}
+
+/// True if a failed `git fetch` says that the remote has no such ref.
+fn is_missing_ref(e: &Error) -> bool {
+    matches!(e, Error::Command { stderr, .. } if stderr.contains("couldn't find remote ref"))
 }

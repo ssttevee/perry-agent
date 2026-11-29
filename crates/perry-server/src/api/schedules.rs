@@ -70,8 +70,30 @@ fn check_branch_rule(mode: db::WorktreeMode, branch: Option<&str>) -> ApiResult<
     }
     if let Some(branch) = branch {
         super::validate_ref("branch", branch)?;
+        if !is_branch_name(branch) {
+            return Err(ApiErr::bad_request("branch is not a valid git branch name"));
+        }
     }
     Ok(())
+}
+
+/// The rules of `git check-ref-format --branch`. The runner checks the name with git again at
+/// run time. This check lets a schedule edit fail at once, and not at the first run.
+fn is_branch_name(name: &str) -> bool {
+    let bad_char = |c: char| {
+        c.is_control() || c.is_whitespace() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+    };
+    !(name.is_empty()
+        || name == "@"
+        || name.starts_with(['-', '/'])
+        || name.ends_with(['/', '.'])
+        || name.contains("..")
+        || name.contains("//")
+        || name.contains("@{")
+        || name.chars().any(bad_char)
+        || name
+            .split('/')
+            .any(|part| part.starts_with('.') || part.ends_with(".lock")))
 }
 
 pub async fn list(
@@ -285,4 +307,22 @@ pub async fn run_now(
     Ok(Json(RunScheduleResponse {
         run: mapping::schedule_run(&run)?,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_branch_name;
+
+    #[test]
+    fn branch_names_follow_the_git_rules() {
+        for ok in ["main", "release/1.2", "feature/a-b_c", "v1.0", "a@b"] {
+            assert!(is_branch_name(ok), "{ok}");
+        }
+        for bad in [
+            "", "-x", "/a", "a/", "a..b", "a//b", "a b", "a~1", "a^", "a:b", "a?", "a*", "a[",
+            "a\\b", "a.", "@", "a@{1}", ".hidden", "x/.y", "x.lock", "x/y.lock", "a\tb",
+        ] {
+            assert!(!is_branch_name(bad), "{bad:?}");
+        }
+    }
 }

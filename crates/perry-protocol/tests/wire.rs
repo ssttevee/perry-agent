@@ -761,6 +761,19 @@ fn git_ops_and_results() {
         json!({"op": "initial_commit", "repo_path": "/r"}),
     );
     check(
+        GitOp::Checkout {
+            repo_path: "/r".into(),
+            branch: "release".into(),
+        },
+        json!({"op": "checkout", "repo_path": "/r", "branch": "release"}),
+    );
+    check(
+        GitResult::Checkout {
+            commit: "abc".into(),
+        },
+        json!({"op": "checkout", "commit": "abc"}),
+    );
+    check(
         GitResult::InitialCommit { created: true },
         json!({"op": "initial_commit", "created": true}),
     );
