@@ -13,8 +13,10 @@
 //!   the directory.
 //! - An unknown path that is not a file gets `index.html` if the request asks for `text/html`
 //!   (single page app routes). Other requests get a 404.
-//! - Cache: all files get `Cache-Control: no-cache`. The client may keep a copy but must ask
-//!   the server each time. The file names of the build are not hashed. The answer has
+//! - Cache: a file with a content-hashed name (`<name>.<12 hex digits>.<ext>`, see
+//!   `is_hashed_name`) gets `Cache-Control: public, max-age=31536000, immutable`, but only when
+//!   the answer is a success or a 304. All other answers get `Cache-Control: no-cache`: the
+//!   client may keep a copy but must ask the server each time. All file answers have
 //!   `Last-Modified`, so an unchanged file is a short 304. A `.br` or `.gz` file next to a file
 //!   is served when the client accepts that encoding.
 //! - The directory is trusted deployment content. The server follows symbolic links inside it.

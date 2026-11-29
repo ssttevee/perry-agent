@@ -46,7 +46,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-026](WI-026-desktop-gui-fixes.md) | Desktop GUI fixes from the agent GUI checks | 6 | 022, 023 | done |
 | [WI-027](WI-027-worktree-empty-repo.md) | Worktree sessions in an empty repository | 6 | 011, 016 | done |
 | [WI-028](WI-028-project-first-commit-repair.md) | Repair projects without a first commit | 7 | 027 | todo |
-| [WI-029](WI-029-web-polish.md) | Web polish from the WI-017 follow-ups | 7 | 017 | todo |
+| [WI-029](WI-029-web-polish.md) | Web polish from the WI-017 follow-ups | 7 | 017 | done |
 
 ## Backlog (not yet in a wave)
 
