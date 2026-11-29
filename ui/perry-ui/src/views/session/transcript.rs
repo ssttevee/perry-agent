@@ -216,7 +216,7 @@ impl SessionPane {
                                 .font_family(CODE_FONT)
                                 .text_size(px(11.))
                                 .text_color(t.muted)
-                                .child(lang.clone().unwrap_or_default())
+                                .child(code_header_label(lang.as_deref()))
                                 .child(copy),
                         )
                         .child(
@@ -624,7 +624,7 @@ impl SessionPane {
                     .cursor_pointer()
                     .text_size(px(12.))
                     .text_color(t.muted)
-                    .child(icon("clock", t.muted))
+                    .child(icon("brain", t.muted))
                     .child("Thinking")
                     .child(chevron(open, t.muted))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, ix, cx))),
@@ -778,5 +778,22 @@ fn tool_icon(name: &str) -> &'static str {
         "grep" => "search",
         "delegate" => "bot",
         _ => "settings",
+    }
+}
+
+/// The label in the header of a code block: the language, or "text" for a fence without one.
+pub(crate) fn code_header_label(lang: Option<&str>) -> String {
+    lang.filter(|l| !l.is_empty()).unwrap_or("text").to_owned()
+}
+
+#[cfg(test)]
+mod code_header_tests {
+    use super::code_header_label;
+
+    #[test]
+    fn the_header_has_the_language_or_text() {
+        assert_eq!(code_header_label(Some("rust")), "rust");
+        assert_eq!(code_header_label(None), "text");
+        assert_eq!(code_header_label(Some("")), "text");
     }
 }
