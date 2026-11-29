@@ -464,3 +464,33 @@ async fn each_mode_keeps_its_own_selection_and_a_closed_tab_drops_its_state(
     });
     env.store.shutdown();
 }
+
+#[gpui::test]
+async fn the_tab_close_x_lies_over_the_icon_inside_the_tab_and_closes_it(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    env.app.update(cx, |app, cx| {
+        app.panel_open_tab_for_test(PanelTab::File("src/main.rs".to_owned()), cx)
+    });
+    draw(cx);
+    let tab = cx.debug_bounds("panel-tab-1").expect("the second tab");
+    // Before the hover, the close button is in the slot at the left of the tab.
+    let close = cx.debug_bounds("panel-tab-close-1").expect("the x slot");
+    assert!(tab.contains(&close.origin) && tab.contains(&close.bottom_right()));
+    // The hover over the tab must not break the layout. The "x" stays inside the tab.
+    cx.simulate_mouse_move(tab.center(), None, Modifiers::none());
+    draw(cx);
+    let tab2 = cx.debug_bounds("panel-tab-1").unwrap();
+    let close2 = cx.debug_bounds("panel-tab-close-1").unwrap();
+    assert_eq!(tab, tab2);
+    assert_eq!(close, close2);
+    assert!(tab2.contains(&close2.origin) && tab2.contains(&close2.bottom_right()));
+    // A click on the "x" closes that tab and does not activate it first.
+    click(cx, "panel-tab-close-1");
+    let tabs = env
+        .app
+        .read_with(cx, |app, _| app.panel().session(env.key).cloned())
+        .unwrap();
+    assert_eq!(tabs.tabs, [PanelTab::Files]);
+    env.store.shutdown();
+}

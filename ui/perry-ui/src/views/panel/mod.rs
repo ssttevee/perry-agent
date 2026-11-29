@@ -289,6 +289,7 @@ impl PerryApp {
             let (open_tab, close_tab) = (tab.clone(), tab.clone());
             row = row.child(
                 div()
+                    .debug_selector(move || format!("panel-tab-{i}"))
                     .id(("panel-tab", i))
                     .group(group.clone())
                     .flex_none()
@@ -313,25 +314,32 @@ impl PerryApp {
                         cx.notify();
                     }))
                     .child(
-                        // The kind icon and the close "x" share one 16 px slot. The "x" shows
-                        // on hover.
+                        // The kind icon and the close "x" share one 16 px slot. The "x" lies
+                        // over the icon and shows on hover. A hover must not change `display`
+                        // (see the note in `sidebar/mailbox.rs`), so both stay in the layout.
                         div()
                             .id(("panel-tab-slot", i))
+                            .relative()
                             .size(px(16.))
                             .flex_none()
                             .child(
                                 div()
-                                    .group_hover(group.clone(), |s| s.hidden())
+                                    .group_hover(group.clone(), |s| s.invisible())
                                     .child(icon(kind_icon, t.secondary)),
                             )
                             .child(
                                 div()
+                                    .debug_selector(move || format!("panel-tab-close-{i}"))
                                     .id(("panel-tab-close", i))
-                                    .hidden()
-                                    .group_hover(group, |s| s.flex())
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size(px(16.))
+                                    .invisible()
+                                    .group_hover(group, |s| s.visible())
                                     .rounded_sm()
                                     .cursor_pointer()
-                                    .hover(|d| d.bg(t.active))
+                                    .hover(|d| d.bg(t.border))
                                     .child(icon("x", t.secondary))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
