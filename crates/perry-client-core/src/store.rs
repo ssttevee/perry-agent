@@ -15,10 +15,11 @@ use crate::session::{SessionView, SyncStatus};
 use crate::settings::{ConfigTarget, SyncState, Synced};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use perry_protocol::rest::{
-    AddMemberRequest, ChangesResponse, CreateProjectRequest, CreateScheduleRequest,
-    CreateSessionRequest, CreateSessionResponse, FileContent, FileDiff, FilesResponse, ImageInput,
-    ModelsResponse, PromptRequest, PutSessionMarks, SetModelRequest, UiResponse, UiResponseRequest,
-    UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
+    AddMemberRequest, ChangesResponse, CreateChatRequest, CreateProjectRequest,
+    CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse, FileContent, FileDiff,
+    FilesResponse, ImageInput, ModelsResponse, PromptRequest, PutSessionMarks, SetModelRequest,
+    UiResponse, UiResponseRequest, UpdateMemberRequest, UpdateProjectRequest,
+    UpdateScheduleRequest, UpdateSessionRequest,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, PromptBehavior, Role, Schedule, ScheduleId,
@@ -962,6 +963,19 @@ impl ClientStore {
     ) -> Result<CreateSessionResponse> {
         let api = self.inner.require_api(server)?;
         let response = api.create_session(project, &request).await?;
+        self.inner.upsert_session(server, response.session.clone());
+        Ok(response)
+    }
+
+    /// Create a chat: a session without a project. Same rules as [`Store::create_session`].
+    pub async fn create_chat(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        request: CreateChatRequest,
+    ) -> Result<CreateSessionResponse> {
+        let api = self.inner.require_api(server)?;
+        let response = api.create_chat(workspace, &request).await?;
         self.inner.upsert_session(server, response.session.clone());
         Ok(response)
     }

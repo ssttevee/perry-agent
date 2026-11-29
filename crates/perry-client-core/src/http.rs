@@ -3,13 +3,13 @@
 use crate::error::{Error, Result};
 use crate::settings::{ConfigTarget, SyncState, Synced, encode_path};
 use perry_protocol::rest::{
-    AddMemberRequest, ApiError, ChangesResponse, CreateProjectRequest, CreateScheduleRequest,
-    CreateSessionRequest, CreateSessionResponse, CreateTerminalRequest, Empty, EntriesQuery,
-    EntriesResponse, FileContent, FileDiff, FilePathQuery, FilesQuery, FilesResponse,
-    InitialCommitResponse, List, MeResponse, ModelsResponse, PromptRequest, PutConfigFileRequest,
-    PutSecretRequest, PutSessionMarks, RunScheduleResponse, SessionPromptItem, SetModelRequest,
-    UiResponseRequest, UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest,
-    UpdateSessionRequest, VersionResponse,
+    AddMemberRequest, ApiError, ChangesResponse, CreateChatRequest, CreateProjectRequest,
+    CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse, CreateTerminalRequest,
+    Empty, EntriesQuery, EntriesResponse, FileContent, FileDiff, FilePathQuery, FilesQuery,
+    FilesResponse, InitialCommitResponse, List, MeResponse, ModelsResponse, PromptRequest,
+    PutConfigFileRequest, PutSecretRequest, PutSessionMarks, RunScheduleResponse,
+    SessionPromptItem, SetModelRequest, UiResponseRequest, UpdateMemberRequest,
+    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest, VersionResponse,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, Schedule, ScheduleId, ScheduleRun, SecretInfo, Session,
@@ -196,6 +196,16 @@ impl Api {
         request: &CreateSessionRequest,
     ) -> Result<CreateSessionResponse> {
         self.post(&format!("/projects/{project}/sessions"), request)
+            .await
+    }
+
+    /// Make a chat: a session without a project (`POST /workspaces/{ws}/sessions`).
+    pub async fn create_chat(
+        &self,
+        workspace: WorkspaceId,
+        request: &CreateChatRequest,
+    ) -> Result<CreateSessionResponse> {
+        self.post(&format!("/workspaces/{workspace}/sessions"), request)
             .await
     }
 

@@ -12,7 +12,8 @@ use perry_client_core::Backoff;
 use perry_client_core::{ClientStore, MemoryCache, MemoryCredentials, Options, ServerId};
 use perry_protocol::client_ws::{ClientMsg, ResyncStatus, ServerMsg};
 use perry_protocol::rest::{
-    CreateSessionRequest, PromptRequest, SetModelRequest, UiResponseRequest, UpdateSessionRequest,
+    CreateChatRequest, CreateSessionRequest, PromptRequest, SetModelRequest, UiResponseRequest,
+    UpdateSessionRequest,
 };
 use perry_protocol::{Session, SessionId};
 use serde_json::{Value, json};
@@ -87,6 +88,7 @@ struct FakeState {
     prompts: Vec<(String, PromptRequest)>,
     ui_responses: Vec<(String, UiResponseRequest)>,
     created: Vec<(String, CreateSessionRequest)>,
+    chats: Vec<(String, CreateChatRequest)>,
     aborts: Vec<String>,
     models: Vec<(String, SetModelRequest)>,
     updates: Vec<(String, UpdateSessionRequest)>,
@@ -173,7 +175,10 @@ impl Fake {
             )
             .route("/api/v1/workspaces", get(workspaces))
             .route("/api/v1/workspaces/{ws}/projects", get(projects))
-            .route("/api/v1/workspaces/{ws}/sessions", get(sessions))
+            .route(
+                "/api/v1/workspaces/{ws}/sessions",
+                get(sessions).post(create_chat),
+            )
             .route("/api/v1/workspaces/{ws}/session-marks", get(session_marks))
             .route("/api/v1/sessions/{s}/marks", axum::routing::put(put_marks))
             .route("/api/v1/sessions/{s}/delegates", get(delegates))
@@ -395,6 +400,11 @@ impl Fake {
     pub fn created(&self) -> Vec<(String, CreateSessionRequest)> {
         self.with(|s| s.created.clone())
     }
+
+    /// The chats made through `POST /workspaces/{ws}/sessions`, with the workspace.
+    pub fn chats(&self) -> Vec<(String, CreateChatRequest)> {
+        self.with(|s| s.chats.clone())
+    }
 }
 
 async fn workspaces(State(sh): St, h: HeaderMap) -> Response {
@@ -536,6 +546,24 @@ async fn create_session(
     if let Some(gate) = gate {
         gate.notified().await;
     }
+    axum::Json(session).into_response()
+}
+
+async fn create_chat(
+    State(sh): St,
+    h: HeaderMap,
+    Path(ws): Path<String>,
+    axum::Json(req): axum::Json<CreateChatRequest>,
+) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let n = 6000 + st.chats.len() as u64;
+    let mut session = session_json(n, 0, 0, "idle", "2026-06-01T00:00:00Z");
+    session["workspace_id"] = Value::String(ws.clone());
+    session["project_id"] = Value::Null;
+    session["cwd"] = json!("/ws/chats/s-1");
+    st.chats.push((ws, req));
+    st.sessions.push(session.clone());
     axum::Json(session).into_response()
 }
 
