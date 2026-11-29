@@ -48,6 +48,7 @@ mod workspaces;
 mod ws;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 
 pub use error::{ApiErr, ApiResult};
@@ -81,6 +82,9 @@ pub(crate) fn validate_ref(field: &str, value: &str) -> Result<(), Err_> {
     }
     Ok(())
 }
+
+/// The largest body of `POST /sessions/{s}/prompt`, in bytes. It has room for the images.
+pub const PROMPT_BODY_LIMIT: usize = 32 * 1024 * 1024;
 
 /// The router of all REST paths and the WebSocket, under `/api/v1`.
 pub fn router(state: AppState) -> Router {
@@ -162,7 +166,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/sessions/{s}/prompts", get(prompts::list))
         .route("/sessions/{s}/entries", get(sessions::entries))
-        .route("/sessions/{s}/prompt", post(sessions::prompt))
+        .route(
+            "/sessions/{s}/prompt",
+            // Four images of 5 MB are about 27 MB as base64 (WI-062). The default is 2 MB.
+            post(sessions::prompt).layer(DefaultBodyLimit::max(PROMPT_BODY_LIMIT)),
+        )
         .route("/sessions/{s}/abort", post(sessions::abort))
         .route("/sessions/{s}/model", post(sessions::set_model))
         .route("/sessions/{s}/ui-response", post(sessions::ui_response))
