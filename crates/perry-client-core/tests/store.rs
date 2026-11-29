@@ -627,6 +627,27 @@ async fn commands_reach_the_server() {
             .any(|s| s.id == session.session.id)
     );
 
+    // A chat has no project. It goes into the list.
+    let chat = store
+        .create_chat(
+            server,
+            id(1).parse().unwrap(),
+            perry_protocol::rest::CreateChatRequest {
+                prompt: Some("hi".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(chat.session.project_id, None);
+    assert_eq!(fake.chats()[0].0, id(1));
+    assert!(
+        store
+            .server_sessions(server)
+            .iter()
+            .any(|s| s.id == chat.session.id && s.project_id.is_none())
+    );
+
     // The first commit repair returns the `created` flag of the server.
     assert!(
         store

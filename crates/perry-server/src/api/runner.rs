@@ -248,6 +248,18 @@ pub trait RunnerClient: Send + Sync + 'static {
         ))
     }
 
+    /// Make or remove the directory of a chat (WI-046). Both are idempotent. The default body
+    /// fails, so an adapter without this method still builds.
+    async fn chat_dir(
+        &self,
+        _workspace: WorkspaceId,
+        _op: perry_protocol::runner::ChatDirOp,
+    ) -> Result<(), RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot make chat directories".to_owned(),
+        ))
+    }
+
     /// List the models of pi in `cwd` with the thinking levels of each model (design-v3
     /// section 3). The runner uses a short pi process, never a live session. The default body
     /// fails, so an adapter without this method still builds.

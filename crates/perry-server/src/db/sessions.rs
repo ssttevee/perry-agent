@@ -12,16 +12,39 @@ use super::models::{
 use super::{Db, new_id, now};
 
 impl Db {
-    /// Create a session. The workspace comes from the project.
+    /// Create a session. With a project, the workspace must be the one of the project. A
+    /// chat (no project) has no worktree.
     /// The worktree and the schedule run must exist. The worktree must belong to the project.
     pub async fn create_session(&self, new: NewSession) -> Result<Session> {
         let mut tx = self.pool.begin().await?;
-        let workspace_id: String =
-            sqlx::query_scalar("SELECT workspace_id FROM projects WHERE id = ?")
-                .bind(&new.project_id)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or(DbError::NotFound)?;
+        let workspace_id = new.workspace_id.clone();
+        match &new.project_id {
+            Some(project_id) => {
+                let project_ws: String =
+                    sqlx::query_scalar("SELECT workspace_id FROM projects WHERE id = ?")
+                        .bind(project_id)
+                        .fetch_optional(&mut *tx)
+                        .await?
+                        .ok_or(DbError::NotFound)?;
+                if project_ws != workspace_id {
+                    return Err(DbError::Conflict(
+                        "the project belongs to another workspace".into(),
+                    ));
+                }
+            }
+            None => {
+                let ws: Option<i64> = sqlx::query_scalar("SELECT 1 FROM workspaces WHERE id = ?")
+                    .bind(&workspace_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                if ws.is_none() {
+                    return Err(DbError::NotFound);
+                }
+                if new.worktree_id.is_some() {
+                    return Err(DbError::Conflict("a chat has no worktree".into()));
+                }
+            }
+        }
         if let Some(worktree_id) = &new.worktree_id {
             let ok: Option<i64> =
                 sqlx::query_scalar("SELECT 1 FROM worktrees WHERE id = ? AND project_id = ?")
@@ -36,7 +59,7 @@ impl Db {
             }
         }
         if let Some(run_id) = &new.schedule_run_id {
-            check_run_matches(&mut tx, run_id, &workspace_id, Some(&new.project_id)).await?;
+            check_run_matches(&mut tx, run_id, &workspace_id, new.project_id.as_deref()).await?;
         }
         let now = now();
         let session = sqlx::query_as(
@@ -293,14 +316,14 @@ impl Db {
         run_id: Option<&str>,
     ) -> Result<Session> {
         let mut tx = self.pool.begin().await?;
-        let (workspace_id, project_id): (String, String) =
+        let (workspace_id, project_id): (String, Option<String>) =
             sqlx::query_as("SELECT workspace_id, project_id FROM sessions WHERE id = ?")
                 .bind(session_id)
                 .fetch_optional(&mut *tx)
                 .await?
                 .ok_or(DbError::NotFound)?;
         if let Some(run_id) = run_id {
-            check_run_matches(&mut tx, run_id, &workspace_id, Some(&project_id)).await?;
+            check_run_matches(&mut tx, run_id, &workspace_id, project_id.as_deref()).await?;
         }
         let session = sqlx::query_as(
             "UPDATE sessions SET rev = rev + 1, schedule_run_id = ? WHERE id = ? RETURNING *",

@@ -438,6 +438,11 @@ impl PerryApp {
         cx: &mut Context<Self>,
     ) {
         self.sidebar_open = false;
+        // The ID `chats_id()` is the target "No project (chat)".
+        let chat_server = project
+            .filter(|(_, p)| *p == crate::model::mailbox::chats_id())
+            .map(|(server, _)| server);
+        let project = project.filter(|(_, p)| *p != crate::model::mailbox::chats_id());
         // A draft that is open stays (the user keeps the text). A project that the caller
         // gives replaces the choice of the draft.
         if let Some((pane, _)) = &self.draft_pane
@@ -449,6 +454,9 @@ impl PerryApp {
                 pane.update(cx, |p, cx| p.set_project(project, cx));
             } else if let Some(ws) = self.current_workspace() {
                 pane.update(cx, |p, cx| p.set_workspace((ws.server, ws.workspace), cx));
+                if chat_server.is_some() {
+                    pane.update(cx, |p, cx| p.set_chat(cx));
+                }
             }
             pane.update(cx, |p, cx| p.focus(window, cx));
             cx.notify();
@@ -457,10 +465,16 @@ impl PerryApp {
         self.focus_root(window, cx);
         self.back = None;
         // The draft starts with the project of the session that is open, if the caller gives none.
+        let mut chat = chat_server.is_some();
         let project = project.or_else(|| {
+            if chat {
+                return None;
+            }
             let key = self.selected?;
             let session = self.model.read(cx).snapshot.session(key)?;
-            Some((key.server, session.project_id))
+            // An open chat starts a chat.
+            chat = session.project_id.is_none();
+            Some((key.server, session.project_id?))
         });
         // Dropping the old panes closes their sessions.
         self.settings = None;
@@ -473,6 +487,9 @@ impl PerryApp {
             && let Some(ws) = self.current_workspace()
         {
             pane.update(cx, |p, cx| p.set_workspace((ws.server, ws.workspace), cx));
+        }
+        if chat {
+            pane.update(cx, |p, cx| p.set_chat(cx));
         }
         let sub =
             cx.subscribe_in(
@@ -821,7 +838,9 @@ impl PerryApp {
                     let snap = &self.model.read(cx).snapshot;
                     let session = snap.any_session(key);
                     let title = session.map_or_else(|| "Session".to_owned(), session_title);
-                    let project = snap.locate(key).map(|(_, p)| p.name.clone());
+                    let project = snap
+                        .locate(key)
+                        .map(|(_, p)| p.map_or_else(|| "Chat".to_owned(), |p| p.name.clone()));
                     let branch = session
                         .and_then(|s| s.worktree.as_ref())
                         .map(|w| w.branch.clone());

@@ -355,7 +355,8 @@ async fn a_scheduled_parent_can_have_delegates() {
     let project = h.db.get_project(&h.project).await.unwrap().unwrap();
     let row =
         h.db.create_session(NewSession {
-            project_id: project.id.clone(),
+            workspace_id: project.workspace_id.clone(),
+            project_id: Some(project.id.clone()),
             title: None,
             cwd: project.path.clone(),
             worktree_id: None,

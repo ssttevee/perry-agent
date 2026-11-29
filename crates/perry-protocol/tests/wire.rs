@@ -93,7 +93,7 @@ fn test_session() -> Session {
     Session {
         id: session(),
         workspace_id: ws(),
-        project_id: project(),
+        project_id: Some(project()),
         pi_session_id: Some("pi-1".into()),
         title: Some("Fix bug".into()),
         cwd: "/ws/worktrees/app/fix".into(),
@@ -1455,5 +1455,59 @@ fn models_messages() {
             default: None,
         },
         json!({"items": []}),
+    );
+}
+
+#[test]
+fn chat_session_has_no_project() {
+    let mut value = test_session();
+    value.project_id = None;
+    value.worktree = None;
+    value.cwd = "/ws/chats/s-1".into();
+    let json = serde_json::to_value(&value).unwrap();
+    assert_eq!(json["project_id"], Value::Null);
+    let parsed: Session = serde_json::from_value(json).unwrap();
+    assert_eq!(parsed, value);
+    // A value without the field is a chat too.
+    let mut fixture = test_session_json();
+    fixture.as_object_mut().unwrap().remove("project_id");
+    let parsed: Session = serde_json::from_value(fixture).unwrap();
+    assert_eq!(parsed.project_id, None);
+}
+
+#[test]
+fn create_chat_request_leaves_out_empty_fields() {
+    check(CreateChatRequest::default(), json!({}));
+    check(
+        CreateChatRequest {
+            title: Some("t".into()),
+            prompt: Some("hi".into()),
+            client_request_id: Some("c".into()),
+            ..Default::default()
+        },
+        json!({"title": "t", "prompt": "hi", "client_request_id": "c"}),
+    );
+}
+
+#[test]
+fn chat_dir_messages() {
+    use perry_protocol::runner::ChatDirOp;
+    check(
+        ServerToRunner::ChatDir {
+            id: RequestId(7),
+            op: ChatDirOp::Create {
+                slug: "s-1".to_owned(),
+            },
+        },
+        json!({"type": "chat_dir", "id": 7, "op": {"op": "create", "slug": "s-1"}}),
+    );
+    check(
+        ServerToRunner::ChatDir {
+            id: RequestId(8),
+            op: ChatDirOp::Remove {
+                slug: "s-1".to_owned(),
+            },
+        },
+        json!({"type": "chat_dir", "id": 8, "op": {"op": "remove", "slug": "s-1"}}),
     );
 }

@@ -239,7 +239,25 @@ pub struct CreateSessionRequest {
     pub client_request_id: Option<String>,
 }
 
-/// Response of `POST /projects/{p}/sessions`: the session and the error of the first step.
+/// Body of `POST /workspaces/{ws}/sessions`: a chat (a session without a project).
+///
+/// The fields have the rules of [`CreateSessionRequest`]. A chat has no mode and no base branch:
+/// the runner makes an empty directory `/ws/chats/<slug>/` and pi runs there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateChatRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
+}
+
+/// Response of `POST /projects/{p}/sessions` and `POST /workspaces/{ws}/sessions`: the session and the error of the first step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CreateSessionResponse {
     #[serde(flatten)]

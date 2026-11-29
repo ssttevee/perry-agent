@@ -83,6 +83,8 @@ pub enum ServerToRunner {
     },
     /// Run a git operation. Response: `git_result`.
     Git { id: RequestId, op: GitOp },
+    /// Make or remove the directory of a chat (WI-046). Response: `ack`.
+    ChatDir { id: RequestId, op: ChatDirOp },
     /// Read the file system of a session `cwd` (design-v2 section 8.2). Response: `fs_result`.
     ///
     /// `cwd` is the working directory of the session. The runner needs no pi process.
@@ -343,6 +345,20 @@ pub enum RunnerRequest {
 pub enum RunnerResponse {
     DelegateCreated { session_id: SessionId },
     Error { code: String, message: String },
+}
+
+/// An operation on a chat directory `<ws_root>/chats/<slug>/`. Both operations are idempotent.
+///
+/// A `slug` has 1 to 64 characters of `a-z`, `0-9` and `-`, and starts with a letter or a
+/// digit. The runner rejects any other value with the code `invalid_slug`: a slug never
+/// contains a path separator or a dot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ChatDirOp {
+    /// Make the empty directory (and `<ws_root>/chats/` when it is missing).
+    Create { slug: String },
+    /// Remove the directory and all that it holds. A missing directory is a success.
+    Remove { slug: String },
 }
 
 /// A git operation for the runner. The `op` field selects the operation.

@@ -175,7 +175,8 @@ pub struct NewWorktree {
 pub struct Session {
     pub id: String,
     pub workspace_id: String,
-    pub project_id: String,
+    /// `None` for a chat (a session without a project).
+    pub project_id: Option<String>,
     pub pi_session_id: Option<String>,
     pub pi_session_file: Option<String>,
     pub title: Option<String>,
@@ -230,7 +231,11 @@ pub struct NewDelegateSession {
 /// Input to create a session.
 #[derive(Debug, Clone)]
 pub struct NewSession {
-    pub project_id: String,
+    /// The workspace of the session. A session with a project takes it from the project, and
+    /// the value must match. A chat (`project_id: None`) needs it.
+    pub workspace_id: String,
+    /// `None` makes a chat. A chat has no worktree.
+    pub project_id: Option<String>,
     pub title: Option<String>,
     pub cwd: String,
     pub worktree_id: Option<String>,

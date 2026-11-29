@@ -84,12 +84,13 @@ api_tokens(id, user_id, kind[web_session|desktop|cli], token_hash, name, created
 workspaces(id, slug, name, owner_id, runner_state, runner_container_id, runner_image, created_at, archived_at)
 workspace_members(workspace_id, user_id, role[owner|editor|viewer], added_by, added_at)
 projects(id, workspace_id, slug, name, git_url, default_branch, path, created_at, archived_at)
-sessions(id, workspace_id, project_id, pi_session_id, pi_session_file, title, cwd,
+sessions(id, workspace_id, project_id NULL, pi_session_id, pi_session_file, title, cwd,
          worktree_id NULL, model, status[idle|running|waiting_ui|error|stopped],
          trigger[manual|schedule|delegate], schedule_run_id NULL, created_by, created_at,
          last_activity_at, archived_at, cost_usd, tokens_in, tokens_out,
          activity_rev, last_prompt_at NULL, last_run_ended_at NULL,
          parent_session_id NULL, delegate_key NULL UNIQUE, rev)
+         -- project_id is NULL for a chat (a session without a project, section 11).
 session_marks(user_id, session_id, settled_rev NULL, settled_at NULL, unsettled_at NULL,
               seen_rev NULL, version)              -- per user; cascade on delete
 worktrees(id, project_id, path, branch, base_branch, created_at, removed_at, base_commit NULL)
@@ -146,7 +147,7 @@ Config `auth.mode = "dev"` turns off OIDC. In dev mode, a request header `X-Perr
 | Action | owner | editor | viewer | instance admin |
 |---|---|---|---|---|
 | See the workspace, its projects and sessions | yes | yes | yes | yes |
-| Create sessions, send prompts, answer UI requests | yes | yes | no | yes |
+| Create sessions and chats, send prompts, answer UI requests | yes | yes | no | yes |
 | Manage projects, schedules, workspace config | yes | yes | no | yes |
 | Manage members, secrets, delete the workspace | yes | no | no | yes |
 | Edit the global config, create workspaces for others | no | no | no | yes |
@@ -182,6 +183,7 @@ Any user can create a workspace. The creator becomes its owner.
 /ws/.config/workspace/                 copy of the workspace layer files
 /ws/projects/<project>/                main checkout of each project
 /ws/worktrees/<project>/<slug>/        session worktrees
+/ws/chats/<slug>/                      one empty directory for each chat (not a git repository)
 /ws/sessions/                          pi session JSONL files (--session-dir)
 ```
 
@@ -308,6 +310,10 @@ Verified with pi 1.7.0 (WI-005):
   - `worktree`: the runner runs `git worktree add -b perry/<slug> /ws/worktrees/<project>/<slug> <base>`. The session runs in the worktree.
 - If the base branch has no commit (for example a clone of an empty remote), the worktree request fails with `409 base_not_commit`.
 - A project can have no commit (an old `git init` project, or a clone of an empty remote). To repair it, the client calls `POST /projects/{p}/initial-commit`. The runner makes the same empty first commit as init, and only if HEAD has no commit. The answer is `{created}`: `false` means the project already had a commit. The draft session offers this call after a `base_not_commit` error.
+- A chat is a session without a project (`project_id` is null). `POST /workspaces/{ws}/sessions` makes it (`UseSessions` right, same idempotency and `prompt_error` rules as the project create). The server makes a slug, asks the runner for the empty directory `/ws/chats/<slug>/` (runner request `chat_dir`, operation `create`), stores it as `cwd` and starts pi there. The directory is not a git repository, and a chat has no worktree and no schedule.
+  - Rights come from `sessions.workspace_id`: every session endpoint finds the workspace through the session row, never through a project. The Files API and the terminals use the `cwd`. `GET /sessions/{s}/changes` answers `409 not_a_repository` and `worktree-status` answers `null` for a chat; the UI shows only "All files".
+  - Archive keeps the directory (a restore needs it, and it is small). Delete of an archived chat first removes its delegates in the runner (they share the directory), then the directory (`chat_dir` `remove`, by slug), then the rows. If the directory cannot go, the row stays and a second delete tries again. Delete of a delegate never removes the directory.
+  - If the start of pi fails, the server removes the row and the directory.
 - Pi stores the cwd in the session and never changes it. So one worktree belongs to one session.
 - To archive a session, the client calls the API. The runner removes the worktree. It keeps the branch if the branch has commits that are not merged into the base branch. It deletes the branch if the base branch has all its commits.
 - At create time the runner resolves the base once and makes the branch at that commit (`git worktree add -b <branch> <path> <commit>`). The server stores the commit in `worktrees.base_commit`.
@@ -355,6 +361,7 @@ Verified with pi 1.7.0 (WI-005):
 - Sidebar tree: Server → Workspace → Project → Session.
 - A merged "Active" view and a merged "Recent" view across all servers.
 - Session view: message stream with tool calls, a prompt box with prompt, steer and follow-up, model and thinking controls, extension UI dialogs, and worktree status.
+- Chats: the draft project list starts with "No project (chat)" (the draft then has no mode and no base branch). The sidebar card of a chat has a chat icon and the text "Chat" in place of the project initial and name. The project filter has a "Chats" row (the stored filter holds a reserved project ID, `chats_id()`, for it). The Files tab of a chat shows only "All files".
 - Workspace settings: members, projects, schedules, config layer files, secrets.
 - Instance admin: global config layer, users.
 - Use GPUI alone, with Perry's own small widgets (WI-008 decision). Do not use `gpui-kit`: it uses its own `gpui-pre` snapshot, so it cannot share one Zed revision with the web build.
@@ -403,6 +410,7 @@ POST  /projects/{p}/initial-commit     (editor or owner) -> {created}
 
 GET   /workspaces/{ws}/sessions?project=&status=&trigger=&archived=&parent=&include_delegates=
 POST  /projects/{p}/sessions           {mode, base_branch?, title?, model?, prompt?, thinking?, client_request_id?} → Session + prompt_error? (201; 200 for a repeated client_request_id)
+POST  /workspaces/{ws}/sessions        {title?, model?, prompt?, thinking?, client_request_id?} → a chat: Session with project_id null + prompt_error? (201; 200 for a repeat)
 GET|PATCH|DELETE /sessions/{s}         PATCH {title?, archived?} → Session + restored_from? (branch|base_commit|base_tip|existing; set when a restore made the worktree again).
                                        Restore errors: 409 worktree_path_exists, 409 base_missing, the usual runner codes.
 GET   /sessions/{s}/delegates          the delegate sessions of a session, oldest first

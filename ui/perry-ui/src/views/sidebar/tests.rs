@@ -737,3 +737,64 @@ async fn a_server_is_removed_after_the_second_click_and_the_workspace_falls_back
     );
     assert_eq!(ids(&mailbox(&env, cx).active), ["10", "11", "12"]);
 }
+
+#[gpui::test]
+async fn a_chat_has_its_own_card_and_the_chats_row_of_the_filter(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let ws = ws_key(&env, 0);
+    let made = rt
+        .block_on(env.store.create_chat(
+            ws.server,
+            ws.workspace,
+            perry_protocol::rest::CreateChatRequest {
+                title: Some("Notes".into()),
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    let chat_id = made.session.id;
+    wait_for(cx, "the chat card", |cx| {
+        mailbox(&env, cx).active.iter().any(|r| r.key.id == chat_id)
+    });
+    let mb = mailbox(&env, cx);
+    let row = mb.active.iter().find(|r| r.key.id == chat_id).unwrap();
+    assert_eq!(row.project_id, None);
+    assert_eq!(row.project, "Chat");
+    assert_eq!(mb.active.len(), 4);
+
+    // The "Chats" row of the filter shows only chats.
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_popover(Popover::ProjectFilter, window, cx)
+    });
+    draw(cx);
+    wait_for(cx, "the chats row", |cx| {
+        cx.debug_bounds("filter-chats").is_some()
+    });
+    let bounds = cx.debug_bounds("filter-chats").unwrap();
+    cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    draw(cx);
+    let only = mailbox(&env, cx);
+    assert_eq!(ids(&only.active).len(), 1);
+    assert_eq!(only.active[0].key.id, chat_id);
+    let stored = cx.update(|_, cx| local_settings(cx).get::<ProjectFilterSetting>());
+    assert_eq!(stored.len(), 1);
+
+    // "New session" starts a chat while only the chats are in the filter.
+    env.app
+        .update_in(cx, |app, window, cx| app.new_draft(window, cx));
+    draw(cx);
+    wait_for(cx, "the chat draft", |cx| {
+        env.app.read_with(cx, |app, cx| {
+            app.draft_pane().is_some_and(|p| p.read(cx).is_chat())
+        })
+    });
+
+    // A project row selects that project and leaves the chats.
+    let projects = env.store.projects(env.servers[0]);
+    env.app
+        .update(cx, |app, cx| app.set_filter(vec![projects[1].id], cx));
+    draw(cx);
+    assert!(mailbox(&env, cx).active.iter().all(|r| r.key.id != chat_id));
+}

@@ -97,6 +97,7 @@ pub(super) struct SessionFiles {
 
 pub(crate) struct FilesPanel {
     pub(super) store: ClientStore,
+    model: Entity<StoreModel>,
     pub(super) sessions: HashMap<SessionKey, SessionFiles>,
     pub(super) focus: FocusHandle,
     _subscription: Subscription,
@@ -139,16 +140,27 @@ impl FilesPanel {
         });
         Self {
             store: model.read(cx).store.clone(),
+            model,
             sessions: HashMap::new(),
             focus: cx.focus_handle(),
             _subscription: subscription,
         }
     }
 
+    /// The session is a chat: it has no project, so it has no git changes.
+    fn is_chat(&self, key: SessionKey, cx: &App) -> bool {
+        self.model
+            .read(cx)
+            .snapshot
+            .session(key)
+            .is_some_and(|s| s.project_id.is_none())
+    }
+
     /// The state of a session. It is made on first use. The tool watch starts with the calls
     /// that are there now, so that old calls do not load the changes again.
     pub(super) fn session(&mut self, key: SessionKey, cx: &mut Context<Self>) -> &mut SessionFiles {
         if !self.sessions.contains_key(&key) {
+            let chat = self.is_chat(key, cx);
             let filter = cx.new(|cx| TextInput::single_line("Filter files", cx));
             let subscription = cx.subscribe(&filter, move |this, input, _: &Changed, cx| {
                 let text = input.read(cx).text().to_owned();
@@ -162,7 +174,11 @@ impl FilesPanel {
             self.sessions.insert(
                 key,
                 SessionFiles {
-                    mode: ListMode::Changes,
+                    mode: if chat {
+                        ListMode::AllFiles
+                    } else {
+                        ListMode::Changes
+                    },
                     changes: Loadable::default(),
                     tree: FileTree::default(),
                     rows: Vec::new(),
@@ -214,6 +230,10 @@ impl FilesPanel {
     }
 
     pub(super) fn load_changes(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        // A chat directory is not a git repository: there is nothing to list.
+        if self.is_chat(key, cx) {
+            return;
+        }
         let store = self.store.clone();
         let generation = self.session(key, cx).changes.begin();
         cx.spawn(async move |this, cx| {
@@ -413,7 +433,11 @@ impl FilesPanel {
 
     /// Load what the list in view needs, when nothing was requested yet.
     fn ensure_list(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        let chat = self.is_chat(key, cx);
         let s = self.session(key, cx);
+        if chat {
+            s.mode = ListMode::AllFiles;
+        }
         match s.mode {
             ListMode::Changes if s.changes.is_idle() => self.load_changes(key, cx),
             ListMode::AllFiles if s.tree.needs_root() => self.load_dir(key, "", cx),
@@ -424,6 +448,7 @@ impl FilesPanel {
     pub(crate) fn render_files(&mut self, key: SessionKey, cx: &mut Context<Self>) -> AnyElement {
         self.ensure_list(key, cx);
         let t = theme(cx).clone();
+        let chat = self.is_chat(key, cx);
         let s = self.session(key, cx);
         let mode = s.mode;
         let count = s.changes.value.as_ref().map_or(0, Vec::len);
@@ -455,16 +480,19 @@ impl FilesPanel {
             .flex_row()
             .items_center()
             .gap_1()
-            .child(segment(
-                "files-mode-changes",
-                if count > 0 {
-                    format!("Changes {count}")
-                } else {
-                    "Changes".to_owned()
-                },
-                mode == ListMode::Changes,
-                ListMode::Changes,
-            ))
+            // A chat has no changes view: the toggle shows only "All files".
+            .when(!chat, |d| {
+                d.child(segment(
+                    "files-mode-changes",
+                    if count > 0 {
+                        format!("Changes {count}")
+                    } else {
+                        "Changes".to_owned()
+                    },
+                    mode == ListMode::Changes,
+                    ListMode::Changes,
+                ))
+            })
             .child(segment(
                 "files-mode-all",
                 "All files".to_owned(),

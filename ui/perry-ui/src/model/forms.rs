@@ -2,7 +2,7 @@
 
 use super::snapshot::Snapshot;
 use perry_client_core::ServerId;
-use perry_protocol::rest::CreateSessionRequest;
+use perry_protocol::rest::{CreateChatRequest, CreateSessionRequest};
 use perry_protocol::{Project, SessionMode, WorkspaceId};
 
 /// Clean a server URL: trim it, require `http://` or `https://`, and drop trailing slashes.
@@ -98,6 +98,17 @@ pub fn build_session_request(fields: &DraftFields) -> CreateSessionRequest {
         } else {
             None
         },
+        title: None,
+        model: some(fields.model),
+        prompt: some(fields.prompt),
+        thinking: fields.thinking.map(str::to_owned),
+        client_request_id: Some(fields.client_request_id.to_owned()),
+    }
+}
+
+/// Build the request of a chat. A chat has no mode and no base branch.
+pub fn build_chat_request(fields: &DraftFields) -> CreateChatRequest {
+    CreateChatRequest {
         title: None,
         model: some(fields.model),
         prompt: some(fields.prompt),

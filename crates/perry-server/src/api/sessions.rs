@@ -117,6 +117,55 @@ pub async fn create(
     if project.archived_at.is_some() {
         return Err(ApiErr::conflict("the project is archived"));
     }
+    create_inner(&st, &user, req, CreateTarget::Project(project)).await
+}
+
+/// `POST /workspaces/{ws}/sessions`: make a chat (a session without a project). The rules
+/// are those of the project create: the same idempotency and the same `prompt_error`.
+pub async fn create_chat(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(ws): Path<WorkspaceId>,
+    Body(req): Body<CreateChatRequest>,
+) -> ApiResult<(StatusCode, Json<CreateSessionResponse>)> {
+    let ws_id = ws.to_string();
+    st.authorize_write(&user, &ws_id, Action::UseSessions)
+        .await?;
+    let req = CreateSessionRequest {
+        mode: p::SessionMode::Checkout,
+        base_branch: None,
+        title: req.title,
+        model: req.model,
+        prompt: req.prompt,
+        thinking: req.thinking,
+        client_request_id: req.client_request_id,
+    };
+    create_inner(&st, &user, req, CreateTarget::Chat(ws_id)).await
+}
+
+/// What a create call makes.
+enum CreateTarget {
+    Project(db::Project),
+    /// A chat in this workspace.
+    Chat(String),
+}
+
+impl CreateTarget {
+    /// Does an earlier session (found by `client_request_id`) belong to this target?
+    fn owns(&self, row: &db::Session) -> bool {
+        match self {
+            Self::Project(project) => row.project_id.as_deref() == Some(project.id.as_str()),
+            Self::Chat(ws) => row.project_id.is_none() && row.workspace_id == *ws,
+        }
+    }
+}
+
+async fn create_inner(
+    st: &AppState,
+    user: &crate::identity::AuthenticatedUser,
+    req: CreateSessionRequest,
+    target: CreateTarget,
+) -> ApiResult<(StatusCode, Json<CreateSessionResponse>)> {
     if let Some(base) = &req.base_branch {
         super::validate_ref("base_branch", base)?;
     }
@@ -145,24 +194,41 @@ pub async fn create(
             .get_session_by_client_request(&user.user_id, id)
             .await?
         {
-            return replay(&st, &row, &project).await;
+            return replay(st, &row, &target).await;
         }
     }
-    let created = create_session_core(
-        &st,
-        NewSessionParams {
-            project: &project,
-            mode: req.mode,
-            base_branch: req.base_branch.clone(),
-            title: req.title.clone(),
-            model: req.model.clone(),
-            trigger: db::SessionTrigger::Manual,
-            schedule_run_id: None,
-            created_by: user.user_id.clone(),
-            client_request_id: req.client_request_id.clone(),
-        },
-    )
-    .await;
+    let created = match &target {
+        CreateTarget::Project(project) => {
+            create_session_core(
+                st,
+                NewSessionParams {
+                    project,
+                    mode: req.mode,
+                    base_branch: req.base_branch.clone(),
+                    title: req.title.clone(),
+                    model: req.model.clone(),
+                    trigger: db::SessionTrigger::Manual,
+                    schedule_run_id: None,
+                    created_by: user.user_id.clone(),
+                    client_request_id: req.client_request_id.clone(),
+                },
+            )
+            .await
+        }
+        CreateTarget::Chat(ws_id) => {
+            create_chat_core(
+                st,
+                ChatParams {
+                    workspace_id: ws_id,
+                    title: req.title.clone(),
+                    model: req.model.clone(),
+                    created_by: user.user_id.clone(),
+                    client_request_id: req.client_request_id.clone(),
+                },
+            )
+            .await
+        }
+    };
     let session = match created {
         Ok(session) => session,
         Err(err) => {
@@ -174,7 +240,7 @@ pub async fn create(
                     .get_session_by_client_request(&user.user_id, id)
                     .await?
             {
-                return replay(&st, &row, &project).await;
+                return replay(st, &row, &target).await;
             }
             return Err(err);
         }
@@ -184,7 +250,7 @@ pub async fn create(
     // and the user can send the prompt again (`ensure_started` starts the session from the
     // error state).
     let mut prompt_error = None;
-    if let Err(err) = first_steps(&st, &user.user_id, &session, &req).await {
+    if let Err(err) = first_steps(st, &user.user_id, &session, &req).await {
         tracing::warn!(session = %session.id, code = err.code, "first step failed");
         if let Err(e) = st
             .db
@@ -215,9 +281,9 @@ pub async fn create(
 async fn replay(
     st: &AppState,
     row: &db::Session,
-    project: &db::Project,
+    target: &CreateTarget,
 ) -> ApiResult<(StatusCode, Json<CreateSessionResponse>)> {
-    if row.project_id != project.id {
+    if !target.owns(row) {
         return Err(ApiErr::conflict(
             "client_request_id belongs to a session of another project",
         ));
@@ -344,7 +410,8 @@ pub(crate) async fn create_session_core(
     let session = match st
         .db
         .create_session(NewSession {
-            project_id: project.id.clone(),
+            workspace_id: project.workspace_id.clone(),
+            project_id: Some(project.id.clone()),
             title: params.title.clone(),
             cwd: cwd.clone(),
             worktree_id: worktree.as_ref().map(|w| w.id.clone()),
@@ -415,6 +482,128 @@ pub(crate) async fn create_session_core(
         }
     };
     Ok(session)
+}
+
+/// The input of [`create_chat_core`].
+struct ChatParams<'a> {
+    workspace_id: &'a str,
+    title: Option<String>,
+    model: Option<String>,
+    created_by: String,
+    client_request_id: Option<String>,
+}
+
+/// The directory of a chat: `<ws_root>/chats/<slug>`.
+fn chat_dir_path(st: &AppState, slug: &str) -> String {
+    format!("{}/chats/{slug}", st.ws_root)
+}
+
+/// The slug of a chat `cwd`, or `None` when the path is not a chat directory.
+pub(crate) fn chat_slug(st: &AppState, cwd: &str) -> Option<String> {
+    let slug = cwd.strip_prefix(&format!("{}/chats/", st.ws_root))?;
+    // A slug is one path component. The runner checks the characters again.
+    (!slug.is_empty() && !slug.contains('/')).then(|| slug.to_owned())
+}
+
+/// Make the directory of the chat, the session row and the pi process.
+///
+/// The caller checks access and sends the first prompt. On an error, the function removes
+/// what it made (the directory too).
+async fn create_chat_core(st: &AppState, params: ChatParams<'_>) -> ApiResult<db::Session> {
+    let ws: WorkspaceId = mapping::id(params.workspace_id)?;
+    // A chat slug has 128 random bits: two chats never share a directory.
+    let slug = format!("c-{}", db::new_id().replace('-', ""));
+    let cwd = chat_dir_path(st, &slug);
+    st.runner
+        .chat_dir(
+            ws,
+            perry_protocol::runner::ChatDirOp::Create { slug: slug.clone() },
+        )
+        .await?;
+    let undo = |st: &AppState| {
+        let st = st.clone();
+        let slug = slug.clone();
+        async move {
+            if let Err(e) = st
+                .runner
+                .chat_dir(ws, perry_protocol::runner::ChatDirOp::Remove { slug })
+                .await
+            {
+                tracing::warn!(%e, "cannot remove the directory of a chat that failed to start");
+            }
+        }
+    };
+    let session = match st
+        .db
+        .create_session(NewSession {
+            workspace_id: params.workspace_id.to_owned(),
+            project_id: None,
+            title: params.title.clone(),
+            cwd: cwd.clone(),
+            worktree_id: None,
+            model: params.model.clone(),
+            trigger: db::SessionTrigger::Manual,
+            schedule_run_id: None,
+            created_by: params.created_by.clone(),
+            client_request_id: params.client_request_id.clone(),
+        })
+        .await
+    {
+        Ok(row) => row,
+        Err(err) => {
+            undo(st).await;
+            return Err(err.into());
+        }
+    };
+    let sid: SessionId = mapping::id(&session.id)?;
+    let started = st
+        .runner
+        .start_session(
+            ws,
+            StartSession {
+                session_id: sid,
+                cwd,
+                pi_session_file: None,
+                model: params.model.clone(),
+                env: Default::default(),
+                delegate: false,
+            },
+        )
+        .await;
+    let started = match started {
+        Ok(started) => started,
+        Err(err) => {
+            if let Err(e) = st.db.delete_session(&session.id).await {
+                tracing::error!(%e, session = %session.id, "cannot roll back a session");
+            }
+            undo(st).await;
+            return Err(err.into());
+        }
+    };
+    match st
+        .db
+        .update_session(
+            &session.id,
+            UpdateSession {
+                pi_session_id: Some(started.pi_session_id),
+                pi_session_file: Some(started.pi_session_file),
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        Ok(row) => Ok(row),
+        Err(err) => {
+            if let Err(e) = st.runner.stop_session(ws, sid).await {
+                tracing::error!(%e, session = %session.id, "cannot stop an orphan session");
+            }
+            if let Err(e) = st.db.delete_session(&session.id).await {
+                tracing::error!(%e, session = %session.id, "cannot roll back a session");
+            }
+            undo(st).await;
+            Err(err.into())
+        }
+    }
 }
 
 async fn remove_worktree_best_effort(
@@ -884,7 +1073,8 @@ async fn stop_and_remove(st: &AppState, row: &db::Session) -> ApiResult<()> {
     if let Some(worktree_id) = &row.worktree_id
         && let Some(wt) = st.db.get_worktree(worktree_id).await?
         && wt.removed_at.is_none()
-        && let Some(project) = st.db.get_project(&row.project_id).await?
+        && let Some(project_id) = &row.project_id
+        && let Some(project) = st.db.get_project(project_id).await?
     {
         let op = perry_protocol::runner::GitOp::WorktreeRemove {
             repo_path: project.path,
@@ -938,11 +1128,11 @@ async fn unarchive(
     let Some(wt) = removed else {
         return Ok((st.db.unarchive_session(&row.id).await?, None));
     };
-    let project = st
-        .db
-        .get_project(&row.project_id)
-        .await?
-        .ok_or_else(|| ApiErr::not_found("project"))?;
+    let project = match &row.project_id {
+        Some(project_id) => st.db.get_project(project_id).await?,
+        None => None,
+    }
+    .ok_or_else(|| ApiErr::not_found("project"))?;
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
     let result = st
         .runner
@@ -995,13 +1185,59 @@ pub async fn delete(
     }
     // The archive removed the session in the runner. Try again in case the runner was not
     // reachable then. A failure is not an error: the row goes away anyway.
-    if let (Ok(ws), Ok(sid)) = (
-        mapping::id::<WorkspaceId>(&row.workspace_id),
-        mapping::id::<SessionId>(&row.id),
-    ) && let Err(err) = st.runner.remove_session(ws, sid).await
+    // (A chat does this strictly in `delete_chat_dir`.)
+    let is_chat = row.project_id.is_none() && row.parent_session_id.is_none();
+    if !is_chat
+        && let (Ok(ws), Ok(sid)) = (
+            mapping::id::<WorkspaceId>(&row.workspace_id),
+            mapping::id::<SessionId>(&row.id),
+        )
+        && let Err(err) = st.runner.remove_session(ws, sid).await
     {
         tracing::debug!(%err, session = %row.id, "cannot remove the session in the runner");
     }
+    // A chat owns a directory that its delegates share. Stop the children in the runner, then
+    // remove the directory, then the rows (the children go with their parent). A failure
+    // keeps the row, so the user can delete again.
+    if is_chat {
+        delete_chat_dir(&st, &row).await?;
+    }
     st.db.delete_session(&row.id).await?;
     Ok(Json(Empty {}))
+}
+
+/// Remove the runner state of a chat and of its children (live and archived), then its
+/// directory. A failure stops the delete (the row stays), so no process keeps a directory
+/// that goes away. Only an answer "the runner does not know this session" counts as done.
+async fn delete_chat_dir(st: &AppState, row: &db::Session) -> ApiResult<()> {
+    let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
+    let mut ids = vec![row.id.clone()];
+    for archived in [None, Some(true)] {
+        let children = st
+            .db
+            .list_sessions(SessionFilter {
+                delegates: db::DelegateFilter::Of(row.id.clone()),
+                archived,
+                ..Default::default()
+            })
+            .await?;
+        ids.extend(children.into_iter().map(|c| c.id));
+    }
+    for id in ids {
+        let sid: SessionId = mapping::id(&id)?;
+        match st.runner.remove_session(ws, sid).await {
+            Ok(()) => {}
+            Err(RunnerError::Rejected { code, .. })
+                if code == "unknown_session" || code == "not_running" => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let Some(slug) = chat_slug(st, &row.cwd) else {
+        tracing::warn!(session = %row.id, cwd = %row.cwd, "the chat cwd is not a chat directory");
+        return Ok(());
+    };
+    st.runner
+        .chat_dir(ws, perry_protocol::runner::ChatDirOp::Remove { slug })
+        .await?;
+    Ok(())
 }

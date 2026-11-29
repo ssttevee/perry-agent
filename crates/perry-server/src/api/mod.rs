@@ -108,7 +108,10 @@ pub fn router(state: AppState) -> Router {
                 .patch(projects::update)
                 .delete(projects::delete),
         )
-        .route("/workspaces/{ws}/sessions", get(sessions::list))
+        .route(
+            "/workspaces/{ws}/sessions",
+            get(sessions::list).post(sessions::create_chat),
+        )
         .route(
             "/projects/{p}/initial-commit",
             post(projects::initial_commit),

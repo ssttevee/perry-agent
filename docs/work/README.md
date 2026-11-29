@@ -75,7 +75,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-045](WI-045-model-list.md) | Model list and model picker | 11 | — | done |
 | [WI-048](WI-048-terminal-follow-ups.md) | Terminal follow-ups | 11 | — | done |
 | [WI-052](WI-052-backlog-audit.md) | Backlog audit | 11 | — | done |
-| [WI-046](WI-046-chats.md) | Chats (sessions without a project) | 12 | 044 | todo |
+| [WI-046](WI-046-chats.md) | Chats (sessions without a project) | 12 | 044 | done |
 | [WI-049](WI-049-settings-follow-ups.md) | Settings follow-ups | 12 | 043 | todo |
 | [WI-053](WI-053-runtime-follow-ups.md) | Runtime follow-ups | 12 | 044 | todo |
 | [WI-054](WI-054-terminal-text-input.md) | Terminal text input (IME, dead keys, order) | 12 | — | review |

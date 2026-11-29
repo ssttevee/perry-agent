@@ -494,3 +494,44 @@ async fn the_tab_close_x_lies_over_the_icon_inside_the_tab_and_closes_it(cx: &mu
     assert_eq!(tabs.tabs, [PanelTab::Files]);
     env.store.shutdown();
 }
+
+#[gpui::test]
+async fn the_files_tab_of_a_chat_has_no_changes_view(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    let ws = env.store.server_sessions(env.key.server)[0].workspace_id;
+    let made = rt
+        .block_on(env.store.create_chat(
+            env.key.server,
+            ws,
+            perry_protocol::rest::CreateChatRequest::default(),
+        ))
+        .unwrap();
+    let chat = SessionKey::new(env.key.server, made.session.id);
+    // The user opens a chat from the sidebar, so the model knows it before the tab shows.
+    wait_for(cx, "the chat in the model", |cx| {
+        env.app.read_with(cx, |app, cx| {
+            app.test_model().read(cx).snapshot.session(chat).is_some()
+        })
+    });
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_session(chat, window, cx);
+        app.set_panel_open(true, cx);
+        app.panel_open_tab_for_test(PanelTab::Files, cx);
+    });
+    wait_for(cx, "the file tree", |cx| {
+        cx.debug_bounds("files-mode-all").is_some() && cx.debug_bounds("files-filter").is_some()
+    });
+    // The toggle shows only "All files". The changes never load.
+    assert!(cx.debug_bounds("files-mode-changes").is_none());
+    let f = files(&env, cx);
+    f.read_with(cx, |f, _| {
+        let s = &f.sessions[&chat];
+        assert_eq!(s.mode, ListMode::AllFiles);
+        assert!(s.changes.is_idle());
+    });
+    f.update(cx, |f, cx| f.refresh(chat, cx));
+    draw(cx);
+    f.read_with(cx, |f, _| assert!(f.sessions[&chat].changes.is_idle()));
+    env.store.shutdown();
+}

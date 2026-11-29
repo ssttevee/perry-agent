@@ -85,6 +85,10 @@ Server to client:
 
 `PATCH /sessions/{s}` with `{"archived": false}` returns the session and `restored_from` when the call made the worktree again: `branch` (the branch still existed), `base_commit` (the branch was made again at `worktrees.base_commit`), `base_tip` (no usable start commit: the branch was made at the tip of the base branch; the UI shows a note) or `existing` (the worktree was already there). Errors: `409 worktree_path_exists`, `409 base_missing`, and the usual runner codes. The runner git operation is `worktree_restore {repo_path, worktree_path, branch, base_branch, base_commit?}`; its result is `worktree_restore {restored_from}`. `worktree_add` returns `base_commit`.
 
+### Chats
+
+A chat is a session without a project: `Session.project_id` is `null` (it is `Option<ProjectId>`; a value without the field is a chat too), `worktree` is `null`, and `cwd` is `/ws/chats/<slug>`. `POST /workspaces/{ws}/sessions` makes one. The body is `CreateChatRequest` `{title?, model?, prompt?, thinking?, client_request_id?}` and the answer is `CreateSessionResponse`, with the rules of the project create: `UseSessions` right, `201` (or `200` for a repeated `client_request_id`, which never sends the prompt again), and `prompt_error` when a step after the start failed. A `client_request_id` of a project session gives `409` on this endpoint, and the other way round. The runner request is `chat_dir {id, op}` with `op` `{"op": "create", "slug"}` or `{"op": "remove", "slug"}`. The answer is `ack`. Both operations are idempotent. A slug has 1 to 64 characters of `a-z`, `0-9` and `-` and does not start with `-`; the runner answers `invalid_slug` for any other value, so a path never comes from the server. The runner makes `/ws/chats/` when it is missing. Migration `0007` makes `sessions.project_id` nullable.
+
 ### Worktree status
 
 `GET /sessions/{s}/worktree-status` (View right) returns `{"status": {"branch", "ahead", "behind", "changed_files"}}`, or `{"status": null}` when the session has no worktree or its worktree was removed. `409 status_unavailable` means that git failed (for example the base branch is gone).
@@ -213,6 +217,7 @@ Response map:
 | `rpc` | `rpc_result` (with the `epoch` and `last_seq` from before the command) |
 | `resync` | replayed `session_event` messages, then `resync_result` |
 | `git` | `git_result` |
+| `chat_dir` | `ack` |
 | `fs` | `fs_result` |
 | `models` | `models_result` |
 | `ping` | `pong` |
@@ -249,6 +254,12 @@ Rules:
 {"mode": "worktree", "base_branch": "main", "title": "Fix bug", "prompt": "Fix the failing test"}
 ```
 
+`POST /api/v1/workspaces/{ws}/sessions` (a chat):
+
+```json
+{"title": "Notes", "prompt": "Help me with a plan", "client_request_id": "0190a2f4-7d1e-7c3b-9a52-1e2f3a4b5c6d"}
+```
+
 `POST /api/v1/sessions/{s}/prompt`:
 
 ```json
@@ -280,6 +291,6 @@ Rules:
 {"entries": [{"id": "e1"}], "cursor": "e1", "epoch": "k3j9x", "last_seq": 12}
 ```
 
-`POST /api/v1/projects/{p}/sessions` returns the new `Session` object (status 201).
+`POST /api/v1/projects/{p}/sessions` and `POST /api/v1/workspaces/{ws}/sessions` return the new `Session` object (status 201).
 
 List endpoints return `{"items": [...]}`.

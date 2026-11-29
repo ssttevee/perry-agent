@@ -50,7 +50,8 @@ async fn project(db: &Db, ws: &Workspace, slug: &str) -> Project {
 
 fn new_session(project: &Project, user: &User) -> NewSession {
     NewSession {
-        project_id: project.id.clone(),
+        workspace_id: project.workspace_id.clone(),
+        project_id: Some(project.id.clone()),
         title: Some("t".into()),
         cwd: project.path.clone(),
         worktree_id: None,
@@ -110,14 +111,14 @@ async fn migrations_0003_and_0004_keep_existing_data() {
     ] {
         sqlx::query(sql).execute(db.pool()).await.unwrap();
     }
-    // Apply all migrations: 0003 to 0006 run, in order.
+    // Apply all migrations: 0003 to 0007 run, in order.
     db.migrate().await.unwrap();
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
             .fetch_all(db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
     let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
         .fetch_one(db.pool())
         .await
@@ -543,7 +544,7 @@ async fn sessions_and_prompts() {
     let s2 = db.create_session(new_session(&p2, &alice)).await.unwrap();
     assert!(matches!(
         db.create_session(NewSession {
-            project_id: "nope".into(),
+            project_id: Some("nope".into()),
             ..new_session(&p1, &alice)
         })
         .await,
@@ -1629,4 +1630,186 @@ async fn session_rev_rises_with_each_change_of_the_row() {
     assert_eq!(f.rev, 7);
     // A read does not change it.
     assert_eq!(db.get_session(&s.id).await.unwrap().unwrap().rev, 7);
+}
+
+#[tokio::test]
+async fn a_chat_has_no_project_and_the_rows_that_read_it_work() {
+    let db = db().await;
+    let alice = user(&db, "alice", false).await;
+    let ws = workspace(&db, "w", &alice).await;
+    let p1 = project(&db, &ws, "p1").await;
+    let chat = |ws: &Workspace| NewSession {
+        workspace_id: ws.id.clone(),
+        project_id: None,
+        cwd: "/ws/chats/s-1".into(),
+        ..new_session(&p1, &alice)
+    };
+    let c = db.create_session(chat(&ws)).await.unwrap();
+    assert_eq!(c.project_id, None);
+    assert_eq!(c.workspace_id, ws.id);
+    let back = db.get_session(&c.id).await.unwrap().unwrap();
+    assert_eq!(back.project_id, None);
+
+    // A chat has no worktree. An unknown workspace is refused.
+    assert!(matches!(
+        db.create_session(NewSession {
+            worktree_id: Some("w".into()),
+            ..chat(&ws)
+        })
+        .await,
+        Err(DbError::Conflict(_))
+    ));
+    assert!(matches!(
+        db.create_session(NewSession {
+            workspace_id: "nope".into(),
+            ..chat(&ws)
+        })
+        .await,
+        Err(DbError::NotFound)
+    ));
+    // A project of another workspace is refused.
+    let ws2 = workspace(&db, "w2", &alice).await;
+    assert!(matches!(
+        db.create_session(NewSession {
+            workspace_id: ws2.id.clone(),
+            ..new_session(&p1, &alice)
+        })
+        .await,
+        Err(DbError::Conflict(_))
+    ));
+
+    // The list of a workspace has the chat, and a project filter does not.
+    let all = db
+        .list_sessions(SessionFilter {
+            workspace_id: Some(ws.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 1);
+    let none = db
+        .list_sessions(SessionFilter {
+            project_id: Some(p1.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(none.is_empty());
+
+    // A delegate of a chat inherits the missing project and the directory.
+    let (d, _) = db
+        .create_delegate_session(NewDelegateSession {
+            parent_session_id: c.id.clone(),
+            delegate_key: format!("{}/call-1", c.id),
+            title: None,
+            model: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(d.project_id, None);
+    assert_eq!(d.cwd, "/ws/chats/s-1");
+
+    db.delete_session(&d.id).await.unwrap();
+}
+
+/// Migration 0007 makes `sessions.project_id` nullable. The data from before stays: prompts,
+/// marks, schedule runs and delegates. The foreign keys and the database stay sound, and
+/// each connection of the pool takes a chat row.
+#[tokio::test]
+async fn migration_0007_makes_project_id_nullable_and_keeps_the_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("perry.db"), key()).await.unwrap();
+    let mut old = sqlx::migrate!("./migrations");
+    let all = old.migrations.to_vec();
+    assert!(all.iter().any(|m| m.version == 7));
+    old.migrations = std::borrow::Cow::Owned(all.into_iter().filter(|m| m.version <= 6).collect());
+    old.run(db.pool()).await.unwrap();
+    // A chat cannot exist yet.
+    for sql in [
+        "INSERT INTO users (id, oidc_issuer, oidc_sub, created_at, last_seen_at) VALUES ('u', 'i', 's', 't', 't')",
+        "INSERT INTO workspaces (id, slug, name, owner_id, created_at) VALUES ('w', 'w', 'W', 'u', 't')",
+        "INSERT INTO projects (id, workspace_id, slug, name, path, created_at) VALUES ('p', 'w', 'p', 'P', '/p', 't')",
+        "INSERT INTO schedules (id, workspace_id, project_id, name, cron, timezone, prompt, worktree_mode, overlap, catch_up, created_by, created_at)
+         VALUES ('sc', 'w', 'p', 'n', '* * * * *', 'UTC', 'x', 'checkout', 'skip', 'skip', 'u', 't')",
+        "INSERT INTO sessions (id, workspace_id, project_id, cwd, created_by, created_at, last_activity_at, trigger, cost_usd)
+         VALUES ('s1', 'w', 'p', '/p', 'u', 't', 't', 'schedule', 1.5)",
+        "INSERT INTO sessions (id, workspace_id, project_id, cwd, created_by, created_at, last_activity_at, trigger, parent_session_id, delegate_key)
+         VALUES ('d1', 'w', 'p', '/p', 'u', 't', 't', 'delegate', 's1', 's1/call-1')",
+        "INSERT INTO schedule_runs (id, schedule_id, session_id, planned_at) VALUES ('r1', 'sc', 's1', 't')",
+        "INSERT INTO session_prompts (id, session_id, user_id, kind, text, sent_at) VALUES ('sp', 's1', 'u', 'prompt', 'hi', 't')",
+        "INSERT INTO session_marks (user_id, session_id, seen_rev) VALUES ('u', 's1', 0)",
+    ] {
+        sqlx::query(sql).execute(db.pool()).await.unwrap();
+    }
+    let chat = "INSERT INTO sessions (id, workspace_id, project_id, cwd, created_by, created_at, last_activity_at)
+                VALUES (?, 'w', NULL, '/ws/chats/s-1', 'u', 't', 't')";
+    assert!(
+        sqlx::query(chat)
+            .bind("c0")
+            .execute(db.pool())
+            .await
+            .is_err()
+    );
+
+    db.migrate().await.unwrap();
+
+    let counts: (i64, i64, i64, i64, Option<String>, f64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM session_prompts), (SELECT COUNT(*) FROM session_marks),
+                (SELECT COUNT(*) FROM sessions), (SELECT COUNT(*) FROM schedule_runs),
+                (SELECT session_id FROM schedule_runs WHERE id = 'r1'),
+                (SELECT cost_usd FROM sessions WHERE id = 's1')",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(counts, (1, 1, 2, 1, Some("s1".to_owned()), 1.5));
+    let fk: Vec<(String,)> = sqlx::query_as("SELECT 'x' FROM pragma_foreign_key_check")
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+    assert!(fk.is_empty());
+    let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(integrity, "ok");
+    let sql: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'sessions'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert!(!sql.contains("project_id        TEXT NOT NULL"), "{sql}");
+    assert!(
+        sql.contains("'delegate'"),
+        "the trigger check of 0004 stays"
+    );
+
+    // Every connection of the pool takes a chat row.
+    let mut conns = Vec::new();
+    for _ in 0..4 {
+        conns.push(db.pool().acquire().await.unwrap());
+    }
+    for (n, conn) in conns.iter_mut().enumerate() {
+        sqlx::query(chat)
+            .bind(format!("c{}", n + 1))
+            .execute(&mut **conn)
+            .await
+            .unwrap_or_else(|e| panic!("connection {n}: {e}"));
+    }
+    drop(conns);
+    // A project delete removes the sessions of the project (and the delegate) and keeps chats.
+    sqlx::query("DELETE FROM schedules")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM projects WHERE id = 'p'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let left: Vec<String> = sqlx::query_scalar("SELECT id FROM sessions ORDER BY id")
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(left, vec!["c1", "c2", "c3", "c4"]);
 }
