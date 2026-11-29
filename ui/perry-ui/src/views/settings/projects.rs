@@ -1,8 +1,8 @@
 //! Projects: add by git URL (clone) or init, and archive. Editors, owners and admins manage them.
 
 use super::common::{
-    Ctx, Flash, SectionEvent, button_row, choice, muted, rows_stack, section_card, settings_row,
-    spawn_op, title,
+    Ctx, Flash, SectionEvent, button_row, choice, muted, rows_card, rows_stack, section_card,
+    settings_row, spawn_op,
 };
 use crate::model::settings::{Caps, ProjectFields, build_project, error_text};
 use crate::views::dialogs::error_line;
@@ -247,12 +247,7 @@ impl Render for ProjectsView {
             };
             rows.push(settings_row(p.name.clone(), Some(desc), control, stack).into_any_element());
         }
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(title("Projects"))
-            .child(section_card("Projects", rows, cx));
+        let mut body = div().flex().flex_col().gap_4().child(rows_card(rows, cx));
         if can {
             let clone = self.is_clone;
             let input =

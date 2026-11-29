@@ -11,6 +11,7 @@ pub mod settings;
 pub mod shell;
 pub mod sidebar;
 pub mod store_model;
+pub mod workspace_switcher;
 pub mod worktree_status;
 
 use crate::host::{Host, HostGlobal, LocalSettingsGlobal};

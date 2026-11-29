@@ -1,8 +1,8 @@
 //! Schedules: list, create, edit, enable, delete, run now and the run history (design section 12).
 
 use super::common::{
-    Ctx, Flash, Load, SectionEvent, button_row, card, choice, load_state, muted, rows_stack,
-    section_card, settings_row, spawn_op, title,
+    Ctx, Flash, Load, SectionEvent, button_row, card, choice, load_state, muted, rows_card,
+    rows_stack, section_card, settings_row, spawn_op, title,
 };
 use crate::model::settings::{
     CHANGED_BY_SOMEONE_ELSE, Caps, ScheduleFields, catch_up_label, error_text, overlap_label,
@@ -547,7 +547,7 @@ impl SchedulesView {
                 .into_any_element(),
             );
         }
-        section_card("Schedules", rows, cx).into_any_element()
+        rows_card(rows, cx).into_any_element()
     }
 
     fn render_form(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -879,7 +879,6 @@ impl Render for SchedulesView {
             .flex()
             .flex_col()
             .gap_4()
-            .child(title("Schedules"))
             .when(!self.caps.manage_content, |d| {
                 d.child(muted(
                     "Only editors, owners and instance admins can change schedules.",

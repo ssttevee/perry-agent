@@ -4,7 +4,9 @@ use crate::host::host;
 use crate::model::panel::{PanelLayout, PanelModel, PanelOpenSetting};
 use crate::model::snapshot::session_title;
 use crate::theme::theme;
-use crate::views::dialogs::{AddServerDialog, ConfirmDialog, DialogEvent, RenameDialog};
+use crate::views::dialogs::{
+    AddServerDialog, ConfirmDialog, DialogEvent, NewWorkspaceDialog, RenameDialog,
+};
 use crate::views::draft::{DraftEvent, DraftPane};
 use crate::views::panel::PanelUi;
 use crate::views::router::MainView;
@@ -196,6 +198,11 @@ impl PerryApp {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_snapshot(&self, cx: &gpui::App) -> crate::model::snapshot::Snapshot {
+        self.model.read(cx).snapshot.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_has_modal(&self) -> bool {
         self.modal.is_some()
     }
@@ -273,7 +280,7 @@ impl PerryApp {
 
     /// The settings target for the button and for `mod+,`: the workspace that the sidebar shows,
     /// else the first workspace, else the app settings (they work without a server).
-    fn default_settings_target(&self, cx: &gpui::App) -> Option<SettingsTarget> {
+    pub(super) fn default_settings_target(&self, cx: &gpui::App) -> Option<SettingsTarget> {
         // The workspace that the sidebar shows. It follows the open session.
         if let Some(ws) = self.current_workspace() {
             return Some(SettingsTarget::Workspace(ws.server, ws.workspace));
@@ -287,7 +294,9 @@ impl PerryApp {
                         .first()
                         .map(|w| SettingsTarget::Workspace(s.id, w.id))
                 })
-                // No workspace, or no server: the app settings need no target.
+                // A server without a workspace keeps its Instance group and the "Make a
+                // workspace" row. With no server the app settings need no target.
+                .or_else(|| snap.servers.first().map(|s| SettingsTarget::Global(s.id)))
                 .unwrap_or(SettingsTarget::App),
         )
     }
@@ -327,6 +336,11 @@ impl PerryApp {
         }
         if self.sidebar.popover_open() {
             self.close_popover(cx);
+            return true;
+        }
+        if let Some((pane, _)) = &self.settings
+            && pane.update(cx, |p, cx| p.close_switcher(cx))
+        {
             return true;
         }
         if self.close_plus_menu(cx) {
@@ -534,6 +548,14 @@ impl PerryApp {
         if self.settings.is_none() {
             self.back = self.main_view(cx);
         }
+        // The sidebar follows the workspace of the settings, so that "Back" and the
+        // sidebar switcher show the same workspace.
+        if let SettingsTarget::Workspace(server, workspace) = target {
+            let key = crate::model::mailbox::WorkspaceKey { server, workspace };
+            if self.current_workspace() != Some(key) {
+                self.set_workspace(key, cx);
+            }
+        }
         // Dropping the old pane closes its session view.
         self.pane = None;
         self.selected = None;
@@ -552,6 +574,7 @@ impl PerryApp {
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::OpenSession(key) => this.open_session(*key, window, cx),
                 SettingsEvent::AddServer => this.open_add_server(window, cx),
+                SettingsEvent::NewWorkspace(server) => this.open_new_workspace(*server, window, cx),
                 SettingsEvent::Open(target, section) => {
                     this.open_settings(*target, *section, window, cx)
                 }
@@ -681,6 +704,17 @@ impl PerryApp {
             DialogEvent::ServerAdded(id) => {
                 self.start_sign_in(*id, cx);
             }
+            DialogEvent::WorkspaceCreated(server, ws) => {
+                // Open the settings of the new workspace. The guard of the settings applies,
+                // and the sidebar follows the workspace when the settings open (after the
+                // guard, so a "Keep editing" leaves both views as they were).
+                self.open_settings(
+                    SettingsTarget::Workspace(*server, *ws),
+                    Some(Section::WorkspaceGeneral),
+                    window,
+                    cx,
+                );
+            }
         }
         cx.notify();
     }
@@ -688,6 +722,27 @@ impl PerryApp {
     pub(super) fn open_add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store(cx);
         let dialog = cx.new(|cx| AddServerDialog::new(store, window, cx));
+        self.show_dialog(dialog, window, cx);
+    }
+
+    /// Open the "New workspace" dialog for a server.
+    pub(super) fn open_new_workspace(
+        &mut self,
+        server: ServerId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self
+            .model
+            .read(cx)
+            .snapshot
+            .server(server)
+            .map(|s| s.name.clone())
+        else {
+            return;
+        };
+        let store = self.store(cx);
+        let dialog = cx.new(|cx| NewWorkspaceDialog::new(store, server, name, window, cx));
         self.show_dialog(dialog, window, cx);
     }
 

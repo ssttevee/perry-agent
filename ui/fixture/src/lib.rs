@@ -180,7 +180,11 @@ impl FixtureServer {
                     axum::Json(json!({"service": "perry", "version": "0.1.0", "protocol": 3}))
                 }),
             )
-            .route("/api/v1/workspaces", get(workspaces))
+            .route(
+                "/api/v1/workspaces",
+                get(workspaces).post(settings::create_workspace),
+            )
+            .route("/api/v1/workspaces/{ws}", patch(settings::update_workspace))
             .route("/api/v1/workspaces/{ws}/projects", get(projects))
             .route(
                 "/api/v1/workspaces/{ws}/sessions",
