@@ -37,4 +37,12 @@ Let users fork a session from a user message, and edit and resend a message in a
 - Decision: use the direct path (`--session <parent file>` in the runner, then `fork {entryId}`), not the two-step `--fork` path and not a separate short process. The same long process is the process of the new session. No file is left over. The runner reads the new file with `get_state` and reports it.
 - Limits: the Perry session id cannot be the pi session id of a fork (pi makes the id). A retry that finds no stored file forks again and leaves an unused small file. A restart after the fork resumes with the stored `pi_session_file`.
 
+### Plan (codex gpt-6.1-terra, high, role design)
+
+- Commits: (1) protocol: a new runner request `fork_session` (an old runner answers `unsupported`, so the server gives 501 `runner_outdated`) and the REST types; (2) runner: handler with `--session <parent file>`, then `fork {entryId}`, then `get_state`; stop and clean up on a cancel, an invalid entry or a bad state; (3) server: migration `0012` (`sessions.forked_from`), route, new module; (4) client core: keep the entry id on user messages; store call that returns the session and the text; (5) ui: ids in `Row::User`, two buttons in `hover_row`, fixture endpoint, GPUI tests; (6) docs.
+- Server rules: `UseSessions` right. Take the parent lock, read the row again, refuse an archived parent. Keep the lock through the source choice and the runner call. Take the new session lock after it. No DB transaction across runner calls. The new session is top-level (no `parent_session_id`, no child count change).
+- Failure: stop the new process, remove the new row, the new worktree or chat directory and the worktree record. Never touch the parent resources. Remove the forked file when its path is known.
+- The text is sent in the HTTP response only (not stored). A lost response loses the text; the user can fork again.
+- Risk: pi picks the new session id, so a retry cannot find an earlier forked file by the Perry id.
+
 ## Follow-ups
