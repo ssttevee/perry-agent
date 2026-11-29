@@ -109,6 +109,16 @@ Review of the fix (codex): three P2 findings and one P3. The first version match
 
 Open point: a reload of the entries during a bash request, after the finished entry is stored but before the answer arrives, can still show the command twice. The case is rare and a new reload removes it.
 
+### Orchestrator check of the fixes (2026-11-29)
+
+All three fixes pass in Chrome:
+
+- The `!ls -la` row ends with no reload.
+- A click on the meter opens the stats popover.
+- The strip shows "1.8k in · 155 out" after a turn.
+
+Open point: when an old session opens, the strip shows "0 in · 0 out" until a turn ends. This went to the WI-065 fix task.
+
 ## Follow-ups
 
 - WI-062 (images): the prompt box has two marked places in `views/session/prompt_box.rs`. `attachment_slot` is above the card (chips with preview and "x"). New footer controls (the attach button) go into `controls` in `render_prompt_box`. `send_prompt` in `views/session/mod.rs` calls `store.send_prompt(key, &text, behavior, vec![])`: pass the images there. A paste event reaches the input through `EntityInputHandler::paste`; the input needs a hook for image data. The draft pane has its own prompt box and does not use these places. The user rows in `Row::User` have only text: add an `images` field for the previews.
