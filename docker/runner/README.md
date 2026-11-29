@@ -95,6 +95,6 @@ The script builds the image (skip with `PERRY_SKIP_BUILD=1`), starts it with two
 
 ## Notes and limits
 
-- The container runs as root. `dockerd` needs it. Sysbox can replace `--privileged` later (design 8.4).
+- The container runs as root. `dockerd` needs it. Sysbox can replace `--privileged` later (design 8.5).
 - `iptables` uses the Debian nft variant. Docker Desktop works with it. An old host kernel can need `iptables-legacy`.
 - Docker apt packages are not version-pinned. The log of WI-007 records the tested versions.
