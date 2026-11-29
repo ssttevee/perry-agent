@@ -63,6 +63,9 @@ pub enum Call {
         workspace: WorkspaceId,
         cwd: String,
     },
+    PiSchemas {
+        workspace: WorkspaceId,
+    },
     WriteLayers {
         workspace: WorkspaceId,
         files: Vec<LayerFile>,
@@ -119,6 +122,8 @@ struct Inner {
     fail_fs: Option<RunnerError>,
     fs_reply: Option<FsResult>,
     fail_models: Option<RunnerError>,
+    fail_pi_schemas: Option<RunnerError>,
+    pi_schemas_reply: Option<perry_protocol::runner::PiSchemas>,
     fail_chat_dir: Option<RunnerError>,
     models_reply: Option<Vec<perry_protocol::ModelInfo>>,
     initial_commit_exists: bool,
@@ -246,6 +251,16 @@ impl FakeRunner {
     /// Make the next `models` call fail.
     pub fn fail_next_models(&self, error: RunnerError) {
         self.lock().fail_models = Some(error);
+    }
+
+    /// Make the next `pi_schemas` call fail.
+    pub fn fail_next_pi_schemas(&self, error: RunnerError) {
+        self.lock().fail_pi_schemas = Some(error);
+    }
+
+    /// Set the answer of the `pi_schemas` calls. The default answer is a small schema.
+    pub fn set_pi_schemas(&self, schemas: perry_protocol::runner::PiSchemas) {
+        self.lock().pi_schemas_reply = Some(schemas);
     }
 
     /// Set the answer of the `models` calls. The default answer is a list of two providers.
@@ -504,6 +519,34 @@ impl RunnerClient for FakeRunner {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+
+    async fn pi_schemas(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<perry_protocol::runner::PiSchemas, RunnerError> {
+        self.record(Call::PiSchemas { workspace })?;
+        if let Some(err) = self.lock().fail_pi_schemas.take() {
+            return Err(err);
+        }
+        if let Some(reply) = self.lock().pi_schemas_reply.clone() {
+            return Ok(reply);
+        }
+        Ok(perry_protocol::runner::PiSchemas {
+            pi_version: "1.7.0".to_owned(),
+            settings: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "defaultModel": {"type": "string"},
+                    "retry": {"type": "object"},
+                    "extensions": {"type": "array", "items": {"type": "string"}},
+                    "apiKeyHelper": {"type": "string"},
+                    "compaction": {"type": "object"},
+                    "defaultProjectTrust": {"type": "string"}
+                }
+            }),
+            models: None,
+        })
     }
 
     async fn models(

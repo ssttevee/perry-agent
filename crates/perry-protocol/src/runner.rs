@@ -19,6 +19,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// The JSON Schema files of the pi package in a runner (the content of `pi_schemas_result`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PiSchemas {
+    pub pi_version: String,
+    pub settings: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Value>,
+}
+
 /// The parent of a side chat, as the server gives it with `start_session`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SideChatOf {
@@ -136,6 +145,10 @@ pub enum ServerToRunner {
     /// runner starts a short, separate pi process for this. It never uses a live session.
     /// Response: `models_result`.
     Models { id: RequestId, cwd: String },
+    /// Read the JSON Schema files of the installed pi package (`pi_schemas`). The runner reads
+    /// files only and starts no pi process. Response: `pi_schemas_result`. A runner that does
+    /// not know this request answers `error` with the code `unsupported`.
+    PiSchemas { id: RequestId },
     /// Response: `pong`.
     Ping { id: RequestId },
     /// Start a shell on a PTY in `cwd`. The runner keeps the output. Response: `ack`.
@@ -300,6 +313,17 @@ pub enum RunnerToServer {
     ModelsResult {
         id: RequestId,
         models: Vec<crate::model::ModelInfo>,
+    },
+    /// The answer to `pi_schemas`.
+    PiSchemasResult {
+        id: RequestId,
+        /// The version of the installed pi package (from its `package.json`, else `unknown`).
+        pi_version: String,
+        /// `schemas/settings.schema.json` of the pi package.
+        settings: Value,
+        /// `schemas/models.schema.json`. It is absent when the package has no such file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        models: Option<Value>,
     },
     Error {
         /// Set when the error answers a request.

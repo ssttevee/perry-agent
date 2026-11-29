@@ -7,10 +7,11 @@ use perry_protocol::rest::{
     CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse, CreateSideChatRequest,
     CreateTerminalRequest, CreateWorkspaceRequest, Empty, EntriesQuery, EntriesResponse,
     FileContent, FileDiff, FilePathQuery, FilesQuery, FilesResponse, InitialCommitResponse, List,
-    ListChildrenQuery, MeResponse, ModelsResponse, PromptRequest, PutConfigFileRequest,
-    PutSecretRequest, PutSessionMarks, RunScheduleResponse, SessionPromptItem, SetModelRequest,
-    UiResponseRequest, UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest,
-    UpdateSessionRequest, UpdateWorkspaceRequest, VersionResponse,
+    ListChildrenQuery, MeResponse, ModelsResponse, PiGlobalSettingsResponse, PiSettingsResponse,
+    PiSettingsSchemaResponse, PromptRequest, PutConfigFileRequest, PutSecretRequest,
+    PutSessionMarks, RunScheduleResponse, SessionPromptItem, SetModelRequest, UiResponseRequest,
+    UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
+    UpdateWorkspaceRequest, VersionResponse,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, Schedule, ScheduleId, ScheduleRun, SecretInfo, Session,
@@ -182,6 +183,27 @@ impl Api {
     /// The models that pi offers in a workspace, with the default model.
     pub async fn models(&self, workspace: WorkspaceId) -> Result<ModelsResponse> {
         self.get(&format!("/workspaces/{workspace}/models")).await
+    }
+
+    /// The pi settings schema with the Perry notes (WI-057).
+    pub async fn pi_settings_schema(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<PiSettingsSchemaResponse> {
+        self.get(&format!("/workspaces/{workspace}/pi/settings-schema"))
+            .await
+    }
+
+    /// The global, workspace and merged pi settings values. Needs the right to edit the
+    /// workspace config files.
+    pub async fn pi_settings(&self, workspace: WorkspaceId) -> Result<PiSettingsResponse> {
+        self.get(&format!("/workspaces/{workspace}/pi/settings"))
+            .await
+    }
+
+    /// The global pi settings layer (instance admins).
+    pub async fn global_pi_settings(&self) -> Result<PiGlobalSettingsResponse> {
+        self.get("/pi/settings").await
     }
 
     /// The session marks of the caller in a workspace.

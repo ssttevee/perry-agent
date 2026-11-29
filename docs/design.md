@@ -300,6 +300,7 @@ Pi has two layers: the agent dir and the project `.pi/` directory. Perry adds a 
 `perry-layers` builds the generated agent dir:
 
 - `settings.json`: the workspace settings merged over the global settings (deep merge for objects, workspace value wins for scalars). The resource arrays (`extensions`, `skills`, `prompts`, `themes`, `packages`) contain the absolute paths of both layers. It also sets `defaultProjectTrust: "always"`.
+- `mcp.json`: the global and workspace files joined by server name under `mcpServers`. A workspace server replaces a global server with the same name (the whole entry). Other top-level keys: the workspace value wins. The file is written only when a layer has an `mcp.json`. Both layers must hold a JSON object, and `mcpServers` must be an object (a bad file gives 400 on `PUT`).
 - `AGENTS.md`: the global context file.
 - `models.json`, `SYSTEM.md`, `APPEND_SYSTEM.md`: the workspace file if it exists, else the global file.
 - `auth.json`: generated from the workspace secrets and the global secrets. The runner keeps a list of the providers that Perry owns. Entries that Perry does not own (for example OAuth logins) stay.
@@ -310,6 +311,15 @@ Secret names (WI-018):
 - `provider.<name>`: an API key. It goes into `auth.json`.
 - `git.<host>`: a git credential (`user:password` or a token). The runner writes it to a credential file (mode 0600). Its own git operations and the git of pi sessions use it, through `GIT_CONFIG_*` variables that name the file (the variables hold no secret).
 - `perry.*`: reserved for Perry (for example `perry.runner_token`). The API hides these names and rejects writes.
+
+Pi settings endpoints (WI-057). The writes stay on the config file API.
+
+- The runner request `pi_schemas` reads `schemas/settings.schema.json` and `schemas/models.schema.json` from the pi package (found from `pi_bin`), and the version from `package.json`. It starts no pi process. An old runner answers `unsupported`, and the server answers 501.
+- `GET /workspaces/{ws}/pi/settings-schema` (`View`) gives the schema and a Perry note for each top-level key (`hidden`, `forced`, `group`, `warning`). The table is in `perry-server` `api/pi_settings.rs`. The server keeps the schema for each runner image for one hour.
+- `GET /workspaces/{ws}/pi/settings` needs the config edit right. It gives the global value, the workspace value and the merged value for each key. Global values show only for keys that the schema knows. Merged values come from the same merge as the generated `settings.json`. A value whose key name contains `key`, `token`, `secret`, `password` or `auth` shows as `"<redacted>"` (exceptions: `reserveTokens` and `keepRecentTokens`). The global `mcp.json` never shows.
+- `GET /pi/settings` (instance admins) gives the global `settings.json` object without redaction.
+- Write format: the full `settings.json` as plain JSON, two-space indents, sorted top-level keys, a final newline, all unknown keys kept. Use `If-Match`.
+- The server never sends the pi RPC commands `set_steering_mode`, `set_follow_up_mode`, `set_auto_compaction` and `set_auto_retry`. They write `/ws/.agent/settings.json`, which Perry generates. A test checks the server source.
 
 A config or secret write returns the header `x-perry-sync: ok` or `pending`. `pending` means that the push to the runner failed; the next runner connect pushes again.
 
@@ -427,6 +437,9 @@ GET|POST          /workspaces/{ws}/projects
 GET|PATCH|DELETE  /projects/{p}
 GET               /workspaces/{ws}/session-marks {items: [SessionMarks]} of the caller
 GET               /workspaces/{ws}/models        {items: [ModelInfo], default?}; View; 502 for a pi failure
+GET               /workspaces/{ws}/pi/settings-schema  {pi_version, schema, perry: {key: {hidden, forced?, group, warning?}}}; View; 501 for an old runner
+GET               /workspaces/{ws}/pi/settings   {values: {key: {global?, workspace?, merged?}}}; config edit right; redacted
+GET               /pi/settings                   {settings: {…}} global layer; instance admins; not redacted
 PUT               /sessions/{s}/marks            {settled?, seen?} → SessionMarks; View right
 POST  /projects/{p}/initial-commit     (editor or owner) -> {created}
 

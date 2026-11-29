@@ -1699,3 +1699,88 @@ async fn fork_start_rejects_a_parent_file_outside_the_session_dir() {
     client.shutdown().await;
     fx.finish().await;
 }
+
+/// Make a fake pi package: `<pkg>/schemas/*.json`, `<pkg>/package.json` and
+/// `<pkg>/dist/cli.js`. The program is a symbolic link `<tmp>/bin/pi` to `cli.js`, like an npm
+/// global install. The program starts no process in these tests.
+fn fake_pi_package(tmp: &Path, version: Option<&str>, models: bool) -> PathBuf {
+    let pkg = tmp.join("lib/node_modules/@earendil-works/pi-coding-agent");
+    std::fs::create_dir_all(pkg.join("schemas")).unwrap();
+    std::fs::create_dir_all(pkg.join("dist")).unwrap();
+    std::fs::write(
+        pkg.join("schemas/settings.schema.json"),
+        r#"{"type": "object", "properties": {"defaultModel": {"type": "string"}}}"#,
+    )
+    .unwrap();
+    if models {
+        std::fs::write(
+            pkg.join("schemas/models.schema.json"),
+            r#"{"title": "models"}"#,
+        )
+        .unwrap();
+    }
+    if let Some(v) = version {
+        std::fs::write(pkg.join("package.json"), format!(r#"{{"version": "{v}"}}"#)).unwrap();
+    }
+    std::fs::write(pkg.join("dist/cli.js"), "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::create_dir_all(tmp.join("bin")).unwrap();
+    let link = tmp.join("bin/pi");
+    std::os::unix::fs::symlink(pkg.join("dist/cli.js"), &link).unwrap();
+    link
+}
+
+#[tokio::test]
+async fn pi_schemas_are_read_from_the_package_files() {
+    let tmp = TempDir::new().unwrap();
+    let pi = fake_pi_package(tmp.path(), Some("9.8.7"), true);
+    let fx = Fixture::with(move |c| c.pi_bin = pi).await;
+    let (client, _rx) = fx.client().await;
+    let got = client.pi_schemas().await.unwrap();
+    assert_eq!(got.pi_version, "9.8.7");
+    assert_eq!(got.settings["properties"]["defaultModel"]["type"], "string");
+    assert_eq!(got.models, Some(json!({"title": "models"})));
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn pi_schemas_without_version_or_models_schema() {
+    let tmp = TempDir::new().unwrap();
+    let pi = fake_pi_package(tmp.path(), None, false);
+    let fx = Fixture::with(move |c| c.pi_bin = pi).await;
+    let (client, _rx) = fx.client().await;
+    let got = client.pi_schemas().await.unwrap();
+    assert_eq!(got.pi_version, "unknown");
+    assert!(got.models.is_none());
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn pi_schemas_errors_for_a_missing_or_broken_package() {
+    // No package files: the program is the fake pi script.
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    let err = client.pi_schemas().await.unwrap_err().to_string();
+    assert!(err.contains("pi_schemas_failed"), "{err}");
+    assert!(!err.contains("fake_pi"), "{err}");
+    client.shutdown().await;
+    fx.finish().await;
+    // A settings schema that is not JSON.
+    let tmp = TempDir::new().unwrap();
+    let pi = fake_pi_package(tmp.path(), Some("1.0.0"), false);
+    std::fs::write(
+        tmp.path()
+            .join("lib/node_modules/@earendil-works/pi-coding-agent/schemas/settings.schema.json"),
+        "{",
+    )
+    .unwrap();
+    let fx = Fixture::with(move |c| c.pi_bin = pi).await;
+    let (client, _rx) = fx.client().await;
+    let err = client.pi_schemas().await.unwrap_err().to_string();
+    assert!(err.contains("not valid JSON"), "{err}");
+    // The error text has no path of the runner.
+    assert!(!err.contains("node_modules"), "{err}");
+    client.shutdown().await;
+    fx.finish().await;
+}
