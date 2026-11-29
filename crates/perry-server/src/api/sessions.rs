@@ -442,6 +442,7 @@ pub(crate) async fn create_session_core(
                 model: params.model.clone(),
                 env: Default::default(),
                 delegate: false,
+                fork_from: None,
             },
         )
         .await;
@@ -567,6 +568,7 @@ async fn create_chat_core(st: &AppState, params: ChatParams<'_>) -> ApiResult<db
                 model: params.model.clone(),
                 env: Default::default(),
                 delegate: false,
+                fork_from: None,
             },
         )
         .await;
@@ -655,6 +657,7 @@ async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
                 model: row.model.clone(),
                 env: Default::default(),
                 delegate: row.trigger == db::SessionTrigger::Delegate,
+                fork_from: None,
             },
         )
         .await?;

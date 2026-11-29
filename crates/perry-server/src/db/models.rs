@@ -203,6 +203,9 @@ pub struct Session {
     pub parent_session_id: Option<String>,
     /// `<parent_session_id>/<toolCallId>` of a delegate session. Unique.
     pub delegate_key: Option<String>,
+    /// The number of children (delegates and side chats) that are not archived. Triggers of
+    /// the database keep it (migration 0008).
+    pub child_count: i64,
 }
 
 /// The settle and seen state of one session for one user.
@@ -226,6 +229,15 @@ pub struct NewDelegateSession {
     pub delegate_key: String,
     pub title: Option<String>,
     pub model: Option<String>,
+}
+
+/// Input to create a side chat ([`Db::create_side_chat_session`]). The session gets the
+/// workspace, project, `cwd` and model of its parent, and no worktree.
+#[derive(Debug, Clone)]
+pub struct NewSideChatSession {
+    pub parent_session_id: String,
+    pub created_by: String,
+    pub client_request_id: Option<String>,
 }
 
 /// Input to create a session.
@@ -281,7 +293,8 @@ pub enum DelegateFilter {
     Include,
     /// Sessions without a parent.
     Exclude,
-    /// The delegates of one parent.
+    /// The children of one parent (delegates and side chats). Add `SessionFilter::trigger` to
+    /// get one kind.
     Of(String),
 }
 

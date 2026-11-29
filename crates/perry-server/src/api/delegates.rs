@@ -139,6 +139,7 @@ async fn start_delegate(
                 model: row.model.clone(),
                 env: Default::default(),
                 delegate: true,
+                fork_from: None,
             },
         )
         .await?;
