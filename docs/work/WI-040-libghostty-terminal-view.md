@@ -1,10 +1,10 @@
 # WI-040: libghostty terminal view (spike and gate)
 
-- Status: todo
+- Status: in-progress
 - Wave: 8
 - Depends on: —
 - Path: `ui/terminal` (new crate `perry-terminal`), `ui/Cargo.toml`, `ui/web`, `docker/server`, `scripts/check-all.sh`
-- Branch:
+- Branch: ssttevee/libghostty-terminal-view
 
 ## Goal
 
