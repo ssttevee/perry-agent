@@ -63,7 +63,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-033](WI-033-settings-view.md) | Settings view | 9 | 042 | todo |
 | [WI-034](WI-034-transcript-prompt.md) | Transcript, prompt box and draft session | 9 | 042 | todo |
 | [WI-038](WI-038-files-tab.md) | Files tab | 9 | 037, 042 | todo |
-| [WI-041](WI-041-terminal-tab.md) | Terminal tab | 9 | 039, 040, 042 | todo |
+| [WI-041](WI-041-terminal-tab.md) | Terminal tab | 9 | 039, 040, 042 | done |
 | [WI-036](WI-036-delegates-ui.md) | Delegates tab and transcript rows | 10 | 032, 034, 035 | todo |
 
 ## Backlog (not yet in a wave)
