@@ -273,6 +273,24 @@ impl NewSessionDialog {
         }
     }
 
+    /// Choose a project. The dialog ignores the choice during a request, because the
+    /// answer of the request belongs to the project that the user submitted.
+    fn select(&mut self, index: usize) {
+        if self.busy || self.selected == index {
+            return;
+        }
+        self.clear_repair();
+        self.selected = index;
+    }
+
+    fn set_mode(&mut self, mode: SessionMode) {
+        if self.busy {
+            return;
+        }
+        self.mode = mode;
+        self.clear_repair();
+    }
+
     /// Forget the repair offer. It belongs to one project and to the worktree mode.
     fn clear_repair(&mut self) {
         self.repair = None;
@@ -394,10 +412,7 @@ impl Render for NewSessionDialog {
                     .hover(|d| d.bg(t.hover))
                     .child(c.label.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.selected != i {
-                            this.clear_repair();
-                        }
-                        this.selected = i;
+                        this.select(i);
                         cx.notify();
                     })),
             );
@@ -415,8 +430,7 @@ impl Render for NewSessionDialog {
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.mode = mode;
-                    this.clear_repair();
+                    this.set_mode(mode);
                     cx.notify();
                 }))
             };
@@ -749,10 +763,10 @@ impl NewSessionDialog {
         self.make_first_commit(cx);
     }
     pub(crate) fn test_select(&mut self, index: usize) {
-        if self.selected != index {
-            self.clear_repair();
-        }
-        self.selected = index;
+        self.select(index);
+    }
+    pub(crate) fn test_selected(&self) -> usize {
+        self.selected
     }
     pub(crate) fn test_error(&self) -> Option<&str> {
         self.error.as_deref()

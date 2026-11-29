@@ -100,6 +100,16 @@ async fn a_project_without_a_commit_can_be_repaired_in_the_dialog(cx: &mut TestA
         dialog.read_with(cx, |d, _| d.test_repair_offered() && !d.test_busy())
     });
 
+    // A project change during a request is ignored. The offer stays with its project.
+    dialog.update(cx, |d, cx| {
+        d.test_submit(cx);
+        d.test_select(1);
+        assert_eq!(d.test_selected(), 0);
+    });
+    wait_for(cx, "the third error", |cx| {
+        dialog.read_with(cx, |d, _| d.test_repair_offered() && !d.test_busy())
+    });
+
     // The repair makes the commit. The user can create the session at once.
     dialog.update(cx, |d, cx| d.test_make_first_commit(cx));
     wait_for(cx, "the repair", |cx| {
