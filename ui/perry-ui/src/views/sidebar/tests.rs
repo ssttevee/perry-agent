@@ -1,0 +1,593 @@
+//! Headless tests of the sidebar. They run the real views on the GPUI test platform with the
+//! real client store against fixture servers on 127.0.0.1. The host has a fixed clock, so the
+//! groups of the mailbox do not depend on the date of the test run.
+
+use super::Popover;
+use crate::host::{Host, HostGlobal, LocalSettingsGlobal, local_settings};
+use crate::model::local_settings::LocalSettings;
+use crate::model::mailbox::{
+    CurrentWorkspaceSetting, ProjectFilterSetting, SettledShelfOpenSetting,
+    WorkingShelfOpenSetting, WorkspaceKey,
+};
+use crate::theme::Theme;
+use crate::views::router::MainView;
+use crate::views::shell::PerryApp;
+use crate::views::store_model::StoreModel;
+use crate::views::{NewSession, SettleSession};
+use futures::future::LocalBoxFuture;
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+use perry_client_core::mailbox::parse_time_ms;
+use perry_client_core::{
+    ClientStore, MemoryCache, MemoryCredentials, Options, ServerId, SessionKey,
+};
+use perry_fixture::{FixtureServer, TOKEN};
+use perry_protocol::{PromptBehavior, WorkspaceId};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The clock of the tests: one day after the fixture sessions were created.
+fn test_now() -> i64 {
+    parse_time_ms("2026-01-02T00:00:00Z").unwrap()
+}
+
+struct TestHost;
+
+impl Host for TestHost {
+    fn sign_in(
+        &self,
+        _: ClientStore,
+        _: ServerId,
+    ) -> LocalBoxFuture<'static, perry_client_core::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn open_url(&self, _: &str) {}
+    fn now_ms(&self) -> i64 {
+        test_now()
+    }
+}
+
+struct Env {
+    /// The servers stop when this list drops.
+    _fixtures: Vec<FixtureServer>,
+    store: ClientStore,
+    servers: Vec<ServerId>,
+    app: Entity<PerryApp>,
+}
+
+fn runtime() -> &'static tokio::runtime::Runtime {
+    let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap(),
+    ));
+    std::mem::forget(rt.enter());
+    rt
+}
+
+fn wait_for(
+    cx: &mut VisualTestContext,
+    what: &str,
+    mut cond: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    for _ in 0..600 {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        if cond(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timeout: {what}");
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+}
+
+/// Start `count` fixture servers, connect a store and open the app. Wait for the sessions.
+fn start<'a>(
+    rt: &tokio::runtime::Runtime,
+    cx: &'a mut TestAppContext,
+    count: usize,
+) -> (Env, &'a mut VisualTestContext) {
+    cx.executor().allow_parking();
+    let store = ClientStore::new(
+        Arc::new(MemoryCache::new()),
+        Arc::new(MemoryCredentials::new()),
+        Options::default(),
+    )
+    .unwrap();
+    let mut fixtures = Vec::new();
+    let mut servers = Vec::new();
+    for i in 0..count {
+        let name = ["A", "B", "C"][i];
+        let fixture = rt.block_on(FixtureServer::start(name, 0));
+        let server = rt
+            .block_on(store.add_server(name, &fixture.url(), Some(TOKEN)))
+            .unwrap();
+        fixtures.push(fixture);
+        servers.push(server);
+    }
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        cx.set_global(HostGlobal(Rc::new(TestHost)));
+        // One store for all reads. Without this global, each read makes a new empty store.
+        cx.set_global(LocalSettingsGlobal(LocalSettings::in_memory()));
+        crate::views::bind_keys(cx);
+    });
+    let s = store.clone();
+    let (app, cx) = cx.add_window_view(move |window, cx| {
+        let model = cx.new(|cx| StoreModel::new(s, cx));
+        PerryApp::new(model, window, cx)
+    });
+    let st = store.clone();
+    let ids = servers.clone();
+    wait_for(cx, "the sessions", move |_| {
+        ids.iter().all(|s| st.server_sessions(*s).len() == 3)
+    });
+    (
+        Env {
+            _fixtures: fixtures,
+            store,
+            servers,
+            app,
+        },
+        cx,
+    )
+}
+
+fn sid(n: u64) -> perry_protocol::SessionId {
+    FixtureServer::session_id(n).parse().unwrap()
+}
+
+fn key(env: &Env, server: usize, n: u64) -> SessionKey {
+    SessionKey::new(env.servers[server], sid(n))
+}
+
+fn ws_key(env: &Env, server: usize) -> WorkspaceKey {
+    let ws: WorkspaceId = env.store.workspaces(env.servers[server])[0].id;
+    WorkspaceKey {
+        server: env.servers[server],
+        workspace: ws,
+    }
+}
+
+/// The ids (the last digits) of the sessions of a list.
+fn ids(rows: &[crate::model::mailbox::MailboxRow]) -> Vec<String> {
+    rows.iter()
+        .map(|r| {
+            let id = r.key.id.to_string();
+            id[id.len() - 2..].to_owned()
+        })
+        .collect()
+}
+
+fn mailbox(env: &Env, cx: &mut VisualTestContext) -> crate::model::mailbox::Mailbox {
+    env.app.read_with(cx, |app, cx| app.current_mailbox(cx))
+}
+
+#[gpui::test]
+async fn the_sidebar_shows_the_current_workspace_and_its_active_sessions(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let current = env.app.read_with(cx, |app, _| app.current_workspace());
+    assert_eq!(current, Some(ws_key(&env, 0)));
+    let mb = mailbox(&env, cx);
+    assert_eq!(ids(&mb.active), ["10", "11", "12"]);
+    assert!(mb.working.is_empty() && mb.settled.is_empty());
+    // No session runs, so the clock does not need the one-second tick.
+    assert!(!env.app.read_with(cx, |app, _| app.test_fast_tick()));
+    // The button shows the workspace and the server.
+    let snap = env
+        .app
+        .read_with(cx, |app, cx| app.test_model().read(cx).snapshot.clone());
+    let label = crate::model::mailbox::workspace_label(&snap, ws_key(&env, 0));
+    assert_eq!(label.as_deref(), Some("A workspace · A"));
+}
+
+#[gpui::test]
+async fn the_user_switches_the_workspace_and_the_choice_is_kept(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 2);
+    draw(cx);
+    // At the start, the first workspace of the first connected server.
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.current_workspace()),
+        Some(ws_key(&env, 0))
+    );
+    // The popover opens and shows both servers.
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_popover(Popover::Switcher, window, cx)
+    });
+    draw(cx);
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_popover()),
+        Some(Popover::Switcher)
+    );
+    let target = ws_key(&env, 1);
+    env.app.update(cx, |app, cx| app.set_workspace(target, cx));
+    draw(cx);
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.current_workspace()),
+        Some(target)
+    );
+    // The popover closed, and the list is the list of server B.
+    assert_eq!(env.app.read_with(cx, |app, _| app.test_popover()), None);
+    let mb = mailbox(&env, cx);
+    assert_eq!(mb.active.len(), 3);
+    assert!(mb.active.iter().all(|r| r.key.server == env.servers[1]));
+    // The choice is a local setting.
+    let stored = cx.update(|_, cx| local_settings(cx).get::<CurrentWorkspaceSetting>());
+    assert_eq!(stored, Some(target));
+}
+
+#[gpui::test]
+async fn settle_and_unsettle_write_the_marks_and_move_the_row(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let k = key(&env, 0, 12);
+    env.app
+        .update_in(cx, |app, window, cx| app.set_settled(k, true, window, cx));
+    let st = env.store.clone();
+    wait_for(cx, "the settle", move |_| {
+        st.marks_of(k).is_some_and(|m| m.settled_rev.is_some())
+    });
+    draw(cx);
+    let mb = mailbox(&env, cx);
+    assert_eq!(ids(&mb.active), ["10", "11"]);
+    assert_eq!(ids(&mb.settled), ["12"]);
+    // The shelf is collapsed by default, so its row is not on screen. Open it, and unsettle.
+    env.app.update(cx, |app, cx| {
+        app.set_shelf_open(perry_client_core::MailboxGroup::Settled, true, cx)
+    });
+    draw(cx);
+    env.app
+        .update_in(cx, |app, window, cx| app.set_settled(k, false, window, cx));
+    let st = env.store.clone();
+    wait_for(cx, "the unsettle", move |_| {
+        st.marks_of(k).is_some_and(|m| m.settled_rev.is_none())
+    });
+    draw(cx);
+    // The unsettled session returns at the top: its return time is the unsettle time.
+    let mb = mailbox(&env, cx);
+    assert_eq!(ids(&mb.active), ["12", "10", "11"]);
+    assert!(mb.settled.is_empty());
+}
+
+#[gpui::test]
+async fn settling_the_open_session_opens_the_next_one_and_then_nothing(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let (k10, k11, k12) = (key(&env, 0, 10), key(&env, 0, 11), key(&env, 0, 12));
+    env.app
+        .update_in(cx, |app, window, cx| app.open_session(k10, window, cx));
+    draw(cx);
+    // `mod+shift+s` settles the open session. The next row (11) opens.
+    cx.dispatch_action(SettleSession);
+    wait_for(cx, "session 11 open", |cx| {
+        env.app.read_with(cx, |app, _| app.selected == Some(k11))
+    });
+    assert!(
+        env.store
+            .marks_of(k10)
+            .is_some_and(|m| m.settled_rev.is_some())
+    );
+    // Settle 11 with the key. 12 opens. Settle 12: no row is left, so nothing opens.
+    cx.dispatch_action(SettleSession);
+    wait_for(cx, "session 12 open", |cx| {
+        env.app.read_with(cx, |app, _| app.selected == Some(k12))
+    });
+    cx.dispatch_action(SettleSession);
+    wait_for(cx, "no session open", |cx| {
+        env.app.read_with(cx, |app, _| app.selected.is_none())
+    });
+    assert_eq!(mailbox(&env, cx).settled.len(), 3);
+    // The same key unsettles an open settled session.
+    env.app
+        .update_in(cx, |app, window, cx| app.open_session(k10, window, cx));
+    draw(cx);
+    cx.dispatch_action(SettleSession);
+    let st = env.store.clone();
+    wait_for(cx, "the unsettle", move |_| {
+        st.marks_of(k10).is_some_and(|m| m.settled_rev.is_none())
+    });
+}
+
+#[gpui::test]
+async fn opening_a_finished_session_marks_it_seen(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let k = key(&env, 0, 11);
+    // A prompt makes new activity. When the run ends the session has a result to see.
+    rt.block_on(env.store.open_session(k)).unwrap();
+    rt.block_on(
+        env.store
+            .send_prompt(k, "hello", PromptBehavior::Prompt, vec![]),
+    )
+    .unwrap();
+    let st = env.store.clone();
+    wait_for(cx, "the run end", move |_| {
+        st.server_sessions(k.server).iter().any(|s| {
+            s.id == k.id && s.activity_rev >= 2 && s.status == perry_protocol::SessionStatus::Idle
+        })
+    });
+    draw(cx);
+    let unread = mailbox(&env, cx)
+        .active
+        .iter()
+        .find(|r| r.key == k)
+        .map(|r| r.state.done_unread);
+    assert_eq!(unread, Some(true));
+    // Opening the session writes the seen mark.
+    env.app
+        .update_in(cx, |app, window, cx| app.open_session(k, window, cx));
+    let st = env.store.clone();
+    wait_for(cx, "the seen mark", move |_| {
+        st.marks_of(k).is_some_and(|m| m.seen_rev.is_some())
+    });
+    draw(cx);
+    let unread = mailbox(&env, cx)
+        .active
+        .iter()
+        .find(|r| r.key == k)
+        .map(|r| r.state.done_unread);
+    assert_eq!(unread, Some(false));
+}
+
+#[gpui::test]
+async fn the_shelves_are_collapsed_at_first_and_the_state_is_kept(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_shelves_open()),
+        (false, false)
+    );
+    env.app.update(cx, |app, cx| {
+        app.set_shelf_open(perry_client_core::MailboxGroup::Working, true, cx);
+        app.set_shelf_open(perry_client_core::MailboxGroup::Settled, true, cx);
+    });
+    draw(cx);
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_shelves_open()),
+        (true, true)
+    );
+    let (w, s) = cx.update(|_, cx| {
+        let settings = local_settings(cx);
+        (
+            settings.get::<WorkingShelfOpenSetting>(),
+            settings.get::<SettledShelfOpenSetting>(),
+        )
+    });
+    assert!(w && s);
+    env.app.update(cx, |app, cx| {
+        app.set_shelf_open(perry_client_core::MailboxGroup::Working, false, cx)
+    });
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_shelves_open()),
+        (false, true)
+    );
+    assert!(!cx.update(|_, cx| local_settings(cx).get::<WorkingShelfOpenSetting>()));
+}
+
+#[gpui::test]
+async fn search_highlights_with_the_arrows_opens_with_enter_and_clears_with_escape(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    // Settle one session first: the search includes settled sessions.
+    let k12 = key(&env, 0, 12);
+    env.app
+        .update_in(cx, |app, window, cx| app.set_settled(k12, true, window, cx));
+    let st = env.store.clone();
+    wait_for(cx, "the settle", move |_| {
+        st.marks_of(k12).is_some_and(|m| m.settled_rev.is_some())
+    });
+    draw(cx);
+
+    let input = env.app.read_with(cx, |app, _| app.test_search_input());
+    cx.update(|window, cx| window.focus(&input.read(cx).focus_handle.clone(), cx));
+    // "Write the guide" is settled and still found. The match ignores case.
+    input.update_in(cx, |i, window, cx| i.set_text("GUIDE", window, cx));
+    draw(cx);
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_sidebar_highlight()),
+        Some(0)
+    );
+    let rows = env.app.read_with(cx, |app, cx| app.search_rows(cx));
+    assert_eq!(ids(&rows), ["12"]);
+    // Two matches: the project name "app" is the project of 10 and 11.
+    input.update_in(cx, |i, window, cx| i.set_text("app", window, cx));
+    draw(cx);
+    let rows = env.app.read_with(cx, |app, cx| app.search_rows(cx));
+    assert_eq!(ids(&rows), ["10", "11"]);
+    cx.simulate_keystrokes("down");
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_sidebar_highlight()),
+        Some(1)
+    );
+    cx.simulate_keystrokes("down");
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_sidebar_highlight()),
+        Some(0)
+    );
+    cx.simulate_keystrokes("up");
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_sidebar_highlight()),
+        Some(1)
+    );
+    // Enter opens the highlighted session.
+    cx.simulate_keystrokes("enter");
+    let k11 = key(&env, 0, 11);
+    wait_for(cx, "the open session", |cx| {
+        env.app.read_with(cx, |app, _| app.selected == Some(k11))
+    });
+    // Escape clears the field.
+    cx.update(|window, cx| window.focus(&input.read(cx).focus_handle.clone(), cx));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(input.read_with(cx, |i, _| i.text().is_empty()));
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_sidebar_highlight()),
+        None
+    );
+    // No match gives no highlight and Enter does nothing.
+    input.update_in(cx, |i, window, cx| i.set_text("zzz", window, cx));
+    draw(cx);
+    assert!(
+        env.app
+            .read_with(cx, |app, cx| app.search_rows(cx))
+            .is_empty()
+    );
+}
+
+#[gpui::test]
+async fn the_project_filter_selects_toggles_and_sets_the_draft_project(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let projects = env.store.projects(env.servers[0]);
+    let (app_id, docs_id) = (projects[0].id, projects[1].id);
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_popover(Popover::ProjectFilter, window, cx)
+    });
+    draw(cx);
+    env.app
+        .update(cx, |app, cx| app.set_filter(vec![docs_id], cx));
+    draw(cx);
+    assert_eq!(ids(&mailbox(&env, cx).active), ["12"]);
+    // More than one project: all of them show, and the draft has no project.
+    env.app
+        .update(cx, |app, cx| app.set_filter(vec![docs_id, app_id], cx));
+    draw(cx);
+    assert_eq!(mailbox(&env, cx).active.len(), 3);
+    // The filter is a local setting of the workspace.
+    let stored = cx.update(|_, cx| local_settings(cx).get::<ProjectFilterSetting>());
+    assert_eq!(stored.len(), 1);
+    // The button of "New session" and `mod+n` use the only selected project.
+    env.app
+        .update(cx, |app, cx| app.set_filter(vec![docs_id], cx));
+    env.app
+        .update_in(cx, |app, window, cx| app.new_draft(window, cx));
+    draw(cx);
+    let view = env.app.read_with(cx, |app, cx| app.main_view(cx));
+    assert_eq!(view, Some(MainView::Draft(Some((env.servers[0], docs_id)))));
+    // All projects again: the filter entry goes away.
+    env.app.update(cx, |app, cx| app.set_filter(Vec::new(), cx));
+    assert!(
+        cx.update(|_, cx| local_settings(cx).get::<ProjectFilterSetting>())
+            .is_empty()
+    );
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_filter()),
+        Vec::new()
+    );
+}
+
+#[gpui::test]
+async fn mod_n_opens_a_new_draft(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    cx.dispatch_action(NewSession);
+    draw(cx);
+    let view = env.app.read_with(cx, |app, cx| app.main_view(cx));
+    assert_eq!(view, Some(MainView::Draft(None)));
+    // The keys are bound.
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_session(key(&env, 0, 10), window, cx)
+    });
+    draw(cx);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-n"
+    } else {
+        "ctrl-n"
+    });
+    draw(cx);
+    let view = env.app.read_with(cx, |app, cx| app.main_view(cx));
+    assert_eq!(view, Some(MainView::Draft(None)));
+}
+
+#[gpui::test]
+async fn manage_servers_opens_the_settings_of_the_server(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_popover(Popover::Switcher, window, cx)
+    });
+    draw(cx);
+    env.app
+        .update_in(cx, |app, window, cx| app.open_manage_servers(window, cx));
+    draw(cx);
+    assert_eq!(env.app.read_with(cx, |app, _| app.test_popover()), None);
+    let view = env.app.read_with(cx, |app, cx| app.main_view(cx));
+    assert!(
+        matches!(
+            view,
+            Some(MainView::Settings {
+                target: crate::views::settings::SettingsTarget::App,
+                section: Some(crate::views::settings::Section::Servers),
+            })
+        ),
+        "{view:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_settings_button_opens_the_workspace_that_the_sidebar_shows(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 2);
+    draw(cx);
+    let target = ws_key(&env, 1);
+    env.app.update(cx, |app, cx| app.set_workspace(target, cx));
+    env.app
+        .update_in(cx, |app, window, cx| app.open_default_settings(window, cx));
+    draw(cx);
+    let view = env.app.read_with(cx, |app, cx| app.main_view(cx));
+    assert!(matches!(
+        view,
+        Some(MainView::Settings {
+            target: crate::views::settings::SettingsTarget::Workspace(s, w),
+            ..
+        }) if s == target.server && w == target.workspace
+    ));
+}
+
+#[gpui::test]
+async fn a_server_is_removed_after_the_second_click_and_the_workspace_falls_back(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 2);
+    draw(cx);
+    let (first, second) = (ws_key(&env, 0), ws_key(&env, 1));
+    env.app.update(cx, |app, cx| app.set_workspace(second, cx));
+    env.app.update(cx, |app, cx| {
+        app.sidebar.confirm_remove = Some(second.server);
+        app.remove_server(second.server, cx);
+    });
+    let st = env.store.clone();
+    wait_for(cx, "the removal", move |_| st.servers().len() == 1);
+    draw(cx);
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.current_workspace()),
+        Some(first)
+    );
+    assert_eq!(ids(&mailbox(&env, cx).active), ["10", "11", "12"]);
+}

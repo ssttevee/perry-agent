@@ -269,10 +269,19 @@ impl TextInput {
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        // A single-line input has no line to move to. The parent can use the key.
+        if !self.multiline {
+            cx.propagate();
+            return;
+        }
         self.vertical(-1.0, window, cx);
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.multiline {
+            cx.propagate();
+            return;
+        }
         self.vertical(1.0, window, cx);
     }
 

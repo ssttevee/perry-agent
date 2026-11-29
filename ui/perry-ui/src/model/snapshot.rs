@@ -1,7 +1,8 @@
 //! A plain copy of the store state for the views. The views read a snapshot, not the store.
 
 use perry_client_core::{ClientStore, ConnectionStatus, ServerId, SessionKey};
-use perry_protocol::{Project, Session, Workspace};
+use perry_protocol::{Project, Session, SessionId, SessionMarks, Workspace};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerSnapshot {
@@ -14,6 +15,8 @@ pub struct ServerSnapshot {
     pub workspaces: Vec<Workspace>,
     pub projects: Vec<Project>,
     pub sessions: Vec<Session>,
+    /// The marks (settle and seen) of the signed-in user. A session with no entry has none.
+    pub marks: HashMap<SessionId, SessionMarks>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -38,6 +41,7 @@ impl Snapshot {
                     workspaces: store.workspaces(id),
                     projects: store.projects(id),
                     sessions: store.server_sessions(id),
+                    marks: store.session_marks(id),
                 }
             })
             .collect();

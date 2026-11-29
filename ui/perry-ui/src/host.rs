@@ -24,6 +24,23 @@ pub trait Host: 'static {
         false
     }
 
+    /// The time now, in milliseconds since the Unix epoch. The sidebar uses it for the groups
+    /// of the mailbox and for relative times. The default reads the system clock. The system
+    /// clock is not available on wasm, so the web host must override this call. A test host
+    /// overrides it to control the time.
+    fn now_ms(&self) -> i64 {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            0
+        }
+    }
+
     /// The storage for the local settings (see `model::local_settings`). The app asks once, in
     /// `views::install`. The desktop keeps them in the client cache and the web app in
     /// `localStorage`. The default keeps them in memory only.
