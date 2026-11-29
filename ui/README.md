@@ -34,7 +34,7 @@ Zig setting:
 - `LIBGHOSTTY_VT_SYS_OPTIMIZE` (`ReleaseSmall`, `ReleaseFast`, ...) and `LIBGHOSTTY_VT_SYS_CPU` set the optimize mode and the CPU model of the Zig build.
 - The server image installs Zig 0.17 in the web stage (`docker/server/Dockerfile`, with a SHA-256 check). `scripts/check-all.sh` stops with a clear message when Zig 0.17 is missing.
 
-Fonts: `perry-ui` bundles the four faces of Lilex 2.601 (regular, bold, italic, bold italic; OFL license in `perry-ui/assets/fonts`). `views::load_fonts` registers them on the desktop and on the web. `perry_terminal::DEFAULT_FONT_FACES` has the same bytes for a host that does not use `perry-ui`.
+Fonts: `perry-ui` bundles the four faces of Lilex 2.601 (regular, bold, italic, bold italic; OFL license in `perry-ui/assets/fonts`). The font loader in `perry-ui/src/views/mod.rs` registers them on the desktop and on the web. `perry_terminal::DEFAULT_FONT_FACES` has the same bytes for a host that does not use `perry-ui`.
 
 Box-drawing and block characters (U+2500 to U+259F) are not drawn from the font. `perry_terminal::boxdraw` maps them to rectangles and lines that fill the cell. The view snaps the cell edges to whole pixels, so the shapes join between rows and columns. Round corners use square corners, and the diagonals are strokes.
 
