@@ -76,6 +76,8 @@ pub struct PerryApp {
     modal: Option<ModalState>,
     notice: Option<Notice>,
     pub(super) signing_in: HashSet<ServerId>,
+    /// A fork call runs (WI-064). Only one runs at a time.
+    pub(super) fork_pending: bool,
     /// The sidebar panel is open. It matters only in the narrow layout.
     pub(super) sidebar_open: bool,
     _subscriptions: Vec<Subscription>,
@@ -158,6 +160,7 @@ impl PerryApp {
             modal: None,
             notice: None,
             signing_in: HashSet::new(),
+            fork_pending: false,
             sidebar_open: false,
             _subscriptions: subscriptions,
         };
@@ -200,6 +203,15 @@ impl PerryApp {
     #[cfg(test)]
     pub(crate) fn test_snapshot(&self, cx: &gpui::App) -> crate::model::snapshot::Snapshot {
         self.model.read(cx).snapshot.clone()
+    }
+
+    #[cfg(test)]
+    /// The text of the notice bar and whether it is an error.
+    pub(crate) fn test_notice(&self) -> Option<(String, bool)> {
+        self.notice.as_ref().map(|n| match n {
+            Notice::Info(s) => (s.clone(), false),
+            Notice::Error(s) => (s.clone(), true),
+        })
     }
 
     #[cfg(test)]
@@ -643,6 +655,11 @@ impl PerryApp {
                     PaneEvent::OpenInMain(key) => this.open_session(*key, window, cx),
                     PaneEvent::OpenDelegate(key) => this.open_delegate_tab(*key, cx),
                     PaneEvent::StartSideChat(key) => this.start_side_chat_action(*key, cx),
+                    PaneEvent::Fork {
+                        key,
+                        entry_id,
+                        edit,
+                    } => this.fork_from_message(*key, entry_id.clone(), *edit, window, cx),
                 },
             );
         self.pane = Some((pane, sub));
@@ -777,6 +794,12 @@ impl PerryApp {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Show a note in the notice bar.
+    pub(super) fn show_info(&mut self, text: String, cx: &mut Context<Self>) {
+        self.notice = Some(Notice::Info(text));
         cx.notify();
     }
 

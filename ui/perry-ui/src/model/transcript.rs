@@ -164,6 +164,9 @@ pub enum Row {
         text: String,
         /// Milliseconds since the epoch.
         time: Option<f64>,
+        /// The pi entry id of a message on the active branch. A fork starts from it. `None` for
+        /// a message that came from a live event.
+        entry_id: Option<String>,
     },
     Assistant {
         blocks: Vec<markdown::Block>,
@@ -391,6 +394,7 @@ enum Piece {
     User {
         text: String,
         time: Option<f64>,
+        entry_id: Option<String>,
     },
     Text {
         blocks: Vec<markdown::Block>,
@@ -500,10 +504,12 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
             Message::User {
                 text,
                 timestamp: ts,
+                entry_id,
             } => {
                 pieces.push(Piece::User {
                     text: text.clone(),
                     time: timestamp(*ts),
+                    entry_id: entry_id.clone(),
                 });
                 ends.push(timestamp(*ts));
             }
@@ -829,7 +835,15 @@ fn group_row(items: Vec<WorkItem>, latest: bool) -> Row {
 
 fn push_piece(rows: &mut Vec<Row>, piece: Piece) {
     match piece {
-        Piece::User { text, time } => rows.push(Row::User { text, time }),
+        Piece::User {
+            text,
+            time,
+            entry_id,
+        } => rows.push(Row::User {
+            text,
+            time,
+            entry_id,
+        }),
         Piece::Text { blocks, live, time } => rows.push(Row::Assistant { blocks, live, time }),
         Piece::Row(r) => rows.push(r),
         Piece::Work(_) => {}
@@ -1004,6 +1018,7 @@ mod tests {
         Message::User {
             text: t.into(),
             timestamp: ts,
+            entry_id: None,
         }
     }
 
@@ -1467,6 +1482,7 @@ mod tests {
             Row::User {
                 text: "q".into(),
                 time: None,
+                entry_id: None,
             },
             Row::Note { text: "n".into() },
             Row::Assistant {

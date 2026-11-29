@@ -118,7 +118,7 @@ async fn migrations_0003_and_0004_keep_existing_data() {
             .fetch_all(db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
         .fetch_one(db.pool())
         .await
@@ -1827,7 +1827,7 @@ async fn migration_0008_applies_after_0009() {
     assert!(all.iter().any(|m| m.version == 8));
     old.migrations = std::borrow::Cow::Owned(
         all.into_iter()
-            .filter(|m| m.version != 8 && m.version != 10 && m.version != 11)
+            .filter(|m| m.version != 8 && !(10..=12).contains(&m.version))
             .collect(),
     );
     old.run(db.pool()).await.unwrap();
@@ -1869,7 +1869,7 @@ async fn migration_0008_applies_after_0009() {
             .fetch_all(db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     let counts: Vec<(String, i64)> =
         sqlx::query_as("SELECT id, child_count FROM sessions ORDER BY id")
             .fetch_all(db.pool())
@@ -2207,4 +2207,45 @@ async fn migration_0011_adds_session_merges_and_the_merge_rules() {
             .await
             .unwrap();
     assert_eq!(left, 0);
+}
+
+/// Migration 0012 adds `forked_from` (WI-064). The rows from before get NULL. Set, keep and clear.
+#[tokio::test]
+async fn migration_0012_adds_forked_from_and_keeps_the_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("perry.db"), key()).await.unwrap();
+    let mut old = sqlx::migrate!("./migrations");
+    let all = old.migrations.to_vec();
+    old.migrations = std::borrow::Cow::Owned(all.into_iter().filter(|m| m.version < 12).collect());
+    old.run(db.pool()).await.unwrap();
+    for sql in [
+        "INSERT INTO users (id, oidc_issuer, oidc_sub, created_at, last_seen_at) VALUES ('u', 'i', 's', 't', 't')",
+        "INSERT INTO workspaces (id, slug, name, owner_id, created_at) VALUES ('w', 'w', 'W', 'u', 't')",
+        "INSERT INTO sessions (id, workspace_id, project_id, cwd, created_by, created_at, last_activity_at) VALUES ('s1', 'w', NULL, '/c', 'u', 't', 't')",
+    ] {
+        sqlx::query(sql).execute(db.pool()).await.unwrap();
+    }
+    db.migrate().await.unwrap();
+    db.migrate().await.unwrap();
+    assert_eq!(
+        db.get_session("s1").await.unwrap().unwrap().forked_from,
+        None
+    );
+    let set = |value: Option<Option<String>>| UpdateSession {
+        forked_from: value,
+        ..Default::default()
+    };
+    let row = db
+        .update_session("s1", set(Some(Some("src".into()))))
+        .await
+        .unwrap();
+    assert_eq!(row.forked_from.as_deref(), Some("src"));
+    let row = db.update_session("s1", set(None)).await.unwrap();
+    assert_eq!(
+        row.forked_from.as_deref(),
+        Some("src"),
+        "None keeps the value"
+    );
+    let row = db.update_session("s1", set(Some(None))).await.unwrap();
+    assert_eq!(row.forked_from, None);
 }

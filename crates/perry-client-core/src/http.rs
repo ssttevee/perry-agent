@@ -22,6 +22,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 mod extensions;
+mod fork;
 mod parity;
 
 /// The response header that tells if the runner has a config change (design section 10).

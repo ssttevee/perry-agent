@@ -57,6 +57,27 @@ pub struct StartSession {
     pub side_chat_of: Option<perry_protocol::runner::SideChatOf>,
 }
 
+/// Arguments to make a session from a user message of another session (WI-064).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkSession {
+    pub session_id: SessionId,
+    pub cwd: String,
+    /// The pi session file of the source session.
+    pub parent_pi_session_file: String,
+    /// The pi entry id of a user message on the active branch.
+    pub entry_id: String,
+    pub model: Option<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+/// The answer to `fork_session`: the new session and the text of the message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionForked {
+    pub pi_session_id: Option<String>,
+    pub pi_session_file: Option<String>,
+    pub text: String,
+}
+
 /// The answer to `start_session`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionStarted {
@@ -296,6 +317,20 @@ pub trait RunnerClient: Send + Sync + 'static {
     ) -> Result<Vec<perry_protocol::SlashCommand>, RunnerError> {
         Err(RunnerError::Unavailable(
             "this runner client cannot list commands".to_owned(),
+        ))
+    }
+
+    /// Make a new session from a user message of another session (WI-064). The runner answers
+    /// with the code `fork_cancelled` when an extension cancels, `invalid_input` when pi does not
+    /// accept the entry, `not_found` when the source has no file, and `unsupported` when it is
+    /// too old. The default body fails.
+    async fn fork_session(
+        &self,
+        _workspace: WorkspaceId,
+        _request: ForkSession,
+    ) -> Result<SessionForked, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot fork sessions".to_owned(),
         ))
     }
 

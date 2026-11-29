@@ -21,6 +21,7 @@ use perry_client_core::{SessionKey, SessionView};
 use perry_protocol::{PromptBehavior, SessionStatus};
 use std::collections::HashSet;
 
+mod fork;
 mod parity;
 mod parity_view;
 mod prompt_box;
@@ -56,6 +57,12 @@ pub enum PaneEvent {
     OpenDelegate(SessionKey),
     /// The `/side` action: start a side chat of this session.
     StartSideChat(SessionKey),
+    /// "Fork from here" (`edit: false`) or "Edit and resend" (`edit: true`) on a user message.
+    Fork {
+        key: SessionKey,
+        entry_id: String,
+        edit: bool,
+    },
 }
 
 impl EventEmitter<PaneEvent> for SessionPane {}
@@ -104,6 +111,8 @@ pub struct SessionPane {
     /// The number of user messages for which the prompts were last answered. A change asks
     /// again. A failed request leaves it as it was, so the next refresh tries again.
     prompts_asked_for: Option<usize>,
+    /// The number of user messages for which the pane asked for entry ids (WI-064).
+    ids_asked_for: Option<usize>,
     /// The number of the newest request. An answer of an older request is dropped.
     prompts_request: u64,
     /// The user message count of the request that runs now, if any.
@@ -235,6 +244,7 @@ impl SessionPane {
             parity: Default::default(),
             prompts: Vec::new(),
             prompts_asked_for: None,
+            ids_asked_for: None,
             prompts_request: 0,
             prompts_inflight: None,
             row_senders: Default::default(),
@@ -313,6 +323,11 @@ impl SessionPane {
     pub(crate) fn test_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.prompt_text(cx);
         self.send(text, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_key(&self) -> SessionKey {
+        self.key
     }
 
     #[cfg(test)]
@@ -409,6 +424,7 @@ impl SessionPane {
         }
         self.transcript = new;
         self.sync_senders(cx);
+        self.sync_entry_ids(cx);
         self.sync_ticker(cx);
         self.sync_parity(cx);
         cx.notify();

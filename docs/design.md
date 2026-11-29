@@ -89,7 +89,8 @@ sessions(id, workspace_id, project_id NULL, pi_session_id, pi_session_file, titl
          trigger[manual|schedule|delegate|side_chat], schedule_run_id NULL, created_by, created_at,
          last_activity_at, archived_at, cost_usd, tokens_in, tokens_out,
          activity_rev, last_prompt_at NULL, last_run_ended_at NULL,
-         parent_session_id NULL, delegate_key NULL UNIQUE, rev, child_count)
+         parent_session_id NULL, delegate_key NULL UNIQUE, rev, child_count,
+         forked_from NULL)
          -- project_id is NULL for a chat (a session without a project, section 11).
 session_marks(user_id, session_id, settled_rev NULL, settled_at NULL, unsettled_at NULL,
               seen_rev NULL, version)              -- per user; cascade on delete
@@ -330,6 +331,16 @@ A side chat can add what it said to the next prompt of its parent (WI-066, migra
 - UI: the "Extensions" pages in the workspace group and in the Instance group. They list the packages of the layer (add, remove, installed state), then one card for each extension with flag controls and the settings form (the `SchemaForm` widget), and one Save with `If-Match`. A user who cannot change the config files sees the extensions only. Changes apply to new sessions.
 - Checked with pi 1.7.0: the SDK path works offline in about 1.5 s, an unknown settings key reaches `pi.getSettings()`, and `--unknown-flag` makes pi stop with `Unknown option`.
 
+### 9.7 Fork from a message (design-v4 section 7.4)
+
+- A user can start a new top-level session from a user message of a session: "Fork from here" (the prompt box of the new session is empty) and "Edit and resend" (the text of the message is in the prompt box). `POST /sessions/{s}/fork {entry_id}` answers the new `Session` and the `text` of the message. The server does not store the text.
+- Pi facts (pi 1.7.0, checked with an offline pi and a mock model): `fork {entryId}` accepts only the id of a user message on the active branch (`get_fork_messages` lists them) and answers `{text, cancelled}`. An extension can cancel (`cancelled: true`, no text). Any other entry gives `success: false` with `Invalid entry ID for forking`. The answer has no file path: the runner reads the new `sessionFile` and `sessionId` with `get_state`. `fork` makes a new session in the same process. The new file has the entries before the chosen message, with the same entry ids. Pi makes a new session id, so the Perry session id is not the pi session id of a fork. A fork from the first message has no file until the first assistant message.
+- Runner: the request `fork_session {session_id, cwd, parent_pi_session_file, entry_id, model, env}` → `session_forked {pi_session_id, pi_session_file, epoch, last_seq, text}`. The runner checks that the parent file is in the session directory and exists. It starts pi with `--session <parent file>` (not `--fork`: that start would make a full copy of the parent that nobody uses), sends `fork`, and keeps the same process as the process of the new session. The parent file does not change. The error codes are `fork_cancelled`, `invalid_input` (pi refused the entry), `not_found` (no parent file) and `unsupported` (an old runner). After an error no process and no session entry stay, and a file that pi made is removed.
+- Places: a worktree session gets a new worktree and branch. The runner git op `worktree_fork {repo_path, worktree_path, branch, from_worktree_path}` makes them at the commit of HEAD in the old worktree. Uncommitted changes do not go with it, and the UI says so. The new worktree row has the base branch of the old one and the new commit as `base_commit`. A chat gets a new chat directory. A checkout session shares the project checkout, like each other checkout session.
+- Server (`api/fork.rs`): the source lock first, then the lock of the new row (the lock order of section 9.2.2). The source is read again under the lock: it must not be archived or a child (409) and must have a pi file. The new session is top-level (no `parent_session_id`, no change of a child count). It has the project and the model of the source, the title "Fork of <title>", and `forked_from` (migration `0012`, no foreign key). If the runner fork fails, the server removes the pi process, the row, the new worktree or the new chat directory. It never touches the source. A lost HTTP answer loses the text, and the user can fork again (the call is not idempotent).
+- Client core: `Message::User.entry_id` is the pi entry id of a user message on the active branch (the last entry and its `parentId` chain). A message that came from a live event has none. `SessionView::adopt_entry_ids` and `ClientStore::refresh_entry_ids` read the entries when the agent is idle and give the ids to those messages. `ClientStore::fork_session` makes the call and adds the new session to the store.
+- UI: the hover row of a user message with an entry id has "Fork from here" and "Edit and resend". The pane emits `PaneEvent::Fork`; the shell calls the server, opens the new session and, for "Edit and resend", calls `restore_prompt`. A failure shows in the notice bar. Child panes, read-only panes and archived sessions have no actions.
+
 ## 10. Config layers
 
 Pi has two layers: the agent dir and the project `.pi/` directory. Perry adds a workspace layer between them.
@@ -499,6 +510,9 @@ GET   /sessions/{s}/delegates          the delegate sessions of a session, oldes
 GET   /sessions/{s}/children?archived= the delegates and side chats of a session, newest first; View right
 POST  /sessions/{s}/side-chats         {prompt?, client_request_id?} → Session + prompt_error? (201; 200 for a repeat); UseSessions right.
                                        409 if the parent is archived or is a child itself; 409 for a client_request_id of another session.
+POST  /sessions/{s}/fork               {entry_id} → Session + text (201); UseSessions right. A new top-level session from a user message (section 9.7).
+                                       409 if s is archived, a child, or has no pi file yet; 409 fork_cancelled (an extension cancelled);
+                                       409 invalid_entry (pi does not accept the entry); 501 runner_outdated.
 POST  /sessions/{s}/merge-back         {} → the parent Session with pending_merge (s is a side chat); UseSessions right; 409 rules in section 9.2.3.
 DELETE /sessions/{s}/pending-merge     cancel the pending merge of the main session s → the parent Session; 404 when none.
 GET   /sessions/{s}/entries?since=     {entries, cursor, epoch?, last_seq?, queue?: {steering, follow_up}}
