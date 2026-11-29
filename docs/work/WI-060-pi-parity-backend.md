@@ -99,6 +99,16 @@ On the local stack with the `strata` model, after the merge and a rebuild of ser
 8. Queue: send a prompt, then a follow-up while it runs, then `POST .../queue/clear`: the answer has the follow-up text.
 9. Check that a custom message (an extension that calls `pi.sendMessage`) arrives as a `custom` message in the transcript, if an extension is at hand.
 
+### Orchestrator live check (2026-11-29, strata iq3_s)
+
+- Commands: `llama` and `mcp` with source `builtin` (no prompts or command extensions are installed).
+- Stats after a turn: tokens, `context_percent` 1.42, `context_window` 128000. They grew after more turns.
+- `bash` `ls; cat a.txt`: output, exit code 0.
+- A prompt, then a follow-up while it ran, then `queue/clear`: the answer had the follow-up text.
+- `compact`: 409 `agent_rejected` "Nothing to compact (session too small)" from pi. The full compaction path is not checked live.
+- `export` and `export.html`: the HTML file downloaded.
+- `reload` while idle: 200; the next prompt worked on the same file ("a.txt contains two lines: alpha and beta.").
+
 ## Follow-ups
 
 - WI-061: draw the new message rows, the stats meter, the command menu, the bash row and the extension widgets. The UI note rows in `ui/perry-ui/src/model/transcript.rs` are placeholders.

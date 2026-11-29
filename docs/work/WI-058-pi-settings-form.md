@@ -64,6 +64,13 @@ What I did not do:
 - No test for a redacted Instance value, because the page reads the layer from the real file and shows the Instance values only as defaults (a redacted value shows an empty field).
 - `manage_servers_keeps_the_workspace_and_instance_groups` (WI-056) failed one time in three full runs under load, and passes alone. It is an older test, and I did not change it.
 
+### Orchestrator browser check (2026-11-29, Chrome, local stack)
+
+- Workspace > Pi settings: the rows come from the pi 1.7.0 schema in groups (Model first). Source tags "Default" and "Instance" are right (`defaultModel` and `defaultProvider` come from the global layer). Notes show in orange.
+- "Default thinking level" → "low", Save: "Pi settings saved."; the workspace `settings.json` became `{"defaultThinkingLevel": "low"}`; the row tag changed to "This workspace" with Reset. Reset and Save gave `{}` again.
+- Phone width (390 px): the rows stack, and the controls go under the text.
+- Small finding: "Cache warming" says "Global only" but shows on the workspace page (the annotation could hide or mark global-only keys on workspace pages).
+
 ## Follow-ups
 
 For WI-059 (extension settings forms):
