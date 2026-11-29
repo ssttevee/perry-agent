@@ -76,7 +76,7 @@ Tests:
 - perry-git (1): the worktree at HEAD without uncommitted changes.
 - Client core: the entry ids and the active branch, the adoption of ids, the store call.
 - UI (`views/fork_tests.rs`, 7 GPUI tests): both actions, a cancel and an invalid entry, the worktree note, the live message ids, 390 px width.
-- `scripts/check-all.sh` and `ui/web/build-web.sh release`: see the result lines below.
+- `scripts/check-all.sh` passes after the merge of main (root and ui: fmt, clippy, tests, wasm check; 1394 tests, 0 failed). `ui/web/build-web.sh release` passes.
 
 Differences from the work item and the design:
 
