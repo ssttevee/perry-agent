@@ -12,7 +12,7 @@ use crate::views::dialogs::{
 use crate::views::session::{PaneEvent, SessionPane};
 use crate::views::settings::{SettingsEvent, SettingsPane, SettingsTarget};
 use crate::views::store_model::{ModelEvent, StoreModel};
-use crate::widgets::{Kind, button};
+use crate::widgets::{Kind, button, chevron};
 use gpui::{
     AnyElement, AnyView, AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement,
     Render, Rgba, Subscription, Window, div, prelude::*, px,
@@ -476,11 +476,7 @@ impl PerryApp {
             .map(|(i, row)| {
                 let node = row.node;
                 let selected = matches!(node, NodeId::Session(k) if Some(k) == self.selected);
-                let marker = if row.expandable {
-                    if row.expanded { "▾" } else { "▸" }
-                } else {
-                    ""
-                };
+                let marker = row.expandable.then_some(row.expanded);
                 let dot = row.status.map(|s| status_color(s, cx));
                 let server_status = match node {
                     NodeId::Server(id) => snap.server(id).map(|s| s.status.clone()),
@@ -512,8 +508,7 @@ impl PerryApp {
                         div()
                             .w(px(12.))
                             .flex_none()
-                            .text_color(t.muted)
-                            .child(marker),
+                            .when_some(marker, |d, open| d.child(chevron(open, t.muted))),
                     )
                     .when_some(dot, |d, c| {
                         d.child(div().size(px(7.)).flex_none().rounded_full().bg(c))

@@ -54,7 +54,20 @@ if [ "$profile" = release ] && [ "${WASM_OPT:-1}" = 1 ]; then
   mv "$dist/perry_web_bg.opt.wasm" "$dist/perry_web_bg.wasm"
 fi
 
-# A hash of the files makes the URLs in index.html change with each build.
-build=$(cat "$dist/perry_web.js" "$dist/perry_web_bg.wasm" | shasum -a 256 | cut -c1-12)
-sed "s/__BUILD__/$build/g" "$web_dir/web/index.html" > "$dist/index.html"
+# Content-hashed names: the server keeps such files for ever (`Cache-Control: immutable`).
+# The name pattern is `<name>.<12 hex digits>.<extension>`. Keep it in line with
+# `is_hashed_name` in crates/perry-server/src/web.rs. Only index.html keeps its name.
+hash12() { shasum -a 256 "$1" | cut -c1-12; }
+wasm_hash=$(hash12 "$dist/perry_web_bg.wasm")
+mv "$dist/perry_web_bg.wasm" "$dist/perry_web_bg.$wasm_hash.wasm"
+# The glue refers to the wasm only by the default name, and index.html passes the real URL.
+# Hash the glue after the wasm, so the glue hash also covers any change in its own text.
+js_hash=$(hash12 "$dist/perry_web.js")
+mv "$dist/perry_web.js" "$dist/perry_web.$js_hash.js"
+sed -e "s/__WASM__/perry_web_bg.$wasm_hash.wasm/g" -e "s/__JS__/perry_web.$js_hash.js/g" \
+  "$web_dir/web/index.html" > "$dist/index.html"
+if grep -q '__[A-Z]*__' "$dist/index.html"; then
+  echo "index.html has an unreplaced placeholder" >&2
+  exit 1
+fi
 ls -l "$dist"

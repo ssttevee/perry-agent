@@ -13,8 +13,10 @@
 //!   the directory.
 //! - An unknown path that is not a file gets `index.html` if the request asks for `text/html`
 //!   (single page app routes). Other requests get a 404.
-//! - Cache: all files get `Cache-Control: no-cache`. The client may keep a copy but must ask
-//!   the server each time. The file names of the build are not hashed. The answer has
+//! - Cache: a file with a content-hashed name (`<name>.<12 hex digits>.<ext>`, see
+//!   `is_hashed_name`) gets `Cache-Control: public, max-age=31536000, immutable`, but only when
+//!   the answer is a success or a 304. All other answers get `Cache-Control: no-cache`: the
+//!   client may keep a copy but must ask the server each time. All file answers have
 //!   `Last-Modified`, so an unchanged file is a short 304. A `.br` or `.gz` file next to a file
 //!   is served when the client accepts that encoding.
 //! - The directory is trusted deployment content. The server follows symbolic links inside it.
@@ -148,9 +150,38 @@ fn accepts_html(headers: &HeaderMap) -> bool {
         })
 }
 
-fn mark(mut response: Response) -> Response {
+/// The cache policy for files with a content hash in the name.
+const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+
+/// True if the last segment of the path is `<name>.<12 lowercase hex digits>.<extension>`.
+/// `ui/web/build-web.sh` writes such names. The name changes when the content changes, so a
+/// client can keep the file for ever.
+fn is_hashed_name(raw_path: &str) -> bool {
+    let decoded = percent_encoding::percent_decode_str(raw_path).decode_utf8_lossy();
+    let Some(last) = decoded.rsplit(['/', '\\']).next() else {
+        return false;
+    };
+    let parts: Vec<&str> = last.split('.').collect();
+    let [.., stem, hash, ext] = parts.as_slice() else {
+        return false;
+    };
+    !stem.is_empty()
+        && !ext.is_empty()
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        && hash.len() == 12
+        && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn mark(response: Response) -> Response {
+    mark_with(response, "no-cache")
+}
+
+fn mark_with(mut response: Response, cache_control: &'static str) -> Response {
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
     headers.append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     response
 }
@@ -258,6 +289,7 @@ async fn serve(State(state): State<Installed>, req: Request) -> Response {
         }
         Target::File => {}
     }
+    let hashed = is_hashed_name(parts.uri.path());
     let found = state.files.clone().oneshot(copy_request(&parts)).await;
     let response = match found {
         Ok(r) => r.map(axum::body::Body::new),
@@ -270,7 +302,13 @@ async fn serve(State(state): State<Installed>, req: Request) -> Response {
             not_found()
         };
     }
-    mark(response)
+    // Only a file that the service found gets the long life. Errors (416) stay `no-cache`.
+    let ok = response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED;
+    if hashed && ok {
+        mark_with(response, IMMUTABLE)
+    } else {
+        mark(response)
+    }
 }
 
 #[cfg(test)]
@@ -308,6 +346,10 @@ mod tests {
         std::fs::write(p.join("font.woff2"), b"wOF2").unwrap();
         std::fs::write(p.join("big.js"), "plain").unwrap();
         std::fs::write(p.join("big.js.br"), "brotli").unwrap();
+        std::fs::write(p.join("app.0123456789ab.js"), "0123456789").unwrap();
+        std::fs::write(p.join("app.0123456789ab.js.br"), "brotli").unwrap();
+        std::fs::write(p.join("up.0123456789AB.js"), "upper").unwrap();
+        std::fs::write(p.join("app.0123456789.js"), "short").unwrap();
         std::fs::create_dir(p.join("sub")).unwrap();
         std::fs::write(p.join("sub/a.txt"), "a").unwrap();
         dir
@@ -422,6 +464,117 @@ mod tests {
             assert_eq!(header_of(&res, "cache-control"), "no-cache", "{path}");
             assert!(!header_of(&res, "last-modified").is_empty(), "{path}");
         }
+    }
+
+    #[test]
+    fn hashed_names_need_twelve_lowercase_hex_digits() {
+        for yes in [
+            "/perry_web.0123456789ab.js",
+            "/a/b/perry_web_bg.abcdef012345.wasm",
+            "/x.y.0123456789ab.js",
+            "/%61pp.0123456789ab.js",
+        ] {
+            assert!(is_hashed_name(yes), "{yes}");
+        }
+        for no in [
+            "/perry_web.js",
+            "/app.0123456789AB.js",
+            "/app.0123456789a.js",
+            "/app.0123456789abc.js",
+            "/app.0123456789ab",
+            "/.0123456789ab.js",
+            "/app.0123456789ab.js/",
+            "/0123456789ab.js",
+            "/app.0123456789ag.js",
+        ] {
+            assert!(!is_hashed_name(no), "{no}");
+        }
+    }
+
+    #[tokio::test]
+    async fn hashed_files_are_immutable_and_other_files_are_not() {
+        let dir = site();
+        let app = app(Some(dir.path())).await;
+        let res = get(&app, "/app.0123456789ab.js", &[]).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            header_of(&res, "cache-control"),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(header_of(&res, "vary"), "Accept-Encoding");
+        // A 304 keeps the long life.
+        let modified = header_of(&res, "last-modified");
+        let res = get(
+            &app,
+            "/app.0123456789ab.js",
+            &[("if-modified-since", &modified)],
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+        assert!(header_of(&res, "cache-control").contains("immutable"));
+        // The compressed copy of a hashed file has the same policy.
+        let res = get(&app, "/app.0123456789ab.js", &[("accept-encoding", "br")]).await;
+        assert_eq!(header_of(&res, "content-encoding"), "br");
+        assert!(header_of(&res, "cache-control").contains("immutable"));
+        // Bad hashes and plain names stay `no-cache`.
+        for path in ["/up.0123456789AB.js", "/app.0123456789.js", "/perry.js"] {
+            let res = get(&app, path, &[]).await;
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+            assert_eq!(header_of(&res, "cache-control"), "no-cache", "{path}");
+        }
+        // A hashed name that does not exist is a 404 and not cached for ever.
+        let res = get(&app, "/app.ffffffffffff.js", &[]).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(header_of(&res, "cache-control"), "no-cache");
+        // The page and the HTML fall back stay `no-cache`.
+        let res = get(&app, "/", &[HTML, DEV]).await;
+        assert_eq!(header_of(&res, "cache-control"), "no-cache");
+        let res = get(&app, "/app.ffffffffffff.js", &[HTML, DEV]).await;
+        assert_eq!(header_of(&res, "cache-control"), "no-cache");
+    }
+
+    #[tokio::test]
+    async fn range_requests_give_partial_content() {
+        let dir = site();
+        let app = app(Some(dir.path())).await;
+        for path in ["/app.0123456789ab.js", "/perry.js"] {
+            let full = get(&app, path, &[]).await;
+            assert_eq!(header_of(&full, "accept-ranges"), "bytes", "{path}");
+        }
+        // A closed range, an open range and a suffix range.
+        for (range, want, content_range) in [
+            ("bytes=2-4", "234", "bytes 2-4/10"),
+            ("bytes=7-", "789", "bytes 7-9/10"),
+            ("bytes=-3", "789", "bytes 7-9/10"),
+        ] {
+            let res = get(&app, "/app.0123456789ab.js", &[("range", range)]).await;
+            assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT, "{range}");
+            assert_eq!(header_of(&res, "content-range"), content_range);
+            assert_eq!(header_of(&res, "content-length"), want.len().to_string());
+            // A range on a hashed file keeps the long life.
+            assert!(header_of(&res, "cache-control").contains("immutable"));
+            assert_eq!(body(res).await, want);
+        }
+        // A range on a plain file keeps `no-cache`.
+        let res = get(&app, "/perry.js", &[("range", "bytes=0-5")]).await;
+        assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(header_of(&res, "cache-control"), "no-cache");
+        assert_eq!(body(res).await, "export");
+        // A range that starts after the end is a 416 with the size, and it is not cached.
+        let res = get(&app, "/app.0123456789ab.js", &[("range", "bytes=50-60")]).await;
+        assert_eq!(res.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(header_of(&res, "content-range"), "bytes */10");
+        assert_eq!(header_of(&res, "cache-control"), "no-cache");
+        // HEAD with a range has no body.
+        let res = send(
+            &app,
+            Method::HEAD,
+            "/app.0123456789ab.js",
+            &[("range", "bytes=0-1")],
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(body(res).await, "");
     }
 
     #[tokio::test]
