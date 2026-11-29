@@ -29,4 +29,16 @@ Give clients the pi settings schema with Perry annotations, and the layer and me
 
 ## Log
 
+### Plan
+
+Codex (gpt-6.1-terra, design role) gave this plan. I followed it.
+
+- New modules: runner `daemon/pi_schemas.rs`, server `api/pi_settings.rs`, client-core `pi_settings.rs`, layers `mcp.rs`, fixture `pi_settings.rs`.
+- The runner finds the pi package from `pi_bin` (resolve links, search the parents for `schemas/settings.schema.json`). It reads files only.
+- The server caches the schema for each runner image (`runner_image` of the workspace). It does not cache errors.
+- `merged` uses the same merge code as the generated `settings.json` (`perry_layers::merged_settings_view`), not a shallow merge.
+- Redact after the merge, and redact nested names too.
+- Old runners answer `unsupported`: the server gives 501.
+- Client core: calls, a cache with generation and ticket (like the model cache), and a drop on config writes.
+
 ## Follow-ups
