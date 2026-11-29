@@ -1,10 +1,10 @@
 # WI-056: Settings navigation and workspaces
 
-- Status: todo
+- Status: in-progress
 - Wave: 15
 - Depends on: —
 - Path: `ui/perry-ui` (settings, sidebar switcher, shell), `crates/perry-client-core`, `ui/fixture`
-- Branch: —
+- Branch: `ssttevee/settings-nav-workspaces`
 
 ## Goal
 
