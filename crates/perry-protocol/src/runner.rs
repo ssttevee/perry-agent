@@ -118,6 +118,22 @@ pub enum ServerToRunner {
     /// runner starts a short, separate pi process for this. It never uses a live session.
     /// Response: `models_result`.
     Models { id: RequestId, cwd: String },
+    /// List the slash commands that pi offers in `cwd` (`get_commands`). The runner uses a
+    /// short, separate pi process, like for `models`. Response: `commands_result`.
+    Commands { id: RequestId, cwd: String },
+    /// Read the HTML export of a session (`<ws>/.perry/exports/<session>.html`, at most 8 MiB).
+    /// Response: `export_result`, or `error` with the code `not_found`.
+    ReadExport {
+        id: RequestId,
+        session_id: SessionId,
+    },
+    /// Restart the idle pi process of a session on the same session file, so that pi reads the
+    /// layers, the packages and the extensions again. Response: `ack`, or `error` with the
+    /// code `busy` when the agent runs, compacts or waits for a dialog answer.
+    ReloadSession {
+        id: RequestId,
+        session_id: SessionId,
+    },
     /// Response: `pong`.
     Ping { id: RequestId },
     /// Start a shell on a PTY in `cwd`. The runner keeps the output. Response: `ack`.
@@ -278,6 +294,16 @@ pub enum RunnerToServer {
     ModelsResult {
         id: RequestId,
         models: Vec<crate::model::ModelInfo>,
+    },
+    /// The answer to `commands`.
+    CommandsResult {
+        id: RequestId,
+        commands: Vec<crate::parity::SlashCommand>,
+    },
+    /// The answer to `read_export`.
+    ExportResult {
+        id: RequestId,
+        html: String,
     },
     Error {
         /// Set when the error answers a request.

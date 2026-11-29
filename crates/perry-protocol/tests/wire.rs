@@ -1573,3 +1573,108 @@ fn chat_dir_messages() {
         json!({"type": "chat_dir", "id": 8, "op": {"op": "remove", "slug": "s-1"}}),
     );
 }
+
+#[test]
+fn parity_runner_messages() {
+    check(
+        ServerToRunner::Commands {
+            id: RequestId(5),
+            cwd: "/ws/projects/app".to_owned(),
+        },
+        json!({"type": "commands", "id": 5, "cwd": "/ws/projects/app"}),
+    );
+    check(
+        RunnerToServer::CommandsResult {
+            id: RequestId(5),
+            commands: vec![
+                SlashCommand {
+                    name: "review".to_owned(),
+                    description: Some("Review".to_owned()),
+                    source: CommandSource::Prompt,
+                },
+                SlashCommand {
+                    name: "mcp".to_owned(),
+                    description: None,
+                    source: CommandSource::Builtin,
+                },
+            ],
+        },
+        json!({"type": "commands_result", "id": 5, "commands": [
+            {"name": "review", "description": "Review", "source": "prompt"},
+            {"name": "mcp", "source": "builtin"}]}),
+    );
+    check(
+        ServerToRunner::ReadExport {
+            id: RequestId(6),
+            session_id: session(),
+        },
+        json!({"type": "read_export", "id": 6, "session_id": SESSION}),
+    );
+    check(
+        RunnerToServer::ExportResult {
+            id: RequestId(6),
+            html: "<html></html>".to_owned(),
+        },
+        json!({"type": "export_result", "id": 6, "html": "<html></html>"}),
+    );
+    check(
+        ServerToRunner::ReloadSession {
+            id: RequestId(7),
+            session_id: session(),
+        },
+        json!({"type": "reload_session", "id": 7, "session_id": SESSION}),
+    );
+}
+
+#[test]
+fn parity_rest_types() {
+    check(
+        CompactRequest {
+            instructions: Some("short".to_owned()),
+        },
+        json!({"instructions": "short"}),
+    );
+    check(CompactRequest::default(), json!({}));
+    check(
+        BashRequest {
+            command: "ls".to_owned(),
+            exclude_from_context: true,
+        },
+        json!({"command": "ls", "exclude_from_context": true}),
+    );
+    // `exclude_from_context` is optional.
+    let req: BashRequest = serde_json::from_value(json!({"command": "ls"})).unwrap();
+    assert!(!req.exclude_from_context);
+    check(
+        StatsResponse {
+            stats: Some(SessionStats {
+                tokens: TokenStats {
+                    input: 1,
+                    output: 2,
+                    cache_read: 3,
+                    cache_write: 4,
+                    total: 10,
+                },
+                cost: 0.5,
+                context_percent: None,
+                context_tokens: None,
+                context_window: Some(1000),
+                user_messages: 1,
+                assistant_messages: 1,
+                tool_calls: 0,
+                total_messages: 2,
+            }),
+        },
+        json!({"stats": {"tokens": {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4, "total": 10},
+            "cost": 0.5, "context_window": 1000, "user_messages": 1, "assistant_messages": 1,
+            "tool_calls": 0, "total_messages": 2}}),
+    );
+    check(StatsResponse::default(), json!({}));
+    check(
+        ClearQueueResponse {
+            steering: vec!["a".to_owned()],
+            follow_up: vec!["b".to_owned()],
+        },
+        json!({"steering": ["a"], "follow_up": ["b"]}),
+    );
+}
