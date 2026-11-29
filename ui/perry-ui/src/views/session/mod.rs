@@ -10,7 +10,7 @@ use crate::views::modal::modal_with_footer;
 use crate::views::model_picker::{ModelPicker, ModelPickerEvent};
 use crate::views::store_model::{ModelEvent, SessionHold, StoreModel};
 use crate::widgets::input::focus_input;
-use crate::widgets::{Kind, SelectionModel, Submitted, TextInput, button, icon};
+use crate::widgets::{Changed, Kind, Nav, SelectionModel, Submitted, TextInput, button, icon};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FollowMode,
     IntoElement, ListAlignment, ListState, Render, SharedString, Subscription, Task, Window,
@@ -21,6 +21,8 @@ use perry_client_core::{SessionKey, SessionView};
 use perry_protocol::{PromptBehavior, SessionStatus};
 use std::collections::HashSet;
 
+mod parity;
+mod parity_view;
 mod prompt_box;
 mod transcript;
 
@@ -40,6 +42,8 @@ pub enum PaneEvent {
     OpenInMain(SessionKey),
     /// The "Open" button of a `delegate` row: show the delegate in a panel tab.
     OpenDelegate(SessionKey),
+    /// The `/side` action: start a side chat of this session.
+    StartSideChat(SessionKey),
 }
 
 impl EventEmitter<PaneEvent> for SessionPane {}
@@ -81,6 +85,8 @@ pub struct SessionPane {
     /// Repaints once a second while the agent runs (the "Working for" timer).
     ticker: Option<Task<()>>,
     ui: Option<ActiveDialog>,
+    /// The command menu, the toasts, the stats and the other pi parity state.
+    parity: parity::ParityUi,
     /// The prompts of the session with their senders (`GET /sessions/{s}/prompts`).
     prompts: Vec<perry_protocol::rest::SessionPromptItem>,
     /// The number of user messages for which the prompts were last answered. A change asks
@@ -168,11 +174,20 @@ impl SessionPane {
             cx.subscribe_in(&input, window, |this, _, event: &Submitted, window, cx| {
                 this.send(event.0.clone(), window, cx);
             }),
+            cx.subscribe(&input, |this, _, event: &Changed, cx| {
+                this.on_input_changed(event, cx)
+            }),
+            cx.subscribe_in(&input, window, |this, _, event: &Nav, window, cx| {
+                this.on_nav(event, window, cx)
+            }),
             cx.subscribe_in(
                 &model,
                 window,
                 move |this, _, event: &ModelEvent, window, cx| match event {
-                    ModelEvent::Session(k) if *k == this.key => this.refresh(cx),
+                    ModelEvent::Session(k) if *k == this.key => {
+                        this.refresh(cx);
+                        this.apply_editor_request(window, cx);
+                    }
                     ModelEvent::UiRequests(k) if *k == this.key && !this.read_only => {
                         this.sync_dialog(window, cx)
                     }
@@ -203,6 +218,7 @@ impl SessionPane {
             copied: None,
             ticker: None,
             ui: None,
+            parity: Default::default(),
             prompts: Vec::new(),
             prompts_asked_for: None,
             prompts_request: 0,
@@ -234,6 +250,7 @@ impl SessionPane {
         })
         .detach();
         pane.refresh(cx);
+        pane.init_parity(cx);
         if !read_only {
             pane.sync_dialog(window, cx);
             focus_input(&pane.input, window, cx);
@@ -318,6 +335,16 @@ impl SessionPane {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_running(&self, cx: &App) -> bool {
+        self.running(cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_focus_input(&self, window: &mut Window, cx: &mut App) {
+        focus_input(&self.input, window, cx);
+    }
+
+    #[cfg(test)]
     pub(crate) fn focus_for_test(&self, window: &Window, cx: &App) -> (bool, bool) {
         (
             self.focus.is_focused(window),
@@ -367,6 +394,7 @@ impl SessionPane {
         self.transcript = new;
         self.sync_senders(cx);
         self.sync_ticker(cx);
+        self.sync_parity(cx);
         cx.notify();
     }
 
@@ -480,12 +508,27 @@ impl SessionPane {
     }
 
     fn send(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_with(text, None, window, cx);
+    }
+
+    /// Send a prompt. `steer` is `Some` for Alt+Enter: while the agent runs, the prompt steers.
+    fn send_prompt(
+        &mut self,
+        text: String,
+        steer: Option<PromptBehavior>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.sending || !prompt::can_send(&text) {
             return;
         }
         self.sending = true;
         self.error = None;
-        let behavior = prompt::normalize(self.behavior, self.running(cx));
+        let running = self.running(cx);
+        let behavior = match steer {
+            Some(b) if running => b,
+            _ => prompt::normalize(self.behavior, running),
+        };
         let store = self.model.read(cx).store.clone();
         let key = self.key;
         cx.spawn_in(window, async move |this, cx| {
@@ -587,7 +630,7 @@ impl SessionPane {
     /// Cancel the request dialog of the agent (`Escape`). Returns `true` if one was open.
     pub(crate) fn dismiss_dialog(&mut self, cx: &mut Context<Self>) -> bool {
         if self.ui.is_none() {
-            return false;
+            return self.close_popovers(cx);
         }
         self.answer(dialog::cancelled(), cx);
         true
@@ -724,26 +767,32 @@ impl SessionPane {
                         d.child(usage).child(sync_text).child(server_status)
                     }),
             )
-            .child(
-                action("rename", "Rename")
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::Rename(key)))),
-            )
-            .when_some(parent, |d, parent| {
+            .children(self.render_meter(cx))
+            .when(!compact, |d| {
                 d.child(
-                    action("open-parent", "Open parent")
-                        .debug_selector(|| "open-parent".to_owned())
-                        .on_click(
-                            cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::OpenInMain(parent))),
-                        ),
+                    action("rename", "Rename")
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::Rename(key)))),
                 )
+                .when_some(parent, |d, parent| {
+                    d.child(
+                        action("open-parent", "Open parent")
+                            .debug_selector(|| "open-parent".to_owned())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(PaneEvent::OpenInMain(parent))
+                            })),
+                    )
+                })
+                .when(parent.is_none(), |d| {
+                    d.child(
+                        action("archive", if archived { "Restore" } else { "Archive" })
+                            .debug_selector(|| "archive".to_owned())
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.archive(!archived, cx)),
+                            ),
+                    )
+                })
             })
-            .when(parent.is_none(), |d| {
-                d.child(
-                    action("archive", if archived { "Restore" } else { "Archive" })
-                        .debug_selector(|| "archive".to_owned())
-                        .on_click(cx.listener(move |this, _, _, cx| this.archive(!archived, cx))),
-                )
-            })
+            .child(self.render_menu_button(cx))
             .into_any_element()
     }
 
@@ -1002,6 +1051,9 @@ impl Render for SessionPane {
                 d.child(self.render_prompt_box(running, cx))
             })
             .when(self.in_panel, |d| d.child(self.render_delegate_bar(cx)))
+            .children(self.render_stats_popover(cx))
+            .children(self.render_session_menu(compact, cx))
+            .children(self.render_toasts(cx))
             .children(self.render_ui_dialog(cx))
     }
 }

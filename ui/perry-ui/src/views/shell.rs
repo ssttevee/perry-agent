@@ -642,6 +642,7 @@ impl PerryApp {
                     PaneEvent::Rename(key) => this.open_rename(*key, window, cx),
                     PaneEvent::OpenInMain(key) => this.open_session(*key, window, cx),
                     PaneEvent::OpenDelegate(key) => this.open_delegate_tab(*key, cx),
+                    PaneEvent::StartSideChat(key) => this.start_side_chat_action(*key, cx),
                 },
             );
         self.pane = Some((pane, sub));
