@@ -64,10 +64,10 @@ fn wait_for(
 }
 
 /// Start a fixture, open the app, open the first session and the panel.
-fn start<'a>(
-    cx: &'a mut TestAppContext,
+fn start(
+    cx: &mut TestAppContext,
     setup: impl FnOnce(&FixtureServer),
-) -> (Env, &'a mut VisualTestContext) {
+) -> (Env, &mut VisualTestContext) {
     let rt = runtime();
     cx.executor().allow_parking();
     let fixture = rt.block_on(FixtureServer::start("T", 0));

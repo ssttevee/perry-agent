@@ -315,6 +315,13 @@ impl PerryApp {
     /// Load the open terminals of a session. A terminal with a tab that the list does not
     /// have has ended while the client was away.
     pub(crate) fn refresh_terminals(&mut self, session: SessionKey, cx: &mut Context<Self>) {
+        // An offline server cannot answer. The list loads again when the connection returns.
+        if !matches!(
+            self.store(cx).connection_status(session.server),
+            Some(ConnectionStatus::Connected)
+        ) {
+            return;
+        }
         self.ensure_admin(session.server, cx);
         let known: Vec<TerminalKey> = self
             .panel_ui
