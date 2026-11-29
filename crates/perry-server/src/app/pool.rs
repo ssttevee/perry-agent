@@ -1368,6 +1368,18 @@ impl RunnerClient for RunnerPool {
             .map_err(map_err)
     }
 
+    async fn chat_dir(
+        &self,
+        workspace: WorkspaceId,
+        op: perry_protocol::runner::ChatDirOp,
+    ) -> Result<(), RunnerError> {
+        self.client(workspace)
+            .await?
+            .chat_dir(op)
+            .await
+            .map_err(map_err)
+    }
+
     async fn models(
         &self,
         workspace: WorkspaceId,

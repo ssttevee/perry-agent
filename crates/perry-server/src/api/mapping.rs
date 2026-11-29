@@ -121,7 +121,7 @@ pub fn session(row: &d::Session, worktree_row: Option<&d::Worktree>) -> ApiResul
     Ok(p::Session {
         id: id(&row.id)?,
         workspace_id: id(&row.workspace_id)?,
-        project_id: id(&row.project_id)?,
+        project_id: row.project_id.as_deref().map(id).transpose()?,
         pi_session_id: row.pi_session_id.clone(),
         title: row.title.clone(),
         cwd: row.cwd.clone(),

@@ -261,13 +261,13 @@ impl Db {
                     "the session links to another schedule run".into(),
                 ));
             }
-            let session_ws: Option<(String, String)> =
+            let session_ws: Option<(String, Option<String>)> =
                 sqlx::query_as("SELECT workspace_id, project_id FROM sessions WHERE id = ?")
                     .bind(session_id)
                     .fetch_optional(&mut *tx)
                     .await?;
             let (ws, project) = session_ws.ok_or(DbError::NotFound)?;
-            super::sessions::check_run_matches(&mut tx, id, &ws, Some(&project)).await?;
+            super::sessions::check_run_matches(&mut tx, id, &ws, project.as_deref()).await?;
         }
         let run = sqlx::query_as(
             "UPDATE schedule_runs SET

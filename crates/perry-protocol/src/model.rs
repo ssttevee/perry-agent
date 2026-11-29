@@ -187,7 +187,9 @@ pub enum RestoredFrom {
 pub struct Session {
     pub id: SessionId,
     pub workspace_id: WorkspaceId,
-    pub project_id: ProjectId,
+    /// `None` for a chat (a session without a project). A chat has no worktree.
+    #[serde(default)]
+    pub project_id: Option<ProjectId>,
     pub pi_session_id: Option<String>,
     pub title: Option<String>,
     pub cwd: String,

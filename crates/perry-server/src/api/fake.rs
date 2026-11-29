@@ -55,6 +55,10 @@ pub enum Call {
         cwd: String,
         op: FsOp,
     },
+    ChatDir {
+        workspace: WorkspaceId,
+        op: perry_protocol::runner::ChatDirOp,
+    },
     Models {
         workspace: WorkspaceId,
         cwd: String,
@@ -115,6 +119,7 @@ struct Inner {
     fail_fs: Option<RunnerError>,
     fs_reply: Option<FsResult>,
     fail_models: Option<RunnerError>,
+    fail_chat_dir: Option<RunnerError>,
     models_reply: Option<Vec<perry_protocol::ModelInfo>>,
     initial_commit_exists: bool,
     fail_start: Option<RunnerError>,
@@ -230,6 +235,11 @@ impl FakeRunner {
     /// Make the next `fs` call fail.
     pub fn fail_next_fs(&self, error: RunnerError) {
         self.lock().fail_fs = Some(error);
+    }
+
+    /// Make the next `chat_dir` call fail.
+    pub fn fail_next_chat_dir(&self, error: RunnerError) {
+        self.lock().fail_chat_dir = Some(error);
     }
 
     /// Make the next `models` call fail.
@@ -472,6 +482,18 @@ impl RunnerClient for FakeRunner {
                 ),
             },
         })
+    }
+
+    async fn chat_dir(
+        &self,
+        workspace: WorkspaceId,
+        op: perry_protocol::runner::ChatDirOp,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::ChatDir { workspace, op })?;
+        match self.lock().fail_chat_dir.take() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     async fn models(
