@@ -215,14 +215,29 @@ async fn checkout_fixed_branch(
             ..Default::default()
         })
         .await?;
-    let busy = sessions.iter().any(|s| {
-        s.worktree_id.is_none()
-            && s.cwd == project.path
-            && matches!(
-                s.status,
-                db::SessionStatus::Running | db::SessionStatus::WaitingUi
-            )
-    });
+    // A session is busy if pi runs a turn, or if it belongs to a run that has not ended. The
+    // status of a new session stays `idle` until the runner event arrives, so the open run
+    // is the safer sign.
+    let mut busy = false;
+    for s in sessions
+        .iter()
+        .filter(|s| s.worktree_id.is_none() && s.cwd == project.path)
+    {
+        busy = matches!(
+            s.status,
+            db::SessionStatus::Running | db::SessionStatus::WaitingUi
+        );
+        if !busy && let Some(run_id) = &s.schedule_run_id {
+            busy = st
+                .db
+                .get_schedule_run(run_id)
+                .await?
+                .is_some_and(|r| r.finished_at.is_none());
+        }
+        if busy {
+            break;
+        }
+    }
     if busy {
         return Err(ApiErr::conflict(
             "a session is busy in the project checkout, so the branch cannot change",

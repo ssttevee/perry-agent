@@ -265,7 +265,7 @@ fn git(dir: &Path, root: &Path, args: &[&str], stdin: Option<&str>) -> (bool, St
 #[test]
 fn git_with_the_session_environment_uses_the_credential_file() {
     let dir = TempDir::new().unwrap();
-    let root = dir.path().join("ws");
+    let root = dir.path().join("my ws's root");
     let mut s = keys(&[]);
     s.git_credentials.push(GitCredential {
         host: "git.example.invalid".into(),

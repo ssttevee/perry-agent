@@ -852,7 +852,7 @@ mod env_tests {
         assert_eq!(env["GIT_CONFIG_KEY_0"], "credential.helper");
         assert_eq!(
             env["GIT_CONFIG_VALUE_0"],
-            "store --file=/ws/.config/git-credentials"
+            "store --file='/ws/.config/git-credentials'"
         );
         assert!(!env.values().any(|v| v.contains("tok") && v != "1"));
     }

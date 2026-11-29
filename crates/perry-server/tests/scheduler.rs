@@ -339,9 +339,8 @@ async fn a_fixed_branch_run_does_not_switch_a_busy_checkout() {
         .await;
     h.plan_and_advance(&s).await;
     assert_eq!(h.scheduler.tick_once().await.unwrap().started, 1);
-    let first = h.runs(&s).await[0].clone();
-    h.set_status(&first, SessionStatus::Running).await;
-    // The next run finds a busy session in the checkout and fails, with no second checkout.
+    // The first session is still `idle` (the runner event has not come), but its run is open.
+    // The next run finds a busy checkout and fails, with no second checkout.
     h.clock.advance(chrono::Duration::seconds(60));
     let report = h.scheduler.tick_once().await.unwrap();
     assert_eq!(report.launch_failures.len(), 1);
