@@ -511,7 +511,8 @@ pub(crate) fn chat_slug(st: &AppState, cwd: &str) -> Option<String> {
 /// what it made (the directory too).
 async fn create_chat_core(st: &AppState, params: ChatParams<'_>) -> ApiResult<db::Session> {
     let ws: WorkspaceId = mapping::id(params.workspace_id)?;
-    let slug = new_slug();
+    // A chat slug has 128 random bits: two chats never share a directory.
+    let slug = format!("c-{}", db::new_id().replace('-', ""));
     let cwd = chat_dir_path(st, &slug);
     st.runner
         .chat_dir(
@@ -1184,38 +1185,51 @@ pub async fn delete(
     }
     // The archive removed the session in the runner. Try again in case the runner was not
     // reachable then. A failure is not an error: the row goes away anyway.
-    if let (Ok(ws), Ok(sid)) = (
-        mapping::id::<WorkspaceId>(&row.workspace_id),
-        mapping::id::<SessionId>(&row.id),
-    ) && let Err(err) = st.runner.remove_session(ws, sid).await
+    // (A chat does this strictly in `delete_chat_dir`.)
+    let is_chat = row.project_id.is_none() && row.parent_session_id.is_none();
+    if !is_chat
+        && let (Ok(ws), Ok(sid)) = (
+            mapping::id::<WorkspaceId>(&row.workspace_id),
+            mapping::id::<SessionId>(&row.id),
+        )
+        && let Err(err) = st.runner.remove_session(ws, sid).await
     {
         tracing::debug!(%err, session = %row.id, "cannot remove the session in the runner");
     }
     // A chat owns a directory that its delegates share. Stop the children in the runner, then
     // remove the directory, then the rows (the children go with their parent). A failure
     // keeps the row, so the user can delete again.
-    if row.project_id.is_none() && row.parent_session_id.is_none() {
+    if is_chat {
         delete_chat_dir(&st, &row).await?;
     }
     st.db.delete_session(&row.id).await?;
     Ok(Json(Empty {}))
 }
 
-/// Remove the runner state of the children of a chat, then its directory.
+/// Remove the runner state of a chat and of its children (live and archived), then its
+/// directory. A failure stops the delete (the row stays), so no process keeps a directory
+/// that goes away. Only an answer "the runner does not know this session" counts as done.
 async fn delete_chat_dir(st: &AppState, row: &db::Session) -> ApiResult<()> {
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
-    let children = st
-        .db
-        .list_sessions(SessionFilter {
-            delegates: db::DelegateFilter::Of(row.id.clone()),
-            ..Default::default()
-        })
-        .await?;
-    for child in &children {
-        if let Ok(sid) = mapping::id::<SessionId>(&child.id)
-            && let Err(err) = st.runner.remove_session(ws, sid).await
-        {
-            tracing::debug!(%err, session = %child.id, "cannot remove a child in the runner");
+    let mut ids = vec![row.id.clone()];
+    for archived in [None, Some(true)] {
+        let children = st
+            .db
+            .list_sessions(SessionFilter {
+                delegates: db::DelegateFilter::Of(row.id.clone()),
+                archived,
+                ..Default::default()
+            })
+            .await?;
+        ids.extend(children.into_iter().map(|c| c.id));
+    }
+    for id in ids {
+        let sid: SessionId = mapping::id(&id)?;
+        match st.runner.remove_session(ws, sid).await {
+            Ok(()) => {}
+            Err(RunnerError::Rejected { code, .. })
+                if code == "unknown_session" || code == "not_running" => {}
+            Err(err) => return Err(err.into()),
         }
     }
     let Some(slug) = chat_slug(st, &row.cwd) else {

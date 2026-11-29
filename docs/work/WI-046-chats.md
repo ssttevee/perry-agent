@@ -1,6 +1,6 @@
 # WI-046: Chats (sessions without a project)
 
-- Status: in-progress
+- Status: done
 - Wave: 12
 - Depends on: WI-044
 - Path: `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/perry-ui`, `ui/fixture`
@@ -47,4 +47,29 @@ Audit of `project_id` (all sites):
 - Scheduler: needs a project already (`launcher.rs`), no change.
 - Client core: no read of `project_id` in the sources.
 - UI: mailbox rows and filter, `Snapshot::locate`, the title bar, the draft (`open_draft_now` read `session.project_id`), the Files tab.
+
+### Review (codex gpt-6.1-terra, effort high)
+
+- High, fixed: the slug had 32 random bits, so two chats could share a directory. The slug is now `c-` and 32 hex digits (128 random bits).
+- High, fixed: delete ignored runner errors and listed only live children. Now `delete_chat_dir` lists live and archived children, stops each (and the chat) in the runner, and stops the delete on any error except `unknown_session` and `not_running`. The row and the directory stay, so a retry works. A test covers it.
+- Not changed: the migration does not check in SQL that the replace took effect. The migration test checks the stored schema text, and inserts a chat row on four pooled connections, so a no-op replace fails the test. The text is the one of migration 0001.
+
+### Done
+
+- Migration `0007`, `Session.project_id: Option<ProjectId>`, `CreateChatRequest`, `POST /workspaces/{ws}/sessions`, runner request `chat_dir`, chat directories `/ws/chats/<slug>/` (made on create, kept on archive, removed on delete after the children), client core `create_chat`, fixture route.
+- UI: "No project (chat)" in the draft list (no mode and no base branch for a chat), the chat card (icon and "Chat"), the "Chats" row and badge of the project filter, the Files tab without "Changes", the draft of an open chat starts a chat.
+- Tests: migration test with old data (prompts, marks, schedule runs, delegates, `foreign_key_check`, `integrity_check`, four pooled connections), 10 API tests (`tests/chats.rs`), runner and wire tests, client core, GPUI tests (draft, card, filter row, Files tab).
+- `scripts/check-all.sh` and `ui/web/build-web.sh release`: see the last line of this log.
+
+### Not done
+
+- The migration test `migrations_0003_and_0004_keep_existing_data` lists versions `1..7`. WI-049 (0009) and WI-047 (0008) must extend that list when they merge.
+- The reserved filter ID `chats_id()` shares the stored `ProjectFilterSetting` with project IDs. A separate setting would be cleaner if the filter grows more entry kinds.
+- The Lucide `message-circle` path is the classic one; compare with lucide-static v1.83.0 if a pixel-exact icon is needed.
+- No Chrome check of the UI (the orchestrator does that after the merge).
+
+## Follow-ups
+
+- Chats in the "Recent" or search views show the label "Chat"; a title from the first prompt is not made (a chat has no title until the user sets one).
+- WI-047: side chats of a chat share its directory; the delete order of `delete_chat_dir` already lists children (live and archived).
 

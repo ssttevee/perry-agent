@@ -548,6 +548,16 @@ async fn delete_removes_the_children_then_the_directory_and_a_retry_works() {
     h.archive(&id).await;
     assert_eq!(h.removed_dirs(), 0);
 
+    // A runner that cannot remove a session keeps the rows and the directory.
+    h.runner
+        .fail_next_remove(RunnerError::Unavailable("busy".to_owned()));
+    let (st, _) = h
+        .call(&h.owner, Method::DELETE, &format!("/sessions/{id}"), None)
+        .await;
+    assert!(!st.is_success());
+    assert_eq!(h.removed_dirs(), 0);
+    assert!(h.db.get_session(&id).await.unwrap().is_some());
+
     // A failed directory removal keeps the rows. The retry removes both.
     h.runner
         .fail_next_chat_dir(RunnerError::Unavailable("disk".to_owned()));
