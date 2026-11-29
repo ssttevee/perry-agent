@@ -757,3 +757,66 @@ async fn a_terminal_that_the_runner_does_not_know_ends_as_restarted() {
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn a_quick_subscribe_after_an_unsubscribe_keeps_the_runner_watch() {
+    let w = world().await;
+    let id = w.terminal().await;
+    let mut c = w.h.ws(&w.viewer).await;
+    c.subscribe(&id).await;
+    assert!(matches!(c.next().await, ServerMsg::TerminalReplay { .. }));
+    let topic: perry_protocol::Topic = format!("terminal:{id}").parse().unwrap();
+    c.send(ClientMsg::Unsubscribe {
+        topics: vec![topic],
+    })
+    .await;
+    c.send(ClientMsg::Subscribe {
+        topics: vec![topic],
+    })
+    .await;
+    c.send(ClientMsg::Ping).await;
+    loop {
+        if matches!(c.next().await, ServerMsg::Pong) {
+            break;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let last = w.h.runner.calls().into_iter().rfind(|c| {
+        matches!(
+            c,
+            Call::TerminalSubscribe { .. } | Call::TerminalUnsubscribe { .. }
+        )
+    });
+    assert!(
+        matches!(last, Some(Call::TerminalSubscribe { .. })),
+        "the runner watch must end with a subscribe: {last:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_removed_member_stops_the_runner_watch_of_a_quiet_terminal() {
+    let w = world().await;
+    let id = w.terminal().await;
+    let mut c = w.h.ws(&w.viewer).await;
+    c.subscribe(&id).await;
+    assert!(matches!(c.next().await, ServerMsg::TerminalReplay { .. }));
+    let (st, v) =
+        w.h.delete(
+            &w.owner,
+            &format!("/workspaces/{}/members/{}", w.ws, w.viewer.id),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    for _ in 0..50 {
+        if w.count(|c| matches!(c, Call::TerminalUnsubscribe { .. })) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        w.count(|c| matches!(c, Call::TerminalUnsubscribe { .. })),
+        1
+    );
+    w.output(&id, 0, b"secret");
+    assert!(c.quiet().await, "the removed member gets no output");
+}

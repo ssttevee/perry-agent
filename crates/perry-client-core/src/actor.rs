@@ -339,6 +339,7 @@ async fn connect_and_serve(
         api,
         tx: &mut tx,
         syncs,
+        terminals: Default::default(),
     };
     if let Err(e) = conn.initial().await {
         return Exit::from_error(e, true);
@@ -352,6 +353,8 @@ struct Conn<'a> {
     api: Api,
     tx: &'a mut WsTx,
     syncs: &'a mut Syncs,
+    /// The terminals that this connection subscribed to.
+    terminals: std::collections::HashSet<TerminalId>,
 }
 
 impl Conn<'_> {
@@ -387,6 +390,9 @@ impl Conn<'_> {
 
     /// Subscribe to a terminal. The server answers with a replay.
     async fn watch_terminal(&mut self, id: TerminalId) -> Result<(), Error> {
+        if !self.terminals.insert(id) {
+            return Ok(()); // This connection already has the subscription.
+        }
         self.inner.terminal_restart(self.terminal_key(id));
         self.tx
             .send(&ClientMsg::Subscribe {
@@ -630,6 +636,7 @@ impl Conn<'_> {
                         }
                     }
                     Some(ActorCmd::UnwatchTerminal(id)) => {
+                        self.terminals.remove(&id);
                         let topics = vec![Topic::Terminal(id)];
                         if let Err(e) = self.tx.send(&ClientMsg::Unsubscribe { topics }).await {
                             return Exit::from_error(e, true);

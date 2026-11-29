@@ -260,6 +260,14 @@ impl Hub {
         }
     }
 
+    /// Is the connection subscribed to the topic?
+    pub fn is_subscribed(&self, id: ConnId, topic: &Topic) -> bool {
+        self.lock()
+            .conns
+            .get(&id)
+            .is_some_and(|c| c.subs.contains_key(topic))
+    }
+
     pub fn unsubscribe(&self, id: ConnId, topic: &Topic) {
         if let Some(conn) = self.lock().conns.get_mut(&id) {
             conn.subs.remove(topic);

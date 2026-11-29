@@ -22,7 +22,7 @@
 //!   of WI-039).
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use axum::Json;
 use axum::extract::State;
@@ -48,6 +48,8 @@ const PENDING_BYTES: usize = 8 * 1024 * 1024;
 enum Watcher {
     /// The replay is not here yet. `chunks` holds the live output.
     Pending {
+        /// The number of this subscribe. Only the replay of this attempt completes the watch.
+        attempt: u64,
         chunks: VecDeque<(u64, Vec<u8>)>,
         bytes: usize,
     },
@@ -62,6 +64,9 @@ struct Entry {
     /// The offset that the next live chunk must have. `None` before the first chunk.
     next: Option<u64>,
     watchers: HashMap<ConnId, Watcher>,
+    /// Runner calls that change the watch state of this terminal (`terminal_subscribe` and
+    /// `terminal_unsubscribe`) hold this lock, so that they reach the runner in order.
+    ops: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Default)]
@@ -69,6 +74,8 @@ struct Inner {
     entries: HashMap<TerminalId, Entry>,
     /// The number of terminals that the server made for each session. It numbers the titles.
     counters: HashMap<SessionId, u32>,
+    /// Numbers the subscribe attempts.
+    attempts: u64,
 }
 
 /// A terminal that has lost its last watcher. The caller tells the runner.
@@ -120,6 +127,7 @@ impl Registry {
                 workspace,
                 next: None,
                 watchers: HashMap::new(),
+                ops: Arc::default(),
             },
         );
         terminal
@@ -152,20 +160,58 @@ impl Registry {
     }
 
     /// Make a connection a pending watcher. A watcher that exists starts again (a new
-    /// replay). Returns `false` when the terminal is not in the registry.
-    fn add_watcher(&self, conn: ConnId, id: TerminalId) -> bool {
+    /// replay). Returns the number of this attempt, or `None` when the terminal is not in the
+    /// registry.
+    fn add_watcher(&self, conn: ConnId, id: TerminalId) -> Option<u64> {
         let mut inner = self.lock();
-        let Some(entry) = inner.entries.get_mut(&id) else {
-            return false;
-        };
+        inner.attempts += 1;
+        let attempt = inner.attempts;
+        let entry = inner.entries.get_mut(&id)?;
         entry.watchers.insert(
             conn,
             Watcher::Pending {
+                attempt,
                 chunks: VecDeque::new(),
                 bytes: 0,
             },
         );
-        true
+        Some(attempt)
+    }
+
+    /// The lock that orders the watch calls of a terminal to the runner.
+    fn ops_lock(&self, id: TerminalId) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        self.lock().entries.get(&id).map(|e| e.ops.clone())
+    }
+
+    /// The subscribe of a pending watcher failed. Remove the watcher, but only when it still
+    /// waits for this attempt.
+    fn fail_watch(&self, conn: ConnId, id: TerminalId, attempt: u64) -> Option<Idle> {
+        let mut inner = self.lock();
+        let entry = inner.entries.get_mut(&id)?;
+        match entry.watchers.get(&conn) {
+            Some(Watcher::Pending { attempt: a, .. }) if *a == attempt => {
+                entry.watchers.remove(&conn);
+                idle_of(entry)
+            }
+            _ => None,
+        }
+    }
+
+    /// Remove the watchers whose connection is not subscribed any more (a revoked member).
+    /// Returns the terminals that have no watcher now.
+    pub fn prune(&self, hub: &Hub) -> Vec<Idle> {
+        let mut inner = self.lock();
+        let mut idle = Vec::new();
+        for (id, entry) in inner.entries.iter_mut() {
+            let before = entry.watchers.len();
+            entry
+                .watchers
+                .retain(|conn, _| hub.is_subscribed(*conn, &Topic::Terminal(*id)));
+            if entry.watchers.len() != before {
+                idle.extend(idle_of(entry));
+            }
+        }
+        idle
     }
 
     /// Remove a watcher. Returns the terminal when it has no watcher any more.
@@ -191,14 +237,30 @@ impl Registry {
 
     /// The replay of a pending watcher arrived. Send it, then the output that waited, and
     /// make the watcher live.
-    fn complete_watch(&self, hub: &Hub, conn: ConnId, id: TerminalId, replay: TerminalReplay) {
+    ///
+    /// The replay of an older attempt is ignored. Returns the terminal when the watcher is gone
+    /// and no watcher is left.
+    fn complete_watch(
+        &self,
+        hub: &Hub,
+        conn: ConnId,
+        id: TerminalId,
+        attempt: u64,
+        replay: TerminalReplay,
+    ) -> Option<Idle> {
         let mut inner = self.lock();
-        let Some(entry) = inner.entries.get_mut(&id) else {
-            return;
+        let entry = inner.entries.get_mut(&id)?;
+        let Some(Watcher::Pending {
+            chunks,
+            attempt: current,
+            ..
+        }) = entry.watchers.get_mut(&conn)
+        else {
+            return None;
         };
-        let Some(Watcher::Pending { chunks, .. }) = entry.watchers.get_mut(&conn) else {
-            return;
-        };
+        if *current != attempt {
+            return None;
+        }
         let chunks = std::mem::take(chunks);
         let end = replay.offset + replay.data.len() as u64;
         let sent = hub.send_terminal(
@@ -212,7 +274,7 @@ impl Registry {
         );
         if sent != TerminalSend::Sent {
             entry.watchers.remove(&conn);
-            return;
+            return idle_of(entry);
         }
         let mut position = end;
         let mut state = Watcher::Live;
@@ -236,7 +298,7 @@ impl Registry {
                 }
                 TerminalSend::Gone => {
                     entry.watchers.remove(&conn);
-                    return;
+                    return idle_of(entry);
                 }
             }
         }
@@ -244,6 +306,7 @@ impl Registry {
             entry.next = Some(position);
         }
         entry.watchers.insert(conn, state);
+        None
     }
 
     /// Live output from the runner. Returns the terminals that lost their last watcher
@@ -280,7 +343,7 @@ impl Registry {
         for (conn, watcher) in entry.watchers.iter_mut() {
             match watcher {
                 Watcher::Gapped => {}
-                Watcher::Pending { chunks, bytes } => {
+                Watcher::Pending { chunks, bytes, .. } => {
                     *bytes += data.len();
                     if *bytes > PENDING_BYTES {
                         let _ = hub.send_terminal(
@@ -444,9 +507,18 @@ impl AppState {
     /// live output and no longer holds itself for them.
     pub fn release_terminals(&self, idle: Vec<Idle>) {
         for (workspace, id) in idle {
-            let runner = self.runner.clone();
+            let Some(ops) = self.terminals.ops_lock(id) else {
+                continue; // The terminal ended. The runner dropped its watch with it.
+            };
+            let st = self.clone();
             tokio::spawn(async move {
-                if let Err(err) = runner.terminal_unsubscribe(workspace, id).await {
+                // Calls of one terminal reach the runner in order. A watcher that came
+                // meanwhile keeps the runner watch.
+                let _ordered = ops.lock().await;
+                if st.terminals.watchers(id) > 0 {
+                    return;
+                }
+                if let Err(err) = st.runner.terminal_unsubscribe(workspace, id).await {
                     tracing::debug!(%err, terminal = %id, "cannot unsubscribe from a terminal");
                 }
             });
@@ -606,14 +678,23 @@ pub async fn watch(st: &AppState, user: &AuthenticatedUser, conn: ConnId, id: Te
         Err(err) => return send_error(st, conn, &err),
     };
     st.hub.subscribe(conn, Topic::Terminal(id), workspace);
-    if !st.terminals.add_watcher(conn, id) {
+    let (Some(attempt), Some(ops)) = (
+        st.terminals.add_watcher(conn, id),
+        st.terminals.ops_lock(id),
+    ) else {
         st.hub.unsubscribe(conn, &Topic::Terminal(id));
         return send_error(st, conn, &ApiErr::not_found("terminal"));
-    }
+    };
     let st = st.clone();
     tokio::spawn(async move {
+        let _ordered = ops.lock().await;
         match st.runner.terminal_subscribe(workspace, id).await {
-            Ok(replay) => st.terminals.complete_watch(&st.hub, conn, id, replay),
+            Ok(replay) => {
+                let idle = st
+                    .terminals
+                    .complete_watch(&st.hub, conn, id, attempt, replay);
+                st.release_terminals(idle.into_iter().collect());
+            }
             Err(RunnerError::Rejected { code, .. }) if code == "unknown_terminal" => {
                 // The runner does not have the terminal (it restarted, or it ended while
                 // the server was not connected).
@@ -621,9 +702,10 @@ pub async fn watch(st: &AppState, user: &AuthenticatedUser, conn: ConnId, id: Te
                     .exited(&st.hub, id, None, TerminalExitReason::RunnerRestarted);
             }
             Err(err) => {
-                st.hub.unsubscribe(conn, &Topic::Terminal(id));
-                let idle = st.terminals.remove_watcher(conn, id);
-                st.release_terminals(idle.into_iter().collect());
+                // A newer attempt of this connection keeps its subscription.
+                if let Some(idle) = st.terminals.fail_watch(conn, id, attempt) {
+                    st.release_terminals(vec![idle]);
+                }
                 send_error(&st, conn, &ApiErr::from(err));
             }
         }
@@ -717,11 +799,12 @@ mod tests {
     ) -> (ConnId, ConnHandle) {
         let handle = hub.register("u".to_owned());
         hub.subscribe(handle.id, Topic::Terminal(id), ws);
-        assert!(reg.add_watcher(handle.id, id));
+        let attempt = reg.add_watcher(handle.id, id).unwrap();
         reg.complete_watch(
             hub,
             handle.id,
             id,
+            attempt,
             TerminalReplay {
                 offset: 0,
                 data: replay.to_vec(),
@@ -780,11 +863,12 @@ mod tests {
         ));
         assert!(drain(&mut handle).is_empty());
         // A new subscribe starts again with a replay.
-        assert!(reg.add_watcher(conn, id));
+        let attempt = reg.add_watcher(conn, id).unwrap();
         reg.complete_watch(
             &hub,
             conn,
             id,
+            attempt,
             TerminalReplay {
                 offset: 0,
                 data: b"xxxxxxy".to_vec(),
@@ -871,7 +955,7 @@ mod tests {
         open(&reg, ws, session, id);
         let mut handle = hub.register("u".to_owned());
         hub.subscribe(handle.id, Topic::Terminal(id), ws);
-        assert!(reg.add_watcher(handle.id, id));
+        assert!(reg.add_watcher(handle.id, id).is_some());
         let big = vec![b'x'; 1024 * 1024];
         let mut offset = 0u64;
         for _ in 0..9 {
@@ -910,5 +994,69 @@ mod tests {
             reg.exited(&hub, id, None, TerminalExitReason::Closed)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn the_replay_of_an_older_attempt_does_not_complete_a_newer_subscribe() {
+        let (ws, session, id) = ids();
+        let (hub, reg) = (hub(100), Registry::default());
+        open(&reg, ws, session, id);
+        let mut handle = hub.register("u".to_owned());
+        hub.subscribe(handle.id, Topic::Terminal(id), ws);
+        let first = reg.add_watcher(handle.id, id).unwrap();
+        let second = reg.add_watcher(handle.id, id).unwrap();
+        let replay = |data: &[u8]| TerminalReplay {
+            offset: 0,
+            data: data.to_vec(),
+        };
+        // Output between the two snapshots waits for the second replay.
+        reg.output(&hub, ws, id, 5, b"fgh");
+        assert_eq!(
+            reg.complete_watch(&hub, handle.id, id, first, replay(b"abc")),
+            None
+        );
+        assert!(drain(&mut handle).is_empty(), "the old replay is dropped");
+        // A failure of the old attempt does not remove the new watcher.
+        assert_eq!(reg.fail_watch(handle.id, id, first), None);
+        assert_eq!(reg.watchers(id), 1);
+        reg.complete_watch(&hub, handle.id, id, second, replay(b"abcde"));
+        let got = drain(&mut handle);
+        assert!(matches!(
+            got.as_slice(),
+            [
+                ServerMsg::TerminalReplay { seq: 0, .. },
+                ServerMsg::TerminalOutput { seq: 5, .. }
+            ]
+        ));
+        // A failure of the current attempt removes the watcher and reports the idle terminal.
+        let third = reg.add_watcher(handle.id, id).unwrap();
+        assert_eq!(reg.fail_watch(handle.id, id, third), Some((ws, id)));
+    }
+
+    #[test]
+    fn a_failed_replay_delivery_and_a_revoked_member_make_the_terminal_idle() {
+        let (ws, session, id) = ids();
+        let (hub, reg) = (hub(100), Registry::default());
+        open(&reg, ws, session, id);
+        // The connection is gone before its replay arrives.
+        let gone = hub.register("u".to_owned());
+        hub.subscribe(gone.id, Topic::Terminal(id), ws);
+        let attempt = reg.add_watcher(gone.id, id).unwrap();
+        hub.unregister(gone.id);
+        let replay = TerminalReplay {
+            offset: 0,
+            data: Vec::new(),
+        };
+        assert_eq!(
+            reg.complete_watch(&hub, gone.id, id, attempt, replay),
+            Some((ws, id))
+        );
+        // A revoked member loses the hub subscription. A quiet terminal still learns it.
+        let (conn, _h) = watcher(&hub, &reg, ws, id, b"");
+        assert!(reg.prune(&hub).is_empty());
+        hub.revoke("u", ws);
+        assert_eq!(reg.prune(&hub), vec![(ws, id)]);
+        assert_eq!(reg.watchers(id), 0);
+        let _ = conn;
     }
 }

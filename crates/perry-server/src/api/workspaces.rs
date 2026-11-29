@@ -169,6 +169,8 @@ pub async fn delete(
         return Err(err.into());
     }
     st.hub.drop_workspace(ws);
+    let idle = st.terminals.prune(&st.hub);
+    st.release_terminals(idle);
     Ok(Json(Empty {}))
 }
 
@@ -314,6 +316,9 @@ pub async fn remove_member(
     // An instance admin can still see the workspace, so keep their subscriptions.
     if !st.db.can(&target_id, Action::View, Some(&ws_id)).await? {
         st.hub.revoke(&target_id, ws);
+        // The member watches no terminal any more. Let the runner stop what nobody watches.
+        let idle = st.terminals.prune(&st.hub);
+        st.release_terminals(idle);
     }
     Ok(Json(Empty {}))
 }
