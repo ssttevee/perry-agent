@@ -1,10 +1,10 @@
 # WI-051: Side chat tab and children tab (UI)
 
-- Status: todo
+- Status: in-progress
 - Wave: 14
 - Depends on: WI-047
 - Path: `ui/perry-ui`, `ui/fixture`
-- Branch:
+- Branch: ssttevee/side-chat-children-ui
 
 ## Goal
 
