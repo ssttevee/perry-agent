@@ -94,6 +94,19 @@ The check used Chrome on the local stack with `strata`.
 - Bug: a long child title in the "+" menu is clipped with no ellipsis.
 - These went back to the WI-065 child as fixes on a new branch.
 
+### Orchestrator check of the fixes (2026-11-29)
+
+All the fixes pass in Chrome with `strata`:
+
+- The side chat shows only its own entries.
+- The answer "apple, banana, cherry" shows that the side chat has the main session context.
+- Both turns end with no reload. The turns have custom messages.
+- The merge notice clears after delivery.
+- A long title in the "+" menu ends with an ellipsis.
+- The strip shows tokens after a turn.
+
+The merge had one conflict in `ui/fixture/src/lib.rs`. The orchestrator kept the `push_entry` ids of WI-064, because they give each entry an id and a `parentId`.
+
 ## Follow-ups
 
 - WI-062 (prompt images): the prompt box has a new first child, the merge chip (`merge_chip_slot` calls `render_merge_chip`). It is above the queue cards. The attachment slot and the `controls` list are unchanged. `send_prompt` in `views/session/mod.rs` now has an early return when a merge is pending and the behavior is not a normal prompt. Keep that check when you pass images to `store.send_prompt`. The tooltip helper `widgets::tip` is free to use for the attach button.
