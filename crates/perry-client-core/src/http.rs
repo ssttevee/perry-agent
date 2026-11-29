@@ -4,14 +4,14 @@ use crate::error::{Error, Result};
 use crate::settings::{ConfigTarget, SyncState, Synced, encode_path};
 use perry_protocol::rest::{
     AddMemberRequest, ApiError, CreateProjectRequest, CreateScheduleRequest, CreateSessionRequest,
-    Empty, EntriesQuery, EntriesResponse, InitialCommitResponse, List, MeResponse, PromptRequest,
-    PutConfigFileRequest, PutSecretRequest, RunScheduleResponse, SetModelRequest,
-    UiResponseRequest, UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest,
-    UpdateSessionRequest, VersionResponse,
+    CreateTerminalRequest, Empty, EntriesQuery, EntriesResponse, InitialCommitResponse, List,
+    MeResponse, PromptRequest, PutConfigFileRequest, PutSecretRequest, RunScheduleResponse,
+    SetModelRequest, UiResponseRequest, UpdateMemberRequest, UpdateProjectRequest,
+    UpdateScheduleRequest, UpdateSessionRequest, VersionResponse,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, Schedule, ScheduleId, ScheduleRun, SecretInfo, Session,
-    SessionId, User, UserId, Workspace, WorkspaceId,
+    SessionId, Terminal, TerminalId, User, UserId, Workspace, WorkspaceId,
 };
 use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::Serialize;
@@ -174,6 +174,25 @@ impl Api {
             .post(&format!("/sessions/{session}/prompt"), request)
             .await?;
         Ok(())
+    }
+
+    pub async fn create_terminal(
+        &self,
+        session: SessionId,
+        request: &CreateTerminalRequest,
+    ) -> Result<Terminal> {
+        self.post(&format!("/sessions/{session}/terminals"), request)
+            .await
+    }
+
+    pub async fn terminals(&self, session: SessionId) -> Result<Vec<Terminal>> {
+        let list: List<Terminal> = self.get(&format!("/sessions/{session}/terminals")).await?;
+        Ok(list.items)
+    }
+
+    pub async fn close_terminal(&self, terminal: TerminalId) -> Result<Terminal> {
+        self.send(self.request(Method::DELETE, &format!("/terminals/{terminal}")))
+            .await
     }
 
     pub async fn abort(&self, session: SessionId) -> Result<()> {

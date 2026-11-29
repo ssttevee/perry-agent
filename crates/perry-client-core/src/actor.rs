@@ -37,7 +37,7 @@
 
 use crate::error::Error;
 use crate::http::Api;
-use crate::ids::{ServerId, SessionKey};
+use crate::ids::{ServerId, SessionKey, TerminalKey};
 use crate::rt;
 use crate::seq::{Pushed, SeqBuffer};
 use crate::session::{SessionView, SyncStatus};
@@ -46,7 +46,7 @@ use crate::ws::{self, WsRx, WsTx};
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::{FutureExt, StreamExt, select_biased};
 use perry_protocol::client_ws::{ClientMsg, ResyncStatus, ServerMsg};
-use perry_protocol::{PROTOCOL_VERSION, SessionId, SessionStatus, Topic};
+use perry_protocol::{PROTOCOL_VERSION, SessionId, SessionStatus, TerminalId, Topic};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -58,6 +58,12 @@ pub(crate) enum ActorCmd {
     Close(SessionId),
     /// Drop the connection and connect again at once. Also ends `AuthRequired`.
     Reconnect,
+    /// Subscribe to a terminal (a new replay).
+    WatchTerminal(TerminalId),
+    UnwatchTerminal(TerminalId),
+    /// Input and resize go to the server at once. They are lost when the connection is down.
+    TerminalInput(TerminalId, Vec<u8>),
+    TerminalResize(TerminalId, u16, u16),
     Stop,
 }
 
@@ -236,7 +242,15 @@ async fn run(inner: Arc<Inner>, server: ServerId, mut rx: UnboundedReceiver<Acto
                         Some(ActorCmd::Close(id)) => {
                             syncs.remove(&id);
                         }
-                        Some(ActorCmd::Open(_)) => {}
+                        // The connect reads the store: it opens sessions and watches
+                        // terminals. Input is lost while there is no connection.
+                        Some(
+                            ActorCmd::Open(_)
+                            | ActorCmd::WatchTerminal(_)
+                            | ActorCmd::UnwatchTerminal(_)
+                            | ActorCmd::TerminalInput(..)
+                            | ActorCmd::TerminalResize(..),
+                        ) => {}
                     }
                 }
                 attempt = 0;
@@ -270,7 +284,13 @@ async fn wait(rx: &mut UnboundedReceiver<ActorCmd>, syncs: &mut Syncs, delay: Du
                 None | Some(ActorCmd::Stop) => return false,
                 Some(ActorCmd::Reconnect) => return true,
                 Some(ActorCmd::Close(id)) => { syncs.remove(&id); }
-                Some(ActorCmd::Open(_)) => {}
+                Some(
+                    ActorCmd::Open(_)
+                    | ActorCmd::WatchTerminal(_)
+                    | ActorCmd::UnwatchTerminal(_)
+                    | ActorCmd::TerminalInput(..)
+                    | ActorCmd::TerminalResize(..),
+                ) => {}
             },
             _ = sleep => return true,
         }
@@ -352,6 +372,47 @@ impl Conn<'_> {
         }
         for id in self.inner.open_sessions(self.server) {
             self.begin_session(id).await?;
+        }
+        // Terminals: the subscriptions are per connection, and output can be lost. Ask for
+        // a new replay of each watched terminal.
+        for id in self.inner.watched_terminals(self.server) {
+            self.watch_terminal(id).await?;
+        }
+        Ok(())
+    }
+
+    fn terminal_key(&self, id: TerminalId) -> TerminalKey {
+        TerminalKey::new(self.server, id)
+    }
+
+    /// Subscribe to a terminal. The server answers with a replay.
+    async fn watch_terminal(&mut self, id: TerminalId) -> Result<(), Error> {
+        self.inner.terminal_restart(self.terminal_key(id));
+        self.tx
+            .send(&ClientMsg::Subscribe {
+                topics: vec![Topic::Terminal(id)],
+            })
+            .await
+    }
+
+    /// Subscribe again to get a new replay.
+    async fn resubscribe_terminal(&mut self, id: TerminalId) -> Result<(), Error> {
+        let topics = vec![Topic::Terminal(id)];
+        self.tx
+            .send(&ClientMsg::Unsubscribe {
+                topics: topics.clone(),
+            })
+            .await?;
+        self.tx.send(&ClientMsg::Subscribe { topics }).await
+    }
+
+    async fn do_terminal(
+        &mut self,
+        id: TerminalId,
+        action: crate::terminal::Action,
+    ) -> Result<(), Error> {
+        if action == crate::terminal::Action::Resubscribe {
+            self.resubscribe_terminal(id).await?;
         }
         Ok(())
     }
@@ -563,6 +624,36 @@ impl Conn<'_> {
                             return Exit::from_error(e, true);
                         }
                     }
+                    Some(ActorCmd::WatchTerminal(id)) => {
+                        if let Err(e) = self.watch_terminal(id).await {
+                            return Exit::from_error(e, true);
+                        }
+                    }
+                    Some(ActorCmd::UnwatchTerminal(id)) => {
+                        let topics = vec![Topic::Terminal(id)];
+                        if let Err(e) = self.tx.send(&ClientMsg::Unsubscribe { topics }).await {
+                            return Exit::from_error(e, true);
+                        }
+                    }
+                    Some(ActorCmd::TerminalInput(id, data)) => {
+                        let msg = ClientMsg::TerminalInput {
+                            terminal_id: id,
+                            data: perry_protocol::terminal::encode(&data),
+                        };
+                        if let Err(e) = self.tx.send(&msg).await {
+                            return Exit::from_error(e, true);
+                        }
+                    }
+                    Some(ActorCmd::TerminalResize(id, cols, rows)) => {
+                        let msg = ClientMsg::TerminalResize {
+                            terminal_id: id,
+                            cols,
+                            rows,
+                        };
+                        if let Err(e) = self.tx.send(&msg).await {
+                            return Exit::from_error(e, true);
+                        }
+                    }
                     Some(ActorCmd::Close(id)) => {
                         self.syncs.remove(&id);
                         let topics = vec![Topic::Session(id)];
@@ -629,6 +720,41 @@ impl Conn<'_> {
                     return Err(Error::Unauthorized);
                 }
             }
+            ServerMsg::TerminalReplay {
+                terminal_id,
+                seq,
+                data,
+            } => match perry_protocol::terminal::decode(&data) {
+                Some(bytes) => {
+                    self.inner
+                        .terminal_replay(self.terminal_key(terminal_id), seq, bytes)
+                }
+                None => tracing::warn!("a terminal replay is not base64"),
+            },
+            ServerMsg::TerminalOutput {
+                terminal_id,
+                seq,
+                data,
+            } => match perry_protocol::terminal::decode(&data) {
+                Some(bytes) => {
+                    let action =
+                        self.inner
+                            .terminal_output(self.terminal_key(terminal_id), seq, bytes);
+                    self.do_terminal(terminal_id, action).await?;
+                }
+                None => tracing::warn!("terminal output is not base64"),
+            },
+            ServerMsg::TerminalGap { terminal_id } => {
+                let action = self.inner.terminal_gap(self.terminal_key(terminal_id));
+                self.do_terminal(terminal_id, action).await?;
+            }
+            ServerMsg::TerminalExited {
+                terminal_id,
+                code,
+                reason,
+            } => self
+                .inner
+                .terminal_exited(self.terminal_key(terminal_id), code, reason),
             ServerMsg::ScheduleRun { .. } | ServerMsg::Pong => {}
         }
         Ok(())
