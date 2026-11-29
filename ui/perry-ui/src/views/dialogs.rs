@@ -217,11 +217,19 @@ pub struct NewSessionDialog {
     model: Entity<TextInput>,
     prompt: Entity<TextInput>,
     error: Option<String>,
+    /// The project that needs a first commit. Set after a `base_not_commit` error.
+    repair: Option<usize>,
+    /// A hint after a successful repair.
+    notice: Option<String>,
     busy: bool,
     _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<DialogEvent> for NewSessionDialog {}
+
+/// The hint that the dialog shows with the `base_not_commit` error.
+const FIRST_COMMIT_HINT: &str = "The project has no commit yet, so a worktree has no base. \
+     Make an empty first commit, or choose \"Main checkout\".";
 
 impl NewSessionDialog {
     pub fn new(
@@ -258,9 +266,73 @@ impl NewSessionDialog {
             model,
             prompt,
             error: None,
+            repair: None,
+            notice: None,
             busy: false,
             _subs: subs,
         }
+    }
+
+    /// Choose a project. The dialog ignores the choice during a request, because the
+    /// answer of the request belongs to the project that the user submitted.
+    fn select(&mut self, index: usize) {
+        if self.busy || self.selected == index {
+            return;
+        }
+        self.clear_repair();
+        self.selected = index;
+    }
+
+    fn set_mode(&mut self, mode: SessionMode) {
+        if self.busy {
+            return;
+        }
+        self.mode = mode;
+        self.clear_repair();
+    }
+
+    /// Forget the repair offer. It belongs to one project and to the worktree mode.
+    fn clear_repair(&mut self) {
+        self.repair = None;
+        self.notice = None;
+    }
+
+    /// Make the empty first commit of the project that failed, then let the user retry.
+    fn make_first_commit(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(index) = self.repair else { return };
+        let Some(choice) = self.choices.get(index).cloned() else {
+            return;
+        };
+        self.busy = true;
+        self.error = None;
+        self.notice = None;
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let result = store.initial_commit(choice.server, choice.project.id).await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(true) => {
+                        this.repair = None;
+                        this.notice =
+                            Some("The project has a first commit. Create the session now.".into());
+                    }
+                    Ok(false) => {
+                        this.repair = None;
+                        this.error = Some(
+                            "The project already has a commit. Check the base branch.".to_owned(),
+                        );
+                    }
+                    Err(e) => this.error = Some(format!("Cannot make the first commit: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
@@ -281,6 +353,8 @@ impl NewSessionDialog {
         );
         self.busy = true;
         self.error = None;
+        self.notice = None;
+        let selected = self.selected;
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
             let result = store
@@ -293,6 +367,14 @@ impl NewSessionDialog {
                         choice.server,
                         s.id,
                     ))),
+                    Err(perry_client_core::Error::Api { code, message, .. })
+                        if code == "base_not_commit" =>
+                    {
+                        this.repair = Some(selected);
+                        this.error = Some(format!(
+                            "Cannot create the session: {message}. {FIRST_COMMIT_HINT}"
+                        ));
+                    }
                     Err(e) => this.error = Some(format!("Cannot create the session: {e}")),
                 }
                 cx.notify();
@@ -330,7 +412,7 @@ impl Render for NewSessionDialog {
                     .hover(|d| d.bg(t.hover))
                     .child(c.label.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = i;
+                        this.select(i);
                         cx.notify();
                     })),
             );
@@ -348,7 +430,7 @@ impl Render for NewSessionDialog {
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.mode = mode;
+                    this.set_mode(mode);
                     cx.notify();
                 }))
             };
@@ -382,7 +464,30 @@ impl Render for NewSessionDialog {
             .child(field("Title", &self.title, cx))
             .child(field("Model", &self.model, cx))
             .child(field("First prompt", &self.prompt, cx))
-            .children(error_line(&self.error, cx));
+            .children(error_line(&self.error, cx))
+            .children(self.notice.as_ref().map(|n| {
+                div()
+                    .text_color(t.muted)
+                    .text_size(px(12.))
+                    .child(n.clone())
+            }))
+            .when(self.repair.is_some() && worktree, |d| {
+                d.child(
+                    div().flex().flex_row().child(
+                        button(
+                            "first-commit",
+                            if self.busy {
+                                "Making first commit…"
+                            } else {
+                                "Make first commit"
+                            },
+                            Kind::Plain,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.make_first_commit(cx))),
+                    ),
+                )
+            });
         let footer = div()
             .flex()
             .flex_row()
@@ -646,5 +751,33 @@ impl Render for ModelDialog {
                     .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             );
         modal_with_footer("Model and thinking", body, footer, cx)
+    }
+}
+
+#[cfg(test)]
+impl NewSessionDialog {
+    pub(crate) fn test_submit(&mut self, cx: &mut Context<Self>) {
+        self.submit(cx);
+    }
+    pub(crate) fn test_make_first_commit(&mut self, cx: &mut Context<Self>) {
+        self.make_first_commit(cx);
+    }
+    pub(crate) fn test_select(&mut self, index: usize) {
+        self.select(index);
+    }
+    pub(crate) fn test_selected(&self) -> usize {
+        self.selected
+    }
+    pub(crate) fn test_error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+    pub(crate) fn test_notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+    pub(crate) fn test_repair_offered(&self) -> bool {
+        self.repair.is_some()
+    }
+    pub(crate) fn test_busy(&self) -> bool {
+        self.busy
     }
 }

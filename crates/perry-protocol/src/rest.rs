@@ -162,6 +162,14 @@ pub struct UpdateProjectRequest {
     pub archived: Option<bool>,
 }
 
+/// Answer of `POST /projects/{p}/initial-commit`.
+///
+/// `created` is `false` if the project already had a commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InitialCommitResponse {
+    pub created: bool,
+}
+
 // ---- sessions ----
 
 /// Query of `GET /workspaces/{ws}/sessions`.

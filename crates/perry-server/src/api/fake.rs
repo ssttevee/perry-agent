@@ -71,6 +71,7 @@ struct Inner {
     rpc_replies: HashMap<String, Value>,
     fail_ui: Option<RunnerError>,
     fail_git: Option<RunnerError>,
+    initial_commit_exists: bool,
     fail_start: Option<RunnerError>,
     fail_stop: Option<RunnerError>,
     fail_sync: Option<RunnerError>,
@@ -159,6 +160,11 @@ impl FakeRunner {
     /// Make the next git call fail.
     pub fn fail_next_git(&self, error: RunnerError) {
         self.lock().fail_git = Some(error);
+    }
+
+    /// Make `InitialCommit` report that the project already has a commit.
+    pub fn set_initial_commit_exists(&self, exists: bool) {
+        self.lock().initial_commit_exists = exists;
     }
 
     /// Make the next `stop_session` call fail.
@@ -325,6 +331,9 @@ impl RunnerClient for FakeRunner {
             GitOp::Init { .. } => GitResult::Init,
             GitOp::WorktreeAdd { .. } => GitResult::WorktreeAdd,
             GitOp::WorktreeRemove { .. } => GitResult::WorktreeRemove { branch_kept: false },
+            GitOp::InitialCommit { .. } => GitResult::InitialCommit {
+                created: !self.lock().initial_commit_exists,
+            },
             GitOp::Status { .. } => GitResult::Status {
                 status: perry_protocol::runner::WorktreeStatus {
                     branch: "main".to_owned(),

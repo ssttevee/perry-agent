@@ -646,3 +646,41 @@ async fn add_worktree_uses_the_given_path_and_branch() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn make_initial_commit_repairs_an_unborn_repository() {
+    let env = Env::new();
+    let p = env.path("old");
+    env.sh(
+        &env.path(""),
+        &["init", "-q", "--initial-branch=main", "old"],
+    )
+    .await;
+    std::fs::write(p.join("f.txt"), "f").unwrap();
+    env.sh(&p, &["add", "f.txt"]).await;
+    assert!(env.git.make_initial_commit(&p).await.unwrap());
+    assert_eq!(env.sh(&p, &["rev-list", "--count", "HEAD"]).await, "1");
+    assert_eq!(env.sh(&p, &["ls-tree", "-r", "HEAD"]).await, "");
+    assert_eq!(
+        env.sh(&p, &["log", "-1", "--format=%an <%ae>"]).await,
+        "Perry <perry@localhost>"
+    );
+    // The repair is idempotent.
+    let head = env.sh(&p, &["rev-parse", "HEAD"]).await;
+    assert!(!env.git.make_initial_commit(&p).await.unwrap());
+    assert_eq!(env.sh(&p, &["rev-parse", "HEAD"]).await, head);
+    // A worktree works after the repair.
+    env.git
+        .create_worktree(&p, &env.path("wt"), "main")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn make_initial_commit_keeps_an_existing_commit() {
+    let env = Env::new();
+    let p = env.project().await;
+    let head = env.sh(&p, &["rev-parse", "HEAD"]).await;
+    assert!(!env.git.make_initial_commit(&p).await.unwrap());
+    assert_eq!(env.sh(&p, &["rev-parse", "HEAD"]).await, head);
+}

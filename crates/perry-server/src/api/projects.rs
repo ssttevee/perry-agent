@@ -156,3 +156,26 @@ pub async fn delete(
     st.db.archive_project(&id).await?;
     Ok(Json(Empty {}))
 }
+
+/// `POST /projects/{p}/initial-commit` makes the empty first commit of a project
+/// that has no commit. It repairs a project that gets `base_not_commit`.
+pub async fn initial_commit(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(pid): Path<ProjectId>,
+) -> ApiResult<Json<InitialCommitResponse>> {
+    let (row, ws) = st
+        .project_access(&user, &pid.to_string(), Action::ManageProjects, true)
+        .await?;
+    let ws_id: WorkspaceId = ws
+        .id
+        .parse()
+        .map_err(|_| ApiErr::internal("bad workspace id"))?;
+    let op = GitOp::InitialCommit {
+        repo_path: row.path.clone(),
+    };
+    match st.runner.git(ws_id, op).await? {
+        GitResult::InitialCommit { created } => Ok(Json(InitialCommitResponse { created })),
+        other => Err(ApiErr::internal(format!("unexpected git result {other:?}"))),
+    }
+}
