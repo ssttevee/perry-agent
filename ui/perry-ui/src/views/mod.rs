@@ -2,6 +2,7 @@
 
 pub mod dialogs;
 pub mod draft;
+pub mod fork;
 pub mod modal;
 pub mod model_picker;
 pub mod panel;
@@ -11,6 +12,7 @@ pub mod settings;
 pub mod shell;
 pub mod sidebar;
 pub mod store_model;
+pub mod workspace_switcher;
 pub mod worktree_status;
 
 use crate::host::{Host, HostGlobal, LocalSettingsGlobal};
@@ -179,6 +181,14 @@ mod draft_tests;
 #[cfg(test)]
 mod first_commit_tests;
 #[cfg(test)]
+mod fork_tests;
+#[cfg(test)]
+mod images_tests;
+#[cfg(test)]
+mod parity_tests;
+#[cfg(test)]
 mod side_chat_tests;
+#[cfg(test)]
+mod side_chat_v2_tests;
 #[cfg(test)]
 mod tests;

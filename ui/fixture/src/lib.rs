@@ -62,6 +62,8 @@ struct State_ {
     pending: HashMap<String, oneshot::Sender<Value>>,
     next: u64,
     prompts: Vec<(String, String)>,
+    /// The full bodies of the prompt calls, with the session ID as `session` (WI-062).
+    prompt_bodies: Vec<Value>,
     /// IDs of projects without a first commit. A worktree session there gets `409`.
     unborn: HashSet<String>,
     /// The bodies of the create calls that made or found a session, in order.
@@ -74,6 +76,9 @@ struct State_ {
     /// The session marks of the fixture user, by session ID.
     marks: marks::Marks,
     models: models::Models,
+    parity: parity::Parity,
+    pi_settings: pi_settings::PiSettings,
+    extensions: extensions::Extensions,
     terminals: terminal::Terminals,
     /// The `restored_from` value that a restore (`archived: false`) answers with.
     restored_from: Option<String>,
@@ -113,8 +118,30 @@ fn session_json(n: u64, project: u64, title: &str, status: &str, activity: &str)
            "cost_usd": 0.0123, "tokens_in": 1200, "tokens_out": 340})
 }
 
+/// The content of a user message: a string, or blocks when the prompt has images.
+fn user_content(text: &str, images: &[Value]) -> Value {
+    if images.is_empty() {
+        return json!(text);
+    }
+    let mut blocks = Vec::new();
+    if !text.is_empty() {
+        blocks.push(json!({"type": "text", "text": text}));
+    }
+    blocks.extend(images.iter().cloned());
+    json!(blocks)
+}
+
 fn user_entry(text: &str) -> Value {
     json!({"type": "message", "message": {"role": "user", "content": text, "timestamp": clock()}})
+}
+
+/// Append an entry with an `id` and a `parentId`, like pi does. The id is the position, so a
+/// fork (a prefix of the entries) keeps the ids of the source.
+fn push_entry(log: &mut Vec<Value>, mut entry: Value) {
+    let parent = log.last().map(|e| e["id"].clone());
+    entry["id"] = json!(format!("e{}", log.len() + 1));
+    entry["parentId"] = parent.unwrap_or(Value::Null);
+    log.push(entry);
 }
 
 fn assistant_entry(text: &str) -> Value {
@@ -153,19 +180,20 @@ impl FixtureServer {
             session_json(11, 1, "Long session", "idle", "2026-03-02T10:00:00Z"),
             session_json(12, 2, "Write the guide", "idle", "2026-03-03T10:00:00Z"),
         ];
-        st.entries.insert(
-            id(10),
-            vec![
-                user_entry("The build fails. Please look."),
-                assistant_entry(REPLY),
-            ],
-        );
+        // The entries of session 10 have ids, so a side chat of it has a fork point.
+        let mut first = Vec::new();
+        push_entry(&mut first, user_entry("The build fails. Please look."));
+        push_entry(&mut first, assistant_entry(REPLY));
+        st.entries.insert(id(10), first);
         let mut long = Vec::new();
         for i in 0..400 {
-            long.push(user_entry(&format!("Question {i}")));
-            long.push(assistant_entry(&format!(
-                "Answer {i}. This text is a bit longer, so that the row has more than one line when the window is narrow. `code {i}`"
-            )));
+            push_entry(&mut long, user_entry(&format!("Question {i}")));
+            push_entry(
+                &mut long,
+                assistant_entry(&format!(
+                    "Answer {i}. This text is a bit longer, so that the row has more than one line when the window is narrow. `code {i}`"
+                )),
+            );
         }
         st.entries.insert(id(11), long);
         let shared = Arc::new(Shared {
@@ -180,7 +208,11 @@ impl FixtureServer {
                     axum::Json(json!({"service": "perry", "version": "0.1.0", "protocol": 3}))
                 }),
             )
-            .route("/api/v1/workspaces", get(workspaces))
+            .route(
+                "/api/v1/workspaces",
+                get(workspaces).post(settings::create_workspace),
+            )
+            .route("/api/v1/workspaces/{ws}", patch(settings::update_workspace))
             .route("/api/v1/workspaces/{ws}/projects", get(projects))
             .route(
                 "/api/v1/workspaces/{ws}/sessions",
@@ -194,6 +226,7 @@ impl FixtureServer {
                 "/api/v1/sessions/{s}/side-chats",
                 post(children::create_side_chat),
             )
+            .route("/api/v1/sessions/{s}/fork", post(fork::fork_session))
             .route("/api/v1/sessions/{s}/entries", get(entries))
             .route("/api/v1/sessions/{s}/prompt", post(prompt))
             .route("/api/v1/sessions/{s}/prompts", get(session_prompts))
@@ -206,7 +239,11 @@ impl FixtureServer {
             .merge(settings_routes())
             .merge(files_routes())
             .merge(marks::routes())
+            .merge(merge::routes())
             .merge(models::routes())
+            .merge(parity::routes())
+            .merge(pi_settings::routes())
+            .merge(extensions::routes())
             .merge(terminal::routes())
             .route("/api/v1/ws", get(ws_handler))
             .with_state(shared.clone());
@@ -227,6 +264,39 @@ impl FixtureServer {
     /// The prompts that the server got: `(session ID, text)`.
     pub fn prompts(&self) -> Vec<(String, String)> {
         self.shared.state.lock().unwrap().prompts.clone()
+    }
+
+    /// The bodies of the `POST /sessions/{s}/prompt` calls (with `images`), in order. The
+    /// session ID is in `session`.
+    pub fn prompt_bodies(&self) -> Vec<Value> {
+        self.shared.state.lock().unwrap().prompt_bodies.clone()
+    }
+
+    /// Set a key of the `settings.json` of the workspace layer (for example `images`).
+    pub fn set_workspace_pi_setting(&self, key: &str, value: Value) {
+        let mut st = self.shared.state.lock().unwrap();
+        let file = st
+            .settings
+            .files
+            .iter_mut()
+            .find(|(s, p, _, _)| s == "workspace" && p == "settings.json");
+        let mut obj: serde_json::Map<String, Value> = file
+            .as_ref()
+            .and_then(|(_, _, c, _)| serde_json::from_str(c).ok())
+            .unwrap_or_default();
+        obj.insert(key.to_owned(), value);
+        let content = serde_json::to_string(&obj).unwrap();
+        match file {
+            Some(f) => {
+                f.2 = content;
+                f.3 += 1;
+            }
+            None => {
+                st.settings
+                    .files
+                    .push(("workspace".into(), "settings.json".into(), content, 1))
+            }
+        }
     }
 
     /// The open terminals of the fixture: `(terminal ID, cols, rows)` of the last size that a
@@ -250,6 +320,36 @@ impl FixtureServer {
         self.shared.state.lock().unwrap().models.sets.clone()
     }
 
+    /// The number of `GET /workspaces/{ws}/pi/settings-schema` calls.
+    pub fn pi_schema_requests(&self) -> u32 {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .pi_settings
+            .schema_requests
+    }
+
+    /// Make the pi settings schema call answer `501` (an old runner), or work again.
+    pub fn set_pi_schema_unsupported(&self, on: bool) {
+        self.shared.state.lock().unwrap().pi_settings.unsupported = on;
+    }
+
+    /// The number of extension discovery calls.
+    pub fn extension_requests(&self) -> u32 {
+        self.shared.state.lock().unwrap().extensions.requests
+    }
+
+    /// Make the extension discovery answer `501` (an old runner), or work again.
+    pub fn set_extensions_unsupported(&self, on: bool) {
+        self.shared.state.lock().unwrap().extensions.unsupported = on;
+    }
+
+    /// Make the extension discovery answer with this error text (or work again with `None`).
+    pub fn set_extensions_failure(&self, text: Option<&str>) {
+        self.shared.state.lock().unwrap().extensions.failure = text.map(str::to_owned);
+    }
+
     /// The number of `GET /workspaces/{ws}/models` calls.
     pub fn models_requests(&self) -> u32 {
         self.shared.state.lock().unwrap().models.requests
@@ -263,6 +363,33 @@ impl FixtureServer {
     /// Name a default model that is not in the list.
     pub fn set_models_missing_default(&self, missing: bool) {
         self.shared.state.lock().unwrap().models.missing_default = missing;
+    }
+
+    /// The pi parity calls that reached the fixture: `(call, body)`, for example
+    /// `("POST compact", {"instructions": "x"})`.
+    pub fn parity_calls(&self) -> Vec<(String, Value)> {
+        self.shared.state.lock().unwrap().parity.calls.clone()
+    }
+
+    /// The number of transcript entries of a session.
+    pub fn entry_count(&self, session: &str) -> usize {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .entries
+            .get(session)
+            .map_or(0, Vec::len)
+    }
+
+    /// Make `POST /sessions/{s}/reload` answer `409 busy` (or work again).
+    pub fn set_reload_busy(&self, busy: bool) {
+        self.shared.state.lock().unwrap().parity.reload_busy = busy;
+    }
+
+    /// Hold the compaction (the `compaction_end` event waits) or let it end.
+    pub fn set_compact_hold(&self, hold: bool) {
+        self.shared.state.lock().unwrap().parity.compact_hold = hold;
     }
 
     /// The IDs of the sessions that got an abort call.
@@ -519,9 +646,14 @@ macro_rules! auth {
 
 mod children;
 mod delegates;
+mod extensions;
 mod files;
+mod fork;
 mod marks;
+mod merge;
 mod models;
+mod parity;
+mod pi_settings;
 mod settings;
 mod terminal;
 
@@ -633,6 +765,12 @@ fn is_aborted(sh: &Shared, sid: &str) -> bool {
 
 /// The scripted agent turn.
 async fn run_turn(sh: Arc<Shared>, sid: String, text: String) {
+    run_turn_with(sh, sid, text, Vec::new()).await;
+}
+
+/// A turn whose user message has images (`{"type": "image", "data", "mimeType"}` blocks, as
+/// pi stores them).
+async fn run_turn_with(sh: Arc<Shared>, sid: String, text: String, images: Vec<Value>) {
     sh.state.lock().unwrap().aborted.remove(&sid);
     marks::bump(&sh, &sid, marks::Activity::Prompt);
     set_status(&sh, &sid, "running");
@@ -641,12 +779,17 @@ async fn run_turn(sh: Arc<Shared>, sid: String, text: String) {
         &sh,
         &sid,
         json!({"type": "message_end",
-        "message": {"role": "user", "content": text, "timestamp": clock()}}),
+        "message": {"role": "user", "content": user_content(&text, &images), "timestamp": clock()}}),
     );
+    // Real pi lists the custom messages of the run in `agent_end`.
+    let customs = merge::after_user_message(&sh, &sid);
     let wants_tool = text.contains("tool");
     let wants_ask = text.contains("ask");
     let wants_delegate = text.contains("delegate");
     let mut reply = format!("You said: {text}\n\n");
+    if !images.is_empty() {
+        reply.push_str(&format!("I got {} image(s).\n\n", images.len()));
+    }
     stream_text(&sh, &sid, &mut reply, REPLY).await;
     if wants_tool && !is_aborted(&sh, &sid) {
         emit(
@@ -745,17 +888,18 @@ async fn run_turn(sh: Arc<Shared>, sid: String, text: String) {
             json!({"type": "message_end", "message": assistant_message(&reply)}),
         );
     }
-    emit(&sh, &sid, json!({"type": "agent_end", "messages": []}));
+    emit(&sh, &sid, json!({"type": "agent_end", "messages": customs}));
     marks::bump(&sh, &sid, marks::Activity::RunEnd);
     // Keep the transcript for a later open.
     {
         let mut st = sh.state.lock().unwrap();
         let log = st.entries.entry(sid.clone()).or_default();
-        log.push(user_entry(&text));
+        push_entry(log, user_entry(&text));
         if !reply.is_empty() {
-            log.push(assistant_entry(&reply));
+            push_entry(log, assistant_entry(&reply));
         }
     }
+    parity::after_turn(&sh, &sid, &text);
     set_status(&sh, &sid, "idle");
 }
 
@@ -798,9 +942,16 @@ async fn prompt(
 ) -> Response {
     auth!(h);
     let text = req["text"].as_str().unwrap_or("").to_owned();
+    if let Some(refused) = merge::before_prompt(&sh, &s, &req) {
+        return refused;
+    }
+    children::name_side_chat(&sh, &s, &text);
     let running = {
         let mut st = sh.state.lock().unwrap();
         st.prompts.push((s.clone(), text.clone()));
+        let mut body = req.clone();
+        body["session"] = json!(s);
+        st.prompt_bodies.push(body);
         st.sessions
             .iter()
             .find(|x| x["id"] == s.as_str())
@@ -809,12 +960,25 @@ async fn prompt(
     match running {
         None => return not_found(),
         Some(false) => {
-            tokio::spawn(run_turn(sh.clone(), s, text));
+            let images = prompt_images(&req);
+            tokio::spawn(run_turn_with(sh.clone(), s, text, images));
         }
-        // A busy session takes the text as a queued message. The fixture only records it.
-        Some(true) => {}
+        // A busy session takes the text as a queued message (the parity module keeps the queue).
+        Some(true) => parity::queue_prompt(&sh, &s, &req),
     }
     axum::Json(json!({})).into_response()
+}
+
+/// The `images` of a prompt body as pi image blocks.
+fn prompt_images(req: &Value) -> Vec<Value> {
+    req["images"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|i| json!({"type": "image", "data": i["data"], "mimeType": i["mime_type"]}))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `GET /sessions/{s}/prompts`: the prompts that this session got through `POST .../prompt`,

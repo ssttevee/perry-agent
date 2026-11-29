@@ -10,6 +10,10 @@
 //! - `fail`: a short run that ends with the stop reason `error`.
 //! - anything else: a short run (7 events).
 //!
+//! Parity commands: `get_commands`, `compact`, `get_session_stats` (only when `FAKE_PI_STATS`
+//! is set; the value `null` gives a null context percent), `bash` (the command `hang` ends at `abort_bash`), `abort_bash`, `abort_retry`,
+//! `clear_queue` and `export_html`.
+//!
 //! Model commands: `get_available_models`, `set_model` and `get_available_thinking_levels`.
 //! The fake has three models: `fast/f1` (no reasoning), `deep/d1` (levels off, low, high) and
 //! `deep/d2` (levels off, low, medium, high, max). `set_model` for `deep/broken` fails.
@@ -23,7 +27,15 @@
 //! `<session-dir>/*_<id>.jsonl`, or makes it. `--fork <file>` with `--session-id` copies the
 //! file into the new session file. `--fork` with `--session` is an error (exit code 2).
 //!
+//! - `FAKE_PI_FORK`: `cancel` makes `fork` answer `cancelled: true`. Any other value is ignored.
+//!   `fork {entryId}` (WI-064) needs the entry of a user message in the session file. It makes
+//!   `<session-dir>/20260101T000000_fork-<pid>.jsonl` with the entries before that message,
+//!   switches to it and answers `{text, cancelled: false}`. Another entry is an error, with
+//!   the text of pi.
 //! - `FAKE_PI_LOG`: append one JSON line with the start arguments to this file.
+//! - `FAKE_PI_REAL_ENTRIES=1`: `get_entries` returns the entries of the session file (all lines
+//!   that are not the `session` header), after the entry `since` when it is given. An unknown
+//!   `since` is an error, like in pi.
 //! - `FAKE_PI_IGNORE_EOF=1`: keep running after stdin closes (only SIGTERM stops it).
 
 use std::io::{BufRead, Write};
@@ -106,6 +118,8 @@ fn main() {
                 "url": std::env::var("PERRY_DELEGATE_URL").ok(),
                 "token": std::env::var("PERRY_DELEGATE_TOKEN").ok(),
                 "depth": std::env::var("PERRY_DELEGATE_DEPTH").ok(),
+                "kind": std::env::var("PERRY_SESSION_KIND").ok(),
+                "parent": std::env::var("PERRY_PARENT_SESSION_ID").ok(),
             },
             "sessionFile": session_file,
         });
@@ -141,6 +155,10 @@ fn main() {
     let mut current = String::new();
     let mut ui_id = String::new();
     let mut tick = 0u32;
+    // The id of a `bash` command `hang`. It ends at `abort_bash`.
+    let mut hanging_bash: Option<Value> = None;
+    // The pi session id after a `fork` (pi makes a new id).
+    let mut forked_id: Option<String> = None;
     // The pi queue: (steering, follow-up). Each change sends the complete `queue_update`.
     let mut queue: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     loop {
@@ -182,12 +200,63 @@ fn main() {
                     emit(r);
                 };
                 match cmd["type"].as_str().unwrap_or_default() {
+                    "fork" => {
+                        let entry = cmd["entryId"].as_str().unwrap_or_default().to_owned();
+                        let text = std::fs::read_to_string(&session_file).unwrap_or_default();
+                        let lines: Vec<&str> = text.lines().collect();
+                        let at = lines.iter().position(|l| {
+                            serde_json::from_str::<Value>(l).is_ok_and(|v| {
+                                v["id"] == entry
+                                    && v["type"] == "message"
+                                    && v["message"]["role"] == "user"
+                            })
+                        });
+                        match at {
+                            None => {
+                                let mut r = json!({"type":"response","command":"fork",
+                                    "success":false,"error":"Invalid entry ID for forking"});
+                                if let Some(id) = &id {
+                                    r["id"] = id.clone();
+                                }
+                                emit(r);
+                            }
+                            Some(_) if std::env::var("FAKE_PI_FORK").as_deref() == Ok("cancel") => {
+                                reply("fork", true, json!({"cancelled": true}))
+                            }
+                            Some(at) => {
+                                let value: Value = serde_json::from_str(lines[at]).unwrap();
+                                let content = &value["message"]["content"];
+                                let message =
+                                    content.as_str().map(str::to_owned).unwrap_or_else(|| {
+                                        content[0]["text"].as_str().unwrap_or_default().to_owned()
+                                    });
+                                let new_id = format!("fork-{}", std::process::id());
+                                let target =
+                                    format!("{session_dir}/20260101T000000_{new_id}.jsonl");
+                                let header = json!({"type": "session", "id": new_id,
+                                    "parentSession": session_file});
+                                let mut out = format!("{header}\n");
+                                for l in &lines[..at] {
+                                    if serde_json::from_str::<Value>(l)
+                                        .is_ok_and(|v| v["type"] != "session")
+                                    {
+                                        out.push_str(l);
+                                        out.push('\n');
+                                    }
+                                }
+                                std::fs::write(&target, out).unwrap();
+                                session_file = target;
+                                forked_id = Some(new_id);
+                                reply("fork", true, json!({"text": message, "cancelled": false}));
+                            }
+                        }
+                    }
                     "get_state" => reply(
                         "get_state",
                         true,
                         json!({
                             "sessionFile": session_file,
-                            "sessionId": session_id.as_deref().unwrap_or("fake"),
+                            "sessionId": forked_id.as_deref().or(session_id.as_deref()).unwrap_or("fake"),
                             "cwd": cwd,
                             "model": model.as_ref().map(|m| json!({"id": m})),
                             "isStreaming": run.is_some(),
@@ -247,6 +316,31 @@ fn main() {
                             true,
                             json!({"levels": levels}),
                         );
+                    }
+                    "get_entries" if std::env::var("FAKE_PI_REAL_ENTRIES").is_ok() => {
+                        let text = std::fs::read_to_string(&session_file).unwrap_or_default();
+                        let mut entries: Vec<Value> = text
+                            .lines()
+                            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                            .filter(|v| v["type"] != "session")
+                            .collect();
+                        let mut known = true;
+                        if let Some(since) = cmd["since"].as_str() {
+                            match entries.iter().position(|e| e["id"] == since) {
+                                Some(at) => entries = entries.split_off(at + 1),
+                                None => known = false,
+                            }
+                        }
+                        if known {
+                            let leaf = entries.last().map(|e| e["id"].clone());
+                            reply(
+                                "get_entries",
+                                true,
+                                json!({"entries": entries, "leafId": leaf}),
+                            );
+                        } else {
+                            reply("get_entries", false, json!(null));
+                        }
                     }
                     "get_entries" => reply(
                         "get_entries",
@@ -328,6 +422,112 @@ fn main() {
                             };
                             emit(delta(&text));
                             finish(&mut run, "done", &current, &mut queue);
+                        }
+                    }
+                    "get_commands" => reply(
+                        "get_commands",
+                        true,
+                        json!({"commands": [
+                            {"name": "review", "description": "Review the diff", "source": "prompt",
+                             "sourceInfo": {"path": "/ws/.agent/prompts/review.md", "source": "local",
+                                "scope": "user", "origin": "top-level"}},
+                            {"name": "skill:docs", "source": "skill",
+                             "sourceInfo": {"path": "/ws/.agent/skills/docs/SKILL.md", "source": "local",
+                                "scope": "user", "origin": "top-level"}},
+                            {"name": "mcp", "description": "MCP servers", "source": "extension",
+                             "sourceInfo": {"path": "builtin:mcp", "source": "builtin",
+                                "scope": "user", "origin": "top-level"}}
+                        ]}),
+                    ),
+                    "compact" => {
+                        emit(json!({"type":"compaction_start","reason":"manual"}));
+                        let summary = format!(
+                            "summary:{}",
+                            cmd["customInstructions"].as_str().unwrap_or_default()
+                        );
+                        reply(
+                            "compact",
+                            true,
+                            json!({"summary": summary, "firstKeptEntryId": "e1",
+                                "tokensBefore": 100, "estimatedTokensAfter": 10}),
+                        );
+                        emit(
+                            json!({"type":"compaction_end","reason":"manual","aborted":false,
+                            "willRetry":false}),
+                        );
+                    }
+                    "get_session_stats" => match std::env::var("FAKE_PI_STATS").as_deref() {
+                        Ok("null") => reply(
+                            "get_session_stats",
+                            true,
+                            json!({"userMessages": 1, "assistantMessages": 1, "toolCalls": 0,
+                                "toolResults": 0, "totalMessages": 2,
+                                "tokens": {"input": 3, "output": 2, "cacheRead": 0,
+                                    "cacheWrite": 0, "total": 5},
+                                "cost": 0.5,
+                                "contextUsage": {"tokens": null, "contextWindow": 1000,
+                                    "percent": null}}),
+                        ),
+                        Ok(_) => reply(
+                            "get_session_stats",
+                            true,
+                            json!({"userMessages": 1, "assistantMessages": 1, "toolCalls": 0,
+                                "toolResults": 0, "totalMessages": 2,
+                                "tokens": {"input": 3, "output": 2, "cacheRead": 0,
+                                    "cacheWrite": 0, "total": 5},
+                                "cost": 0.5,
+                                "contextUsage": {"tokens": 5, "contextWindow": 1000,
+                                    "percent": 0.5}}),
+                        ),
+                        Err(_) => reply("get_session_stats", false, json!({"error": "off"})),
+                    },
+                    "bash" => {
+                        let command = cmd["command"].as_str().unwrap_or_default();
+                        if command == "hang" {
+                            hanging_bash = Some(id.clone().unwrap_or(Value::Null));
+                            continue;
+                        }
+                        emit(json!({"type":"bash_execution_update","id":"b1",
+                            "delta": format!("ran {command}\n")}));
+                        reply(
+                            "bash",
+                            true,
+                            json!({"output": format!("ran {command}\n"), "exitCode": 0,
+                                "cancelled": false, "truncated": false,
+                                "excludeFromContext": cmd["excludeFromContext"]}),
+                        );
+                    }
+                    "abort_bash" => {
+                        reply("abort_bash", true, Value::Null);
+                        if let Some(bash_id) = hanging_bash.take() {
+                            emit(json!({"id": bash_id, "type":"response","command":"bash",
+                                "success":true,"data":{"output":"","cancelled":true,
+                                "truncated":false}}));
+                        }
+                    }
+                    "abort_retry" => reply("abort_retry", true, Value::Null),
+                    "clear_queue" => {
+                        let (steering, follow_up) = std::mem::take(&mut queue);
+                        reply(
+                            "clear_queue",
+                            true,
+                            json!({"steering": steering, "followUp": follow_up}),
+                        );
+                        emit_queue(&queue);
+                    }
+                    "export_html" => {
+                        let path = cmd["outputPath"].as_str().unwrap_or("export.html");
+                        // Like pi: `writeFileSync` does not make the directory.
+                        match std::fs::write(path, "<html>export</html>") {
+                            Ok(()) => reply("export_html", true, json!({"path": path})),
+                            Err(e) => {
+                                let mut r = json!({"type":"response","command":"export_html",
+                                    "success":false,"error":e.to_string()});
+                                if let Some(id) = &id {
+                                    r["id"] = id.clone();
+                                }
+                                emit(r);
+                            }
                         }
                     }
                     other => reply(other, false, json!({"error": "unknown command"})),

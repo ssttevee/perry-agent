@@ -238,7 +238,7 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
 /// Is `file` inside `dir`? The path must not have a `..` part. A file that exists must also
 /// resolve (a symbolic link too) to a place inside `dir`. A file that does not exist yet is
 /// fine when its path is inside `dir`.
-async fn inside_session_dir(dir: &std::path::Path, file: &std::path::Path) -> bool {
+pub(super) async fn inside_session_dir(dir: &std::path::Path, file: &std::path::Path) -> bool {
     use std::path::Component;
     if !file.starts_with(dir) || file.components().any(|c| c == Component::ParentDir) {
         return false;
@@ -260,6 +260,17 @@ struct StartParams {
     env: std::collections::BTreeMap<String, String>,
     delegate: bool,
     fork_from: Option<String>,
+    side_chat_of: Option<perry_protocol::runner::SideChatOf>,
+}
+
+/// The pi commands that answer only when they end, and that can take a long time.
+const SLOW_RPCS: [&str; 2] = ["compact", "bash"];
+
+fn is_slow_rpc(command: &Value) -> bool {
+    command
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| SLOW_RPCS.contains(&t))
 }
 
 fn session_of(msg: &ServerToRunner) -> Option<SessionId> {
@@ -269,6 +280,8 @@ fn session_of(msg: &ServerToRunner) -> Option<SessionId> {
         | ServerToRunner::Rpc { session_id, .. }
         | ServerToRunner::UiResponse { session_id, .. }
         | ServerToRunner::RemoveSession { session_id, .. }
+        | ServerToRunner::ReloadSession { session_id, .. }
+        | ServerToRunner::ForkSession { session_id, .. }
         | ServerToRunner::Resync { session_id, .. } => Some(*session_id),
         _ => None,
     }
@@ -333,6 +346,9 @@ impl Core {
                 let core = self.clone();
                 tokio::spawn(async move {
                     let _guard = core.state.layers_lock.lock().await;
+                    // Bump the cache generation before the write too: a pi start that runs
+                    // during the write must not trust a discovery result (WI-059).
+                    core.state.extensions.clear();
                     let root = core.state.config.ws_root.clone();
                     let result =
                         tokio::task::spawn_blocking(move || layer_ops::write_layers(root, files))
@@ -340,6 +356,8 @@ impl Core {
                             .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())))
                             .map(|()| RunnerToServer::Ack { id });
                     core.state.models.clear();
+                    core.state.commands.clear();
+                    core.state.extensions.clear();
                     core.reply(id, result).await;
                 });
             }
@@ -351,6 +369,7 @@ impl Core {
                 let core = self.clone();
                 tokio::spawn(async move {
                     let _guard = core.state.layers_lock.lock().await;
+                    core.state.extensions.clear();
                     let root = core.state.config.ws_root.clone();
                     let result = tokio::task::spawn_blocking(move || {
                         layer_ops::sync_config(root, layers, secrets)
@@ -359,6 +378,8 @@ impl Core {
                     .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())))
                     .map(|()| RunnerToServer::Ack { id });
                     core.state.models.clear();
+                    core.state.commands.clear();
+                    core.state.extensions.clear();
                     core.reply(id, result).await;
                 });
             }
@@ -389,6 +410,56 @@ impl Core {
                         .await
                         .map(|models| RunnerToServer::ModelsResult { id, models })
                         .map_err(|e| OpError::new("models_failed", e.to_string()));
+                    core.reply(id, result).await;
+                });
+            }
+            ServerToRunner::Commands { id, cwd } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let config = &core.state.config;
+                    let result = crate::slash_commands::cached(
+                        &core.state.commands,
+                        &config.pi_bin,
+                        &config.agent_dir(),
+                        std::path::Path::new(&cwd),
+                    )
+                    .await
+                    .map(|commands| RunnerToServer::CommandsResult { id, commands })
+                    .map_err(|e| OpError::new("commands_failed", e.to_string()));
+                    core.reply(id, result).await;
+                });
+            }
+            ServerToRunner::Extensions { id, cwd } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let result = crate::extensions::cached(
+                        &core.state.extensions,
+                        &core.state.discovery,
+                        std::path::Path::new(&cwd),
+                    )
+                    .await
+                    .map(|info| RunnerToServer::ExtensionsResult { id, info })
+                    .map_err(|e| OpError::new("extensions_failed", e.to_string()));
+                    core.reply(id, result).await;
+                });
+            }
+            ServerToRunner::ReadExport { id, session_id } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let result = super::export_ops::read(&core.state.config.ws_root, session_id)
+                        .await
+                        .map(|html| RunnerToServer::ExportResult { id, html });
+                    core.reply(id, result).await;
+                });
+            }
+            ServerToRunner::PiSchemas { id } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let pi_bin = core.state.config.pi_bin.clone();
+                    let result =
+                        tokio::task::spawn_blocking(move || super::pi_schemas::read(id, &pi_bin))
+                            .await
+                            .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())));
                     core.reply(id, result).await;
                 });
             }
@@ -521,10 +592,69 @@ impl Core {
                     tracing::debug!("dropping a queued request of a replaced connection");
                     continue;
                 }
+                if matches!(&msg, ServerToRunner::Rpc { command, .. } if is_slow_rpc(command)) {
+                    let ServerToRunner::Rpc {
+                        id,
+                        session_id,
+                        command,
+                    } = msg
+                    else {
+                        continue;
+                    };
+                    // A long command (a compaction, a user bash) must not block the worker:
+                    // `abort` and `abort_bash` of the same session come after it. The command
+                    // is counted as in flight and sent before the next request runs.
+                    self.start_slow_rpc(id, session_id, command).await;
+                    continue;
+                }
                 self.handle_session_msg(msg).await;
             }
         });
         tx
+    }
+
+    /// Start a slow pi command and answer in a task. The supervisor counts the command as in
+    /// flight before this returns, so a later `reload` or idle stop sees it. The command goes
+    /// to pi in the task, so a later request of the same session can pass it only after the
+    /// task has the process.
+    async fn start_slow_rpc(
+        self: &Arc<Self>,
+        id: RequestId,
+        session_id: SessionId,
+        command: Value,
+    ) {
+        let key = session_id.to_string();
+        let mark = self.state.supervisor.watermark_with_queue(&key).ok();
+        let pending = self.state.supervisor.send_deferred(&key, command).await;
+        let response = match pending {
+            Ok(response) => response,
+            Err(e) => {
+                self.reply(id, Err(OpError::from(e))).await;
+                return;
+            }
+        };
+        // Poll once here: the first poll writes the command to pi. So the command reaches pi
+        // before the next request of this session, an `abort_bash` for example.
+        let mut response = response;
+        let first =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(response.as_mut().poll(cx))).await;
+        let core = self.clone();
+        tokio::spawn(async move {
+            let r = match first {
+                std::task::Poll::Ready(r) => r,
+                std::task::Poll::Pending => response.await,
+            }
+            .map(|response| RunnerToServer::RpcResult {
+                id,
+                session_id,
+                response,
+                epoch: mark.as_ref().map(|(e, _, _)| e.clone()),
+                last_seq: mark.as_ref().map(|(_, s, _)| *s),
+                queue: None,
+            })
+            .map_err(OpError::from);
+            core.reply(id, r).await;
+        });
     }
 
     /// Start a forwarder for a session unless a live one exists.
@@ -557,6 +687,7 @@ impl Core {
                 env,
                 delegate,
                 fork_from,
+                side_chat_of,
             } => {
                 let params = StartParams {
                     cwd,
@@ -565,8 +696,33 @@ impl Core {
                     env,
                     delegate,
                     fork_from,
+                    side_chat_of,
                 };
                 let r = self.start_session(id, session_id, params).await;
+                self.reply(id, r).await;
+            }
+            ServerToRunner::ForkSession {
+                id,
+                session_id,
+                cwd,
+                parent_pi_session_file,
+                entry_id,
+                model,
+                env,
+            } => {
+                let r = self
+                    .fork_session(
+                        id,
+                        session_id,
+                        super::fork_ops::ForkParams {
+                            cwd,
+                            parent_pi_session_file,
+                            entry_id,
+                            model,
+                            env,
+                        },
+                    )
+                    .await;
                 self.reply(id, r).await;
             }
             ServerToRunner::StopSession { id, session_id } => {
@@ -579,11 +735,29 @@ impl Core {
                     .map_err(OpError::from);
                 self.reply(id, r).await;
             }
+            ServerToRunner::ReloadSession { id, session_id } => {
+                let r = self
+                    .state
+                    .supervisor
+                    .reload(&session_id.to_string())
+                    .await
+                    .map(|()| RunnerToServer::Ack { id })
+                    .map_err(OpError::from);
+                self.reply(id, r).await;
+            }
             ServerToRunner::Rpc {
                 id,
                 session_id,
-                command,
+                mut command,
             } => {
+                // A prompt can carry a merge back (WI-066). Keep it for the extension. Pi
+                // never gets the key.
+                let merge = crate::merge::take_context(&mut command)
+                    .filter(|_| command.get("type").and_then(Value::as_str) == Some("prompt"));
+                let merge_id = merge.as_ref().map(|m| m.merge_id.clone());
+                if let Some(context) = merge {
+                    self.state.delegates.set_merge(session_id, context);
+                }
                 // Read the position of the event stream before the command runs. Events
                 // after it can be in the response, but no event is missed.
                 // For `get_entries` the mark also has the pi queue at that position.
@@ -594,20 +768,27 @@ impl Core {
                     .supervisor
                     .watermark_with_queue(&session_id.to_string())
                     .ok();
-                let r =
-                    self.rpc(session_id, command)
-                        .await
-                        .map(|response| RunnerToServer::RpcResult {
-                            id,
-                            session_id,
-                            response,
-                            epoch: mark.as_ref().map(|(e, _, _)| e.clone()),
-                            last_seq: mark.as_ref().map(|(_, s, _)| *s),
-                            queue: mark
-                                .as_ref()
-                                .filter(|_| wants_queue)
-                                .map(|(_, _, q)| q.clone()),
-                        });
+                let sent = self.rpc(session_id, command).await;
+                if let Some(merge_id) = &merge_id {
+                    // Pi did not take the prompt: the context does not belong to a run.
+                    let taken = sent
+                        .as_ref()
+                        .is_ok_and(|r| r.get("success").and_then(Value::as_bool) != Some(false));
+                    if !taken {
+                        self.state.delegates.clear_merge(session_id, merge_id);
+                    }
+                }
+                let r = sent.map(|response| RunnerToServer::RpcResult {
+                    id,
+                    session_id,
+                    response,
+                    epoch: mark.as_ref().map(|(e, _, _)| e.clone()),
+                    last_seq: mark.as_ref().map(|(_, s, _)| *s),
+                    queue: mark
+                        .as_ref()
+                        .filter(|_| wants_queue)
+                        .map(|(_, _, q)| q.clone()),
+                });
                 self.reply(id, r).await;
             }
             ServerToRunner::UiResponse {
@@ -695,9 +876,11 @@ impl Core {
             env,
             delegate,
             fork_from,
+            side_chat_of,
         } = params;
         let key = session_id.to_string();
         let config = &self.state.config;
+        super::export_ops::ensure_dir(&config.ws_root).await;
         let session_env = build_session_env(config, env);
         let session_dir = config.session_dir();
         let mut session_file = pi_session_file.map(PathBuf::from);
@@ -735,8 +918,24 @@ impl Core {
             fork_from: fork_source,
             model,
             no_session: false,
+            extra_args: Vec::new(),
+            args_hook: Some(crate::extensions::args_hook(
+                self.state.extensions.clone(),
+                self.state.discovery.clone(),
+                config.agent_dir().join("settings.json"),
+            )),
             // The delegate values win over `env`: the server cannot set the token.
-            env_hook: self.state.delegates.prepare_session(session_id, delegate),
+            env_hook: self.state.delegates.prepare_session_of(
+                session_id,
+                delegate,
+                side_chat_of
+                    .as_ref()
+                    .map(|side| crate::side_chat::SideChatLink {
+                        parent: side.parent_session_id,
+                        parent_file: side.parent_pi_session_file.as_ref().map(PathBuf::from),
+                        fork_entry_id: side.fork_entry_id.clone(),
+                    }),
+            ),
         };
         tokio::fs::create_dir_all(&session_config.session_dir)
             .await
@@ -758,6 +957,21 @@ impl Core {
             }
         }
         let status = sup.status(&key).await?;
+        // The fork point of a side chat: read it before the side chat writes an entry, so it is
+        // the last entry that came from the parent. The server stores the value and sends it
+        // again with each later start.
+        let mut fork_entry_id = None;
+        if let Some(side) = &side_chat_of
+            && side.fork_entry_id.is_none()
+            && let Some(file) = &status.session_file
+        {
+            let parent_file = side.parent_pi_session_file.as_ref().map(PathBuf::from);
+            fork_entry_id =
+                crate::side_chat::fork_point_of_file(file, parent_file.as_deref()).await;
+            self.state
+                .delegates
+                .set_fork_entry(session_id, fork_entry_id.clone());
+        }
         Ok(RunnerToServer::SessionStarted {
             id,
             session_id,
@@ -765,6 +979,30 @@ impl Core {
             pi_session_file: status.session_file.map(|p| p.display().to_string()),
             epoch: Some(status.epoch),
             last_seq: Some(status.last_seq),
+            fork_entry_id,
+        })
+    }
+
+    async fn fork_session(
+        &self,
+        id: RequestId,
+        session_id: SessionId,
+        params: super::fork_ops::ForkParams,
+    ) -> Result<RunnerToServer, OpError> {
+        let config = &self.state.config;
+        super::export_ops::ensure_dir(&config.ws_root).await;
+        let env = build_session_env(config, params.env.clone());
+        let forked = super::fork_ops::fork(&self.state, session_id, params, env).await?;
+        self.ensure_forwarder(session_id, Start::FromBeginning);
+        let sup = &self.state.supervisor;
+        Ok(RunnerToServer::SessionForked {
+            id,
+            session_id,
+            pi_session_id: forked.pi_session_id,
+            pi_session_file: forked.pi_session_file,
+            epoch: sup.epoch(&session_id.to_string()).ok(),
+            last_seq: sup.watermark(&session_id.to_string()).ok().map(|(_, n)| n),
+            text: forked.text,
         })
     }
 

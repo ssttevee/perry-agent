@@ -56,6 +56,19 @@ impl PerryApp {
         cx.notify();
     }
 
+    /// The `/side` action of the prompt box. It does the same as the button, and tells the user
+    /// when a side chat is not possible here (a side chat or a delegate has no side chat).
+    pub(crate) fn start_side_chat_action(&mut self, parent: SessionKey, cx: &mut Context<Self>) {
+        if self.can_start_side_chat(parent, cx) {
+            self.start_side_chat(parent, cx);
+        } else {
+            self.show_error(
+                "A side chat is not possible for this session.".to_owned(),
+                cx,
+            );
+        }
+    }
+
     /// The "Side chat" button is allowed: the session is a top-level session that is not
     /// archived, and the user can edit.
     pub(crate) fn can_start_side_chat(&self, key: SessionKey, cx: &App) -> bool {

@@ -63,6 +63,29 @@ pub enum Call {
         workspace: WorkspaceId,
         cwd: String,
     },
+    Commands {
+        workspace: WorkspaceId,
+        cwd: String,
+    },
+    Extensions {
+        workspace: WorkspaceId,
+        cwd: String,
+    },
+    ReadExport {
+        workspace: WorkspaceId,
+        session: SessionId,
+    },
+    ReloadSession {
+        workspace: WorkspaceId,
+        session: SessionId,
+    },
+    ForkSession {
+        workspace: WorkspaceId,
+        request: super::runner::ForkSession,
+    },
+    PiSchemas {
+        workspace: WorkspaceId,
+    },
     WriteLayers {
         workspace: WorkspaceId,
         files: Vec<LayerFile>,
@@ -119,10 +142,22 @@ struct Inner {
     fail_fs: Option<RunnerError>,
     fs_reply: Option<FsResult>,
     fail_models: Option<RunnerError>,
+    fail_pi_schemas: Option<RunnerError>,
+    pi_schemas_reply: Option<perry_protocol::runner::PiSchemas>,
     fail_chat_dir: Option<RunnerError>,
     models_reply: Option<Vec<perry_protocol::ModelInfo>>,
+    fail_commands: Option<RunnerError>,
+    commands_reply: Option<Vec<perry_protocol::SlashCommand>>,
+    fail_extensions: Option<RunnerError>,
+    extensions_reply: Option<perry_protocol::ExtensionsInfo>,
+    fail_export: Option<RunnerError>,
+    export_reply: Option<String>,
+    fail_reload: Option<RunnerError>,
+    fail_fork: Option<RunnerError>,
+    fork_text: Option<String>,
     initial_commit_exists: bool,
     fail_start: Option<RunnerError>,
+    fork_entry_id: Option<String>,
     fail_stop: Option<RunnerError>,
     fail_sync: Option<RunnerError>,
     sync_delay: std::time::Duration,
@@ -247,9 +282,64 @@ impl FakeRunner {
         self.lock().fail_models = Some(error);
     }
 
+    /// Make the next `pi_schemas` call fail.
+    pub fn fail_next_pi_schemas(&self, error: RunnerError) {
+        self.lock().fail_pi_schemas = Some(error);
+    }
+
+    /// Set the answer of the `pi_schemas` calls. The default answer is a small schema.
+    pub fn set_pi_schemas(&self, schemas: perry_protocol::runner::PiSchemas) {
+        self.lock().pi_schemas_reply = Some(schemas);
+    }
+
     /// Set the answer of the `models` calls. The default answer is a list of two providers.
     pub fn set_models(&self, models: Vec<perry_protocol::ModelInfo>) {
         self.lock().models_reply = Some(models);
+    }
+
+    /// Make the next `extensions` call fail.
+    pub fn fail_next_extensions(&self, error: RunnerError) {
+        self.lock().fail_extensions = Some(error);
+    }
+
+    /// Set the answer of the `extensions` calls. The default answer has one extension.
+    pub fn set_extensions(&self, info: perry_protocol::ExtensionsInfo) {
+        self.lock().extensions_reply = Some(info);
+    }
+
+    /// Make the next `commands` call fail.
+    pub fn fail_next_commands(&self, error: RunnerError) {
+        self.lock().fail_commands = Some(error);
+    }
+
+    /// Set the answer of the `commands` calls. The default answer is one prompt command.
+    pub fn set_commands(&self, commands: Vec<perry_protocol::SlashCommand>) {
+        self.lock().commands_reply = Some(commands);
+    }
+
+    /// Make the next `read_export` call fail.
+    pub fn fail_next_export(&self, error: RunnerError) {
+        self.lock().fail_export = Some(error);
+    }
+
+    /// Set the HTML that `read_export` returns. The default answer is a rejected `not_found`.
+    pub fn set_export(&self, html: &str) {
+        self.lock().export_reply = Some(html.to_owned());
+    }
+
+    /// Make the next `reload_session` call fail.
+    pub fn fail_next_reload(&self, error: RunnerError) {
+        self.lock().fail_reload = Some(error);
+    }
+
+    /// Make the next `fork_session` call fail.
+    pub fn fail_next_fork(&self, error: RunnerError) {
+        self.lock().fail_fork = Some(error);
+    }
+
+    /// Set the text that `fork_session` returns (default: "forked text").
+    pub fn set_fork_text(&self, text: &str) {
+        self.lock().fork_text = Some(text.to_owned());
     }
 
     /// Set the answer of the next `fs` calls. The default answer is an empty one for the op.
@@ -280,6 +370,11 @@ impl FakeRunner {
     /// Make the next `start_session` call fail.
     pub fn fail_next_start(&self, error: RunnerError) {
         self.lock().fail_start = Some(error);
+    }
+
+    /// The fork point that the next side chat starts report.
+    pub fn set_fork_entry_id(&self, id: Option<String>) {
+        self.lock().fork_entry_id = id;
     }
 
     /// Set the replay that the next `terminal_subscribe` calls return.
@@ -342,6 +437,7 @@ impl RunnerClient for FakeRunner {
             pi_session_file: Some(format!("/ws/sessions/{session}.jsonl")),
             epoch: None,
             last_seq: None,
+            fork_entry_id: self.lock().fork_entry_id.clone(),
         })
     }
 
@@ -461,6 +557,9 @@ impl RunnerClient for FakeRunner {
             GitOp::WorktreeAdd { .. } => GitResult::WorktreeAdd {
                 base_commit: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
             },
+            GitOp::WorktreeFork { .. } => GitResult::WorktreeAdd {
+                base_commit: Some("fedcba9876543210fedcba9876543210fedcba98".to_owned()),
+            },
             GitOp::WorktreeRestore { base_commit, .. } => GitResult::WorktreeRestore {
                 restored_from: match base_commit {
                     Some(_) => perry_protocol::RestoredFrom::BaseCommit,
@@ -497,6 +596,143 @@ impl RunnerClient for FakeRunner {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+
+    async fn commands(
+        &self,
+        workspace: WorkspaceId,
+        cwd: String,
+    ) -> Result<Vec<perry_protocol::SlashCommand>, RunnerError> {
+        self.record(Call::Commands { workspace, cwd })?;
+        if let Some(err) = self.lock().fail_commands.take() {
+            return Err(err);
+        }
+        Ok(self.lock().commands_reply.clone().unwrap_or_else(|| {
+            vec![perry_protocol::SlashCommand {
+                name: "review".to_owned(),
+                description: Some("Review the diff".to_owned()),
+                source: perry_protocol::CommandSource::Prompt,
+            }]
+        }))
+    }
+
+    async fn extensions(
+        &self,
+        workspace: WorkspaceId,
+        cwd: String,
+    ) -> Result<perry_protocol::ExtensionsInfo, RunnerError> {
+        self.record(Call::Extensions { workspace, cwd })?;
+        if let Some(err) = self.lock().fail_extensions.take() {
+            return Err(err);
+        }
+        Ok(self
+            .lock()
+            .extensions_reply
+            .clone()
+            .unwrap_or_else(|| perry_protocol::ExtensionsInfo {
+                extensions: vec![perry_protocol::ExtensionInfo {
+                    path: "/ext/index.ts".to_owned(),
+                    source: "/ext".to_owned(),
+                    scope: "user".to_owned(),
+                    bundled: false,
+                    flags: vec![perry_protocol::ExtensionFlag {
+                        name: "plan".to_owned(),
+                        kind: perry_protocol::FlagKind::Boolean,
+                        default: None,
+                        description: Some("Start in plan mode".to_owned()),
+                    }],
+                    commands: Vec::new(),
+                    tools: Vec::new(),
+                    settings: None,
+                }],
+                packages: vec![perry_protocol::PackageInfo {
+                    source: "/ext".to_owned(),
+                    scope: "user".to_owned(),
+                    installed: true,
+                    version: Some("0.1.0".to_owned()),
+                }],
+                errors: Vec::new(),
+                warnings: Vec::new(),
+            }))
+    }
+
+    async fn read_export(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+    ) -> Result<String, RunnerError> {
+        self.record(Call::ReadExport { workspace, session })?;
+        if let Some(err) = self.lock().fail_export.take() {
+            return Err(err);
+        }
+        self.lock()
+            .export_reply
+            .clone()
+            .ok_or_else(|| RunnerError::Rejected {
+                code: "not_found".to_owned(),
+                message: "the session has no export".to_owned(),
+            })
+    }
+
+    async fn fork_session(
+        &self,
+        workspace: WorkspaceId,
+        request: super::runner::ForkSession,
+    ) -> Result<super::runner::SessionForked, RunnerError> {
+        let session = request.session_id;
+        self.record(Call::ForkSession { workspace, request })?;
+        if let Some(err) = self.lock().fail_fork.take() {
+            return Err(err);
+        }
+        Ok(super::runner::SessionForked {
+            pi_session_id: Some(format!("pi-{session}")),
+            pi_session_file: Some(format!("/ws/sessions/{session}.jsonl")),
+            text: self
+                .lock()
+                .fork_text
+                .clone()
+                .unwrap_or_else(|| "forked text".to_owned()),
+        })
+    }
+
+    async fn reload_session(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::ReloadSession { workspace, session })?;
+        match self.lock().fail_reload.take() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    async fn pi_schemas(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<perry_protocol::runner::PiSchemas, RunnerError> {
+        self.record(Call::PiSchemas { workspace })?;
+        if let Some(err) = self.lock().fail_pi_schemas.take() {
+            return Err(err);
+        }
+        if let Some(reply) = self.lock().pi_schemas_reply.clone() {
+            return Ok(reply);
+        }
+        Ok(perry_protocol::runner::PiSchemas {
+            pi_version: "1.7.0".to_owned(),
+            settings: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "defaultModel": {"type": "string"},
+                    "retry": {"type": "object"},
+                    "extensions": {"type": "array", "items": {"type": "string"}},
+                    "apiKeyHelper": {"type": "string"},
+                    "compaction": {"type": "object"},
+                    "defaultProjectTrust": {"type": "string"}
+                }
+            }),
+            models: None,
+        })
     }
 
     async fn models(

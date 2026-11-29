@@ -22,20 +22,26 @@ mod children;
 mod config;
 mod delegates;
 mod error;
+mod extensions;
 mod extract;
 pub mod fake;
 mod files;
+mod fork;
 mod hub;
 pub(crate) mod mapping;
 mod marks;
+pub(crate) mod merge_back;
 mod meta;
 mod models;
+mod pi_parity;
+mod pi_settings;
 mod projects;
 mod prompts;
 pub mod runner;
 mod schedules;
 mod secrets;
 pub(crate) mod sessions;
+pub(crate) mod side_chats;
 mod state;
 pub mod terminals;
 mod users;
@@ -43,6 +49,7 @@ mod workspaces;
 mod ws;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 
 pub use error::{ApiErr, ApiResult};
@@ -76,6 +83,9 @@ pub(crate) fn validate_ref(field: &str, value: &str) -> Result<(), Err_> {
     }
     Ok(())
 }
+
+/// The largest body of `POST /sessions/{s}/prompt`, in bytes. It has room for the images.
+pub const PROMPT_BODY_LIMIT: usize = 32 * 1024 * 1024;
 
 /// The router of all REST paths and the WebSocket, under `/api/v1`.
 pub fn router(state: AppState) -> Router {
@@ -128,13 +138,41 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/workspaces/{ws}/session-marks", get(marks::list))
         .route("/workspaces/{ws}/models", get(models::list))
+        .route("/workspaces/{ws}/commands", get(pi_parity::commands))
+        .route("/workspaces/{ws}/extensions", get(extensions::list))
+        .route("/extensions", get(extensions::global_list))
+        .route("/sessions/{s}/compact", post(pi_parity::compact))
+        .route("/sessions/{s}/stats", get(pi_parity::stats))
+        .route("/sessions/{s}/bash", post(pi_parity::bash))
+        .route("/sessions/{s}/bash/abort", post(pi_parity::bash_abort))
+        .route("/sessions/{s}/queue/clear", post(pi_parity::queue_clear))
+        .route("/sessions/{s}/retry/abort", post(pi_parity::retry_abort))
+        .route("/sessions/{s}/export", post(pi_parity::export))
+        .route("/sessions/{s}/export.html", get(pi_parity::export_html))
+        .route("/sessions/{s}/reload", post(pi_parity::reload))
+        .route(
+            "/workspaces/{ws}/pi/settings-schema",
+            get(pi_settings::schema),
+        )
+        .route("/workspaces/{ws}/pi/settings", get(pi_settings::values))
+        .route("/pi/settings", get(pi_settings::global_values))
         .route("/sessions/{s}/marks", axum::routing::put(marks::put))
         .route("/sessions/{s}/delegates", get(delegates::list))
         .route("/sessions/{s}/children", get(children::list))
         .route("/sessions/{s}/side-chats", post(children::create_side_chat))
+        .route("/sessions/{s}/fork", post(fork::fork))
+        .route("/sessions/{s}/merge-back", post(merge_back::merge_back))
+        .route(
+            "/sessions/{s}/pending-merge",
+            axum::routing::delete(merge_back::cancel),
+        )
         .route("/sessions/{s}/prompts", get(prompts::list))
         .route("/sessions/{s}/entries", get(sessions::entries))
-        .route("/sessions/{s}/prompt", post(sessions::prompt))
+        .route(
+            "/sessions/{s}/prompt",
+            // Four images of 5 MB are about 27 MB as base64 (WI-062). The default is 2 MB.
+            post(sessions::prompt).layer(DefaultBodyLimit::max(PROMPT_BODY_LIMIT)),
+        )
         .route("/sessions/{s}/abort", post(sessions::abort))
         .route("/sessions/{s}/model", post(sessions::set_model))
         .route("/sessions/{s}/ui-response", post(sessions::ui_response))

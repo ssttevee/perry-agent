@@ -4,9 +4,11 @@
 //! assistant markdown, hover rows with copy and time, the work log, thinking rows and code
 //! blocks with a header.
 
+use super::parity_view::CustomMessage;
 use super::{PaneEvent, SessionPane};
 use crate::host::utc_offset_minutes;
 use crate::model::markdown::{self, SpanStyle};
+use crate::model::stats::tokens_label;
 use crate::model::transcript::{
     DelegateLink, DelegateState, DiffKind, DiffLine, Row, ToolRow, ToolState, WorkItem, WorkKind,
     clock_label,
@@ -155,7 +157,7 @@ impl SessionPane {
             }))
     }
 
-    fn render_markdown(
+    pub(super) fn render_markdown(
         &mut self,
         blocks: &[markdown::Block],
         first_block: usize,
@@ -249,14 +251,16 @@ impl SessionPane {
     /// The row that shows when the pointer is over a message: a label, the time and a copy button.
     fn hover_row(
         &self,
-        group: &SharedString,
+        ix: usize,
         label: Option<&str>,
         time: Option<f64>,
-        copy_id: String,
-        copy_text: String,
+        (copy_id, copy_text): (String, String),
+        actions: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx).clone();
+        let group: SharedString = format!("row-{ix}").into();
+        let pinned = self.active_row == Some(ix);
         let copy = self.copy_button(copy_id, copy_text, cx);
         div()
             .flex()
@@ -266,15 +270,19 @@ impl SessionPane {
             .h(px(22.))
             .text_size(px(11.))
             .text_color(t.muted)
-            .invisible()
-            .group_hover(group.clone(), |d| d.visible())
+            // A pinned row (a tap) stays visible. Else only hover shows it. `visible` and
+            // `invisible` are safe to switch; a `display` change in `group_hover` is not.
+            .when(!pinned, |d| {
+                d.invisible().group_hover(group.clone(), |d| d.visible())
+            })
             .children(label.map(|l| l.to_owned()))
             .children(time.map(|ms| clock_label(ms, utc_offset_minutes(cx, ms))))
             .child(copy)
+            .children(actions)
             .into_any_element()
     }
 
-    fn toggle(&mut self, key: &str, ix: usize, cx: &mut Context<Self>) {
+    pub(super) fn toggle(&mut self, key: &str, ix: usize, cx: &mut Context<Self>) {
         if !self.expanded.remove(key) {
             self.expanded.insert(key.to_owned());
         }
@@ -290,9 +298,16 @@ impl SessionPane {
         };
         let first_block = self.transcript.block_start.get(ix).copied().unwrap_or(0);
         let group: SharedString = format!("row-{ix}").into();
+        // A tap on a message pins its action row (a touch screen has no hover).
+        let tappable = matches!(row, Row::User { .. } | Row::Assistant { .. });
+        let tap = cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+            this.tap_row(ix, super::fork::click_moved(event), cx)
+        });
         let outer = |inner: AnyElement| {
             div()
+                .debug_selector(move || format!("row-{ix}"))
                 .id(("row", ix))
+                .when(tappable, |d| d.on_click(tap))
                 .w_full()
                 .px_4()
                 .py_1()
@@ -300,38 +315,51 @@ impl SessionPane {
                 .into_any_element()
         };
         match row {
-            Row::User { text, time } => {
+            Row::User {
+                text,
+                images,
+                time,
+                entry_id,
+            } => {
                 let long = is_long(&text);
                 let key = format!("msg:{ix}");
                 let open = self.expanded.contains(&key);
                 let clipped = long && !open;
                 let sender = self.row_senders.get(&ix).cloned();
                 let hover = self.hover_row(
-                    &group,
+                    ix,
                     sender.as_deref(),
                     time,
-                    format!("copy-user-{ix}"),
-                    text.clone(),
+                    (format!("copy-user-{ix}"), text.clone()),
+                    entry_id
+                        .as_deref()
+                        .filter(|_| self.can_fork(cx))
+                        .map(|id| self.fork_actions(ix, id, cx)),
                     cx,
                 );
                 let toggle_key = key.clone();
+                let pictures = self.user_images(&images, ix, cx);
+                let has_text = !text.trim().is_empty();
                 outer(
                     div()
                         .group(group.clone())
                         .flex()
                         .flex_col()
                         .items_end()
-                        .child(
-                            div()
-                                .max_w(relative(0.8))
-                                .rounded(px(16.))
-                                .bg(t.user_bg)
-                                .p(px(12.))
-                                .text_size(px(14.))
-                                .line_height(relative(1.5))
-                                .when(clipped, |d| d.max_h(px(USER_CLIP)).overflow_hidden())
-                                .child(self.text_block(first_block, &text, &[], cx)),
-                        )
+                        .children(pictures)
+                        .when(has_text, |d| {
+                            d.child(
+                                div()
+                                    .max_w(relative(0.8))
+                                    .rounded(px(16.))
+                                    .bg(t.user_bg)
+                                    .p(px(12.))
+                                    .text_size(px(14.))
+                                    .line_height(relative(1.5))
+                                    .when(clipped, |d| d.max_h(px(USER_CLIP)).overflow_hidden())
+                                    .child(self.text_block(first_block, &text, &[], cx)),
+                            )
+                        })
                         .when(long, |d| {
                             d.child(
                                 div()
@@ -361,11 +389,11 @@ impl SessionPane {
                     .collect::<Vec<_>>()
                     .join("\n\n");
                 let hover = self.hover_row(
-                    &group,
+                    ix,
                     None,
                     time,
-                    format!("copy-reply-{ix}"),
-                    copy_text,
+                    (format!("copy-reply-{ix}"), copy_text),
+                    None,
                     cx,
                 );
                 outer(
@@ -441,6 +469,54 @@ impl SessionPane {
                     .child(text)
                     .into_any_element(),
             ),
+            Row::Custom {
+                id,
+                custom_type,
+                blocks,
+                details,
+            } => outer(self.render_custom_message(
+                &CustomMessage {
+                    ix,
+                    id: &id,
+                    custom_type: &custom_type,
+                    blocks: &blocks,
+                    details: details.as_ref(),
+                    first_block,
+                },
+                cx,
+            )),
+            Row::Compaction {
+                id,
+                summary,
+                tokens_before,
+            } => {
+                let title = if tokens_before > 0 {
+                    format!(
+                        "Context compacted ({} tokens before)",
+                        tokens_label(tokens_before)
+                    )
+                } else {
+                    "Context compacted".to_owned()
+                };
+                outer(self.render_summary_row(ix, &id, title, summary, cx))
+            }
+            Row::BranchSummary { id, summary } => outer(self.render_summary_row(
+                ix,
+                &id,
+                "Summary of the branch that you left".to_owned(),
+                summary,
+                cx,
+            )),
+            Row::Compacting { reason } => outer(self.render_compacting_row(&reason, cx)),
+            Row::Retry {
+                attempt,
+                max_attempts,
+                error,
+            } => outer(self.render_retry_row(attempt, max_attempts, &error, cx)),
+            Row::LiveBash { output } => outer(self.render_live_bash_row(&output, cx)),
+            Row::ExtensionError {
+                extension, text, ..
+            } => outer(self.render_extension_error_row(&extension, &text, cx)),
             Row::Error { text, count } => outer(
                 div()
                     .px_3()

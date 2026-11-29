@@ -17,9 +17,10 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use perry_protocol::rest::{
     AddMemberRequest, ChangesResponse, CreateChatRequest, CreateProjectRequest,
     CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse, CreateSideChatRequest,
-    FileContent, FileDiff, FilesResponse, ImageInput, ModelsResponse, PromptRequest,
-    PutSessionMarks, SetModelRequest, UiResponse, UiResponseRequest, UpdateMemberRequest,
-    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
+    CreateWorkspaceRequest, FileContent, FileDiff, FilesResponse, ImageInput, ModelsResponse,
+    PromptRequest, PutSessionMarks, SetModelRequest, UiResponse, UiResponseRequest,
+    UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
+    UpdateWorkspaceRequest,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, PromptBehavior, Role, Schedule, ScheduleId,
@@ -190,6 +191,8 @@ pub(crate) struct Inner {
     project_tickets: Mutex<HashMap<(ServerId, WorkspaceId), (u64, u64)>>,
     /// The model lists of the workspaces, and a counter that grows at each invalidation.
     models: Mutex<ModelCache>,
+    /// The pi settings schema and values (see `pi_settings.rs`).
+    pub(crate) pi_settings: Mutex<crate::pi_settings::PiSettingsCache>,
     subscribers: Mutex<Vec<UnboundedSender<Change>>>,
     /// The watched terminals (see `terminal.rs`).
     terminals: Mutex<HashMap<crate::ids::TerminalKey, crate::terminal::TerminalState>>,
@@ -246,6 +249,17 @@ impl Inner {
     pub fn session_status(&self, server: ServerId, id: SessionId) -> Option<SessionStatus> {
         self.with(server, |s| {
             s.sessions.iter().find(|x| x.id == id).map(|x| x.status)
+        })
+        .flatten()
+    }
+
+    /// The fork point of a side chat: the id of the last entry that came from its parent.
+    pub fn session_fork_entry_id(&self, server: ServerId, id: SessionId) -> Option<String> {
+        self.with(server, |s| {
+            s.sessions
+                .iter()
+                .find(|x| x.id == id)
+                .and_then(|x| x.fork_entry_id.clone())
         })
         .flatten()
     }
@@ -636,7 +650,7 @@ impl Inner {
 /// On native, create the store inside a tokio runtime.
 #[derive(Clone)]
 pub struct ClientStore {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 impl ClientStore {
@@ -656,6 +670,7 @@ impl ClientStore {
             servers: Mutex::new(BTreeMap::new()),
             project_tickets: Mutex::new(HashMap::new()),
             models: Mutex::new(ModelCache::default()),
+            pi_settings: Mutex::new(Default::default()),
             subscribers: Mutex::new(Vec::new()),
             terminals: Mutex::new(HashMap::new()),
         });
@@ -937,7 +952,16 @@ impl ClientStore {
     /// Open a session. The view shows the cached entries at once. The actor then syncs it:
     /// it loads the entries, follows live events and keeps the view in sync after reconnects.
     pub async fn open_session(&self, key: SessionKey) -> Result<()> {
-        let cached = self.inner.cache.load_entries(key.server, key.id)?;
+        let mut cached = self.inner.cache.load_entries(key.server, key.id)?;
+        // The cache keeps no entry ids, so it cannot be cut at the fork point. An old cache of
+        // a side chat can hold the history of its parent. Start empty: the entries load next.
+        if self
+            .inner
+            .session_fork_entry_id(key.server, key.id)
+            .is_some()
+        {
+            cached.clear();
+        }
         let running = matches!(
             self.inner.session_status(key.server, key.id),
             Some(SessionStatus::Running | SessionStatus::WaitingUi)
@@ -1119,6 +1143,23 @@ impl ClientStore {
         Ok(response)
     }
 
+    /// Merge a side chat back into its parent: the text goes with the next prompt of the parent.
+    /// The parent is in the store with its `pending_merge` when this returns. Returns the parent.
+    pub async fn merge_back(&self, side_chat: SessionKey) -> Result<Session> {
+        let api = self.inner.require_api(side_chat.server)?;
+        let parent = api.merge_back(side_chat.id).await?;
+        self.inner.upsert_session(side_chat.server, parent.clone());
+        Ok(parent)
+    }
+
+    /// Cancel the pending merge of a parent. Returns the parent without `pending_merge`.
+    pub async fn cancel_pending_merge(&self, parent: SessionKey) -> Result<Session> {
+        let api = self.inner.require_api(parent.server)?;
+        let session = api.cancel_pending_merge(parent.id).await?;
+        self.inner.upsert_session(parent.server, session.clone());
+        Ok(session)
+    }
+
     /// Abort the current agent run of a session.
     pub async fn abort_session(&self, key: SessionKey) -> Result<()> {
         self.inner.require_api(key.server)?.abort(key.id).await
@@ -1247,6 +1288,63 @@ impl ClientStore {
             .await?;
         self.inner.upsert_workspace(server, item.clone());
         Ok(item)
+    }
+
+    /// Make a workspace (`POST /workspaces`). The answer goes into the cache, and the actor
+    /// subscribes to the workspace at once, because the server pushes to subscribers only.
+    pub async fn create_workspace(
+        &self,
+        server: ServerId,
+        request: CreateWorkspaceRequest,
+    ) -> Result<Workspace> {
+        let item = self
+            .inner
+            .require_api(server)?
+            .create_workspace(&request)
+            .await?;
+        self.inner.upsert_workspace(server, item.clone());
+        self.inner.with(server, |s| {
+            let _ = s.cmd.unbounded_send(ActorCmd::WatchWorkspace(item.clone()));
+        });
+        Ok(item)
+    }
+
+    /// Change a workspace (`PATCH /workspaces/{ws}`). The answer updates the cache.
+    pub async fn update_workspace(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        request: UpdateWorkspaceRequest,
+    ) -> Result<Workspace> {
+        let item = self
+            .inner
+            .require_api(server)?
+            .update_workspace(workspace, &request)
+            .await?;
+        self.inner.upsert_workspace(server, item.clone());
+        Ok(item)
+    }
+
+    /// Archive a workspace. The lists of the UI do not show an archived workspace.
+    pub async fn archive_workspace(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+    ) -> Result<Workspace> {
+        let request = UpdateWorkspaceRequest {
+            archived: Some(true),
+            ..Default::default()
+        };
+        self.update_workspace(server, workspace, request).await
+    }
+
+    /// Delete a workspace with all its data (`DELETE /workspaces/{ws}`), then reload the list.
+    pub async fn delete_workspace(&self, server: ServerId, workspace: WorkspaceId) -> Result<()> {
+        let api = self.inner.require_api(server)?;
+        api.delete_workspace(workspace).await?;
+        let items = api.workspaces().await?;
+        self.inner.set_workspaces(server, items);
+        Ok(())
     }
 
     pub async fn members(&self, server: ServerId, workspace: WorkspaceId) -> Result<Vec<Member>> {
@@ -1649,6 +1747,7 @@ impl ClientStore {
         let api = self.inner.require_api(server)?;
         let result = api.put_config_file(target, path, content, when).await;
         self.invalidate_models(server);
+        self.invalidate_pi_settings(server);
         result
     }
 
@@ -1661,6 +1760,7 @@ impl ClientStore {
         let api = self.inner.require_api(server)?;
         let result = api.delete_config_file(target, path).await;
         self.invalidate_models(server);
+        self.invalidate_pi_settings(server);
         result
     }
 
@@ -1723,6 +1823,9 @@ impl ClientStore {
     }
 }
 
+mod extensions;
+mod fork;
+mod parity;
 mod terminals;
 
 #[cfg(test)]

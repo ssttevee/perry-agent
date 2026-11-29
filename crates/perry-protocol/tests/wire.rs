@@ -116,6 +116,9 @@ fn test_session() -> Session {
         last_prompt_at: Some("2026-11-28T10:01:00Z".into()),
         last_run_ended_at: None,
         child_count: 2,
+        fork_entry_id: None,
+        forked_from: None,
+        pending_merge: None,
     }
 }
 
@@ -428,6 +431,7 @@ fn server_to_runner_all_variants() {
             env: BTreeMap::from([("KEY".to_owned(), "v".to_owned())]),
             delegate: false,
             fork_from: None,
+            side_chat_of: None,
         },
         json!({"type": "start_session", "id": 1, "session_id": SESSION, "cwd": "/ws/projects/app",
                "model": "m", "env": {"KEY": "v"}}),
@@ -442,6 +446,7 @@ fn server_to_runner_all_variants() {
             env: BTreeMap::new(),
             delegate: true,
             fork_from: None,
+            side_chat_of: None,
         },
         json!({"type": "start_session", "id": 2, "session_id": SESSION, "cwd": "/x",
                "pi_session_file": "/ws/sessions/a.jsonl", "delegate": true}),
@@ -456,6 +461,7 @@ fn server_to_runner_all_variants() {
             env: BTreeMap::new(),
             delegate: true,
             fork_from: Some("/ws/sessions/parent.jsonl".into()),
+            side_chat_of: None,
         },
         json!({"type": "start_session", "id": 3, "session_id": SESSION, "cwd": "/x",
                "delegate": true, "fork_from": "/ws/sessions/parent.jsonl"}),
@@ -604,6 +610,7 @@ fn runner_to_server_all_variants() {
             pi_session_file: Some("/ws/sessions/a.jsonl".into()),
             epoch: Some("e1".into()),
             last_seq: Some(0),
+            fork_entry_id: None,
         },
         json!({"type": "session_started", "id": 1, "session_id": SESSION,
                "pi_session_id": "pi-1", "pi_session_file": "/ws/sessions/a.jsonl",
@@ -1542,6 +1549,57 @@ fn side_chat_types() {
         json!({"archived": true}),
     );
     check(SessionTrigger::SideChat, json!("side_chat"));
+    // The fork point of a side chat (WI-063): sent when set, not sent when missing.
+    let mut with_fork = test_session_json();
+    with_fork["fork_entry_id"] = json!("e7");
+    let parsed: Session = serde_json::from_value(with_fork.clone()).unwrap();
+    assert_eq!(parsed.fork_entry_id.as_deref(), Some("e7"));
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), with_fork);
+    let none: Session = serde_json::from_value(test_session_json()).unwrap();
+    assert_eq!(none.fork_entry_id, None);
+    assert!(
+        serde_json::to_value(&none)
+            .unwrap()
+            .get("fork_entry_id")
+            .is_none()
+    );
+    // The start of a side chat names its parent. An older runner message has no such field.
+    let start = ServerToRunner::StartSession {
+        id: RequestId(1),
+        session_id: session(),
+        cwd: "/w".into(),
+        pi_session_file: None,
+        model: None,
+        env: Default::default(),
+        delegate: true,
+        fork_from: Some("/ws/sessions/p.jsonl".into()),
+        side_chat_of: Some(perry_protocol::runner::SideChatOf {
+            parent_session_id: session(),
+            parent_pi_session_file: Some("/ws/sessions/p.jsonl".into()),
+            fork_entry_id: Some("e7".into()),
+        }),
+    };
+    check(start.clone(), serde_json::to_value(&start).unwrap());
+    let mut plain = serde_json::to_value(&start).unwrap();
+    plain.as_object_mut().unwrap().remove("side_chat_of");
+    let parsed: ServerToRunner = serde_json::from_value(plain).unwrap();
+    assert!(matches!(
+        parsed,
+        ServerToRunner::StartSession {
+            side_chat_of: None,
+            ..
+        }
+    ));
+    let started = RunnerToServer::SessionStarted {
+        id: RequestId(1),
+        session_id: session(),
+        pi_session_id: None,
+        pi_session_file: None,
+        epoch: None,
+        last_seq: None,
+        fork_entry_id: Some("e7".into()),
+    };
+    check(started.clone(), serde_json::to_value(&started).unwrap());
     // A Session without `child_count` (an older server) decodes as 0, and 0 is not sent.
     let mut fixture = test_session_json();
     fixture.as_object_mut().unwrap().remove("child_count");
@@ -1572,4 +1630,333 @@ fn chat_dir_messages() {
         },
         json!({"type": "chat_dir", "id": 8, "op": {"op": "remove", "slug": "s-1"}}),
     );
+}
+
+/// Merge back (WI-066): `pending_merge` is sent when set and not sent when missing. The context
+/// of a prompt has a fixed key and fixed field names.
+#[test]
+fn merge_back_wire_shapes() {
+    let mut with_merge = test_session_json();
+    with_merge["pending_merge"] = json!({"side_chat_id": SESSION, "title": "Side chat 1", "created_at": "2026-11-29T10:00:00Z"});
+    let parsed: Session = serde_json::from_value(with_merge.clone()).unwrap();
+    let pending = parsed.pending_merge.clone().unwrap();
+    assert_eq!(pending.side_chat_id.to_string(), SESSION);
+    assert_eq!(pending.title.as_deref(), Some("Side chat 1"));
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), with_merge);
+    let none: Session = serde_json::from_value(test_session_json()).unwrap();
+    assert!(none.pending_merge.is_none());
+    assert!(
+        serde_json::to_value(&none)
+            .unwrap()
+            .get("pending_merge")
+            .is_none()
+    );
+    // A title can be missing.
+    let no_title: PendingMerge = serde_json::from_value(
+        json!({"side_chat_id": SESSION, "created_at": "2026-11-29T10:00:00Z"}),
+    )
+    .unwrap();
+    assert_eq!(no_title.title, None);
+
+    assert_eq!(MERGE_BACK_COMMAND_KEY, "perry_merge_back");
+    assert_eq!(MERGE_BACK_CUSTOM_TYPE, "perry-merge-back");
+    check(
+        MergeBackContext {
+            merge_id: "m1".into(),
+            side_chat_id: SESSION.parse().unwrap(),
+            text: "text".into(),
+        },
+        json!({"merge_id": "m1", "side_chat_id": SESSION, "text": "text"}),
+    );
+}
+
+#[test]
+fn parity_runner_messages() {
+    check(
+        ServerToRunner::Commands {
+            id: RequestId(5),
+            cwd: "/ws/projects/app".to_owned(),
+        },
+        json!({"type": "commands", "id": 5, "cwd": "/ws/projects/app"}),
+    );
+    check(
+        RunnerToServer::CommandsResult {
+            id: RequestId(5),
+            commands: vec![
+                SlashCommand {
+                    name: "review".to_owned(),
+                    description: Some("Review".to_owned()),
+                    source: CommandSource::Prompt,
+                },
+                SlashCommand {
+                    name: "mcp".to_owned(),
+                    description: None,
+                    source: CommandSource::Builtin,
+                },
+            ],
+        },
+        json!({"type": "commands_result", "id": 5, "commands": [
+            {"name": "review", "description": "Review", "source": "prompt"},
+            {"name": "mcp", "source": "builtin"}]}),
+    );
+    check(
+        ServerToRunner::ReadExport {
+            id: RequestId(6),
+            session_id: session(),
+        },
+        json!({"type": "read_export", "id": 6, "session_id": SESSION}),
+    );
+    check(
+        RunnerToServer::ExportResult {
+            id: RequestId(6),
+            html: "<html></html>".to_owned(),
+        },
+        json!({"type": "export_result", "id": 6, "html": "<html></html>"}),
+    );
+    check(
+        ServerToRunner::ReloadSession {
+            id: RequestId(7),
+            session_id: session(),
+        },
+        json!({"type": "reload_session", "id": 7, "session_id": SESSION}),
+    );
+}
+
+#[test]
+fn parity_rest_types() {
+    check(
+        CompactRequest {
+            instructions: Some("short".to_owned()),
+        },
+        json!({"instructions": "short"}),
+    );
+    check(CompactRequest::default(), json!({}));
+    check(
+        BashRequest {
+            command: "ls".to_owned(),
+            exclude_from_context: true,
+        },
+        json!({"command": "ls", "exclude_from_context": true}),
+    );
+    // `exclude_from_context` is optional.
+    let req: BashRequest = serde_json::from_value(json!({"command": "ls"})).unwrap();
+    assert!(!req.exclude_from_context);
+    check(
+        StatsResponse {
+            stats: Some(SessionStats {
+                tokens: TokenStats {
+                    input: 1,
+                    output: 2,
+                    cache_read: 3,
+                    cache_write: 4,
+                    total: 10,
+                },
+                cost: 0.5,
+                context_percent: None,
+                context_tokens: None,
+                context_window: Some(1000),
+                user_messages: 1,
+                assistant_messages: 1,
+                tool_calls: 0,
+                total_messages: 2,
+            }),
+        },
+        json!({"stats": {"tokens": {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4, "total": 10},
+            "cost": 0.5, "context_window": 1000, "user_messages": 1, "assistant_messages": 1,
+            "tool_calls": 0, "total_messages": 2}}),
+    );
+    check(StatsResponse::default(), json!({}));
+    check(
+        ClearQueueResponse {
+            steering: vec!["a".to_owned()],
+            follow_up: vec!["b".to_owned()],
+        },
+        json!({"steering": ["a"], "follow_up": ["b"]}),
+    );
+}
+
+#[test]
+fn pi_schemas_messages() {
+    check(
+        ServerToRunner::PiSchemas { id: RequestId(5) },
+        json!({"type": "pi_schemas", "id": 5}),
+    );
+    check(
+        RunnerToServer::PiSchemasResult {
+            id: RequestId(5),
+            pi_version: "1.7.0".to_owned(),
+            settings: json!({"type": "object"}),
+            models: None,
+        },
+        json!({"type": "pi_schemas_result", "id": 5, "pi_version": "1.7.0",
+            "settings": {"type": "object"}}),
+    );
+    check(
+        RunnerToServer::PiSchemasResult {
+            id: RequestId(5),
+            pi_version: "1.7.0".to_owned(),
+            settings: json!({"type": "object"}),
+            models: Some(json!({"title": "models"})),
+        },
+        json!({"type": "pi_schemas_result", "id": 5, "pi_version": "1.7.0",
+            "settings": {"type": "object"}, "models": {"title": "models"}}),
+    );
+}
+
+/// WI-064: the fork request, its answer and the new session field.
+#[test]
+fn fork_from_message_types() {
+    check(
+        ServerToRunner::ForkSession {
+            id: RequestId(3),
+            session_id: session(),
+            cwd: "/ws/chats/c-1".into(),
+            parent_pi_session_file: "/ws/sessions/p.jsonl".into(),
+            entry_id: "e9".into(),
+            model: None,
+            env: Default::default(),
+        },
+        json!({"type": "fork_session", "id": 3, "session_id": SESSION, "cwd": "/ws/chats/c-1",
+               "parent_pi_session_file": "/ws/sessions/p.jsonl", "entry_id": "e9"}),
+    );
+    check(
+        RunnerToServer::SessionForked {
+            id: RequestId(3),
+            session_id: session(),
+            pi_session_id: Some("pi-2".into()),
+            pi_session_file: Some("/ws/sessions/n.jsonl".into()),
+            epoch: Some("e1".into()),
+            last_seq: Some(0),
+            text: "the prompt".into(),
+        },
+        json!({"type": "session_forked", "id": 3, "session_id": SESSION,
+               "pi_session_id": "pi-2", "pi_session_file": "/ws/sessions/n.jsonl",
+               "epoch": "e1", "last_seq": 0, "text": "the prompt"}),
+    );
+    check(
+        GitOp::WorktreeFork {
+            repo_path: "/ws/projects/app".into(),
+            worktree_path: "/ws/worktrees/app/b".into(),
+            branch: "perry/b".into(),
+            from_worktree_path: "/ws/worktrees/app/a".into(),
+        },
+        json!({"op": "worktree_fork", "repo_path": "/ws/projects/app",
+               "worktree_path": "/ws/worktrees/app/b", "branch": "perry/b",
+               "from_worktree_path": "/ws/worktrees/app/a"}),
+    );
+    check(
+        ForkSessionRequest {
+            entry_id: "e9".into(),
+        },
+        json!({"entry_id": "e9"}),
+    );
+    let mut with_fork = test_session_json();
+    with_fork["forked_from"] = json!(SESSION);
+    let parsed: Session = serde_json::from_value(with_fork.clone()).unwrap();
+    assert_eq!(
+        parsed.forked_from.map(|id| id.to_string()).as_deref(),
+        Some(SESSION)
+    );
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), with_fork);
+    let none: Session = serde_json::from_value(test_session_json()).unwrap();
+    assert_eq!(none.forked_from, None);
+    assert!(
+        serde_json::to_value(&none)
+            .unwrap()
+            .get("forked_from")
+            .is_none()
+    );
+    let response = ForkSessionResponse {
+        session: parsed,
+        text: "hello".into(),
+    };
+    let value = serde_json::to_value(&response).unwrap();
+    assert_eq!(value["text"], "hello");
+    assert_eq!(value["id"], SESSION);
+    let back: ForkSessionResponse = serde_json::from_value(value).unwrap();
+    assert_eq!(back, response);
+}
+
+#[test]
+fn extension_messages() {
+    check(
+        ServerToRunner::Extensions {
+            id: RequestId(8),
+            cwd: "/ws/projects/app".to_owned(),
+        },
+        json!({"type": "extensions", "id": 8, "cwd": "/ws/projects/app"}),
+    );
+    let info = ExtensionsInfo {
+        extensions: vec![ExtensionInfo {
+            path: "/fx/pkg/index.ts".into(),
+            source: "/fx/pkg".into(),
+            scope: "user".into(),
+            bundled: false,
+            flags: vec![
+                ExtensionFlag {
+                    name: "loud".into(),
+                    kind: FlagKind::Boolean,
+                    default: Some(json!(false)),
+                    description: Some("Loud".into()),
+                },
+                ExtensionFlag {
+                    name: "name".into(),
+                    kind: FlagKind::String,
+                    default: None,
+                    description: None,
+                },
+            ],
+            commands: vec![ExtensionItem {
+                name: "hello".into(),
+                description: None,
+            }],
+            tools: vec![],
+            settings: Some(ExtensionSettings {
+                key: "k".into(),
+                schema: json!({"type": "object"}),
+            }),
+        }],
+        packages: vec![PackageInfo {
+            source: "npm:x@1".into(),
+            scope: "user".into(),
+            installed: false,
+            version: None,
+        }],
+        errors: vec![ExtensionIssue {
+            path: "/a.ts".into(),
+            message: "bad".into(),
+        }],
+        warnings: vec![],
+    };
+    let wire = json!({
+        "extensions": [{
+            "path": "/fx/pkg/index.ts", "source": "/fx/pkg", "scope": "user", "bundled": false,
+            "flags": [
+                {"name": "loud", "type": "boolean", "default": false, "description": "Loud"},
+                {"name": "name", "type": "string"}],
+            "commands": [{"name": "hello"}], "tools": [],
+            "settings": {"key": "k", "schema": {"type": "object"}}}],
+        "packages": [{"source": "npm:x@1", "scope": "user", "installed": false}],
+        "errors": [{"path": "/a.ts", "message": "bad"}],
+        "warnings": []
+    });
+    check(info.clone(), wire.clone());
+    let mut message = wire;
+    message["type"] = json!("extensions_result");
+    message["id"] = json!(8);
+    // `info` is a nested field on the wire of the runner message.
+    check(
+        RunnerToServer::ExtensionsResult {
+            id: RequestId(8),
+            info,
+        },
+        json!({"type": "extensions_result", "id": 8, "info": {
+            "extensions": message["extensions"], "packages": message["packages"],
+            "errors": message["errors"], "warnings": message["warnings"]}}),
+    );
+    // An old or short answer still reads.
+    let short: ExtensionsInfo =
+        serde_json::from_value(json!({"extensions": [{"path": "p"}], "packages": []})).unwrap();
+    assert!(short.errors.is_empty() && !short.extensions[0].bundled);
+    assert_eq!(EXTENSION_FLAGS_KEY, "perryExtensionFlags");
 }

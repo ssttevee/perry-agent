@@ -687,7 +687,7 @@ async fn manage_servers_opens_the_settings_of_the_server(cx: &mut TestAppContext
         matches!(
             view,
             Some(MainView::Settings {
-                target: crate::views::settings::SettingsTarget::App,
+                target: crate::views::settings::SettingsTarget::Workspace(..),
                 section: Some(crate::views::settings::Section::Servers),
             })
         ),

@@ -216,6 +216,8 @@ pub struct StartSession {
     /// Fork the new session from this pi session file (a side chat). See
     /// `ServerToRunner::StartSession::fork_from`.
     pub fork_from: Option<String>,
+    /// The parent of a side chat. See `ServerToRunner::StartSession::side_chat_of`.
+    pub side_chat_of: Option<perry_protocol::runner::SideChatOf>,
 }
 
 /// The answer to `start_session`: the data for the `sessions` index.
@@ -227,6 +229,30 @@ pub struct SessionStarted {
     pub epoch: Option<String>,
     /// The newest `seq` of the session when the runner answered.
     pub last_seq: Option<u64>,
+    /// The fork point of a side chat that the runner forked in this start.
+    pub fork_entry_id: Option<String>,
+}
+
+/// Parameters of [`RunnerClient::fork_session`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ForkSession {
+    pub cwd: String,
+    /// The pi session file of the session to fork from.
+    pub parent_pi_session_file: String,
+    /// The pi entry id of a user message on the active branch.
+    pub entry_id: String,
+    pub model: Option<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+/// The answer to `fork_session`: the new session and the text of the message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionForked {
+    pub pi_session_id: Option<String>,
+    pub pi_session_file: Option<String>,
+    pub epoch: Option<String>,
+    pub last_seq: Option<u64>,
+    pub text: String,
 }
 
 /// The answer to `resync`.
@@ -473,6 +499,63 @@ impl RunnerClient {
         }
     }
 
+    /// Make a new pi session from a user message of the session file of another session
+    /// (WI-064). An older runner answers with the error code `unsupported`.
+    pub async fn fork_session(
+        &self,
+        session_id: SessionId,
+        params: ForkSession,
+    ) -> Result<SessionForked, ClientError> {
+        let ForkSession {
+            cwd,
+            parent_pi_session_file,
+            entry_id,
+            model,
+            env,
+        } = params;
+        let resp = self
+            .request(
+                |id| ServerToRunner::ForkSession {
+                    id,
+                    session_id,
+                    cwd,
+                    parent_pi_session_file,
+                    entry_id,
+                    model,
+                    env,
+                },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match resp {
+            RunnerToServer::SessionForked {
+                pi_session_id,
+                pi_session_file,
+                epoch,
+                last_seq,
+                text,
+                ..
+            } => {
+                self.shared
+                    .tracked
+                    .lock()
+                    .expect("tracked lock")
+                    .entry(session_id)
+                    .or_default()
+                    .observe_epoch(&epoch);
+                Ok(SessionForked {
+                    pi_session_id,
+                    pi_session_file,
+                    epoch,
+                    last_seq,
+                    text,
+                })
+            }
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// Start (or resume) a pi session.
     pub async fn start_session(
         &self,
@@ -486,6 +569,7 @@ impl RunnerClient {
             env,
             delegate,
             fork_from,
+            side_chat_of,
             ..
         } = params;
         let resp = self
@@ -499,6 +583,7 @@ impl RunnerClient {
                     env,
                     delegate,
                     fork_from,
+                    side_chat_of,
                 },
                 self.config.request_timeout,
                 None,
@@ -510,6 +595,7 @@ impl RunnerClient {
                 pi_session_file,
                 epoch,
                 last_seq,
+                fork_entry_id,
                 ..
             } => {
                 self.shared
@@ -524,6 +610,7 @@ impl RunnerClient {
                     pi_session_file,
                     epoch,
                     last_seq,
+                    fork_entry_id,
                 })
             }
             _ => Err(ClientError::UnexpectedResponse),
@@ -555,6 +642,16 @@ impl RunnerClient {
         session_id: SessionId,
         command: Value,
     ) -> Result<(Value, Watermark), ClientError> {
+        // A compaction and a user bash command answer only when they end.
+        let slow = matches!(
+            command.get("type").and_then(Value::as_str),
+            Some("compact" | "bash")
+        );
+        let timeout = if slow {
+            SLOW_REQUEST_TIMEOUT.max(self.config.request_timeout)
+        } else {
+            self.config.request_timeout
+        };
         let r = self
             .request(
                 |id| ServerToRunner::Rpc {
@@ -562,7 +659,7 @@ impl RunnerClient {
                     session_id,
                     command,
                 },
-                self.config.request_timeout,
+                timeout,
                 None,
             )
             .await?;
@@ -895,6 +992,98 @@ impl RunnerClient {
         }
     }
 
+    /// List the slash commands of pi in `cwd`.
+    pub async fn commands(
+        &self,
+        cwd: String,
+    ) -> Result<Vec<perry_protocol::SlashCommand>, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::Commands { id, cwd },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::CommandsResult { commands, .. } => Ok(commands),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Describe the extensions and packages that a pi session in `cwd` loads (WI-059).
+    pub async fn extensions(
+        &self,
+        cwd: String,
+    ) -> Result<perry_protocol::ExtensionsInfo, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::Extensions { id, cwd },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::ExtensionsResult { info, .. } => Ok(info),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Read the HTML export of a session.
+    pub async fn read_export(&self, session_id: SessionId) -> Result<String, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::ReadExport { id, session_id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::ExportResult { html, .. } => Ok(html),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Restart the idle pi process of a session on the same session file.
+    pub async fn reload_session(&self, session_id: SessionId) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::ReloadSession { id, session_id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::Ack { .. } => Ok(()),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Read the JSON Schema files of the pi package in the runner (WI-057).
+    ///
+    /// Returns the pi version, the settings schema and the models schema (when it exists).
+    pub async fn pi_schemas(&self) -> Result<perry_protocol::runner::PiSchemas, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::PiSchemas { id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::PiSchemasResult {
+                pi_version,
+                settings,
+                models,
+                ..
+            } => Ok(perry_protocol::runner::PiSchemas {
+                pi_version,
+                settings,
+                models,
+            }),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// Write layer files and build the agent dir again.
     pub async fn write_layers(&self, files: Vec<LayerFile>) -> Result<(), ClientError> {
         let r = self
@@ -1148,6 +1337,9 @@ struct Conn<'a> {
 }
 
 /// The most control events that the client keeps for a slow reader.
+/// How long the client waits for a compaction or a user bash command.
+const SLOW_REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 const BACKLOG_LIMIT: usize = 4096;
 
 impl Conn<'_> {
@@ -1452,9 +1644,14 @@ impl Conn<'_> {
             | RunnerToServer::TerminalListResult { id, .. }
             | RunnerToServer::Pong { id }
             | RunnerToServer::SessionStarted { id, .. }
+            | RunnerToServer::SessionForked { id, .. }
             | RunnerToServer::RpcResult { id, .. }
             | RunnerToServer::GitResult { id, .. }
             | RunnerToServer::ModelsResult { id, .. }
+            | RunnerToServer::CommandsResult { id, .. }
+            | RunnerToServer::ExtensionsResult { id, .. }
+            | RunnerToServer::ExportResult { id, .. }
+            | RunnerToServer::PiSchemasResult { id, .. }
             | RunnerToServer::FsResult { id, .. } => {
                 // Rebuild the message for the waiting caller.
                 let msg = serde_json::from_str::<RunnerToServer>(text).expect("parsed above");

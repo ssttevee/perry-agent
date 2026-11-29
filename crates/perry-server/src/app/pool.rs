@@ -1336,6 +1336,7 @@ impl RunnerClient for RunnerPool {
                     env: request.env,
                     delegate: request.delegate,
                     fork_from: request.fork_from,
+                    side_chat_of: request.side_chat_of,
                 },
             )
             .await
@@ -1345,6 +1346,7 @@ impl RunnerClient for RunnerPool {
             pi_session_file: started.pi_session_file,
             epoch: started.epoch,
             last_seq: started.last_seq,
+            fork_entry_id: started.fork_entry_id,
         })
     }
 
@@ -1603,6 +1605,81 @@ impl RunnerClient for RunnerPool {
             .map_err(map_err)
     }
 
+    async fn commands(
+        &self,
+        workspace: WorkspaceId,
+        cwd: String,
+    ) -> Result<Vec<perry_protocol::SlashCommand>, RunnerError> {
+        self.client(workspace)
+            .await?
+            .commands(cwd)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn extensions(
+        &self,
+        workspace: WorkspaceId,
+        cwd: String,
+    ) -> Result<perry_protocol::ExtensionsInfo, RunnerError> {
+        self.client(workspace)
+            .await?
+            .extensions(cwd)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn read_export(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+    ) -> Result<String, RunnerError> {
+        self.client(workspace)
+            .await?
+            .read_export(session)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn fork_session(
+        &self,
+        workspace: WorkspaceId,
+        request: crate::api::runner::ForkSession,
+    ) -> Result<crate::api::runner::SessionForked, RunnerError> {
+        let forked = self
+            .client(workspace)
+            .await?
+            .fork_session(
+                request.session_id,
+                perry_runner::client::ForkSession {
+                    cwd: request.cwd,
+                    parent_pi_session_file: request.parent_pi_session_file,
+                    entry_id: request.entry_id,
+                    model: request.model,
+                    env: request.env,
+                },
+            )
+            .await
+            .map_err(map_err)?;
+        Ok(crate::api::runner::SessionForked {
+            pi_session_id: forked.pi_session_id,
+            pi_session_file: forked.pi_session_file,
+            text: forked.text,
+        })
+    }
+
+    async fn reload_session(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+    ) -> Result<(), RunnerError> {
+        self.client(workspace)
+            .await?
+            .reload_session(session)
+            .await
+            .map_err(map_err)
+    }
+
     async fn models(
         &self,
         workspace: WorkspaceId,
@@ -1611,6 +1688,17 @@ impl RunnerClient for RunnerPool {
         self.client(workspace)
             .await?
             .models(cwd)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn pi_schemas(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<perry_protocol::runner::PiSchemas, RunnerError> {
+        self.client(workspace)
+            .await?
+            .pi_schemas()
             .await
             .map_err(map_err)
     }

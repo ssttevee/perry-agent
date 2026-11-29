@@ -36,7 +36,7 @@ use crate::pi::PiBackend;
 use crate::supervisor::{SESSION_STOPPED_EVENT, SessionSupervisor};
 
 /// Where the runner image installs the extension.
-pub const DEFAULT_EXTENSION: &str = "/opt/perry/pi/delegate/index.ts";
+pub const DEFAULT_EXTENSION: &str = "/opt/perry/pi/perry/index.ts";
 
 /// The longest result text. The runner cuts the last assistant text at this size.
 pub const MAX_TEXT_BYTES: usize = 50 * 1024;
@@ -293,6 +293,10 @@ struct Inner {
     /// can still make the delegate. The slot stays held until the same call asks again, or
     /// until `request_timeout * 2` has passed.
     unknown: Mutex<HashMap<String, (OwnedSemaphorePermit, Instant)>>,
+    /// The parents of the side chats (WI-063).
+    side_chats: crate::side_chat::SideChats,
+    /// The pending merge back of each session (WI-066).
+    merges: crate::merge::MergeSlots,
 }
 
 /// The delegate service of the runner.
@@ -333,6 +337,8 @@ impl Delegates {
                 entries: Mutex::default(),
                 slots: Mutex::default(),
                 unknown: Mutex::default(),
+                side_chats: Default::default(),
+                merges: Default::default(),
             }),
         }
     }
@@ -371,8 +377,24 @@ impl Delegates {
     /// when the service is not running. A delegate gets its state entry here, before its
     /// process runs, so the state machine sees the first `agent_start`.
     pub fn prepare_session(&self, id: SessionId, delegate: bool) -> Option<EnvHook> {
+        self.prepare_session_of(id, delegate, None)
+    }
+
+    /// [`Self::prepare_session`] for a side chat: `link` names its parent. The side chat has no
+    /// delegate state entry, and its pi process gets `PERRY_SESSION_KIND` and
+    /// `PERRY_PARENT_SESSION_ID`.
+    pub fn prepare_session_of(
+        &self,
+        id: SessionId,
+        delegate: bool,
+        link: Option<crate::side_chat::SideChatLink>,
+    ) -> Option<EnvHook> {
         let url = self.inner.url.get()?.clone();
-        if delegate {
+        let parent = link.as_ref().map(|l| l.parent);
+        if let Some(link) = link {
+            self.inner.side_chats.set(id, link);
+        }
+        if delegate && parent.is_none() {
             let mut entries = self.inner.entries.lock().expect("entries lock");
             entries
                 .entry(id)
@@ -388,6 +410,10 @@ impl Delegates {
                 env.insert("PERRY_DELEGATE_URL".to_owned(), url.clone());
                 env.insert("PERRY_DELEGATE_TOKEN".to_owned(), token);
                 env.insert("PERRY_DELEGATE_DEPTH".to_owned(), depth.to_string());
+                if let Some(parent) = parent {
+                    env.insert("PERRY_SESSION_KIND".to_owned(), "side_chat".to_owned());
+                    env.insert("PERRY_PARENT_SESSION_ID".to_owned(), parent.to_string());
+                }
             }
             env
         })))
@@ -397,10 +423,27 @@ impl Delegates {
     /// entry that no parent has taken yet goes away too: nobody can ask for its result.
     pub fn forget_session(&self, id: SessionId) {
         self.drop_token(id);
+        self.inner.side_chats.forget(id);
+        self.inner.merges.forget(id);
         let mut entries = self.inner.entries.lock().expect("entries lock");
         if entries.get(&id).is_some_and(|e| e.parent.is_none()) {
             entries.remove(&id);
         }
+    }
+
+    /// Keep the merge back context of a session until its prompt ends (WI-066).
+    pub fn set_merge(&self, id: SessionId, context: perry_protocol::runner::MergeBackContext) {
+        self.inner.merges.set(id, context);
+    }
+
+    /// The prompt that carried the merge failed. Drop the context of this merge.
+    pub fn clear_merge(&self, id: SessionId, merge_id: &str) {
+        self.inner.merges.clear_if(id, merge_id);
+    }
+
+    /// Set the fork point of a side chat after the runner has read it from the forked file.
+    pub fn set_fork_entry(&self, id: SessionId, fork_entry_id: Option<String>) {
+        self.inner.side_chats.set_fork_entry(id, fork_entry_id);
     }
 
     /// Make a token for a session, as the process start does. For tests of a server with a real
@@ -448,6 +491,9 @@ impl Delegates {
 
     /// Look at one event of a session. It runs under the lock of the session. It must not block.
     fn observe(&self, key: &str, event: &Value) {
+        if let Ok(id) = key.parse::<SessionId>() {
+            self.inner.merges.observe(id, event);
+        }
         let kind = event
             .get("type")
             .and_then(Value::as_str)
@@ -553,6 +599,7 @@ impl Delegates {
         };
         let method = req.method().clone();
         let path = req.uri().path().to_owned();
+        let query = req.uri().query().map(str::to_owned);
         let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
         match (method, parts.as_slice()) {
             (Method::POST, ["delegates"]) => {
@@ -561,6 +608,18 @@ impl Delegates {
             }
             (Method::GET, ["delegates", id, "result"]) => self.result(caller, parse_id(id)?).await,
             (Method::POST, ["delegates", id, "abort"]) => self.abort(caller, parse_id(id)?).await,
+            (Method::GET, ["context", "pending"]) => Ok(json_response(
+                StatusCode::OK,
+                &match self.inner.merges.get(caller.session_id) {
+                    Some(m) => json!({"merge": {"merge_id": m.merge_id,
+                        "side_chat_id": m.side_chat_id.to_string(), "text": m.text}}),
+                    None => json!({"merge": null}),
+                },
+            )),
+            (Method::GET, ["side-chat", "context"]) => self.side_chat_context(caller).await,
+            (Method::GET, ["side-chat", "parent", "entries"]) => {
+                self.side_chat_entries(caller, query.as_deref()).await
+            }
             _ => Err(HttpError(
                 StatusCode::NOT_FOUND,
                 "not_found",
@@ -730,6 +789,54 @@ impl Delegates {
         };
         let snapshot = wait_final(&mut rx, self.inner.settings.poll_wait).await;
         Ok(json_response(StatusCode::OK, &snapshot.to_json()))
+    }
+
+    /// The parent of the side chat that the token belongs to. The extension cannot name a
+    /// parent: the server named it at the start.
+    fn side_chat_link(
+        &self,
+        caller: TokenInfo,
+    ) -> Result<(crate::side_chat::SideChatLink, SessionSupervisor<PiBackend>), HttpError> {
+        let link = self
+            .inner
+            .side_chats
+            .get(caller.session_id)
+            .ok_or_else(|| {
+                HttpError(
+                    StatusCode::FORBIDDEN,
+                    "forbidden",
+                    "this session is not a side chat".into(),
+                )
+            })?;
+        let supervisor = self.inner.supervisor.get().cloned().ok_or_else(|| {
+            HttpError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                "the runner is not ready".into(),
+            )
+        })?;
+        Ok((link, supervisor))
+    }
+
+    async fn side_chat_context(&self, caller: TokenInfo) -> HttpResult {
+        let (link, supervisor) = self.side_chat_link(caller)?;
+        let side_file = supervisor
+            .status(&caller.session_id.to_string())
+            .await
+            .ok()
+            .and_then(|s| s.session_file);
+        let answer = crate::side_chat::context(&supervisor, &link, side_file.as_deref()).await;
+        Ok(json_response(StatusCode::OK, &answer.to_json()))
+    }
+
+    async fn side_chat_entries(&self, caller: TokenInfo, query: Option<&str>) -> HttpResult {
+        let (link, supervisor) = self.side_chat_link(caller)?;
+        let query = crate::side_chat::ReadQuery::parse(query)
+            .map_err(|m| HttpError(StatusCode::BAD_REQUEST, "bad_request", m))?;
+        let parent = crate::side_chat::read_parent(&supervisor, &link, None).await;
+        let page =
+            crate::side_chat::read_page(&parent.entries, &query, parent.status(), parent.live);
+        Ok(json_response(StatusCode::OK, &page))
     }
 
     async fn abort(&self, caller: TokenInfo, id: SessionId) -> HttpResult {

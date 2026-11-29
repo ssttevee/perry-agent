@@ -34,6 +34,12 @@ actions!(
         Copy,
         Newline,
         Submit,
+        SubmitAlt,
+        CaptureUp,
+        CaptureDown,
+        CaptureTab,
+        CaptureEscape,
+        CaptureEnter,
     ]
 );
 
@@ -64,6 +70,31 @@ pub fn bind_keys(cx: &mut App) {
         })
         .collect();
     cx.bind_keys(bindings);
+    // Alt+Enter always gives a `Nav` event. The prompt box uses it to steer.
+    let alt = KeyBinding::load(
+        "alt-enter",
+        Box::new(SubmitAlt),
+        Some(context.clone()),
+        false,
+        None,
+        cx,
+    )
+    .unwrap();
+    // These keys work only while the owner asks for them (`set_capture`). They come after the
+    // keys above, so they win for the same key.
+    let capture = Rc::new(KeyBindingContextPredicate::parse("PerryCapture").unwrap());
+    let capture_keys: Vec<(&str, Box<dyn Action>)> = vec![
+        ("up", Box::new(CaptureUp)),
+        ("down", Box::new(CaptureDown)),
+        ("tab", Box::new(CaptureTab)),
+        ("escape", Box::new(CaptureEscape)),
+        ("enter", Box::new(CaptureEnter)),
+    ];
+    let mut more = vec![alt];
+    more.extend(capture_keys.into_iter().map(|(keys, action)| {
+        KeyBinding::load(keys, action, Some(capture.clone()), false, None, cx).unwrap()
+    }));
+    cx.bind_keys(more);
     // The browser delivers paste as a DOM event. GPUI calls `EntityInputHandler::paste`
     // for it. A key binding for paste would hide that event, because the web
     // clipboard cannot be read in a synchronous call.
@@ -85,6 +116,25 @@ pub struct Submitted(pub String);
 
 /// The text changed.
 pub struct Changed;
+
+/// The user pasted images (a clipboard item with image entries). The input does not keep them:
+/// the owner decides. The text of the same item goes into the input.
+pub struct PastedImages(pub Vec<std::sync::Arc<gpui::Image>>);
+
+/// A key that the owner of the input asked for with [`TextInput::set_capture`], or Alt+Enter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavKey {
+    Up,
+    Down,
+    Tab,
+    Escape,
+    Enter,
+    /// Alt+Enter. The input always sends it.
+    AltEnter,
+}
+
+/// The user pressed a key of [`NavKey`]. The input did nothing with the key.
+pub struct Nav(pub NavKey);
 
 pub struct TextInput {
     pub(crate) focus_handle: FocusHandle,
@@ -108,6 +158,8 @@ pub struct TextInput {
     chromeless: bool,
     /// Draw `*` for each byte of the text. Copy and cut do nothing. Single-line inputs only.
     masked: bool,
+    /// The owner wants Up, Down, Tab, Escape and Enter as `Nav` events (a menu is open).
+    capture: bool,
 }
 
 struct Layout {
@@ -177,6 +229,8 @@ impl Layout {
 
 impl EventEmitter<Submitted> for TextInput {}
 impl EventEmitter<Changed> for TextInput {}
+impl EventEmitter<PastedImages> for TextInput {}
+impl EventEmitter<Nav> for TextInput {}
 
 impl TextInput {
     /// A multi-line input with `rows` visible rows.
@@ -222,12 +276,22 @@ impl TextInput {
             content_height: Pixels::ZERO,
             chromeless: false,
             masked: false,
+            capture: false,
             is_selecting: false,
         }
     }
 
     pub fn text(&self) -> &str {
         &self.content
+    }
+
+    /// While `capture` is set, the keys Up, Down, Tab, Escape and Enter give a [`Nav`] event and
+    /// do nothing else. A menu above the input uses this.
+    pub fn set_capture(&mut self, capture: bool, cx: &mut Context<Self>) {
+        if self.capture != capture {
+            self.capture = capture;
+            cx.notify();
+        }
     }
 
     /// Hide the text (a secret). The input draws one `*` for each byte, so the cursor and the
@@ -399,6 +463,35 @@ impl TextInput {
         cx.emit(Submitted(text));
     }
 
+    fn submit_alt(&mut self, _: &SubmitAlt, _: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.is_none() {
+            cx.emit(Nav(NavKey::AltEnter));
+        }
+    }
+
+    fn capture_up(&mut self, _: &CaptureUp, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(Nav(NavKey::Up));
+    }
+
+    fn capture_down(&mut self, _: &CaptureDown, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(Nav(NavKey::Down));
+    }
+
+    fn capture_tab(&mut self, _: &CaptureTab, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(Nav(NavKey::Tab));
+    }
+
+    fn capture_escape(&mut self, _: &CaptureEscape, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(Nav(NavKey::Escape));
+    }
+
+    fn capture_enter(&mut self, _: &CaptureEnter, _: &mut Window, cx: &mut Context<Self>) {
+        // While an IME composition is active, Enter belongs to the IME.
+        if self.marked_range.is_none() {
+            cx.emit(Nav(NavKey::Enter));
+        }
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -432,8 +525,31 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        if let Some(item) = cx.read_from_clipboard() {
+            self.paste_item(item, window, cx);
+        }
+    }
+
+    /// Paste a clipboard item: the text goes into the input and the images go to the owner.
+    pub fn paste_item(
+        &mut self,
+        item: gpui::ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let images: Vec<_> = item
+            .entries()
+            .iter()
+            .filter_map(|e| match e {
+                gpui::ClipboardEntry::Image(image) => Some(std::sync::Arc::new(image.clone())),
+                _ => None,
+            })
+            .collect();
+        if let Some(text) = item.text() {
             self.replace_text_in_range(None, &text, window, cx);
+        }
+        if !images.is_empty() {
+            cx.emit(PastedImages(images));
         }
     }
 
@@ -557,6 +673,10 @@ impl TextInput {
 }
 
 impl EntityInputHandler for TextInput {
+    fn paste(&mut self, item: gpui::ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_item(item, window, cx);
+    }
+
     fn text_for_range(
         &mut self,
         range_utf16: Range<usize>,
@@ -987,7 +1107,11 @@ impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = crate::theme::theme(cx).clone();
         div()
-            .key_context("PerryInput")
+            .key_context(if self.capture {
+                "PerryInput PerryCapture"
+            } else {
+                "PerryInput"
+            })
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
@@ -1006,6 +1130,12 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::submit_alt))
+            .on_action(cx.listener(Self::capture_up))
+            .on_action(cx.listener(Self::capture_down))
+            .on_action(cx.listener(Self::capture_tab))
+            .on_action(cx.listener(Self::capture_escape))
+            .on_action(cx.listener(Self::capture_enter))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

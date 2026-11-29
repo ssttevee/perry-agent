@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Perry options example",
+  "type": "object",
+  "properties": {
+    "greeting": {
+      "type": "string",
+      "description": "The text that the /perry-hello command starts with.",
+      "default": "Hello"
+    },
+    "repeat": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5,
+      "description": "How many times the command repeats the greeting.",
+      "default": 1
+    },
+    "style": {
+      "enum": ["plain", "shout"],
+      "description": "Use shout to make the greeting upper case.",
+      "default": "plain"
+    },
+    "names": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Names to greet. One item on each line."
+    }
+  }
+}

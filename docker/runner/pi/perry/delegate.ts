@@ -1,4 +1,4 @@
-// Perry pi extension: the `delegate` tool (design-v2 section 7.2).
+// Perry pi extension, part 1: the `delegate` tool (design-v2 section 7.2).
 //
 // The tool asks the runner (loopback HTTP API) to start a delegate session. It then waits for
 // the result of the first run of that session. The code uses only syntax that Node can run
@@ -261,7 +261,7 @@ export async function runDelegate(
   }
 }
 
-export default function (pi: any) {
+export function registerDelegate(pi: any) {
   const config = readConfig(process.env);
   if (!config) return;
   pi.registerTool({

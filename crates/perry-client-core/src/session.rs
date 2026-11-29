@@ -9,6 +9,7 @@
 //! relies on this when it loads the entries of a session and then replays events. Loading entries
 //! keeps every message.
 
+use crate::pi_parity::{ParityView, message_from_entry, message_from_raw};
 use pi_codes::{ContentBlock, PiEvent, PiMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,13 +38,29 @@ pub enum Block {
     },
 }
 
+/// An image in a user message. The data is shared, so a copy of the message is cheap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserImage {
+    /// For example `image/png`.
+    pub mime_type: String,
+    /// Base64 data, with no `data:` prefix.
+    pub data: std::sync::Arc<str>,
+}
+
 /// A message in the transcript.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
 pub enum Message {
     User {
         text: String,
+        /// The images of the prompt (WI-062).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<UserImage>,
         timestamp: f64,
+        /// The pi entry id, for a user message on the active branch that came from the session
+        /// entries. A message from a live event has none. A fork needs this id (WI-064).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_id: Option<String>,
     },
     Assistant {
         blocks: Vec<Block>,
@@ -71,6 +88,28 @@ pub enum Message {
         exit_code: Option<i64>,
         timestamp: f64,
     },
+    /// A message of an extension (`pi.sendMessage`, role `custom`). The UI shows it as
+    /// markdown with the `custom_type` as label. `display: false` hides it.
+    Custom {
+        custom_type: String,
+        text: String,
+        display: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        details: Option<Value>,
+        timestamp: f64,
+    },
+    /// The summary that a compaction made (role `compactionSummary`).
+    CompactionSummary {
+        summary: String,
+        tokens_before: u64,
+        timestamp: f64,
+    },
+    /// The summary of an abandoned branch (role `branchSummary`).
+    BranchSummary {
+        summary: String,
+        from_id: Option<String>,
+        timestamp: f64,
+    },
 }
 
 impl Message {
@@ -82,7 +121,9 @@ impl Message {
                 content, timestamp, ..
             } => Message::User {
                 text: content_text(content),
+                images: content_images(content),
                 timestamp: *timestamp,
+                entry_id: None,
             },
             PiMessage::Assistant {
                 content,
@@ -140,10 +181,12 @@ impl Message {
                 User {
                     timestamp: a,
                     text: ta,
+                    ..
                 },
                 User {
                     timestamp: b,
                     text: tb,
+                    ..
                 },
             ) => a == b && (*a != 0.0 || ta == tb),
             (Assistant { timestamp: a, .. }, Assistant { timestamp: b, .. }) => *a != 0.0 && a == b,
@@ -167,13 +210,79 @@ impl Message {
                     ..
                 },
             ) => a == b && ca == cb,
+            (
+                Custom {
+                    timestamp: a,
+                    custom_type: ca,
+                    text: ta,
+                    ..
+                },
+                Custom {
+                    timestamp: b,
+                    custom_type: cb,
+                    text: tb,
+                    ..
+                },
+            ) => *a != 0.0 && a == b && ca == cb && ta == tb,
+            // A compaction has no ID. The summary and the token count name it. The live
+            // event has no timestamp, so the timestamp does not count.
+            (
+                CompactionSummary {
+                    summary: a,
+                    tokens_before: ta,
+                    ..
+                },
+                CompactionSummary {
+                    summary: b,
+                    tokens_before: tb,
+                    ..
+                },
+            ) => a == b && ta == tb,
+            (
+                BranchSummary {
+                    summary: a,
+                    from_id: fa,
+                    ..
+                },
+                BranchSummary {
+                    summary: b,
+                    from_id: fb,
+                    ..
+                },
+            ) => a == b && fa == fb,
             _ => false,
         }
     }
 }
 
+/// The ids of the entries on the active branch: the last entry and its chain of `parentId`.
+/// Pi appends each new entry to the active leaf, so the last entry is the leaf. The result is
+/// empty when the entries have no ids.
+fn active_branch(entries: &[Value]) -> std::collections::HashSet<String> {
+    let parents: std::collections::HashMap<&str, Option<&str>> = entries
+        .iter()
+        .filter_map(|e| {
+            let id = e.get("id").and_then(Value::as_str)?;
+            Some((id, e.get("parentId").and_then(Value::as_str)))
+        })
+        .collect();
+    let mut active = std::collections::HashSet::new();
+    let mut at = entries
+        .iter()
+        .rev()
+        .find_map(|e| e.get("id").and_then(Value::as_str));
+    while let Some(id) = at {
+        // A cycle cannot happen in a pi file, but a bad file must not loop for ever.
+        if !active.insert(id.to_owned()) {
+            break;
+        }
+        at = parents.get(id).copied().flatten();
+    }
+    active
+}
+
 /// Text of a pi `content` value: a string, or an array of blocks.
-fn content_text(content: &Value) -> String {
+pub(crate) fn content_text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(blocks) => blocks
@@ -183,6 +292,25 @@ fn content_text(content: &Value) -> String {
             .join("\n"),
         _ => String::new(),
     }
+}
+
+/// The image blocks of a pi content value (`{"type":"image","data","mimeType"}`).
+pub(crate) fn content_images(content: &Value) -> Vec<UserImage> {
+    let Value::Array(blocks) = content else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .filter(|b| b.get("type").and_then(Value::as_str) == Some("image"))
+        .filter_map(|b| {
+            let data = b.get("data").and_then(Value::as_str)?;
+            let mime = b.get("mimeType").and_then(Value::as_str)?;
+            Some(UserImage {
+                mime_type: mime.to_owned(),
+                data: data.into(),
+            })
+        })
+        .collect()
 }
 
 fn blocks_from_pi(content: &[ContentBlock]) -> Vec<Block> {
@@ -265,30 +393,88 @@ pub struct SessionView {
     /// The prompts that pi holds in its queue (the last `queue_update` event).
     #[serde(default)]
     pub queue: QueuedPrompts,
+    /// The pi parity state: stats, compaction, retry, user bash, extension status.
+    #[serde(default)]
+    pub parity: ParityView,
+    /// The index of the bash message that the client made from a bash answer. A later event of
+    /// pi for the same command replaces it. Not stored.
+    #[serde(skip)]
+    pub bash_answer: Option<usize>,
 }
 
 pub use perry_protocol::QueuedPrompts;
+
+/// The entries of a side chat after its fork point: drop all entries up to and with the entry
+/// that has the id `fork_entry_id`. When `fork_entry_id` is `None`, or no entry has this id,
+/// all entries stay (the history is never cut by a guess).
+pub fn entries_after_fork(entries: Vec<Value>, fork_entry_id: Option<&str>) -> Vec<Value> {
+    let Some(fork) = fork_entry_id else {
+        return entries;
+    };
+    match entries
+        .iter()
+        .position(|e| e.get("id").and_then(Value::as_str) == Some(fork))
+    {
+        Some(at) => entries.into_iter().skip(at + 1).collect(),
+        None => entries,
+    }
+}
 
 impl SessionView {
     /// Build a view from raw pi session entries. An entry has `"type": "message"` and a
     /// `message` field. A bare message with a `role` is also accepted. Other entries are skipped.
     pub fn from_entries(entries: &[Value]) -> Self {
         let mut view = Self::default();
+        let active = active_branch(entries);
         for entry in entries {
-            let raw = match entry.get("type").and_then(Value::as_str) {
-                Some("message") => entry.get("message"),
-                _ if entry.get("role").is_some() => Some(entry),
-                _ => None,
-            };
-            if let Some(message) = raw
-                .and_then(|m| serde_json::from_value::<PiMessage>(m.clone()).ok())
-                .and_then(|m| Message::from_pi(&m))
+            let message = message_from_entry(entry).or_else(|| {
+                let raw = match entry.get("type").and_then(Value::as_str) {
+                    Some("message") => entry.get("message"),
+                    _ if entry.get("role").is_some() => Some(entry),
+                    _ => None,
+                };
+                raw.and_then(|m| serde_json::from_value::<PiMessage>(m.clone()).ok())
+                    .and_then(|m| Message::from_pi(&m))
+            });
+            // Entries are the durable history. Keep every message.
+            let Some(mut message) = message else { continue };
+            if let Message::User { entry_id, .. } = &mut message
+                && let Some(id) = entry.get("id").and_then(Value::as_str)
+                && active.contains(id)
             {
-                // Entries are the durable history. Keep every message.
-                view.messages.push(message);
+                *entry_id = Some(id.to_owned());
             }
+            view.messages.push(message);
         }
         view
+    }
+
+    /// Give the user messages that came from live events the entry ids of `fresh` (a view made
+    /// from the entries of the server). The n-th user message is matched with the n-th user
+    /// message of `fresh`, and only when their texts are the same. Returns true when an id was
+    /// set. The fork of a message needs the id (WI-064).
+    pub fn adopt_entry_ids(&mut self, fresh: &SessionView) -> bool {
+        let ids = fresh.messages.iter().filter_map(|m| match m {
+            Message::User { text, entry_id, .. } => Some((text, entry_id)),
+            _ => None,
+        });
+        let mut changed = false;
+        let mine = self.messages.iter_mut().filter_map(|m| match m {
+            Message::User { text, entry_id, .. } => Some((text, entry_id)),
+            _ => None,
+        });
+        for ((text, entry_id), (fresh_text, fresh_id)) in mine.zip(ids) {
+            if text != fresh_text {
+                // The histories differ from here (an entry that is not yet stored, or a branch
+                // jump). Do not guess.
+                break;
+            }
+            if entry_id.is_none() && fresh_id.is_some() {
+                *entry_id = fresh_id.clone();
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Build a view from the values that [`SessionView::to_cache_entries`] made.
@@ -319,9 +505,89 @@ impl SessionView {
         self.messages.push(message);
     }
 
+    /// A user bash request goes out. A bash message that the client made from an earlier answer
+    /// is final from now on.
+    pub fn begin_bash(&mut self) -> u64 {
+        self.parity.begin_bash();
+        self.bash_answer = None;
+        self.parity.bash_events
+    }
+
+    /// The answer of a user bash request: the command ended. The live output is gone, and the
+    /// transcript has the finished message. `events_before` is `parity.bash_events` from before
+    /// the request: when it grew, pi sent the message as an event, and nothing is added. Else
+    /// the message comes from the answer (time 0), and a later event for it replaces it. Pi does
+    /// not send an event for every command in RPC mode, so the answer must end the live state.
+    pub fn finish_bash(
+        &mut self,
+        events_before: u64,
+        command: &str,
+        output: &str,
+        exit_code: Option<i64>,
+    ) {
+        self.parity.end_bash();
+        if self.parity.bash_events > events_before {
+            return;
+        }
+        self.messages.push(Message::Bash {
+            command: command.to_owned(),
+            output: output.to_owned(),
+            exit_code,
+            timestamp: 0.0,
+        });
+        self.bash_answer = Some(self.messages.len() - 1);
+    }
+
+    /// A bash message came as an event. It replaces the message that an earlier answer made.
+    fn push_bash_event(&mut self, message: Message) {
+        self.parity.end_bash();
+        self.parity.bash_events += 1;
+        if let Some(i) = self.bash_answer.take()
+            && let (
+                Some(Message::Bash {
+                    command: old,
+                    timestamp,
+                    ..
+                }),
+                Message::Bash { command, .. },
+            ) = (self.messages.get(i), &message)
+            && *timestamp == 0.0
+            && old == command
+        {
+            self.messages[i] = message;
+            return;
+        }
+        self.push_unique(message);
+    }
+
     /// Apply one raw pi event. `seq` is the sequence number of the event.
     pub fn apply_event(&mut self, seq: u64, raw: &Value) {
         self.last_seq = seq;
+        // `pi-codes` does not know the roles `custom`, `compactionSummary` and `branchSummary`.
+        if matches!(
+            raw.get("type").and_then(Value::as_str),
+            Some("message_start" | "message_end")
+        ) && let Some(message) = raw.get("message").and_then(message_from_raw)
+        {
+            if raw["type"] == "message_end" {
+                self.push_unique(message);
+            }
+            return;
+        }
+        // These events list messages. A message with a role that `pi-codes` does not know (for
+        // example `custom`) makes the typed parse fail. The turn state must not depend on it.
+        match raw.get("type").and_then(Value::as_str) {
+            Some("agent_start") => {
+                self.running = true;
+                return;
+            }
+            Some("agent_end") => {
+                self.running = false;
+                self.streaming = None;
+                return;
+            }
+            _ => {}
+        }
         let event = match PiEvent::from_value(raw.clone()) {
             Ok(event) => event,
             Err(_) => {
@@ -373,7 +639,12 @@ impl SessionView {
                     if matches!(msg, Message::Assistant { .. }) {
                         self.streaming = None;
                     }
-                    self.push_unique(msg);
+                    if matches!(msg, Message::Bash { .. }) {
+                        // The command ended. The message has the whole output.
+                        self.push_bash_event(msg);
+                    } else {
+                        self.push_unique(msg);
+                    }
                 }
             }
             PiEvent::ToolExecutionStart {
@@ -436,9 +707,16 @@ impl SessionView {
                 } else if kind == Some("perry_session_stopped") {
                     // The pi process and its queue are gone.
                     self.queue = QueuedPrompts::default();
+                    self.parity.process_ended();
                     self.keep_unknown(&payload);
                 } else {
-                    self.keep_unknown(&payload);
+                    let applied = self.parity.apply(seq, &payload);
+                    if let Some(message) = applied.message {
+                        self.push_unique(message);
+                    }
+                    if !applied.handled {
+                        self.keep_unknown(&payload);
+                    }
                 }
             }
         }
@@ -500,6 +778,88 @@ impl SessionView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bash_update(id: &str, delta: &str) -> Value {
+        json!({"type": "bash_execution_update", "id": id, "delta": delta})
+    }
+
+    fn bash_message(ts: f64, output: &str) -> Value {
+        json!({"type": "message_end", "message": {"role": "bashExecution", "command": "ls",
+            "output": output, "exitCode": 0, "cancelled": false, "truncated": false,
+            "timestamp": ts}})
+    }
+
+    #[test]
+    fn a_user_message_keeps_its_images() {
+        let content = json!([
+            {"type": "text", "text": "look"},
+            {"type": "image", "data": "AAAA", "mimeType": "image/png"},
+            {"type": "image", "mimeType": "image/png"}
+        ]);
+        let images = content_images(&content);
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].mime_type, "image/png");
+        assert_eq!(&*images[0].data, "AAAA");
+        assert_eq!(content_text(&content), "look");
+        assert!(content_images(&json!("plain")).is_empty());
+        // An old cached message has no `images`.
+        let old: Message =
+            serde_json::from_value(json!({"role": "user", "text": "a", "timestamp": 1.0})).unwrap();
+        assert!(matches!(old, Message::User { images, .. } if images.is_empty()));
+    }
+
+    #[test]
+    fn the_bash_answer_ends_the_live_output_and_adds_the_message() {
+        let mut v = SessionView::default();
+        v.apply_event(1, &bash_update("b1", "a\n"));
+        assert!(v.parity.bash.is_some());
+        v.finish_bash(0, "ls", "a\n", Some(0));
+        assert!(v.parity.bash.is_none());
+        assert_eq!(v.messages.len(), 1);
+        // A late update of the same command does not start a live row again.
+        v.apply_event(2, &bash_update("b1", "late"));
+        assert!(v.parity.bash.is_none());
+        // The event of pi for the same command is the same message, and it keeps its time.
+        v.apply_event(3, &bash_message(77.0, "a\n"));
+        assert_eq!(v.messages.len(), 1);
+        assert!(matches!(&v.messages[0], Message::Bash { timestamp, .. } if *timestamp == 77.0));
+        // A second run of the same command (answer without an event) is a new message.
+        let before = v.begin_bash();
+        v.finish_bash(before, "ls", "a\n", Some(0));
+        assert_eq!(v.messages.len(), 2);
+        // A third run with the same output: the event comes before the answer.
+        let before = v.begin_bash();
+        v.apply_event(4, &bash_message(90.0, "a\n"));
+        v.finish_bash(before, "ls", "a\n", Some(0));
+        assert_eq!(v.messages.len(), 3, "the third run has its own row");
+        assert!(matches!(&v.messages[1], Message::Bash { timestamp, .. } if *timestamp == 0.0));
+    }
+
+    #[test]
+    fn the_bash_answer_adds_nothing_when_the_event_came_first() {
+        let mut v = SessionView::default();
+        v.apply_event(1, &bash_update("b1", "a\n"));
+        v.apply_event(2, &bash_message(5.0, "a\n"));
+        assert!(v.parity.bash.is_none());
+        v.finish_bash(0, "ls", "a\n", Some(0));
+        assert_eq!(v.messages.len(), 1);
+    }
+
+    #[test]
+    fn a_late_update_without_an_id_does_not_open_a_live_row() {
+        let mut v = SessionView::default();
+        v.apply_event(1, &json!({"type": "bash_execution_update", "delta": "a"}));
+        v.finish_bash(0, "ls", "a", Some(0));
+        v.apply_event(
+            2,
+            &json!({"type": "bash_execution_update", "delta": "late"}),
+        );
+        assert!(v.parity.bash.is_none());
+        // The next request opens the gate again.
+        v.begin_bash();
+        v.apply_event(3, &json!({"type": "bash_execution_update", "delta": "new"}));
+        assert!(v.parity.bash.is_some());
+    }
 
     fn assistant(ts: f64, text: &str) -> Value {
         json!({"role": "assistant", "content": [{"type": "text", "text": text}],
@@ -598,6 +958,84 @@ mod tests {
     }
 
     #[test]
+    fn user_messages_on_the_active_branch_keep_their_entry_id() {
+        let user = |id: &str, parent: Option<&str>, text: &str| {
+            json!({"type": "message", "id": id, "parentId": parent,
+                   "message": {"role": "user", "content": text, "timestamp": 1.0}})
+        };
+        let assistant = |id: &str, parent: &str| {
+            json!({"type": "message", "id": id, "parentId": parent,
+                   "message": {"role": "assistant", "content": [], "model": "m",
+                               "stopReason": "stop", "timestamp": 2.0}})
+        };
+        // u1 - a1 - u2 - a2 is the old branch. A jump back to a1 made u3 (the active leaf).
+        let entries = vec![
+            user("u1", None, "one"),
+            assistant("a1", "u1"),
+            user("u2", Some("a1"), "old"),
+            assistant("a2", "u2"),
+            user("u3", Some("a1"), "new"),
+        ];
+        let ids: Vec<Option<String>> = SessionView::from_entries(&entries)
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::User { entry_id, .. } => Some(entry_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, [Some("u1".to_owned()), None, Some("u3".to_owned())]);
+        // Entries without ids give no entry id. A live message has none.
+        let bare =
+            SessionView::from_entries(&[json!({"role": "user", "content": "x", "timestamp": 1.0})]);
+        assert!(matches!(
+            &bare.messages[0],
+            Message::User { entry_id: None, .. }
+        ));
+        // The cache keeps the id.
+        let view = SessionView::from_entries(&entries);
+        let back = SessionView::from_cache_entries(&view.to_cache_entries());
+        assert_eq!(back.messages, view.messages);
+    }
+
+    #[test]
+    fn live_user_messages_adopt_the_entry_ids_of_the_server() {
+        let live = |text: &str| Message::User {
+            text: text.into(),
+            images: vec![],
+            timestamp: 1.0,
+            entry_id: None,
+        };
+        let entry = |id: &str, parent: Option<&str>, text: &str| {
+            json!({"type": "message", "id": id, "parentId": parent,
+                   "message": {"role": "user", "content": text, "timestamp": 1.0}})
+        };
+        let fresh =
+            SessionView::from_entries(&[entry("e1", None, "one"), entry("e2", Some("e1"), "two")]);
+        let mut view = SessionView {
+            messages: vec![live("one"), live("two"), live("three")],
+            ..Default::default()
+        };
+        assert!(view.adopt_entry_ids(&fresh));
+        let ids: Vec<Option<&str>> = view
+            .messages
+            .iter()
+            .map(|m| match m {
+                Message::User { entry_id, .. } => entry_id.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, [Some("e1"), Some("e2"), None]);
+        // A second call changes nothing. A text that differs stops the match.
+        assert!(!view.adopt_entry_ids(&fresh));
+        let mut other = SessionView {
+            messages: vec![live("zero"), live("two")],
+            ..Default::default()
+        };
+        assert!(!other.adopt_entry_ids(&fresh));
+    }
+
+    #[test]
     fn entries_and_cache_round_trip() {
         let entries = vec![
             json!({"type": "session", "id": "x"}),
@@ -608,5 +1046,33 @@ mod tests {
         assert_eq!(v.messages.len(), 2);
         let cached = SessionView::from_cache_entries(&v.to_cache_entries());
         assert_eq!(cached.messages, v.messages);
+    }
+
+    #[test]
+    fn agent_end_with_a_custom_message_ends_the_turn() {
+        let mut v = SessionView::default();
+        v.apply_event(1, &json!({"type": "agent_start"}));
+        assert!(v.running);
+        let custom = json!({"role": "custom", "customType": "perry-side-chat-context",
+            "content": "x", "display": true, "timestamp": 1});
+        v.apply_event(2, &json!({"type": "agent_end", "messages": [custom]}));
+        assert!(!v.running);
+        assert!(v.unknown_events.is_empty());
+    }
+
+    #[test]
+    fn the_entries_of_a_side_chat_start_after_the_fork_point() {
+        let e = |id: &str| json!({"id": id, "type": "message"});
+        let all = vec![e("a"), e("b"), e("c"), e("d")];
+        let ids = |v: Vec<Value>| -> Vec<String> {
+            v.iter()
+                .map(|x| x["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(ids(entries_after_fork(all.clone(), Some("b"))), ["c", "d"]);
+        assert_eq!(ids(entries_after_fork(all.clone(), Some("d"))).len(), 0);
+        // No fork point, or an unknown one: nothing is cut.
+        assert_eq!(entries_after_fork(all.clone(), None).len(), 4);
+        assert_eq!(entries_after_fork(all, Some("zz")).len(), 4);
     }
 }

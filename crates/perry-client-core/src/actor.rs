@@ -60,6 +60,8 @@ pub(crate) enum ActorCmd {
     Reconnect,
     /// Subscribe to a terminal (a new replay).
     WatchTerminal(TerminalId),
+    /// Subscribe to a workspace that this client made, and load its lists.
+    WatchWorkspace(perry_protocol::Workspace),
     UnwatchTerminal(TerminalId),
     /// Input and resize go to the server at once. They are lost when the connection is down.
     TerminalInput(TerminalId, Vec<u8>),
@@ -247,6 +249,7 @@ async fn run(inner: Arc<Inner>, server: ServerId, mut rx: UnboundedReceiver<Acto
                         Some(
                             ActorCmd::Open(_)
                             | ActorCmd::WatchTerminal(_)
+                            | ActorCmd::WatchWorkspace(_)
                             | ActorCmd::UnwatchTerminal(_)
                             | ActorCmd::TerminalInput(..)
                             | ActorCmd::TerminalResize(..),
@@ -287,6 +290,7 @@ async fn wait(rx: &mut UnboundedReceiver<ActorCmd>, syncs: &mut Syncs, delay: Du
                 Some(
                     ActorCmd::Open(_)
                     | ActorCmd::WatchTerminal(_)
+                    | ActorCmd::WatchWorkspace(_)
                     | ActorCmd::UnwatchTerminal(_)
                     | ActorCmd::TerminalInput(..)
                     | ActorCmd::TerminalResize(..),
@@ -493,7 +497,9 @@ impl Conn<'_> {
     async fn load_entries(&mut self, id: SessionId, baseline: Option<u64>) -> Result<(), Error> {
         let key = self.key(id);
         let response = self.api.entries(id, None).await?;
-        let entries = response.entries;
+        // A side chat is a hidden fork: the entries that came from its parent do not show.
+        let fork = self.inner.session_fork_entry_id(self.server, id);
+        let entries = crate::session::entries_after_fork(response.entries, fork.as_deref());
         let baseline = response.last_seq.or(baseline);
         let running = matches!(
             self.inner.session_status(self.server, id),
@@ -523,6 +529,11 @@ impl Conn<'_> {
                     view.queue = old;
                 }
             }
+        }
+        // The parity state (stats, extension status) does not come from the entries. The events
+        // after the baseline update it.
+        if let Some(old) = self.inner.update_view(key, |v| v.parity.clone()) {
+            view.parity = old;
         }
         view.running = running;
         view.last_seq = sync.buf.last_seq;
@@ -645,6 +656,19 @@ impl Conn<'_> {
                     }
                     Some(ActorCmd::WatchTerminal(id)) => {
                         if let Err(e) = self.watch_terminal(id).await {
+                            return Exit::from_error(e, true);
+                        }
+                    }
+                    Some(ActorCmd::WatchWorkspace(workspace)) => {
+                        // A list that was in flight at the connect can have left the new
+                        // workspace out. Put it back before the loads.
+                        let id = workspace.id;
+                        self.inner.upsert_workspace(self.server, workspace);
+                        let topics = vec![Topic::Workspace(id)];
+                        if let Err(e) = self.tx.send(&ClientMsg::Subscribe { topics }).await {
+                            return Exit::from_error(e, true);
+                        }
+                        if let Err(e) = self.load_workspace(id).await {
                             return Exit::from_error(e, true);
                         }
                     }

@@ -11,6 +11,7 @@ use gpui::{
     Stateful, Window, div, prelude::*, px,
 };
 use perry_client_core::QueuedPrompts;
+use perry_client_core::pi_parity::WidgetPlacement;
 
 /// The size of the round buttons.
 const ROUND: f32 = 32.;
@@ -60,6 +61,7 @@ pub fn send_button(
 ) -> Stateful<Div> {
     let t = theme(cx);
     div()
+        .debug_selector(|| "send".to_owned())
         .id(id)
         .flex()
         .items_center()
@@ -138,8 +140,13 @@ pub fn prompt_card(
         )
 }
 
-/// Small cards for the prompts that pi still holds in its queue.
-pub fn queued_cards(queue: &QueuedPrompts, cx: &App) -> Option<AnyElement> {
+/// Small cards for the prompts that pi still holds in its queue, and a "Clear" button. The
+/// button calls `on_clear`.
+pub fn queued_cards(
+    queue: &QueuedPrompts,
+    on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Option<AnyElement> {
     if queue.is_empty() {
         return None;
     }
@@ -171,22 +178,41 @@ pub fn queued_cards(queue: &QueuedPrompts, cx: &App) -> Option<AnyElement> {
                     .child(text.clone()),
             )
     };
-    let mut col = div().w_full().flex().flex_col().gap_1().pb_2();
+    let mut col = div()
+        .debug_selector(|| "queue-cards".to_owned())
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .pb_2();
     for (i, text) in queue.steering.iter().enumerate() {
         col = col.child(card(i, "steer", text));
     }
     for (i, text) in queue.follow_up.iter().enumerate() {
         col = col.child(card(100 + i, "follow-up", text));
     }
+    col = col.child(
+        div().flex().flex_row().justify_end().child(
+            chip("queue-clear", "Clear", false, cx)
+                .debug_selector(|| "queue-clear".to_owned())
+                .on_click(on_clear),
+        ),
+    );
     Some(col.into_any_element())
 }
 
 impl SessionPane {
+    /// The chip "Context from <side chat>" of a pending merge (WI-065).
+    fn merge_chip_slot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.render_merge_chip(cx)
+    }
+
     /// The box under the transcript. `running` is `true` while the agent works.
     pub(super) fn render_prompt_box(&self, running: bool, cx: &mut Context<Self>) -> AnyElement {
         let behavior = prompt::normalize(self.behavior, running);
-        let empty = !prompt::can_send(self.input.read(cx).text());
-        let mut controls: Vec<AnyElement> = Vec::new();
+        let empty =
+            !(prompt::can_send(self.input.read(cx).text()) || !self.attach.items.is_empty());
+        let mut controls: Vec<AnyElement> = vec![self.attach_button(cx)];
         // The model picker: a chip that opens the panel above the card.
         let session = self.model.read(cx).snapshot.any_session(self.key).cloned();
         let target = session.as_ref().map(|s| (self.key.server, s.workspace_id));
@@ -247,7 +273,17 @@ impl SessionPane {
             )
             .into_any_element()
         };
-        let queued = self.view(cx).and_then(|v| queued_cards(&v.queue, cx));
+        let pane_for_clear = cx.entity();
+        let queued = self.view(cx).and_then(|v| {
+            queued_cards(
+                &v.queue,
+                move |_, window, cx| {
+                    pane_for_clear.update(cx, |this, cx| this.clear_queue(window, cx))
+                },
+                cx,
+            )
+        });
+        // The order from top to bottom. The slots are for other items (see the functions).
         div()
             .flex_none()
             .w_full()
@@ -257,9 +293,17 @@ impl SessionPane {
                 column()
                     .flex()
                     .flex_col()
+                    // The chip "Context from <side chat>" (a pending merge).
+                    .children(self.merge_chip_slot(cx))
                     .children(queued)
+                    .children(self.render_widgets(WidgetPlacement::AboveEditor, cx))
+                    .children(self.render_status_chips(cx))
+                    .children(self.render_command_menu(cx))
                     .when(self.model_panel, |d| d.child(self.picker.clone()))
-                    .child(prompt_card(&self.input, controls, action, cx)),
+                    // The chips of the attached images, above the card.
+                    .children(self.attachment_slot(cx))
+                    .child(prompt_card(&self.input, controls, action, cx))
+                    .children(self.render_widgets(WidgetPlacement::BelowEditor, cx)),
             )
             .into_any_element()
     }

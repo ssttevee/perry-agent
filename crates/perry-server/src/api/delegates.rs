@@ -146,6 +146,7 @@ async fn start_delegate(
                 env: Default::default(),
                 delegate: true,
                 fork_from: None,
+                side_chat_of: None,
             },
         )
         .await?;

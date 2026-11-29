@@ -19,16 +19,23 @@ pub mod commands;
 pub mod daemon;
 pub mod delegates;
 pub mod error;
+pub mod extensions;
+pub mod merge;
 pub mod models;
 pub mod pi;
+pub mod short_pi;
+pub mod side_chat;
+pub mod slash_commands;
+pub mod stats;
 pub mod supervisor;
 pub mod terminal;
 
-pub use backend::{AgentBackend, AgentSession, EnvHook, EventStream, SessionConfig};
+pub use backend::{AgentBackend, AgentSession, ArgsHook, EnvHook, EventStream, SessionConfig};
 pub use buffer::{EventBuffer, SeqEvent};
 pub use daemon::{Daemon, DaemonConfig};
 pub use error::{Error, Gap, Result};
 pub use pi::{PiBackend, PiSession};
 pub use supervisor::{
-    Observer, SESSION_STOPPED_EVENT, SessionStatus, SessionSupervisor, StopReason, SupervisorConfig,
+    Observer, ResponseFuture, SESSION_RELOADED_EVENT, SESSION_STOPPED_EVENT, SessionStatus,
+    SessionSupervisor, StopReason, SupervisorConfig,
 };

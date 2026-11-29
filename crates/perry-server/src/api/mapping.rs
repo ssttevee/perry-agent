@@ -144,6 +144,9 @@ pub fn session(row: &d::Session, worktree_row: Option<&d::Worktree>) -> ApiResul
         last_prompt_at: row.last_prompt_at.clone(),
         last_run_ended_at: row.last_run_ended_at.clone(),
         child_count: u64::try_from(row.child_count).unwrap_or(0),
+        fork_entry_id: row.fork_entry_id.clone(),
+        forked_from: row.forked_from.as_deref().map(id).transpose()?,
+        pending_merge: None,
     })
 }
 

@@ -24,6 +24,9 @@ use crate::error::{Error, Result};
 
 const STDERR_TAIL_LINES: usize = 20;
 
+/// The default wait for the response of a pi command.
+const LONG_COMMAND_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 /// Starts `pi --mode rpc` processes.
 #[derive(Debug, Clone)]
 pub struct PiBackend {
@@ -38,7 +41,7 @@ impl PiBackend {
         Self {
             program: program.into(),
             extra_args: Vec::new(),
-            command_timeout: Duration::from_secs(120),
+            command_timeout: LONG_COMMAND_TIMEOUT,
         }
     }
 
@@ -57,7 +60,8 @@ impl PiBackend {
         self
     }
 
-    /// Set how long `send` waits for a response (default 120 s).
+    /// Set how long `send` waits for a response (default 30 minutes: a compaction or a user
+    /// bash command ends only when its work ends).
     pub fn with_command_timeout(mut self, timeout: Duration) -> Self {
         self.command_timeout = timeout;
         self
@@ -84,6 +88,7 @@ impl PiBackend {
         }
         builder
             .extra_args(self.extra_args.iter().cloned())
+            .extra_args(config.extra_args.iter().cloned())
             .assembled_args()
     }
 }

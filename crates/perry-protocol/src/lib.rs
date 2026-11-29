@@ -10,15 +10,19 @@
 //! Pi events and pi commands are raw [`serde_json::Value`]. This crate does not parse them.
 
 pub mod client_ws;
+pub mod extensions;
 pub mod ids;
 pub mod model;
+pub mod parity;
 pub mod patch;
 pub mod rest;
 pub mod runner;
 pub mod terminal;
 
+pub use extensions::*;
 pub use ids::*;
 pub use model::*;
+pub use parity::*;
 
 /// Version of the REST API and the client WebSocket protocol.
 pub const PROTOCOL_VERSION: u32 = 3;

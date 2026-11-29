@@ -89,12 +89,15 @@ sessions(id, workspace_id, project_id NULL, pi_session_id, pi_session_file, titl
          trigger[manual|schedule|delegate|side_chat], schedule_run_id NULL, created_by, created_at,
          last_activity_at, archived_at, cost_usd, tokens_in, tokens_out,
          activity_rev, last_prompt_at NULL, last_run_ended_at NULL,
-         parent_session_id NULL, delegate_key NULL UNIQUE, rev, child_count)
+         parent_session_id NULL, delegate_key NULL UNIQUE, rev, child_count,
+         forked_from NULL)
          -- project_id is NULL for a chat (a session without a project, section 11).
 session_marks(user_id, session_id, settled_rev NULL, settled_at NULL, unsettled_at NULL,
               seen_rev NULL, version)              -- per user; cascade on delete
 worktrees(id, project_id, path, branch, base_branch, created_at, removed_at, base_commit NULL)
 session_prompts(id, session_id, user_id, kind[prompt|steer|follow_up], text, sent_at)
+session_merges(id, parent_session_id, side_chat_id, text, created_by, created_at,
+               delivered_at NULL)                   -- merge back, section 9.2.3; cascade on delete
 schedules(id, workspace_id, project_id NULL, name, cron, timezone, prompt, model,
           worktree_mode[fresh_worktree|fixed_branch|checkout], branch NULL,
           overlap[skip|queue|parallel], catch_up[skip|run_once], enabled,
@@ -249,7 +252,7 @@ Design iteration 2 adds terminals: shells in the runner container. `docs/design-
 
 ### 9.2.1 Delegates
 
-- The runner starts each pi process with `--extension /opt/perry/pi/delegate/index.ts`. The extension adds the tool `delegate` (only for a session that is not a delegate).
+- The runner starts each pi process with `--extension /opt/perry/pi/perry/index.ts` (the Perry extension, `docker/runner/pi/perry/`). Its part `delegate.ts` adds the tool `delegate` (only for a session that is not a delegate). Its part `side-chat.ts` is for side chats (section 9.2.2).
 - The extension talks to a loopback HTTP API of the runner. Each pi process has its own token. The token and the parent session id are in the environment of the process (`PERRY_SESSION_ID`, `PERRY_DELEGATE_URL`, `PERRY_DELEGATE_TOKEN`, `PERRY_DELEGATE_DEPTH`). The server cannot set these values.
 - The runner sends the runner request `create_delegate` to the server. The server makes the session and starts it with the task as the prompt. A request with the same `delegate_key` returns the same session.
 - The runner follows the first run of each delegate (`agent_start`, `agent_end`, process exit). It keeps the result of the first run. The extension reads it with a long poll.
@@ -265,6 +268,32 @@ Design iteration 2 adds terminals: shells in the runner container. `docs/design-
 - A side chat is a normal session after its start (prompts, abort, model, archive). Its pi process has no `delegate` tool (`delegate` is set, depth 1). It does not change the parent.
 - One lock for each session (`parent_lock`) serializes the create of a side chat or a delegate with the archive of the parent. The create reads the parent again under the lock and fails if it is archived. The archive of a parent marks it, then archives and stops all its children (both kinds), then removes its worktree. An archive, a restore or a delete of a child takes the lock of the parent first and then the lock of the child. The restore of a child needs a parent that is not archived (`409`). The delete of a parent removes all its children in the runner before its rows (and, for a chat, before its directory). A failure of the start or of the first steps before the process runs removes the row. A failure of the first prompt keeps the session and returns `prompt_error`.
 
+- Titles: a new side chat is "Side chat N" (N is the number of side chats of the parent, with the new one). The first accepted prompt sets the title to the first 48 characters of the prompt (white space collapsed). A title that the user changed stays. The server does this under the lock of the side chat.
+- Fork point (WI-063, migration `0010`): `sessions.fork_entry_id` is the id of the last entry of the forked file that came from the parent. Pi keeps the entry ids at a fork (checked with pi 1.7.0). The runner reads the fork point from the new file right after the start (the last entry whose id is in the parent file; without the parent file, the last entry that is not later than the header). It reports it in `session_started` (`fork_entry_id`) and the server stores it once. The server sends it with each later start. A side chat of an empty parent has none, and its cursor starts at the first parent entry.
+- Start data: each start of a side chat (the first fork and each resume) has `side_chat_of {parent_session_id, parent_pi_session_file, fork_entry_id}`. The runner gives the pi process `PERRY_SESSION_KIND=side_chat` and `PERRY_PARENT_SESSION_ID`, and binds its token to that parent. The side chat has no delegate state entry.
+- Context: the extension hook `before_agent_start` (not for a run that an extension message starts) calls `GET /side-chat/context` on the runner loopback and returns the text as the custom message `perry-side-chat-context` (`display: true`, `details.through_entry_id`, `details.parent_session_id`). Pi stores it as a `custom_message` entry after the user message of the turn, and sends it to the LLM as a `user` message after the user text. The first block has the framing, the parent items after the fork point (user, assistant, command and file change lines of 240 characters at most) and a footer, at most 8000 characters. It keeps the newest lines and adds "- Earlier items cut." when lines go. A later turn gets a delta block (at most 4000 characters) only when the parent has new lines since the cursor. The cursor is `details.through_entry_id` of the newest context message that the side chat made itself (entries after the fork point), so a runner restart keeps it. A parent without a session file gives a first block that says so.
+- Read tool: the extension registers `read_main_session {before?, limit?, max_chars_per_item?}` (limits 100 and 20000). It calls `GET /side-chat/parent/entries`. The answer has the parent status (`running` or `idle`, and `live`), the items newest first with a position (the index among all items from the start), and `next_before`. The runner reads the parent from its live process (`get_entries`), else from the parent file. The parent is the one that the server named at the start: the tool has no parent id.
+- Lock order: the parent lock first, then the side chat lock (`api/side_chats.rs`). The start (the new row), a prompt, a model change and a read of a side chat take both locks and read the row again. An archive, a restore and a delete of a child do the same. The archive of the parent takes its own lock and then the lock of each child. No code takes the lock of a side chat and then the lock of its parent. The prompt of a main session takes its own lock (WI-066, section 9.2.3). The fork point comes from the forked file, so a parent that changes during the fork does not make it wrong.
+
+### 9.2.3 Merge back
+
+A side chat can add what it said to the next prompt of its parent (WI-066, migration `0011`, design-v4 section 5.3).
+
+- `POST /sessions/{side}/merge-back` (`UseSessions` right) answers with the parent, which has `pending_merge {side_chat_id, title, created_at}`. `DELETE /sessions/{parent}/pending-merge` cancels it and answers with the parent (404 when nothing is pending). Both send `session_updated` for the parent, and the change raises `rev` of the parent.
+- The merge takes the parent lock and then the lock of the side chat, and reads both rows again. It answers 409 when:
+  - the session is not a side chat, or the side chat or the parent is archived;
+  - the side chat is not idle or has no finished turn ("Complete a turn in this side chat before you merge it back.");
+  - the parent is not idle, or pi says that it streams or has queued messages (`get_state`: `isStreaming`, `pendingMessageCount`). A state that pi does not give is also a refusal ("Finish or stop the work of the main session and clear its queue before you merge back.");
+  - another side chat has a pending merge for the parent ("The main session already has pending context from another side chat. Send a message there first."). A merge from the same side chat replaces its old one (a new merge id);
+  - the side chat has nothing after the fork point, or the fork point is not in its transcript.
+- The server builds the text at merge time from the side chat entries after `fork_entry_id`: the header `Context from side chat "<title>":`, then the user and assistant messages in full and one line for each tool call. The cap is 64000 characters. It keeps the newest items and adds "Earlier items cut." when items go.
+- Delivery: the next normal prompt of the parent carries the pending text in the key `perry_merge_back` (`{merge_id, side_chat_id, text}`) of the `prompt` command. The runner removes the key, keeps the context for the session (`merge.rs`) and gives it to the extension on `GET /context/pending`. A read does not clear it. The slot ends at the `agent_end` (not with `willRetry`) that follows the `agent_start` of the prompt, when pi refuses the prompt, and when the process stops.
+- The extension part `merge.ts` (main sessions only) returns the custom message `perry-merge-back` (`display: true`, `details.merge_id`, `details.side_chat_id`) from `before_agent_start`. It sends one message for each merge id and forgets the id at `agent_settled`. Checked with pi 1.7.0: the message is stored as a `custom_message` entry after the user message, the event `message_end` has `message.role` `custom` with `customType` and `details`, and the LLM gets it as a `user` message.
+- The server marks the merge delivered (`delivered_at`) when it sees the `message_end` event of the parent with the custom type and the merge id. The mark is one conditional update, so a repeated event, a late event of a replaced merge and an event of another session do nothing. A client that reads the entries of the parent also marks a merge whose message the entries have (the event is lost in a restart).
+- Prompt rules while a merge is pending: only a normal prompt on an idle parent goes (steer and follow-up get 409 "Send a normal prompt to apply the pending context."; a busy parent gets 409). Before the send the server reads the parent transcript and looks for the merge id. A merge that the transcript has is marked delivered and not sent again. If the transcript cannot be read, the prompt fails and nothing is sent.
+- A failed delivery (the hook does not run, or the message does not show) leaves the merge pending. The prompt itself runs. The next prompt sends the merge again.
+- Locks: a prompt of a main session takes its own lock before it looks for a pending merge and holds it until pi accepts the prompt (not until the turn ends). A cancel takes the parent lock. The archive of a side chat or of a parent deletes its pending merges. The delete of a session removes its merge rows (a cascade).
+
 ### 9.3 Prompts from many users
 
 - Only the runner writes to the stdin of a pi process.
@@ -277,8 +306,40 @@ Design iteration 2 adds terminals: shells in the runner container. `docs/design-
 - The runner forwards the request to the server. The server sends it to all clients that show the session. It sets the session status to `waiting_ui`.
 - The first `extension_ui_response` from an `editor` wins. The runner sends it to pi.
 - A request with a `timeout` resolves in pi itself.
-- Fire-and-forget methods (`notify`, `setStatus`, `setWidget`, `setTitle`) go to clients as events.
+- Fire-and-forget methods (`notify`, `setStatus`, `setWidget`, `setTitle`, `set_editor_text`) go to clients as session events (`extension_ui_request` with the same fields). Only the four dialog methods also make a `ui_request` message.
 - When a client subscribes to a session, the server sends the UI requests that still wait for an answer.
+
+### 9.5 Pi parity (design-v4 section 7.1)
+
+- Short pi process: `perry-runner::short_pi::with_session` starts `pi --mode rpc --no-session` in a cwd, runs one operation and stops the process. `models` and `commands` use it. `TtlCache` keeps the answers for 60 s for each cwd; `write_layers` and `sync_config` clear the caches.
+- Runner requests (additive): `commands {cwd}` → `commands_result`; `read_export {session_id}` → `export_result {html}`; `reload_session {session_id}` → `ack` (error code `busy`). An old runner answers `unsupported`; the server maps it to 501 `runner_outdated`.
+- Events that the runner adds to the stream: `stats` (after each `agent_settled`, from `get_session_stats`; fields of `SessionStats`, `context_percent` is missing when pi gives null) and `perry_session_reloaded` (after a reload). All pi events (`compaction_*`, `auto_retry_*`, `bash_execution_update`, `extension_error`, `session_info_changed`, the fire-and-forget `extension_ui_request`) already pass through as raw events.
+- Slow pi commands (`compact`, `bash`) run beside the session worker, so `abort` and `abort_bash` of the same session are not blocked. They count as in flight until they end. The pi command timeout is 30 minutes.
+- The export file is read only without symbolic links in its path (`not_found` otherwise).
+- The server never sends `set_steering_mode`, `set_follow_up_mode`, `set_auto_compaction` or `set_auto_retry` (pi writes `settings.json` for them).
+- Client core: `Message::{Custom, CompactionSummary, BranchSummary}` (plus the existing `Bash`) and `SessionView::parity` (`ParityView`: stats, compacting, retry, live bash, extension statuses and widgets, notices, editor request, errors, session name). `ClientStore` has `commands`, `compact`, `refresh_stats`, `run_bash`, `abort_bash`, `clear_queue`, `abort_retry`, `export_session`, `download_export` and `reload_session`.
+
+### 9.6 Extensions and dynamic options (design-v4 section 6)
+
+- pi has no schema for the options of an extension. Perry uses two sources: the flags that the extensions register, and the `perry.settings` convention in the `package.json` of an extension. Authors: see `docs/extensions.md`.
+- Discovery: the runner request `extensions {cwd}` → `extensions_result {info}`. The runner runs `docker/runner/pi/introspect/introspect.mjs` with Node (`/opt/perry/pi/introspect/introspect.mjs` in the image). The script loads the pi SDK from the installed package and calls `DefaultResourceLoader.reload()` and `getExtensions()` with the same `cwd`, agent dir and layers as a session. Project trust is on, as Perry forces `defaultProjectTrust: "always"`. `PI_OFFLINE=1` is set, so discovery never installs a package: a missing package shows as not installed. Discovery runs extension code. The runner limits it: 20 s, a 384 MiB heap, 4 MiB of output, and it ends the whole process group.
+- The answer (`ExtensionsInfo`) has for each extension: path, source, scope, `bundled`, flags (name, `boolean` or `string`, default, description), commands, tools and the optional `settings {key, schema}`. It also has the configured packages (`installed`, `version`), and the load errors and warnings. The runner drops flag names that are not `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` or that are options of pi (`--model`, `--offline`, ...), and a settings key that is a key of the pi settings schema or `perryExtensionFlags`. The script reads the schema file with real paths and refuses a path that leaves the package.
+- The runner caches the answer for 60 s for each `cwd`. `write_layers` and `sync_config` clear the cache.
+- Flag values: the layer `settings.json` key `perryExtensionFlags` (`{"<flag>": true | false | "<text>"}`). The merge is the normal deep merge, so the workspace wins by flag name, and a workspace `false` wins over a global `true`. pi ignores the key.
+- Flags at a pi start: the supervisor asks an `ArgsHook` at each process start (start, idle restart, reload). With no flag value, the hook runs no discovery. Else it uses the discovery cache, and it checks that no layer write happened during the run (the cache generation). It passes only a flag that an extension registers with the same type: a boolean `true` gives `--name`, a text gives one argument `--name=value` (so `-x` and `@y` stay values), anything else gives nothing. If discovery fails, pi starts with no extension flag, and the session gets a `notify` warning event. Reason: an unknown flag makes pi exit with code 1.
+- REST: `GET /workspaces/{ws}/extensions?project=` (`View`) and `GET /extensions?workspace=` (instance admins; discovery needs a runner, so the Instance page names a workspace). A failed discovery is a 200 answer with the text in `errors`. An old runner gives 501 `runner_outdated`. The server removes `user:password@` from package sources, because a viewer can read the answer. The answer has no setting value and no flag value: clients read and write them with the config file API.
+- UI: the "Extensions" pages in the workspace group and in the Instance group. They list the packages of the layer (add, remove, installed state), then one card for each extension with flag controls and the settings form (the `SchemaForm` widget), and one Save with `If-Match`. A user who cannot change the config files sees the extensions only. Changes apply to new sessions.
+- Checked with pi 1.7.0: the SDK path works offline in about 1.5 s, an unknown settings key reaches `pi.getSettings()`, and `--unknown-flag` makes pi stop with `Unknown option`.
+
+### 9.7 Fork from a message (design-v4 section 7.4)
+
+- A user can start a new top-level session from a user message of a session: "Fork from here" (the prompt box of the new session is empty) and "Edit and resend" (the text of the message is in the prompt box). `POST /sessions/{s}/fork {entry_id}` answers the new `Session` and the `text` of the message. The server does not store the text.
+- Pi facts (pi 1.7.0, checked with an offline pi and a mock model): `fork {entryId}` accepts only the id of a user message on the active branch (`get_fork_messages` lists them) and answers `{text, cancelled}`. An extension can cancel (`cancelled: true`, no text). Any other entry gives `success: false` with `Invalid entry ID for forking`. The answer has no file path: the runner reads the new `sessionFile` and `sessionId` with `get_state`. `fork` makes a new session in the same process. The new file has the entries before the chosen message, with the same entry ids. Pi makes a new session id, so the Perry session id is not the pi session id of a fork. A fork from the first message has no file until the first assistant message.
+- Runner: the request `fork_session {session_id, cwd, parent_pi_session_file, entry_id, model, env}` → `session_forked {pi_session_id, pi_session_file, epoch, last_seq, text}`. The runner checks that the parent file is in the session directory and exists. It starts pi with `--session <parent file>` (not `--fork`: that start would make a full copy of the parent that nobody uses), sends `fork`, and keeps the same process as the process of the new session. The parent file does not change. The error codes are `fork_cancelled`, `invalid_input` (pi refused the entry), `not_found` (no parent file) and `unsupported` (an old runner). After an error no process and no session entry stay, and a file that pi made is removed.
+- Places: a worktree session gets a new worktree and branch. The runner git op `worktree_fork {repo_path, worktree_path, branch, from_worktree_path}` makes them at the commit of HEAD in the old worktree. Uncommitted changes do not go with it, and the UI says so. The new worktree row has the base branch of the old one and the new commit as `base_commit`. A chat gets a new chat directory. A checkout session shares the project checkout, like each other checkout session.
+- Server (`api/fork.rs`): the source lock first, then the lock of the new row (the lock order of section 9.2.2). The source is read again under the lock: it must not be archived or a child (409) and must have a pi file. The new session is top-level (no `parent_session_id`, no change of a child count). It has the project and the model of the source, the title "Fork of <title>" (a repeat gets " (2)", " (3)", ... so that the titles in the workspace differ), and `forked_from` (migration `0012`, no foreign key). If the runner fork fails, the server removes the pi process, the row, the new worktree or the new chat directory. It never touches the source. A lost HTTP answer loses the text, and the user can fork again (the call is not idempotent).
+- Client core: `Message::User.entry_id` is the pi entry id of a user message on the active branch (the last entry and its `parentId` chain). A message that came from a live event has none. `SessionView::adopt_entry_ids` and `ClientStore::refresh_entry_ids` read the entries when the agent is idle and give the ids to those messages. `ClientStore::fork_session` makes the call and adds the new session to the store.
+- UI: the hover row of a user message with an entry id has "Fork from here" and "Edit and resend". The pane emits `PaneEvent::Fork`; the shell calls the server, opens the new session and, for "Edit and resend", calls `restore_prompt`. A failure shows in the notice bar. Child panes, read-only panes, archived sessions and viewers (`my_role` is viewer) have no actions. A touch screen has no hover: a click or tap on a user or assistant message pins its action row (`SessionPane::active_row`); a tap on another message moves it, a tap on empty space in the transcript hides it.
 
 ## 10. Config layers
 
@@ -293,6 +354,7 @@ Pi has two layers: the agent dir and the project `.pi/` directory. Perry adds a 
 `perry-layers` builds the generated agent dir:
 
 - `settings.json`: the workspace settings merged over the global settings (deep merge for objects, workspace value wins for scalars). The resource arrays (`extensions`, `skills`, `prompts`, `themes`, `packages`) contain the absolute paths of both layers. It also sets `defaultProjectTrust: "always"`.
+- `mcp.json`: the global and workspace files joined by server name under `mcpServers`. A workspace server replaces a global server with the same name (the whole entry). Other top-level keys: the workspace value wins. The file is written only when a layer has an `mcp.json`. Both layers must hold a JSON object, and `mcpServers` must be an object (a bad file gives 400 on `PUT`).
 - `AGENTS.md`: the global context file.
 - `models.json`, `SYSTEM.md`, `APPEND_SYSTEM.md`: the workspace file if it exists, else the global file.
 - `auth.json`: generated from the workspace secrets and the global secrets. The runner keeps a list of the providers that Perry owns. Entries that Perry does not own (for example OAuth logins) stay.
@@ -303,6 +365,15 @@ Secret names (WI-018):
 - `provider.<name>`: an API key. It goes into `auth.json`.
 - `git.<host>`: a git credential (`user:password` or a token). The runner writes it to a credential file (mode 0600). Its own git operations and the git of pi sessions use it, through `GIT_CONFIG_*` variables that name the file (the variables hold no secret).
 - `perry.*`: reserved for Perry (for example `perry.runner_token`). The API hides these names and rejects writes.
+
+Pi settings endpoints (WI-057). The writes stay on the config file API.
+
+- The runner request `pi_schemas` reads `schemas/settings.schema.json` and `schemas/models.schema.json` from the pi package (found from `pi_bin`), and the version from `package.json`. It starts no pi process. An old runner answers `unsupported`, and the server answers 501.
+- `GET /workspaces/{ws}/pi/settings-schema` (`View`) gives the schema and a Perry note for each top-level key (`hidden`, `forced`, `group`, `warning`). The table is in `perry-server` `api/pi_settings.rs`. The server keeps the schema for each runner image for one hour.
+- `GET /workspaces/{ws}/pi/settings` needs the config edit right. It gives the global value, the workspace value and the merged value for each key. Global values show only for keys that the schema knows. Merged values come from the same merge as the generated `settings.json`. A value whose key name contains `key`, `token`, `secret`, `password` or `auth` shows as `"<redacted>"` (exceptions: `reserveTokens` and `keepRecentTokens`). The global `mcp.json` never shows.
+- `GET /pi/settings` (instance admins) gives the global `settings.json` object without redaction.
+- Write format: the full `settings.json` as plain JSON, two-space indents, sorted top-level keys, a final newline, all unknown keys kept. Use `If-Match`.
+- The server never sends the pi RPC commands `set_steering_mode`, `set_follow_up_mode`, `set_auto_compaction` and `set_auto_retry`. They write `/ws/.agent/settings.json`, which Perry generates. A test checks the server source.
 
 A config or secret write returns the header `x-perry-sync: ok` or `pending`. `pending` means that the push to the runner failed; the next runner connect pushes again.
 
@@ -420,6 +491,13 @@ GET|POST          /workspaces/{ws}/projects
 GET|PATCH|DELETE  /projects/{p}
 GET               /workspaces/{ws}/session-marks {items: [SessionMarks]} of the caller
 GET               /workspaces/{ws}/models        {items: [ModelInfo], default?}; View; 502 for a pi failure
+GET               /workspaces/{ws}/commands?project=  {items: [{name, description?, source: extension|prompt|skill|builtin}]}; View.
+                                                 Short pi process, cached 60 s for each cwd; `project` makes the cwd the project path.
+GET               /workspaces/{ws}/extensions?project=  {extensions, packages, errors, warnings}; View; failed discovery is 200 with `errors`; 501 for an old runner
+GET               /extensions?workspace=         the same for the runner of a workspace; instance admins
+GET               /workspaces/{ws}/pi/settings-schema  {pi_version, schema, perry: {key: {hidden, forced?, group, warning?}}}; View; 501 for an old runner
+GET               /workspaces/{ws}/pi/settings   {values: {key: {global?, workspace?, merged?}}}; config edit right; redacted
+GET               /pi/settings                   {settings: {…}} global layer; instance admins; not redacted
 PUT               /sessions/{s}/marks            {settled?, seen?} → SessionMarks; View right
 POST  /projects/{p}/initial-commit     (editor or owner) -> {created}
 
@@ -432,11 +510,28 @@ GET   /sessions/{s}/delegates          the delegate sessions of a session, oldes
 GET   /sessions/{s}/children?archived= the delegates and side chats of a session, newest first; View right
 POST  /sessions/{s}/side-chats         {prompt?, client_request_id?} → Session + prompt_error? (201; 200 for a repeat); UseSessions right.
                                        409 if the parent is archived or is a child itself; 409 for a client_request_id of another session.
+POST  /sessions/{s}/fork               {entry_id} → Session + text (201); UseSessions right. A new top-level session from a user message (section 9.7).
+                                       409 if s is archived, a child, or has no pi file yet; 409 fork_cancelled (an extension cancelled);
+                                       409 invalid_entry (pi does not accept the entry); 501 runner_outdated.
+POST  /sessions/{s}/merge-back         {} → the parent Session with pending_merge (s is a side chat); UseSessions right; 409 rules in section 9.2.3.
+DELETE /sessions/{s}/pending-merge     cancel the pending merge of the main session s → the parent Session; 404 when none.
 GET   /sessions/{s}/entries?since=     {entries, cursor, epoch?, last_seq?, queue?: {steering, follow_up}}
 POST  /sessions/{s}/prompt             {text, behavior: prompt|steer|follow_up, images?}
 POST  /sessions/{s}/abort
 POST  /sessions/{s}/model              {provider, model_id, thinking?}
 POST  /sessions/{s}/ui-response        {request_id, value|confirmed|cancelled}
+POST  /sessions/{s}/compact            {instructions?} → {summary, tokens_before?}; UseSessions. Events: compaction_start, compaction_end.
+GET   /sessions/{s}/stats              {stats?: SessionStats}; View. The server keeps the last `stats` event in memory.
+POST  /sessions/{s}/bash               {command, exclude_from_context?} → {output, exit_code?, cancelled, truncated}; UseSessions.
+                                       Waits until the command ends. Live output: `bash_execution_update` events.
+POST  /sessions/{s}/bash/abort         UseSessions. No process: nothing to do (200).
+POST  /sessions/{s}/queue/clear        → {steering: [..], follow_up: [..]}; UseSessions. The texts go back to the prompt box.
+POST  /sessions/{s}/retry/abort        UseSessions
+POST  /sessions/{s}/export             → {path}; UseSessions. pi writes `/ws/.perry/exports/<session>.html`.
+GET   /sessions/{s}/export.html        the file as an attachment (View); 404 until an export exists; 413 over 8 MiB
+POST  /sessions/{s}/reload             restart the idle pi process on the same file; UseSessions. 409 `busy` while the agent
+                                       runs, compacts, runs a command or waits for a dialog answer.
+                                       An old runner gives 501 `runner_outdated` for all the endpoints of this block.
 GET   /sessions/{s}/files?path=        {items: [{name, kind, size}], truncated}   (View)
 GET   /sessions/{s}/files/content?path=  {path, size, binary, too_large, text}    (View)
 GET   /sessions/{s}/changes            {items: [{path, status, old_path?, additions?, deletions?, binary}]}   (View)
@@ -480,7 +575,7 @@ Runner protocol (server to runner WebSocket, JSON):
 - `git` has the ops `clone`, `init`, `worktree_add` (the result has `base_commit`), `worktree_restore` (the result has `restored_from`), `worktree_remove`, `status`, `initial_commit` and `checkout` (the result has `commit`). Rejection codes that the server maps to 409: `base_not_commit`, `worktree_path_exists`, `base_missing`, `branch_missing`, `dirty_tree`, `branch_in_use`.
 - `fs` has the ops `list`, `read`, `changes` and `diff`. Paths are relative to the session `cwd`. The details are in `docs/design-v2.md` section 8.2.
 - A runner request (`request`) has a runner-made `rid` with the prefix `r-`. The server answers with `response {rid, result}` (server to runner). The only body today is `create_delegate`. The server handles each runner request in its own task. The runner waits 30 s, and an open request fails with `disconnected` when the connection ends.
-- `start_session` has the flag `delegate` for a delegate session or a side chat (the process has no `delegate` tool). It has `fork_from` for the first start of a side chat (section 9.2.2).
+- `start_session` has the flag `delegate` for a delegate session or a side chat (the process has no `delegate` tool). It has `fork_from` for the first start of a side chat (section 9.2.2) and `side_chat_of` for each start of a side chat. `session_started` has `fork_entry_id` for a side chat that the runner forked in this start.
 - Each request has an `id`. Each response echoes it.
 - `session_started`, `session_state`, `resync`, `resync_result` and `rpc_result` also carry the `epoch`.
 

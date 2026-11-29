@@ -116,6 +116,24 @@ pub async fn run(git: &Git, op: GitOp) -> Result<GitResult, OpError> {
                 base_commit: Some(base_commit),
             })
         }
+        GitOp::WorktreeFork {
+            repo_path,
+            worktree_path,
+            branch,
+            from_worktree_path,
+        } => {
+            let repo = absolute(&repo_path, "repo_path")?;
+            let wt = absolute(&worktree_path, "worktree_path")?;
+            let from = absolute(&from_worktree_path, "from_worktree_path")?;
+            tracing::info!(path = %wt.display(), "git worktree fork");
+            let base_commit = git
+                .fork_worktree(&repo, &wt, &branch, &from)
+                .await
+                .map_err(git_error)?;
+            Ok(GitResult::WorktreeAdd {
+                base_commit: Some(base_commit),
+            })
+        }
         GitOp::WorktreeRestore {
             repo_path,
             worktree_path,

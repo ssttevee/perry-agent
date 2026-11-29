@@ -90,6 +90,8 @@ struct FakeState {
     created: Vec<(String, CreateSessionRequest)>,
     chats: Vec<(String, CreateChatRequest)>,
     side_chats: Vec<(String, CreateSideChatRequest)>,
+    /// The forks made through `POST /sessions/{s}/fork`: the source and the entry id.
+    forks: Vec<(String, String)>,
     aborts: Vec<String>,
     models: Vec<(String, SetModelRequest)>,
     updates: Vec<(String, UpdateSessionRequest)>,
@@ -178,7 +180,8 @@ impl Fake {
                     axum::Json(json!({"service": "perry", "version": "0.1.0", "protocol": 3}))
                 }),
             )
-            .route("/api/v1/workspaces", get(workspaces))
+            .route("/api/v1/workspaces", get(workspaces).post(create_workspace))
+            .route("/api/v1/workspaces/{ws}", patch(update_workspace))
             .route("/api/v1/workspaces/{ws}/projects", get(projects))
             .route(
                 "/api/v1/workspaces/{ws}/sessions",
@@ -189,6 +192,12 @@ impl Fake {
             .route("/api/v1/sessions/{s}/delegates", get(delegates))
             .route("/api/v1/sessions/{s}/children", get(children))
             .route("/api/v1/sessions/{s}/side-chats", post(create_side_chat))
+            .route("/api/v1/sessions/{s}/fork", post(fork_session))
+            .route("/api/v1/sessions/{s}/merge-back", post(merge_back))
+            .route(
+                "/api/v1/sessions/{s}/pending-merge",
+                axum::routing::delete(cancel_merge),
+            )
             .route("/api/v1/projects/{p}/sessions", post(create_session))
             .route(
                 "/api/v1/projects/{p}/initial-commit",
@@ -422,6 +431,11 @@ impl Fake {
         self.with(|s| s.side_chats.clone())
     }
 
+    /// The forks made through `POST /sessions/{s}/fork`: the source session and the entry id.
+    pub fn forks(&self) -> Vec<(String, String)> {
+        self.with(|s| s.forks.clone())
+    }
+
     /// The chats made through `POST /workspaces/{ws}/sessions`, with the workspace.
     pub fn chats(&self) -> Vec<(String, CreateChatRequest)> {
         self.with(|s| s.chats.clone())
@@ -431,6 +445,48 @@ impl Fake {
 async fn workspaces(State(sh): St, h: HeaderMap) -> Response {
     auth!(sh, h);
     list(sh.state.lock().unwrap().workspaces.clone())
+}
+
+/// `POST /workspaces`: the new workspace gets the ID `id(100 + count)` and the user as owner.
+async fn create_workspace(
+    State(sh): St,
+    h: HeaderMap,
+    axum::Json(req): axum::Json<perry_protocol::rest::CreateWorkspaceRequest>,
+) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let n = 100 + st.workspaces.len() as u64;
+    let mut ws = workspace_json(n, &req.name);
+    ws["slug"] = Value::String(req.slug);
+    st.workspaces.push(ws.clone());
+    (StatusCode::CREATED, axum::Json(ws)).into_response()
+}
+
+/// `PATCH /workspaces/{ws}`: name and archive only.
+async fn update_workspace(
+    State(sh): St,
+    h: HeaderMap,
+    Path(ws): Path<String>,
+    axum::Json(req): axum::Json<perry_protocol::rest::UpdateWorkspaceRequest>,
+) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let Some(item) = st.workspaces.iter_mut().find(|x| x["id"] == ws.as_str()) else {
+        return (
+            StatusCode::NOT_FOUND,
+            r#"{"code":"not_found","message":"no"}"#,
+        )
+            .into_response();
+    };
+    if let Some(name) = req.name {
+        item["name"] = Value::String(name);
+    }
+    match req.archived {
+        Some(true) => item["archived_at"] = json!("2026-07-01T00:00:00Z"),
+        Some(false) => item["archived_at"] = Value::Null,
+        None => {}
+    }
+    axum::Json(item.clone()).into_response()
 }
 
 async fn projects(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Response {
@@ -517,6 +573,78 @@ async fn create_side_chat(
     st.side_chats.push((s, req));
     st.sessions.push(session.clone());
     (StatusCode::CREATED, axum::Json(session)).into_response()
+}
+
+/// A fork from a message: a new top-level session with `forked_from`. The text is "text of
+/// <entry id>"; the entry id `bad` is refused with the code `fork_cancelled`.
+async fn fork_session(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    axum::Json(req): axum::Json<perry_protocol::ForkSessionRequest>,
+) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let Some(source) = st.sessions.iter().find(|x| x["id"] == s.as_str()).cloned() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if req.entry_id == "bad" {
+        return (
+            StatusCode::CONFLICT,
+            axum::Json(
+                json!({"code": "fork_cancelled", "message": "an extension cancelled the fork"}),
+            ),
+        )
+            .into_response();
+    }
+    let n = 8000 + st.forks.len() as u64;
+    let mut session = session_json(n, 0, 0, "idle", "2026-06-01T00:00:00Z");
+    session["workspace_id"] = source["workspace_id"].clone();
+    session["project_id"] = source["project_id"].clone();
+    session["forked_from"] = json!(s);
+    session["text"] = json!(format!("text of {}", req.entry_id));
+    st.forks.push((s, req.entry_id));
+    st.sessions.push({
+        let mut row = session.clone();
+        row.as_object_mut().unwrap().remove("text");
+        row
+    });
+    (StatusCode::CREATED, axum::Json(session)).into_response()
+}
+
+/// The side chat merges back: its parent gets a `pending_merge` and a higher rev.
+async fn merge_back(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let Some(parent_id) = st
+        .sessions
+        .iter()
+        .find(|x| x["id"] == s.as_str())
+        .map(|x| x["parent_session_id"].clone())
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(parent) = st.sessions.iter_mut().find(|x| x["id"] == parent_id) else {
+        return StatusCode::CONFLICT.into_response();
+    };
+    parent["pending_merge"] =
+        json!({"side_chat_id": s, "title": "Side chat 1", "created_at": "2026-06-01T00:00:00Z"});
+    parent["rev"] = json!(parent["rev"].as_u64().unwrap_or(0) + 1);
+    axum::Json(parent.clone()).into_response()
+}
+
+async fn cancel_merge(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let Some(parent) = st.sessions.iter_mut().find(|x| x["id"] == s.as_str()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if parent["pending_merge"].is_null() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    parent.as_object_mut().unwrap().remove("pending_merge");
+    parent["rev"] = json!(parent["rev"].as_u64().unwrap_or(0) + 1);
+    axum::Json(parent.clone()).into_response()
 }
 
 async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Response {

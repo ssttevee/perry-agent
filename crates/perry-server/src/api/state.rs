@@ -86,10 +86,14 @@ pub struct StateInner {
     pub hub: Hub,
     /// The open terminals (design-v2 section 8.3).
     pub terminals: super::terminals::Registry,
+    /// The pi settings schemas of the runner images (WI-057).
+    pub pi_schemas: super::pi_settings::SchemaCache,
     /// The workspace root inside the runner, without a trailing `/`.
     pub ws_root: String,
     /// One lock for each parent session. `create_delegate` and the archive take it.
     parent_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The last stats of each session (design-v4 section 7.1).
+    pub(crate) parity: super::pi_parity::ParityState,
 }
 
 /// The state that all handlers share. Cloning is cheap.
@@ -122,9 +126,11 @@ impl AppState {
             db,
             runner,
             hooks,
+            pi_schemas: Default::default(),
             ws_root: config.ws_root.trim_end_matches('/').to_owned(),
             terminals: Default::default(),
             parent_locks: Default::default(),
+            parity: Default::default(),
             hub: Hub::new(HubLimits {
                 queue: config.ws_queue.max(1),
                 resync_buffer: config.ws_resync_buffer.max(1),
@@ -294,7 +300,12 @@ impl AppState {
             Some(id) => self.db.get_worktree(id).await?,
             None => None,
         };
-        mapping::session(row, worktree.as_ref())
+        let mut view = mapping::session(row, worktree.as_ref())?;
+        // A parent can have a pending merge (WI-066). A child never has one.
+        if !row.is_child() {
+            view.pending_merge = super::merge_back::pending_merge_view(self, &row.id).await?;
+        }
+        Ok(view)
     }
 
     /// Send `session_updated` to the subscribers of the session and of its workspace.
@@ -365,6 +376,9 @@ impl AppState {
                 event,
             } => {
                 let run_ended = event.get("type").and_then(|v| v.as_str()) == Some("agent_end");
+                self.parity.observe(session_id, &event);
+                // A merge back message of the session means the merge is delivered (WI-066).
+                let delivered = super::merge_back::delivered_merge_id(&event);
                 self.hub.publish(
                     workspace_id,
                     &[Topic::Session(session_id)],
@@ -375,6 +389,15 @@ impl AppState {
                         event,
                     },
                 );
+                if let Some(merge_id) = delivered
+                    && self
+                        .runner_session(workspace_id, session_id)
+                        .await
+                        .is_some()
+                {
+                    super::merge_back::mark_delivered(self, &session_id.to_string(), &merge_id)
+                        .await;
+                }
                 if run_ended
                     && self
                         .runner_session(workspace_id, session_id)

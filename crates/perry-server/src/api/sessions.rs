@@ -87,7 +87,7 @@ pub(super) fn check_rpc(response: Value) -> ApiResult<Value> {
 }
 
 /// Make a short name that is safe in a branch and in a path.
-fn new_slug() -> String {
+pub(super) fn new_slug() -> String {
     let id = db::new_id().replace('-', "");
     format!("s-{}", &id[id.len() - 8..])
 }
@@ -443,6 +443,7 @@ pub(crate) async fn create_session_core(
                 env: Default::default(),
                 delegate: false,
                 fork_from: None,
+                side_chat_of: None,
             },
         )
         .await;
@@ -495,7 +496,7 @@ struct ChatParams<'a> {
 }
 
 /// The directory of a chat: `<ws_root>/chats/<slug>`.
-fn chat_dir_path(st: &AppState, slug: &str) -> String {
+pub(super) fn chat_dir_path(st: &AppState, slug: &str) -> String {
     format!("{}/chats/{slug}", st.ws_root)
 }
 
@@ -569,6 +570,7 @@ async fn create_chat_core(st: &AppState, params: ChatParams<'_>) -> ApiResult<db
                 env: Default::default(),
                 delegate: false,
                 fork_from: None,
+                side_chat_of: None,
             },
         )
         .await;
@@ -608,7 +610,7 @@ async fn create_chat_core(st: &AppState, params: ChatParams<'_>) -> ApiResult<db
     }
 }
 
-async fn remove_worktree_best_effort(
+pub(super) async fn remove_worktree_best_effort(
     st: &AppState,
     ws: WorkspaceId,
     project: &db::Project,
@@ -627,7 +629,7 @@ async fn remove_worktree_best_effort(
     }
 }
 
-async fn undo_worktree(
+pub(super) async fn undo_worktree(
     st: &AppState,
     ws: WorkspaceId,
     project: &db::Project,
@@ -658,9 +660,15 @@ pub(super) async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResul
                 env: Default::default(),
                 delegate: row.is_child(),
                 fork_from: side_chat_fork_source(st, row).await?,
+                side_chat_of: super::side_chats::side_chat_of(st, row).await?,
             },
         )
         .await?;
+    // The runner reports the fork point only when it knows no stored one.
+    let fork_entry_id = match (&row.fork_entry_id, started.fork_entry_id) {
+        (None, Some(id)) => Some(Some(id)),
+        _ => None,
+    };
     Ok(st
         .db
         .update_session(
@@ -669,6 +677,7 @@ pub(super) async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResul
                 pi_session_id: Some(started.pi_session_id),
                 pi_session_file: Some(started.pi_session_file),
                 status: Some(SessionStatus::Idle),
+                fork_entry_id,
                 ..Default::default()
             },
         )
@@ -704,6 +713,20 @@ pub(crate) async fn send_prompt(
     behavior: p::PromptBehavior,
     images: &[ImageInput],
 ) -> ApiResult<()> {
+    send_prompt_with(st, user_id, row, text, behavior, images, None).await
+}
+
+/// [`send_prompt`] with the pending merge back of the session (WI-066). The runner takes the
+/// context out of the command and keeps it until the prompt ends.
+pub(crate) async fn send_prompt_with(
+    st: &AppState,
+    user_id: &str,
+    row: &db::Session,
+    text: &str,
+    behavior: p::PromptBehavior,
+    images: &[ImageInput],
+    merge: Option<&perry_protocol::runner::MergeBackContext>,
+) -> ApiResult<()> {
     let row = ensure_started(st, row).await?;
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
     let sid: SessionId = mapping::id(&row.id)?;
@@ -719,6 +742,9 @@ pub(crate) async fn send_prompt(
             .map(|i| json!({"type": "image", "data": i.data, "mimeType": i.mime_type}))
             .collect();
     }
+    if let Some(merge) = merge {
+        command[perry_protocol::runner::MERGE_BACK_COMMAND_KEY] = json!(merge);
+    }
     check_rpc(st.runner.rpc(ws, sid, command).await?)?;
     // Pi has the prompt. Do not fail the request if the audit row fails: a retry would send
     // the prompt twice.
@@ -729,6 +755,10 @@ pub(crate) async fn send_prompt(
         .await
     {
         tracing::error!(%err, session = %row.id, "cannot record a prompt that pi accepted");
+    }
+    // A side chat is named after its first prompt (design-v4 section 5.4).
+    if let Err(err) = super::side_chats::title_from_first_prompt(st, &row, text).await {
+        tracing::warn!(%err.message, session = %row.id, "cannot set the title of a side chat");
     }
     Ok(())
 }
@@ -748,13 +778,37 @@ pub async fn prompt(
     if req.text.trim().is_empty() && req.images.is_empty() {
         return Err(ApiErr::bad_request("text must not be empty"));
     }
-    send_prompt(
+    // A side chat: the parent lock, then the side chat lock (design-v4 section 5.0).
+    let (_side_chat_locks, row) = super::side_chats::lock_side_chat(&st, &row).await?;
+    // A main session takes its own lock, so that a merge back cannot change between the check
+    // for a pending merge and the send (WI-066). The lock stays until pi accepts the prompt.
+    let _own_lock = if row.is_child() {
+        None
+    } else {
+        Some(st.parent_lock(&row.id).lock_owned().await)
+    };
+    let row = if _own_lock.is_some() {
+        let fresh = st
+            .db
+            .get_session(&row.id)
+            .await?
+            .ok_or_else(|| ApiErr::not_found("session"))?;
+        if fresh.archived_at.is_some() {
+            return Err(ApiErr::conflict("the session is archived"));
+        }
+        fresh
+    } else {
+        row
+    };
+    let merge = super::merge_back::prepare_delivery(&st, &row, req.behavior).await?;
+    send_prompt_with(
         &st,
         &user.user_id,
         &row,
         &req.text,
         req.behavior,
         &req.images,
+        merge.as_ref(),
     )
     .await?;
     if let Some(row) = st.db.get_session(&row.id).await? {
@@ -798,6 +852,7 @@ pub async fn set_model(
         return Err(ApiErr::bad_request("provider and model_id are required"));
     }
     let ws: WorkspaceId = mapping::id(&workspace.id)?;
+    let (_side_chat_locks, row) = super::side_chats::lock_side_chat(&st, &row).await?;
     let row = ensure_started(&st, &row).await?;
     check_rpc(
         st.runner
@@ -842,6 +897,14 @@ pub async fn entries(
     let (row, workspace) = st
         .session_access(&user, &sid.to_string(), Action::View, false)
         .await?;
+    // A read of a stopped side chat starts it again. The status can change while we wait for
+    // the lock, so a side chat that is not archived always takes the locks (the row is read
+    // again under them).
+    let (_side_chat_locks, row) = if row.archived_at.is_none() {
+        super::side_chats::lock_side_chat(&st, &row).await?
+    } else {
+        (None, row)
+    };
     let row = ensure_started(&st, &row).await?;
     let mut command = json!({"type": "get_entries"});
     if let Some(since) = q.since {
@@ -864,6 +927,8 @@ pub async fn entries(
         .get("cursor")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // A pending merge whose message the entries have is delivered (WI-066).
+    super::merge_back::reconcile(&st, &row, &entries).await;
     Ok(Json(EntriesResponse {
         entries,
         cursor,
@@ -1011,6 +1076,8 @@ async fn archive_locked(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
     let marked_here = row.archived_at.is_none();
     if marked_here {
         st.db.archive_session(&row.id).await?;
+        // A pending merge of this session (as the parent or as the side chat) goes away.
+        super::merge_back::cancel_on_archive(st, &row).await;
     }
     let finish = async {
         for delegate in &open_children {

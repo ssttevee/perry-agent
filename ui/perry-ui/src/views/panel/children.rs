@@ -95,12 +95,13 @@ pub(super) fn render(
 
 fn render_row(i: usize, row: ChildRow, cx: &mut Context<PerryApp>) -> AnyElement {
     let t = theme(cx).clone();
-    let (dot, status) = match row.status {
-        SessionStatus::Running | SessionStatus::WaitingUi => (t.warn, "running"),
-        SessionStatus::Error => (t.error, "error"),
-        SessionStatus::Idle => (t.ok, "finished"),
-        SessionStatus::Stopped => (t.muted, "stopped"),
+    let dot = match row.status {
+        SessionStatus::Running | SessionStatus::WaitingUi => t.warn,
+        SessionStatus::Error => t.error,
+        SessionStatus::Idle => t.ok,
+        SessionStatus::Stopped => t.muted,
     };
+    let status = row.status_text();
     let (kind, key) = (row.kind, row.key);
     div()
         .debug_selector(move || format!("child-row-{i}"))

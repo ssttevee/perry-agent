@@ -19,6 +19,47 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// The JSON Schema files of the pi package in a runner (the content of `pi_schemas_result`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PiSchemas {
+    pub pi_version: String,
+    pub settings: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Value>,
+}
+
+/// The parent of a side chat, as the server gives it with `start_session`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SideChatOf {
+    pub parent_session_id: SessionId,
+    /// The pi session file of the parent now. `None` when the parent has no file yet. The
+    /// runner reads it when the parent has no live process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_pi_session_file: Option<String>,
+    /// The fork point that the server stored (`Session.fork_entry_id`). `None` at the first
+    /// start, and for a side chat of a parent that had no entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_entry_id: Option<String>,
+}
+
+/// The key in a `prompt` command (`ServerToRunner::Rpc`) that carries a pending merge back
+/// (WI-066). The value is a [`MergeBackContext`]. The runner removes the key before it sends
+/// the command to pi, keeps the context for the session until the prompt ends, and hands it
+/// to the Perry extension on the loopback.
+pub const MERGE_BACK_COMMAND_KEY: &str = "perry_merge_back";
+
+/// The `customType` of the custom message that holds a merge back in the pi transcript. The
+/// message has `details.merge_id`.
+pub const MERGE_BACK_CUSTOM_TYPE: &str = "perry-merge-back";
+
+/// Context of a side chat that goes with the next prompt of its parent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeBackContext {
+    pub merge_id: String,
+    pub side_chat_id: SessionId,
+    pub text: String,
+}
+
 /// Message from server to runner.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -49,6 +90,10 @@ pub enum ServerToRunner {
         /// Ignored when `pi_session_file` is set.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fork_from: Option<String>,
+        /// Set for each start of a side chat (the first fork and each later resume). The runner
+        /// gives the side chat its parent for the context hook and the read tool.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side_chat_of: Option<SideChatOf>,
     },
     /// Stop the pi process of a session. Response: `ack`.
     StopSession {
@@ -118,6 +163,50 @@ pub enum ServerToRunner {
     /// runner starts a short, separate pi process for this. It never uses a live session.
     /// Response: `models_result`.
     Models { id: RequestId, cwd: String },
+    /// List the slash commands that pi offers in `cwd` (`get_commands`). The runner uses a
+    /// short, separate pi process, like for `models`. Response: `commands_result`.
+    Commands { id: RequestId, cwd: String },
+    /// Describe the pi extensions and packages that a pi session in `cwd` loads (WI-059). The
+    /// runner runs the SDK introspection script and caches the answer for each `cwd`.
+    /// Response: `extensions_result`. A runner that does not know this request answers `error`
+    /// with the code `unsupported`.
+    Extensions { id: RequestId, cwd: String },
+    /// Read the HTML export of a session (`<ws>/.perry/exports/<session>.html`, at most 8 MiB).
+    /// Response: `export_result`, or `error` with the code `not_found`.
+    ReadExport {
+        id: RequestId,
+        session_id: SessionId,
+    },
+    /// Restart the idle pi process of a session on the same session file, so that pi reads the
+    /// layers, the packages and the extensions again. Response: `ack`, or `error` with the
+    /// code `busy` when the agent runs, compacts or waits for a dialog answer.
+    ReloadSession {
+        id: RequestId,
+        session_id: SessionId,
+    },
+    /// Make a new pi session from a user message of an existing pi session file (WI-064). The
+    /// runner starts pi on `parent_pi_session_file`, sends the pi `fork` command for
+    /// `entry_id`, and keeps the process as the process of the new session. It does not change
+    /// the parent file. Response: `session_forked`, or `error` with the code `fork_cancelled`
+    /// (an extension cancelled the fork), `invalid_input` (pi does not accept the entry) or
+    /// `not_found` (the parent file is missing). A runner that does not know this request
+    /// answers `error` with the code `unsupported`.
+    ForkSession {
+        id: RequestId,
+        session_id: SessionId,
+        /// Working directory of the new session.
+        cwd: String,
+        parent_pi_session_file: String,
+        entry_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+    },
+    /// Read the JSON Schema files of the installed pi package (`pi_schemas`). The runner reads
+    /// files only and starts no pi process. Response: `pi_schemas_result`. A runner that does
+    /// not know this request answers `error` with the code `unsupported`.
+    PiSchemas { id: RequestId },
     /// Response: `pong`.
     Ping { id: RequestId },
     /// Start a shell on a PTY in `cwd`. The runner keeps the output. Response: `ack`.
@@ -207,6 +296,23 @@ pub enum RunnerToServer {
         /// The newest `seq` of the session at this time (0 for none).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_seq: Option<u64>,
+        /// For a side chat that the runner forked in this start: the id of the last entry that
+        /// came from the parent (the fork point). `None` in all other cases.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fork_entry_id: Option<String>,
+    },
+    /// The answer to `fork_session`: the new session. `text` is the text of the message that
+    /// the session was forked from.
+    SessionForked {
+        id: RequestId,
+        session_id: SessionId,
+        pi_session_id: Option<String>,
+        pi_session_file: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_seq: Option<u64>,
+        text: String,
     },
     /// The raw pi response to an `rpc` command.
     ///
@@ -278,6 +384,32 @@ pub enum RunnerToServer {
     ModelsResult {
         id: RequestId,
         models: Vec<crate::model::ModelInfo>,
+    },
+    /// The answer to `commands`.
+    CommandsResult {
+        id: RequestId,
+        commands: Vec<crate::parity::SlashCommand>,
+    },
+    /// The answer to `extensions`.
+    ExtensionsResult {
+        id: RequestId,
+        info: crate::extensions::ExtensionsInfo,
+    },
+    /// The answer to `read_export`.
+    ExportResult {
+        id: RequestId,
+        html: String,
+    },
+    /// The answer to `pi_schemas`.
+    PiSchemasResult {
+        id: RequestId,
+        /// The version of the installed pi package (from its `package.json`, else `unknown`).
+        pi_version: String,
+        /// `schemas/settings.schema.json` of the pi package.
+        settings: Value,
+        /// `schemas/models.schema.json`. It is absent when the package has no such file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        models: Option<Value>,
     },
     Error {
         /// Set when the error answers a request.
@@ -408,6 +540,15 @@ pub enum GitOp {
     Status {
         worktree_path: String,
         base_branch: String,
+    },
+    /// Make a worktree and a new branch at the commit of HEAD in the worktree `from_worktree`
+    /// (WI-064: a fork from a message). Uncommitted changes do not go with it. Result:
+    /// `worktree_add` with the commit.
+    WorktreeFork {
+        repo_path: String,
+        worktree_path: String,
+        branch: String,
+        from_worktree_path: String,
     },
     /// Make an empty first commit if HEAD of the repository has no commit.
     InitialCommit { repo_path: String },

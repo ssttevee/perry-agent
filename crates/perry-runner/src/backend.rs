@@ -1,9 +1,11 @@
 //! The adapter trait that hides the agent (pi) from the rest of the runner.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,6 +22,22 @@ pub struct EnvHook(pub Arc<dyn Fn() -> BTreeMap<String, String> + Send + Sync>);
 impl fmt::Debug for EnvHook {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("EnvHook(..)")
+    }
+}
+
+/// The answer of an [`ArgsHook`]: extra pi arguments, or a text for the user when the hook fails.
+pub type ArgsFuture =
+    Pin<Box<dyn Future<Output = std::result::Result<Vec<OsString>, String>> + Send>>;
+
+/// Makes extra pi arguments at each process start. The argument is the working directory. When
+/// it fails, the process starts without the arguments and the supervisor publishes the text as
+/// a warning of the session. The extension flags use it (WI-059).
+#[derive(Clone)]
+pub struct ArgsHook(pub Arc<dyn Fn(PathBuf) -> ArgsFuture + Send + Sync>);
+
+impl fmt::Debug for ArgsHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ArgsHook(..)")
     }
 }
 
@@ -47,6 +65,11 @@ pub struct SessionConfig {
     pub no_session: bool,
     /// Environment that the backend asks for at each process start.
     pub env_hook: Option<EnvHook>,
+    /// Extra pi arguments. The backend adds them after its own arguments.
+    pub extra_args: Vec<OsString>,
+    /// Extra pi arguments that the supervisor asks for at each process start. They replace
+    /// `extra_args`.
+    pub args_hook: Option<ArgsHook>,
 }
 
 /// The raw events of one running agent process.

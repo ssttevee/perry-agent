@@ -3,6 +3,8 @@
 [workspace]
 resolver = "3"
 members = ["perry-ui", "desktop", "fixture", "web", "terminal"]
+# Vendored upstream code. It has its own manifest and is not a member.
+exclude = ["vendor/gpui_web"]
 
 [workspace.package]
 version = "0.1.0"
@@ -21,6 +23,10 @@ futures = "0.3"
 serde_json = "1.0"
 tracing = "0.1"
 unicode-segmentation = "1.12"
+
+# Perry patch of the web backend for GPUI. See `vendor/gpui_web/PERRY.md`.
+[patch."https://github.com/zed-industries/zed"]
+gpui_web = { path = "vendor/gpui_web" }
 
 [profile.release]
 opt-level = "z"

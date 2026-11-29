@@ -191,6 +191,19 @@ impl PerryApp {
         cx.notify();
     }
 
+    /// Close the panel without a change of the stored flag. A phone-width window uses this when
+    /// a session opens: the full-screen sheet must not hide the transcript.
+    pub fn close_panel_sheet(&mut self, cx: &mut Context<Self>) {
+        if !self.panel().is_open() {
+            return;
+        }
+        self.panel_mut().set_open(false);
+        self.panel_ui.menu_open = false;
+        self.panel_ui.drag = None;
+        self.panel_ui.terminals.hide();
+        cx.notify();
+    }
+
     /// Show or hide the panel (`mod+alt+b`). It does nothing outside a session view.
     pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
         if self.panel_session(cx).is_none() {
@@ -453,8 +466,17 @@ impl PerryApp {
                 .cursor_pointer()
                 .text_size(px(12.))
                 .hover(|d| d.bg(t.hover))
-                .child(icon(name, t.secondary))
-                .child(label)
+                .child(div().flex_none().child(icon(name, t.secondary)))
+                // A long title gets an ellipsis inside the menu width.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label),
+                )
         };
         let mut menu = div()
             .debug_selector(|| "panel-menu".to_owned())
@@ -547,6 +569,17 @@ impl PerryApp {
                 (kind, SessionKey::new(key.server, c.id))
             })
             .collect();
+        // A line between the actions and the list of children.
+        if !children.is_empty() {
+            menu = menu.child(
+                div()
+                    .debug_selector(|| "panel-menu-separator".to_owned())
+                    .h(px(1.))
+                    .mx_1()
+                    .my_1()
+                    .bg(t.border),
+            );
+        }
         for (i, (kind, child)) in children.into_iter().enumerate() {
             let tab = match kind {
                 ChildKind::Delegate => PanelTab::Delegate(child),

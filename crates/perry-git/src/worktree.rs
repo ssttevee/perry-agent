@@ -154,6 +154,24 @@ impl Git {
         Ok(commit)
     }
 
+    /// Make a worktree and a new branch at the commit of HEAD in the worktree `from`. Uncommitted
+    /// changes of `from` do not go with the new worktree. Return the commit.
+    pub async fn fork_worktree(
+        &self,
+        project: &Path,
+        path: &Path,
+        branch: &str,
+        from: &Path,
+    ) -> Result<String> {
+        let head =
+            self.resolve_commit(from, "HEAD")
+                .await?
+                .ok_or_else(|| Error::BaseNotCommit {
+                    base: "HEAD".to_owned(),
+                })?;
+        self.add_worktree(project, path, branch, &head).await
+    }
+
     /// Make the worktree of an archived session again, at exactly `path`.
     ///
     /// - The path exists and is a worktree of this project on `branch`: nothing to do

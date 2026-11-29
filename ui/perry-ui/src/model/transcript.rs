@@ -8,7 +8,7 @@
 
 use super::markdown;
 use perry_client_core::SessionView;
-use perry_client_core::session::{Block, Message, ToolStatus};
+use perry_client_core::session::{Block, Message, ToolStatus, UserImage};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -162,8 +162,13 @@ pub enum WorkKind {
 pub enum Row {
     User {
         text: String,
+        /// The images of the prompt (WI-062).
+        images: Vec<UserImage>,
         /// Milliseconds since the epoch.
         time: Option<f64>,
+        /// The pi entry id of a message on the active branch. A fork starts from it. `None` for
+        /// a message that came from a live event.
+        entry_id: Option<String>,
     },
     Assistant {
         blocks: Vec<markdown::Block>,
@@ -189,6 +194,46 @@ pub enum Row {
     Note {
         text: String,
     },
+    /// A message of an extension (`pi.sendMessage`), with `display` set. `custom_type` names the
+    /// kind. The view draws it by `custom_type` (`render_custom_message`), so another item can
+    /// add its own look for its own type. `details` is the raw `details` of the message.
+    Custom {
+        id: String,
+        custom_type: String,
+        blocks: Vec<markdown::Block>,
+        details: Option<Value>,
+    },
+    /// The summary that pi made when it compacted the context. The row is collapsed at first.
+    Compaction {
+        id: String,
+        summary: String,
+        tokens_before: u64,
+    },
+    /// The summary of a branch that the user left.
+    BranchSummary {
+        id: String,
+        summary: String,
+    },
+    /// A compaction runs now (`reason`: `manual`, `threshold` or `overflow`).
+    Compacting {
+        reason: String,
+    },
+    /// An automatic retry waits or runs now.
+    Retry {
+        attempt: u32,
+        max_attempts: u32,
+        error: String,
+    },
+    /// A shell command of the user (`!cmd`) runs now. `output` is the output so far.
+    LiveBash {
+        output: String,
+    },
+    /// An extension failed. The event has no place in the transcript, so the row is at the end.
+    ExtensionError {
+        seq: u64,
+        extension: String,
+        text: String,
+    },
     /// A reply of the agent that failed, with the error text.
     Error {
         text: String,
@@ -203,7 +248,9 @@ impl Row {
     pub fn text_blocks(&self) -> Vec<&str> {
         match self {
             Row::User { text, .. } => vec![text.as_str()],
-            Row::Assistant { blocks, .. } => blocks.iter().map(|b| b.plain()).collect(),
+            Row::Assistant { blocks, .. } | Row::Custom { blocks, .. } => {
+                blocks.iter().map(|b| b.plain()).collect()
+            }
             _ => vec![],
         }
     }
@@ -348,7 +395,9 @@ pub fn args_summary(name: &str, args: &Value) -> String {
 enum Piece {
     User {
         text: String,
+        images: Vec<UserImage>,
         time: Option<f64>,
+        entry_id: Option<String>,
     },
     Text {
         blocks: Vec<markdown::Block>,
@@ -457,11 +506,15 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
         match m {
             Message::User {
                 text,
+                images,
                 timestamp: ts,
+                entry_id,
             } => {
                 pieces.push(Piece::User {
                     text: text.clone(),
+                    images: images.clone(),
                     time: timestamp(*ts),
+                    entry_id: entry_id.clone(),
                 });
                 ends.push(timestamp(*ts));
             }
@@ -560,6 +613,36 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
                 output: truncate(output.clone(), OUTPUT_LIMIT),
                 exit_code: *exit_code,
             })),
+            Message::Custom {
+                custom_type,
+                text,
+                display,
+                details,
+                ..
+            } => {
+                // A message with `display` false is for the model only.
+                if *display {
+                    pieces.push(Piece::Row(Row::Custom {
+                        id: format!("custom:{mi}"),
+                        custom_type: custom_type.clone(),
+                        blocks: md.parse(text),
+                        details: details.clone(),
+                    }));
+                }
+            }
+            Message::CompactionSummary {
+                summary,
+                tokens_before,
+                ..
+            } => pieces.push(Piece::Row(Row::Compaction {
+                id: format!("compaction:{mi}"),
+                summary: summary.clone(),
+                tokens_before: *tokens_before,
+            })),
+            Message::BranchSummary { summary, .. } => pieces.push(Piece::Row(Row::BranchSummary {
+                id: format!("branch:{mi}"),
+                summary: summary.clone(),
+            })),
         }
     }
     if let Some(streaming) = &view.streaming {
@@ -617,7 +700,41 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
         }
         fold_turn(&mut rows, n, turn, running, start, end);
     }
+    push_live_rows(&mut rows, view);
     (rows, working_since)
+}
+
+/// The rows for the live state of the session (see `ParityView`). They come last in the list.
+fn push_live_rows(rows: &mut Vec<Row>, view: &SessionView) {
+    let p = &view.parity;
+    for e in &p.errors {
+        rows.push(Row::ExtensionError {
+            seq: e.seq,
+            extension: e.extension_path.clone(),
+            text: if e.event.is_empty() {
+                e.error.clone()
+            } else {
+                format!("{} (event {})", e.error, e.event)
+            },
+        });
+    }
+    if let Some(reason) = &p.compacting {
+        rows.push(Row::Compacting {
+            reason: reason.clone(),
+        });
+    }
+    if let Some(retry) = &p.retry {
+        rows.push(Row::Retry {
+            attempt: retry.attempt,
+            max_attempts: retry.max_attempts,
+            error: retry.error_message.clone(),
+        });
+    }
+    if let Some(bash) = &p.bash {
+        rows.push(Row::LiveBash {
+            output: truncate(bash.output.clone(), OUTPUT_LIMIT),
+        });
+    }
 }
 
 /// Fold the repeated errors of one turn: an error with the text of an earlier error of the turn
@@ -723,7 +840,17 @@ fn group_row(items: Vec<WorkItem>, latest: bool) -> Row {
 
 fn push_piece(rows: &mut Vec<Row>, piece: Piece) {
     match piece {
-        Piece::User { text, time } => rows.push(Row::User { text, time }),
+        Piece::User {
+            text,
+            images,
+            time,
+            entry_id,
+        } => rows.push(Row::User {
+            text,
+            images,
+            time,
+            entry_id,
+        }),
         Piece::Text { blocks, live, time } => rows.push(Row::Assistant { blocks, live, time }),
         Piece::Row(r) => rows.push(r),
         Piece::Work(_) => {}
@@ -897,7 +1024,9 @@ mod tests {
     fn user_at(t: &str, ts: f64) -> Message {
         Message::User {
             text: t.into(),
+            images: vec![],
             timestamp: ts,
+            entry_id: None,
         }
     }
 
@@ -1356,11 +1485,33 @@ mod tests {
     }
 
     #[test]
+    fn a_user_row_has_the_images_of_the_message() {
+        let image = UserImage {
+            mime_type: "image/png".into(),
+            data: "AAAA".into(),
+        };
+        let view = SessionView {
+            messages: vec![Message::User {
+                text: String::new(),
+                images: vec![image.clone()],
+                entry_id: None,
+                timestamp: 1.0,
+            }],
+            ..Default::default()
+        };
+        let t = Transcript::build(&view);
+        assert!(matches!(&t.rows[0], Row::User { text, images, .. }
+            if text.is_empty() && images == &vec![image]));
+    }
+
+    #[test]
     fn selection_blocks_follow_row_order() {
         let t = Transcript::from_rows(vec![
             Row::User {
                 text: "q".into(),
+                images: vec![],
                 time: None,
+                entry_id: None,
             },
             Row::Note { text: "n".into() },
             Row::Assistant {
@@ -1524,5 +1675,90 @@ mod tests {
         let items = delegate_items(&Transcript::build(&view));
         let link = items[0].delegate.as_ref().unwrap();
         assert_eq!(link.session_id.as_deref(), Some("c-9"));
+    }
+
+    #[test]
+    fn custom_compaction_and_branch_messages_become_rows() {
+        use perry_client_core::pi_parity::{ExtensionError, LiveBash, RetryState};
+        let mut view = SessionView {
+            messages: vec![
+                Message::Custom {
+                    custom_type: "note".into(),
+                    text: "**Hi**".into(),
+                    display: true,
+                    details: Some(serde_json::json!({"k": 1})),
+                    timestamp: 1.0,
+                },
+                Message::Custom {
+                    custom_type: "hidden".into(),
+                    text: "no".into(),
+                    display: false,
+                    details: None,
+                    timestamp: 2.0,
+                },
+                Message::CompactionSummary {
+                    summary: "Short".into(),
+                    tokens_before: 900,
+                    timestamp: 3.0,
+                },
+                Message::BranchSummary {
+                    summary: "Left".into(),
+                    from_id: None,
+                    timestamp: 4.0,
+                },
+            ],
+            ..Default::default()
+        };
+        view.parity.compacting = Some("manual".into());
+        view.parity.retry = Some(RetryState {
+            attempt: 2,
+            max_attempts: 3,
+            delay_ms: 10,
+            error_message: "busy".into(),
+        });
+        view.parity.bash = Some(LiveBash {
+            id: None,
+            output: "x".into(),
+        });
+        view.parity.errors.push(ExtensionError {
+            seq: 5,
+            extension_path: "/a/b.ts".into(),
+            event: "turn_end".into(),
+            error: "bad".into(),
+        });
+        let t = Transcript::build(&view);
+        let kinds: Vec<&str> = t
+            .rows
+            .iter()
+            .map(|r| match r {
+                Row::Custom { .. } => "custom",
+                Row::Compaction { .. } => "compaction",
+                Row::BranchSummary { .. } => "branch",
+                Row::Compacting { .. } => "compacting",
+                Row::Retry { .. } => "retry",
+                Row::LiveBash { .. } => "live-bash",
+                Row::ExtensionError { .. } => "ext-error",
+                _ => "other",
+            })
+            .collect();
+        // The hidden message has no row. The live rows come last.
+        assert_eq!(
+            kinds,
+            [
+                "custom",
+                "compaction",
+                "branch",
+                "ext-error",
+                "compacting",
+                "retry",
+                "live-bash"
+            ]
+        );
+        // The text of a custom message is a selectable block.
+        assert_eq!(t.blocks, ["Hi"]);
+        assert!(
+            matches!(&t.rows[0], Row::Custom { custom_type, details: Some(_), .. }
+            if custom_type == "note")
+        );
     }
 }

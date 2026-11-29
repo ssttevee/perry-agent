@@ -10,7 +10,9 @@ use crate::views::modal::modal_with_footer;
 use crate::views::model_picker::{ModelPicker, ModelPickerEvent};
 use crate::views::store_model::{ModelEvent, SessionHold, StoreModel};
 use crate::widgets::input::focus_input;
-use crate::widgets::{Kind, SelectionModel, Submitted, TextInput, button, icon};
+use crate::widgets::{
+    Changed, Kind, Nav, PastedImages, SelectionModel, Submitted, TextInput, button, icon,
+};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FollowMode,
     IntoElement, ListAlignment, ListState, Render, SharedString, Subscription, Task, Window,
@@ -21,7 +23,12 @@ use perry_client_core::{SessionKey, SessionView};
 use perry_protocol::{PromptBehavior, SessionStatus};
 use std::collections::HashSet;
 
+mod attachments;
+mod fork;
+mod parity;
+mod parity_view;
 mod prompt_box;
+mod side_chat;
 mod transcript;
 
 pub use prompt_box::{chip, menu_chip, prompt_card, send_button, stop_button};
@@ -32,6 +39,17 @@ pub const PROMPT_MAX_HEIGHT: f32 = 208.;
 
 actions!(perry_session, [CopySelection]);
 
+/// The usage text of the session strip: "$0.0123 · 1.8k in · 550 out".
+fn usage_label(tokens_in: u64, tokens_out: u64, cost: f64) -> String {
+    use crate::model::stats::{cost_label, tokens_label};
+    format!(
+        "{} · {} in · {} out",
+        cost_label(cost),
+        tokens_label(tokens_in),
+        tokens_label(tokens_out)
+    )
+}
+
 /// What the pane asks of the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneEvent {
@@ -40,6 +58,14 @@ pub enum PaneEvent {
     OpenInMain(SessionKey),
     /// The "Open" button of a `delegate` row: show the delegate in a panel tab.
     OpenDelegate(SessionKey),
+    /// The `/side` action: start a side chat of this session.
+    StartSideChat(SessionKey),
+    /// "Fork from here" (`edit: false`) or "Edit and resend" (`edit: true`) on a user message.
+    Fork {
+        key: SessionKey,
+        entry_id: String,
+        edit: bool,
+    },
 }
 
 impl EventEmitter<PaneEvent> for SessionPane {}
@@ -81,11 +107,19 @@ pub struct SessionPane {
     /// Repaints once a second while the agent runs (the "Working for" timer).
     ticker: Option<Task<()>>,
     ui: Option<ActiveDialog>,
+    /// The command menu, the toasts, the stats and the other pi parity state.
+    parity: parity::ParityUi,
     /// The prompts of the session with their senders (`GET /sessions/{s}/prompts`).
     prompts: Vec<perry_protocol::rest::SessionPromptItem>,
     /// The number of user messages for which the prompts were last answered. A change asks
     /// again. A failed request leaves it as it was, so the next refresh tries again.
     prompts_asked_for: Option<usize>,
+    /// The number of user messages for which the pane asked for entry ids (WI-064).
+    ids_asked_for: Option<usize>,
+    /// The row whose action row a tap pinned (WI-064). A touch screen has no hover.
+    active_row: Option<usize>,
+    /// A row handled the click that is now bubbling, so the list must not clear `active_row`.
+    row_tapped: bool,
     /// The number of the newest request. An answer of an older request is dropped.
     prompts_request: u64,
     /// The user message count of the request that runs now, if any.
@@ -98,6 +132,10 @@ pub struct SessionPane {
     /// The pane shows in a panel tab (a delegate or a side chat). It has no header and it has
     /// the bottom bar with "Open in main view". A side chat tab keeps its prompt box.
     in_panel: bool,
+    /// The state of "Merge back" and of the merge chip (WI-065).
+    merge: side_chat::MergeUi,
+    /// The images of the prompt box and the large view (WI-062).
+    attach: attachments::AttachUi,
     _subscriptions: Vec<Subscription>,
     /// Stops the live updates of the session when the last view of it goes away. It is the
     /// last field, so the store closes the session after the pane has dropped the rest.
@@ -168,15 +206,32 @@ impl SessionPane {
             cx.subscribe_in(&input, window, |this, _, event: &Submitted, window, cx| {
                 this.send(event.0.clone(), window, cx);
             }),
+            cx.subscribe(&input, |this, _, event: &Changed, cx| {
+                this.on_input_changed(event, cx)
+            }),
+            cx.subscribe_in(&input, window, |this, _, event: &Nav, window, cx| {
+                this.on_nav(event, window, cx)
+            }),
+            cx.subscribe(&input, |this, _, event: &PastedImages, cx| {
+                if !this.read_only {
+                    this.on_pasted_images(&event.0, cx);
+                }
+            }),
             cx.subscribe_in(
                 &model,
                 window,
                 move |this, _, event: &ModelEvent, window, cx| match event {
-                    ModelEvent::Session(k) if *k == this.key => this.refresh(cx),
+                    ModelEvent::Session(k) if *k == this.key => {
+                        this.refresh(cx);
+                        this.apply_editor_request(window, cx);
+                    }
                     ModelEvent::UiRequests(k) if *k == this.key && !this.read_only => {
                         this.sync_dialog(window, cx)
                     }
-                    ModelEvent::Lists => cx.notify(),
+                    ModelEvent::Lists => {
+                        this.sync_merge_notice(cx);
+                        cx.notify()
+                    }
                     _ => {}
                 },
             ),
@@ -203,13 +258,19 @@ impl SessionPane {
             copied: None,
             ticker: None,
             ui: None,
+            parity: Default::default(),
             prompts: Vec::new(),
             prompts_asked_for: None,
+            ids_asked_for: None,
+            active_row: None,
+            row_tapped: false,
             prompts_request: 0,
             prompts_inflight: None,
             row_senders: Default::default(),
             read_only,
             in_panel,
+            merge: Default::default(),
+            attach: Default::default(),
             _subscriptions: subs,
             _hold: model.read(cx).hold_session(key),
         };
@@ -230,11 +291,22 @@ impl SessionPane {
                     this.error = Some(format!("Cannot open the session: {e}"));
                     cx.notify();
                 });
+                return;
+            }
+            // The stats of the last turn. They load after the view exists: the open call
+            // replaces a view that the store does not know yet, and that would drop stats that
+            // came earlier. A session with no live pi has none, and the strip keeps the totals
+            // of the session list.
+            if !read_only && let Err(e) = store.refresh_stats(key).await {
+                tracing::debug!("cannot read the stats of the session: {e}");
             }
         })
         .detach();
+        // Read the old notices before the first refresh, so they do not show again.
+        pane.init_parity(cx);
         pane.refresh(cx);
         if !read_only {
+            pane.load_block_images(cx);
             pane.sync_dialog(window, cx);
             focus_input(&pane.input, window, cx);
         }
@@ -283,6 +355,11 @@ impl SessionPane {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_key(&self) -> SessionKey {
+        self.key
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_prompt_text(&self, cx: &App) -> String {
         self.prompt_text(cx)
     }
@@ -318,6 +395,16 @@ impl SessionPane {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_running(&self, cx: &App) -> bool {
+        self.running(cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_focus_input(&self, window: &mut Window, cx: &mut App) {
+        focus_input(&self.input, window, cx);
+    }
+
+    #[cfg(test)]
     pub(crate) fn focus_for_test(&self, window: &Window, cx: &App) -> (bool, bool) {
         (
             self.focus.is_focused(window),
@@ -344,12 +431,23 @@ impl SessionPane {
 
     /// Build the rows again and tell the list what changed.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.sync_merge_notice(cx);
         let Some(view) = self.view(cx) else {
             return;
         };
         let new = Transcript::build_with(&view, &mut self.md_cache);
         let d = diff(&self.transcript.rows, &new.rows);
         if !d.is_empty() {
+            // The index of a pinned row is wrong after rows before it change, or after rows
+            // move it. A change of the row itself (a streamed reply) keeps the pin.
+            let removed = d.removed;
+            let inserted = d.inserted;
+            if self
+                .active_row
+                .is_some_and(|ix| d.start < ix || (d.start == ix && removed != inserted))
+            {
+                self.active_row = None;
+            }
             self.list_state
                 .splice(d.start..d.start + d.removed, d.inserted);
         }
@@ -366,7 +464,9 @@ impl SessionPane {
         }
         self.transcript = new;
         self.sync_senders(cx);
+        self.sync_entry_ids(cx);
         self.sync_ticker(cx);
+        self.sync_parity(cx);
         cx.notify();
     }
 
@@ -480,20 +580,55 @@ impl SessionPane {
     }
 
     fn send(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sending || !prompt::can_send(&text) {
+        self.send_with(text, None, window, cx);
+    }
+
+    /// Send a prompt. `steer` is `Some` for Alt+Enter: while the agent runs, the prompt steers.
+    fn send_prompt(
+        &mut self,
+        text: String,
+        steer: Option<PromptBehavior>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let has_images = !self.attach.items.is_empty();
+        // The setting can change after the images were added: check it again at the send.
+        if has_images && self.images_blocked(cx) {
+            self.error = Some(attachments::BLOCKED.to_owned());
+            cx.notify();
+            return;
+        }
+        if self.sending || !(prompt::can_send(&text) || has_images) {
             return;
         }
         self.sending = true;
         self.error = None;
-        let behavior = prompt::normalize(self.behavior, self.running(cx));
+        let running = self.running(cx);
+        let behavior = match steer {
+            Some(b) if running => b,
+            _ => prompt::normalize(self.behavior, running),
+        };
+        // A pending merge goes only with a normal prompt. Keep the draft and show the rule.
+        if let Some(rule) = self.merge_blocks(behavior, cx) {
+            self.sending = false;
+            self.error = Some(rule.to_owned());
+            cx.notify();
+            return;
+        }
         let store = self.model.read(cx).store.clone();
         let key = self.key;
+        // The images that this send takes. A new image that the user adds during the request
+        // stays for the next prompt.
+        let sent_ids = self.attach.items.ids();
+        let images = self.attach.items.to_inputs();
         cx.spawn_in(window, async move |this, cx| {
-            let result = store.send_prompt(key, &text, behavior, vec![]).await;
+            let result = store.send_prompt(key, &text, behavior, images).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.sending = false;
                 match result {
                     Ok(()) => {
+                        this.attach.items.remove_all(&sent_ids);
+                        this.sync_previews();
                         let input = this.input.clone();
                         // Keep a new draft that the user typed while the request ran.
                         if input.read(cx).text() == text {
@@ -587,7 +722,7 @@ impl SessionPane {
     /// Cancel the request dialog of the agent (`Escape`). Returns `true` if one was open.
     pub(crate) fn dismiss_dialog(&mut self, cx: &mut Context<Self>) -> bool {
         if self.ui.is_none() {
-            return false;
+            return self.close_popovers(cx);
         }
         self.answer(dialog::cancelled(), cx);
         true
@@ -639,7 +774,10 @@ impl SessionPane {
 
     /// The strip above the transcript. The shell top bar shows the title, the project and the
     /// branch, so this strip has only the state, the usage and the actions of the session.
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+    ///
+    /// In a `compact` (phone width) window the strip has one line: the usage, the sync state and
+    /// the server state do not show.
+    fn render_header(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let snap = &self.model.read(cx).snapshot;
         let session = snap.any_session(self.key);
@@ -652,10 +790,11 @@ impl SessionPane {
             Some(s) => (
                 s.archived_at.is_some(),
                 Some(s.status),
-                format!(
-                    "${:.4} · {} in · {} out",
-                    s.cost_usd, s.tokens_in, s.tokens_out
-                ),
+                // The stats of pi are newer than the totals of the session list (they can be 0).
+                match self.view(cx).and_then(|v| v.parity.stats) {
+                    Some(st) => usage_label(st.tokens.input, st.tokens.output, st.cost),
+                    None => usage_label(s.tokens_in, s.tokens_out, s.cost_usd),
+                },
             ),
             None => (false, None, String::new()),
         };
@@ -702,7 +841,8 @@ impl SessionPane {
                     .min_w_0()
                     .flex()
                     .flex_row()
-                    .flex_wrap()
+                    .when(!compact, |d| d.flex_wrap())
+                    .when(compact, |d| d.overflow_hidden().whitespace_nowrap())
                     .gap_3()
                     .text_size(px(12.))
                     .text_color(t.muted)
@@ -716,30 +856,36 @@ impl SessionPane {
                             SessionStatus::Stopped => "stopped",
                         })
                     ))
-                    .child(usage)
-                    .child(sync_text)
-                    .child(server_status),
+                    .when(!compact, |d| {
+                        d.child(usage).child(sync_text).child(server_status)
+                    }),
             )
-            .child(
-                action("rename", "Rename")
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::Rename(key)))),
-            )
-            .when_some(parent, |d, parent| {
+            .children(self.render_meter(cx))
+            .when(!compact, |d| {
                 d.child(
-                    action("open-parent", "Open parent")
-                        .debug_selector(|| "open-parent".to_owned())
-                        .on_click(
-                            cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::OpenInMain(parent))),
-                        ),
+                    action("rename", "Rename")
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::Rename(key)))),
                 )
+                .when_some(parent, |d, parent| {
+                    d.child(
+                        action("open-parent", "Open parent")
+                            .debug_selector(|| "open-parent".to_owned())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(PaneEvent::OpenInMain(parent))
+                            })),
+                    )
+                })
+                .when(parent.is_none(), |d| {
+                    d.child(
+                        action("archive", if archived { "Restore" } else { "Archive" })
+                            .debug_selector(|| "archive".to_owned())
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.archive(!archived, cx)),
+                            ),
+                    )
+                })
             })
-            .when(parent.is_none(), |d| {
-                d.child(
-                    action("archive", if archived { "Restore" } else { "Archive" })
-                        .debug_selector(|| "archive".to_owned())
-                        .on_click(cx.listener(move |this, _, _, cx| this.archive(!archived, cx))),
-                )
-            })
+            .child(self.render_menu_button(cx))
             .into_any_element()
     }
 
@@ -757,6 +903,8 @@ impl SessionPane {
             Some(SessionStatus::Stopped) => (t.muted, "stopped"),
             None => (t.muted, "unknown"),
         };
+        let merge_button = self.render_merge_button(cx);
+        let has_merge_button = merge_button.is_some();
         div()
             .debug_selector(|| "delegate-bar".to_owned())
             .flex_none()
@@ -788,11 +936,12 @@ impl SessionPane {
                     .child(div().size(px(8.)).rounded_full().bg(dot))
                     .child(status),
             )
+            .children(merge_button.map(|b| div().ml_auto().child(b)))
             .child(
                 div()
                     .debug_selector(|| "delegate-open-main".to_owned())
                     .id("delegate-open-main")
-                    .ml_auto()
+                    .when(!has_merge_button, |d| d.ml_auto())
                     .flex_none()
                     .px_2()
                     .h(px(24.))
@@ -936,17 +1085,26 @@ impl SessionPane {
 }
 
 impl Render for SessionPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
         let running = self.running(cx);
-        div()
+        let compact = crate::views::shell::is_narrow(f32::from(window.viewport_size().width));
+        let root = div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
-            .flex_col()
-            .when(!self.in_panel, |d| d.child(self.render_header(cx)))
+            .flex_col();
+        // A drop of files on the pane attaches images. The web has no paths: gpui_web gives a
+        // drop as a paste instead.
+        #[cfg(not(target_family = "wasm"))]
+        let root = root.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+            if !this.read_only {
+                this.add_paths(paths.paths().to_vec(), cx);
+            }
+        }));
+        root.when(!self.in_panel, |d| d.child(self.render_header(compact, cx)))
             .when_some(self.error.clone(), |d, e| {
                 d.child(
                     div()
@@ -982,6 +1140,10 @@ impl Render for SessionPane {
                     .flex_1()
                     .w_full()
                     .min_h_0()
+                    .id("transcript-area")
+                    .debug_selector(|| "transcript-area".to_owned())
+                    // A tap outside the rows unpins the action row.
+                    .on_click(cx.listener(|this, _, _, cx| this.tap_empty_area(cx)))
                     .child(
                         list(
                             self.list_state.clone(),
@@ -997,6 +1159,25 @@ impl Render for SessionPane {
                 d.child(self.render_prompt_box(running, cx))
             })
             .when(self.in_panel, |d| d.child(self.render_delegate_bar(cx)))
+            .children(self.render_popover_backdrop(cx))
+            .children(self.render_stats_popover(cx))
+            .children(self.render_session_menu(compact, cx))
+            .children(self.render_toasts(cx))
             .children(self.render_ui_dialog(cx))
+            .children(self.render_zoom(cx))
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::usage_label;
+
+    #[test]
+    fn the_usage_text_has_cost_and_tokens() {
+        assert_eq!(
+            usage_label(1841, 550, 0.0123),
+            "$0.0123 · 1.8k in · 550 out"
+        );
+        assert_eq!(usage_label(0, 0, 0.0), "$0.0000 · 0 in · 0 out");
     }
 }

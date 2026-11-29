@@ -53,6 +53,29 @@ pub struct StartSession {
     /// Fork the new session from this pi session file (a side chat). See
     /// `perry_protocol::runner::ServerToRunner::StartSession::fork_from`.
     pub fork_from: Option<String>,
+    /// Set for each start of a side chat: its parent (WI-063).
+    pub side_chat_of: Option<perry_protocol::runner::SideChatOf>,
+}
+
+/// Arguments to make a session from a user message of another session (WI-064).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkSession {
+    pub session_id: SessionId,
+    pub cwd: String,
+    /// The pi session file of the source session.
+    pub parent_pi_session_file: String,
+    /// The pi entry id of a user message on the active branch.
+    pub entry_id: String,
+    pub model: Option<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+/// The answer to `fork_session`: the new session and the text of the message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionForked {
+    pub pi_session_id: Option<String>,
+    pub pi_session_file: Option<String>,
+    pub text: String,
 }
 
 /// The answer to `start_session`.
@@ -64,6 +87,8 @@ pub struct SessionStarted {
     pub epoch: Option<String>,
     /// The newest `seq` of the session when the runner answered.
     pub last_seq: Option<u64>,
+    /// The fork point of a side chat that the runner forked in this start.
+    pub fork_entry_id: Option<String>,
 }
 
 /// The position of the event stream of a session just before a command ran in the runner.
@@ -279,6 +304,80 @@ pub trait RunnerClient: Send + Sync + 'static {
     ) -> Result<Vec<perry_protocol::ModelInfo>, RunnerError> {
         Err(RunnerError::Unavailable(
             "this runner client cannot list models".to_owned(),
+        ))
+    }
+
+    /// List the slash commands of pi in `cwd` (design-v4 section 7.1). The runner uses a short
+    /// pi process and caches the answer. The default body fails, so an adapter without this
+    /// method still builds.
+    async fn commands(
+        &self,
+        _workspace: WorkspaceId,
+        _cwd: String,
+    ) -> Result<Vec<perry_protocol::SlashCommand>, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot list commands".to_owned(),
+        ))
+    }
+
+    /// Make a new session from a user message of another session (WI-064). The runner answers
+    /// with the code `fork_cancelled` when an extension cancels, `invalid_input` when pi does not
+    /// accept the entry, `not_found` when the source has no file, and `unsupported` when it is
+    /// too old. The default body fails.
+    async fn fork_session(
+        &self,
+        _workspace: WorkspaceId,
+        _request: ForkSession,
+    ) -> Result<SessionForked, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot fork sessions".to_owned(),
+        ))
+    }
+
+    /// Describe the extensions and packages that a pi session in `cwd` loads (WI-059). A runner
+    /// that is too old answers `Rejected` with the code `unsupported`. The default body fails.
+    async fn extensions(
+        &self,
+        _workspace: WorkspaceId,
+        _cwd: String,
+    ) -> Result<perry_protocol::ExtensionsInfo, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot list extensions".to_owned(),
+        ))
+    }
+
+    /// Read the HTML export of a session. The default body fails.
+    async fn read_export(
+        &self,
+        _workspace: WorkspaceId,
+        _session: SessionId,
+    ) -> Result<String, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot read exports".to_owned(),
+        ))
+    }
+
+    /// Restart the idle pi process of a session on the same session file. The runner answers
+    /// with the code `busy` while the agent runs. The default body fails.
+    async fn reload_session(
+        &self,
+        _workspace: WorkspaceId,
+        _session: SessionId,
+    ) -> Result<(), RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot reload sessions".to_owned(),
+        ))
+    }
+
+    /// Read the JSON Schema files of the pi package in the runner (WI-057). The runner reads
+    /// files only. A runner that is too old answers `Rejected` with the code `unsupported`.
+    /// The default body fails, so an adapter without this method still builds.
+    async fn pi_schemas(
+        &self,
+        _workspace: WorkspaceId,
+    ) -> Result<perry_protocol::runner::PiSchemas, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot read the pi schemas".to_owned(),
         ))
     }
 

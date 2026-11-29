@@ -831,6 +831,74 @@ async fn new_workspace_pushes_are_subscribed() {
 }
 
 #[tokio::test]
+async fn a_new_workspace_shows_at_once_and_gets_its_updates() {
+    let fake = fake_with_sessions(vec![]).await;
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_connected(&store, server).await;
+    wait_until("ws", || store.workspaces(server).len() == 1).await;
+    let made = store
+        .create_workspace(
+            server,
+            perry_protocol::rest::CreateWorkspaceRequest {
+                slug: "docs".into(),
+                name: "Docs".into(),
+                runner_image: None,
+                owner_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    // The call returns with the workspace in the store.
+    assert_eq!(store.workspaces(server).len(), 2);
+    assert!(store.workspaces(server).iter().any(|w| w.id == made.id));
+    // The actor subscribes to the new workspace topic.
+    let topic = format!("workspace:{}", made.id);
+    wait_until("subscribe", || {
+        fake.client_msgs().iter().any(|m| {
+            matches!(
+                m,
+                ClientMsg::Subscribe { topics } if topics.iter().any(|t| t.to_string() == topic)
+            )
+        })
+    })
+    .await;
+    // A push for the workspace changes the store.
+    let mut pushed = workspace_json(100 + 1, "Docs 2");
+    pushed["id"] = serde_json::json!(made.id.to_string());
+    fake.send(ServerMsg::WorkspaceUpdated {
+        workspace: serde_json::from_value(pushed).unwrap(),
+    });
+    wait_until("push", || {
+        store
+            .workspaces(server)
+            .iter()
+            .any(|w| w.id == made.id && w.name == "Docs 2")
+    })
+    .await;
+    // A rename and an archive change the cached item.
+    let renamed = store
+        .update_workspace(
+            server,
+            made.id,
+            perry_protocol::rest::UpdateWorkspaceRequest {
+                name: Some("Manuals".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.name, "Manuals");
+    let archived = store.archive_workspace(server, made.id).await.unwrap();
+    assert!(archived.archived_at.is_some());
+    let cached = store.workspaces(server);
+    let item = cached.iter().find(|w| w.id == made.id).unwrap();
+    assert_eq!(item.name, "Manuals");
+    assert!(item.archived_at.is_some());
+    store.shutdown();
+}
+
+#[tokio::test]
 async fn changes_are_sent_to_subscribers() {
     let fake =
         fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
@@ -1130,6 +1198,48 @@ async fn children_of_both_kinds_stay_out_of_the_lists_and_load_by_kind() {
 }
 
 #[tokio::test]
+async fn merge_back_and_cancel_update_the_parent_with_its_pending_merge() {
+    let mut parent_json = session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z");
+    parent_json["rev"] = json!(3);
+    let fake = fake_with_sessions(vec![parent_json]).await;
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("list", || !store.server_sessions(server).is_empty()).await;
+    wait_connected(&store, server).await;
+    let parent = SessionKey::new(server, sid(10));
+    let side = store
+        .create_side_chat(
+            parent,
+            perry_protocol::rest::CreateSideChatRequest {
+                prompt: None,
+                client_request_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .session;
+
+    let merged = store
+        .merge_back(SessionKey::new(server, side.id))
+        .await
+        .unwrap();
+    assert_eq!(merged.id, sid(10));
+    let pending = merged.pending_merge.expect("a pending merge");
+    assert_eq!(pending.side_chat_id, side.id);
+    assert_eq!(pending.title.as_deref(), Some("Side chat 1"));
+    let in_store = &store.server_sessions(server)[0];
+    assert_eq!(in_store.pending_merge, Some(pending));
+    assert_eq!(in_store.rev, 4);
+
+    let cancelled = store.cancel_pending_merge(parent).await.unwrap();
+    assert!(cancelled.pending_merge.is_none());
+    assert!(store.server_sessions(server)[0].pending_merge.is_none());
+    // A second cancel is an API error (404).
+    assert!(store.cancel_pending_merge(parent).await.is_err());
+    store.shutdown();
+}
+
+#[tokio::test]
 async fn create_side_chat_adds_the_child_and_the_parent_count_follows_rev() {
     let mut parent_json = session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z");
     parent_json["rev"] = json!(3);
@@ -1220,5 +1330,27 @@ async fn a_child_that_an_event_added_during_a_children_load_stays() {
     // The older answer does not remove the newer child.
     assert_eq!(store.side_chats(parent).len(), 1);
     assert_eq!(store.children(parent).len(), 2);
+    store.shutdown();
+}
+
+#[tokio::test]
+async fn fork_session_adds_a_top_level_session_and_returns_the_text() {
+    let fake =
+        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("list", || !store.server_sessions(server).is_empty()).await;
+    wait_connected(&store, server).await;
+    let source = SessionKey::new(server, sid(10));
+    let response = store.fork_session(source, "e7").await.unwrap();
+    assert_eq!(response.text, "text of e7");
+    assert_eq!(response.session.forked_from, Some(sid(10)));
+    assert_eq!(fake.forks(), vec![(common::id(10), "e7".to_owned())]);
+    // The new session is in the store, and it is top-level.
+    assert_eq!(store.server_sessions(server).len(), 2);
+    // A refusal of the server (a cancel by an extension) is an error and adds nothing.
+    let err = store.fork_session(source, "bad").await.unwrap_err();
+    assert!(err.to_string().contains("cancelled"), "{err}");
+    assert_eq!(store.server_sessions(server).len(), 2);
     store.shutdown();
 }

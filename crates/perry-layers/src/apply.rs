@@ -109,11 +109,12 @@ fn remove_stale(root: &Path, path: &str, report: &mut ApplyReport) -> Result<(),
 
 /// Return true if Perry can own this path: a layer copy, or a generated file.
 pub(crate) fn is_owned_path(path: &str) -> bool {
-    const GENERATED: [&str; 7] = [
+    const GENERATED: [&str; 8] = [
         "AGENTS.md",
         ".agent/settings.json",
         ".agent/AGENTS.md",
         ".agent/models.json",
+        ".agent/mcp.json",
         ".agent/SYSTEM.md",
         ".agent/APPEND_SYSTEM.md",
         ".agent/auth.json",

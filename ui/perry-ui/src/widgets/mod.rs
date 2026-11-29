@@ -4,10 +4,13 @@ pub mod button;
 pub mod chevron;
 pub mod icon;
 pub mod input;
+pub mod schema_form;
 pub mod text;
+pub mod tooltip;
 
 pub use button::{Kind, button};
 pub use chevron::chevron;
 pub use icon::icon;
-pub use input::{Changed, Submitted, TextInput};
+pub use input::{Changed, Nav, NavKey, PastedImages, Submitted, TextInput};
 pub use text::{SelectableText, SelectionModel};
+pub use tooltip::tip;
