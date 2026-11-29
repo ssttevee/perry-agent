@@ -25,10 +25,16 @@ fn main() -> Result<()> {
     let mut cmd = CommandBuilder::new(shell);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    let mut child = pty.slave.spawn_command(cmd).context("cannot start the shell")?;
+    let mut child = pty
+        .slave
+        .spawn_command(cmd)
+        .context("cannot start the shell")?;
     drop(pty.slave);
 
-    let mut reader = pty.master.try_clone_reader().context("cannot read the PTY")?;
+    let mut reader = pty
+        .master
+        .try_clone_reader()
+        .context("cannot read the PTY")?;
     let writer = Rc::new(RefCell::new(
         pty.master.take_writer().context("cannot write the PTY")?,
     ));
@@ -49,10 +55,9 @@ fn main() -> Result<()> {
         .ok()
         .and_then(|v| v.parse::<u64>().ok());
     gpui_platform::application().run(move |cx| {
-        if let Err(e) = cx
-            .text_system()
-            .add_fonts(vec![std::borrow::Cow::Borrowed(perry_terminal::DEFAULT_FONT_BYTES)])
-        {
+        if let Err(e) = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
+            perry_terminal::DEFAULT_FONT_BYTES,
+        )]) {
             eprintln!("cannot load the font: {e}");
         }
         perry_terminal::bind_keys(cx);
@@ -100,13 +105,15 @@ fn main() -> Result<()> {
                 feed_view.update(cx, |v, cx| v.feed(&chunk, cx));
             }
             // The shell ended: close the window.
-            let _ = cx.update(|cx| cx.quit());
+            cx.update(|cx| cx.quit());
         })
         .detach();
         if let Some(ms) = smoke {
             cx.spawn(async move |cx| {
-                cx.background_executor().timer(Duration::from_millis(ms)).await;
-                let _ = cx.update(|cx| cx.quit());
+                cx.background_executor()
+                    .timer(Duration::from_millis(ms))
+                    .await;
+                cx.update(|cx| cx.quit());
             })
             .detach();
         }

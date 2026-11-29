@@ -9,6 +9,7 @@
 #![cfg(target_family = "wasm")]
 
 mod host;
+mod terminal_demo;
 
 use perry_client_core::{
     Cache as _, Change, ClientStore, ConnectionStatus, CredentialStore, MemoryCache,
@@ -51,9 +52,24 @@ fn watch_session(store: ClientStore) {
     });
 }
 
+/// Single-threaded: no nightly Rust and no cross-origin isolation are needed.
+/// The canvas fallback lets the browser draw the CJK text and emoji that the fonts lack.
+fn make_platform() -> Rc<gpui_web::WebPlatform> {
+    Rc::new(gpui_web::WebPlatform::new_with_backend_and_font_fallback(
+        false,
+        gpui_web::WebBackendPreference::Auto,
+        gpui_web::CanvasFontFallback::EmojiAndCjk,
+    ))
+}
+
 #[wasm_bindgen(start)]
 pub fn start() {
     gpui_platform::web_init();
+    // The terminal demo (WI-040) needs no server: the hash of the page selects it.
+    if let Some(mode) = terminal_demo::requested() {
+        terminal_demo::run(mode, make_platform());
+        return;
+    }
     let origin = match host::origin() {
         Some(origin) => origin,
         None => {
@@ -69,14 +85,7 @@ pub fn start() {
         }
     };
     watch_session(store.clone());
-    // Single-threaded: no nightly Rust and no cross-origin isolation are needed.
-    // The canvas fallback lets the browser draw the CJK text and emoji that the fonts lack.
-    let platform = Rc::new(gpui_web::WebPlatform::new_with_backend_and_font_fallback(
-        false,
-        gpui_web::WebBackendPreference::Auto,
-        gpui_web::CanvasFontFallback::EmojiAndCjk,
-    ));
-    gpui::Application::with_platform(platform).run(move |cx| {
+    gpui::Application::with_platform(make_platform()).run(move |cx| {
         if !perry_ui::views::install(Rc::new(host::WebHost), cx) {
             return;
         }

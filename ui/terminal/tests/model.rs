@@ -56,7 +56,10 @@ fn wide_characters_take_two_cells() {
     m.feed("a\u{4e2d}b".as_bytes());
     let f = m.frame().unwrap();
     let row = f.row(0);
-    assert_eq!((row[0].width, row[1].width, row[2].width, row[3].width), (1, 2, 0, 1));
+    assert_eq!(
+        (row[0].width, row[1].width, row[2].width, row[3].width),
+        (1, 2, 0, 1)
+    );
     assert_eq!(row[1].text, "\u{4e2d}");
     assert_eq!(f.row_text(0), "a\u{4e2d}b");
 }
@@ -108,25 +111,39 @@ fn key_encoding_follows_the_modes() {
     // Application cursor keys (DECCKM).
     m.feed(b"\x1b[?1h");
     assert_eq!(m.encode_key(&up).unwrap(), b"\x1bOA");
-    assert_eq!(m.encode_key(&press(Key::Enter, Mods::empty(), None, None)).unwrap(), b"\r");
     assert_eq!(
-        m.encode_key(&press(Key::C, Mods::CTRL, None, Some('c'))).unwrap(),
+        m.encode_key(&press(Key::Enter, Mods::empty(), None, None))
+            .unwrap(),
+        b"\r"
+    );
+    assert_eq!(
+        m.encode_key(&press(Key::C, Mods::CTRL, None, Some('c')))
+            .unwrap(),
         b"\x03"
     );
     assert_eq!(
-        m.encode_key(&press(Key::A, Mods::empty(), Some("a"), Some('a'))).unwrap(),
+        m.encode_key(&press(Key::A, Mods::empty(), Some("a"), Some('a')))
+            .unwrap(),
         b"a"
     );
     assert_eq!(
-        m.encode_key(&press(Key::A, Mods::SHIFT, Some("A"), Some('a'))).unwrap(),
+        m.encode_key(&press(Key::A, Mods::SHIFT, Some("A"), Some('a')))
+            .unwrap(),
         b"A"
     );
     assert_eq!(
-        m.encode_key(&press(Key::A, Mods::ALT, Some("a"), Some('a'))).unwrap(),
+        m.encode_key(&press(Key::A, Mods::ALT, Some("a"), Some('a')))
+            .unwrap(),
         b"\x1ba"
     );
     assert_eq!(
-        m.encode_key(&press(Key::Unidentified, Mods::empty(), Some("\u{e9}"), None)).unwrap(),
+        m.encode_key(&press(
+            Key::Unidentified,
+            Mods::empty(),
+            Some("\u{e9}"),
+            None
+        ))
+        .unwrap(),
         "\u{e9}".as_bytes()
     );
 }
@@ -215,7 +232,10 @@ fn keystroke_mapping() {
     assert!(input.mods.contains(Mods::CTRL));
     assert!(input.text.is_none());
     let k = gpui::Keystroke::parse("f5").unwrap();
-    assert_eq!(perry_terminal::key_input(&k, KeyAction::Press).unwrap().key, Key::F5);
+    assert_eq!(
+        perry_terminal::key_input(&k, KeyAction::Press).unwrap().key,
+        Key::F5
+    );
     assert_eq!(perry_terminal::key_from_name("pageup"), Some(Key::PageUp));
     assert_eq!(perry_terminal::key_from_name("shift"), None);
 }
@@ -230,8 +250,14 @@ fn recorded_vim_session_shows_vim() {
     let f = m.frame().unwrap();
     let screen: Vec<String> = (0..f.rows).map(|r| f.row_text(r)).collect();
     let all = screen.join("\n");
-    assert!(all.contains("fn count_words"), "vim shows the source file:\n{all}");
-    assert!(all.contains("perry-terminal-demo.rs"), "vim shows the status line:\n{all}");
+    assert!(
+        all.contains("fn count_words"),
+        "vim shows the source file:\n{all}"
+    );
+    assert!(
+        all.contains("perry-terminal-demo.rs"),
+        "vim shows the status line:\n{all}"
+    );
     assert!(f.cursor.is_some());
 }
 

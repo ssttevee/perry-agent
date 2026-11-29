@@ -10,11 +10,11 @@ use crate::{
 };
 use gpui::{
     Action, App, Bounds, ClipboardItem, Context, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, InteractiveElement,
-    IntoElement, KeyBinding, KeyBindingContextPredicate, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, PaintQuad, Pixels, Point, Render, ScrollEvent,
-    SharedString, Size, Style, Styled, StrikethroughStyle, TextAlign, TextRun, UTF16Selection,
-    UnderlineStyle, Window, actions, div, fill, outline, point, px, relative, size,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
+    InteractiveElement, IntoElement, KeyBinding, KeyBindingContextPredicate, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Render,
+    ScrollEvent, SharedString, Size, StrikethroughStyle, Style, Styled, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, actions, div, fill, outline, point, px, relative, size,
 };
 use std::{ops::Range, rc::Rc};
 
@@ -53,7 +53,8 @@ pub const DEFAULT_FONT: &str = "Lilex";
 
 /// The bytes of the default font. Register it with `cx.text_system().add_fonts(...)`
 /// when the app has not loaded it already.
-pub const DEFAULT_FONT_BYTES: &[u8] = include_bytes!("../../perry-ui/assets/fonts/Lilex-Regular.ttf");
+pub const DEFAULT_FONT_BYTES: &[u8] =
+    include_bytes!("../../perry-ui/assets/fonts/Lilex-Regular.ttf");
 
 /// An event of the view.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,7 +113,12 @@ impl TerminalView {
     }
 
     /// Set the font. The size in cells follows from the font and the view size.
-    pub fn set_font(&mut self, family: impl Into<SharedString>, size: Pixels, cx: &mut Context<Self>) {
+    pub fn set_font(
+        &mut self,
+        family: impl Into<SharedString>,
+        size: Pixels,
+        cx: &mut Context<Self>,
+    ) {
         self.font_family = family.into();
         self.font_size = size;
         cx.notify();
@@ -184,15 +190,23 @@ impl TerminalView {
         let m = self.metrics?;
         let rel = position - m.bounds.origin;
         let (cols, rows) = self.model.size();
-        let col = (rel.x / m.cell.width).floor().clamp(0., f32::from(cols - 1)) as u16;
-        let row = (rel.y / m.cell.height).floor().clamp(0., f32::from(rows - 1)) as u16;
+        let col = (rel.x / m.cell.width)
+            .floor()
+            .clamp(0., f32::from(cols - 1)) as u16;
+        let row = (rel.y / m.cell.height)
+            .floor()
+            .clamp(0., f32::from(rows - 1)) as u16;
         Some((col, row))
     }
 
     fn on_key_down(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         // Shift + PageUp and PageDown scroll the scrollback.
-        if ks.modifiers.shift && !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform {
+        if ks.modifiers.shift
+            && !ks.modifiers.control
+            && !ks.modifiers.alt
+            && !ks.modifiers.platform
+        {
             let page = self.model.size().1.saturating_sub(1).max(1) as isize;
             let delta = match ks.key.as_str() {
                 "pageup" => Some(-page),
@@ -230,7 +244,12 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.focus(&self.focus_handle, cx);
         let Some((col, row)) = self.cell_at(event.position) else {
             return;
@@ -377,7 +396,11 @@ impl EntityInputHandler for TerminalView {
         let frame_cursor = self.model.cursor_cell();
         let (col, row) = frame_cursor.unwrap_or((0, 0));
         Some(Bounds::new(
-            m.bounds.origin + point(m.cell.width * f32::from(col), m.cell.height * f32::from(row)),
+            m.bounds.origin
+                + point(
+                    m.cell.width * f32::from(col),
+                    m.cell.height * f32::from(row),
+                ),
             m.cell,
         ))
     }
@@ -510,7 +533,16 @@ impl gpui::Element for TerminalElement {
             b: 0xa5,
         };
         build_painted(
-            &frame, bounds, cell, line_height, font_size, &base, theme_sel, focused, window, cx,
+            &frame,
+            bounds,
+            cell,
+            line_height,
+            font_size,
+            &base,
+            theme_sel,
+            focused,
+            window,
+            cx,
         )
     }
 
@@ -538,7 +570,14 @@ impl gpui::Element for TerminalElement {
                 window.paint_quad(q);
             }
             for (origin, line) in painted.texts.drain(..) {
-                let _ = line.paint(origin, painted.line_height, TextAlign::Left, None, window, cx);
+                let _ = line.paint(
+                    origin,
+                    painted.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
             }
             if let Some(q) = painted.cursor.take() {
                 window.paint_quad(q);
@@ -600,7 +639,10 @@ fn build_painted(
                     col += 1;
                 }
                 out.backgrounds.push(fill(
-                    Bounds::new(at(start, row), size(cell.width * (col - start) as f32, cell.height)),
+                    Bounds::new(
+                        at(start, row),
+                        size(cell.width * (col - start) as f32, cell.height),
+                    ),
                     hsla(color),
                 ));
             } else {
@@ -617,7 +659,10 @@ fn build_painted(
                 let mut c = hsla(selection_color);
                 c.a = 0.6;
                 out.selections.push(fill(
-                    Bounds::new(at(start, row), size(cell.width * (col - start) as f32, cell.height)),
+                    Bounds::new(
+                        at(start, row),
+                        size(cell.width * (col - start) as f32, cell.height),
+                    ),
                     c,
                 ));
             } else {
@@ -651,7 +696,11 @@ fn build_painted(
                 text.push_str(&c.text);
                 col += usize::from(c.width.max(1));
             }
-            let fg = if c.faint { mix(c.fg, frame.bg, 0.5) } else { c.fg };
+            let fg = if c.faint {
+                mix(c.fg, frame.bg, 0.5)
+            } else {
+                c.fg
+            };
             let mut font = base.clone();
             if c.bold {
                 font = font.bold();
@@ -668,7 +717,11 @@ fn build_painted(
                 underline: match c.underline {
                     UnderlineKind::None => None,
                     kind => Some(UnderlineStyle {
-                        thickness: px(if kind == UnderlineKind::Double { 2.0 } else { 1.0 }),
+                        thickness: px(if kind == UnderlineKind::Double {
+                            2.0
+                        } else {
+                            1.0
+                        }),
                         color: Some(color),
                         wavy: kind == UnderlineKind::Curly,
                     }),
@@ -678,9 +731,10 @@ fn build_painted(
                     color: Some(color),
                 }),
             };
-            let shaped = window
-                .text_system()
-                .shape_line(SharedString::from(text), font_size, &[run], None);
+            let shaped =
+                window
+                    .text_system()
+                    .shape_line(SharedString::from(text), font_size, &[run], None);
             out.texts.push((at(start, row), shaped));
         }
     }
@@ -699,7 +753,10 @@ fn build_painted(
             out.cursor = Some(match cur.shape {
                 CursorShape::Bar => fill(Bounds::new(origin, size(px(2.), cell.height)), c),
                 CursorShape::Underline => fill(
-                    Bounds::new(origin + point(Pixels::ZERO, cell.height - px(2.)), size(w, px(2.))),
+                    Bounds::new(
+                        origin + point(Pixels::ZERO, cell.height - px(2.)),
+                        size(w, px(2.)),
+                    ),
                     c,
                 ),
                 CursorShape::Block | CursorShape::BlockHollow => {

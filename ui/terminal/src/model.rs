@@ -535,8 +535,7 @@ impl TerminalModel {
                         CellWide::SpacerTail | CellWide::SpacerHead => (String::new(), 0),
                     };
                     let text = if style.invisible { String::new() } else { text };
-                    let selected =
-                        selection.is_some_and(|s| x >= s.start_x && x <= s.end_x);
+                    let selected = selection.is_some_and(|s| x >= s.start_x && x <= s.end_x);
                     cells.push(Cell {
                         text,
                         width,

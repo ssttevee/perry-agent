@@ -4081,6 +4081,7 @@ dependencies = [
  "gpui_platform",
  "gpui_web",
  "perry-client-core",
+ "perry-terminal",
  "perry-ui",
  "tracing",
  "wasm-bindgen",
