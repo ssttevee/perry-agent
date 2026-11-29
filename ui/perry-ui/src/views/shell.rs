@@ -618,14 +618,14 @@ impl PerryApp {
         self.selected = Some(key);
         self.worktree_status
             .update(cx, |status, cx| status.watch_session(key, cx));
-        // The list of the workspace has no delegates. Load those of the opened session. A test
+        // The list of the workspace has no children. Load those of the opened session. A test
         // build skips this: the answer would wake the GPUI test scheduler from a tokio thread
-        // (see `store_model.rs`). The tests get delegates from the live events.
+        // (see `store_model.rs`). The tests get children from the live events.
         #[cfg(not(test))]
         {
             let store = self.store(cx);
             cx.spawn(async move |_, _| {
-                let _ = store.load_delegates(key).await;
+                let _ = store.load_children(key, false).await;
             })
             .detach();
         }

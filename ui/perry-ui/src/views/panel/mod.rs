@@ -237,13 +237,13 @@ impl PerryApp {
         cx.notify();
     }
 
-    /// Ask the server for the delegates of a session. The list can miss a delegate that started
+    /// Ask the server for the children of a session. The list can miss a child that started
     /// while the client was offline. The store puts the answer into the snapshot.
-    fn refresh_delegates(&mut self, session: SessionKey, cx: &mut Context<Self>) {
+    fn refresh_children(&mut self, session: SessionKey, cx: &mut Context<Self>) {
         let store = self.store(cx);
         cx.spawn(async move |_, _| {
-            // An error is not shown: the menu keeps the delegates that the client knows.
-            let _ = store.load_delegates(session).await;
+            // An error is not shown: the menu keeps the children that the client knows.
+            let _ = store.load_children(session, false).await;
         })
         .detach();
     }
@@ -400,7 +400,7 @@ impl PerryApp {
                         && let Some(key) = this.panel_session(cx)
                     {
                         this.refresh_terminals(key, cx);
-                        this.refresh_delegates(key, cx);
+                        this.refresh_children(key, cx);
                     }
                     cx.notify();
                 })),

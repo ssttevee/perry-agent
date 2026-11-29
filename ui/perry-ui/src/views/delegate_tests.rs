@@ -222,7 +222,7 @@ async fn a_delegate_tab_gets_the_live_updates_of_the_delegate(cx: &mut TestAppCo
     wait_for(cx, "the delegate answer", |cx| {
         let snap = app.read_with(cx, |app, cx| app.test_model().read(cx).snapshot.clone());
         let idle = snap
-            .delegate(child)
+            .child(child)
             .is_some_and(|s| s.status == perry_protocol::SessionStatus::Idle);
         let answered = pane.read_with(cx, |p, _| {
             p.transcript()
@@ -293,6 +293,6 @@ async fn the_plus_menu_and_the_sidebar_know_the_delegates(cx: &mut TestAppContex
         .chain(&mailbox.settled)
         .collect();
     assert!(rows.iter().all(|r| r.key != child));
-    assert_eq!(rows.iter().find(|r| r.key == parent).unwrap().delegates, 1);
+    assert_eq!(rows.iter().find(|r| r.key == parent).unwrap().children, 1);
     rig.store.shutdown();
 }

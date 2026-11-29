@@ -318,8 +318,9 @@ pub struct MailboxRow {
     pub model: Option<String>,
     /// The session came from a schedule.
     pub scheduled: bool,
-    /// The number of delegates of the session that the client knows (not archived).
-    pub delegates: usize,
+    /// The number of children (delegates and side chats) that are not archived. The server
+    /// keeps it (`Session.child_count`), so it is right after a restart.
+    pub children: u64,
     pub status: SessionStatus,
     pub state: MailboxState,
     /// The time of the last prompt, if any (for "Working 12s").
@@ -413,11 +414,7 @@ pub fn build_mailbox(
             branch: s.worktree.as_ref().map(|w| w.branch.clone()),
             model: s.model.clone(),
             scheduled: s.trigger == SessionTrigger::Schedule,
-            delegates: server
-                .delegates
-                .iter()
-                .filter(|d| d.parent_session_id == Some(s.id) && d.archived_at.is_none())
-                .count(),
+            children: s.child_count,
             status: s.status,
             state,
             last_prompt_ms,
@@ -1107,20 +1104,19 @@ mod tests {
     }
 
     #[test]
-    fn delegates_are_not_rows_and_the_parent_card_counts_them() {
-        let parent = sess(1, 1, "idle", 1, NOW, NOW);
+    fn children_are_not_rows_and_the_parent_card_shows_the_server_count() {
+        let mut parent = sess(1, 1, "idle", 1, NOW, NOW);
+        parent.child_count = 3;
         let other = sess(2, 1, "idle", 1, NOW, NOW);
-        let delegate = |n: u64, archived: bool| {
+        let child = |n: u64, trigger: &str| {
             let mut v = session_value(n, 1, 1, "idle", "2026-11-01T00:00:00Z");
             v["parent_session_id"] = json!(id(1));
-            v["trigger"] = json!("delegate");
-            if archived {
-                v["archived_at"] = json!("2026-11-02T00:00:00Z");
-            }
+            v["trigger"] = json!(trigger);
             serde_json::from_value::<perry_protocol::Session>(v).unwrap()
         };
         let mut snap = one_workspace(vec![parent, other]);
-        snap.servers[0].delegates = vec![delegate(5, false), delegate(6, false), delegate(7, true)];
+        // The cached children do not matter for the count: it is the server value.
+        snap.servers[0].children = vec![child(5, "delegate"), child(6, "side_chat")];
         let m = build_mailbox(&snap, key(1, 1), &[], at(NOW));
         let rows: Vec<_> = m
             .active
@@ -1128,13 +1124,13 @@ mod tests {
             .chain(&m.working)
             .chain(&m.settled)
             .collect();
-        assert_eq!(rows.len(), 2, "the delegates are not rows");
-        let count = |n: u64| rows.iter().find(|r| r.key == skey(1, n)).unwrap().delegates;
-        assert_eq!(count(1), 2, "an archived delegate does not count");
+        assert_eq!(rows.len(), 2, "the children are not rows");
+        let count = |n: u64| rows.iter().find(|r| r.key == skey(1, n)).unwrap().children;
+        assert_eq!(count(1), 3);
         assert_eq!(count(2), 0);
-        // A delegate that reaches the sessions list is still left out.
-        let mut snap = one_workspace(vec![delegate(8, false)]);
-        snap.servers[0].delegates = vec![];
+        // A child that reaches the sessions list is still left out.
+        let mut snap = one_workspace(vec![child(8, "side_chat")]);
+        snap.servers[0].children = vec![];
         let m = build_mailbox(&snap, key(1, 1), &[], at(NOW));
         assert!(m.active.is_empty() && m.working.is_empty() && m.settled.is_empty());
     }
