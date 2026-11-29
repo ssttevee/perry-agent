@@ -1,10 +1,10 @@
 # WI-034: Transcript, prompt box and draft session
 
-- Status: todo
+- Status: in-progress
 - Wave: 9
 - Depends on: WI-042
 - Path: `ui/perry-ui` (`views/session/`, `model/transcript.rs`, `model/markdown.rs`, `model/prompt.rs`), `ui/fixture`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`
-- Branch:
+- Branch: ssttevee/implement-transcript-prompt
 
 ## Goal
 
