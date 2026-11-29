@@ -1,10 +1,10 @@
 # WI-049: Settings follow-ups
 
-- Status: todo
+- Status: in-progress
 - Wave: 12
 - Depends on: WI-043
 - Path: `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/perry-ui` (`views/settings/`, `model/settings.rs`), `ui/fixture`
-- Branch:
+- Branch: ssttevee/settings-follow-ups
 
 ## Goal
 
