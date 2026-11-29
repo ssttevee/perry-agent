@@ -160,6 +160,13 @@ pub(crate) struct ServerState {
     pub cmd: UnboundedSender<ActorCmd>,
 }
 
+/// The model lists of the workspaces and the invalidation counter.
+#[derive(Default)]
+struct ModelCache {
+    generation: u64,
+    lists: HashMap<(ServerId, WorkspaceId), ModelsResponse>,
+}
+
 pub(crate) struct Inner {
     pub cache: Arc<dyn Cache>,
     pub creds: Arc<dyn CredentialStore>,
@@ -169,7 +176,7 @@ pub(crate) struct Inner {
     /// Project reloads: the last ticket that was given and the last that was applied.
     project_tickets: Mutex<HashMap<(ServerId, WorkspaceId), (u64, u64)>>,
     /// The model lists of the workspaces, and a counter that grows at each invalidation.
-    models: Mutex<(u64, HashMap<(ServerId, WorkspaceId), ModelsResponse>)>,
+    models: Mutex<ModelCache>,
     subscribers: Mutex<Vec<UnboundedSender<Change>>>,
     /// The watched terminals (see `terminal.rs`).
     terminals: Mutex<HashMap<crate::ids::TerminalKey, crate::terminal::TerminalState>>,
@@ -523,7 +530,7 @@ impl ClientStore {
             http,
             servers: Mutex::new(BTreeMap::new()),
             project_tickets: Mutex::new(HashMap::new()),
-            models: Mutex::new((0, HashMap::new())),
+            models: Mutex::new(ModelCache::default()),
             subscribers: Mutex::new(Vec::new()),
             terminals: Mutex::new(HashMap::new()),
         });
@@ -1244,7 +1251,7 @@ impl ClientStore {
         workspace: WorkspaceId,
     ) -> Option<ModelsResponse> {
         let models = self.inner.models.lock().unwrap();
-        models.1.get(&(server, workspace)).cloned()
+        models.lists.get(&(server, workspace)).cloned()
     }
 
     /// The model list of a workspace: the cached list, or a call to the server. The server
@@ -1268,11 +1275,11 @@ impl ClientStore {
         workspace: WorkspaceId,
     ) -> Result<ModelsResponse> {
         let api = self.inner.require_api(server)?;
-        let generation = self.inner.models.lock().unwrap().0;
+        let generation = self.inner.models.lock().unwrap().generation;
         let response = api.models(workspace).await?;
         let mut models = self.inner.models.lock().unwrap();
-        if models.0 == generation {
-            models.1.insert((server, workspace), response.clone());
+        if models.generation == generation {
+            models.lists.insert((server, workspace), response.clone());
         }
         Ok(response)
     }
@@ -1280,8 +1287,8 @@ impl ClientStore {
     /// Drop the cached model lists of a server (the config or the keys changed).
     pub fn invalidate_models(&self, server: ServerId) {
         let mut models = self.inner.models.lock().unwrap();
-        models.0 += 1;
-        models.1.retain(|(s, _), _| *s != server);
+        models.generation += 1;
+        models.lists.retain(|(s, _), _| *s != server);
     }
 
     /// Save a config file. The result has the sync state. `Pending` means that the runner does
