@@ -43,6 +43,7 @@ pub fn server(sid: u64, name: &str) -> ServerSnapshot {
         name: name.to_owned(),
         base_url: format!("http://{name}.test"),
         status: ConnectionStatus::Connected,
+        connections: 1,
         workspaces: vec![],
         projects: vec![],
         sessions: vec![],

@@ -1,6 +1,6 @@
 # WI-033: Settings view
 
-- Status: review
+- Status: done
 - Wave: 9
 - Depends on: WI-042
 - Path: `ui/perry-ui` (`views/settings/`, `model/settings.rs`)
@@ -70,3 +70,7 @@ Make the settings a full window view with a left navigation, in the T3 Code styl
 - Web: add a host call for sign-out (the web host has one server and a cookie), then show "Sign out" when `single_server()`.
 - Restyle the rows of members, projects, schedules, config and secrets with `settings_row`.
 - Gate the "Global config" button of the Servers page with the admin state of each server.
+
+### Orchestrator notes (after the merge)
+
+- The checks that the full disk stopped ran on main after the merge. The new test `the_admin_state_is_asked_again_after_a_reconnect` failed each time: the view reads snapshots of the store, and a quick reconnect goes from `Connected` to `Connected` between two snapshots, so the pane never saw a "not connected" state. Fix: client core counts the connections of each server (`ServerInfo::connections`, copied into `ServerSnapshot`), and the pane asks `GET /me` again when the count goes up.

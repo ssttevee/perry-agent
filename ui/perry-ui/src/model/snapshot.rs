@@ -9,6 +9,8 @@ pub struct ServerSnapshot {
     pub name: String,
     pub base_url: String,
     pub status: ConnectionStatus,
+    /// See `ServerInfo::connections`.
+    pub connections: u64,
     pub workspaces: Vec<Workspace>,
     pub projects: Vec<Project>,
     pub sessions: Vec<Session>,
@@ -32,6 +34,7 @@ impl Snapshot {
                     name: info.config.name,
                     base_url: info.config.base_url,
                     status: info.status,
+                    connections: info.connections,
                     workspaces: store.workspaces(id),
                     projects: store.projects(id),
                     sessions: store.server_sessions(id),

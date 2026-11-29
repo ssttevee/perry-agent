@@ -133,9 +133,9 @@ pub struct SettingsPane {
     flash: Option<Flash>,
     recreating: bool,
     confirm_recreate: bool,
-    /// The server was connected at the last change. A new connection (after a sign-in) asks
-    /// `GET /me` again, because the user can be another one.
-    was_connected: bool,
+    /// The connection count of the server at the last change. A new connection (after a
+    /// sign-in) asks `GET /me` again, because the user can be another one.
+    seen_connections: u64,
     _subs: Vec<Subscription>,
     child_subs: Vec<Subscription>,
 }
@@ -170,7 +170,7 @@ impl SettingsPane {
             flash: None,
             recreating: false,
             confirm_recreate: false,
-            was_connected: false,
+            seen_connections: 0,
             _subs: vec![cx.observe_in(&model, window, |this, _, window, cx| {
                 this.retarget_if_gone(window, cx);
                 this.refresh_me_on_connect(window, cx);
@@ -181,29 +181,35 @@ impl SettingsPane {
             model,
             target,
         };
-        pane.was_connected = pane.server_connected(cx);
+        pane.seen_connections = pane.server_connections(cx);
         pane.ask_me(window, cx);
         pane.ensure_section(window, cx);
         pane
     }
 
-    fn server_connected(&self, cx: &gpui::App) -> bool {
-        self.target.server().is_some_and(|s| {
-            self.model
-                .read(cx)
-                .snapshot
-                .server(s)
-                .is_some_and(|s| s.status == perry_client_core::ConnectionStatus::Connected)
-        })
+    /// The connection count of the target server (0 without a server).
+    fn server_connections(&self, cx: &gpui::App) -> u64 {
+        self.target
+            .server()
+            .and_then(|s| {
+                self.model
+                    .read(cx)
+                    .snapshot
+                    .server(s)
+                    .map(|s| s.connections)
+            })
+            .unwrap_or(0)
     }
 
-    /// After a sign-in or a reconnect the user can be another one: ask `GET /me` again.
+    /// After a sign-in or a reconnect the user can be another one: ask `GET /me` again. The
+    /// connection count tells about a new connection also when two snapshots both say
+    /// `Connected`.
     fn refresh_me_on_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let connected = self.server_connected(cx);
-        if connected && !self.was_connected {
+        let connections = self.server_connections(cx);
+        if connections > self.seen_connections {
             self.ask_me(window, cx);
         }
-        self.was_connected = connected;
+        self.seen_connections = connections;
     }
 
     /// Ask the server who the user is. The app settings have no server and do not ask.

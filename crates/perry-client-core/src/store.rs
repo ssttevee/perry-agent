@@ -117,6 +117,9 @@ pub enum Change {
 pub struct ServerInfo {
     pub config: ServerConfig,
     pub status: ConnectionStatus,
+    /// The number of connections that the actor made to the server. It changes at each new
+    /// connection, also when the status was `Connected` before and after.
+    pub connections: u64,
 }
 
 /// A session in the merged list.
@@ -145,6 +148,7 @@ pub struct SessionFilter {
 pub(crate) struct ServerState {
     pub config: ServerConfig,
     pub status: ConnectionStatus,
+    pub connections: u64,
     pub api: Api,
     pub workspaces: Vec<Workspace>,
     pub projects: Vec<Project>,
@@ -195,7 +199,11 @@ impl Inner {
 
     pub fn set_status(&self, server: ServerId, status: ConnectionStatus) {
         let changed = self.with(server, |s| {
-            let changed = s.status != status;
+            let mut changed = s.status != status;
+            if status == ConnectionStatus::Connected {
+                s.connections += 1;
+                changed = true;
+            }
             s.status = status;
             changed
         });
@@ -463,6 +471,7 @@ impl Inner {
         let state = ServerState {
             api: Api::new(self.http.clone(), &config.base_url, token),
             status: ConnectionStatus::Connecting,
+            connections: 0,
             workspaces: cached.workspaces,
             projects: cached.projects,
             session_marks: cached
@@ -611,6 +620,7 @@ impl ClientStore {
             .map(|s| ServerInfo {
                 config: s.config.clone(),
                 status: s.status.clone(),
+                connections: s.connections,
             })
             .collect()
     }
