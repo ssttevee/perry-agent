@@ -37,6 +37,16 @@ pub(crate) struct Terminals {
     made: u64,
 }
 
+impl Terminals {
+    /// `(id, cols, rows)` of each open terminal.
+    pub(crate) fn sizes(&self) -> Vec<(String, u16, u16)> {
+        self.items
+            .iter()
+            .map(|t| (t.id.clone(), t.cols, t.rows))
+            .collect()
+    }
+}
+
 impl Term {
     fn json(&self, exited: bool) -> Value {
         json!({"id": self.id, "session_id": self.session, "title": self.title,

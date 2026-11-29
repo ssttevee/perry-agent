@@ -25,7 +25,16 @@ use store_model::StoreModel;
 
 pub use crate::host::local_settings;
 
-actions!(perry, [Quit, ToggleRightPanel, OpenSettings, CloseSettings]);
+actions!(
+    perry,
+    [
+        Quit,
+        ToggleRightPanel,
+        OpenSettings,
+        CloseSettings,
+        ShowTerminal
+    ]
+);
 
 fn load_fonts(cx: &App) -> bool {
     let fonts = [
@@ -66,6 +75,7 @@ pub fn set_theme_choice(choice: ThemeChoice, window: &Window, cx: &mut App) {
 /// Bind the keys of the session pane and the app.
 pub(crate) fn bind_keys(cx: &mut App) {
     crate::widgets::input::bind_keys(cx);
+    perry_terminal::bind_keys(cx);
     // `load` resolves `secondary-` with the host OS: Cmd on macOS, Ctrl elsewhere.
     let pane = Rc::new(KeyBindingContextPredicate::parse("SessionPane").unwrap());
     let settings = Rc::new(KeyBindingContextPredicate::parse("Settings").unwrap());
@@ -88,6 +98,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
             cx,
         ),
         KeyBinding::load("secondary-,", Box::new(OpenSettings), None, false, None, cx),
+        KeyBinding::load("secondary-j", Box::new(ShowTerminal), None, false, None, cx),
         KeyBinding::load(
             "escape",
             Box::new(CloseSettings),

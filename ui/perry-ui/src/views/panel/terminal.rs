@@ -1,8 +1,712 @@
-//! A terminal tab: one terminal of the session. WI-041 fills it in.
+//! A terminal tab: one terminal of the session (design-v2 section 8.3, WI-041).
+//!
+//! `Terminals` (owned by `PanelUi`) keeps one entry for each terminal that has a tab: the
+//! `TerminalView` entity, the title, the exit state and the last size that was sent. The client
+//! core queues the bytes and tracks the offsets. This file only moves them into the view:
+//!
+//! - `Change::Terminal` becomes `ModelEvent::Terminal`. `on_terminal_change` takes the events
+//!   and feeds the view (`Replay` resets first, `Output` appends, `Exited` shows the end).
+//! - The view sends `Input` and `Resize`. Input needs the `Edit` right and a running terminal.
+//!   A size goes only from the visible tab (the active tab of the open session, in an open
+//!   panel).
+//! - The list of the open terminals of the session (for the "+" menu) loads on a menu open, on
+//!   `mod+j` and after a reconnect. A terminal that is not in the list has ended.
 
+use crate::model::settings::caps;
+use crate::theme::theme;
 use crate::views::shell::PerryApp;
-use gpui::{AnyElement, Context};
+use crate::widgets::{Kind, button};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement, SharedString,
+    Subscription, Window, div, prelude::*, px,
+};
+use perry_client_core::{
+    ConnectionStatus, ServerId, SessionKey, TerminalEvent as StoreEvent, TerminalKey,
+};
+use perry_protocol::terminal::{MAX_COLS, MAX_INPUT_BYTES, MAX_ROWS, size_is_valid};
+use perry_protocol::{Terminal, TerminalExitReason};
+use perry_terminal::{TerminalEvent, TerminalView};
+use std::collections::{HashMap, HashSet};
 
+/// The size of a new terminal. The view sends the real size after its first paint.
+const START_COLS: u16 = 80;
+const START_ROWS: u16 = 24;
+
+/// A question or an error that covers the panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Overlay {
+    /// The user asked to close a running terminal.
+    Confirm(TerminalKey),
+    /// A call failed.
+    Error(String),
+}
+
+struct Entry {
+    session: SessionKey,
+    title: String,
+    view: Entity<TerminalView>,
+    /// A text for an ended terminal.
+    ended: Option<String>,
+    /// The last size sent to the server while the tab was visible.
+    sent: Option<(u16, u16)>,
+    _subscription: Subscription,
+}
+
+/// The terminal state of the right panel.
+#[derive(Default)]
+pub(crate) struct Terminals {
+    entries: HashMap<TerminalKey, Entry>,
+    /// The open terminals of a session, as the server listed them.
+    listed: HashMap<SessionKey, Vec<Terminal>>,
+    overlay: Option<Overlay>,
+    /// `GET /me` answers: the admin flag of a server.
+    admin: HashMap<ServerId, bool>,
+    /// The servers that were connected at the last change of the lists.
+    connected: HashSet<ServerId>,
+    /// The terminal tab that shows now.
+    visible: Option<TerminalKey>,
+    /// A create call runs.
+    creating: bool,
+}
+
+impl std::fmt::Debug for Terminals {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Terminals")
+            .field("entries", &self.entries.len())
+            .finish()
+    }
+}
+
+impl Terminals {
+    /// The listed terminals of a session that have no tab.
+    pub(crate) fn reopenable(
+        &self,
+        session: SessionKey,
+        open: &[crate::model::panel::PanelTab],
+    ) -> Vec<Terminal> {
+        use crate::model::panel::PanelTab;
+        self.listed
+            .get(&session)
+            .map(|list| {
+                list.iter()
+                    .filter(|t| !t.exited)
+                    .filter(|t| !open.contains(&PanelTab::Terminal(t.id.to_string())))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn find(&self, id: &str) -> Option<TerminalKey> {
+        self.entries
+            .keys()
+            .find(|k| k.id.to_string() == id)
+            .copied()
+    }
+
+    /// The panel is hidden or closed. The next time that a tab shows, it sends its size again.
+    pub(crate) fn hide(&mut self) {
+        self.visible = None;
+    }
+
+    /// The label of a terminal tab.
+    pub(crate) fn label(&self, id: &str) -> SharedString {
+        self.find(id)
+            .and_then(|k| self.entries.get(&k))
+            .map(|e| e.title.clone())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "Terminal".to_owned())
+            .into()
+    }
+}
+
+fn exit_text(code: Option<i32>, reason: TerminalExitReason) -> String {
+    match reason {
+        TerminalExitReason::Exited => match code {
+            Some(code) => format!("The shell ended with code {code}."),
+            None => "The shell ended.".to_owned(),
+        },
+        TerminalExitReason::Closed => "The terminal was closed.".to_owned(),
+        TerminalExitReason::SessionArchived => "The session was archived.".to_owned(),
+        TerminalExitReason::Timeout => "The terminal had no watcher for 24 hours.".to_owned(),
+        TerminalExitReason::RunnerRestarted => "The runner restarted.".to_owned(),
+    }
+}
+
+/// Used by `render_tab` when no entry exists for the tab.
 pub(super) fn render(_id: &str, cx: &mut Context<PerryApp>) -> AnyElement {
-    super::placeholder("The terminal comes with the Terminal tab (WI-041).", cx)
+    super::placeholder("This terminal is not available.", cx)
+}
+
+/// The content of an active terminal tab.
+pub(super) fn render_tab_view(app: &PerryApp, id: &str, cx: &mut Context<PerryApp>) -> AnyElement {
+    let t = theme(cx).clone();
+    let terminals = &app.panel_ui.terminals;
+    let Some(entry) = terminals.find(id).and_then(|k| terminals.entries.get(&k)) else {
+        return render(id, cx);
+    };
+    div()
+        .id("terminal-tab")
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(t.bg)
+        .child(
+            div()
+                .id("terminal-view")
+                .flex_1()
+                .min_h_0()
+                .p_1()
+                .child(entry.view.clone()),
+        )
+        .when_some(entry.ended.clone(), |d, text| {
+            d.child(
+                div()
+                    .id("terminal-ended")
+                    .flex_none()
+                    .px_3()
+                    .py_1p5()
+                    .border_t_1()
+                    .border_color(t.border)
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(text),
+            )
+        })
+        .into_any_element()
+}
+
+/// The overlay for a close question or an error, or `None`.
+pub(super) fn render_overlay(app: &PerryApp, cx: &mut Context<PerryApp>) -> Option<AnyElement> {
+    let t = theme(cx).clone();
+    let overlay = app.panel_ui.terminals.overlay.clone()?;
+    let (message, confirm) = match overlay {
+        Overlay::Confirm(key) => {
+            let title = app
+                .panel_ui
+                .terminals
+                .entries
+                .get(&key)
+                .map(|e| e.title.clone())
+                .unwrap_or_default();
+            (
+                format!("Close \"{title}\"? The shell is still running and it will end."),
+                Some(key),
+            )
+        }
+        Overlay::Error(text) => (text, None),
+    };
+    let mut footer = div().flex().flex_row().gap_2().justify_end().child(
+        button(
+            "terminal-close-cancel",
+            if confirm.is_some() {
+                "Keep open"
+            } else {
+                "Dismiss"
+            },
+            Kind::Plain,
+            cx,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.panel_ui.terminals.overlay = None;
+            cx.notify();
+        })),
+    );
+    if let Some(key) = confirm {
+        footer = footer.child(
+            button("terminal-close-confirm", "Close terminal", Kind::Danger, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.close_terminal_now(key, cx))),
+        );
+    }
+    Some(
+        div()
+            .id("terminal-overlay")
+            .absolute()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(t.bg.opacity(0.7))
+            .occlude()
+            .child(
+                div()
+                    .w(px(300.))
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.card)
+                    .shadow_lg()
+                    .text_size(px(13.))
+                    .child(message)
+                    .child(footer),
+            )
+            .into_any_element(),
+    )
+}
+
+/// A defer from `render_panel`: tell the controller which terminal tab shows (or none).
+pub(super) fn after_render(app: &PerryApp, active: Option<&str>, cx: &mut Context<PerryApp>) {
+    let key = active.and_then(|id| app.panel_ui.terminals.find(id));
+    if app.panel_ui.terminals.visible == key
+        && key.is_none_or(|k| !app.panel_ui.terminals.needs_size(k, cx))
+    {
+        return;
+    }
+    let weak = cx.weak_entity();
+    cx.defer(move |cx| {
+        let _ = weak.update(cx, |this, cx| this.set_visible_terminal(key, cx));
+    });
+}
+
+impl Terminals {
+    /// The size of the view is not the size that the server has.
+    fn needs_size(&self, key: TerminalKey, cx: &App) -> bool {
+        self.entries
+            .get(&key)
+            .is_some_and(|e| e.ended.is_none() && e.sent != Some(e.view.read(cx).model().size()))
+    }
+}
+
+fn chunked(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    data.chunks(MAX_INPUT_BYTES / 2)
+}
+
+impl PerryApp {
+    /// The user has the `Edit` right in the workspace of the session.
+    pub(crate) fn can_edit_terminal(&self, session: SessionKey, cx: &App) -> bool {
+        let model = self.model.read(cx);
+        let Some((ws, _)) = model.snapshot.locate(session) else {
+            return false;
+        };
+        let admin = self
+            .panel_ui
+            .terminals
+            .admin
+            .get(&session.server)
+            .copied()
+            .unwrap_or(false);
+        caps(ws, admin).manage_content
+    }
+
+    /// Ask the server whether the user is an admin (an admin edits without a membership).
+    fn ensure_admin(&mut self, server: ServerId, cx: &mut Context<Self>) {
+        if self.panel_ui.terminals.admin.contains_key(&server) {
+            return;
+        }
+        let store = self.store(cx);
+        cx.spawn(async move |this, cx| {
+            let admin = store.me(server).await.map(|u| u.is_admin).unwrap_or(false);
+            let _ = this.update(cx, |this, cx| {
+                this.panel_ui.terminals.admin.insert(server, admin);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Load the open terminals of a session. A terminal with a tab that the list does not
+    /// have has ended while the client was away.
+    pub(crate) fn refresh_terminals(&mut self, session: SessionKey, cx: &mut Context<Self>) {
+        self.ensure_admin(session.server, cx);
+        let known: Vec<TerminalKey> = self
+            .panel_ui
+            .terminals
+            .entries
+            .iter()
+            .filter(|(_, e)| e.session == session && e.ended.is_none())
+            .map(|(k, _)| *k)
+            .collect();
+        let store = self.store(cx);
+        cx.spawn(async move |this, cx| {
+            let Ok(list) = store.terminals(session).await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let alive: HashSet<_> = list.iter().map(|t| t.id).collect();
+                for key in known {
+                    if !alive.contains(&key.id)
+                        && let Some(entry) = this.panel_ui.terminals.entries.get_mut(&key)
+                        && entry.ended.is_none()
+                    {
+                        entry.ended = Some("The terminal ended while you were away.".to_owned());
+                    }
+                }
+                this.panel_ui.terminals.listed.insert(session, list);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The model changed its lists. After a connection returns, load the terminals again.
+    pub(crate) fn on_terminal_lists(&mut self, cx: &mut Context<Self>) {
+        let store = self.store(cx);
+        let now: HashSet<ServerId> = self
+            .model
+            .read(cx)
+            .snapshot
+            .servers
+            .iter()
+            .filter(|s| matches!(s.status, ConnectionStatus::Connected))
+            .map(|s| s.id)
+            .collect();
+        let _ = store;
+        let returned: Vec<ServerId> = now
+            .difference(&self.panel_ui.terminals.connected)
+            .copied()
+            .collect();
+        self.panel_ui.terminals.connected = now;
+        if returned.is_empty() {
+            return;
+        }
+        let mut sessions: HashSet<SessionKey> = self
+            .panel_ui
+            .terminals
+            .entries
+            .values()
+            .map(|e| e.session)
+            .collect();
+        if let Some(key) = self.panel_session(cx) {
+            sessions.insert(key);
+        }
+        for session in sessions
+            .into_iter()
+            .filter(|s| returned.contains(&s.server))
+        {
+            self.refresh_terminals(session, cx);
+        }
+    }
+
+    /// Make the entry and the view of a terminal, and watch it. It does nothing for a terminal
+    /// that has an entry.
+    fn attach_terminal(
+        &mut self,
+        session: SessionKey,
+        terminal: &Terminal,
+        cx: &mut Context<Self>,
+    ) -> Option<TerminalKey> {
+        let key = TerminalKey::new(session.server, terminal.id);
+        if self.panel_ui.terminals.entries.contains_key(&key) {
+            return Some(key);
+        }
+        // `cx.new` cannot return an error. A probe model finds a failure of libghostty first.
+        if let Err(e) = perry_terminal::TerminalModel::new(START_COLS, START_ROWS) {
+            self.panel_ui.terminals.overlay = Some(Overlay::Error(format!(
+                "Cannot start the terminal view: {e}"
+            )));
+            return None;
+        }
+        let view = cx.new(|cx| {
+            let mut view =
+                TerminalView::new(START_COLS, START_ROWS, cx).expect("the probe model was made");
+            view.set_font(perry_terminal::DEFAULT_FONT, px(13.), cx);
+            view
+        });
+        let sub = cx.subscribe(&view, move |this, _, event: &TerminalEvent, cx| {
+            this.on_terminal_view_event(key, event, cx)
+        });
+        let mut entry = Entry {
+            session,
+            title: terminal.title.clone(),
+            view,
+            ended: None,
+            sent: None,
+            _subscription: sub,
+        };
+        if terminal.exited {
+            entry.ended = Some("The terminal ended.".to_owned());
+        }
+        let exited = terminal.exited;
+        self.panel_ui.terminals.entries.insert(key, entry);
+        if !exited && let Err(e) = self.store(cx).watch_terminal(key) {
+            self.panel_ui.terminals.overlay =
+                Some(Overlay::Error(format!("Cannot watch the terminal: {e}")));
+        }
+        Some(key)
+    }
+
+    /// Open the tab of a listed terminal.
+    pub(crate) fn reopen_terminal(
+        &mut self,
+        terminal: Terminal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.panel_session(cx) else {
+            return;
+        };
+        if self.attach_terminal(session, &terminal, cx).is_some() {
+            self.open_terminal_tab(session, &terminal, window, cx);
+        }
+    }
+
+    fn open_terminal_tab(
+        &mut self,
+        session: SessionKey,
+        terminal: &Terminal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = TerminalKey::new(session.server, terminal.id);
+        self.panel_mut().open_tab(
+            session,
+            crate::model::panel::PanelTab::Terminal(terminal.id.to_string()),
+        );
+        self.panel_ui.close_menu();
+        if let Some(entry) = self.panel_ui.terminals.entries.get(&key) {
+            let handle = entry.view.focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+        cx.notify();
+    }
+
+    /// "Terminal" in the "+" menu: make a terminal and open its tab.
+    pub(crate) fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.panel_session(cx) else {
+            return;
+        };
+        if self.panel_ui.terminals.creating || !self.can_edit_terminal(session, cx) {
+            return;
+        }
+        self.panel_ui.terminals.creating = true;
+        self.panel_ui.close_menu();
+        let store = self.store(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = store.create_terminal(session, START_COLS, START_ROWS).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.panel_ui.terminals.creating = false;
+                match result {
+                    Ok(terminal) => {
+                        this.attach_terminal(session, &terminal, cx);
+                        // The open panel shows the new tab.
+                        this.open_panel_for_terminal(cx);
+                        this.open_terminal_tab(session, &terminal, window, cx);
+                        this.refresh_terminals(session, cx);
+                    }
+                    Err(e) => {
+                        this.panel_ui.terminals.overlay =
+                            Some(Overlay::Error(format!("Cannot make a terminal: {e}")));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// `mod+j`: show the terminal tab. Use the open terminal tab, else the first listed
+    /// terminal, else make one.
+    pub(crate) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.panel_session(cx) else {
+            return;
+        };
+        self.open_panel_for_terminal(cx);
+        let tabs = self.panel().session(session).cloned().unwrap_or_default();
+        let open = |t: &&crate::model::panel::PanelTab| {
+            matches!(t, crate::model::panel::PanelTab::Terminal(_))
+        };
+        if let Some(tab) = tabs
+            .active
+            .iter()
+            .find(open)
+            .or_else(|| tabs.tabs.iter().find(open))
+        {
+            let tab = tab.clone();
+            self.panel_mut().activate(session, &tab);
+            if let crate::model::panel::PanelTab::Terminal(id) = &tab
+                && let Some(key) = self.panel_ui.terminals.find(id)
+                && let Some(entry) = self.panel_ui.terminals.entries.get(&key)
+            {
+                let handle = entry.view.focus_handle(cx);
+                window.focus(&handle, cx);
+            }
+            cx.notify();
+            return;
+        }
+        let known = self.panel_ui.terminals.reopenable(session, &tabs.tabs);
+        if let Some(first) = known.into_iter().next() {
+            self.reopen_terminal(first, window, cx);
+        } else {
+            self.new_terminal(window, cx);
+        }
+        // The list may be old: it loads again for the next time.
+        self.refresh_terminals(session, cx);
+    }
+
+    fn open_panel_for_terminal(&mut self, cx: &mut Context<Self>) {
+        if !self.panel().is_open() {
+            self.set_panel_open(true, cx);
+        }
+    }
+
+    /// The tab "x". A running terminal asks first. A viewer and an ended terminal close the
+    /// tab on this client only.
+    pub(crate) fn close_tab_request(
+        &mut self,
+        tab: crate::model::panel::PanelTab,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::model::panel::PanelTab;
+        if let PanelTab::Terminal(id) = &tab
+            && let Some(key) = self.panel_ui.terminals.find(id)
+        {
+            let running = self
+                .panel_ui
+                .terminals
+                .entries
+                .get(&key)
+                .is_some_and(|e| e.ended.is_none());
+            let can_edit = self
+                .panel_ui
+                .terminals
+                .entries
+                .get(&key)
+                .is_some_and(|e| self.can_edit_terminal(e.session, cx));
+            if running && can_edit {
+                self.panel_ui.terminals.overlay = Some(Overlay::Confirm(key));
+                cx.notify();
+                return;
+            }
+            self.drop_terminal_tab(key, cx);
+            return;
+        }
+        if let Some(session) = self.panel_session(cx) {
+            self.panel_mut().close_tab(session, &tab);
+        }
+        cx.notify();
+    }
+
+    /// Remove the tab and the local state of a terminal. The server keeps the terminal.
+    fn drop_terminal_tab(&mut self, key: TerminalKey, cx: &mut Context<Self>) {
+        if let Some(entry) = self.panel_ui.terminals.entries.remove(&key) {
+            self.store(cx).unwatch_terminal(key);
+            self.panel_mut().close_tab(
+                entry.session,
+                &crate::model::panel::PanelTab::Terminal(key.id.to_string()),
+            );
+        }
+        if self.panel_ui.terminals.visible == Some(key) {
+            self.panel_ui.terminals.visible = None;
+        }
+        cx.notify();
+    }
+
+    /// The user confirmed to close a running terminal: ask the server to end it.
+    fn close_terminal_now(&mut self, key: TerminalKey, cx: &mut Context<Self>) {
+        self.panel_ui.terminals.overlay = None;
+        let store = self.store(cx);
+        cx.spawn(async move |this, cx| {
+            let result = store.close_terminal(key).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(_) => {
+                        let session = this.panel_ui.terminals.entries.get(&key).map(|e| e.session);
+                        this.drop_terminal_tab(key, cx);
+                        if let Some(session) = session {
+                            this.refresh_terminals(session, cx);
+                        }
+                    }
+                    Err(e) => {
+                        this.panel_ui.terminals.overlay =
+                            Some(Overlay::Error(format!("Cannot close the terminal: {e}")));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Events of a watched terminal are ready: move them into the view.
+    pub(crate) fn on_terminal_change(&mut self, key: TerminalKey, cx: &mut Context<Self>) {
+        let events = self.store(cx).take_terminal_events(key);
+        let Some(entry) = self.panel_ui.terminals.entries.get_mut(&key) else {
+            return;
+        };
+        for event in events {
+            match event {
+                StoreEvent::Replay { data } => {
+                    entry.view.update(cx, |v, cx| v.replay(&data, cx));
+                    // A shell that ran before is running again for the replay: no end state.
+                    entry.ended = None;
+                }
+                StoreEvent::Output { data } => entry.view.update(cx, |v, cx| v.feed(&data, cx)),
+                StoreEvent::Exited { code, reason } => {
+                    entry.ended = Some(exit_text(code, reason));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The view has input (a key, a paste, or a reply) or a new size.
+    fn on_terminal_view_event(
+        &mut self,
+        key: TerminalKey,
+        event: &TerminalEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.panel_ui.terminals.entries.get(&key) else {
+            return;
+        };
+        if entry.ended.is_some() || !self.can_edit_terminal(entry.session, cx) {
+            return;
+        }
+        let store = self.store(cx);
+        match event {
+            TerminalEvent::Input(bytes) => {
+                for chunk in chunked(bytes) {
+                    if let Err(e) = store.terminal_input(key, chunk) {
+                        tracing::warn!("cannot send terminal input: {e}");
+                        break;
+                    }
+                }
+            }
+            TerminalEvent::Resize { cols, rows } => {
+                if self.panel_ui.terminals.visible == Some(key) {
+                    self.send_size(key, (*cols, *rows), cx);
+                }
+            }
+            TerminalEvent::Title(_) => {}
+        }
+    }
+
+    fn send_size(&mut self, key: TerminalKey, size: (u16, u16), cx: &mut Context<Self>) {
+        let (cols, rows) = (size.0.min(MAX_COLS), size.1.min(MAX_ROWS));
+        if !size_is_valid(cols, rows) {
+            return;
+        }
+        if self.store(cx).terminal_resize(key, cols, rows).is_ok()
+            && let Some(entry) = self.panel_ui.terminals.entries.get_mut(&key)
+        {
+            entry.sent = Some(size);
+        }
+    }
+
+    /// The terminal tab that shows changed. Send the size of the tab that shows now.
+    fn set_visible_terminal(&mut self, key: Option<TerminalKey>, cx: &mut Context<Self>) {
+        let changed = self.panel_ui.terminals.visible != key;
+        self.panel_ui.terminals.visible = key;
+        let Some(key) = key else {
+            return;
+        };
+        if changed && let Some(entry) = self.panel_ui.terminals.entries.get_mut(&key) {
+            entry.sent = None;
+        }
+        let Some(entry) = self.panel_ui.terminals.entries.get(&key) else {
+            return;
+        };
+        if entry.ended.is_some() || !self.can_edit_terminal(entry.session, cx) {
+            return;
+        }
+        let size = entry.view.read(cx).model().size();
+        if entry.sent != Some(size) {
+            self.send_size(key, size, cx);
+        }
+    }
 }

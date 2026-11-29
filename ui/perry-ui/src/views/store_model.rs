@@ -7,7 +7,7 @@
 use crate::model::snapshot::Snapshot;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{AsyncApp, Context, EventEmitter, Task};
-use perry_client_core::{Change, ClientStore, SessionKey};
+use perry_client_core::{Change, ClientStore, SessionKey, TerminalKey};
 use std::time::Duration;
 
 /// The longest time that a change waits before the views see it.
@@ -21,6 +21,8 @@ pub enum ModelEvent {
     Session(SessionKey),
     /// The pending extension UI requests of a session changed.
     UiRequests(SessionKey),
+    /// Events of a watched terminal are ready (WI-041).
+    Terminal(TerminalKey),
 }
 
 /// Wait for the next change of the store.
@@ -86,6 +88,7 @@ impl StoreModel {
             match change {
                 Change::SessionView(k) => events.push(ModelEvent::Session(k)),
                 Change::UiRequests(k) => events.push(ModelEvent::UiRequests(k)),
+                Change::Terminal(k) => events.push(ModelEvent::Terminal(k)),
                 _ => lists = true,
             }
         }

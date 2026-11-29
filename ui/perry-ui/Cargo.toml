@@ -10,6 +10,7 @@ description = "Perry UI: views and widgets on GPUI. It has no native-only code, 
 [dependencies]
 gpui.workspace = true
 perry-protocol.workspace = true
+perry-terminal = { path = "../terminal" }
 futures.workspace = true
 serde = "1.0"
 serde_json.workspace = true
