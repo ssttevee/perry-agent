@@ -74,6 +74,14 @@ struct State_ {
     /// The session marks of the fixture user, by session ID.
     marks: marks::Marks,
     terminals: terminal::Terminals,
+    /// The `restored_from` value that a restore (`archived: false`) answers with.
+    restored_from: Option<String>,
+    /// The answer of `GET /sessions/{s}/worktree-status`: ahead, behind and changed files.
+    worktree_counts: (u32, u32, u32),
+    /// Makes the status endpoint answer `409 status_unavailable`.
+    worktree_status_fails: bool,
+    /// How many status requests arrived.
+    worktree_status_requests: usize,
 }
 
 struct Shared {
@@ -256,6 +264,26 @@ impl FixtureServer {
         }
     }
 
+    /// Set the counts that the worktree status endpoint answers with.
+    pub fn set_worktree_counts(&self, ahead: u32, behind: u32, changed_files: u32) {
+        self.shared.state.lock().unwrap().worktree_counts = (ahead, behind, changed_files);
+    }
+
+    /// Make the worktree status endpoint fail (or answer again).
+    pub fn set_worktree_status_fails(&self, fails: bool) {
+        self.shared.state.lock().unwrap().worktree_status_fails = fails;
+    }
+
+    /// The number of worktree status requests so far.
+    pub fn worktree_status_requests(&self) -> usize {
+        self.shared.state.lock().unwrap().worktree_status_requests
+    }
+
+    /// Make a restore of an archived session answer with this `restored_from` value.
+    pub fn set_restored_from(&self, value: Option<&str>) {
+        self.shared.state.lock().unwrap().restored_from = value.map(str::to_owned);
+    }
+
     /// True if project number `n` has no first commit.
     pub fn project_is_unborn(&self, n: u64) -> bool {
         self.shared.state.lock().unwrap().unborn.contains(&id(n))
@@ -375,6 +403,10 @@ fn files_routes() -> Router<Arc<Shared>> {
         .route("/api/v1/sessions/{s}/files/content", get(files::content))
         .route("/api/v1/sessions/{s}/changes", get(files::changes))
         .route("/api/v1/sessions/{s}/changes/diff", get(files::diff))
+        .route(
+            "/api/v1/sessions/{s}/worktree-status",
+            get(files::worktree_status),
+        )
 }
 
 fn authorized(headers: &HeaderMap) -> bool {
@@ -728,20 +760,29 @@ async fn set_model(
     axum::Json(req): axum::Json<Value>,
 ) -> Response {
     auth!(h);
-    let updated = {
+    let (updated, restored_from) = {
         let mut st = sh.state.lock().unwrap();
-        st.sessions
+        let restored_from = st.restored_from.clone();
+        let updated = st
+            .sessions
             .iter_mut()
             .find(|x| x["id"] == s.as_str())
             .map(|x| {
                 x["model"] = req["model_id"].clone();
                 x.clone()
-            })
+            });
+        (updated, restored_from)
     };
     match updated {
         Some(session) => {
             publish_session(&sh, &session);
-            axum::Json(session).into_response()
+            let mut out = session;
+            if req["archived"] == json!(false)
+                && let Some(from) = restored_from
+            {
+                out["restored_from"] = json!(from);
+            }
+            axum::Json(out).into_response()
         }
         None => not_found(),
     }
@@ -754,9 +795,11 @@ async fn update_session(
     axum::Json(req): axum::Json<Value>,
 ) -> Response {
     auth!(h);
-    let updated = {
+    let (updated, restored_from) = {
         let mut st = sh.state.lock().unwrap();
-        st.sessions
+        let restored_from = st.restored_from.clone();
+        let updated = st
+            .sessions
             .iter_mut()
             .find(|x| x["id"] == s.as_str())
             .map(|x| {
@@ -769,12 +812,20 @@ async fn update_session(
                     None => {}
                 }
                 x.clone()
-            })
+            });
+        (updated, restored_from)
     };
     match updated {
         Some(session) => {
             publish_session(&sh, &session);
-            axum::Json(session).into_response()
+            let mut out = session;
+            // A restore of a worktree session says where the branch came from.
+            if req["archived"] == json!(false)
+                && let Some(from) = restored_from
+            {
+                out["restored_from"] = json!(from);
+            }
+            axum::Json(out).into_response()
         }
         None => not_found(),
     }

@@ -13,6 +13,7 @@ pub mod selection;
 pub mod settings;
 pub mod snapshot;
 pub mod transcript;
+pub mod worktree_status;
 
 #[cfg(test)]
 pub(crate) mod testutil;
