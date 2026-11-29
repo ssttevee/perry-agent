@@ -1869,7 +1869,7 @@ async fn migration_0008_applies_after_0009() {
             .fetch_all(db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     let counts: Vec<(String, i64)> =
         sqlx::query_as("SELECT id, child_count FROM sessions ORDER BY id")
             .fetch_all(db.pool())
