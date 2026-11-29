@@ -38,3 +38,51 @@ Prove that libghostty-vt works in GPUI on the desktop and in the wasm build, and
 6. Wasm: register the Web Crypto random source before the first terminal. Compare the release wasm (raw, gzip, Brotli) with a baseline built by the same tools. Feed 1 MiB in Chrome and check the final screen. If the static link fails: look for duplicate compiler-rt and `memcpy` symbols, align the Zig, Rust and `wasm-opt` features (SIMD, bulk memory), then use the section 8.4 fallback.
 7. Repeatable builds: document the Zig PATH, add a pinned Zig 0.17 archive with checksums for each Docker architecture, make `check-all.sh` check for Zig, document `GHOSTTY_SOURCE_DIR` and `GHOSTTY_ZIG_SYSTEM_DIR`.
 8. Verify: fmt, clippy, tests, wasm check, `build-web.sh release`, `check-all.sh --docker`, desktop and Chrome checks. Record the results here.
+
+### Gate result (2026-11-28)
+
+**Desktop: yes (code and unit tests; the shell window needs a manual check). Web: yes.**
+
+- Static link into the wasm file works at the first try. No duplicate-symbol error, no feature mismatch. The Zig archive builds as `wasm32-freestanding` (build script of `libghostty-vt-sys`) and links into the same Rust wasm. The section 8.4 fallback (official `ghostty-vt.wasm` through JavaScript) was not needed and was not built.
+- Binding: `libghostty-vt` from `uzaaft/libghostty-rs` at rev `4466c0f45f51f964f86d1974a50502dbec7cb0de` (crate version 0.2.1 on master; it pins Ghostty `573c4a21e0`). Zig 0.17.0 (`<zig dir>`). The random source is `libghostty_vt::sys::SECURE_RANDOM_SOURCE` with Web Crypto (`perry-terminal/src/random.rs`). `TerminalModel::new` installs it before the first libghostty call.
+- Wasm size (release build with `build-web.sh release`: `opt-level = "z"`, fat LTO, `wasm-opt -Oz`; same tools for both):
+
+  | | raw | gzip -9 | Brotli -q 11 |
+  |---|---|---|---|
+  | before (no terminal) | 8,407,346 | 3,284,185 | 2,342,125 |
+  | after (terminal and demo) | 9,212,100 | 3,600,872 | 2,515,183 |
+  | change | +804,754 (+9.6 %) | +316,687 | +173,058 |
+
+- Feed speed in Chrome 158 (Apple M1 Pro, macOS 26, release build, WebGPU): 1 MiB of colored output (about 10,000 lines with SGR colors and wide characters, 16 KiB chunks) feeds in 14.2 to 15.0 ms, about 70 MiB/s. The test counts the feed only (VT parse and state), not the paint. The final screen is correct (`BENCH-END` on the last row). Run it with `index.html#terminal-demo-bench`; the result is in the `data-terminal-bench` attribute of `<html>`.
+- Chrome checks (visible Chrome with `puppeteer-core`, screenshots read by the agent): `#terminal-demo` shows the recorded `vim` session at 80x24 with syntax colors, inverse status line and cursor. `#terminal-demo-text` shows 16, 256 and true colors, underline, curly underline, strikethrough, inverse, CJK and emoji at two cells, and the scrollback. The mouse wheel scrolls the scrollback. A mouse drag selects (cells highlighted).
+- Unit tests (native): `cargo test -p perry-terminal` has 18 tests: text and colors, inverse, wide characters, resize and pixel size, reset, replies (`WRITE_PTY`) to a handler and to a queue, key encoding (cursor keys mode, Ctrl, Alt, Shift, Unicode), bracketed paste, selection text, selection cleared by output, scrollback and selection in a scrolled viewport, alternate screen and title, key mapping, and the recorded capture (a real `vim` screen and the text part).
+- Checks: `scripts/check-all.sh` passes (root and `ui/`: fmt, clippy, tests, wasm check). `scripts/check-all.sh --docker`: see the end of this log.
+
+### What was done
+
+- `ui/terminal` (`perry-terminal`): `TerminalModel` (feed, reset, resize, key encode, paste encode, scroll, selection to text, `WRITE_PTY` output handler or queue, a plain `Frame` of resolved cells), `key_input` (GPUI keystroke to libghostty key), `TerminalView` (GPUI element: cell grid, text runs per row, backgrounds, colors, bold, italic, underline kinds, strikethrough, faint, inverse, wide characters at cell-aligned positions, cursor shapes with a hollow cursor when unfocused, selection overlay, wheel scroll, drag selection, triple click selects a row, copy and paste, Shift+PageUp and Shift+PageDown, size in cells from the view size and the font advance, IME text input handler). The view emits `TerminalEvent::{Input, Resize, Title}`. It has no transport.
+- Desktop demo: `cargo run -p perry-terminal --example shell` (a PTY with `portable-pty`, in the example only).
+- Web demo in `ui/web/src/terminal_demo.rs`: hashes `#terminal-demo`, `#terminal-demo-text` and `#terminal-demo-bench`. The recorded stream is `ui/terminal/demo/capture.bin` (made by `record.py`, with a real vim session). `ui/terminal/.gitattributes` marks it binary (the repo has `core.autocrlf=input`, which would change the CR bytes).
+- `docker/server/Dockerfile` web stage installs Zig 0.17.0 with a SHA-256 check for amd64 and arm64. `scripts/check-all.sh` stops early when Zig 0.17 is missing. `ui/README.md` documents the Zig PATH, `ZIG`, `GHOSTTY_SOURCE_DIR`, `GHOSTTY_ZIG_SYSTEM_DIR`, the demos.
+- Code review (codex gpt-6.1-terra, high): 3 findings, all fixed in `terminal: fix selection clear, cell size updates and web copy key`: (1) `feed` cleared the model selection but not the selection that libghostty holds, so the old cells stayed marked; (2) on the web the copy key used `target_os` and not the browser platform, so Cmd+C was not bound on macOS browsers (the view now asks `navigator.platform`); (3) `resize` skipped the libghostty call when only the cell pixel size changed.
+
+### What was not done
+
+- The desktop shell window was run only as a smoke test (opens, runs 4 s, exits; no crash). The agent could not take a screenshot of the window (no screen capture right). The orchestrator or the user must check it by hand: type, `ls --color`, `vim`, resize the window, select and copy, scroll.
+- Mouse reporting to programs (modes 1000 to 1006) and the wheel as arrow keys on the alternate screen are not implemented. The view ignores the wheel when the program tracks the mouse or uses the alternate screen. The libghostty mouse encoder is ready for this.
+- IME composition preview is not drawn (the text input handler sends committed text only).
+- The selection clears when output arrives (xterm style). Word selection (double click) is not implemented; a triple click selects a row.
+- Dirty-row painting: the view reads the whole frame at each paint. At 80x24 this is cheap. A big grid needs dirty rows (the render state has them).
+- The font: only `Lilex-Regular` is bundled. Bold and italic show as the regular face in the web build (no synthetic bold). Bundle the bold and italic faces in WI-041 or WI-042.
+- Box-drawing and block characters (U+2500 to U+259F) use font glyphs. With a 1.3 line height the vertical lines do not join between rows. A terminal usually draws them as quads.
+- No test of the view in GPUI test context (the model carries the logic). The view code is checked in Chrome only.
+
+## Follow-ups
+
+- WI-041: use `TerminalView` in the right panel; wire `Input` and `Resize` to the terminal client; call `reset` before a replay; register the copy and paste keys (`perry_terminal::bind_keys`); load the font once (perry-ui loads `Lilex-Regular`; `DEFAULT_FONT_BYTES` is for hosts that do not).
+- Bundle bold and italic faces of the terminal font (web).
+- Draw box-drawing and block characters as quads.
+- Mouse reporting (libghostty mouse encoder) and the alternate screen wheel.
+- Double click selects a word; keep the selection when output arrives below it.
+- Dirty-row painting and a paint benchmark for heavy output (the feed itself is 70 MiB/s).
+- Use a crates.io release of `libghostty-vt` when one has `wasm32-unknown-unknown` support, and drop the git rev.
