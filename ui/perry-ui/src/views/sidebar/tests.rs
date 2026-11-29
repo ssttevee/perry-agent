@@ -48,7 +48,8 @@ impl Host for TestHost {
 }
 
 struct Env {
-    fixtures: Vec<FixtureServer>,
+    /// The servers stop when this list drops.
+    _fixtures: Vec<FixtureServer>,
     store: ClientStore,
     servers: Vec<ServerId>,
     app: Entity<PerryApp>,
@@ -135,7 +136,7 @@ fn start<'a>(
     });
     (
         Env {
-            fixtures,
+            _fixtures: fixtures,
             store,
             servers,
             app,
