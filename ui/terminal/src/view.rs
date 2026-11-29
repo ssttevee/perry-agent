@@ -557,11 +557,8 @@ impl EntityInputHandler for TerminalView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let text = self.text.text_for_range(range.clone());
-        let end = self.text.marked_range().map_or(0, |r| r.end);
-        let start = range.start.min(end);
-        *adjusted = Some(start..range.end.min(end).max(start));
-        Some(text)
+        *adjusted = Some(self.text.snap(range.clone()));
+        Some(self.text.text_for_range(range))
     }
 
     fn selected_text_range(
@@ -570,10 +567,8 @@ impl EntityInputHandler for TerminalView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        // The caret is at the end of the marked text.
-        let end = self.text.marked_range().map_or(0, |r| r.end);
         Some(UTF16Selection {
-            range: end..end,
+            range: self.text.selection(),
             reversed: false,
         })
     }
@@ -583,8 +578,10 @@ impl EntityInputHandler for TerminalView {
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        // The platform accepts the preedit as it is: the text is committed.
         if self.text.is_composing() {
-            self.text.unmark();
+            let bytes = self.text.unmark();
+            self.send(bytes, cx);
             cx.notify();
         }
     }
@@ -617,13 +614,13 @@ impl EntityInputHandler for TerminalView {
     // The preedit of an input method. Show it. Do not send it.
     fn replace_and_mark_text_in_range(
         &mut self,
-        _: Option<Range<usize>>,
+        range: Option<Range<usize>>,
         text: &str,
-        _: Option<Range<usize>>,
+        new_selected: Option<Range<usize>>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.text.mark(text);
+        self.text.mark(range, text, new_selected);
         cx.notify();
     }
 
@@ -1157,8 +1154,13 @@ fn build_painted(
             &[run],
             None,
         );
+        let wide = frame
+            .row(cur.row)
+            .get(usize::from(cur.col))
+            .is_some_and(|c| c.width == 2);
+        let min_width = if wide { cell.width * 2. } else { cell.width };
         let quad = fill(
-            Bounds::new(origin, size(shaped.width.max(cell.width), cell.height)),
+            Bounds::new(origin, size(shaped.width.max(min_width), cell.height)),
             hsla(frame.bg),
         );
         out.preedit = Some((quad, origin, shaped));

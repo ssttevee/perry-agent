@@ -451,8 +451,13 @@ async fn keys_and_text_commits_reach_the_terminal_in_order(cx: &mut TestAppConte
         });
     }
     commit(cx, "日本語");
+    // A platform that accepts the preedit as it is (`unmark_text`) commits it.
+    v.update_in(cx, |v, window, cx| {
+        v.replace_and_mark_text_in_range(None, "ん", None, window, cx);
+        v.unmark_text(window, cx);
+    });
     v.update(cx, |v, cx| v.paste_text("!\r", cx));
     wait_for(cx, "the echo", |cx| {
-        screen(&v, cx).contains("echo: ab日本c┌─\"'dé日本語!")
+        screen(&v, cx).contains("echo: ab日本c┌─\"'dé日本語ん!")
     });
 }

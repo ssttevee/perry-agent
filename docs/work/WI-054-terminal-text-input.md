@@ -1,6 +1,6 @@
 # WI-054: Terminal text input
 
-- Status: in-progress
+- Status: review
 - Wave: 12
 - Depends on: —
 - Path: `ui/terminal`, `ui/perry-ui` (`views/panel/terminal.rs`)
@@ -35,3 +35,41 @@ The shell received `printf \nab\e[31m red\e[32mgreen\e[0m\n'; cdprintf\n \e[3mit
 - `ui/` passes fmt, clippy and tests, and the wasm check.
 
 ## Log
+
+Plan (design agent, codex/gpt-6.1-terra, high). Short form:
+
+- Root cause 1: `marked_text_range` returned `None` and `replace_and_mark_text_in_range` did nothing. `gpui_web` commits a `compositionend` only when a marked range exists (`events.rs`, `register_composition_end`). So an IME commit was dropped. It also gave no preedit display.
+- Root cause 2 (not in Perry): `gpui_web` sends the first key of a composition as plain text before `compositionstart` (`register_key_down`). This is the `nihongo` to `n日本語` bug.
+- Plan: a state machine without GPUI for the composition; one ordered path to the PTY; a preedit display; unit tests, a GPUI test with the fixture echo, a browser check.
+
+What I did:
+
+- `ui/terminal/src/text_input.rs` (new, no GPUI): `TextInput` keeps the marked text and its selection. `mark` (replace all or a UTF-16 range), `commit`, `unmark` (keeps the text and gives the bytes), `snap` and `text_for_range` (UTF-16 ranges stay on character boundaries). 8 unit tests: preedit is not output, commit, unmark, range edits, selection, surrogate pairs, dead keys.
+- `TerminalView`: `EntityInputHandler` now reports the marked range, the selection, and the marked text. A commit (`replace_text_in_range`) and `unmark_text` send UTF-8 through `send`, the same path as keys and paste, in call order. Preedit updates send nothing. The preedit shows at the cursor, underlined, over a background (also over a wide cursor).
+- GPUI test `keys_and_text_commits_reach_the_terminal_in_order` (fixture echo terminal): keys, non-ASCII commits, box-drawing and quotes, a dead key, an IME composition with updates, `unmark_text`, and paste. The echo is in order and the preedit is not sent.
+- `ui/web` terminal demo: it records the input bytes in `data-terminal-input` of `<html>`, so a browser check can read them without a server.
+
+Browser check (Chrome 152 through puppeteer-core, `#terminal-demo-text`, my own static server):
+
+- The exact command of this item, typed with `page.keyboard.type`, arrived at the view complete and in order: quotes, `\e`, and the box-drawing characters. This was also true for the code before this work item (I rebuilt it to compare). So the view input path (key down and insert text) was not the cause of the scramble in the full stack.
+- IME with CDP `Input.imeSetComposition` (`に`, `にほ`, `にほんご`) and `Input.insertText` (`日本語`): nothing arrives during the composition, the preedit shows at the cursor, the commit arrives once, and typing goes on in order (`ab` + `日本語` + `cd`).
+
+Not found: I could not reproduce the scramble in the full stack (it needs the real server and runner; I did not run `--docker`). The transport is ordered in the code I read: one `ActorCmd` queue in client-core, one sequential reader of the WebSocket in the server, and an inline write in the runner. The token bucket (1 MiB/s) is not the cause for typed text. Open ideas for the orchestrator check: the screen of the full stack may show readline redraws of a long line when the size of the PTY and the size of the view differ (the scramble looked like cursor movement of the shell, not like lost input); terminal replies (`after_feed` emits them as `Input`) can come between typed keys. Please repeat the browser check with the new build and, if it still fails, trace the `terminal_input` calls (`RUST_LOG`) to see the bytes at each step.
+
+Not fixed: the first key of an IME composition (`nihongo` gives `n日本語`). The cause is in the Zed pin (`gpui_web`), and the Perry code cannot know that a key starts a composition. The likely fix is upstream: do not insert text when the key code is 229 or the key is `Process`. See WI-029.
+
+Review (codex/gpt-6.1-terra, high): 5 findings, all fixed.
+
+- High: `unmark_text` dropped the marked text. It now commits it (a platform that accepts the preedit as it is).
+- High: `replace_and_mark_text_in_range` ignored the range. `mark` now replaces the range inside the marked text.
+- Medium: the selection of the input method was ignored. It is stored and reported.
+- Medium: UTF-16 ranges could split a surrogate pair. `snap` and `text_for_range` keep pairs whole, and `adjusted_range` agrees.
+- Medium: a short preedit left half of a wide cursor visible. The background is now at least as wide as the cursor.
+
+Checks: `PERRY_GIT_WORKAROUND=1 scripts/check-all.sh` passes; `ui/web/build-web.sh release` works.
+
+## Follow-ups
+
+- WI-029 / upstream: IME first-key bug in `gpui_web` (key code 229). A Zed patch or a newer pin is needed.
+- Find the cause of the scramble in the full stack (see "Not found" above) if the orchestrator check still shows it.
+- A real-IME check on macOS (Chrome and Safari) of the preedit and of the commit with Enter.
