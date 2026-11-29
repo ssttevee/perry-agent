@@ -2,6 +2,8 @@
 
 Status: draft v0.3 (2026-11-28)
 
+Iteration 2 (UI v2, delegates, files, terminal) has its plan in [`design-v2.md`](design-v2.md).
+
 Perry is a self-hosted manager for coding agents. It wraps the [pi](https://github.com/earendil-works/pi) coding agent. It targets home labs. Many users can use one instance. They sign in with OIDC (Authelia). Perry groups repositories into projects, and projects into workspaces.
 
 ## 1. Goals
