@@ -1225,9 +1225,48 @@ fn terminal_runner_messages_and_rest_types() {
             cwd: "/ws/projects/app".into(),
             cols: 80,
             rows: 24,
+            title: None,
+            created_by: None,
+            created_at: None,
         },
         json!({"type": "terminal_open", "id": 1, "terminal_id": TERMINAL,
                "session_id": SESSION, "cwd": "/ws/projects/app", "cols": 80, "rows": 24}),
+    );
+    check(
+        ServerToRunner::TerminalOpen {
+            id: RequestId(1),
+            terminal_id: terminal(),
+            session_id: session(),
+            cwd: "/ws".into(),
+            cols: 80,
+            rows: 24,
+            title: Some("Terminal 2".into()),
+            created_by: Some(user()),
+            created_at: Some("2026-11-29T10:00:00Z".into()),
+        },
+        json!({"type": "terminal_open", "id": 1, "terminal_id": TERMINAL,
+               "session_id": SESSION, "cwd": "/ws", "cols": 80, "rows": 24,
+               "title": "Terminal 2", "created_by": USER, "created_at": "2026-11-29T10:00:00Z"}),
+    );
+    check(
+        ServerToRunner::TerminalList { id: RequestId(2) },
+        json!({"type": "terminal_list", "id": 2}),
+    );
+    check(
+        RunnerToServer::TerminalListResult {
+            id: RequestId(2),
+            terminals: vec![Terminal {
+                id: terminal(),
+                session_id: session(),
+                title: "Terminal 2".into(),
+                created_by: Some(user()),
+                created_at: "2026-11-29T10:00:00Z".into(),
+                exited: false,
+            }],
+        },
+        json!({"type": "terminal_list_result", "id": 2, "terminals": [{
+            "id": TERMINAL, "session_id": SESSION, "title": "Terminal 2",
+            "created_by": USER, "created_at": "2026-11-29T10:00:00Z", "exited": false}]}),
     );
     check(
         ServerToRunner::TerminalInput {

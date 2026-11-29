@@ -107,6 +107,24 @@ async fn echo_and_exit_code() {
     );
 }
 
+/// Regression: a watcher that got `Exited` used to be able to find the
+/// terminal still in the map (the entry was removed after the event).
+#[tokio::test]
+async fn an_ended_terminal_is_unknown_when_the_exit_event_arrives() {
+    let terminals = Terminals::new(config());
+    for _ in 0..20 {
+        let id = open(&terminals, 80, 24).unwrap();
+        let mut s = watch(&terminals, id);
+        terminals.input(id, b"exit 3\n").unwrap();
+        let (code, _) = s.until_exit().await;
+        assert_eq!(code, Some(3));
+        assert_eq!(
+            terminals.input(id, b"x").unwrap_err().code,
+            "unknown_terminal"
+        );
+    }
+}
+
 #[tokio::test]
 async fn resize_and_limits() {
     let terminals = Terminals::new(config());

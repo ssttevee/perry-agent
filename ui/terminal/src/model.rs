@@ -10,7 +10,7 @@ use libghostty_vt::{
     fmt::{Format, Formatter},
     key,
     mode::Mode,
-    paste,
+    mouse, paste,
     point::{Coordinate, Point},
     render::{CellIterator, RenderState, RowIterator},
     screen::CellWide,
@@ -195,6 +195,22 @@ struct ScreenPos {
     row: u32,
 }
 
+/// A mouse event for the program (see [`TerminalModel::encode_mouse`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MouseInput {
+    pub action: mouse::Action,
+    /// The button of a press or release, and of a motion with a button held. `None` for a
+    /// motion without a button. The wheel is button `Four` (up) and `Five` (down) as presses.
+    pub button: Option<mouse::Button>,
+    pub mods: key::Mods,
+    /// The position in cells, from the top left of the grid. `1.5` is the middle of the second
+    /// cell. The model clamps it into the grid.
+    pub col: f32,
+    pub row: f32,
+    /// A button is held down (also a button other than `button`).
+    pub any_button_pressed: bool,
+}
+
 type OutputHandler = Box<dyn FnMut(&[u8])>;
 
 /// A terminal without a transport.
@@ -204,6 +220,7 @@ pub struct TerminalModel {
     rows_iter: RowIterator<'static>,
     cells_iter: CellIterator<'static>,
     encoder: key::Encoder<'static>,
+    mouse_encoder: mouse::Encoder<'static>,
     /// Bytes that the terminal wants to send to the program (`WRITE_PTY`).
     pending_output: Rc<RefCell<Vec<u8>>>,
     handler: Option<OutputHandler>,
@@ -231,6 +248,7 @@ impl TerminalModel {
             rows_iter: RowIterator::new()?,
             cells_iter: CellIterator::new()?,
             encoder: key::Encoder::new()?,
+            mouse_encoder: mouse::Encoder::new()?,
             pending_output,
             handler: None,
             selection: None,
@@ -351,6 +369,68 @@ impl TerminalModel {
     /// True when the program tracks the mouse. The view then does not scroll the scrollback.
     pub fn is_mouse_tracking(&self) -> bool {
         self.term.is_mouse_tracking().unwrap_or(false)
+    }
+
+    /// The mouse tracking mode that the program asked for (`None` when it did not ask).
+    pub fn mouse_tracking_mode(&self) -> mouse::TrackingMode {
+        if !self.is_mouse_tracking() {
+            return mouse::TrackingMode::None;
+        }
+        if self.term.mode(Mode::ANY_MOUSE).unwrap_or(false) {
+            mouse::TrackingMode::Any
+        } else if self.term.mode(Mode::BUTTON_MOUSE).unwrap_or(false) {
+            mouse::TrackingMode::Button
+        } else if self.term.mode(Mode::NORMAL_MOUSE).unwrap_or(false) {
+            mouse::TrackingMode::Normal
+        } else {
+            mouse::TrackingMode::X10
+        }
+    }
+
+    /// True when a wheel turn on the alternate screen should send arrow keys (the program
+    /// does not track the mouse and has set the "alternate scroll" mode 1007).
+    pub fn alternate_scroll(&self) -> bool {
+        self.is_alternate_screen()
+            && !self.is_mouse_tracking()
+            && self.term.mode(Mode::ALT_SCROLL).unwrap_or(false)
+    }
+
+    /// Encode a mouse event to the bytes for the program. The result is empty when the
+    /// program does not track the mouse, or when the encoder drops the event (for example a
+    /// motion in the same cell, or a motion without a button in a mode that does not report
+    /// it). The format (X10, UTF-8, SGR, URXVT, SGR pixels) follows the modes of the terminal.
+    ///
+    /// The size of a cell in pixels must be known (see [`TerminalModel::resize`]). Without it
+    /// the result is empty.
+    pub fn encode_mouse(&mut self, input: &MouseInput) -> Result<Vec<u8>> {
+        let (cell_w, cell_h) = self.cell_px;
+        if !self.is_mouse_tracking() || cell_w == 0 || cell_h == 0 {
+            return Ok(Vec::new());
+        }
+        let (cols, rows) = (u32::from(self.cols), u32::from(self.rows));
+        let (screen_w, screen_h) = (cols * cell_w, rows * cell_h);
+        let x = (input.col * cell_w as f32).clamp(0.0, (screen_w - 1) as f32);
+        let y = (input.row * cell_h as f32).clamp(0.0, (screen_h - 1) as f32);
+        self.mouse_encoder.set_options_from_terminal(&self.term);
+        self.mouse_encoder.set_size(mouse::EncoderSize {
+            screen_width: screen_w,
+            screen_height: screen_h,
+            cell_width: cell_w,
+            cell_height: cell_h,
+            ..Default::default()
+        })?;
+        self.mouse_encoder
+            .set_any_button_pressed(input.any_button_pressed)
+            .set_track_last_cell(true);
+        let mut event = mouse::Event::new()?;
+        event
+            .set_action(input.action)
+            .set_button(input.button)
+            .set_mods(input.mods)
+            .set_position(mouse::Position { x, y });
+        let mut out = Vec::new();
+        self.mouse_encoder.encode_to_vec(&event, &mut out)?;
+        Ok(out)
     }
 
     /// Encode a key event to the bytes for the program. The result depends on the modes

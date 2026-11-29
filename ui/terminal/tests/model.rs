@@ -1,7 +1,8 @@
 //! Tests of the terminal model on the native target.
 
 use perry_terminal::{
-    CursorShape, Key, KeyAction, KeyInput, Mods, Rgb, TerminalModel, UnderlineKind,
+    CursorShape, Key, KeyAction, KeyInput, Mods, MouseAction, MouseButton, MouseInput, Rgb,
+    TerminalModel, TrackingMode, UnderlineKind,
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -295,4 +296,124 @@ fn a_new_cell_size_reaches_the_terminal() {
     assert_eq!(m.pixel_size(), (80, 48));
     m.resize(10, 3, 9, 18).unwrap();
     assert_eq!(m.pixel_size(), (90, 54));
+}
+
+fn mouse_model() -> TerminalModel {
+    let mut m = model(80, 24);
+    // A cell of 10 x 20 pixels is needed to encode a position.
+    m.resize(80, 24, 10, 20).unwrap();
+    m
+}
+
+fn mouse(action: MouseAction, button: Option<MouseButton>, col: f32, row: f32) -> MouseInput {
+    MouseInput {
+        action,
+        button,
+        mods: Mods::empty(),
+        col,
+        row,
+        any_button_pressed: button.is_some() && action != MouseAction::Release,
+    }
+}
+
+#[test]
+fn mouse_is_not_encoded_when_the_program_does_not_ask() {
+    let mut m = mouse_model();
+    assert_eq!(m.mouse_tracking_mode(), TrackingMode::None);
+    let press = mouse(MouseAction::Press, Some(MouseButton::Left), 5.5, 3.5);
+    assert!(m.encode_mouse(&press).unwrap().is_empty());
+}
+
+#[test]
+fn mouse_press_and_release_in_sgr_format() {
+    let mut m = mouse_model();
+    m.feed(b"\x1b[?1000h\x1b[?1006h");
+    assert_eq!(m.mouse_tracking_mode(), TrackingMode::Normal);
+    // Cell column 5, row 3 (zero based) is 6;4 in the protocol.
+    let press = mouse(MouseAction::Press, Some(MouseButton::Left), 5.5, 3.5);
+    assert_eq!(m.encode_mouse(&press).unwrap(), b"\x1b[<0;6;4M");
+    let release = mouse(MouseAction::Release, Some(MouseButton::Left), 5.5, 3.5);
+    assert_eq!(m.encode_mouse(&release).unwrap(), b"\x1b[<0;6;4m");
+    let right = mouse(MouseAction::Press, Some(MouseButton::Right), 0.1, 0.1);
+    assert_eq!(m.encode_mouse(&right).unwrap(), b"\x1b[<2;1;1M");
+    let middle = mouse(MouseAction::Press, Some(MouseButton::Middle), 79.9, 23.9);
+    assert_eq!(m.encode_mouse(&middle).unwrap(), b"\x1b[<1;80;24M");
+}
+
+#[test]
+fn mouse_modifiers_and_wheel() {
+    let mut m = mouse_model();
+    m.feed(b"\x1b[?1000h\x1b[?1006h");
+    let mut ctrl = mouse(MouseAction::Press, Some(MouseButton::Left), 1.5, 1.5);
+    ctrl.mods = Mods::CTRL;
+    assert_eq!(m.encode_mouse(&ctrl).unwrap(), b"\x1b[<16;2;2M");
+    let mut shift = ctrl;
+    shift.mods = Mods::SHIFT;
+    assert_eq!(m.encode_mouse(&shift).unwrap(), b"\x1b[<4;2;2M");
+    // The wheel is button 4 (up) and 5 (down): 64 and 65 in the protocol.
+    let up = mouse(MouseAction::Press, Some(MouseButton::Four), 2.5, 2.5);
+    assert_eq!(m.encode_mouse(&up).unwrap(), b"\x1b[<64;3;3M");
+    let down = mouse(MouseAction::Press, Some(MouseButton::Five), 2.5, 2.5);
+    assert_eq!(m.encode_mouse(&down).unwrap(), b"\x1b[<65;3;3M");
+}
+
+#[test]
+fn mouse_motion_follows_the_tracking_mode() {
+    let mut m = mouse_model();
+    // Normal mode (1000): no motion.
+    m.feed(b"\x1b[?1000h\x1b[?1006h");
+    let drag = mouse(MouseAction::Motion, Some(MouseButton::Left), 4.5, 4.5);
+    assert!(m.encode_mouse(&drag).unwrap().is_empty());
+    // Button mode (1002): motion with a button, once for each cell.
+    m.feed(b"\x1b[?1000l\x1b[?1002h");
+    assert_eq!(m.mouse_tracking_mode(), TrackingMode::Button);
+    assert_eq!(m.encode_mouse(&drag).unwrap(), b"\x1b[<32;5;5M");
+    assert!(
+        m.encode_mouse(&drag).unwrap().is_empty(),
+        "a motion in the same cell is dropped"
+    );
+    let next = mouse(MouseAction::Motion, Some(MouseButton::Left), 5.5, 4.5);
+    assert_eq!(m.encode_mouse(&next).unwrap(), b"\x1b[<32;6;5M");
+    let free = mouse(MouseAction::Motion, None, 6.5, 4.5);
+    assert!(
+        m.encode_mouse(&free).unwrap().is_empty(),
+        "no motion without a button in mode 1002"
+    );
+    // Any mode (1003): motion without a button too.
+    m.feed(b"\x1b[?1002l\x1b[?1003h");
+    assert_eq!(m.mouse_tracking_mode(), TrackingMode::Any);
+    assert_eq!(m.encode_mouse(&free).unwrap(), b"\x1b[<35;7;5M");
+}
+
+#[test]
+fn mouse_default_format_and_clamping() {
+    let mut m = mouse_model();
+    // Without mode 1006 the X10 format is used: ESC [ M, then 32 + button, 33 + col, 33 + row.
+    m.feed(b"\x1b[?1000h");
+    let press = mouse(MouseAction::Press, Some(MouseButton::Left), 0.5, 0.5);
+    assert_eq!(m.encode_mouse(&press).unwrap(), b"\x1b[M !!");
+    // A position outside the grid is clamped to the last cell.
+    m.feed(b"\x1b[?1006h");
+    let out = mouse(MouseAction::Press, Some(MouseButton::Left), 200.0, -5.0);
+    assert_eq!(m.encode_mouse(&out).unwrap(), b"\x1b[<0;80;1M");
+    // An event is ignored when the cell size is not known.
+    let mut fresh = model(80, 24);
+    fresh.feed(b"\x1b[?1000h\x1b[?1006h");
+    assert!(fresh.encode_mouse(&press).unwrap().is_empty());
+}
+
+#[test]
+fn alternate_scroll_needs_the_alternate_screen_and_mode_1007() {
+    let mut m = mouse_model();
+    assert!(!m.alternate_scroll());
+    m.feed(b"\x1b[?1049h");
+    // Mode 1007 is on by default in Ghostty.
+    assert!(m.alternate_scroll());
+    m.feed(b"\x1b[?1007l");
+    assert!(!m.alternate_scroll(), "mode 1007 is off");
+    m.feed(b"\x1b[?1007h");
+    assert!(m.alternate_scroll());
+    // A program that tracks the mouse gets mouse events, not arrows.
+    m.feed(b"\x1b[?1000h");
+    assert!(!m.alternate_scroll());
 }

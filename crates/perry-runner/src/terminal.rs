@@ -22,7 +22,7 @@ use std::time::Duration;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use perry_protocol::terminal::{MAX_INPUT_BYTES, size_is_valid};
-use perry_protocol::{SessionId, TerminalExitReason, TerminalId};
+use perry_protocol::{SessionId, TerminalExitReason, TerminalId, UserId};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
@@ -119,6 +119,15 @@ pub enum TerminalEvent {
     },
 }
 
+/// What the server gave at `terminal_open`. The runner keeps it for `terminal_list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TerminalMeta {
+    pub title: String,
+    pub created_by: Option<UserId>,
+    /// An RFC 3339 time. Empty when the server gave none.
+    pub created_at: String,
+}
+
 /// The kept output of a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Replay {
@@ -147,6 +156,7 @@ struct Core {
 struct Terminal {
     id: TerminalId,
     session_id: SessionId,
+    meta: TerminalMeta,
     core: Mutex<Core>,
     events: broadcast::Sender<TerminalEvent>,
     master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
@@ -220,6 +230,41 @@ impl Terminals {
         cols: u16,
         rows: u16,
     ) -> Result<(), TerminalError> {
+        self.open_with(id, session_id, cwd, cols, rows, TerminalMeta::default())
+    }
+
+    /// The open terminals, with the data that the server gave at open. Sorted by creation
+    /// time and then by ID. The runner forgets an ended terminal, so none has `exited`.
+    pub fn list(&self) -> Vec<perry_protocol::Terminal> {
+        let all: Vec<_> = lock(&self.map).values().cloned().collect();
+        let mut out: Vec<_> = all
+            .iter()
+            .filter(|t| !lock(&t.core).finished)
+            .map(|t| perry_protocol::Terminal {
+                id: t.id,
+                session_id: t.session_id,
+                title: t.meta.title.clone(),
+                created_by: t.meta.created_by,
+                created_at: t.meta.created_at.clone(),
+                exited: false,
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            (&a.created_at, a.id.to_string()).cmp(&(&b.created_at, b.id.to_string()))
+        });
+        out
+    }
+
+    /// Like [`Terminals::open`], with the title, creator and time to keep.
+    pub fn open_with(
+        self: &Arc<Self>,
+        id: TerminalId,
+        session_id: SessionId,
+        cwd: &Path,
+        cols: u16,
+        rows: u16,
+        meta: TerminalMeta,
+    ) -> Result<(), TerminalError> {
         if !size_is_valid(cols, rows) {
             return Err(TerminalError::new(
                 "invalid_size",
@@ -269,6 +314,7 @@ impl Terminals {
         let terminal = Arc::new(Terminal {
             id,
             session_id,
+            meta,
             core: Mutex::new(Core {
                 ring: VecDeque::new(),
                 end: 0,
@@ -512,11 +558,14 @@ impl Terminal {
                 return;
             }
             core.finished = true;
+            // Forget the terminal before the event goes out. A watcher
+            // that gets `Exited` must find `unknown_terminal` at once.
+            // Lock order: core, then map. No code takes them the other way.
+            if let Some(owner) = self.owner.upgrade() {
+                lock(&owner.map).remove(&self.id);
+            }
             let reason = core.close_reason.unwrap_or(TerminalExitReason::Exited);
             let _ = self.events.send(TerminalEvent::Exited { code, reason });
-        }
-        if let Some(owner) = self.owner.upgrade() {
-            lock(&owner.map).remove(&self.id);
         }
     }
 

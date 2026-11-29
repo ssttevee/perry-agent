@@ -405,9 +405,13 @@ impl AppState {
             RunnerEvent::RunnerConnected {
                 workspace_id,
                 restarted,
-            } => self
-                .terminals
-                .runner_connected(&self.hub, workspace_id, restarted),
+            } => {
+                self.terminals
+                    .runner_connected(&self.hub, workspace_id, restarted);
+                // A server restart forgot the registry. Ask the runner for its terminals.
+                let st = self.clone();
+                tokio::spawn(async move { st.recover_terminals(workspace_id).await });
+            }
             RunnerEvent::UiRequest {
                 workspace_id,
                 session_id,

@@ -4,9 +4,10 @@
 //! to the program, and tells the program about `Resize`. The host calls [`TerminalView::feed`]
 //! with the output of the program.
 
+use crate::boxdraw;
 use crate::{
     input,
-    model::{CursorShape, Frame, KeyAction, Rgb, TerminalModel, UnderlineKind},
+    model::{CursorShape, Frame, KeyAction, MouseInput, Rgb, TerminalModel, UnderlineKind},
 };
 use gpui::{
     Action, App, Bounds, ClipboardItem, Context, ElementId, ElementInputHandler, Entity,
@@ -16,6 +17,7 @@ use gpui::{
     ScrollEvent, SharedString, Size, StrikethroughStyle, Style, Styled, TextAlign, TextRun,
     UTF16Selection, UnderlineStyle, Window, actions, div, fill, outline, point, px, relative, size,
 };
+use libghostty_vt::mouse::{Action as MAction, Button as MButton};
 use std::{ops::Range, rc::Rc};
 
 actions!(perry_terminal, [Copy, Paste]);
@@ -70,6 +72,16 @@ pub const DEFAULT_FONT: &str = "Lilex";
 pub const DEFAULT_FONT_BYTES: &[u8] =
     include_bytes!("../../perry-ui/assets/fonts/Lilex-Regular.ttf");
 
+/// All four faces of the default font: regular, bold, italic and bold italic. Register them
+/// with `cx.text_system().add_fonts(...)`, or the view shows bold and italic text in the
+/// regular face.
+pub const DEFAULT_FONT_FACES: [&[u8]; 4] = [
+    DEFAULT_FONT_BYTES,
+    include_bytes!("../../perry-ui/assets/fonts/Lilex-Bold.ttf"),
+    include_bytes!("../../perry-ui/assets/fonts/Lilex-Italic.ttf"),
+    include_bytes!("../../perry-ui/assets/fonts/Lilex-BoldItalic.ttf"),
+];
+
 /// An event of the view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalEvent {
@@ -101,6 +113,9 @@ pub struct TerminalView {
     font_size: Pixels,
     metrics: Option<Metrics>,
     selecting: bool,
+    /// The buttons whose press went to the program. Their release goes there too, also when
+    /// the program stops tracking in between.
+    reported: Vec<MouseButton>,
     scroll_remainder: Pixels,
     title: String,
     /// The last size sent in a `Resize` event.
@@ -120,6 +135,7 @@ impl TerminalView {
             font_size: px(13.),
             metrics: None,
             selecting: false,
+            reported: Vec::new(),
             scroll_remainder: Pixels::ZERO,
             title: String::new(),
             last_size: (cols, rows),
@@ -267,6 +283,50 @@ impl TerminalView {
         }
     }
 
+    /// The position in cells (with the fraction), clamped into the grid.
+    fn cell_pos(&self, position: Point<Pixels>) -> Option<(f32, f32)> {
+        let m = self.metrics?;
+        let rel = position - m.bounds.origin;
+        let (cols, rows) = self.model.size();
+        let col = (rel.x / m.cell.width).clamp(0., f32::from(cols) - 0.01);
+        let row = (rel.y / m.cell.height).clamp(0., f32::from(rows) - 0.01);
+        Some((col, row))
+    }
+
+    /// Send a mouse event to the program. The model gives no bytes when the program does not
+    /// track the mouse.
+    fn report_mouse(
+        &mut self,
+        action: MAction,
+        button: Option<MButton>,
+        position: Point<Pixels>,
+        modifiers: &gpui::Modifiers,
+        any_button_pressed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((col, row)) = self.cell_pos(position) else {
+            return;
+        };
+        let input = MouseInput {
+            action,
+            button,
+            mods: input::mods_from(modifiers),
+            col,
+            row,
+            any_button_pressed,
+        };
+        match self.model.encode_mouse(&input) {
+            Ok(bytes) => self.send(bytes, cx),
+            Err(e) => tracing::warn!("cannot encode the mouse event: {e}"),
+        }
+    }
+
+    /// Does the program get mouse events? Shift keeps the selection for the user, as in other
+    /// terminals.
+    fn reports_mouse(&self, modifiers: &gpui::Modifiers) -> bool {
+        self.model.is_mouse_tracking() && !modifiers.shift
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -274,6 +334,27 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        if self.reports_mouse(&event.modifiers) {
+            if let Some(button) = mouse_button(event.button) {
+                if !self.reported.contains(&event.button) {
+                    self.reported.push(event.button);
+                }
+                self.report_mouse(
+                    MAction::Press,
+                    Some(button),
+                    event.position,
+                    &event.modifiers,
+                    true,
+                    cx,
+                );
+            }
+            // A click that the program gets does not change the selection.
+            self.selecting = false;
+            return;
+        }
+        if event.button != MouseButton::Left {
+            return;
+        }
         let Some((col, row)) = self.cell_at(event.position) else {
             return;
         };
@@ -289,6 +370,27 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // A gesture belongs to the program or to the selection from its press to its
+        // release. So a change of the shift key in the middle of a drag does not send motion
+        // for a press that the program never got, and does not cut a reported drag.
+        let reported_drag = !self.reported.is_empty();
+        let free_motion = !self.selecting
+            && event.pressed_button.is_none()
+            && self.reports_mouse(&event.modifiers);
+        if reported_drag || free_motion {
+            if self.model.is_mouse_tracking() {
+                let button = event.pressed_button.and_then(mouse_button);
+                self.report_mouse(
+                    MAction::Motion,
+                    button,
+                    event.position,
+                    &event.modifiers,
+                    event.pressed_button.is_some(),
+                    cx,
+                );
+            }
+            return;
+        }
         if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -298,27 +400,86 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _cx: &mut Context<Self>) {
-        self.selecting = false;
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.reported.iter().position(|b| *b == event.button) {
+            self.reported.remove(i);
+            if let Some(button) = mouse_button(event.button) {
+                // The release goes to the program, also when it stopped tracking meanwhile
+                // (the encoder then returns nothing).
+                self.report_mouse(
+                    MAction::Release,
+                    Some(button),
+                    event.position,
+                    &event.modifiers,
+                    !self.reported.is_empty(),
+                    cx,
+                );
+            }
+            return;
+        }
+        if event.button == MouseButton::Left {
+            self.selecting = false;
+        }
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.metrics else {
             return;
         };
-        // A program that tracks the mouse gets no scrollback scroll. Mouse reporting is a
-        // follow-up of WI-040.
-        if self.model.is_mouse_tracking() || self.model.is_alternate_screen() {
+        let tracking = self.reports_mouse(&event.modifiers);
+        let arrows = !tracking && self.model.alternate_scroll();
+        // A program that tracks the mouse gets wheel events, a full-screen program that has
+        // the alternate scroll mode gets arrow keys, and any other full-screen program gets
+        // nothing (it has no scrollback).
+        if self.model.is_alternate_screen() && !tracking && !arrows {
             return;
         }
         let dy = event.delta.pixel_delta(m.cell.height).y;
         self.scroll_remainder += dy;
         let rows = (self.scroll_remainder / m.cell.height).trunc();
-        if rows != 0. {
-            self.scroll_remainder -= m.cell.height * rows;
-            // A positive delta moves the content down: it shows older rows.
+        if rows == 0. {
+            return;
+        }
+        self.scroll_remainder -= m.cell.height * rows;
+        cx.stop_propagation();
+        // A positive delta moves the content down: it shows older rows (wheel up).
+        if tracking {
+            let button = if rows > 0. {
+                MButton::Four
+            } else {
+                MButton::Five
+            };
+            for _ in 0..(rows.abs() as usize).min(MAX_WHEEL_EVENTS) {
+                self.report_mouse(
+                    MAction::Press,
+                    Some(button),
+                    event.position,
+                    &event.modifiers,
+                    !self.reported.is_empty(),
+                    cx,
+                );
+            }
+        } else if arrows {
+            let key = if rows > 0. {
+                libghostty_vt::key::Key::ArrowUp
+            } else {
+                libghostty_vt::key::Key::ArrowDown
+            };
+            let input = crate::model::KeyInput {
+                key,
+                mods: libghostty_vt::key::Mods::empty(),
+                action: KeyAction::Press,
+                text: None,
+                unshifted: None,
+            };
+            for _ in 0..(rows.abs() as usize).min(MAX_WHEEL_EVENTS) {
+                match self.model.encode_key(&input) {
+                    Ok(bytes) => self.send(bytes, cx),
+                    Err(e) => tracing::warn!("cannot encode the key: {e}"),
+                }
+            }
+        } else {
             let _ = self.model.scroll_by(-(rows as isize));
-            cx.stop_propagation();
             cx.notify();
         }
     }
@@ -448,13 +609,32 @@ impl Render for TerminalView {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
             .size_full()
             .overflow_hidden()
             .child(TerminalElement { view: cx.entity() })
+    }
+}
+
+/// The most wheel events (or arrow keys) that one scroll event sends.
+const MAX_WHEEL_EVENTS: usize = 10;
+
+/// The button of the mouse protocol for a GPUI button. The navigation buttons have none.
+fn mouse_button(button: MouseButton) -> Option<MButton> {
+    match button {
+        MouseButton::Left => Some(MButton::Left),
+        MouseButton::Right => Some(MButton::Right),
+        MouseButton::Middle => Some(MButton::Middle),
+        _ => None,
     }
 }
 
@@ -478,6 +658,10 @@ struct Painted {
     line_height: Pixels,
     backgrounds: Vec<PaintQuad>,
     selections: Vec<PaintQuad>,
+    /// Box-drawing and block characters as rectangles that fill their cells.
+    shapes: Vec<PaintQuad>,
+    /// Diagonal box-drawing strokes: from, to, thickness, color.
+    strokes: Vec<(Point<Pixels>, Point<Pixels>, f32, Hsla)>,
     texts: Vec<(Point<Pixels>, gpui::ShapedLine)>,
     cursor: Option<PaintQuad>,
     cursor_hollow: Option<PaintQuad>,
@@ -592,6 +776,17 @@ impl gpui::Element for TerminalElement {
             for q in painted.selections.drain(..) {
                 window.paint_quad(q);
             }
+            for q in painted.shapes.drain(..) {
+                window.paint_quad(q);
+            }
+            for (from, to, thickness, color) in painted.strokes.drain(..) {
+                let mut path = gpui::PathBuilder::stroke(px(thickness));
+                path.move_to(from);
+                path.line_to(to);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
             for (origin, line) in painted.texts.drain(..) {
                 let _ = line.paint(
                     origin,
@@ -620,9 +815,69 @@ impl Painted {
             line_height,
             backgrounds: Vec::new(),
             selections: Vec::new(),
+            shapes: Vec::new(),
+            strokes: Vec::new(),
             texts: Vec::new(),
             cursor: None,
             cursor_hollow: None,
+        }
+    }
+}
+
+/// Add the shapes of a box-drawing or block character at a cell. The edges of the cell are
+/// rounded to whole pixels in a way that gives the same value for the right edge of a cell and
+/// the left edge of the next cell. So the shapes of two cells touch.
+#[allow(clippy::too_many_arguments)]
+fn paint_box_char(
+    out: &mut Painted,
+    ch: char,
+    color: Hsla,
+    bounds: Bounds<Pixels>,
+    cell: Size<Pixels>,
+    font_size: Pixels,
+    col: usize,
+    row: usize,
+) {
+    let edge_x = |c: usize| (bounds.origin.x + cell.width * c as f32).round();
+    let edge_y = |r: usize| (bounds.origin.y + cell.height * r as f32).round();
+    let (left, right) = (edge_x(col), edge_x(col + 1));
+    let (top, bottom) = (edge_y(row), edge_y(row + 1));
+    let (w, h) = (f32::from(right - left), f32::from(bottom - top));
+    let light = boxdraw::light_thickness(f32::from(font_size));
+    let Some(pieces) = boxdraw::pieces(ch, w, h, light) else {
+        return;
+    };
+    for piece in pieces {
+        match piece {
+            boxdraw::Piece::Rect {
+                x0,
+                y0,
+                x1,
+                y1,
+                alpha,
+            } => {
+                let mut c = color;
+                c.a *= alpha;
+                out.shapes.push(fill(
+                    Bounds::new(
+                        point(left + px(x0), top + px(y0)),
+                        size(px(x1 - x0), px(y1 - y0)),
+                    ),
+                    c,
+                ));
+            }
+            boxdraw::Piece::Line {
+                x0,
+                y0,
+                x1,
+                y1,
+                thickness,
+            } => out.strokes.push((
+                point(left + px(x0), top + px(y0)),
+                point(left + px(x1), top + px(y1)),
+                thickness,
+                color,
+            )),
         }
     }
 }
@@ -700,6 +955,21 @@ fn build_painted(
         while col < cells.len() {
             let c = &cells[col];
             if c.width == 0 || c.text.is_empty() {
+                col += 1;
+                continue;
+            }
+            // Box-drawing and block characters are drawn as shapes that fill the cell, so
+            // that they join between rows and columns. The font cannot do this.
+            let mut chars = c.text.chars();
+            if let (Some(ch), None, 1) = (chars.next(), chars.next(), c.width)
+                && boxdraw::is_box_char(ch)
+            {
+                let fg = if c.faint {
+                    mix(c.fg, frame.bg, 0.5)
+                } else {
+                    c.fg
+                };
+                paint_box_char(&mut out, ch, hsla(fg), bounds, cell, font_size, col, row);
                 col += 1;
                 continue;
             }

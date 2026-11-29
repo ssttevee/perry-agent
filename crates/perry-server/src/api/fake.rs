@@ -72,6 +72,9 @@ pub enum Call {
         workspace: WorkspaceId,
         request: TerminalOpen,
     },
+    TerminalList {
+        workspace: WorkspaceId,
+    },
     TerminalInput {
         workspace: WorkspaceId,
         terminal: TerminalId,
@@ -120,6 +123,9 @@ struct Inner {
     /// The replay that `terminal_subscribe` returns. Empty at offset 0 when not set.
     terminal_replay: Option<TerminalReplay>,
     fail_terminal_open: Option<RunnerError>,
+    /// The terminals that `terminal_list` returns.
+    terminal_list: Vec<perry_protocol::Terminal>,
+    fail_terminal_list: Option<RunnerError>,
     fail_terminal_subscribe: Option<RunnerError>,
     terminal_subscribe_delay: std::time::Duration,
 }
@@ -263,6 +269,17 @@ impl FakeRunner {
     /// Make each `terminal_subscribe` call wait before it answers.
     pub fn set_terminal_subscribe_delay(&self, delay: std::time::Duration) {
         self.lock().terminal_subscribe_delay = delay;
+    }
+
+    /// Set the terminals that `terminal_list` returns (the terminals of a runner that the
+    /// server does not know, for example after a server restart).
+    pub fn set_terminal_list(&self, terminals: Vec<perry_protocol::Terminal>) {
+        self.lock().terminal_list = terminals;
+    }
+
+    /// Make the next `terminal_list` call fail.
+    pub fn fail_next_terminal_list(&self, error: RunnerError) {
+        self.lock().fail_terminal_list = Some(error);
     }
 
     /// Make the next `terminal_open` call fail.
@@ -544,6 +561,18 @@ impl RunnerClient for FakeRunner {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+
+    async fn terminal_list(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<perry_protocol::Terminal>, RunnerError> {
+        self.record(Call::TerminalList { workspace })?;
+        let mut inner = self.lock();
+        if let Some(err) = inner.fail_terminal_list.take() {
+            return Err(err);
+        }
+        Ok(inner.terminal_list.clone())
     }
 
     async fn terminal_input(

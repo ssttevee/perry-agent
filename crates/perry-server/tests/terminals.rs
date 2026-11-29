@@ -16,7 +16,7 @@ use perry_protocol::client_ws::{ClientMsg, ServerMsg};
 use perry_protocol::terminal::{decode, encode};
 use perry_protocol::{TerminalExitReason, TerminalId, WorkspaceId};
 use perry_server::api::fake::{Call, FakeRunner};
-use perry_server::api::runner::{RunnerEvent, TerminalOpen};
+use perry_server::api::runner::{RunnerError, RunnerEvent};
 use perry_server::api::{ApiConfig, AppState, router};
 use perry_server::db::{Db, OidcLogin, SecretsKey};
 use perry_server::identity::{AuthMethod, AuthenticatedUser};
@@ -318,16 +318,21 @@ async fn rest_rights_limits_and_lifecycle() {
     assert_eq!(t["created_by"], w.editor.id);
     assert_eq!(t["session_id"], w.session);
     let id = t["id"].as_str().unwrap().to_owned();
-    assert!(w.h.runner.calls().contains(&Call::TerminalOpen {
-        workspace: w.wid(),
-        request: TerminalOpen {
-            terminal_id: tid(&id),
-            session_id: w.session.parse().unwrap(),
-            cwd: w.cwd.clone(),
-            cols: 100,
-            rows: 30,
-        },
-    }));
+    let opened = w.h.runner.calls().into_iter().find_map(|c| match c {
+        Call::TerminalOpen { workspace, request } if request.terminal_id == tid(&id) => {
+            Some((workspace, request))
+        }
+        _ => None,
+    });
+    let (workspace, request) = opened.expect("the runner got terminal_open");
+    assert_eq!(workspace, w.wid());
+    assert_eq!(request.session_id, w.session.parse().unwrap());
+    assert_eq!(request.cwd, w.cwd);
+    assert_eq!((request.cols, request.rows), (100, 30));
+    // The runner keeps the data for `terminal_list`.
+    assert_eq!(request.title.as_deref(), Some("Terminal 1"));
+    assert_eq!(request.created_by, Some(w.editor.id.parse().unwrap()));
+    assert_eq!(request.created_at.as_deref(), t["created_at"].as_str());
     let (_, t2) =
         w.h.post(&w.owner, &path, json!({"cols": 80, "rows": 24}))
             .await;
@@ -819,4 +824,211 @@ async fn a_removed_member_stops_the_runner_watch_of_a_quiet_terminal() {
     );
     w.output(&id, 0, b"secret");
     assert!(c.quiet().await, "the removed member gets no output");
+}
+
+fn runner_terminal(
+    id: TerminalId,
+    session: &str,
+    title: &str,
+    by: Option<&str>,
+) -> perry_protocol::Terminal {
+    perry_protocol::Terminal {
+        id,
+        session_id: session.parse().unwrap(),
+        title: title.to_owned(),
+        created_by: by.map(|b| b.parse().unwrap()),
+        created_at: "2026-11-29T10:00:00.000Z".to_owned(),
+        exited: false,
+    }
+}
+
+async fn wait_for_terminals(w: &World, who: &U, count: usize) -> Value {
+    for _ in 0..100 {
+        let (_, v) =
+            w.h.get(who, &format!("/sessions/{}/terminals", w.session))
+                .await;
+        if v["items"].as_array().is_some_and(|a| a.len() == count) {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the registry did not reach {count} terminals");
+}
+
+#[tokio::test]
+async fn the_registry_is_rebuilt_from_the_runner_after_a_server_restart() {
+    // The registry of this server is empty, but the runner holds terminals.
+    let w = world().await;
+    let new_id = || TerminalId::from_uuid(uuid::Uuid::now_v7()).unwrap();
+    let (kept, orphan) = (new_id(), new_id());
+    let other_session = perry_protocol::SessionId::from_uuid(uuid::Uuid::now_v7())
+        .unwrap()
+        .to_string();
+    w.h.runner.set_terminal_list(vec![
+        runner_terminal(kept, &w.session, "Terminal 3", Some(&w.editor.id)),
+        runner_terminal(orphan, &other_session, "Terminal 1", None),
+    ]);
+    w.h.runner.emit(RunnerEvent::RunnerConnected {
+        workspace_id: w.wid(),
+        restarted: false,
+    });
+    let v = wait_for_terminals(&w, &w.viewer, 1).await;
+    let t = &v["items"][0];
+    assert_eq!(t["id"], kept.to_string());
+    assert_eq!(t["title"], "Terminal 3");
+    assert_eq!(t["created_by"], w.editor.id);
+    assert_eq!(t["created_at"], "2026-11-29T10:00:00.000Z");
+    assert_eq!(t["exited"], false);
+    // The terminal of an unknown session is closed in the runner.
+    for _ in 0..100 {
+        if w.count(|c| matches!(c, Call::TerminalClose { terminal, .. } if *terminal == orphan)) > 0
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        w.count(|c| matches!(c, Call::TerminalClose { terminal, .. } if *terminal == orphan)),
+        1
+    );
+    // The recovered terminal works: a viewer watches it, and the next title goes on.
+    let mut client = w.h.ws(&w.viewer).await;
+    client.subscribe(&kept.to_string()).await;
+    assert!(matches!(
+        client.next().await,
+        ServerMsg::TerminalReplay { .. }
+    ));
+    let id = w.terminal().await;
+    let (_, v) =
+        w.h.get(&w.viewer, &format!("/sessions/{}/terminals", w.session))
+            .await;
+    let new = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .unwrap();
+    assert_eq!(new["title"], "Terminal 4");
+
+    // A second connect lists again and changes nothing (no double entry).
+    w.h.runner.emit(RunnerEvent::RunnerConnected {
+        workspace_id: w.wid(),
+        restarted: false,
+    });
+    assert!(matches!(client.next().await, ServerMsg::TerminalGap { .. }));
+    wait_for_terminals(&w, &w.viewer, 2).await;
+}
+
+#[tokio::test]
+async fn a_failed_list_leaves_the_registry_as_it_is() {
+    let w = world().await;
+    let id = w.terminal().await;
+    w.h.runner
+        .fail_next_terminal_list(RunnerError::Unavailable("down".to_owned()));
+    w.h.runner.emit(RunnerEvent::RunnerConnected {
+        workspace_id: w.wid(),
+        restarted: false,
+    });
+    for _ in 0..100 {
+        if w.count(|c| matches!(c, Call::TerminalList { .. })) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let v = wait_for_terminals(&w, &w.viewer, 1).await;
+    assert_eq!(v["items"][0]["id"], id);
+}
+
+#[tokio::test]
+async fn a_session_has_at_most_eight_terminals() {
+    let w = world().await;
+    let path = format!("/sessions/{}/terminals", w.session);
+    // Twelve creates at the same time: exactly eight pass.
+    let results = futures_util::future::join_all((0..12).map(|_| {
+        let (w, path) = (&w, &path);
+        async move {
+            w.h.post(&w.editor, path, json!({"cols": 80, "rows": 24}))
+                .await
+        }
+    }))
+    .await;
+    let ok: Vec<_> = results
+        .iter()
+        .filter(|(s, _)| *s == StatusCode::OK)
+        .collect();
+    let full: Vec<_> = results
+        .iter()
+        .filter(|(s, _)| *s == StatusCode::CONFLICT)
+        .collect();
+    assert_eq!((ok.len(), full.len()), (8, 4), "{results:?}");
+    // The runner opened no more than eight.
+    assert_eq!(w.count(|c| matches!(c, Call::TerminalOpen { .. })), 8);
+
+    // A close frees a slot.
+    let id = ok[0].1["id"].as_str().unwrap().to_owned();
+    let (st, _) = w.h.delete(&w.editor, &format!("/terminals/{id}")).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, v) =
+        w.h.post(&w.editor, &path, json!({"cols": 80, "rows": 24}))
+            .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, _) =
+        w.h.post(&w.editor, &path, json!({"cols": 80, "rows": 24}))
+            .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_failed_open_gives_the_slot_back() {
+    let w = world().await;
+    let path = format!("/sessions/{}/terminals", w.session);
+    for _ in 0..3 {
+        w.h.runner
+            .fail_next_terminal_open(RunnerError::Unavailable("down".to_owned()));
+        let (st, _) =
+            w.h.post(&w.editor, &path, json!({"cols": 80, "rows": 24}))
+                .await;
+        assert_ne!(st, StatusCode::OK);
+    }
+    for _ in 0..8 {
+        let (st, v) =
+            w.h.post(&w.editor, &path, json!({"cols": 80, "rows": 24}))
+                .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+    }
+}
+
+#[tokio::test]
+async fn terminal_input_over_the_rate_limit_gets_an_error_and_is_dropped() {
+    let w = world().await;
+    let id = w.terminal().await;
+    let terminal_id = tid(&id);
+    let mut editor = w.h.ws(&w.editor).await;
+    let chunk = vec![b'x'; 60 * 1024];
+    // 40 chunks are 2.4 MiB. The burst is 1 MiB and the refill is 1 MiB/s.
+    for _ in 0..40 {
+        editor
+            .send(ClientMsg::TerminalInput {
+                terminal_id,
+                data: encode(&chunk),
+            })
+            .await;
+    }
+    editor.send(ClientMsg::Ping).await;
+    let mut limited = 0;
+    loop {
+        match editor.next().await {
+            ServerMsg::Error { code, .. } => {
+                assert_eq!(code, "rate_limited");
+                limited += 1;
+            }
+            ServerMsg::Pong => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    let relayed = w.count(|c| matches!(c, Call::TerminalInput { .. }));
+    assert!(limited > 0, "some input was refused");
+    assert_eq!(relayed + limited, 40);
+    assert!(relayed >= 16, "the burst passes: {relayed}");
+    assert!(relayed < 40);
 }

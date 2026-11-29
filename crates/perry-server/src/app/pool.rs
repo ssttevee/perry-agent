@@ -1194,13 +1194,30 @@ impl RunnerClient for RunnerPool {
     ) -> Result<(), RunnerError> {
         let client = self.client(workspace).await?;
         client
-            .terminal_open(
+            .terminal_open_with(
                 request.terminal_id,
                 request.session_id,
                 request.cwd,
                 request.cols,
                 request.rows,
+                perry_runner::client::TerminalOpenMeta {
+                    title: request.title,
+                    created_by: request.created_by,
+                    created_at: request.created_at,
+                },
             )
+            .await
+            .map_err(map_err)
+    }
+
+    async fn terminal_list(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<perry_protocol::Terminal>, RunnerError> {
+        // A list never starts a runner. A stopped runner has no terminals.
+        self.existing(workspace)
+            .await?
+            .terminal_list()
             .await
             .map_err(map_err)
     }

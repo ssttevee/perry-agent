@@ -10,7 +10,7 @@ use gpui::{
     AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
     WindowOptions, div, px, rgb, size,
 };
-use perry_terminal::{DEFAULT_FONT, DEFAULT_FONT_BYTES, TerminalView};
+use perry_terminal::{DEFAULT_FONT, DEFAULT_FONT_FACES, TerminalView};
 use std::{borrow::Cow, rc::Rc, time::Duration};
 
 /// The recorded stream: text with colors, wide characters, 60 rows of output and a vim session.
@@ -126,7 +126,7 @@ pub(crate) fn run(mode: Mode, platform: Rc<gpui_web::WebPlatform>) {
     gpui::Application::with_platform(platform).run(move |cx| {
         if let Err(e) = cx
             .text_system()
-            .add_fonts(vec![Cow::Borrowed(DEFAULT_FONT_BYTES)])
+            .add_fonts(DEFAULT_FONT_FACES.iter().map(|b| Cow::Borrowed(*b)).collect())
         {
             tracing::error!("cannot load the font: {e}");
             return;
