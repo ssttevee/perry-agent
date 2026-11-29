@@ -338,6 +338,11 @@ impl PerryApp {
             self.close_popover(cx);
             return true;
         }
+        if let Some((pane, _)) = &self.settings
+            && pane.update(cx, |p, cx| p.close_switcher(cx))
+        {
+            return true;
+        }
         if self.close_plus_menu(cx) {
             return true;
         }
@@ -693,13 +698,9 @@ impl PerryApp {
                 self.start_sign_in(*id, cx);
             }
             DialogEvent::WorkspaceCreated(server, ws) => {
-                // Show the new workspace and open its settings. The guard of the settings
-                // applies.
-                let key = crate::model::mailbox::WorkspaceKey {
-                    server: *server,
-                    workspace: *ws,
-                };
-                self.set_workspace(key, cx);
+                // Open the settings of the new workspace. The guard of the settings applies,
+                // and the sidebar follows the workspace when the settings open (after the
+                // guard, so a "Keep editing" leaves both views as they were).
                 self.open_settings(
                     SettingsTarget::Workspace(*server, *ws),
                     Some(Section::WorkspaceGeneral),

@@ -1638,3 +1638,25 @@ fn no_page_repeats_the_label_of_the_navigation() {
     let config = include_str!("config.rs");
     assert!(!config.contains("config layer"), "config repeats its label");
 }
+
+#[gpui::test]
+async fn escape_closes_the_switcher_before_the_settings(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    pane.update_in(cx, |p, window, cx| p.test_toggle_switcher(window, cx));
+    draw(cx);
+    env.app.update_in(cx, |app, window, cx| {
+        assert!(app.close_overlay(window, cx));
+    });
+    draw(cx);
+    assert!(!pane.read_with(cx, |p, _| p.test_switcher_open()));
+    assert!(env.app.read_with(cx, |app, _| app.settings().is_some()));
+    // The next Escape closes the settings.
+    env.app.update_in(cx, |app, window, cx| {
+        assert!(app.close_overlay(window, cx));
+    });
+    draw(cx);
+    assert!(env.app.read_with(cx, |app, _| app.settings().is_none()));
+    env.store.shutdown();
+}

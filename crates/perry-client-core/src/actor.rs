@@ -61,7 +61,7 @@ pub(crate) enum ActorCmd {
     /// Subscribe to a terminal (a new replay).
     WatchTerminal(TerminalId),
     /// Subscribe to a workspace that this client made, and load its lists.
-    WatchWorkspace(perry_protocol::WorkspaceId),
+    WatchWorkspace(perry_protocol::Workspace),
     UnwatchTerminal(TerminalId),
     /// Input and resize go to the server at once. They are lost when the connection is down.
     TerminalInput(TerminalId, Vec<u8>),
@@ -652,7 +652,11 @@ impl Conn<'_> {
                             return Exit::from_error(e, true);
                         }
                     }
-                    Some(ActorCmd::WatchWorkspace(id)) => {
+                    Some(ActorCmd::WatchWorkspace(workspace)) => {
+                        // A list that was in flight at the connect can have left the new
+                        // workspace out. Put it back before the loads.
+                        let id = workspace.id;
+                        self.inner.upsert_workspace(self.server, workspace);
                         let topics = vec![Topic::Workspace(id)];
                         if let Err(e) = self.tx.send(&ClientMsg::Subscribe { topics }).await {
                             return Exit::from_error(e, true);

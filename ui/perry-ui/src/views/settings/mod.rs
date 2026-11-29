@@ -557,6 +557,15 @@ impl SettingsPane {
         cx.notify();
     }
 
+    /// Close the switcher popover. Returns `true` if it was open (`Escape`).
+    pub fn close_switcher(&mut self, cx: &mut Context<Self>) -> bool {
+        let was_open = std::mem::take(&mut self.switcher_open);
+        if was_open {
+            cx.notify();
+        }
+        was_open
+    }
+
     fn toggle_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.switcher_open = !self.switcher_open;
         if self.switcher_open {
@@ -666,10 +675,13 @@ impl SettingsPane {
             move |this, result, _, cx| {
                 this.archiving = false;
                 match result {
-                    Ok(_) => {
+                    // Move only if the user is still on the archived workspace. Else the
+                    // user went somewhere else, and the pane stays there.
+                    Ok(_) if this.target == SettingsTarget::Workspace(server, ws) => {
                         let next = this.target_after_archive(server, ws, cx);
                         cx.emit(SettingsEvent::Open(next, None));
                     }
+                    Ok(_) => {}
                     Err(e) => {
                         this.flash = Some(Flash::Error(format!(
                             "Cannot archive the workspace: {}",
@@ -1168,7 +1180,7 @@ impl SettingsPane {
     }
 
     /// The popover of the workspace switcher, over the whole pane.
-    fn render_switcher_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_switcher_overlay(&self, narrow: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.switcher_open {
             return None;
         }
@@ -1186,7 +1198,8 @@ impl SettingsPane {
             filter: &self.switcher_filter,
             focus: &self.switcher_focus,
             id: "settings-switch",
-            top: 44.,
+            // In the narrow layout the page header (48 px) is above the navigation.
+            top: if narrow { 92. } else { 44. },
             left: 8.,
             single: crate::host::host(cx).single_server(),
             server_actions: false,
@@ -1257,7 +1270,7 @@ impl Render for SettingsPane {
         let narrow = crate::views::shell::is_narrow(f32::from(window.viewport_size().width));
         let stack = common::rows_stack(window);
         let root = div().size_full().relative().flex().flex_row().bg(t.bg);
-        let overlay = self.render_switcher_overlay(cx);
+        let overlay = self.render_switcher_overlay(narrow, cx);
         if narrow && self.show_list {
             return root
                 .flex_col()

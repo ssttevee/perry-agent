@@ -1264,7 +1264,7 @@ impl ClientStore {
             .await?;
         self.inner.upsert_workspace(server, item.clone());
         self.inner.with(server, |s| {
-            let _ = s.cmd.unbounded_send(ActorCmd::WatchWorkspace(item.id));
+            let _ = s.cmd.unbounded_send(ActorCmd::WatchWorkspace(item.clone()));
         });
         Ok(item)
     }

@@ -43,4 +43,14 @@ Codex plan (gpt-6.1-terra), short form:
 - Remove the page titles. Use a card without a title for the main list.
 - Tests: client core create then update push; GPUI tests for each criterion.
 
+### Review
+
+Codex review (gpt-6.1-terra). It found five P2 items and no P1 item. All are fixed:
+
+- A new workspace could vanish when a workspace list was in flight at the connect. `WatchWorkspace` now carries the workspace, and the actor puts it back before it loads the lists.
+- "Keep editing" in the guard left the sidebar on the new workspace. The shell now moves the sidebar only when the settings open, after the guard.
+- An archive result could override a later move of the user. The pane now moves only when it is still on the archived workspace.
+- Escape closed the settings while the switcher was open. The shell now closes the switcher first (test added).
+- In the narrow layout the popover covered its button. The popover now sits 48 px lower there.
+
 ## Follow-ups
