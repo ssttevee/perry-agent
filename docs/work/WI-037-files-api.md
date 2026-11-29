@@ -1,10 +1,10 @@
 # WI-037: Files API (runner and server)
 
-- Status: todo
+- Status: in-progress
 - Wave: 8
 - Depends on: —
 - Path: `crates/perry-runner`, `crates/perry-git`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/fixture`
-- Branch:
+- Branch: ssttevee/implement-files-api
 
 ## Goal
 
