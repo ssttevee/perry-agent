@@ -831,6 +831,74 @@ async fn new_workspace_pushes_are_subscribed() {
 }
 
 #[tokio::test]
+async fn a_new_workspace_shows_at_once_and_gets_its_updates() {
+    let fake = fake_with_sessions(vec![]).await;
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_connected(&store, server).await;
+    wait_until("ws", || store.workspaces(server).len() == 1).await;
+    let made = store
+        .create_workspace(
+            server,
+            perry_protocol::rest::CreateWorkspaceRequest {
+                slug: "docs".into(),
+                name: "Docs".into(),
+                runner_image: None,
+                owner_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    // The call returns with the workspace in the store.
+    assert_eq!(store.workspaces(server).len(), 2);
+    assert!(store.workspaces(server).iter().any(|w| w.id == made.id));
+    // The actor subscribes to the new workspace topic.
+    let topic = format!("workspace:{}", made.id);
+    wait_until("subscribe", || {
+        fake.client_msgs().iter().any(|m| {
+            matches!(
+                m,
+                ClientMsg::Subscribe { topics } if topics.iter().any(|t| t.to_string() == topic)
+            )
+        })
+    })
+    .await;
+    // A push for the workspace changes the store.
+    let mut pushed = workspace_json(100 + 1, "Docs 2");
+    pushed["id"] = serde_json::json!(made.id.to_string());
+    fake.send(ServerMsg::WorkspaceUpdated {
+        workspace: serde_json::from_value(pushed).unwrap(),
+    });
+    wait_until("push", || {
+        store
+            .workspaces(server)
+            .iter()
+            .any(|w| w.id == made.id && w.name == "Docs 2")
+    })
+    .await;
+    // A rename and an archive change the cached item.
+    let renamed = store
+        .update_workspace(
+            server,
+            made.id,
+            perry_protocol::rest::UpdateWorkspaceRequest {
+                name: Some("Manuals".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.name, "Manuals");
+    let archived = store.archive_workspace(server, made.id).await.unwrap();
+    assert!(archived.archived_at.is_some());
+    let cached = store.workspaces(server);
+    let item = cached.iter().find(|w| w.id == made.id).unwrap();
+    assert_eq!(item.name, "Manuals");
+    assert!(item.archived_at.is_some());
+    store.shutdown();
+}
+
+#[tokio::test]
 async fn changes_are_sent_to_subscribers() {
     let fake =
         fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
