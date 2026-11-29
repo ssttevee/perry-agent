@@ -30,6 +30,7 @@ pub(crate) mod mapping;
 mod marks;
 mod meta;
 mod models;
+mod pi_parity;
 mod projects;
 mod prompts;
 pub mod runner;
@@ -128,6 +129,16 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/workspaces/{ws}/session-marks", get(marks::list))
         .route("/workspaces/{ws}/models", get(models::list))
+        .route("/workspaces/{ws}/commands", get(pi_parity::commands))
+        .route("/sessions/{s}/compact", post(pi_parity::compact))
+        .route("/sessions/{s}/stats", get(pi_parity::stats))
+        .route("/sessions/{s}/bash", post(pi_parity::bash))
+        .route("/sessions/{s}/bash/abort", post(pi_parity::bash_abort))
+        .route("/sessions/{s}/queue/clear", post(pi_parity::queue_clear))
+        .route("/sessions/{s}/retry/abort", post(pi_parity::retry_abort))
+        .route("/sessions/{s}/export", post(pi_parity::export))
+        .route("/sessions/{s}/export.html", get(pi_parity::export_html))
+        .route("/sessions/{s}/reload", post(pi_parity::reload))
         .route("/sessions/{s}/marks", axum::routing::put(marks::put))
         .route("/sessions/{s}/delegates", get(delegates::list))
         .route("/sessions/{s}/children", get(children::list))
