@@ -156,6 +156,8 @@ pub struct Worktree {
     pub base_branch: String,
     pub created_at: String,
     pub removed_at: Option<String>,
+    /// The commit that the branch started at. `None` for a row from before migration 0006.
+    pub base_commit: Option<String>,
 }
 
 /// Input to create a worktree.
@@ -165,6 +167,7 @@ pub struct NewWorktree {
     pub path: String,
     pub branch: String,
     pub base_branch: String,
+    pub base_commit: Option<String>,
 }
 
 /// A session. This is an index of a pi session. The content stays in the pi JSONL file.

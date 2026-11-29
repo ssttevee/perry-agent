@@ -103,6 +103,8 @@ struct Inner {
     rpc_replies: HashMap<String, Value>,
     fail_ui: Option<RunnerError>,
     fail_git: Option<RunnerError>,
+    /// The answer to a `Status` git operation (default: branch `main`, all counts 0).
+    git_status: Option<perry_protocol::runner::WorktreeStatus>,
     fail_fs: Option<RunnerError>,
     fs_reply: Option<FsResult>,
     initial_commit_exists: bool,
@@ -179,6 +181,11 @@ impl FakeRunner {
     /// Set the pi queue that `rpc_marked` returns.
     pub fn set_queue(&self, queue: Option<perry_protocol::QueuedPrompts>) {
         self.lock().watermark.queue = queue;
+    }
+
+    /// Set the answer to the git operation `Status`.
+    pub fn set_git_status(&self, status: perry_protocol::runner::WorktreeStatus) {
+        self.lock().git_status = Some(status);
     }
 
     /// Make the next `remove_session` call fail.
@@ -408,18 +415,28 @@ impl RunnerClient for FakeRunner {
                 default_branch: "main".to_owned(),
             },
             GitOp::Init { .. } => GitResult::Init,
-            GitOp::WorktreeAdd { .. } => GitResult::WorktreeAdd,
+            GitOp::WorktreeAdd { .. } => GitResult::WorktreeAdd {
+                base_commit: Some("0123456789abcdef0123456789abcdef01234567".to_owned()),
+            },
+            GitOp::WorktreeRestore { base_commit, .. } => GitResult::WorktreeRestore {
+                restored_from: match base_commit {
+                    Some(_) => perry_protocol::RestoredFrom::BaseCommit,
+                    None => perry_protocol::RestoredFrom::BaseTip,
+                },
+            },
             GitOp::WorktreeRemove { .. } => GitResult::WorktreeRemove { branch_kept: false },
             GitOp::InitialCommit { .. } => GitResult::InitialCommit {
                 created: !self.lock().initial_commit_exists,
             },
             GitOp::Status { .. } => GitResult::Status {
-                status: perry_protocol::runner::WorktreeStatus {
-                    branch: "main".to_owned(),
-                    ahead: 0,
-                    behind: 0,
-                    changed_files: 0,
-                },
+                status: self.lock().git_status.clone().unwrap_or(
+                    perry_protocol::runner::WorktreeStatus {
+                        branch: "main".to_owned(),
+                        ahead: 0,
+                        behind: 0,
+                        changed_files: 0,
+                    },
+                ),
             },
         })
     }

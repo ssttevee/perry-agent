@@ -506,6 +506,7 @@ async fn projects_and_worktrees() {
             path: "/ws/worktrees/app/x".into(),
             branch: "perry/x".into(),
             base_branch: "main".into(),
+            base_commit: None,
         })
         .await
         .unwrap();
@@ -556,6 +557,7 @@ async fn sessions_and_prompts() {
             path: "/w".into(),
             branch: "b".into(),
             base_branch: "main".into(),
+            base_commit: None,
         })
         .await
         .unwrap();

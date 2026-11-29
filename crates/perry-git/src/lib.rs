@@ -19,4 +19,4 @@ pub use changes::{Change, ChangeStatus, DiffText};
 pub use command::Git;
 pub use error::{Error, Result};
 pub use status::WorktreeStatus;
-pub use worktree::{BranchOutcome, CreatedWorktree, RemoveOutcome, Worktree};
+pub use worktree::{BranchOutcome, CreatedWorktree, RemoveOutcome, RestoreSource, Worktree};

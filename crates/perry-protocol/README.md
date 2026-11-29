@@ -73,6 +73,22 @@ Server to client:
 
 `Session` has three fields for the rules of the mailbox: `activity_rev` (a counter, 0 when missing), `last_prompt_at` and `last_run_ended_at`. The server adds 1 to `activity_rev` for a recorded prompt, `agent_end`, the start of a UI request and the change to `error`. Nothing else changes it. See `docs/design-v2.md` section 4.4 for the rules.
 
+### Session order (`rev`)
+
+`Session.rev` is a counter that the server raises at each change of the session row (migration `0006`). A client keeps the `Session` with the highest `rev`, whether it comes from an HTTP answer, a `session_updated` event, a list or the cache. A lower `rev` is dropped. An equal `rev` is the same state (an older server sends no `rev`, it counts as 0), so the last value wins. `SessionMarks.version` follows the same rule for the marks of one user: the server raises it in the same transaction as the write.
+
+### Pi queue
+
+`EntriesResponse.queue` is `{steering: [string], follow_up: [string]}`: the complete pi queue at `last_seq`. The runner keeps the last `queue_update` of the session under the lock of its event buffer, and returns it with `get_entries` (`RpcResult.queue`). The event stays in the event stream, so a resync replays it. A missing `queue` means "unknown" (an older server or runner), not "empty". The queue is empty after the pi process stops. The client shows the queue after a reload and later `queue_update` events replace it.
+
+### Restore of an archived worktree session
+
+`PATCH /sessions/{s}` with `{"archived": false}` returns the session and `restored_from` when the call made the worktree again: `branch` (the branch still existed), `base_commit` (the branch was made again at `worktrees.base_commit`), `base_tip` (no usable start commit: the branch was made at the tip of the base branch; the UI shows a note) or `existing` (the worktree was already there). Errors: `409 worktree_path_exists`, `409 base_missing`, and the usual runner codes. The runner git operation is `worktree_restore {repo_path, worktree_path, branch, base_branch, base_commit?}`; its result is `worktree_restore {restored_from}`. `worktree_add` returns `base_commit`.
+
+### Worktree status
+
+`GET /sessions/{s}/worktree-status` (View right) returns `{"status": {"branch", "ahead", "behind", "changed_files"}}`, or `{"status": null}` when the session has no worktree or its worktree was removed. `409 status_unavailable` means that git failed (for example the base branch is gone).
+
 ### Terminals
 
 A terminal is a shell on a PTY in the runner (`docs/design-v2.md` section 8.3). The `Edit` right makes, closes, types in and resizes a terminal. The `View` right lists and watches it.
@@ -125,6 +141,7 @@ Server to runner:
 {"type": "resync", "id": 6, "session_id": "…", "since_seq": 12, "epoch": "k3j9x"}
 {"type": "remove_session", "id": 11, "session_id": "…"}
 {"type": "git", "id": 7, "op": {"op": "worktree_add", "repo_path": "/ws/projects/app", "worktree_path": "/ws/worktrees/app/fix", "branch": "perry/fix", "base_branch": "main"}}
+{"type": "git", "id": 13, "op": {"op": "worktree_restore", "repo_path": "/ws/projects/app", "worktree_path": "/ws/worktrees/app/fix", "branch": "perry/fix", "base_branch": "main", "base_commit": "0123abc"}}
 {"type": "fs", "id": 12, "cwd": "/ws/projects/app", "op": {"op": "list", "path": "src"}}
 {"type": "write_layers", "id": 8, "files": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}, {"scope": "workspace", "path": "old.md", "content": null}]}
 {"type": "sync_config", "id": 10, "layers": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}], "secrets": {"provider_keys": {"anthropic": "k"}, "git_credentials": [{"host": "github.com", "username": "x-access-token", "password": "t"}]}}
@@ -161,6 +178,8 @@ Runner to server:
 {"type": "ui_request", "session_id": "…", "request": {"id": "r1"}}
 {"type": "resync_result", "id": 6, "session_id": "…", "status": "replayed", "last_seq": 20, "epoch": "k3j9x"}
 {"type": "git_result", "id": 7, "result": {"op": "status", "status": {"branch": "perry/fix", "ahead": 2, "behind": 0, "changed_files": 1}}}
+{"type": "git_result", "id": 13, "result": {"op": "worktree_restore", "restored_from": "base_tip"}}
+{"type": "rpc_result", "id": 14, "session_id": "…", "response": {"type": "response", "success": true}, "epoch": "k3j9x", "last_seq": 9, "queue": {"steering": [], "follow_up": ["next"]}}
 {"type": "fs_result", "id": 12, "result": {"op": "list", "truncated": false, "items": [{"name": "main.rs", "kind": "file", "size": 10}]}}
 {"type": "error", "id": 2, "code": "spawn_failed", "message": "no pi"}
 {"type": "pong", "id": 9}

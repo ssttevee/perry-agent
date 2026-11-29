@@ -168,6 +168,21 @@ pub struct Worktree {
     pub removed_at: Option<Timestamp>,
 }
 
+/// Where the branch of a restored session worktree came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoredFrom {
+    /// The branch of the session still existed.
+    Branch,
+    /// The branch was made again at the commit that the session started from.
+    BaseCommit,
+    /// The branch was made again at the current tip of the base branch, because no start
+    /// commit is known (the session is from before Perry stored it). The UI shows a note.
+    BaseTip,
+    /// The worktree was already there (a repeated restore).
+    Existing,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub id: SessionId,

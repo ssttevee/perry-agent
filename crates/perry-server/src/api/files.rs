@@ -107,3 +107,49 @@ pub async fn diff(
         _ => Err(unexpected()),
     }
 }
+
+/// The git state of the worktree of a session: the branch, the commits ahead of and behind the
+/// base branch, and the number of changed files. A session without a worktree (or with a removed
+/// one) has `status: null`.
+pub async fn worktree_status(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(sid): Path<SessionId>,
+) -> ApiResult<Json<WorktreeStatusResponse>> {
+    let (row, workspace) = st
+        .session_access(&user, &sid.to_string(), Action::View, false)
+        .await?;
+    let Some(worktree_id) = &row.worktree_id else {
+        return Ok(Json(WorktreeStatusResponse { status: None }));
+    };
+    let Some(wt) = st
+        .db
+        .get_worktree(worktree_id)
+        .await?
+        .filter(|wt| wt.removed_at.is_none())
+    else {
+        return Ok(Json(WorktreeStatusResponse { status: None }));
+    };
+    let op = perry_protocol::runner::GitOp::Status {
+        worktree_path: wt.path,
+        base_branch: wt.base_branch,
+    };
+    match st
+        .runner
+        .git(mapping::id(&workspace.id)?, op)
+        .await
+        .map_err(|err| match err {
+            // The user can see this: the base branch is gone, or the directory is not a worktree.
+            RunnerError::Rejected { code, message }
+                if code == "git_failed" || code == "base_not_commit" =>
+            {
+                ApiErr::new(StatusCode::CONFLICT, "status_unavailable", message)
+            }
+            other => other.into(),
+        })? {
+        perry_protocol::runner::GitResult::Status { status } => Ok(Json(WorktreeStatusResponse {
+            status: Some(status),
+        })),
+        _ => Err(unexpected()),
+    }
+}

@@ -990,6 +990,26 @@ impl ClientStore {
         .await
     }
 
+    /// Restore an archived session. A worktree session gets its worktree again. The second
+    /// value says where the branch came from when the server made the worktree:
+    /// [`RestoredFrom::BaseTip`] means the session started from an older commit that Perry did
+    /// not store, so the files can differ from the old state (the UI shows a note).
+    pub async fn restore_session(
+        &self,
+        key: SessionKey,
+    ) -> Result<(Session, Option<perry_protocol::RestoredFrom>)> {
+        let response = self
+            .update_session_full(
+                key,
+                UpdateSessionRequest {
+                    title: None,
+                    archived: Some(false),
+                },
+            )
+            .await?;
+        Ok((response.session, response.restored_from))
+    }
+
     /// Change the marks of a session: `settled` settles or unsettles it, `seen` marks it as
     /// seen or not. The store keeps the answer. Use [`crate::mailbox::mailbox_state`] for
     /// the rules.
@@ -1009,10 +1029,19 @@ impl ClientStore {
         key: SessionKey,
         request: UpdateSessionRequest,
     ) -> Result<Session> {
+        Ok(self.update_session_full(key, request).await?.session)
+    }
+
+    async fn update_session_full(
+        &self,
+        key: SessionKey,
+        request: UpdateSessionRequest,
+    ) -> Result<perry_protocol::rest::UpdateSessionResponse> {
         let api = self.inner.require_api(key.server)?;
-        let session = api.update_session(key.id, &request).await?;
-        self.inner.upsert_session(key.server, session.clone());
-        Ok(session)
+        let response = api.update_session(key.id, &request).await?;
+        self.inner
+            .upsert_session(key.server, response.session.clone());
+        Ok(response)
     }
 
     // ---- settings (WI-022) ----
@@ -1270,6 +1299,22 @@ impl ClientStore {
             .require_api(server)?
             .file_content(session, path)
             .await
+    }
+
+    /// The git state of the worktree of a session: the branch, the commits ahead and behind
+    /// the base branch, and the number of changed files. `None` when the session has no
+    /// worktree (or its worktree was removed).
+    pub async fn worktree_status(
+        &self,
+        server: ServerId,
+        session: SessionId,
+    ) -> Result<Option<perry_protocol::runner::WorktreeStatus>> {
+        Ok(self
+            .inner
+            .require_api(server)?
+            .worktree_status(session)
+            .await?
+            .status)
     }
 
     /// The changed files of the session `cwd` against `HEAD`.

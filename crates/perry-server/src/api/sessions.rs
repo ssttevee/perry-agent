@@ -301,7 +301,8 @@ pub(crate) async fn create_session_core(
                 .unwrap_or_else(|| mapping::FALLBACK_BRANCH.to_owned());
             let path = format!("{}/worktrees/{}/{slug}", st.ws_root, project.slug);
             let branch = format!("perry/{slug}");
-            st.runner
+            let added = st
+                .runner
                 .git(
                     ws,
                     perry_protocol::runner::GitOp::WorktreeAdd {
@@ -312,6 +313,12 @@ pub(crate) async fn create_session_core(
                     },
                 )
                 .await?;
+            // The commit that the branch starts at. A restore needs it when the archive
+            // deleted the branch. An older runner does not send it.
+            let base_commit = match added {
+                perry_protocol::runner::GitResult::WorktreeAdd { base_commit } => base_commit,
+                _ => None,
+            };
             let created = st
                 .db
                 .create_worktree(NewWorktree {
@@ -319,6 +326,7 @@ pub(crate) async fn create_session_core(
                     path: path.clone(),
                     branch: branch.clone(),
                     base_branch: base_branch.clone(),
+                    base_commit,
                 })
                 .await;
             match created {
@@ -719,7 +727,7 @@ pub async fn update(
     Auth(user): Auth,
     Path(sid): Path<SessionId>,
     Body(req): Body<UpdateSessionRequest>,
-) -> ApiResult<Json<p::Session>> {
+) -> ApiResult<Json<UpdateSessionResponse>> {
     let (mut row, _) = st
         .session_access(&user, &sid.to_string(), Action::UseSessions, true)
         .await?;
@@ -736,13 +744,17 @@ pub async fn update(
             )
             .await?;
     }
+    let mut restored_from = None;
     match req.archived {
         Some(true) => row = archive(&st, &row).await?,
-        Some(false) => row = unarchive(&st, &row).await?,
+        Some(false) => (row, restored_from) = unarchive(&st, &row).await?,
         None => {}
     }
     st.publish_session_updated(&row).await;
-    Ok(Json(st.session_view(&row).await?))
+    Ok(Json(UpdateSessionResponse {
+        session: st.session_view(&row).await?,
+        restored_from,
+    }))
 }
 
 /// Archive a session.
@@ -890,22 +902,75 @@ async fn stop_and_remove(st: &AppState, row: &db::Session) -> ApiResult<()> {
     Ok(())
 }
 
-async fn unarchive(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
+/// Restore an archived session.
+///
+/// A worktree session needs its worktree again, because pi resumes the session file in the
+/// same `cwd`. The runner makes the worktree: on the branch if it still exists, else on a new
+/// branch at the commit that the session started from (a row from before that commit was
+/// stored uses the tip of the base branch, and the answer says so). `removed_at` and
+/// `archived_at` change in one transaction after the worktree exists, so a retry after a
+/// failure is safe. One lock for each session serializes this with the archive, a second
+/// restore and the delete.
+async fn unarchive(
+    st: &AppState,
+    row: &db::Session,
+) -> ApiResult<(db::Session, Option<p::RestoredFrom>)> {
     if row.archived_at.is_none() {
-        return Ok(row.clone());
+        return Ok((row.clone(), None));
     }
-    if let Some(worktree_id) = &row.worktree_id
-        && st
+    let lock = st.parent_lock(&row.id);
+    let _guard = lock.lock().await;
+    // The row can have changed while we waited for the lock.
+    let row = st
+        .db
+        .get_session(&row.id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("session"))?;
+    if row.archived_at.is_none() {
+        return Ok((row, None));
+    }
+    let removed = match &row.worktree_id {
+        Some(worktree_id) => st
             .db
             .get_worktree(worktree_id)
             .await?
-            .is_some_and(|wt| wt.removed_at.is_some())
-    {
-        return Err(ApiErr::conflict(
-            "the worktree of this session was removed, so the session cannot be restored",
-        ));
-    }
-    Ok(st.db.unarchive_session(&row.id).await?)
+            .filter(|wt| wt.removed_at.is_some()),
+        None => None,
+    };
+    let Some(wt) = removed else {
+        return Ok((st.db.unarchive_session(&row.id).await?, None));
+    };
+    let project = st
+        .db
+        .get_project(&row.project_id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("project"))?;
+    let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
+    let result = st
+        .runner
+        .git(
+            ws,
+            perry_protocol::runner::GitOp::WorktreeRestore {
+                repo_path: project.path,
+                worktree_path: wt.path.clone(),
+                branch: wt.branch.clone(),
+                base_branch: wt.base_branch.clone(),
+                base_commit: wt.base_commit.clone(),
+            },
+        )
+        .await?;
+    let restored_from = match result {
+        perry_protocol::runner::GitResult::WorktreeRestore { restored_from } => restored_from,
+        _ => {
+            return Err(ApiErr::new(
+                StatusCode::BAD_GATEWAY,
+                "runner_error",
+                "the workspace runner gave an unexpected answer to a worktree restore",
+            ));
+        }
+    };
+    let session = st.db.restore_session(&row.id, Some(&wt.id)).await?;
+    Ok((session, Some(restored_from)))
 }
 
 /// `DELETE` removes the row of an archived session.
@@ -917,6 +982,16 @@ pub async fn delete(
     let (row, _) = st
         .session_access(&user, &sid.to_string(), Action::UseSessions, true)
         .await?;
+    if row.archived_at.is_none() {
+        return Err(ApiErr::conflict("archive the session before you delete it"));
+    }
+    // The same lock as the archive and the restore: a restore must not make a worktree for
+    // a row that goes away.
+    let lock = st.parent_lock(&row.id);
+    let _guard = lock.lock().await;
+    let Some(row) = st.db.get_session(&row.id).await? else {
+        return Ok(Json(Empty {}));
+    };
     if row.archived_at.is_none() {
         return Err(ApiErr::conflict("archive the session before you delete it"));
     }

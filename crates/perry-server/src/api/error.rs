@@ -109,6 +109,17 @@ impl From<RunnerError> for ApiErr {
             RunnerError::Rejected { code, message } if code == "base_not_commit" => {
                 Self::new(StatusCode::CONFLICT, "base_not_commit", message)
             }
+            // A restore cannot make the worktree: the path is used, or the base branch is gone.
+            RunnerError::Rejected { code, message }
+                if code == "worktree_path_exists" || code == "base_missing" =>
+            {
+                let code: &'static str = if code == "base_missing" {
+                    "base_missing"
+                } else {
+                    "worktree_path_exists"
+                };
+                Self::new(StatusCode::CONFLICT, code, message)
+            }
             RunnerError::Rejected { code, message } => Self::new(
                 StatusCode::BAD_GATEWAY,
                 "runner_error",

@@ -359,6 +359,27 @@ impl Db {
         .ok_or(DbError::NotFound)
     }
 
+    /// Restore an archived session whose worktree the runner made again. In one transaction:
+    /// clear `removed_at` of the worktree (if any) and `archived_at` of the session.
+    pub async fn restore_session(&self, id: &str, worktree_id: Option<&str>) -> Result<Session> {
+        let mut tx = self.pool.begin().await?;
+        if let Some(worktree_id) = worktree_id {
+            sqlx::query("UPDATE worktrees SET removed_at = NULL WHERE id = ?")
+                .bind(worktree_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let session = sqlx::query_as(
+            "UPDATE sessions SET rev = rev + 1, archived_at = NULL WHERE id = ? RETURNING *",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(DbError::NotFound)?;
+        tx.commit().await?;
+        Ok(session)
+    }
+
     /// Delete a session and its prompts.
     pub async fn delete_session(&self, id: &str) -> Result<()> {
         let done = sqlx::query("DELETE FROM sessions WHERE id = ?")

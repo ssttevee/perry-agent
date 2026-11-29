@@ -78,6 +78,8 @@ struct FakeState {
     /// The epoch of the event stream of a session. A session without an epoch behaves like
     /// a server from before the epoch change: no epoch and no watermark anywhere.
     epochs: HashMap<SessionId, String>,
+    /// The `restored_from` value that a restore (`archived: false`) answers with.
+    restored_from: Option<String>,
     /// The pi queue that `GET /sessions/{s}/entries` returns (none: the field is missing).
     queues: HashMap<SessionId, Value>,
     /// UI requests that wait for an answer. The server sends them with a subscription.
@@ -262,6 +264,11 @@ impl Fake {
         self.with(|s| {
             s.epochs.insert(session, epoch.to_owned());
         });
+    }
+
+    /// Make a restore (`archived: false`) answer with this `restored_from` value.
+    pub fn set_restored_from(&self, value: &str) {
+        self.with(|s| s.restored_from = Some(value.to_owned()));
     }
 
     /// Set the queue that the entries answer carries (the `queue` field).
@@ -627,7 +634,13 @@ async fn update_session(
         Some(false) => session["archived_at"] = Value::Null,
         None => {}
     }
-    let out = session.clone();
+    let mut out = session.clone();
+    // A restore of a worktree session says where the branch came from.
+    if req.archived == Some(false)
+        && let Some(from) = st.restored_from.clone()
+    {
+        out["restored_from"] = json!(from);
+    }
     st.updates.push((s, req));
     axum::Json(out).into_response()
 }

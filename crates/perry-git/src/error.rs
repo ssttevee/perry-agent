@@ -32,6 +32,18 @@ pub enum Error {
         /// The base that the caller gave.
         base: String,
     },
+    /// The path of a worktree that Perry should restore exists, and it is not that worktree.
+    #[error("worktree path exists: {path}")]
+    PathExists {
+        /// The path.
+        path: String,
+    },
+    /// A restore needs the base branch, and it is gone.
+    #[error("base branch {base:?} does not exist, so the branch cannot be made again")]
+    BaseMissing {
+        /// The base branch of the worktree.
+        base: String,
+    },
     /// The caller gave a value that is not safe or not valid.
     #[error("invalid input: {0}")]
     InvalidInput(String),

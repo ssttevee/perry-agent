@@ -726,6 +726,17 @@ fn git_ops_and_results() {
                "branch": "perry/x", "base_branch": "main"}),
     );
     check(
+        GitOp::WorktreeRestore {
+            repo_path: "/r".into(),
+            worktree_path: "/w".into(),
+            branch: "perry/x".into(),
+            base_branch: "main".into(),
+            base_commit: Some("abc123".into()),
+        },
+        json!({"op": "worktree_restore", "repo_path": "/r", "worktree_path": "/w",
+               "branch": "perry/x", "base_branch": "main", "base_commit": "abc123"}),
+    );
+    check(
         GitOp::WorktreeRemove {
             repo_path: "/r".into(),
             worktree_path: "/w".into(),
@@ -763,7 +774,27 @@ fn git_ops_and_results() {
         json!({"op": "clone", "default_branch": "main"}),
     );
     check(GitResult::Init, json!({"op": "init"}));
-    check(GitResult::WorktreeAdd, json!({"op": "worktree_add"}));
+    check(
+        GitResult::WorktreeAdd { base_commit: None },
+        json!({"op": "worktree_add"}),
+    );
+    check(
+        GitResult::WorktreeAdd {
+            base_commit: Some("abc123".into()),
+        },
+        json!({"op": "worktree_add", "base_commit": "abc123"}),
+    );
+    // An older runner sends the result without `base_commit`.
+    assert_eq!(
+        serde_json::from_value::<GitResult>(json!({"op": "worktree_add"})).unwrap(),
+        GitResult::WorktreeAdd { base_commit: None }
+    );
+    check(
+        GitResult::WorktreeRestore {
+            restored_from: RestoredFrom::BaseTip,
+        },
+        json!({"op": "worktree_restore", "restored_from": "base_tip"}),
+    );
     check(
         GitResult::WorktreeRemove { branch_kept: true },
         json!({"op": "worktree_remove", "branch_kept": true}),

@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use perry_git::Git;
+use perry_protocol::RestoredFrom;
 use perry_protocol::runner::{GitOp, GitResult, WorktreeStatus};
 
 use super::OpError;
@@ -47,6 +48,8 @@ fn git_error(e: perry_git::Error) -> OpError {
     let code = match &e {
         perry_git::Error::InvalidInput(_) => "invalid_input",
         perry_git::Error::BaseNotCommit { .. } => "base_not_commit",
+        perry_git::Error::PathExists { .. } => "worktree_path_exists",
+        perry_git::Error::BaseMissing { .. } => "base_missing",
         _ => "git_failed",
     };
     // Log the kind only. The text can hold a URL.
@@ -102,10 +105,36 @@ pub async fn run(git: &Git, op: GitOp) -> Result<GitResult, OpError> {
             let repo = absolute(&repo_path, "repo_path")?;
             let wt = absolute(&worktree_path, "worktree_path")?;
             tracing::info!(path = %wt.display(), "git worktree add");
-            git.add_worktree(&repo, &wt, &branch, &base_branch)
+            let base_commit = git
+                .add_worktree(&repo, &wt, &branch, &base_branch)
                 .await
                 .map_err(git_error)?;
-            Ok(GitResult::WorktreeAdd)
+            Ok(GitResult::WorktreeAdd {
+                base_commit: Some(base_commit),
+            })
+        }
+        GitOp::WorktreeRestore {
+            repo_path,
+            worktree_path,
+            branch,
+            base_branch,
+            base_commit,
+        } => {
+            let repo = absolute(&repo_path, "repo_path")?;
+            let wt = absolute(&worktree_path, "worktree_path")?;
+            tracing::info!(path = %wt.display(), "git worktree restore");
+            let source = git
+                .restore_worktree(&repo, &wt, &branch, &base_branch, base_commit.as_deref())
+                .await
+                .map_err(git_error)?;
+            Ok(GitResult::WorktreeRestore {
+                restored_from: match source {
+                    perry_git::RestoreSource::Branch => RestoredFrom::Branch,
+                    perry_git::RestoreSource::BaseCommit => RestoredFrom::BaseCommit,
+                    perry_git::RestoreSource::BaseTip => RestoredFrom::BaseTip,
+                    perry_git::RestoreSource::AlreadyPresent => RestoredFrom::Existing,
+                },
+            })
         }
         GitOp::WorktreeRemove {
             repo_path,
@@ -170,6 +199,16 @@ pub async fn run(git: &Git, op: GitOp) -> Result<GitResult, OpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_errors_have_their_own_codes() {
+        let e = git_error(perry_git::Error::PathExists { path: "/w".into() });
+        assert_eq!(e.code, "worktree_path_exists");
+        let e = git_error(perry_git::Error::BaseMissing {
+            base: "main".into(),
+        });
+        assert_eq!(e.code, "base_missing");
+    }
 
     #[test]
     fn redact_removes_user_info_and_query() {
