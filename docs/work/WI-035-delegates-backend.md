@@ -34,3 +34,9 @@ Let a pi session start delegate sessions through a `delegate` tool. Each delegat
 - Root and `ui/` pass fmt, clippy and tests. The runner image builds.
 
 ## Log
+- Plan (codex gpt-6.1-terra, effort high, role design). The main points:
+  - Protocol: `RunnerToServer::Request {rid, body: RunnerRequest}` and `ServerToRunner::Response {rid, result: RunnerResponse}`. `rid` has the `r-` prefix. `RunnerRequest::CreateDelegate` has `delegate_key`, `parent_session_id`, `task`, `title`, `model`. `Session.parent_session_id`, trigger `delegate`, list query `parent` and `include_delegates`. Do not change the version constants.
+  - Runner: new `delegates.rs` with a loopback HTTP API (hyper, no hand parsing), one random token for each pi process (constant time compare), and an environment that the server cannot override. A lifecycle observer in the supervisor sees the raw events and the process exit. It must be set up before the first prompt runs, because `delegate_created` can arrive after `agent_end`. States: `starting → running → done|failed|aborted`, frozen at the first `agent_end`. Four permits for each parent. Long poll 25 s. Pending `rid` requests live on the connection generation, time out after 30 s and fail with `disconnected`.
+  - Server: migration `0004` rebuilds `sessions` (the trigger check changes). A dedicated request handler path in the client and the pool (not a broadcast), run in its own task. Per-parent lock in the API state. The archive marks the parent first, then the delegates, then the worktree. `delegate_key` is unique, and a duplicate returns the same session.
+  - Client core and fixture: keep delegates out of the top-level lists, add a delegates call, and a fake delegate in the fixture.
+  - Extension: plain JSON Schema and no import, so Node can test it without pi.
