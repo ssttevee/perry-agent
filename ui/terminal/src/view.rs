@@ -7,6 +7,7 @@
 use crate::{
     input,
     model::{CursorShape, Frame, KeyAction, Rgb, TerminalModel, UnderlineKind},
+    palette::Palette,
 };
 use gpui::{
     Action, App, Bounds, ClipboardItem, Context, ElementId, ElementInputHandler, Entity,
@@ -105,6 +106,8 @@ pub struct TerminalView {
     title: String,
     /// The last size sent in a `Resize` event.
     last_size: (u16, u16),
+    /// The colors. The host changes them with `set_palette`.
+    palette: Palette,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -113,8 +116,11 @@ impl TerminalView {
     /// Make a view with a terminal of the given size in cells. The real size comes from the
     /// layout at the first paint.
     pub fn new(cols: u16, rows: u16, cx: &mut Context<Self>) -> crate::Result<Self> {
+        let mut model = TerminalModel::new(cols, rows)?;
+        let palette = Palette::default();
+        model.set_palette(&palette)?;
         Ok(Self {
-            model: TerminalModel::new(cols, rows)?,
+            model,
             focus_handle: cx.focus_handle(),
             font_family: DEFAULT_FONT.into(),
             font_size: px(13.),
@@ -123,7 +129,27 @@ impl TerminalView {
             scroll_remainder: Pixels::ZERO,
             title: String::new(),
             last_size: (cols, rows),
+            palette,
         })
+    }
+
+    /// Set the colors of the terminal. The view draws again at once. It does nothing when the
+    /// palette does not change.
+    pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
+        if self.palette == palette {
+            return;
+        }
+        if let Err(e) = self.model.set_palette(&palette) {
+            tracing::warn!("cannot set the terminal colors: {e}");
+            return;
+        }
+        self.palette = palette;
+        cx.notify();
+    }
+
+    /// The colors of the terminal.
+    pub fn palette(&self) -> &Palette {
+        &self.palette
     }
 
     /// Set the font. The size in cells follows from the font and the view size.
@@ -550,11 +576,7 @@ impl gpui::Element for TerminalElement {
                 return Painted::empty(cell, line_height);
             }
         };
-        let theme_sel = Rgb {
-            r: 0x4a,
-            g: 0x6f,
-            b: 0xa5,
-        };
+        let theme_sel = self.view.read(cx).palette.selection;
         build_painted(
             &frame,
             bounds,
@@ -769,7 +791,7 @@ fn build_painted(
             .get(usize::from(cur.col))
             .is_some_and(|c| c.width == 2);
         let w = if wide { cell.width * 2. } else { cell.width };
-        let color = hsla(frame.fg);
+        let color = hsla(frame.cursor_color);
         if focused {
             let mut c = color;
             c.a = 0.7;

@@ -131,6 +131,8 @@ pub struct Frame {
     pub fg: Rgb,
     /// The default background color.
     pub bg: Rgb,
+    /// The cursor color.
+    pub cursor_color: Rgb,
     /// The cursor, when it is visible in the viewport.
     pub cursor: Option<CursorInfo>,
     /// The viewport position.
@@ -238,6 +240,22 @@ impl TerminalModel {
             rows,
             cell_px: (0, 0),
         })
+    }
+
+    /// Set the default colors and the first 16 palette colors. A program can still change them
+    /// with its own escape sequences. Cells that use a default or a palette color follow the
+    /// change at the next [`TerminalModel::frame`].
+    pub fn set_palette(&mut self, palette: &crate::Palette) -> Result<()> {
+        let mut table = libghostty_vt::color::Palette::default();
+        for (i, color) in palette.ansi.iter().enumerate() {
+            table.set(libghostty_vt::color::PaletteIndex(i as u8), *color);
+        }
+        self.term
+            .set_default_fg_color(Some(palette.fg))?
+            .set_default_bg_color(Some(palette.bg))?
+            .set_default_cursor_color(Some(palette.cursor))?
+            .set_default_color_palette(Some(table))?;
+        Ok(())
     }
 
     /// Set the function that gets the replies of the terminal (answers to device queries).
@@ -593,6 +611,7 @@ impl TerminalModel {
             cells,
             fg: colors.foreground,
             bg: colors.background,
+            cursor_color: colors.cursor.unwrap_or(colors.foreground),
             cursor: cursor_info,
             scroll: self.scroll(),
         })

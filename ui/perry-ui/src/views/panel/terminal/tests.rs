@@ -6,7 +6,7 @@ use crate::model::panel::PanelTab;
 use crate::theme::Theme;
 use crate::views::store_model::StoreModel;
 use futures::future::LocalBoxFuture;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{TestAppContext, VisualTestContext, WindowAppearance};
 use perry_client_core::{ClientStore, MemoryCache, MemoryCredentials, Options};
 use perry_fixture::{FixtureServer, TOKEN};
 use std::rc::Rc;
@@ -350,4 +350,31 @@ async fn mod_j_opens_a_terminal_that_another_client_made(cx: &mut TestAppContext
     wait_for(cx, "the tab", |cx| tabs(&env, cx).len() == 1);
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(env.fixture.terminals().len(), 1);
+}
+
+#[gpui::test]
+async fn the_terminal_colors_follow_the_theme(cx: &mut TestAppContext) {
+    let (env, cx) = start(cx, |_| {});
+    let key = open_terminal(&env, cx);
+    let v = view(&env, key, cx);
+    cx.update(|_, cx| {
+        crate::theme::apply(
+            crate::theme::ThemeChoice::Light,
+            WindowAppearance::Light,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let light = crate::theme::Theme::light().terminal_palette();
+    assert_eq!(v.read_with(cx, |v, _| *v.palette()), light);
+    // A change to the dark theme reaches the open terminal at once.
+    cx.update(|_, cx| {
+        crate::theme::apply(crate::theme::ThemeChoice::Dark, WindowAppearance::Light, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let dark = crate::theme::Theme::dark().terminal_palette();
+    assert_eq!(v.read_with(cx, |v, _| *v.palette()), dark);
+    assert_ne!(light.bg, dark.bg);
 }

@@ -184,6 +184,28 @@ impl Theme {
         }
     }
 
+    /// The colors of a terminal: the tokens give the text, the background, the cursor and the
+    /// selection. The 16 ANSI colors are the light or the dark set of `perry-terminal`.
+    pub fn terminal_palette(&self) -> perry_terminal::Palette {
+        let rgb = |c: Rgba| perry_terminal::Rgb {
+            r: (c.r * 255.).round() as u8,
+            g: (c.g * 255.).round() as u8,
+            b: (c.b * 255.).round() as u8,
+        };
+        let base = if self.dark {
+            perry_terminal::Palette::dark()
+        } else {
+            perry_terminal::Palette::light()
+        };
+        perry_terminal::Palette {
+            fg: rgb(self.text),
+            bg: rgb(self.bg),
+            cursor: rgb(self.text),
+            selection: rgb(self.primary),
+            ansi: base.ansi,
+        }
+    }
+
     pub fn text_hsla(&self) -> Hsla {
         self.text.into()
     }
@@ -230,6 +252,19 @@ mod tests {
     fn a_fixed_choice_ignores_the_appearance() {
         assert!(Theme::resolve(ThemeChoice::Dark, WindowAppearance::Light).dark);
         assert!(!Theme::resolve(ThemeChoice::Light, WindowAppearance::Dark).dark);
+    }
+
+    #[test]
+    fn the_terminal_palette_follows_the_tokens() {
+        for theme in [Theme::light(), Theme::dark()] {
+            let p = theme.terminal_palette();
+            let bg = (theme.bg.r * 255.).round() as u8;
+            assert_eq!(p.bg.r, bg);
+            assert_eq!(p.fg.g, (theme.text.g * 255.).round() as u8);
+        }
+        let (l, d) = (Theme::light(), Theme::dark());
+        assert_ne!(l.terminal_palette().bg, d.terminal_palette().bg);
+        assert_ne!(l.terminal_palette().ansi, d.terminal_palette().ansi);
     }
 
     #[test]

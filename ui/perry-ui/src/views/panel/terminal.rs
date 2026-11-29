@@ -145,6 +145,10 @@ pub(super) fn render_tab_view(app: &PerryApp, id: &str, cx: &mut Context<PerryAp
     let Some(entry) = terminals.find(id).and_then(|k| terminals.entries.get(&k)) else {
         return render(id, cx);
     };
+    // The terminal takes its colors from the theme. A theme change reaches it at the next
+    // render. The call does nothing when the palette is the same.
+    let palette = t.terminal_palette();
+    entry.view.update(cx, |v, cx| v.set_palette(palette, cx));
     div()
         .id("terminal-tab")
         .size_full()
