@@ -86,6 +86,8 @@ pub struct StateInner {
     pub hub: Hub,
     /// The workspace root inside the runner, without a trailing `/`.
     pub ws_root: String,
+    /// One lock for each parent session. `create_delegate` and the archive take it.
+    parent_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// The state that all handlers share. Cloning is cheap.
@@ -119,6 +121,7 @@ impl AppState {
             runner,
             hooks,
             ws_root: config.ws_root.trim_end_matches('/').to_owned(),
+            parent_locks: Default::default(),
             hub: Hub::new(HubLimits {
                 queue: config.ws_queue.max(1),
                 resync_buffer: config.ws_resync_buffer.max(1),
@@ -126,6 +129,21 @@ impl AppState {
         });
         tokio::spawn(pump(Arc::downgrade(&inner), events));
         Self(inner)
+    }
+
+    /// The lock of a parent session. It serializes `create_delegate` and the archive.
+    #[doc(hidden)]
+    pub fn parent_lock(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.parent_locks.lock().unwrap_or_else(|e| e.into_inner());
+        // Drop the locks that nobody holds or waits for.
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+        locks.entry(session_id.to_owned()).or_default().clone()
+    }
+
+    /// A handler for the runner requests. It holds the state weakly, so the runner pool that
+    /// keeps the handler does not keep the state alive.
+    pub fn request_handler(&self) -> Arc<dyn super::runner::RunnerRequestHandler> {
+        Arc::new(WeakHandler(Arc::downgrade(&self.0)))
     }
 
     // ---- access checks ----
@@ -428,6 +446,25 @@ impl AppState {
             Ok(row) => self.publish_session_updated(&row).await,
             Err(DbError::NotFound) => {}
             Err(err) => tracing::error!(%err, "cannot update session status"),
+        }
+    }
+}
+
+struct WeakHandler(Weak<StateInner>);
+
+#[async_trait]
+impl super::runner::RunnerRequestHandler for WeakHandler {
+    async fn handle(
+        &self,
+        workspace: WorkspaceId,
+        body: perry_protocol::runner::RunnerRequest,
+    ) -> perry_protocol::runner::RunnerResponse {
+        match self.0.upgrade() {
+            Some(inner) => AppState(inner).handle(workspace, body).await,
+            None => perry_protocol::runner::RunnerResponse::Error {
+                code: "unavailable".to_owned(),
+                message: "the server stops".to_owned(),
+            },
         }
     }
 }

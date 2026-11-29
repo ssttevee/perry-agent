@@ -183,6 +183,7 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
 
     let hooks = Arc::new(RuntimeHooks::new(deps.host.clone(), pool.clone()));
     let state = AppState::with_hooks(db, pool.clone(), hooks, &config.api);
+    pool.set_request_handler(state.request_handler());
 
     let (restored_tx, restored_rx) = tokio::sync::oneshot::channel::<()>();
     let restore = {

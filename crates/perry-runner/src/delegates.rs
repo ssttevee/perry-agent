@@ -615,7 +615,7 @@ impl Delegates {
                 let status = match code.as_str() {
                     "not_found" => StatusCode::NOT_FOUND,
                     "conflict" => StatusCode::CONFLICT,
-                    "bad_request" => StatusCode::BAD_REQUEST,
+                    "bad_request" | "invalid_request" => StatusCode::BAD_REQUEST,
                     "forbidden" => StatusCode::FORBIDDEN,
                     _ => StatusCode::BAD_GATEWAY,
                 };

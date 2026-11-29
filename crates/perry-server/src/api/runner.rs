@@ -19,7 +19,9 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
-use perry_protocol::runner::{GitOp, GitResult, LayerFile, RunnerSecrets};
+use perry_protocol::runner::{
+    GitOp, GitResult, LayerFile, RunnerRequest, RunnerResponse, RunnerSecrets,
+};
 use perry_protocol::{SessionId, SessionStatus, WorkspaceId};
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -211,6 +213,15 @@ pub trait RunnerClient: Send + Sync + 'static {
     /// Subscribe to the live messages of all runners. A slow receiver can lose messages
     /// (`RecvError::Lagged`). Clients find the gap with the `seq` numbers.
     fn events(&self) -> broadcast::Receiver<RunnerEvent>;
+}
+
+/// Answers the requests of a runner (`create_delegate`, design-v2 section 7.2.1).
+///
+/// The pool calls it in a task of its own for each request. It never blocks the reader of the
+/// connection. The handler can call the runner (for example `start_session`).
+#[async_trait]
+pub trait RunnerRequestHandler: Send + Sync + 'static {
+    async fn handle(&self, workspace: WorkspaceId, body: RunnerRequest) -> RunnerResponse;
 }
 
 /// A runner client that fails every call. The server uses it until the real client exists.

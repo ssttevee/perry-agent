@@ -18,6 +18,7 @@
 //! - `error`, `extract`: the error body and the request extractors.
 
 mod config;
+mod delegates;
 mod error;
 mod extract;
 pub mod fake;
@@ -38,7 +39,7 @@ use axum::routing::{get, post};
 
 pub use error::{ApiErr, ApiResult};
 pub use hub::HubLimits;
-pub use runner::{RunnerClient, RunnerError, RunnerEvent, UnavailableRunner};
+pub use runner::{RunnerClient, RunnerError, RunnerEvent, RunnerRequestHandler, UnavailableRunner};
 pub use state::{ApiConfig, AppState, NoopHooks, WorkspaceHooks};
 
 use error::ApiErr as Err_;
@@ -113,6 +114,7 @@ pub fn router(state: AppState) -> Router {
                 .patch(sessions::update)
                 .delete(sessions::delete),
         )
+        .route("/sessions/{s}/delegates", get(delegates::list))
         .route("/sessions/{s}/entries", get(sessions::entries))
         .route("/sessions/{s}/prompt", post(sessions::prompt))
         .route("/sessions/{s}/abort", post(sessions::abort))
