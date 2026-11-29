@@ -1,6 +1,6 @@
 //! IDs in the client. Every ID is a pair of a server and the protocol ID (design section 13.1).
 
-use perry_protocol::SessionId;
+use perry_protocol::{SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -30,3 +30,6 @@ impl<T> Scoped<T> {
 
 /// Key of a session in the client.
 pub type SessionKey = Scoped<SessionId>;
+
+/// Key of a terminal in the client.
+pub type TerminalKey = Scoped<TerminalId>;

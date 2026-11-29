@@ -643,6 +643,7 @@ async fn archive(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
         // The process may still run. Do not remove its working directory.
         Err(err) => return Err(err.into()),
     }
+    st.terminals.session_gone(&st.hub, sid);
     for request_id in st.hub.take_session_pending_ui(sid) {
         st.hub.publish(
             ws,

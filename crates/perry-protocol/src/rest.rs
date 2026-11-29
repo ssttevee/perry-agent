@@ -488,3 +488,12 @@ pub struct FileDiff {
     #[serde(default)]
     pub truncated: bool,
 }
+
+// ---- terminals ----
+
+/// Body of `POST /sessions/{s}/terminals`. The limits are 2 to 500 columns and 1 to 200 rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateTerminalRequest {
+    pub cols: u16,
+    pub rows: u16,
+}

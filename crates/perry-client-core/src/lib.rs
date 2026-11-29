@@ -34,6 +34,7 @@ pub mod mailbox;
 pub mod session;
 pub mod settings;
 pub mod store;
+pub mod terminal;
 
 mod actor;
 mod rt;
@@ -47,7 +48,7 @@ pub use cache::{Cache, CachedServer, MemoryCache, ServerConfig};
 pub use credentials::KeyringCredentials;
 pub use credentials::{CredentialStore, MemoryCredentials};
 pub use error::{Error, Result};
-pub use ids::{Scoped, ServerId, SessionKey};
+pub use ids::{Scoped, ServerId, SessionKey, TerminalKey};
 pub use mailbox::{MailboxGroup, MailboxState, mailbox_state};
 pub use session::SessionView;
 pub use settings::{ConfigTarget, SyncState, Synced};
@@ -55,3 +56,4 @@ pub use store::{
     Backoff, Change, ClientStore, ConnectionStatus, MergedSession, Options, ServerInfo,
     SessionFilter,
 };
+pub use terminal::TerminalEvent;

@@ -27,7 +27,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use perry_protocol::client_ws::ServerMsg;
-use perry_protocol::{SessionId, Topic, WorkspaceId};
+use perry_protocol::{SessionId, TerminalId, Topic, WorkspaceId};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -119,6 +119,19 @@ impl Conn {
         }
         self.push(msg, Some(limits.queue))
     }
+}
+
+/// The result of [`Hub::send_terminal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalSend {
+    /// The message is queued.
+    Sent,
+    /// The queue of the connection was full. The hub dropped the output and queued one
+    /// `terminal_gap` instead. The caller sends no more output of the terminal to this
+    /// connection until the client subscribes again.
+    Gapped,
+    /// The connection is gone, or it is not subscribed to the terminal any more.
+    Gone,
 }
 
 /// A pending UI request that a caller took with [`Hub::claim_pending_ui`].
@@ -220,7 +233,7 @@ impl Hub {
                 .filter(|((s, _), p)| *s == session && p.workspace == workspace)
                 .map(|((_, r), p)| (r.clone(), p.request.clone()))
                 .collect(),
-            Topic::Workspace(_) => Vec::new(),
+            Topic::Workspace(_) | Topic::Terminal(_) => Vec::new(),
         };
         pending.sort_by(|a, b| a.0.cmp(&b.0));
         let limit = Some(self.limits.queue.max(1) * 2);
@@ -245,6 +258,14 @@ impl Hub {
                 inner.conns.remove(&id);
             }
         }
+    }
+
+    /// Is the connection subscribed to the topic?
+    pub fn is_subscribed(&self, id: ConnId, topic: &Topic) -> bool {
+        self.lock()
+            .conns
+            .get(&id)
+            .is_some_and(|c| c.subs.contains_key(topic))
     }
 
     pub fn unsubscribe(&self, id: ConnId, topic: &Topic) {
@@ -303,7 +324,7 @@ impl Hub {
                 .keys()
                 .filter_map(|t| match t {
                     Topic::Session(s) => Some(*s),
-                    Topic::Workspace(_) => None,
+                    Topic::Workspace(_) | Topic::Terminal(_) => None,
                 })
                 .collect();
             for session in sessions {
@@ -316,6 +337,47 @@ impl Hub {
         for id in dead {
             tracing::warn!(conn = id, "closing a slow websocket client");
             inner.conns.remove(&id);
+        }
+    }
+
+    /// Send a terminal message (`terminal_output`, `terminal_replay`, `terminal_gap` or
+    /// `terminal_exited`) to one connection that is subscribed to `terminal:<id>`.
+    ///
+    /// - Output that finds the queue full is dropped. The hub queues one `terminal_gap`, which
+    ///   does not count against the limit, and returns [`TerminalSend::Gapped`].
+    /// - A replay or an exit uses a larger limit. A connection that is over it is removed (a
+    ///   slow client).
+    pub fn send_terminal(&self, id: ConnId, terminal: TerminalId, msg: ServerMsg) -> TerminalSend {
+        let mut inner = self.lock();
+        let Some(conn) = inner.conns.get_mut(&id) else {
+            return TerminalSend::Gone;
+        };
+        if !conn.subs.contains_key(&Topic::Terminal(terminal)) {
+            return TerminalSend::Gone;
+        }
+        let result = match msg {
+            ServerMsg::TerminalOutput { .. } => {
+                if conn.queued.load(Ordering::Acquire) >= self.limits.queue {
+                    let _ = conn.push(
+                        ServerMsg::TerminalGap {
+                            terminal_id: terminal,
+                        },
+                        None,
+                    );
+                    return TerminalSend::Gapped;
+                }
+                conn.push(msg, None)
+            }
+            // A gap message never counts against the limit.
+            ServerMsg::TerminalGap { .. } => conn.push(msg, None),
+            _ => conn.push(msg, Some(self.limits.resync_buffer.max(self.limits.queue))),
+        };
+        if result {
+            TerminalSend::Sent
+        } else {
+            tracing::warn!(conn = id, "closing a slow websocket client");
+            inner.conns.remove(&id);
+            TerminalSend::Gone
         }
     }
 

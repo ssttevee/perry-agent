@@ -108,6 +108,8 @@ pub enum Change {
     SessionView(SessionKey),
     /// The pending UI requests of a session changed.
     UiRequests(SessionKey),
+    /// Events of a watched terminal are ready. Call `take_terminal_events`.
+    Terminal(crate::ids::TerminalKey),
 }
 
 /// A server with its connection status.
@@ -163,6 +165,8 @@ pub(crate) struct Inner {
     /// Project reloads: the last ticket that was given and the last that was applied.
     project_tickets: Mutex<HashMap<(ServerId, WorkspaceId), (u64, u64)>>,
     subscribers: Mutex<Vec<UnboundedSender<Change>>>,
+    /// The watched terminals (see `terminal.rs`).
+    terminals: Mutex<HashMap<crate::ids::TerminalKey, crate::terminal::TerminalState>>,
 }
 
 fn warn_cache<T>(what: &str, result: Result<T>) {
@@ -504,6 +508,7 @@ impl ClientStore {
             servers: Mutex::new(BTreeMap::new()),
             project_tickets: Mutex::new(HashMap::new()),
             subscribers: Mutex::new(Vec::new()),
+            terminals: Mutex::new(HashMap::new()),
         });
         for config in inner.cache.list_servers()? {
             let cached = inner.cache.load(config.id)?;
@@ -1184,6 +1189,8 @@ impl ClientStore {
         }
     }
 }
+
+mod terminals;
 
 #[cfg(test)]
 mod project_ticket_tests {

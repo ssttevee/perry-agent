@@ -97,6 +97,8 @@ id_type!(/// ID of one run of a schedule.
     ScheduleRunId);
 id_type!(/// ID of an API token.
     ApiTokenId);
+id_type!(/// ID of a terminal (a shell on a PTY in a runner).
+    TerminalId);
 
 /// Correlation ID of a runner protocol request. The response echoes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -109,12 +111,14 @@ impl fmt::Display for RequestId {
     }
 }
 
-/// A WebSocket topic. On the wire it is a string: `workspace:<id>` or `session:<id>`.
+/// A WebSocket topic. On the wire it is a string: `workspace:<id>`, `session:<id>` or
+/// `terminal:<id>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum Topic {
     Workspace(WorkspaceId),
     Session(SessionId),
+    Terminal(TerminalId),
 }
 
 impl fmt::Display for Topic {
@@ -122,6 +126,7 @@ impl fmt::Display for Topic {
         match self {
             Topic::Workspace(id) => write!(f, "workspace:{id}"),
             Topic::Session(id) => write!(f, "session:{id}"),
+            Topic::Terminal(id) => write!(f, "terminal:{id}"),
         }
     }
 }
@@ -132,6 +137,7 @@ impl FromStr for Topic {
         match s.split_once(':') {
             Some(("workspace", id)) => Ok(Topic::Workspace(id.parse()?)),
             Some(("session", id)) => Ok(Topic::Session(id.parse()?)),
+            Some(("terminal", id)) => Ok(Topic::Terminal(id.parse()?)),
             _ => Err(IdError::Topic(s.to_owned())),
         }
     }

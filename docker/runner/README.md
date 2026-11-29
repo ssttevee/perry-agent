@@ -52,6 +52,7 @@ Runner environment variables:
 
 `perry-runner hello-probe` connects to the daemon on `PERRY_PROBE_URL` (default `ws://127.0.0.1:7070`) with `PERRY_RUNNER_TOKEN`. It does the handshake and a ping, and exits with 0 on success.
 
+- Terminals (design-v2 section 8.3): the runner starts `$SHELL -l` (or `/bin/bash -l`) on a PTY in the `cwd` of a session. The image has bash. A terminal needs no extra package or port: it uses the runner WebSocket. Terminals do not live through a runner restart.
 - `/ws` holds repositories, worktrees, sessions and the agent dir.
 - `/var/lib/docker` holds the inner Docker state. Use a volume. Do not use an overlay path of the container.
 - `PI_CODING_AGENT_DIR` is `/ws/.agent`.
@@ -94,6 +95,6 @@ The script builds the image (skip with `PERRY_SKIP_BUILD=1`), starts it with two
 
 ## Notes and limits
 
-- The container runs as root. `dockerd` needs it. Sysbox can replace `--privileged` later (design 8.4).
+- The container runs as root. `dockerd` needs it. Sysbox can replace `--privileged` later (design 8.5).
 - `iptables` uses the Debian nft variant. Docker Desktop works with it. An old host kernel can need `iptables-legacy`.
 - Docker apt packages are not version-pinned. The log of WI-007 records the tested versions.

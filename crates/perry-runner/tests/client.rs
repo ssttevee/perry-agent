@@ -58,6 +58,7 @@ impl Server {
         peer.send(RunnerToServer::HelloAck {
             runner_version: "test".into(),
             protocol: RUNNER_PROTOCOL_VERSION,
+            boot_id: None,
         })
         .await;
         peer

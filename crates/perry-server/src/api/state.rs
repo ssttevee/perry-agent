@@ -84,6 +84,8 @@ pub struct StateInner {
     pub runner: Arc<dyn RunnerClient>,
     pub hooks: Arc<dyn WorkspaceHooks>,
     pub hub: Hub,
+    /// The open terminals (design-v2 section 8.3).
+    pub terminals: super::terminals::Registry,
     /// The workspace root inside the runner, without a trailing `/`.
     pub ws_root: String,
 }
@@ -119,6 +121,7 @@ impl AppState {
             runner,
             hooks,
             ws_root: config.ws_root.trim_end_matches('/').to_owned(),
+            terminals: Default::default(),
             hub: Hub::new(HubLimits {
                 queue: config.ws_queue.max(1),
                 resync_buffer: config.ws_resync_buffer.max(1),
@@ -358,6 +361,35 @@ impl AppState {
                 workspace_id,
                 session_id,
             } => self.hub.publish_gap(workspace_id, session_id),
+            RunnerEvent::TerminalOutput {
+                workspace_id,
+                terminal_id,
+                offset,
+                data,
+            } => {
+                let idle =
+                    self.terminals
+                        .output(&self.hub, workspace_id, terminal_id, offset, &data);
+                self.release_terminals(idle);
+            }
+            RunnerEvent::TerminalExited {
+                workspace_id,
+                terminal_id,
+                code,
+                reason,
+            } => self
+                .terminals
+                .exited_in(&self.hub, workspace_id, terminal_id, code, reason),
+            RunnerEvent::RunnerStopped { workspace_id } => {
+                self.terminals
+                    .runner_connected(&self.hub, workspace_id, true)
+            }
+            RunnerEvent::RunnerConnected {
+                workspace_id,
+                restarted,
+            } => self
+                .terminals
+                .runner_connected(&self.hub, workspace_id, restarted),
             RunnerEvent::UiRequest {
                 workspace_id,
                 session_id,
@@ -465,7 +497,8 @@ async fn pump(state: Weak<StateInner>, mut events: broadcast::Receiver<RunnerEve
                 // all subscribers of sessions. They resync.
                 tracing::warn!(missed, "runner event pump lagged");
                 if let Some(inner) = state.upgrade() {
-                    AppState(inner).hub.publish_gap_all();
+                    inner.hub.publish_gap_all();
+                    inner.terminals.gap_all(&inner.hub);
                 }
             }
             Err(RecvError::Closed) => break,

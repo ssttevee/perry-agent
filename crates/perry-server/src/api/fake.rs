@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
 use perry_protocol::runner::{FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerSecrets};
-use perry_protocol::{SessionId, WorkspaceId};
+use perry_protocol::{SessionId, TerminalId, WorkspaceId};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
@@ -64,6 +64,33 @@ pub enum Call {
         layers: Vec<LayerFile>,
         secrets: RunnerSecrets,
     },
+    TerminalOpen {
+        workspace: WorkspaceId,
+        request: TerminalOpen,
+    },
+    TerminalInput {
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+        data: Vec<u8>,
+    },
+    TerminalResize {
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+        cols: u16,
+        rows: u16,
+    },
+    TerminalClose {
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+    },
+    TerminalSubscribe {
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+    },
+    TerminalUnsubscribe {
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+    },
 }
 
 #[derive(Default)]
@@ -84,6 +111,11 @@ struct Inner {
     fail_sync: Option<RunnerError>,
     sync_delay: std::time::Duration,
     resync_delay: std::time::Duration,
+    /// The replay that `terminal_subscribe` returns. Empty at offset 0 when not set.
+    terminal_replay: Option<TerminalReplay>,
+    fail_terminal_open: Option<RunnerError>,
+    fail_terminal_subscribe: Option<RunnerError>,
+    terminal_subscribe_delay: std::time::Duration,
 }
 
 /// The fake runner.
@@ -202,6 +234,29 @@ impl FakeRunner {
     /// Make the next `start_session` call fail.
     pub fn fail_next_start(&self, error: RunnerError) {
         self.lock().fail_start = Some(error);
+    }
+
+    /// Set the replay that the next `terminal_subscribe` calls return.
+    pub fn set_terminal_replay(&self, offset: u64, data: &[u8]) {
+        self.lock().terminal_replay = Some(TerminalReplay {
+            offset,
+            data: data.to_vec(),
+        });
+    }
+
+    /// Make each `terminal_subscribe` call wait before it answers.
+    pub fn set_terminal_subscribe_delay(&self, delay: std::time::Duration) {
+        self.lock().terminal_subscribe_delay = delay;
+    }
+
+    /// Make the next `terminal_open` call fail.
+    pub fn fail_next_terminal_open(&self, error: RunnerError) {
+        self.lock().fail_terminal_open = Some(error);
+    }
+
+    /// Make the next `terminal_subscribe` call fail.
+    pub fn fail_next_terminal_subscribe(&self, error: RunnerError) {
+        self.lock().fail_terminal_subscribe = Some(error);
     }
 
     /// Send a live runner event to the API.
@@ -431,6 +486,91 @@ impl RunnerClient for FakeRunner {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+
+    async fn terminal_open(
+        &self,
+        workspace: WorkspaceId,
+        request: TerminalOpen,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::TerminalOpen { workspace, request })?;
+        match self.lock().fail_terminal_open.take() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    async fn terminal_input(
+        &self,
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+        data: Vec<u8>,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::TerminalInput {
+            workspace,
+            terminal,
+            data,
+        })
+    }
+
+    async fn terminal_resize(
+        &self,
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::TerminalResize {
+            workspace,
+            terminal,
+            cols,
+            rows,
+        })
+    }
+
+    async fn terminal_close(
+        &self,
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::TerminalClose {
+            workspace,
+            terminal,
+        })
+    }
+
+    async fn terminal_subscribe(
+        &self,
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+    ) -> Result<TerminalReplay, RunnerError> {
+        self.record(Call::TerminalSubscribe {
+            workspace,
+            terminal,
+        })?;
+        let delay = self.lock().terminal_subscribe_delay;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        let mut inner = self.lock();
+        if let Some(err) = inner.fail_terminal_subscribe.take() {
+            return Err(err);
+        }
+        Ok(inner.terminal_replay.clone().unwrap_or(TerminalReplay {
+            offset: 0,
+            data: Vec::new(),
+        }))
+    }
+
+    async fn terminal_unsubscribe(
+        &self,
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::TerminalUnsubscribe {
+            workspace,
+            terminal,
+        })
     }
 
     fn events(&self) -> broadcast::Receiver<RunnerEvent> {

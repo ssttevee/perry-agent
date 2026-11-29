@@ -55,6 +55,7 @@ struct State_ {
     settings: settings::Settings,
     /// The session marks of the fixture user, by session ID.
     marks: marks::Marks,
+    terminals: terminal::Terminals,
 }
 
 struct Shared {
@@ -168,6 +169,7 @@ impl FixtureServer {
             .merge(settings_routes())
             .merge(files_routes())
             .merge(marks::routes())
+            .merge(terminal::routes())
             .route("/api/v1/ws", get(ws_handler))
             .with_state(shared.clone());
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
@@ -339,6 +341,7 @@ macro_rules! auth {
 mod files;
 mod marks;
 mod settings;
+mod terminal;
 
 fn not_found() -> Response {
     (
@@ -825,7 +828,24 @@ async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
                 let Message::Text(text) = msg else { continue };
                 let Ok(msg) = serde_json::from_str::<ClientMsg>(text.as_str()) else { continue };
                 match msg {
-                    ClientMsg::Subscribe { topics: t } => topics.extend(t.iter().map(|t| t.to_string())),
+                    ClientMsg::Subscribe { topics: t } => {
+                        topics.extend(t.iter().map(|t| t.to_string()));
+                        for topic in &t {
+                            if let perry_protocol::Topic::Terminal(id) = topic
+                                && let Some(replay) = terminal::replay(&sh, *id)
+                            {
+                                out.push(replay);
+                            }
+                        }
+                    }
+                    ClientMsg::TerminalInput { terminal_id, data } => {
+                        if let Some(bytes) = perry_protocol::terminal::decode(&data) {
+                            terminal::input(&sh, terminal_id, &bytes);
+                        }
+                    }
+                    ClientMsg::TerminalResize { terminal_id, cols, rows } => {
+                        terminal::resize(&sh, terminal_id, cols, rows);
+                    }
                     ClientMsg::Unsubscribe { topics: t } => {
                         for t in t { topics.remove(&t.to_string()); }
                     }
@@ -851,6 +871,8 @@ async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
                 Err(_) => continue,
                 Ok(ServerMsg::SessionEvent { session_id, .. })
                     if !topics.contains(&format!("session:{session_id}")) => {}
+                Ok(ServerMsg::TerminalOutput { terminal_id, .. } | ServerMsg::TerminalExited { terminal_id, .. })
+                    if !topics.contains(&format!("terminal:{terminal_id}")) => {}
                 Ok(other) => out.push(other),
             },
         }

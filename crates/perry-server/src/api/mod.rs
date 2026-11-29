@@ -13,6 +13,7 @@
 //! - `state`: [`AppState`], access checks, publishing, the runner event pump.
 //! - `runner`: the [`RunnerClient`] trait. `fake` has a fake for tests.
 //! - `hub`: WebSocket connections, subscriptions, resync order, pending UI requests.
+//! - `terminals`: terminal REST endpoints, the registry and the relay.
 //! - `workspaces`, `projects`, `sessions`, `marks`, `schedules`, `config`, `secrets`, `meta`, `ws`: the handlers.
 //! - `mapping`: `db` rows to `perry-protocol` types.
 //! - `error`, `extract`: the error body and the request extractors.
@@ -32,6 +33,7 @@ mod schedules;
 mod secrets;
 pub(crate) mod sessions;
 mod state;
+pub mod terminals;
 mod workspaces;
 mod ws;
 
@@ -126,6 +128,11 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{s}/files/content", get(files::content))
         .route("/sessions/{s}/changes", get(files::changes))
         .route("/sessions/{s}/changes/diff", get(files::diff))
+        .route(
+            "/sessions/{s}/terminals",
+            get(terminals::list).post(terminals::create),
+        )
+        .route("/terminals/{t}", axum::routing::delete(terminals::close))
         .route(
             "/workspaces/{ws}/schedules",
             get(schedules::list).post(schedules::create),

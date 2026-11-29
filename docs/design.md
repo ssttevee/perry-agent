@@ -20,7 +20,7 @@ Perry is a self-hosted manager for coding agents. It wraps the [pi](https://gith
 
 ## 2. Non-goals for v1
 
-- Security hardening. The first users are family members on a trusted network. The design keeps a path to hardening (section 8.4), but v1 does not do it.
+- Security hardening. The first users are family members on a trusted network. The design keeps a path to hardening (section 8.5), but v1 does not do it.
 - A permission system for agent tools.
 - Agent harnesses other than pi. The runner hides pi behind an adapter trait, so we can add others later.
 - Mobile native apps.
@@ -193,7 +193,18 @@ The server can expose a port of a workspace service through its port proxy (WI-0
 - Deployment needs a wildcard DNS name and a wildcard TLS certificate for the proxy base domain. The proxy base domain must not be a parent of the main host. The `[proxy]` config section sets `base_domain` (see `docs/perry-server.example.toml`); without it, the proxy is off.
 - Dev servers that check the `Host` header (for example Vite `allowedHosts`) need the public proxy host name in their config.
 
-### 8.4 Hardening path (later)
+### 8.4 Terminals
+
+Design iteration 2 adds terminals: shells in the runner container. `docs/design-v2.md` section 8.3 has the full rules. This section lists the parts that the runner and the server implement (WI-039).
+
+- A terminal belongs to a session. It runs `$SHELL -l` (or `/bin/bash -l`) on a PTY in the `cwd` of the session. The runner uses the `portable-pty` crate, because the workspace forbids `unsafe` code.
+- The runner keeps the last 512 KiB of output for each terminal. Each byte has an offset (0 at the start of the terminal). A replay starts after the next `\n` when the runner dropped old bytes.
+- The runner takes the replay and the live receiver in one step under one lock. After each replay it sends `SIGWINCH` to the foreground process group.
+- A terminal ends on `terminal_close`, when the shell exits, when the session is archived (`remove_session`), and after 24 hours without a watcher.
+- Terminals do not live through a runner restart. `hello_ack` has a `boot_id` that names the runner process. The server ends its terminals with the reason `runner_restarted` when the `boot_id` changes. The server keeps the registry of the terminals in memory only.
+- A terminal with a watcher holds an activity guard for its runner, with the same cap as a running session.
+
+### 8.5 Hardening path (later)
 
 - Replace `--privileged` with the Sysbox runtime (`--runtime=sysbox-runc`). The image stays the same.
 - Add egress rules for each workspace network.
@@ -394,20 +405,25 @@ GET|PUT|DELETE  /workspaces/{ws}/secrets/{name}
 
 GET  /proxy/authorize?host=…           issues a single-use grant for a proxy host (section 8.3)
 
+POST /sessions/{s}/terminals           {cols, rows} -> Terminal (Edit right)
+GET  /sessions/{s}/terminals           the open terminals (View right)
+DELETE /terminals/{t}                  Edit right
+
 GET  /ws                               client WebSocket
 ```
 
 Client WebSocket messages:
 
-- Client to server: `subscribe {topics}`, `unsubscribe {topics}`, `resync {session_id, epoch, last_seq}`, `ping`.
-- Server to client: `session_event {session_id, epoch, seq, event}`, `resync_result {session_id, epoch, status, last_seq}`, `gap {session_id}`, `session_updated {session}`, `workspace_updated {workspace}`, `ui_request {session_id, request}`, `ui_resolved {session_id, request_id}`, `schedule_run {run}`, `session_marks {marks}` (only to the connections of the user that owns the marks), `pong`.
-- Topics: `workspace:<id>`, `session:<id>`.
+- Client to server: `subscribe {topics}`, `unsubscribe {topics}`, `resync {session_id, epoch, last_seq}`, `ping`, `terminal_input {terminal_id, data}`, `terminal_resize {terminal_id, cols, rows}`.
+- Server to client: `session_event {session_id, epoch, seq, event}`, `resync_result {session_id, epoch, status, last_seq}`, `gap {session_id}`, `session_updated {session}`, `workspace_updated {workspace}`, `ui_request {session_id, request}`, `ui_resolved {session_id, request_id}`, `schedule_run {run}`, `session_marks {marks}` (only to the connections of the user that owns the marks), `pong`, `terminal_replay {terminal_id, seq, data}`, `terminal_output {terminal_id, seq, data}`, `terminal_gap {terminal_id}`, `terminal_exited {terminal_id, code, reason}`.
+- Topics: `workspace:<id>`, `session:<id>`, `terminal:<id>`.
+- For a terminal, `seq` is the byte offset of the first byte of `data`, and `data` is base64 text.
 
 Runner protocol (server to runner WebSocket, JSON):
 
-- Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `fs {cwd, op}`, `write_layers {files}`, `sync_config {layers, secrets}`, `remove_session {session_id}`, `ping`.
+- Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `fs {cwd, op}`, `write_layers {files}`, `sync_config {layers, secrets}`, `remove_session {session_id}`, `ping`, `terminal_open`, `terminal_input`, `terminal_resize`, `terminal_close`, `terminal_subscribe`, `terminal_unsubscribe`.
 - `sync_config` carries the full layers and the merged secrets in one message, so that layers and secrets do not get out of step. The server sends it when a runner connects and after each change.
-- Runner to server: `hello_ack {runner_version, protocol}`, `session_event {session_id, epoch, seq, event}`, `session_state`, `ui_request`, `git_result`, `fs_result`, `error`, `pong`.
+- Runner to server: `hello_ack {runner_version, protocol, boot_id}`, `session_event {session_id, epoch, seq, event}`, `session_state`, `ui_request`, `git_result`, `fs_result`, `error`, `pong`, `terminal_replay`, `terminal_output`, `terminal_exited`.
 - `fs` has the ops `list`, `read`, `changes` and `diff`. Paths are relative to the session `cwd`. The details are in `docs/design-v2.md` section 8.2.
 - Each request has an `id`. Each response echoes it.
 - `session_started`, `session_state`, `resync`, `resync_result` and `rpc_result` also carry the `epoch`.
@@ -432,7 +448,7 @@ Runner protocol (server to runner WebSocket, JSON):
 
 1. GPUI web maturity and Zed upstream changes. Mitigation: pinned revision, WI-008 spike, Leptos fallback.
 2. Pi protocol changes. Mitigation: pinned pi version in the runner image, `AgentBackend` trait, protocol version check at startup.
-3. No sandbox in v1. Mitigation: trusted users only. Hardening path in section 8.4.
+3. No sandbox in v1. Mitigation: trusted users only. Hardening path in section 8.5.
 4. Many users on one session. Mitigation: follow-up queue, sender names, first-response-wins for UI requests.
 5. Pi changes how it loads config layers. Mitigation: a live layer test behind `PERRY_PI_BIN` (follow-up of WI-005).
 

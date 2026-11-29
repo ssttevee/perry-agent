@@ -37,7 +37,7 @@ use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
 use perry_protocol::runner::{FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerSecrets};
-use perry_protocol::{SessionId, SessionStatus, WorkspaceId};
+use perry_protocol::{SessionId, SessionStatus, TerminalId, WorkspaceId};
 use perry_runner::client::{
     ClientConfig, ClientError, ClientEvent, ConnectionState, RunnerClient as Client,
 };
@@ -47,7 +47,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock, broadcast, mpsc, watch};
 use super::host::{HostError, WorkspaceHost};
 use crate::api::runner::{
     ReplayedEvent, ResyncOutcome, RunnerClient, RunnerError, RunnerEvent, SessionStarted,
-    StartSession, Watermark,
+    StartSession, TerminalOpen, TerminalReplay, Watermark,
 };
 use crate::db::{self, Db, SessionFilter, UpdateSession};
 use crate::docker::RunnerEndpoint;
@@ -243,6 +243,9 @@ struct SessionGuards {
     host: Arc<dyn WorkspaceHost>,
     workspace: String,
     held: Mutex<HashMap<SessionId, (HeldGuard, Instant)>>,
+    /// The terminals that a client watches. They hold the runner like a running session, with
+    /// the same limit for a quiet time.
+    terminals: Mutex<HashMap<TerminalId, (HeldGuard, Instant)>>,
 }
 
 impl SessionGuards {
@@ -251,6 +254,7 @@ impl SessionGuards {
             host,
             workspace,
             held: Mutex::new(HashMap::new()),
+            terminals: Mutex::new(HashMap::new()),
         })
     }
 
@@ -267,6 +271,30 @@ impl SessionGuards {
         }
     }
 
+    /// Hold (`true`) or release (`false`) the guard of a watched terminal.
+    fn set_terminal(&self, terminal: TerminalId, watched: bool) {
+        let mut held = self.terminals.lock().unwrap_or_else(|e| e.into_inner());
+        if !watched {
+            held.remove(&terminal);
+        } else if let Some(entry) = held.get_mut(&terminal) {
+            entry.1 = Instant::now();
+        } else if let Some(guard) = self.host.activity_guard(&self.workspace) {
+            held.insert(terminal, (guard, Instant::now()));
+        }
+    }
+
+    /// Note output of a terminal that holds a guard.
+    fn touch_terminal(&self, terminal: TerminalId) {
+        if let Some(entry) = self
+            .terminals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&terminal)
+        {
+            entry.1 = Instant::now();
+        }
+    }
+
     /// Note an event of a session that holds a guard.
     fn touch(&self, session: SessionId) {
         if let Some(entry) = self
@@ -279,8 +307,19 @@ impl SessionGuards {
         }
     }
 
-    /// Drop the guards of sessions with no event for `max_quiet`.
+    /// Drop the guards of sessions and terminals with no event for `max_quiet`.
     fn sweep(&self, max_quiet: Duration) {
+        self.terminals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|terminal, (_, last)| {
+                let keep = last.elapsed() < max_quiet;
+                if !keep {
+                    tracing::warn!(workspace = %self.workspace, %terminal,
+                        "no output from a watched terminal for a long time; the runner is not held any more");
+                }
+                keep
+            });
         self.held
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -296,11 +335,20 @@ impl SessionGuards {
 
     fn clear(&self) {
         self.held.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.terminals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     #[cfg(test)]
     fn len(&self) -> usize {
         self.held.lock().unwrap_or_else(|e| e.into_inner()).len()
+            + self
+                .terminals
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len()
     }
 }
 
@@ -322,6 +370,8 @@ pub struct RunnerPool {
     ready_timeout: Duration,
     /// See [`SESSION_HOLD_MAX_QUIET`].
     hold_max_quiet: Duration,
+    /// The boot ID of the last runner process of each workspace (see `hello_ack`).
+    boots: Arc<Mutex<HashMap<WorkspaceId, String>>>,
     /// For each workspace: `true` after the runner was removed for a delete.
     lifecycle: Mutex<HashMap<WorkspaceId, Arc<RwLock<bool>>>>,
 }
@@ -357,6 +407,7 @@ impl RunnerPool {
             on_connect,
             ready_timeout: READY_TIMEOUT,
             hold_max_quiet: SESSION_HOLD_MAX_QUIET,
+            boots: Arc::default(),
             lifecycle: Mutex::new(HashMap::new()),
         })
     }
@@ -441,6 +492,7 @@ impl RunnerPool {
                         self.db.clone(),
                         self.host.clone(),
                         self.on_connect.clone(),
+                        self.boots.clone(),
                     ));
                     *guard = Some(Entry {
                         client: client.clone(),
@@ -484,6 +536,22 @@ impl RunnerPool {
         }
     }
 
+    /// Like `existing`. Also returns the activity guards of the connection.
+    async fn existing_with_guards(
+        &self,
+        ws: WorkspaceId,
+    ) -> Result<(Client, Arc<SessionGuards>), RunnerError> {
+        let client = self.existing(ws).await?;
+        let guards = self
+            .slot(ws)
+            .lock()
+            .await
+            .as_ref()
+            .map(|e| e.guards.clone())
+            .ok_or_else(|| RunnerError::Unavailable("the runner connection is gone".to_owned()))?;
+        Ok((client, guards))
+    }
+
     /// Close the connection of a workspace and mark its live sessions as stopped.
     /// Call it when the runner stops or goes away.
     pub async fn evict(&self, ws: WorkspaceId) {
@@ -492,6 +560,12 @@ impl RunnerPool {
             entry.guards.clear();
             entry.client.shutdown().await;
         }
+        // The runner process ends with its container. The terminals end with it.
+        self.boots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&ws);
+        self.emit(RunnerEvent::RunnerStopped { workspace_id: ws });
         self.mark_stopped(&[ws.to_string()]).await;
     }
 
@@ -799,6 +873,7 @@ async fn pump(
     db: Db,
     host: Arc<dyn WorkspaceHost>,
     hook: Option<Arc<dyn RunnerConnectHook>>,
+    boots: Arc<Mutex<HashMap<WorkspaceId, String>>>,
 ) {
     let mut connects = 0u64;
     let mut last_write: HashMap<SessionId, Instant> = HashMap::new();
@@ -818,7 +893,10 @@ async fn pump(
             }
         };
         let live = match event {
-            ClientEvent::Connected { runner_version } => {
+            ClientEvent::Connected {
+                runner_version,
+                boot_id,
+            } => {
                 tracing::info!(workspace = %ws, runner_version, "runner connected");
                 // The client sends one `Connected` event for each connection, and it counts
                 // them in `generation()`. So the nth event is the generation n.
@@ -838,7 +916,19 @@ async fn pump(
                     }
                     None => gate.open(generation),
                 }
-                None
+                // A new boot ID means a new runner process: its terminals are gone.
+                let restarted = match boot_id {
+                    Some(new) => boots
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(ws, new.clone())
+                        .is_some_and(|old| old != new),
+                    None => false,
+                };
+                Some(RunnerEvent::RunnerConnected {
+                    workspace_id: ws,
+                    restarted,
+                })
             }
             ClientEvent::Disconnected => {
                 tracing::warn!(workspace = %ws, "runner connection lost");
@@ -917,6 +1007,33 @@ async fn pump(
                 Some(RunnerEvent::Gap {
                     workspace_id: ws,
                     session_id,
+                })
+            }
+            ClientEvent::TerminalOutput {
+                terminal_id,
+                offset,
+                data,
+            } => {
+                host.record_activity(&workspace);
+                guards.touch_terminal(terminal_id);
+                Some(RunnerEvent::TerminalOutput {
+                    workspace_id: ws,
+                    terminal_id,
+                    offset,
+                    data,
+                })
+            }
+            ClientEvent::TerminalExited {
+                terminal_id,
+                code,
+                reason,
+            } => {
+                guards.set_terminal(terminal_id, false);
+                Some(RunnerEvent::TerminalExited {
+                    workspace_id: ws,
+                    terminal_id,
+                    code,
+                    reason,
                 })
             }
             ClientEvent::SessionUnknown { session_id } => {
@@ -1037,6 +1154,87 @@ impl RunnerClient for RunnerPool {
                 Err(err)
             }
         }
+    }
+
+    async fn terminal_open(
+        &self,
+        workspace: WorkspaceId,
+        request: TerminalOpen,
+    ) -> Result<(), RunnerError> {
+        let client = self.client(workspace).await?;
+        client
+            .terminal_open(
+                request.terminal_id,
+                request.session_id,
+                request.cwd,
+                request.cols,
+                request.rows,
+            )
+            .await
+            .map_err(map_err)
+    }
+
+    async fn terminal_input(
+        &self,
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+        data: Vec<u8>,
+    ) -> Result<(), RunnerError> {
+        self.existing(workspace)
+            .await?
+            .terminal_input(terminal, &data)
+            .map_err(map_err)
+    }
+
+    async fn terminal_resize(
+        &self,
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), RunnerError> {
+        self.existing(workspace)
+            .await?
+            .terminal_resize(terminal, cols, rows)
+            .map_err(map_err)
+    }
+
+    async fn terminal_close(
+        &self,
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+    ) -> Result<(), RunnerError> {
+        // A close never starts a runner. A stopped runner has no terminals.
+        self.existing(workspace)
+            .await?
+            .terminal_close(terminal)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn terminal_subscribe(
+        &self,
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+    ) -> Result<TerminalReplay, RunnerError> {
+        let (client, guards) = self.existing_with_guards(workspace).await?;
+        let replay = client.terminal_subscribe(terminal).await.map_err(map_err)?;
+        // A watched terminal holds the runner, like a running session.
+        guards.set_terminal(terminal, true);
+        Ok(TerminalReplay {
+            offset: replay.offset,
+            data: replay.data,
+        })
+    }
+
+    async fn terminal_unsubscribe(
+        &self,
+        workspace: WorkspaceId,
+        terminal: TerminalId,
+    ) -> Result<(), RunnerError> {
+        let (client, guards) = self.existing_with_guards(workspace).await?;
+        guards.set_terminal(terminal, false);
+        client.terminal_unsubscribe(terminal).await.map_err(map_err)
     }
 
     async fn remove_session(
@@ -1253,6 +1451,43 @@ mod tests {
         // A session without a guard is not created by `touch`.
         g.touch(quiet);
         assert_eq!(g.len(), 1);
+    }
+
+    fn tid() -> TerminalId {
+        TerminalId::from_uuid(uuid::Uuid::now_v7()).unwrap()
+    }
+
+    #[test]
+    fn a_watched_terminal_holds_one_guard_and_no_watcher_holds_none() {
+        let (g, live) = guards();
+        let t = tid();
+        assert_eq!(live.load(Ordering::SeqCst), 0, "no watcher, no guard");
+        g.set_terminal(t, true);
+        g.set_terminal(t, true); // a second watcher does not take a second guard
+        assert_eq!(live.load(Ordering::SeqCst), 1);
+        g.set_terminal(t, false);
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+        // Two terminals and a running session each hold one. `clear` drops all.
+        g.set_terminal(tid(), true);
+        g.set_terminal(tid(), true);
+        g.set(sid(), true);
+        assert_eq!(live.load(Ordering::SeqCst), 3);
+        g.clear();
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_quiet_terminal_loses_its_guard_after_the_limit_and_output_renews_it() {
+        let (g, live) = guards();
+        let (quiet, busy) = (tid(), tid());
+        g.set_terminal(quiet, true);
+        g.set_terminal(busy, true);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        g.touch_terminal(busy);
+        g.sweep(Duration::from_millis(40));
+        assert_eq!(live.load(Ordering::SeqCst), 1);
+        g.touch_terminal(quiet); // does not create a guard
+        assert_eq!(live.load(Ordering::SeqCst), 1);
     }
 
     #[test]

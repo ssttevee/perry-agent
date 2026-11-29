@@ -30,6 +30,8 @@ struct Core {
     generation: u64,
     out: mpsc::Sender<RunnerToServer>,
     forwarders: Mutex<HashMap<SessionId, mpsc::UnboundedSender<Ctrl>>>,
+    /// The terminals that this connection watches.
+    watched: super::terminal_ops::Watched,
 }
 
 enum Frame {
@@ -166,12 +168,14 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
         generation: my_generation,
         out: out_tx,
         forwarders: Mutex::new(HashMap::new()),
+        watched: Default::default(),
     });
     let _ = core
         .out
         .send(RunnerToServer::HelloAck {
             runner_version: env!("CARGO_PKG_VERSION").to_owned(),
             protocol: RUNNER_PROTOCOL_VERSION,
+            boot_id: Some(state.boot_id.clone()),
         })
         .await;
     // Live sessions: send state and pending dialog requests.
@@ -207,6 +211,7 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
     tracing::info!(%peer, "server disconnected");
     // The workers end when their queues close. Then the forwarders end.
     drop(workers);
+    core.watched.stop_all();
     drop(core);
     writer.abort();
 }
@@ -302,6 +307,99 @@ impl Core {
                     .map(|()| RunnerToServer::Ack { id });
                     core.reply(id, result).await;
                 });
+            }
+            ServerToRunner::TerminalOpen {
+                id,
+                terminal_id,
+                session_id,
+                cwd,
+                cols,
+                rows,
+            } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let terminals = core.state.terminals.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        terminals.open(
+                            terminal_id,
+                            session_id,
+                            std::path::Path::new(&cwd),
+                            cols,
+                            rows,
+                        )
+                    })
+                    .await
+                    .unwrap_or_else(|e| {
+                        Err(crate::terminal::TerminalError {
+                            code: "internal",
+                            message: e.to_string(),
+                        })
+                    })
+                    .map(|()| RunnerToServer::Ack { id })
+                    .map_err(OpError::from);
+                    core.reply(id, result).await;
+                });
+            }
+            ServerToRunner::TerminalInput { terminal_id, data } => {
+                match super::terminal_ops::input_bytes(&data) {
+                    Some(bytes) => {
+                        if let Err(e) = self.state.terminals.input(terminal_id, &bytes) {
+                            tracing::debug!(%terminal_id, error = %e, "terminal input dropped");
+                        }
+                    }
+                    None => tracing::debug!(%terminal_id, "terminal input is not base64"),
+                }
+            }
+            ServerToRunner::TerminalResize {
+                terminal_id,
+                cols,
+                rows,
+            } => {
+                if let Err(e) = self.state.terminals.resize(terminal_id, cols, rows) {
+                    tracing::debug!(%terminal_id, error = %e, "terminal resize dropped");
+                }
+            }
+            ServerToRunner::TerminalClose { id, terminal_id } => {
+                self.state
+                    .terminals
+                    .close(terminal_id, perry_protocol::TerminalExitReason::Closed);
+                self.reply(id, Ok(RunnerToServer::Ack { id })).await;
+            }
+            ServerToRunner::TerminalSubscribe { id, terminal_id } => {
+                let terminals = &self.state.terminals;
+                let r = if self.watched.is_watching(terminal_id) {
+                    terminals
+                        .replay(terminal_id)
+                        .map(|replay| super::terminal_ops::replay_msg(id, terminal_id, &replay))
+                } else {
+                    terminals
+                        .subscribe(terminal_id)
+                        .map(|(replay, subscription)| {
+                            // The forwarder sends the replay (the answer), then the live
+                            // output. Nothing more to send here.
+                            self.watched.start(
+                                self.out.clone(),
+                                id,
+                                terminal_id,
+                                replay,
+                                subscription,
+                            );
+                            RunnerToServer::Ack { id }
+                        })
+                };
+                match r {
+                    // A new replay of a watched terminal.
+                    Ok(msg @ RunnerToServer::TerminalReplay { .. }) => {
+                        let _ = self.out.send(msg).await;
+                    }
+                    // The forwarder answers.
+                    Ok(_) => {}
+                    Err(e) => self.reply(id, Err(OpError::from(e))).await,
+                }
+            }
+            ServerToRunner::TerminalUnsubscribe { id, terminal_id } => {
+                self.watched.stop(terminal_id);
+                self.reply(id, Ok(RunnerToServer::Ack { id })).await;
             }
             // Session messages went to a worker above.
             _ => {}
@@ -414,6 +512,7 @@ impl Core {
                 self.reply(id, r.map(|()| RunnerToServer::Ack { id })).await;
             }
             ServerToRunner::RemoveSession { id, session_id } => {
+                self.state.terminals.close_session(session_id);
                 // Drop the forwarder first, so that it does not send events of a dead entry.
                 self.forwarders
                     .lock()
