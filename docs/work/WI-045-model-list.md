@@ -1,10 +1,10 @@
 # WI-045: Model list and model picker
 
-- Status: todo
+- Status: in-progress
 - Wave: 11
 - Depends on: —
 - Path: `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/perry-ui`, `ui/fixture`
-- Branch:
+- Branch: ssttevee/add-model-thinking-controls
 
 ## Goal
 
