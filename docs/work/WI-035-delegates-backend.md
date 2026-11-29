@@ -1,10 +1,10 @@
 # WI-035: Delegates (extension, runner, server)
 
-- Status: todo
+- Status: in-progress
 - Wave: 8
 - Depends on: —
 - Path: `docker/runner`, `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/fixture`
-- Branch:
+- Branch: ssttevee/implement-delegate-backend
 
 ## Goal
 
