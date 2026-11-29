@@ -63,6 +63,8 @@ pub struct SchemaForm {
     search: Entity<TextInput>,
     /// A text input for each field that needs one (the key of the field is the map key).
     slots: HashMap<String, Slot>,
+    /// A short note under the title of a group (for example the source of an extension).
+    group_notes: HashMap<String, String>,
     /// A message for each field whose text is not valid yet.
     errors: HashMap<String, String>,
     /// How many `Changed` events of an input come from the form itself (not from the user).
@@ -91,6 +93,7 @@ impl SchemaForm {
             can_write: true,
             search,
             slots: HashMap::new(),
+            group_notes: HashMap::new(),
             errors: HashMap::new(),
             skip: HashMap::new(),
             _search_sub: sub,
@@ -144,6 +147,12 @@ impl SchemaForm {
             }
         }
         self.sync_inputs(window, cx);
+        cx.notify();
+    }
+
+    /// Set the notes that show under the title of a group.
+    pub fn set_group_notes(&mut self, notes: Vec<(String, String)>, cx: &mut Context<Self>) {
+        self.group_notes = notes.into_iter().collect();
         cx.notify();
     }
 
@@ -621,12 +630,14 @@ impl Render for SchemaForm {
                 .into_iter()
                 .map(|i| self.render_row(i, stack, cx))
                 .collect();
+            let note = self.group_notes.get(&name).cloned();
             col = col.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_2()
                     .child(title(&name))
+                    .when_some(note, |d, note| d.child(muted(note, cx)))
                     .child(rows_card(rows, cx)),
             );
         }
