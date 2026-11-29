@@ -184,6 +184,13 @@ pub struct SessionPromptItem {
     pub text: String,
 }
 
+/// Query of `GET /users`: a part of a name or an email.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchUsersQuery {
+    #[serde(default)]
+    pub query: String,
+}
+
 /// Query of `GET /workspaces/{ws}/sessions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListSessionsQuery {

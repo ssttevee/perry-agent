@@ -122,8 +122,9 @@ impl Db {
                 enabled = COALESCE(?, enabled),
                 next_run_at = CASE WHEN ? THEN ? ELSE next_run_at END,
                 queued_at = CASE WHEN ? OR NOT COALESCE(?, enabled) THEN NULL ELSE queued_at END,
-                revision = revision + 1
-             WHERE id = ? RETURNING *",
+                revision = revision + 1,
+                edit_revision = edit_revision + 1
+             WHERE id = ? AND (? IS NULL OR edit_revision = ?) RETURNING *",
         )
         .bind(u.project_id.is_some())
         .bind(u.project_id.flatten())
@@ -144,9 +145,22 @@ impl Db {
         .bind(u.cron.is_some() || u.timezone.is_some() || u.overlap.is_some())
         .bind(u.enabled)
         .bind(id)
+        .bind(u.expected_revision)
+        .bind(u.expected_revision)
         .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(DbError::NotFound)?;
+        .await?;
+        let Some(schedule) = schedule else {
+            // The row is missing, or its `edit_revision` is another value.
+            let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM schedules WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            return Err(if exists.is_some() {
+                DbError::RevisionMismatch
+            } else {
+                DbError::NotFound
+            });
+        };
         tx.commit().await?;
         Ok(schedule)
     }

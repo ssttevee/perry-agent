@@ -3,12 +3,11 @@
 use super::crypto::{decrypt, encrypt};
 use super::enums::{ConfigScope, SecretScope};
 use super::error::{DbError, Result};
-use super::models::{ConfigFile, SecretMeta};
+use super::models::{ConfigFile, Precondition, SecretMeta};
 use super::{Db, new_id, now};
 
 impl Db {
-    /// Create or replace a config file. For scope `global`, `workspace_id` must be `None`.
-    /// For scope `workspace`, it must be set.
+    /// Create or replace a config file with no condition. See [`Db::put_config_file_if`].
     pub async fn put_config_file(
         &self,
         scope: ConfigScope,
@@ -17,28 +16,69 @@ impl Db {
         content: &str,
         updated_by: &str,
     ) -> Result<ConfigFile> {
+        self.put_config_file_if(
+            scope,
+            workspace_id,
+            path,
+            content,
+            updated_by,
+            Precondition::None,
+        )
+        .await
+    }
+
+    /// Create or replace a config file. For scope `global`, `workspace_id` must be `None`.
+    /// For scope `workspace`, it must be set.
+    ///
+    /// `when` makes the write conditional. A failed condition gives `RevisionMismatch`.
+    /// Each successful write of an existing file adds 1 to `revision`.
+    pub async fn put_config_file_if(
+        &self,
+        scope: ConfigScope,
+        workspace_id: Option<&str>,
+        path: &str,
+        content: &str,
+        updated_by: &str,
+        when: Precondition,
+    ) -> Result<ConfigFile> {
+        if let Precondition::Revision(revision) = when {
+            // One UPDATE decides the condition, so two writers cannot both win.
+            let row = sqlx::query_as(
+                "UPDATE config_files SET content = ?, updated_by = ?, updated_at = ?,
+                                         revision = revision + 1
+                 WHERE scope = ? AND workspace_id IS ? AND path = ? AND revision = ?
+                 RETURNING *",
+            )
+            .bind(content)
+            .bind(updated_by)
+            .bind(now())
+            .bind(scope)
+            .bind(workspace_id)
+            .bind(path)
+            .bind(revision)
+            .fetch_optional(&self.pool)
+            .await?;
+            return row.ok_or(DbError::RevisionMismatch);
+        }
         // The partial unique indexes decide the conflict. The two scopes use different indexes.
-        let sql = match scope {
-            ConfigScope::Global => {
-                "INSERT INTO config_files (id, scope, workspace_id, path, content, updated_by,
-                                           updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT (path) WHERE scope = 'global' DO UPDATE SET
-                    content = excluded.content, updated_by = excluded.updated_by,
-                    updated_at = excluded.updated_at
-                 RETURNING *"
-            }
-            ConfigScope::Workspace => {
-                "INSERT INTO config_files (id, scope, workspace_id, path, content, updated_by,
-                                           updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT (workspace_id, path) WHERE scope = 'workspace' DO UPDATE SET
-                    content = excluded.content, updated_by = excluded.updated_by,
-                    updated_at = excluded.updated_at
-                 RETURNING *"
-            }
+        let target = match scope {
+            ConfigScope::Global => "(path) WHERE scope = 'global'",
+            ConfigScope::Workspace => "(workspace_id, path) WHERE scope = 'workspace'",
         };
-        Ok(sqlx::query_as(sql)
+        let action = match when {
+            Precondition::Absent => "DO NOTHING".to_owned(),
+            _ => "DO UPDATE SET content = excluded.content, updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at, revision = config_files.revision + 1"
+                .to_owned(),
+        };
+        let sql = format!(
+            "INSERT INTO config_files (id, scope, workspace_id, path, content, updated_by,
+                                       updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT {target} {action}
+             RETURNING *"
+        );
+        let row = sqlx::query_as(&sql)
             .bind(new_id())
             .bind(scope)
             .bind(workspace_id)
@@ -46,8 +86,9 @@ impl Db {
             .bind(content)
             .bind(updated_by)
             .bind(now())
-            .fetch_one(&self.pool)
-            .await?)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.ok_or(DbError::RevisionMismatch)
     }
 
     /// Get one config file.

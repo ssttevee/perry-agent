@@ -314,6 +314,8 @@ pub struct Schedule {
     pub revision: i64,
     /// Planned time of the queued run (`overlap = queue`).
     pub queued_at: Option<String>,
+    /// Counts the edits through the API (migration 0009). Sent to clients as `revision`.
+    pub edit_revision: i64,
 }
 
 /// The data for [`Db::commit_schedule_plan`](super::Db::commit_schedule_plan).
@@ -374,6 +376,8 @@ pub struct UpdateSchedule {
     pub catch_up: Option<CatchUp>,
     pub enabled: Option<bool>,
     pub next_run_at: Option<Option<String>>,
+    /// The update fails with `RevisionMismatch` when `edit_revision` has another value.
+    pub expected_revision: Option<i64>,
 }
 
 /// Filter for schedule lists. Order: `next_run_at`, then `id`.
@@ -420,6 +424,18 @@ pub struct ConfigFile {
     pub content: String,
     pub updated_by: String,
     pub updated_at: String,
+    pub revision: i64,
+}
+
+/// A condition for the write of a config file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Precondition {
+    /// Write in any case.
+    None,
+    /// The file must not exist (`If-Match: *`).
+    Absent,
+    /// The file must have this revision.
+    Revision(i64),
 }
 
 /// Secret metadata. The value is never in this struct. Use `Db::get_secret_value`.

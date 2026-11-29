@@ -283,3 +283,16 @@ Rules:
 `POST /api/v1/projects/{p}/sessions` returns the new `Session` object (status 201).
 
 List endpoints return `{"items": [...]}`.
+
+### Conditional writes (`revision`)
+
+`ConfigFile.revision` and `Schedule.revision` count the writes of one config file and the edits of one schedule. A missing value (an older server) is 0. A new object starts at 1.
+
+- `PUT .../config/files/{path}` and `PATCH /schedules/{id}` accept `If-Match: <revision>`. The value is a decimal integer (quotes are allowed). A value that is not a number gives 400. A revision that is not the current one gives `412` with the error code `precondition_failed`, and the server changes nothing.
+- `PUT .../config/files/{path}` also accepts `If-None-Match: *`: create the file only if it does not exist. A client must not send both headers.
+- A request with no header is unconditional (older clients keep working).
+- `Schedule.revision` counts edits through the API only. Commits of the scheduler do not change it.
+
+### User lookup
+
+`GET /users?query=<text>` returns `{"items": [User]}`: the users whose display name or email contains the text (no case). It gives at most 20 users. An empty query gives an empty list. Instance admins and owners of a workspace can use it. Other users get 403.

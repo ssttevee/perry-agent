@@ -12,6 +12,9 @@ pub enum DbError {
     /// The row does not exist.
     #[error("not found")]
     NotFound,
+    /// A conditional write found another revision (HTTP 412).
+    #[error("the revision does not match")]
+    RevisionMismatch,
     /// A unique, foreign key or business rule blocked the change.
     #[error("conflict: {0}")]
     Conflict(String),
