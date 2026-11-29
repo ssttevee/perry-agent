@@ -6,9 +6,11 @@ pub mod icon;
 pub mod input;
 pub mod schema_form;
 pub mod text;
+pub mod tooltip;
 
 pub use button::{Kind, button};
 pub use chevron::chevron;
 pub use icon::icon;
 pub use input::{Changed, Nav, NavKey, Submitted, TextInput};
 pub use text::{SelectableText, SelectionModel};
+pub use tooltip::tip;

@@ -13,6 +13,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -30,6 +31,8 @@ pub(crate) struct Parity {
     /// The queue of a busy session: the texts of steering and follow-up prompts.
     pub steering: Vec<String>,
     pub follow_up: Vec<String>,
+    /// A merge that the next run of a session shows as a `perry-merge-back` message (WI-065).
+    pub merge_deliveries: HashMap<String, Value>,
 }
 
 /// A busy session got a prompt: keep it in the queue and send the `queue_update` event.

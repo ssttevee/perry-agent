@@ -560,6 +560,17 @@ impl PerryApp {
                 (kind, SessionKey::new(key.server, c.id))
             })
             .collect();
+        // A line between the actions and the list of children.
+        if !children.is_empty() {
+            menu = menu.child(
+                div()
+                    .debug_selector(|| "panel-menu-separator".to_owned())
+                    .h(px(1.))
+                    .mx_1()
+                    .my_1()
+                    .bg(t.border),
+            );
+        }
         for (i, (kind, child)) in children.into_iter().enumerate() {
             let tab = match kind {
                 ChildKind::Delegate => PanelTab::Delegate(child),

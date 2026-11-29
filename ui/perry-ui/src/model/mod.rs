@@ -10,6 +10,7 @@ pub mod forms;
 pub mod local_settings;
 pub mod mailbox;
 pub mod markdown;
+pub mod merge;
 pub mod models;
 pub mod panel;
 pub mod prompt;
