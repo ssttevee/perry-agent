@@ -199,3 +199,37 @@ fn normalize(p: &Path) -> PathBuf {
     }
     out
 }
+
+/// Show the merged settings of two settings objects, as the generator makes them.
+///
+/// The result is what `build_plan` writes to `.agent/settings.json` when the layers have no
+/// other files: resource lists are joined (relative paths made absolute against
+/// `<root>/.config/global` and `<root>/.config/workspace`), the workspace wins for other
+/// keys, and `defaultProjectTrust` is `"always"`. `None` means the layer has no
+/// `settings.json`. A client uses it to show effective values.
+pub fn merged_settings_view(
+    root: &Path,
+    global: Option<&[u8]>,
+    workspace: Option<&[u8]>,
+) -> Result<Value, LayerError> {
+    let layer = |bytes: Option<&[u8]>| -> Result<LayerFiles, LayerError> {
+        let mut files = LayerFiles::new();
+        if let Some(bytes) = bytes {
+            files.insert("settings.json", bytes.to_vec())?;
+        }
+        Ok(files)
+    };
+    let (g, w) = (layer(global)?, layer(workspace)?);
+    merge_settings(
+        &LayerInput {
+            name: "global",
+            dir: root.join(crate::Layout::GLOBAL_DIR),
+            files: &g,
+        },
+        &LayerInput {
+            name: "workspace",
+            dir: root.join(crate::Layout::WORKSPACE_DIR),
+            files: &w,
+        },
+    )
+}
