@@ -9,6 +9,7 @@ use crate::{
     input,
     model::{CursorShape, Frame, KeyAction, MouseInput, Rgb, TerminalModel, UnderlineKind},
     palette::Palette,
+    text_input::TextInput,
 };
 use gpui::{
     Action, App, Bounds, ClipboardItem, Context, ElementId, ElementInputHandler, Entity,
@@ -123,6 +124,8 @@ pub struct TerminalView {
     last_size: (u16, u16),
     /// The colors. The host changes them with `set_palette`.
     palette: Palette,
+    /// The composition of an input method. Its text is shown at the cursor, not sent.
+    text: TextInput,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -146,6 +149,7 @@ impl TerminalView {
             title: String::new(),
             last_size: (cols, rows),
             palette,
+            text: TextInput::new(),
         })
     }
 
@@ -538,14 +542,20 @@ impl Focusable for TerminalView {
 }
 
 impl EntityInputHandler for TerminalView {
+    // The terminal has no text that an input method can read, except the marked text. The
+    // web backend mirrors this text into a hidden element, so the answers must be stable.
     fn text_for_range(
         &mut self,
-        _: Range<usize>,
-        _: &mut Option<Range<usize>>,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        None
+        let text = self.text.text_for_range(range.clone());
+        let end = self.text.marked_range().map_or(0, |r| r.end);
+        let start = range.start.min(end);
+        *adjusted = Some(start..range.end.min(end).max(start));
+        Some(text)
     }
 
     fn selected_text_range(
@@ -554,17 +564,24 @@ impl EntityInputHandler for TerminalView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        // The caret is at the end of the marked text.
+        let end = self.text.marked_range().map_or(0, |r| r.end);
         Some(UTF16Selection {
-            range: 0..0,
+            range: end..end,
             reversed: false,
         })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        None
+        self.text.marked_range()
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.text.is_composing() {
+            self.text.unmark();
+            cx.notify();
+        }
+    }
 
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = item.text() {
@@ -572,7 +589,10 @@ impl EntityInputHandler for TerminalView {
         }
     }
 
-    // Text that did not come from a key event: composed text of an input method.
+    // Text that did not come from the key encoder: the commit of an input method, a dead key
+    // result, or text of a key that the encoder does not know. It goes to the program as
+    // UTF-8, in the order of the other input. The range is ignored: the program has no text
+    // that the view could replace.
     fn replace_text_in_range(
         &mut self,
         _: Option<Range<usize>>,
@@ -580,18 +600,25 @@ impl EntityInputHandler for TerminalView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.send(text.as_bytes().to_vec(), cx);
+        let was_composing = self.text.is_composing();
+        let bytes = self.text.commit(text);
+        self.send(bytes, cx);
+        if was_composing {
+            cx.notify();
+        }
     }
 
+    // The preedit of an input method. Show it. Do not send it.
     fn replace_and_mark_text_in_range(
         &mut self,
         _: Option<Range<usize>>,
-        _: &str,
+        text: &str,
         _: Option<Range<usize>>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        // Composition preview is a follow-up of WI-040.
+        self.text.mark(text);
+        cx.notify();
     }
 
     fn bounds_for_range(
@@ -689,6 +716,8 @@ struct Painted {
     /// Diagonal box-drawing strokes: from, to, thickness, color.
     strokes: Vec<(Point<Pixels>, Point<Pixels>, f32, Hsla)>,
     texts: Vec<(Point<Pixels>, gpui::ShapedLine)>,
+    /// The preedit of an input method: the background and the underlined text, on top.
+    preedit: Option<(PaintQuad, Point<Pixels>, gpui::ShapedLine)>,
     cursor: Option<PaintQuad>,
     cursor_hollow: Option<PaintQuad>,
 }
@@ -761,6 +790,7 @@ impl gpui::Element for TerminalElement {
             }
         };
         let theme_sel = self.view.read(cx).palette.selection;
+        let preedit = self.view.read(cx).text.preedit().map(str::to_owned);
         build_painted(
             &frame,
             bounds,
@@ -770,6 +800,7 @@ impl gpui::Element for TerminalElement {
             &base,
             theme_sel,
             focused,
+            preedit.as_deref(),
             window,
             cx,
         )
@@ -825,6 +856,17 @@ impl gpui::Element for TerminalElement {
             if let Some(q) = painted.cursor_hollow.take() {
                 window.paint_quad(q);
             }
+            if let Some((quad, origin, line)) = painted.preedit.take() {
+                window.paint_quad(quad);
+                let _ = line.paint(
+                    origin,
+                    painted.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
         });
         let _ = painted.cell;
     }
@@ -840,6 +882,7 @@ impl Painted {
             shapes: Vec::new(),
             strokes: Vec::new(),
             texts: Vec::new(),
+            preedit: None,
             cursor: None,
             cursor_hollow: None,
         }
@@ -915,6 +958,7 @@ fn build_painted(
     base: &gpui::Font,
     selection_color: Rgb,
     focused: bool,
+    preedit: Option<&str>,
     window: &mut Window,
     cx: &mut App,
 ) -> Painted {
@@ -1085,6 +1129,30 @@ fn build_painted(
                 gpui::BorderStyle::Solid,
             ));
         }
+    }
+    if let (Some(text), Some(cur)) = (preedit, frame.cursor) {
+        let origin = at(usize::from(cur.col), usize::from(cur.row));
+        let color = hsla(frame.fg);
+        let run = TextRun {
+            len: text.len(),
+            font: base.clone(),
+            color,
+            background_color: None,
+            underline: Some(UnderlineStyle {
+                thickness: px(1.),
+                color: Some(color),
+                wavy: false,
+            }),
+            strikethrough: None,
+        };
+        let shaped = window
+            .text_system()
+            .shape_line(SharedString::from(text.to_owned()), font_size, &[run], None);
+        let quad = fill(
+            Bounds::new(origin, size(shaped.width.max(cell.width), cell.height)),
+            hsla(frame.bg),
+        );
+        out.preedit = Some((quad, origin, shaped));
     }
     out
 }
