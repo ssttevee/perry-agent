@@ -7,6 +7,9 @@
 #
 # Set PERRY_GIT_WORKAROUND=1 when ~/.gitconfig rewrites GitHub URLs to SSH and cargo
 # cannot fetch Zed.
+#
+# The ui/ workspace needs Zig 0.17 (it builds libghostty-vt for ui/terminal). Put zig on PATH, or
+# set ZIG to the path of the zig program. See ui/README.md.
 set -euo pipefail
 
 docker=0
@@ -14,7 +17,7 @@ for arg in "$@"; do
   case "$arg" in
     --docker) docker=1 ;;
     -h | --help)
-      sed -n '2,9p' "$0"
+      sed -n '2,13p' "$0"
       exit 0
       ;;
     *)
@@ -32,6 +35,22 @@ if [ "${PERRY_GIT_WORKAROUND:-0}" = 1 ]; then
 fi
 
 step() { printf '\n==> %s\n' "$*"; }
+
+# libghostty-vt builds with Zig 0.17. The build script of libghostty-vt-sys reads ZIG, or uses
+# `zig` from PATH. Stop early with a clear message instead of a build script error.
+zig=${ZIG:-zig}
+if ! zig_version=$("$zig" version 2>/dev/null); then
+  echo "Zig 0.17 is missing. Put zig on PATH or set ZIG (see ui/README.md)." >&2
+  exit 1
+fi
+case "$zig_version" in
+  0.17.*) ;;
+  *)
+    echo "Zig 0.17 is needed, but '$zig' is version $zig_version (see ui/README.md)." >&2
+    exit 1
+    ;;
+esac
+export ZIG=$zig
 
 step "root: cargo fmt --check"
 cargo fmt --check

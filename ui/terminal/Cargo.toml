@@ -1,0 +1,28 @@
+[package]
+name = "perry-terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Terminal model over libghostty-vt and a GPUI terminal view."
+
+# libghostty-vt builds a Zig static library. Zig 0.17 must be on PATH (or set ZIG).
+# The revision is the first one with `wasm32-unknown-unknown` support; see ui/README.md.
+[dependencies]
+libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "4466c0f45f51f964f86d1974a50502dbec7cb0de" }
+gpui.workspace = true
+thiserror = "2.0"
+tracing.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+gpui_platform.workspace = true
+portable-pty = "0.9"
+anyhow = "1.0"
+futures.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+web-sys = { version = "0.3", features = ["Window", "Crypto", "Navigator"] }
