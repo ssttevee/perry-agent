@@ -22,3 +22,6 @@ tracing.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1.49", features = ["rt-multi-thread", "time", "net", "sync", "macros", "signal"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+perry-client-core = { workspace = true, features = ["native"] }
