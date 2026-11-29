@@ -381,7 +381,9 @@ async fn a_shell_that_ignores_sighup_is_killed() {
 
 /// Regression (WI-054): a non-ASCII character that the user types must reach the shell as one
 /// character. A shell in a non-UTF-8 locale (bash 3.2 of macOS, or bash in a container without
-/// `LANG`) reads its bytes as meta keys and garbles the line.
+/// `LANG`) reads its bytes as meta keys and garbles the line. The test uses the locale of the
+/// test process, so it only proves the fix on a host with a non-UTF-8 locale (run it with
+/// `env -u LANG -u LC_ALL -u LC_CTYPE`). `locale_tests` in `terminal.rs` covers the rule.
 #[tokio::test]
 async fn a_non_ascii_character_reaches_the_shell_whole() {
     let Some(bash) = ["/bin/bash", "/usr/bin/bash"]
