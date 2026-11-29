@@ -88,7 +88,10 @@ pub(crate) async fn side_chat_of(
 /// space collapsed. `None` when the prompt has no text.
 pub fn title_from_prompt(text: &str) -> Option<String> {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!flat.is_empty()).then(|| flat.chars().take(TITLE_MAX_CHARS).collect())
+    // The cut can end after a space. Remove it.
+    let cut: String = flat.chars().take(TITLE_MAX_CHARS).collect();
+    let cut = cut.trim_end();
+    (!cut.is_empty()).then(|| cut.to_owned())
 }
 
 /// True when `title` is a title that the server made at the start: "Side chat N".
@@ -142,6 +145,20 @@ mod tests {
         let long = "é".repeat(100);
         assert_eq!(title_from_prompt(&long).unwrap().chars().count(), 48);
         assert_eq!(title_from_prompt("  \n "), None);
+    }
+
+    #[test]
+    fn a_cut_title_has_no_space_at_its_end() {
+        // The 48th character is a space. The cut must remove it.
+        let text = format!("{} later", "x".repeat(47));
+        let title = title_from_prompt(&text).unwrap();
+        assert_eq!(title, "x".repeat(47));
+        // A cut inside a word keeps the word part.
+        let text = format!("{} later", "x".repeat(46));
+        assert_eq!(
+            title_from_prompt(&text).unwrap(),
+            format!("{} l", "x".repeat(46))
+        );
     }
 
     #[test]

@@ -364,6 +364,10 @@ pub struct SessionView {
     /// The pi parity state: stats, compaction, retry, user bash, extension status.
     #[serde(default)]
     pub parity: ParityView,
+    /// The index of the bash message that the client made from a bash answer. A later event of
+    /// pi for the same command replaces it. Not stored.
+    #[serde(skip)]
+    pub bash_answer: Option<usize>,
 }
 
 pub use perry_protocol::QueuedPrompts;
@@ -453,6 +457,61 @@ impl SessionView {
         self.messages.push(message);
     }
 
+    /// A user bash request goes out. A bash message that the client made from an earlier answer
+    /// is final from now on.
+    pub fn begin_bash(&mut self) -> u64 {
+        self.parity.begin_bash();
+        self.bash_answer = None;
+        self.parity.bash_events
+    }
+
+    /// The answer of a user bash request: the command ended. The live output is gone, and the
+    /// transcript has the finished message. `events_before` is `parity.bash_events` from before
+    /// the request: when it grew, pi sent the message as an event, and nothing is added. Else
+    /// the message comes from the answer (time 0), and a later event for it replaces it. Pi does
+    /// not send an event for every command in RPC mode, so the answer must end the live state.
+    pub fn finish_bash(
+        &mut self,
+        events_before: u64,
+        command: &str,
+        output: &str,
+        exit_code: Option<i64>,
+    ) {
+        self.parity.end_bash();
+        if self.parity.bash_events > events_before {
+            return;
+        }
+        self.messages.push(Message::Bash {
+            command: command.to_owned(),
+            output: output.to_owned(),
+            exit_code,
+            timestamp: 0.0,
+        });
+        self.bash_answer = Some(self.messages.len() - 1);
+    }
+
+    /// A bash message came as an event. It replaces the message that an earlier answer made.
+    fn push_bash_event(&mut self, message: Message) {
+        self.parity.end_bash();
+        self.parity.bash_events += 1;
+        if let Some(i) = self.bash_answer.take()
+            && let (
+                Some(Message::Bash {
+                    command: old,
+                    timestamp,
+                    ..
+                }),
+                Message::Bash { command, .. },
+            ) = (self.messages.get(i), &message)
+            && *timestamp == 0.0
+            && old == command
+        {
+            self.messages[i] = message;
+            return;
+        }
+        self.push_unique(message);
+    }
+
     /// Apply one raw pi event. `seq` is the sequence number of the event.
     pub fn apply_event(&mut self, seq: u64, raw: &Value) {
         self.last_seq = seq;
@@ -520,9 +579,10 @@ impl SessionView {
                     }
                     if matches!(msg, Message::Bash { .. }) {
                         // The command ended. The message has the whole output.
-                        self.parity.bash = None;
+                        self.push_bash_event(msg);
+                    } else {
+                        self.push_unique(msg);
                     }
-                    self.push_unique(msg);
                 }
             }
             PiEvent::ToolExecutionStart {
@@ -656,6 +716,69 @@ impl SessionView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bash_update(id: &str, delta: &str) -> Value {
+        json!({"type": "bash_execution_update", "id": id, "delta": delta})
+    }
+
+    fn bash_message(ts: f64, output: &str) -> Value {
+        json!({"type": "message_end", "message": {"role": "bashExecution", "command": "ls",
+            "output": output, "exitCode": 0, "cancelled": false, "truncated": false,
+            "timestamp": ts}})
+    }
+
+    #[test]
+    fn the_bash_answer_ends_the_live_output_and_adds_the_message() {
+        let mut v = SessionView::default();
+        v.apply_event(1, &bash_update("b1", "a\n"));
+        assert!(v.parity.bash.is_some());
+        v.finish_bash(0, "ls", "a\n", Some(0));
+        assert!(v.parity.bash.is_none());
+        assert_eq!(v.messages.len(), 1);
+        // A late update of the same command does not start a live row again.
+        v.apply_event(2, &bash_update("b1", "late"));
+        assert!(v.parity.bash.is_none());
+        // The event of pi for the same command is the same message, and it keeps its time.
+        v.apply_event(3, &bash_message(77.0, "a\n"));
+        assert_eq!(v.messages.len(), 1);
+        assert!(matches!(&v.messages[0], Message::Bash { timestamp, .. } if *timestamp == 77.0));
+        // A second run of the same command (answer without an event) is a new message.
+        let before = v.begin_bash();
+        v.finish_bash(before, "ls", "a\n", Some(0));
+        assert_eq!(v.messages.len(), 2);
+        // A third run with the same output: the event comes before the answer.
+        let before = v.begin_bash();
+        v.apply_event(4, &bash_message(90.0, "a\n"));
+        v.finish_bash(before, "ls", "a\n", Some(0));
+        assert_eq!(v.messages.len(), 3, "the third run has its own row");
+        assert!(matches!(&v.messages[1], Message::Bash { timestamp, .. } if *timestamp == 0.0));
+    }
+
+    #[test]
+    fn the_bash_answer_adds_nothing_when_the_event_came_first() {
+        let mut v = SessionView::default();
+        v.apply_event(1, &bash_update("b1", "a\n"));
+        v.apply_event(2, &bash_message(5.0, "a\n"));
+        assert!(v.parity.bash.is_none());
+        v.finish_bash(0, "ls", "a\n", Some(0));
+        assert_eq!(v.messages.len(), 1);
+    }
+
+    #[test]
+    fn a_late_update_without_an_id_does_not_open_a_live_row() {
+        let mut v = SessionView::default();
+        v.apply_event(1, &json!({"type": "bash_execution_update", "delta": "a"}));
+        v.finish_bash(0, "ls", "a", Some(0));
+        v.apply_event(
+            2,
+            &json!({"type": "bash_execution_update", "delta": "late"}),
+        );
+        assert!(v.parity.bash.is_none());
+        // The next request opens the gate again.
+        v.begin_bash();
+        v.apply_event(3, &json!({"type": "bash_execution_update", "delta": "new"}));
+        assert!(v.parity.bash.is_some());
+    }
 
     fn assistant(ts: f64, text: &str) -> Value {
         json!({"role": "assistant", "content": [{"type": "text", "text": text}],

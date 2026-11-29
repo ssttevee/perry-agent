@@ -54,6 +54,36 @@ async fn merge_back_cancel_and_the_409_for_steer() {
     .await;
     assert_eq!(st, 409);
 
+    // The side chat has no finished turn yet: 409. After one turn the merge works.
+    let (st, early) = http(
+        &server,
+        "POST",
+        &format!("/api/v1/sessions/{side}/merge-back"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, 409);
+    assert!(
+        early["message"]
+            .as_str()
+            .unwrap()
+            .contains("Complete a turn")
+    );
+    let (st, _) = http(
+        &server,
+        "POST",
+        &format!("/api/v1/sessions/{side}/prompt"),
+        Some(json!({"text": "hello"})),
+    )
+    .await;
+    assert!(st < 300);
+    for _ in 0..200 {
+        let (_, now) = http(&server, "GET", &format!("/api/v1/sessions/{side}"), None).await;
+        if now["status"] == "idle" && now["last_run_ended_at"].is_string() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     let (st, merged) = http(
         &server,
         "POST",
@@ -64,7 +94,8 @@ async fn merge_back_cancel_and_the_409_for_steer() {
     assert_eq!(st, 200, "{merged}");
     assert_eq!(merged["id"], json!(parent));
     assert_eq!(merged["pending_merge"]["side_chat_id"], json!(side));
-    assert_eq!(merged["pending_merge"]["title"], "Side chat 1");
+    // The first prompt gave the side chat its title.
+    assert_eq!(merged["pending_merge"]["title"], "hello");
 
     // Steer and follow-up get 409. A cancel removes the merge. A second cancel is 404.
     let (st, _) = http(

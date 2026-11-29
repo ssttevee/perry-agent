@@ -13,6 +13,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -30,6 +31,8 @@ pub(crate) struct Parity {
     /// The queue of a busy session: the texts of steering and follow-up prompts.
     pub steering: Vec<String>,
     pub follow_up: Vec<String>,
+    /// A merge that the next run of a session shows as a `perry-merge-back` message (WI-065).
+    pub merge_deliveries: HashMap<String, Value>,
 }
 
 /// A busy session got a prompt: keep it in the queue and send the `queue_update` event.
@@ -163,6 +166,7 @@ async fn bash(
     }
     let command = body["command"].as_str().unwrap_or_default().to_owned();
     record(&sh, "POST bash", body);
+    let bash_id = format!("bash-{}", super::clock() as u64);
     if command.starts_with("sleep") {
         // A long command: it ends when the test calls the abort endpoint.
         sh.state.lock().unwrap().parity.bash_aborted = false;
@@ -189,21 +193,25 @@ async fn bash(
     emit(
         &sh,
         &s,
-        json!({"type": "bash_execution_update", "id": "bash-1", "delta": "file-a\n"}),
+        json!({"type": "bash_execution_update", "id": bash_id, "delta": "file-a\n"}),
     );
     pause(100).await;
     emit(
         &sh,
         &s,
-        json!({"type": "bash_execution_update", "id": "bash-1", "delta": "file-b\n"}),
+        json!({"type": "bash_execution_update", "id": bash_id, "delta": "file-b\n"}),
     );
-    emit(
-        &sh,
-        &s,
-        json!({"type": "message_end", "message": {"role": "bashExecution", "command": command,
-            "output": "file-a\nfile-b\n", "exitCode": 0, "cancelled": false, "truncated": false,
-            "timestamp": super::clock()}}),
-    );
+    // A command with the word `noevent` sends no `bashExecution` message, as pi in RPC mode can
+    // do: the client must end the live row from the answer of the request.
+    if !command.contains("noevent") {
+        emit(
+            &sh,
+            &s,
+            json!({"type": "message_end", "message": {"role": "bashExecution", "command": command,
+                "output": "file-a\nfile-b\n", "exitCode": 0, "cancelled": false,
+                "truncated": false, "timestamp": super::clock()}}),
+        );
+    }
     json_ok(
         json!({"output": "file-a\nfile-b\n", "exit_code": 0, "cancelled": false,
         "truncated": false}),

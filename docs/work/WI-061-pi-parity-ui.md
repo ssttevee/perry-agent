@@ -97,6 +97,28 @@ Test results: `scripts/check-all.sh` passes after the merge of main. `ui/web/bui
 - Pass: the "/" menu (five Perry actions, `llama` and `mcp` as built-in); `!ls -la` output; the meter ("2%") after a turn; the "More" menu (Export as HTML, Copy last answer); the 390 px strip on one line.
 - Bugs (sent back to the item for a fix): the live bash row stays "Shell command runs…" with "Stop" until a page reload; a click on the meter does not open the stats popover; the strip still shows "0 in · 0 out" while the stats have tokens.
 
+### Fixes after the browser check
+
+The orchestrator found three bugs in Chrome. Branch: `ssttevee/wi-061-fixes`.
+
+1. The live bash row did not end. Pi does not always send a `bashExecution` message event for a user command, so the row waited for an event that did not come. Now `ClientStore::run_bash` ends the live row when the HTTP answer arrives (`SessionView::finish_bash`) and adds the finished message from the answer (time 0). If pi sent the message as an event during the request, nothing is added (`ParityView::bash_events` counts the events). If the event comes after the answer, it replaces the message of the answer. A late update event of an ended command does not open a live row again (`bash_closed`, `bash_done_id`). A failed request also ends the live row. Tests: client core unit tests, and the GPUI test `the_live_row_ends_from_the_answer_when_pi_sends_no_message` (the fixture command with the word `noevent` sends no message event).
+2. The stats popover did not open in Chrome. I could not reproduce it. The GPUI tests (click, press and release with frames between, the answer of the stats call, and the same pane after the answer) all pass. The most likely cause is an event order that only a real browser has, so the meter now opens the popover on the mouse press and not on the release. Then no later event of the same click can close it again (the click-outside layer reacts only to a press). **Check this in Chrome again.** If the popover still does not show, look at the browser console and at the position of the popover (`top 34 px`, `right 12 px` of the session pane).
+3. The strip showed "$0.0000 · 0 in · 0 out". Now it uses the stats of pi (tokens and cost) when the view has them, else the totals of the session list (`usage_label`).
+
+Review of the fix (codex): three P2 findings and one P3. The first version matched the message of the answer to a later event by command and output, which could join two runs; and it used a message count from before the request, which breaks when entries reload. Now the event counter decides, a new request makes the earlier answer message final, and an error also ends the live row. The P3 (a late update without an ID) is fixed with `bash_closed`.
+
+Open point: a reload of the entries during a bash request, after the finished entry is stored but before the answer arrives, can still show the command twice. The case is rare and a new reload removes it.
+
+### Orchestrator check of the fixes (2026-11-29)
+
+All three fixes pass in Chrome:
+
+- The `!ls -la` row ends with no reload.
+- A click on the meter opens the stats popover.
+- The strip shows "1.8k in · 155 out" after a turn.
+
+Open point: when an old session opens, the strip shows "0 in · 0 out" until a turn ends. This went to the WI-065 fix task.
+
 ## Follow-ups
 
 - WI-062 (images): the prompt box has two marked places in `views/session/prompt_box.rs`. `attachment_slot` is above the card (chips with preview and "x"). New footer controls (the attach button) go into `controls` in `render_prompt_box`. `send_prompt` in `views/session/mod.rs` calls `store.send_prompt(key, &text, behavior, vec![])`: pass the images there. A paste event reaches the input through `EntityInputHandler::paste`; the input needs a hook for image data. The draft pane has its own prompt box and does not use these places. The user rows in `Row::User` have only text: add an `images` field for the previews.

@@ -452,3 +452,67 @@ async fn a_phone_width_keeps_the_strip_in_one_line(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("menu-archive").is_some());
     assert!(cx.debug_bounds("session-menu-popover").is_some());
 }
+
+#[gpui::test]
+async fn the_stats_popover_stays_open_after_the_stats_answer(cx: &mut TestAppContext) {
+    let (s, app, cx) = start(cx, 1400.);
+    send(&s, cx, "hello");
+    wait_for(cx, "the meter", |cx| {
+        cx.debug_bounds("context-meter").is_some()
+    });
+    click(cx, "context-meter");
+    wait_for(cx, "the stats call", |_| has_call(&s, "GET stats"));
+    // Let the answer of the stats call reach the view and the pane.
+    for _ in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    // The shell must still show the same pane (a new pane would lose the popover).
+    let now = app.read_with(cx, |app, _| app.pane().map(|p| p.entity_id()));
+    assert_eq!(now, Some(s.pane.entity_id()));
+    assert!(s.pane.read_with(cx, |p, _| p.test_stats_open()));
+    assert!(cx.debug_bounds("stats-popover").is_some());
+}
+
+#[gpui::test]
+async fn a_slow_press_on_the_meter_opens_the_popover(cx: &mut TestAppContext) {
+    let (s, _app, cx) = start(cx, 1400.);
+    send(&s, cx, "hello");
+    wait_for(cx, "the meter", |cx| {
+        cx.debug_bounds("context-meter").is_some()
+    });
+    let at = cx.debug_bounds("context-meter").unwrap().center();
+    // A browser sends a move, a press, some frames, and a release.
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(s.pane.read_with(cx, |p, _| p.test_stats_open()));
+}
+
+#[gpui::test]
+async fn the_live_row_ends_from_the_answer_when_pi_sends_no_message(cx: &mut TestAppContext) {
+    let (s, _app, cx) = start(cx, 1400.);
+    send(&s, cx, "!ls noevent");
+    wait_for(cx, "the finished row", |cx| {
+        let rows = rows(&s, cx);
+        rows.iter()
+            .any(|r| matches!(r, Row::Bash { command, .. } if command == "ls noevent"))
+            && !rows.iter().any(|r| matches!(r, Row::LiveBash { .. }))
+    });
+    assert!(cx.debug_bounds("live-bash-row").is_none());
+    assert!(cx.debug_bounds("stop-bash").is_none());
+    // A second run of the same command gives a second row.
+    send(&s, cx, "!ls noevent");
+    wait_for(cx, "two rows", |cx| {
+        rows(&s, cx)
+            .iter()
+            .filter(|r| matches!(r, Row::Bash { .. }))
+            .count()
+            == 2
+    });
+}

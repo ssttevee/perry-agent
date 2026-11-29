@@ -25,6 +25,7 @@ mod fork;
 mod parity;
 mod parity_view;
 mod prompt_box;
+mod side_chat;
 mod transcript;
 
 pub use prompt_box::{chip, menu_chip, prompt_card, send_button, stop_button};
@@ -34,6 +35,17 @@ pub use transcript::column;
 pub const PROMPT_MAX_HEIGHT: f32 = 208.;
 
 actions!(perry_session, [CopySelection]);
+
+/// The usage text of the session strip: "$0.0123 · 1.8k in · 550 out".
+fn usage_label(tokens_in: u64, tokens_out: u64, cost: f64) -> String {
+    use crate::model::stats::{cost_label, tokens_label};
+    format!(
+        "{} · {} in · {} out",
+        cost_label(cost),
+        tokens_label(tokens_in),
+        tokens_label(tokens_out)
+    )
+}
 
 /// What the pane asks of the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +125,8 @@ pub struct SessionPane {
     /// The pane shows in a panel tab (a delegate or a side chat). It has no header and it has
     /// the bottom bar with "Open in main view". A side chat tab keeps its prompt box.
     in_panel: bool,
+    /// The state of "Merge back" and of the merge chip (WI-065).
+    merge: side_chat::MergeUi,
     _subscriptions: Vec<Subscription>,
     /// Stops the live updates of the session when the last view of it goes away. It is the
     /// last field, so the store closes the session after the pane has dropped the rest.
@@ -236,6 +250,7 @@ impl SessionPane {
             row_senders: Default::default(),
             read_only,
             in_panel,
+            merge: Default::default(),
             _subscriptions: subs,
             _hold: model.read(cx).hold_session(key),
         };
@@ -546,6 +561,13 @@ impl SessionPane {
             Some(b) if running => b,
             _ => prompt::normalize(self.behavior, running),
         };
+        // A pending merge goes only with a normal prompt. Keep the draft and show the rule.
+        if let Some(rule) = self.merge_blocks(behavior, cx) {
+            self.sending = false;
+            self.error = Some(rule.to_owned());
+            cx.notify();
+            return;
+        }
         let store = self.model.read(cx).store.clone();
         let key = self.key;
         cx.spawn_in(window, async move |this, cx| {
@@ -715,10 +737,11 @@ impl SessionPane {
             Some(s) => (
                 s.archived_at.is_some(),
                 Some(s.status),
-                format!(
-                    "${:.4} · {} in · {} out",
-                    s.cost_usd, s.tokens_in, s.tokens_out
-                ),
+                // The stats of pi are newer than the totals of the session list (they can be 0).
+                match self.view(cx).and_then(|v| v.parity.stats) {
+                    Some(st) => usage_label(st.tokens.input, st.tokens.output, st.cost),
+                    None => usage_label(s.tokens_in, s.tokens_out, s.cost_usd),
+                },
             ),
             None => (false, None, String::new()),
         };
@@ -827,6 +850,8 @@ impl SessionPane {
             Some(SessionStatus::Stopped) => (t.muted, "stopped"),
             None => (t.muted, "unknown"),
         };
+        let merge_button = self.render_merge_button(cx);
+        let has_merge_button = merge_button.is_some();
         div()
             .debug_selector(|| "delegate-bar".to_owned())
             .flex_none()
@@ -858,11 +883,12 @@ impl SessionPane {
                     .child(div().size(px(8.)).rounded_full().bg(dot))
                     .child(status),
             )
+            .children(merge_button.map(|b| div().ml_auto().child(b)))
             .child(
                 div()
                     .debug_selector(|| "delegate-open-main".to_owned())
                     .id("delegate-open-main")
-                    .ml_auto()
+                    .when(!has_merge_button, |d| d.ml_auto())
                     .flex_none()
                     .px_2()
                     .h(px(24.))
@@ -1073,5 +1099,19 @@ impl Render for SessionPane {
             .children(self.render_session_menu(compact, cx))
             .children(self.render_toasts(cx))
             .children(self.render_ui_dialog(cx))
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::usage_label;
+
+    #[test]
+    fn the_usage_text_has_cost_and_tokens() {
+        assert_eq!(
+            usage_label(1841, 550, 0.0123),
+            "$0.0123 · 1.8k in · 550 out"
+        );
+        assert_eq!(usage_label(0, 0, 0.0), "$0.0000 · 0 in · 0 out");
     }
 }

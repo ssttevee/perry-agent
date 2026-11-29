@@ -201,9 +201,9 @@ pub fn queued_cards(
 }
 
 impl SessionPane {
-    /// The place for the merge chip of a side chat (WI-065). It is empty now.
-    fn merge_chip_slot(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
-        None
+    /// The chip "Context from <side chat>" of a pending merge (WI-065).
+    fn merge_chip_slot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.render_merge_chip(cx)
     }
 
     /// The place for the chips of attached images (WI-062). It is empty now. The footer of the
@@ -298,7 +298,7 @@ impl SessionPane {
                 column()
                     .flex()
                     .flex_col()
-                    // Slot for WI-065: the chip "Context from <side chat>" (a pending merge).
+                    // The chip "Context from <side chat>" (a pending merge).
                     .children(self.merge_chip_slot(cx))
                     .children(queued)
                     .children(self.render_widgets(WidgetPlacement::AboveEditor, cx))

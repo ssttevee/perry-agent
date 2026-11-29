@@ -52,7 +52,9 @@ async fn merge_back(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Respo
         if side["archived_at"].is_string() {
             return conflict("the session is archived");
         }
-        if side["status"] != "idle" {
+        if !matches!(side["status"].as_str(), Some("idle" | "stopped"))
+            || side["last_run_ended_at"].is_null()
+        {
             return conflict("Complete a turn in this side chat before you merge it back.");
         }
         let Some(parent) = st
@@ -62,7 +64,7 @@ async fn merge_back(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Respo
         else {
             return not_found();
         };
-        if parent["status"] != "idle" {
+        if !matches!(parent["status"].as_str(), Some("idle" | "stopped")) {
             return conflict(
                 "Finish or stop the work of the main session and clear its queue before you merge back.",
             );
@@ -78,7 +80,7 @@ async fn merge_back(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Respo
         parent["pending_merge"] = json!({
             "side_chat_id": s,
             "title": side["title"],
-            "created_at": "2026-06-01T00:00:00Z",
+            "created_at": super::marks::now(),
         });
         bump(parent);
         parent.clone()
@@ -126,10 +128,71 @@ pub(crate) fn before_prompt(sh: &Shared, session: &str, request: &Value) -> Opti
                 "Send a normal prompt to apply the pending context.",
             ));
         }
+        // The text "nodeliver" makes the delivery fail: the prompt runs and the merge stays.
+        if request["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("nodeliver"))
+        {
+            return None;
+        }
+        let side_chat_id = parent["pending_merge"]["side_chat_id"].clone();
+        let title = parent["pending_merge"]["title"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
         parent.as_object_mut().unwrap().remove("pending_merge");
         bump(parent);
-        parent.clone()
+        let delivered = parent.clone();
+        let st = &mut *st;
+        st.parity.merge_deliveries.insert(
+            session.to_owned(),
+            json!({"side_chat_id": side_chat_id, "text": format!("Context from side chat \"{title}\":\n\n- User: a question\n- Assistant: an answer")}),
+        );
+        delivered
     };
     publish_session(sh, &delivered);
     None
+}
+
+/// Called by the scripted run after the user message. A side chat gets the context message at
+/// its first run, and a parent with a delivered merge gets the `perry-merge-back` message.
+pub(crate) fn after_user_message(sh: &Shared, sid: &str) {
+    let (context, delivery) = {
+        let mut st = sh.state.lock().unwrap();
+        let side = st
+            .sessions
+            .iter()
+            .find(|x| x["id"] == sid)
+            .filter(|x| x["trigger"] == "side_chat")
+            .cloned();
+        let seen = st.events.get(sid).is_some_and(|log| {
+            log.iter()
+                .any(|(_, e)| e["message"]["customType"] == "perry-side-chat-context")
+        });
+        let context = side
+            .filter(|_| !seen)
+            .map(|s| s["parent_session_id"].clone());
+        (context, st.parity.merge_deliveries.remove(sid))
+    };
+    if let Some(parent) = context {
+        super::emit(
+            sh,
+            sid,
+            json!({"type": "message_end", "message": {"role": "custom",
+                "customType": "perry-side-chat-context",
+                "content": "You are in a side chat beside the main session.\n\n- No new activity.",
+                "display": true, "details": {"through_entry_id": "e1", "parent_session_id": parent},
+                "timestamp": super::clock()}}),
+        );
+    }
+    if let Some(d) = delivery {
+        super::emit(
+            sh,
+            sid,
+            json!({"type": "message_end", "message": {"role": "custom",
+                "customType": "perry-merge-back", "content": d["text"],
+                "display": true, "details": {"merge_id": "m1", "side_chat_id": d["side_chat_id"]},
+                "timestamp": super::clock()}}),
+        );
+    }
 }

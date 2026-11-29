@@ -1,6 +1,6 @@
 # WI-064: Fork from a message
 
-- Status: in-progress
+- Status: done
 - Wave: 17
 - Depends on: WI-060, WI-061
 - Path: `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/perry-ui`, `ui/fixture`
