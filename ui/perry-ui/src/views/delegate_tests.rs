@@ -3,7 +3,6 @@
 //! `delegate` makes the fixture call a fake `delegate` tool and run a child session.
 
 use super::draft_tests::{Rig, runtime, wait_for};
-use super::panel::delegates_of;
 use super::shell::PerryApp;
 use crate::model::mailbox::{WorkspaceKey, build_mailbox};
 use crate::model::panel::PanelTab;
@@ -254,16 +253,22 @@ async fn a_delegate_tab_gets_the_live_updates_of_the_delegate(cx: &mut TestAppCo
 async fn the_plus_menu_and_the_sidebar_know_the_delegates(cx: &mut TestAppContext) {
     let (rig, app, cx, parent, child) = start(cx);
     wait_for(cx, "the delegate in the snapshot", |cx| {
-        app.read_with(cx, |app, cx| delegates_of(app, parent, cx) == vec![child])
+        app.read_with(cx, |app, cx| {
+            let snap = &app.test_model().read(cx).snapshot;
+            snap.delegates_of(parent)
+                .iter()
+                .map(|s| SessionKey::new(parent.server, s.id))
+                .eq([child])
+        })
     });
     // The "+" menu lists the delegate and a click opens its tab.
     app.update(cx, |app, cx| app.set_panel_open(true, cx));
     wait_for(cx, "the panel", |cx| cx.debug_bounds("panel-add").is_some());
     click(cx, "panel-add".to_owned());
     wait_for(cx, "the menu item", |cx| {
-        cx.debug_bounds("panel-menu-delegate-0").is_some()
+        cx.debug_bounds("panel-menu-child-0").is_some()
     });
-    click(cx, "panel-menu-delegate-0".to_owned());
+    click(cx, "panel-menu-child-0".to_owned());
     wait_for(cx, "the delegate tab", |cx| {
         cx.debug_bounds("delegate-pane").is_some()
     });
