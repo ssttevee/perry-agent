@@ -497,7 +497,9 @@ impl Conn<'_> {
     async fn load_entries(&mut self, id: SessionId, baseline: Option<u64>) -> Result<(), Error> {
         let key = self.key(id);
         let response = self.api.entries(id, None).await?;
-        let entries = response.entries;
+        // A side chat is a hidden fork: the entries that came from its parent do not show.
+        let fork = self.inner.session_fork_entry_id(self.server, id);
+        let entries = crate::session::entries_after_fork(response.entries, fork.as_deref());
         let baseline = response.last_seq.or(baseline);
         let running = matches!(
             self.inner.session_status(self.server, id),

@@ -141,9 +141,17 @@ async fn merge_back_is_off_until_a_turn_ends_and_the_chip_can_be_cancelled(
     app.update_in(cx, |app, window, cx| app.open_session(parent, window, cx));
     wait_for(cx, "the chip", |cx| cx.debug_bounds("merge-chip").is_some());
     assert!(cx.debug_bounds("merge-chip-note").is_none());
+    let side_pane = app
+        .read_with(cx, |app, _| app.panel_ui.chats.get(chat).cloned())
+        .unwrap();
+    assert!(side_pane.read_with(cx, |p, _| p.test_notice().is_some()));
     click(cx, "merge-chip-cancel");
     wait_for(cx, "the cancel", |cx| {
         session(&app, cx, parent).is_some_and(|s| s.pending_merge.is_none())
+    });
+    // The notice of the side chat ends with the pending merge.
+    wait_for(cx, "no notice", |cx| {
+        side_pane.read_with(cx, |p, _| p.test_notice().is_none())
     });
     wait_for(cx, "no chip", |cx| cx.debug_bounds("merge-chip").is_none());
     rig.store.shutdown();
@@ -341,5 +349,53 @@ async fn at_390_pixels_the_merge_button_stays_in_the_window(cx: &mut TestAppCont
     assert!(merge.left() >= gpui::px(0.) && open.right() <= gpui::px(390.));
     assert!(merge.right() <= open.left());
     let _ = parent;
+    rig.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_turn_with_a_custom_message_ends_in_the_pane(cx: &mut TestAppContext) {
+    let (rig, app, cx, _parent, chat) = start(cx);
+    ask_in_side_chat(&app, cx, chat);
+    wait_for(cx, "the context row", |cx| {
+        custom_row(&app, cx, chat, "perry-side-chat-context").is_some()
+    });
+    let pane = app
+        .read_with(cx, |app, _| app.panel_ui.chats.get(chat).cloned())
+        .unwrap();
+    // The turn has a custom message. The pane must not keep the "Working" state.
+    wait_for(cx, "the end of the working state", |cx| {
+        !pane.read_with(cx, |p, cx| p.test_running(cx))
+            && !pane.read_with(cx, |p, _| p.transcript().running)
+    });
+    rig.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_side_chat_pane_does_not_repeat_the_history_of_the_parent(cx: &mut TestAppContext) {
+    let (rig, app, cx, parent, chat) = start(cx);
+    // The parent has two entries. The side chat has the same two before its fork point.
+    assert!(session(&app, cx, chat).unwrap().fork_entry_id.is_some());
+    ask_in_side_chat(&app, cx, chat);
+    let pane = app
+        .read_with(cx, |app, _| app.panel_ui.chats.get(chat).cloned())
+        .unwrap();
+    wait_for(cx, "the prompt row", |cx| {
+        pane.read_with(cx, |p, _| {
+            p.transcript()
+                .rows
+                .iter()
+                .any(|r| matches!(r, Row::User { text, .. } if text == "What does this do?"))
+        })
+    });
+    let rows = pane.read_with(cx, |p, _| p.transcript().rows.clone());
+    assert!(
+        !rows.iter().any(
+            |r| matches!(r, Row::User { text, .. } if text == "The build fails. Please look.")
+        ),
+        "{rows:?}"
+    );
+    // The parent still shows its own history.
+    let main = rig.store.session_view(parent).unwrap();
+    assert!(format!("{:?}", main.messages).contains("The build fails"));
     rig.store.shutdown();
 }

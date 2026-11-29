@@ -372,6 +372,22 @@ pub struct SessionView {
 
 pub use perry_protocol::QueuedPrompts;
 
+/// The entries of a side chat after its fork point: drop all entries up to and with the entry
+/// that has the id `fork_entry_id`. When `fork_entry_id` is `None`, or no entry has this id,
+/// all entries stay (the history is never cut by a guess).
+pub fn entries_after_fork(entries: Vec<Value>, fork_entry_id: Option<&str>) -> Vec<Value> {
+    let Some(fork) = fork_entry_id else {
+        return entries;
+    };
+    match entries
+        .iter()
+        .position(|e| e.get("id").and_then(Value::as_str) == Some(fork))
+    {
+        Some(at) => entries.into_iter().skip(at + 1).collect(),
+        None => entries,
+    }
+}
+
 impl SessionView {
     /// Build a view from raw pi session entries. An entry has `"type": "message"` and a
     /// `message` field. A bare message with a `role` is also accepted. Other entries are skipped.
@@ -525,6 +541,20 @@ impl SessionView {
                 self.push_unique(message);
             }
             return;
+        }
+        // These events list messages. A message with a role that `pi-codes` does not know (for
+        // example `custom`) makes the typed parse fail. The turn state must not depend on it.
+        match raw.get("type").and_then(Value::as_str) {
+            Some("agent_start") => {
+                self.running = true;
+                return;
+            }
+            Some("agent_end") => {
+                self.running = false;
+                self.streaming = None;
+                return;
+            }
+            _ => {}
         }
         let event = match PiEvent::from_value(raw.clone()) {
             Ok(event) => event,
@@ -964,5 +994,33 @@ mod tests {
         assert_eq!(v.messages.len(), 2);
         let cached = SessionView::from_cache_entries(&v.to_cache_entries());
         assert_eq!(cached.messages, v.messages);
+    }
+
+    #[test]
+    fn agent_end_with_a_custom_message_ends_the_turn() {
+        let mut v = SessionView::default();
+        v.apply_event(1, &json!({"type": "agent_start"}));
+        assert!(v.running);
+        let custom = json!({"role": "custom", "customType": "perry-side-chat-context",
+            "content": "x", "display": true, "timestamp": 1});
+        v.apply_event(2, &json!({"type": "agent_end", "messages": [custom]}));
+        assert!(!v.running);
+        assert!(v.unknown_events.is_empty());
+    }
+
+    #[test]
+    fn the_entries_of_a_side_chat_start_after_the_fork_point() {
+        let e = |id: &str| json!({"id": id, "type": "message"});
+        let all = vec![e("a"), e("b"), e("c"), e("d")];
+        let ids = |v: Vec<Value>| -> Vec<String> {
+            v.iter()
+                .map(|x| x["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(ids(entries_after_fork(all.clone(), Some("b"))), ["c", "d"]);
+        assert_eq!(ids(entries_after_fork(all.clone(), Some("d"))).len(), 0);
+        // No fork point, or an unknown one: nothing is cut.
+        assert_eq!(entries_after_fork(all.clone(), None).len(), 4);
+        assert_eq!(entries_after_fork(all, Some("zz")).len(), 4);
     }
 }
