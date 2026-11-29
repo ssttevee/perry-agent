@@ -33,4 +33,18 @@ Give clients the pi features that the TUI has and Perry lacks: commands, compact
 
 ## Log
 
+### Plan
+
+Codex made this plan (7 commits, in order):
+
+1. `runner`: move the short pi process (start, timeout, check of the response, stop) from `models.rs` to a shared helper `short_pi.rs`. The model query keeps its behavior.
+2. `runner`: add the `commands {cwd}` request and `commands_result`. Use `get_commands` in the helper. Cache for 60 s for each cwd. Clear the cache at `sync_config` and `write_layers`.
+3. `server`: add `GET /workspaces/{ws}/commands?project=`. It needs the `View` right.
+4. `runner`: forward the new pi events. Send `get_session_stats` after `agent_settled` and forward the answer as a `stats` event. Do not block the event reader.
+5. `server`: add the endpoints compact, bash, bash/abort, queue/clear, retry/abort, export, export.html, reload and stats. The server keeps the last stats in memory.
+6. `client-core`: parse `custom`, `compactionSummary` and `branchSummary`; keep stats, status entries and widgets for each session; add the calls. Update `ui/fixture`.
+7. `docs`: final checks, log and design update.
+
+Risks: `PromptBehavior` already exists (do not change its wire shape). The client core already parses `bashExecution`. `get_commands` has no `builtin` source. Reload needs an atomic idle check and restart.
+
 ## Follow-ups
