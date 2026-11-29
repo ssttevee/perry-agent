@@ -1,0 +1,1089 @@
+//! Delegates: the loopback HTTP API for the pi `delegate` extension, the first-run state
+//! machine and the runner requests (design-v2 section 7.2).
+//!
+//! - [`Delegates`] owns the token registry, the state of each delegate and the HTTP server.
+//! - The extension calls `POST /delegates`, `GET /delegates/{id}/result` (long poll) and
+//!   `POST /delegates/{id}/abort`. Each call has `Authorization: Bearer <token>`. The runner
+//!   makes a new token for each pi process and drops it when the process stops.
+//! - [`RunnerRequests`] sends the requests of the runner to the server (`create_delegate`) on
+//!   the active connection and matches the responses by `rid`.
+//! - The state machine reads the events of the supervisor through an observer. The observer
+//!   runs before the event goes to the buffer. So it sees every event of every session, in
+//!   order, also when no server connection exists.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
+use hyper::header::{AUTHORIZATION, CONTENT_TYPE};
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use perry_protocol::SessionId;
+use perry_protocol::runner::{RunnerRequest, RunnerResponse, RunnerToServer};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use subtle::ConstantTimeEq;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+
+use crate::backend::EnvHook;
+use crate::pi::PiBackend;
+use crate::supervisor::{SESSION_STOPPED_EVENT, SessionSupervisor};
+
+/// Where the runner image installs the extension.
+pub const DEFAULT_EXTENSION: &str = "/opt/perry/pi/delegate/index.ts";
+
+/// The longest result text. The runner cuts the last assistant text at this size.
+pub const MAX_TEXT_BYTES: usize = 50 * 1024;
+
+/// The largest body of a `POST /delegates` request.
+const MAX_BODY_BYTES: usize = 1024 * 1024;
+
+/// Settings of the delegate service.
+#[derive(Debug, Clone)]
+pub struct DelegateSettings {
+    /// Open delegates for each parent. More calls wait. Default 4.
+    pub max_open: usize,
+    /// The longest time that a long poll (and a wait for a free slot) holds a request.
+    /// Default 25 s.
+    pub poll_wait: Duration,
+    /// Time to wait for the response to a runner request. Default 30 s.
+    pub request_timeout: Duration,
+    /// Time that `abort` waits for the end of the first run. Default 5 s.
+    pub abort_wait: Duration,
+    /// How long the runner keeps the result of a finished delegate. Default 1 hour.
+    pub keep_final: Duration,
+}
+
+impl Default for DelegateSettings {
+    fn default() -> Self {
+        Self {
+            max_open: 4,
+            poll_wait: Duration::from_secs(25),
+            request_timeout: Duration::from_secs(30),
+            abort_wait: Duration::from_secs(5),
+            keep_final: Duration::from_secs(3600),
+        }
+    }
+}
+
+// ---- runner requests ----
+
+/// Why a runner request failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RequestError {
+    /// No connection, or the connection ended before the response came. The server can have
+    /// done the work.
+    #[error("disconnected")]
+    Disconnected,
+    /// No response in time. The server can have done the work.
+    #[error("timeout")]
+    Timeout,
+}
+
+struct Link {
+    generation: u64,
+    out: mpsc::Sender<RunnerToServer>,
+    pending: HashMap<String, oneshot::Sender<RunnerResponse>>,
+}
+
+/// The requests of the runner to the server. It uses the active connection.
+pub struct RunnerRequests {
+    next: AtomicU64,
+    timeout: Duration,
+    link: Mutex<Option<Link>>,
+}
+
+impl RunnerRequests {
+    pub fn new(timeout: Duration) -> Self {
+        Self {
+            next: AtomicU64::new(1),
+            timeout,
+            link: Mutex::new(None),
+        }
+    }
+
+    /// Use a new connection. The requests of an older connection fail with `Disconnected`.
+    pub fn attach(&self, generation: u64, out: mpsc::Sender<RunnerToServer>) {
+        // Dropping the old link drops its pending senders.
+        *self.link.lock().expect("link lock") = Some(Link {
+            generation,
+            out,
+            pending: HashMap::new(),
+        });
+    }
+
+    /// The connection ended. All its open requests fail with `Disconnected`. A newer
+    /// connection is not affected.
+    pub fn detach(&self, generation: u64) {
+        let mut link = self.link.lock().expect("link lock");
+        if link.as_ref().is_some_and(|l| l.generation == generation) {
+            *link = None;
+        }
+    }
+
+    /// Deliver a response. Returns false for an unknown `rid` (for example after a timeout).
+    pub fn resolve(&self, rid: &str, result: RunnerResponse) -> bool {
+        let tx = self
+            .link
+            .lock()
+            .expect("link lock")
+            .as_mut()
+            .and_then(|l| l.pending.remove(rid));
+        match tx {
+            Some(tx) => tx.send(result).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Send a request and wait for the response.
+    pub async fn request(&self, body: RunnerRequest) -> Result<RunnerResponse, RequestError> {
+        let rid = format!("r-{}", self.next.fetch_add(1, Ordering::Relaxed));
+        let (tx, rx) = oneshot::channel();
+        let out = {
+            let mut link = self.link.lock().expect("link lock");
+            let link = link.as_mut().ok_or(RequestError::Disconnected)?;
+            link.pending.insert(rid.clone(), tx);
+            link.out.clone()
+        };
+        let msg = RunnerToServer::Request {
+            rid: rid.clone(),
+            body,
+        };
+        let wait = async {
+            out.send(msg)
+                .await
+                .map_err(|_| RequestError::Disconnected)?;
+            rx.await.map_err(|_| RequestError::Disconnected)
+        };
+        let result = match tokio::time::timeout(self.timeout, wait).await {
+            Ok(result) => result,
+            Err(_) => Err(RequestError::Timeout),
+        };
+        if result.is_err()
+            && let Some(link) = self.link.lock().expect("link lock").as_mut()
+        {
+            link.pending.remove(&rid);
+        }
+        result
+    }
+}
+
+// ---- state of a delegate ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Starting,
+    Running,
+    Done,
+    Failed,
+    Aborted,
+}
+
+impl Status {
+    fn is_final(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Aborted)
+    }
+
+    /// The name on the wire. `starting` shows as `running`: the extension needs no more.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Starting | Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Aborted => "aborted",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Snapshot {
+    status: Status,
+    text: String,
+    usage: Value,
+}
+
+impl Snapshot {
+    fn pending(status: Status) -> Self {
+        Self {
+            status,
+            text: String::new(),
+            usage: Value::Null,
+        }
+    }
+
+    fn failed(text: &str) -> Self {
+        Self {
+            status: Status::Failed,
+            text: text.to_owned(),
+            usage: Value::Null,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        if self.status.is_final() {
+            json!({"status": self.status.name(), "text": self.text, "usage": self.usage})
+        } else {
+            json!({"status": self.status.name()})
+        }
+    }
+}
+
+struct Entry {
+    /// The parent session that may read and abort this delegate. Set when the server has
+    /// answered `create_delegate`.
+    parent: Option<SessionId>,
+    /// Holds one of the open slots of the parent until the first run ends.
+    permit: Option<OwnedSemaphorePermit>,
+    tx: watch::Sender<Snapshot>,
+    final_at: Option<Instant>,
+}
+
+impl Entry {
+    fn new(snapshot: Snapshot) -> Self {
+        Self {
+            parent: None,
+            permit: None,
+            final_at: snapshot.status.is_final().then(Instant::now),
+            tx: watch::channel(snapshot).0,
+        }
+    }
+
+    fn status(&self) -> Status {
+        self.tx.borrow().status
+    }
+
+    /// Set the final result. The first final result stays.
+    fn finish(&mut self, snapshot: Snapshot) {
+        if self.status().is_final() {
+            return;
+        }
+        self.permit = None;
+        self.final_at = Some(Instant::now());
+        self.tx.send_replace(snapshot);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TokenInfo {
+    session_id: SessionId,
+    depth: u8,
+}
+
+#[derive(Default)]
+struct Tokens {
+    by_token: HashMap<String, TokenInfo>,
+    by_session: HashMap<SessionId, String>,
+}
+
+struct Inner {
+    settings: DelegateSettings,
+    requests: Arc<RunnerRequests>,
+    url: OnceLock<String>,
+    supervisor: OnceLock<SessionSupervisor<PiBackend>>,
+    tokens: Mutex<Tokens>,
+    entries: Mutex<HashMap<SessionId, Entry>>,
+    slots: Mutex<HashMap<SessionId, Arc<Semaphore>>>,
+}
+
+/// The delegate service of the runner.
+#[derive(Clone)]
+pub struct Delegates {
+    inner: Arc<Inner>,
+}
+
+/// A body from the extension that the runner rejects.
+struct HttpError(StatusCode, &'static str, String);
+
+type HttpResult = Result<Response<Full<Bytes>>, HttpError>;
+
+fn json_response(status: StatusCode, body: &Value) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(body.to_string())))
+        .expect("a response with a static head")
+}
+
+impl HttpError {
+    fn into_response(self) -> Response<Full<Bytes>> {
+        json_response(self.0, &json!({"code": self.1, "message": self.2}))
+    }
+}
+
+impl Delegates {
+    pub fn new(settings: DelegateSettings) -> Self {
+        let requests = Arc::new(RunnerRequests::new(settings.request_timeout));
+        Self {
+            inner: Arc::new(Inner {
+                settings,
+                requests,
+                url: OnceLock::new(),
+                supervisor: OnceLock::new(),
+                tokens: Mutex::default(),
+                entries: Mutex::default(),
+                slots: Mutex::default(),
+            }),
+        }
+    }
+
+    /// The runner requests (for the connection code).
+    pub fn requests(&self) -> &Arc<RunnerRequests> {
+        &self.inner.requests
+    }
+
+    /// The loopback address, for example `http://127.0.0.1:7071`. `None` before `start`.
+    pub fn url(&self) -> Option<&str> {
+        self.inner.url.get().map(String::as_str)
+    }
+
+    /// Bind a loopback port, start the HTTP server and the observer of the supervisor.
+    /// Call it inside a Tokio runtime and before the first session starts.
+    pub fn start(&self, supervisor: SessionSupervisor<PiBackend>) -> std::io::Result<()> {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        let addr = listener.local_addr()?;
+        let listener = tokio::net::TcpListener::from_std(listener)?;
+        let _ = self.inner.url.set(format!("http://{addr}"));
+        let weak = Arc::downgrade(&self.inner);
+        supervisor.set_observer(Arc::new(move |key, event| {
+            if let Some(inner) = weak.upgrade() {
+                Delegates { inner }.observe(key, event);
+            }
+        }));
+        let _ = self.inner.supervisor.set(supervisor);
+        let weak = Arc::downgrade(&self.inner);
+        tokio::spawn(serve(listener, weak));
+        Ok(())
+    }
+
+    /// Prepare a session start. Returns the environment hook for the pi process, or `None`
+    /// when the service is not running. A delegate gets its state entry here, before its
+    /// process runs, so the state machine sees the first `agent_start`.
+    pub fn prepare_session(&self, id: SessionId, delegate: bool) -> Option<EnvHook> {
+        let url = self.inner.url.get()?.clone();
+        if delegate {
+            let mut entries = self.inner.entries.lock().expect("entries lock");
+            entries
+                .entry(id)
+                .or_insert_with(|| Entry::new(Snapshot::pending(Status::Starting)));
+        }
+        let depth = u8::from(delegate);
+        let weak = Arc::downgrade(&self.inner);
+        Some(EnvHook(Arc::new(move || {
+            let mut env = std::collections::BTreeMap::new();
+            if let Some(inner) = weak.upgrade() {
+                let token = Delegates { inner }.mint_token(id, depth);
+                env.insert("PERRY_SESSION_ID".to_owned(), id.to_string());
+                env.insert("PERRY_DELEGATE_URL".to_owned(), url.clone());
+                env.insert("PERRY_DELEGATE_TOKEN".to_owned(), token);
+                env.insert("PERRY_DELEGATE_DEPTH".to_owned(), depth.to_string());
+            }
+            env
+        })))
+    }
+
+    /// The runner forgets a session. Its token stops to work.
+    pub fn forget_session(&self, id: SessionId) {
+        self.drop_token(id);
+    }
+
+    fn mint_token(&self, session_id: SessionId, depth: u8) -> String {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).expect("the system has a random source");
+        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let mut tokens = self.inner.tokens.lock().expect("tokens lock");
+        if let Some(old) = tokens.by_session.insert(session_id, token.clone()) {
+            tokens.by_token.remove(&old);
+        }
+        tokens
+            .by_token
+            .insert(token.clone(), TokenInfo { session_id, depth });
+        token
+    }
+
+    fn drop_token(&self, session_id: SessionId) {
+        let mut tokens = self.inner.tokens.lock().expect("tokens lock");
+        if let Some(old) = tokens.by_session.remove(&session_id) {
+            tokens.by_token.remove(&old);
+        }
+    }
+
+    /// Find the owner of a token. The comparison takes the same time for each stored token.
+    fn authenticate(&self, header: Option<&str>) -> Option<TokenInfo> {
+        let given = header?.strip_prefix("Bearer ")?.trim().as_bytes();
+        let tokens = self.inner.tokens.lock().expect("tokens lock");
+        let mut found = None;
+        for (token, info) in &tokens.by_token {
+            if bool::from(token.as_bytes().ct_eq(given)) {
+                found = Some(*info);
+            }
+        }
+        found
+    }
+
+    // ---- the state machine ----
+
+    /// Look at one event of a session. It runs under the lock of the session. It must not block.
+    fn observe(&self, key: &str, event: &Value) {
+        let kind = event
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !matches!(kind, "agent_start" | "agent_end" | SESSION_STOPPED_EVENT) {
+            return;
+        }
+        let Ok(id) = key.parse::<SessionId>() else {
+            return;
+        };
+        if kind == SESSION_STOPPED_EVENT {
+            // The process is gone. Its token must not work any more.
+            self.drop_token(id);
+        }
+        let mut entries = self.inner.entries.lock().expect("entries lock");
+        let Some(entry) = entries.get_mut(&id) else {
+            return;
+        };
+        if entry.status().is_final() {
+            return;
+        }
+        match kind {
+            "agent_start" => {
+                entry.tx.send_replace(Snapshot::pending(Status::Running));
+            }
+            "agent_end" => {
+                // Pi retries after an `agent_end` with `willRetry`. The run goes on.
+                if event.get("willRetry").and_then(Value::as_bool) == Some(true) {
+                    return;
+                }
+                entry.finish(outcome_of(event));
+            }
+            _ => {
+                let reason = event.get("reason").and_then(Value::as_str);
+                let text = match reason {
+                    Some("exited") | None => "process exited",
+                    _ => "process stopped",
+                };
+                entry.finish(Snapshot::failed(text));
+            }
+        }
+    }
+
+    /// The server made the session. Give the delegate to its parent.
+    fn bind(&self, session_id: SessionId, parent: SessionId, permit: OwnedSemaphorePermit) {
+        let mut entries = self.inner.entries.lock().expect("entries lock");
+        let keep = self.inner.settings.keep_final;
+        entries.retain(|_, e| e.final_at.is_none_or(|t| t.elapsed() < keep));
+        match entries.get_mut(&session_id) {
+            Some(entry) => {
+                if entry.parent.is_none() {
+                    entry.parent = Some(parent);
+                }
+                if !entry.status().is_final() && entry.permit.is_none() {
+                    entry.permit = Some(permit);
+                }
+            }
+            None => {
+                // The server answered with a session that this runner does not know (the
+                // runner restarted after the first request). Its first run is lost.
+                let mut entry = Entry::new(Snapshot::failed("runner restarted"));
+                entry.parent = Some(parent);
+                entries.insert(session_id, entry);
+            }
+        }
+        drop(entries);
+        let mut slots = self.inner.slots.lock().expect("slots lock");
+        let max = self.inner.settings.max_open;
+        slots.retain(|_, s| Arc::strong_count(s) > 1 || s.available_permits() < max);
+    }
+
+    fn slot(&self, parent: SessionId) -> Arc<Semaphore> {
+        self.inner
+            .slots
+            .lock()
+            .expect("slots lock")
+            .entry(parent)
+            .or_insert_with(|| Arc::new(Semaphore::new(self.inner.settings.max_open)))
+            .clone()
+    }
+
+    // ---- HTTP handlers ----
+
+    async fn handle(&self, req: Request<Incoming>) -> Response<Full<Bytes>> {
+        match self.route(req).await {
+            Ok(response) => response,
+            Err(e) => e.into_response(),
+        }
+    }
+
+    async fn route(&self, req: Request<Incoming>) -> HttpResult {
+        let header = req
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let Some(caller) = self.authenticate(header.as_deref()) else {
+            return Err(HttpError(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "the token is not valid".into(),
+            ));
+        };
+        let method = req.method().clone();
+        let path = req.uri().path().to_owned();
+        let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+        match (method, parts.as_slice()) {
+            (Method::POST, ["delegates"]) => {
+                let body = read_body(req).await?;
+                self.create(caller, body).await
+            }
+            (Method::GET, ["delegates", id, "result"]) => self.result(caller, parse_id(id)?).await,
+            (Method::POST, ["delegates", id, "abort"]) => self.abort(caller, parse_id(id)?).await,
+            _ => Err(HttpError(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "no such path".into(),
+            )),
+        }
+    }
+
+    async fn create(&self, caller: TokenInfo, body: CreateBody) -> HttpResult {
+        if caller.depth != 0 {
+            return Err(HttpError(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "a delegate cannot start delegates".into(),
+            ));
+        }
+        if body.parent_session_id != caller.session_id {
+            return Err(HttpError(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "the parent session does not belong to this token".into(),
+            ));
+        }
+        if body.task.trim().is_empty() {
+            return Err(HttpError(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "task must not be empty".into(),
+            ));
+        }
+        if body.tool_call_id.is_empty() || body.tool_call_id.len() > 256 {
+            return Err(HttpError(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "tool_call_id must have 1 to 256 bytes".into(),
+            ));
+        }
+        let parent = caller.session_id;
+        // Wait for a free slot. A long wait ends with 202. The extension then asks again with
+        // the same key, so no HTTP request waits for longer than a long poll.
+        let slot = self.slot(parent);
+        let permit =
+            match tokio::time::timeout(self.inner.settings.poll_wait, slot.acquire_owned()).await {
+                Ok(Ok(permit)) => permit,
+                Ok(Err(_)) | Err(_) => {
+                    return Ok(json_response(
+                        StatusCode::ACCEPTED,
+                        &json!({"status": "queued"}),
+                    ));
+                }
+            };
+        let request = RunnerRequest::CreateDelegate {
+            delegate_key: format!("{parent}/{}", body.tool_call_id),
+            parent_session_id: parent,
+            task: body.task,
+            title: body.title,
+            model: body.model,
+        };
+        match self.inner.requests.request(request).await {
+            Err(e) => Err(HttpError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                match e {
+                    RequestError::Disconnected => "disconnected",
+                    RequestError::Timeout => "timeout",
+                },
+                format!("the server did not answer: {e}"),
+            )),
+            Ok(RunnerResponse::Error { code, message }) => {
+                let status = match code.as_str() {
+                    "not_found" => StatusCode::NOT_FOUND,
+                    "conflict" => StatusCode::CONFLICT,
+                    "bad_request" => StatusCode::BAD_REQUEST,
+                    "forbidden" => StatusCode::FORBIDDEN,
+                    _ => StatusCode::BAD_GATEWAY,
+                };
+                Err(HttpError(
+                    status,
+                    "server_error",
+                    format!("{code}: {message}"),
+                ))
+            }
+            Ok(RunnerResponse::DelegateCreated { session_id }) => {
+                self.bind(session_id, parent, permit);
+                Ok(json_response(
+                    StatusCode::OK,
+                    &json!({"session_id": session_id.to_string()}),
+                ))
+            }
+        }
+    }
+
+    /// Check that the caller owns the delegate. Returns the watch of its state.
+    /// `Ok(None)` means the runner does not know the delegate.
+    fn owned(
+        &self,
+        caller: TokenInfo,
+        id: SessionId,
+    ) -> Result<Option<watch::Receiver<Snapshot>>, HttpError> {
+        let entries = self.inner.entries.lock().expect("entries lock");
+        match entries.get(&id) {
+            None => Ok(None),
+            Some(entry) if entry.parent == Some(caller.session_id) => {
+                Ok(Some(entry.tx.subscribe()))
+            }
+            Some(_) => Err(HttpError(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "no such delegate".into(),
+            )),
+        }
+    }
+
+    async fn result(&self, caller: TokenInfo, id: SessionId) -> HttpResult {
+        let Some(mut rx) = self.owned(caller, id)? else {
+            return Ok(json_response(
+                StatusCode::OK,
+                &Snapshot::failed("runner restarted").to_json(),
+            ));
+        };
+        let snapshot = wait_final(&mut rx, self.inner.settings.poll_wait).await;
+        Ok(json_response(StatusCode::OK, &snapshot.to_json()))
+    }
+
+    async fn abort(&self, caller: TokenInfo, id: SessionId) -> HttpResult {
+        let Some(mut rx) = self.owned(caller, id)? else {
+            return Ok(json_response(
+                StatusCode::OK,
+                &Snapshot::failed("runner restarted").to_json(),
+            ));
+        };
+        if !rx.borrow().status.is_final()
+            && let Some(supervisor) = self.inner.supervisor.get()
+        {
+            // The agent can be between runs. Then the command has no effect.
+            if let Err(e) = supervisor
+                .send(&id.to_string(), crate::commands::abort())
+                .await
+            {
+                tracing::debug!(delegate = %id, error = %e, "abort command failed");
+            }
+        }
+        let snapshot = wait_final(&mut rx, self.inner.settings.abort_wait).await;
+        Ok(json_response(StatusCode::OK, &snapshot.to_json()))
+    }
+}
+
+/// Wait until the state is final, for at most `limit`. Returns the newest state.
+async fn wait_final(rx: &mut watch::Receiver<Snapshot>, limit: Duration) -> Snapshot {
+    let waited = tokio::time::timeout(limit, rx.wait_for(|s| s.status.is_final()))
+        .await
+        .map(|r| r.map(|snapshot| snapshot.clone()));
+    match waited {
+        Ok(Ok(snapshot)) => snapshot,
+        Ok(Err(_)) => Snapshot::failed("the delegate state is gone"),
+        Err(_) => rx.borrow().clone(),
+    }
+}
+
+#[derive(Deserialize)]
+struct CreateBody {
+    parent_session_id: SessionId,
+    tool_call_id: String,
+    task: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+fn parse_id(text: &str) -> Result<SessionId, HttpError> {
+    text.parse().map_err(|_| {
+        HttpError(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "the delegate id is not valid".into(),
+        )
+    })
+}
+
+async fn read_body(req: Request<Incoming>) -> Result<CreateBody, HttpError> {
+    let bad = |message: String| HttpError(StatusCode::BAD_REQUEST, "bad_request", message);
+    let bytes = Limited::new(req.into_body(), MAX_BODY_BYTES)
+        .collect()
+        .await
+        .map_err(|_| bad(format!("the body is larger than {MAX_BODY_BYTES} bytes")))?
+        .to_bytes();
+    serde_json::from_slice(&bytes).map_err(|e| bad(format!("the body is not valid: {e}")))
+}
+
+async fn serve(listener: tokio::net::TcpListener, inner: Weak<Inner>) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            // A transient accept error (for example no file descriptors). Try again.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        let inner = inner.clone();
+        tokio::spawn(async move {
+            let service = service_fn(move |req| {
+                let inner = inner.upgrade();
+                async move {
+                    Ok::<_, Infallible>(match inner {
+                        Some(inner) => Delegates { inner }.handle(req).await,
+                        None => json_response(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            &json!({"code": "unavailable", "message": "the runner stops"}),
+                        ),
+                    })
+                }
+            });
+            let conn = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service);
+            if let Err(e) = conn.await {
+                tracing::debug!(error = %e, "delegate HTTP connection ended");
+            }
+        });
+    }
+}
+
+// ---- the result of a run ----
+
+/// The final result from an `agent_end` event: the status from the `stopReason` of the last
+/// assistant message, the text of that message and the summed usage.
+fn outcome_of(event: &Value) -> Snapshot {
+    let messages = event
+        .get("messages")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let (mut input, mut output, mut cost) = (0u64, 0u64, 0f64);
+    let mut last: Option<&Value> = None;
+    for m in messages
+        .iter()
+        .filter(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+    {
+        if let Some(usage) = m.get("usage") {
+            input += usage.get("input").and_then(Value::as_u64).unwrap_or(0);
+            output += usage.get("output").and_then(Value::as_u64).unwrap_or(0);
+            cost += usage
+                .pointer("/cost/total")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+        }
+        last = Some(m);
+    }
+    let stop = last
+        .and_then(|m| m.get("stopReason"))
+        .and_then(Value::as_str);
+    let status = match stop {
+        Some("aborted") => Status::Aborted,
+        Some("error") => Status::Failed,
+        _ => Status::Done,
+    };
+    let mut text = last.map(assistant_text).unwrap_or_default();
+    if text.is_empty()
+        && let Some(error) = last
+            .and_then(|m| m.get("errorMessage"))
+            .and_then(Value::as_str)
+    {
+        text = error.to_owned();
+    }
+    Snapshot {
+        status,
+        text: truncate(text, MAX_TEXT_BYTES),
+        usage: json!({"input": input, "output": output, "cost_usd": cost}),
+    }
+}
+
+/// The text blocks of an assistant message, joined by a blank line.
+fn assistant_text(message: &Value) -> String {
+    match message.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        _ => String::new(),
+    }
+}
+
+/// Cut a text at `max` bytes on a character boundary. A cut text ends with a note.
+fn truncate(mut text: String, max: usize) -> String {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push_str("\n[the text was cut]");
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id() -> SessionId {
+        SessionId::new()
+    }
+
+    fn end(stop: &str, text: &str) -> Value {
+        json!({"type": "agent_end", "willRetry": false, "messages": [
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "stopReason": stop,
+             "content": [{"type": "text", "text": text}],
+             "usage": {"input": 10, "output": 5, "cost": {"total": 0.25}}},
+        ]})
+    }
+
+    fn service() -> (Delegates, SessionId) {
+        let d = Delegates::new(DelegateSettings::default());
+        let sid = id();
+        d.inner
+            .entries
+            .lock()
+            .unwrap()
+            .insert(sid, Entry::new(Snapshot::pending(Status::Starting)));
+        (d, sid)
+    }
+
+    fn status_of(d: &Delegates, sid: SessionId) -> Snapshot {
+        d.inner.entries.lock().unwrap()[&sid].tx.borrow().clone()
+    }
+
+    #[test]
+    fn the_first_run_ends_as_done_failed_or_aborted() {
+        for (stop, want) in [
+            ("stop", Status::Done),
+            ("toolUse", Status::Done),
+            ("error", Status::Failed),
+            ("aborted", Status::Aborted),
+        ] {
+            let (d, sid) = service();
+            let key = sid.to_string();
+            d.observe(&key, &json!({"type": "agent_start"}));
+            assert_eq!(status_of(&d, sid).status, Status::Running);
+            d.observe(&key, &end(stop, "the answer"));
+            let s = status_of(&d, sid);
+            assert_eq!(s.status, want, "{stop}");
+            assert_eq!(s.text, "the answer");
+            assert_eq!(s.usage, json!({"input": 10, "output": 5, "cost_usd": 0.25}));
+        }
+    }
+
+    #[test]
+    fn a_later_run_does_not_change_the_result() {
+        let (d, sid) = service();
+        let key = sid.to_string();
+        d.observe(&key, &json!({"type": "agent_start"}));
+        d.observe(&key, &end("stop", "first"));
+        d.observe(&key, &json!({"type": "agent_start"}));
+        d.observe(&key, &end("error", "second"));
+        d.observe(
+            &key,
+            &json!({"type": SESSION_STOPPED_EVENT, "reason": "exited"}),
+        );
+        let s = status_of(&d, sid);
+        assert_eq!((s.status, s.text.as_str()), (Status::Done, "first"));
+    }
+
+    #[test]
+    fn an_agent_end_that_will_retry_does_not_end_the_run() {
+        let (d, sid) = service();
+        let key = sid.to_string();
+        d.observe(&key, &json!({"type": "agent_start"}));
+        let mut retry = end("error", "overloaded");
+        retry["willRetry"] = json!(true);
+        d.observe(&key, &retry);
+        assert_eq!(status_of(&d, sid).status, Status::Running);
+        d.observe(&key, &end("stop", "ok"));
+        assert_eq!(status_of(&d, sid).status, Status::Done);
+    }
+
+    #[test]
+    fn a_process_exit_before_the_end_is_a_failure() {
+        let (d, sid) = service();
+        let key = sid.to_string();
+        d.observe(&key, &json!({"type": "agent_start"}));
+        d.observe(
+            &key,
+            &json!({"type": SESSION_STOPPED_EVENT, "reason": "exited"}),
+        );
+        let s = status_of(&d, sid);
+        assert_eq!(
+            (s.status, s.text.as_str()),
+            (Status::Failed, "process exited")
+        );
+    }
+
+    #[test]
+    fn the_end_releases_the_slot_of_the_parent() {
+        let (d, sid) = service();
+        let parent = id();
+        let slot = d.slot(parent);
+        let permit = slot.clone().try_acquire_owned().unwrap();
+        d.bind(sid, parent, permit);
+        assert_eq!(slot.available_permits(), d.inner.settings.max_open - 1);
+        d.observe(&sid.to_string(), &end("stop", "x"));
+        assert_eq!(slot.available_permits(), d.inner.settings.max_open);
+    }
+
+    #[test]
+    fn a_session_that_the_runner_does_not_know_is_a_restart() {
+        let d = Delegates::new(DelegateSettings::default());
+        let (parent, sid) = (id(), id());
+        let permit = d.slot(parent).try_acquire_owned().unwrap();
+        d.bind(sid, parent, permit);
+        let s = status_of(&d, sid);
+        assert_eq!(
+            (s.status, s.text.as_str()),
+            (Status::Failed, "runner restarted")
+        );
+        assert_eq!(
+            d.slot(parent).available_permits(),
+            d.inner.settings.max_open
+        );
+    }
+
+    #[test]
+    fn text_is_cut_on_a_character_boundary() {
+        let text = "é".repeat(MAX_TEXT_BYTES); // 2 bytes each
+        let cut = truncate(text, MAX_TEXT_BYTES);
+        assert!(cut.ends_with("[the text was cut]"));
+        assert!(cut.len() <= MAX_TEXT_BYTES + 32);
+        assert_eq!(truncate("short".into(), 10), "short");
+    }
+
+    #[test]
+    fn the_error_message_is_the_text_of_a_failed_run() {
+        let event = json!({"type": "agent_end", "messages": [
+            {"role": "assistant", "stopReason": "error", "content": [], "errorMessage": "401"}]});
+        let s = outcome_of(&event);
+        assert_eq!((s.status, s.text.as_str()), (Status::Failed, "401"));
+    }
+
+    #[test]
+    fn a_token_belongs_to_one_process() {
+        let d = Delegates::new(DelegateSettings::default());
+        let sid = id();
+        let first = d.mint_token(sid, 0);
+        let second = d.mint_token(sid, 0);
+        assert_ne!(first, second);
+        assert!(d.authenticate(Some(&format!("Bearer {first}"))).is_none());
+        let info = d.authenticate(Some(&format!("Bearer {second}"))).unwrap();
+        assert_eq!(info.session_id, sid);
+        assert!(d.authenticate(Some("Bearer nope")).is_none());
+        assert!(d.authenticate(None).is_none());
+        d.observe(
+            &sid.to_string(),
+            &json!({"type": SESSION_STOPPED_EVENT, "reason": "idle"}),
+        );
+        assert!(d.authenticate(Some(&format!("Bearer {second}"))).is_none());
+    }
+
+    #[tokio::test]
+    async fn requests_fail_without_a_connection_and_on_disconnect() {
+        let r = Arc::new(RunnerRequests::new(Duration::from_secs(5)));
+        let body = || RunnerRequest::CreateDelegate {
+            delegate_key: "k".into(),
+            parent_session_id: SessionId::new(),
+            task: "t".into(),
+            title: None,
+            model: None,
+        };
+        assert_eq!(r.request(body()).await, Err(RequestError::Disconnected));
+        let (tx, mut rx) = mpsc::channel(8);
+        r.attach(1, tx);
+        let r2 = r.clone();
+        let call = tokio::spawn(async move { r2.request(body()).await });
+        let sent = rx.recv().await.unwrap();
+        let RunnerToServer::Request { rid, .. } = sent else {
+            panic!("expected a request");
+        };
+        assert!(rid.starts_with("r-"));
+        r.detach(1);
+        assert_eq!(call.await.unwrap(), Err(RequestError::Disconnected));
+        assert!(!r.resolve(
+            &rid,
+            RunnerResponse::Error {
+                code: "x".into(),
+                message: "y".into()
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_request_times_out_and_a_late_response_is_dropped() {
+        let r = Arc::new(RunnerRequests::new(Duration::from_millis(50)));
+        let (tx, mut rx) = mpsc::channel(8);
+        r.attach(1, tx);
+        let result = r
+            .request(RunnerRequest::CreateDelegate {
+                delegate_key: "k".into(),
+                parent_session_id: SessionId::new(),
+                task: "t".into(),
+                title: None,
+                model: None,
+            })
+            .await;
+        assert_eq!(result, Err(RequestError::Timeout));
+        let RunnerToServer::Request { rid, .. } = rx.recv().await.unwrap() else {
+            panic!("expected a request");
+        };
+        assert!(!r.resolve(
+            &rid,
+            RunnerResponse::Error {
+                code: "x".into(),
+                message: "y".into()
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_response_reaches_the_waiting_request() {
+        let r = Arc::new(RunnerRequests::new(Duration::from_secs(5)));
+        let (tx, mut rx) = mpsc::channel(8);
+        r.attach(1, tx);
+        let sid = SessionId::new();
+        let r2 = r.clone();
+        let call = tokio::spawn(async move {
+            r2.request(RunnerRequest::CreateDelegate {
+                delegate_key: "k".into(),
+                parent_session_id: SessionId::new(),
+                task: "t".into(),
+                title: None,
+                model: None,
+            })
+            .await
+        });
+        let RunnerToServer::Request { rid, .. } = rx.recv().await.unwrap() else {
+            panic!("expected a request");
+        };
+        assert!(r.resolve(&rid, RunnerResponse::DelegateCreated { session_id: sid }));
+        assert_eq!(
+            call.await.unwrap(),
+            Ok(RunnerResponse::DelegateCreated { session_id: sid })
+        );
+    }
+}

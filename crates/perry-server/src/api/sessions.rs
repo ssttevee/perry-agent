@@ -245,6 +245,7 @@ pub(crate) async fn create_session_core(
                 pi_session_file: None,
                 model: params.model.clone(),
                 env: Default::default(),
+                delegate: false,
             },
         )
         .await;
@@ -335,6 +336,7 @@ async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
                 pi_session_file: row.pi_session_file.clone(),
                 model: row.model.clone(),
                 env: Default::default(),
+                delegate: row.trigger == db::SessionTrigger::Delegate,
             },
         )
         .await?;

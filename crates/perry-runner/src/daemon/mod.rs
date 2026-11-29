@@ -21,6 +21,7 @@ use tokio::sync::{Mutex, watch};
 
 pub use config::{ConfigError, DEFAULT_LISTEN, DEFAULT_WS_ROOT, DaemonConfig};
 
+use crate::delegates::Delegates;
 use crate::error::Error;
 use crate::pi::PiBackend;
 use crate::supervisor::SessionSupervisor;
@@ -69,6 +70,7 @@ impl From<Error> for OpError {
 pub(crate) struct State {
     pub config: DaemonConfig,
     pub supervisor: SessionSupervisor<PiBackend>,
+    pub delegates: Delegates,
     pub git: Git,
     /// Serializes `write_layers`.
     pub layers_lock: Mutex<()>,
@@ -107,13 +109,22 @@ pub struct Daemon {
 impl Daemon {
     /// Make the daemon. Call it inside a Tokio runtime.
     pub fn new(config: DaemonConfig) -> Self {
-        let backend = PiBackend::new(config.pi_bin.clone());
+        let mut backend = PiBackend::new(config.pi_bin.clone());
+        if let Some(extension) = &config.delegate_extension {
+            backend =
+                backend.with_extra_args(["--extension".into(), extension.clone().into_os_string()]);
+        }
         let supervisor = SessionSupervisor::new(backend, config.supervisor.clone());
+        let delegates = Delegates::new(config.delegates.clone());
+        if let Err(e) = delegates.start(supervisor.clone()) {
+            tracing::error!(error = %e, "cannot start the delegate service; delegates are off");
+        }
         let git = git_with_credentials(&config.ws_root);
         let (generation, _) = watch::channel(0);
         Self {
             state: Arc::new(State {
                 supervisor,
+                delegates,
                 config,
                 git,
                 layers_lock: Mutex::new(()),

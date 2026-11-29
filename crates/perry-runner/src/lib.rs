@@ -16,15 +16,16 @@ pub mod buffer;
 pub mod client;
 pub mod commands;
 pub mod daemon;
+pub mod delegates;
 pub mod error;
 pub mod pi;
 pub mod supervisor;
 
-pub use backend::{AgentBackend, AgentSession, EventStream, SessionConfig};
+pub use backend::{AgentBackend, AgentSession, EnvHook, EventStream, SessionConfig};
 pub use buffer::{EventBuffer, SeqEvent};
 pub use daemon::{Daemon, DaemonConfig};
 pub use error::{Error, Gap, Result};
 pub use pi::{PiBackend, PiSession};
 pub use supervisor::{
-    SESSION_STOPPED_EVENT, SessionStatus, SessionSupervisor, StopReason, SupervisorConfig,
+    Observer, SESSION_STOPPED_EVENT, SessionStatus, SessionSupervisor, StopReason, SupervisorConfig,
 };

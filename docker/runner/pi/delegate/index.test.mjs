@@ -117,3 +117,18 @@ test("a runner that is down gives an error after the retries", async () => {
   assert.equal(r.isError, true);
   assert.match(r.content[0].text, /cannot start the delegate/);
 });
+
+test("a queued answer makes the call ask again with the same key", async () => {
+  let posts = 0;
+  const { s, calls, url } = await server((c) => {
+    if (c.method === "POST") return ++posts < 3 ? [202, { status: "queued" }] : [200, { session_id: "c" }];
+    return [200, { status: "done", text: "ok" }];
+  });
+  const updates = [];
+  const r = await runDelegate(cfg(url), "k", { task: "t" }, undefined, (u) => updates.push(u), 1);
+  s.close();
+  assert.equal(r.isError, undefined);
+  assert.equal(calls.filter((c) => c.method === "POST").length, 3);
+  assert.equal(updates[0].details.status, "queued");
+  assert.equal(updates[1].details.status, "running");
+});

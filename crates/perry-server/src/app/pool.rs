@@ -965,6 +965,7 @@ impl RunnerClient for RunnerPool {
                     pi_session_file: request.pi_session_file,
                     model: request.model,
                     env: request.env,
+                    delegate: request.delegate,
                 },
             )
             .await

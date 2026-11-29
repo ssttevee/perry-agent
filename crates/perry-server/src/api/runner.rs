@@ -46,6 +46,8 @@ pub struct StartSession {
     pub pi_session_file: Option<String>,
     pub model: Option<String>,
     pub env: BTreeMap<String, String>,
+    /// The session is a delegate: the pi process gets no `delegate` tool.
+    pub delegate: bool,
 }
 
 /// The answer to `start_session`.

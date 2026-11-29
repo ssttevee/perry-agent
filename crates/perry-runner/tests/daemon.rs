@@ -971,6 +971,7 @@ async fn a_crashed_session_is_an_error_for_a_later_connection() {
             pi_session_file: None,
             model: None,
             env: Default::default(),
+            delegate: false,
         },
     )
     .await;

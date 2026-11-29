@@ -118,18 +118,33 @@ export async function runDelegate(
   retryDelayMs = 500,
 ) {
   // 1. Create the delegate. A retry uses the same key, so the server makes one session.
+  // The runner answers `queued` when the parent has too many open delegates. The call then
+  // asks again with the same key, and it does not count as an error.
   let created: Delegate | undefined;
   let lastError = "";
+  let queued = false;
   for (let attempt = 0; attempt < CREATE_RETRY_LIMIT && !created; attempt++) {
     if (signal?.aborted) return failure("the delegate call was aborted before it started");
     try {
-      created = await call(config, "POST", "/delegates", {
+      const answer = await call(config, "POST", "/delegates", {
         parent_session_id: config.sessionId,
         tool_call_id: toolCallId,
         task: params.task,
         title: params.title,
         model: params.model,
       }, signal);
+      if (answer?.status === "queued") {
+        if (!queued) {
+          queued = true;
+          onUpdate?.({
+            content: [{ type: "text", text: "waiting for a free delegate slot" }],
+            details: { status: "queued" },
+          });
+        }
+        attempt -= 1;
+        continue;
+      }
+      created = answer;
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
       // A 4xx answer is final. A network error or a 5xx answer can be retried.

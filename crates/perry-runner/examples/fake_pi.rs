@@ -7,6 +7,7 @@
 //! - `long`: the run lasts until `abort`.
 //! - `unicode`: the run sends text with U+2028 inside.
 //! - `exit`: the process exits with code 3.
+//! - `fail`: a short run that ends with the stop reason `error`.
 //! - anything else: a short run (7 events).
 //!
 //! Environment:
@@ -27,6 +28,7 @@ enum Input {
 
 enum Run {
     Short { left: u32 },
+    Fail,
     Long,
     Ui,
 }
@@ -57,6 +59,12 @@ fn main() {
             "args": args,
             "cwd": cwd,
             "mark": std::env::var("FAKE_PI_MARK").ok(),
+            "perry": {
+                "session": std::env::var("PERRY_SESSION_ID").ok(),
+                "url": std::env::var("PERRY_DELEGATE_URL").ok(),
+                "token": std::env::var("PERRY_DELEGATE_TOKEN").ok(),
+                "depth": std::env::var("PERRY_DELEGATE_DEPTH").ok(),
+            },
             "sessionFile": session_file,
         });
         let mut f = std::fs::OpenOptions::new()
@@ -87,6 +95,7 @@ fn main() {
     });
 
     let mut run: Option<Run> = None;
+    let mut current = String::new();
     let mut ui_id = String::new();
     let mut tick = 0u32;
     loop {
@@ -102,12 +111,14 @@ fn main() {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(Run::Short { left }) = &mut run {
                     if *left == 0 {
-                        finish(&mut run, "done");
+                        finish(&mut run, "done", &current);
                     } else {
                         *left -= 1;
                         tick += 1;
                         emit(delta(&format!("token{tick}")));
                     }
+                } else if matches!(run, Some(Run::Fail)) {
+                    finish(&mut run, "error", &current);
                 }
             }
             Ok(Input::Line(line)) => {
@@ -159,7 +170,12 @@ fn main() {
                             continue;
                         }
                         reply("prompt", true, json!({"disposition":"started"}));
+                        current = message.clone();
                         match message.as_str() {
+                            "fail" => {
+                                emit(json!({"type":"agent_start"}));
+                                run = Some(Run::Fail);
+                            }
                             "exit" => std::process::exit(3),
                             "long" => {
                                 emit(json!({"type":"agent_start"}));
@@ -195,7 +211,7 @@ fn main() {
                     "abort" => {
                         reply("abort", true, Value::Null);
                         if run.is_some() {
-                            finish(&mut run, "aborted");
+                            finish(&mut run, "aborted", &current);
                         }
                     }
                     "extension_ui_response" => {
@@ -205,7 +221,7 @@ fn main() {
                                 None => "cancelled".to_owned(),
                             };
                             emit(delta(&text));
-                            finish(&mut run, "done");
+                            finish(&mut run, "done", &current);
                         }
                     }
                     other => reply(other, false, json!({"error": "unknown command"})),
@@ -219,8 +235,17 @@ fn delta(text: &str) -> Value {
     json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":text}})
 }
 
-fn finish(run: &mut Option<Run>, how: &str) {
+fn finish(run: &mut Option<Run>, how: &str, prompt: &str) {
     *run = None;
-    emit(json!({"type":"agent_end","stopReason":how}));
+    let stop = match how {
+        "done" => "stop",
+        other => other,
+    };
+    emit(
+        json!({"type":"agent_end","stopReason":how,"willRetry":false,"messages":[
+        {"role":"user","content":prompt},
+        {"role":"assistant","stopReason":stop,"content":[{"type":"text","text":format!("answer to {prompt}")}],
+         "usage":{"input":3,"output":2,"cost":{"total":0.5}}}]}),
+    );
     emit(json!({"type":"agent_settled"}));
 }

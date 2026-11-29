@@ -161,6 +161,10 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
         let _ = sink.close().await;
     });
 
+    state
+        .delegates
+        .requests()
+        .attach(my_generation, out_tx.clone());
     let core = Arc::new(Core {
         state: state.clone(),
         generation: my_generation,
@@ -205,6 +209,8 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
         }
     }
     tracing::info!(%peer, "server disconnected");
+    // The open runner requests of this connection fail with `disconnected`.
+    state.delegates.requests().detach(my_generation);
     // The workers end when their queues close. Then the forwarders end.
     drop(workers);
     drop(core);
@@ -253,6 +259,12 @@ impl Core {
             }
             ServerToRunner::Ping { id } => {
                 let _ = self.out.send(RunnerToServer::Pong { id }).await;
+            }
+            ServerToRunner::Response { rid, result } => {
+                // The reader only passes the answer on. It never waits.
+                if !self.state.delegates.requests().resolve(&rid, result) {
+                    tracing::debug!(%rid, "response for an unknown runner request");
+                }
             }
             ServerToRunner::Git { id, op } => {
                 let core = self.clone();
@@ -350,9 +362,10 @@ impl Core {
                 pi_session_file,
                 model,
                 env,
+                delegate,
             } => {
                 let r = self
-                    .start_session(id, session_id, cwd, pi_session_file, model, env)
+                    .start_session(id, session_id, cwd, pi_session_file, model, env, delegate)
                     .await;
                 self.reply(id, r).await;
             }
@@ -416,7 +429,10 @@ impl Core {
                     .remove_session(&session_id.to_string())
                     .await
                 {
-                    Ok(()) | Err(Error::UnknownSession(_)) => Ok(RunnerToServer::Ack { id }),
+                    Ok(()) | Err(Error::UnknownSession(_)) => {
+                        self.state.delegates.forget_session(session_id);
+                        Ok(RunnerToServer::Ack { id })
+                    }
                     Err(e) => Err(OpError::from(e)),
                 };
                 self.reply(id, r).await;
@@ -457,6 +473,7 @@ impl Core {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn start_session(
         &self,
         id: RequestId,
@@ -465,6 +482,7 @@ impl Core {
         pi_session_file: Option<String>,
         model: Option<String>,
         env: std::collections::BTreeMap<String, String>,
+        delegate: bool,
     ) -> Result<RunnerToServer, OpError> {
         let key = session_id.to_string();
         let config = &self.state.config;
@@ -480,6 +498,8 @@ impl Core {
             session_dir: config.session_dir(),
             session_file: pi_session_file.map(PathBuf::from),
             model,
+            // The delegate values win over `env`: the server cannot set the token.
+            env_hook: self.state.delegates.prepare_session(session_id, delegate),
         };
         tokio::fs::create_dir_all(&session_config.session_dir)
             .await
