@@ -686,6 +686,7 @@ async fn run_turn(sh: Arc<Shared>, sid: String, text: String) {
         json!({"type": "message_end",
         "message": {"role": "user", "content": text, "timestamp": clock()}}),
     );
+    merge::after_user_message(&sh, &sid);
     let wants_tool = text.contains("tool");
     let wants_ask = text.contains("ask");
     let wants_delegate = text.contains("delegate");
