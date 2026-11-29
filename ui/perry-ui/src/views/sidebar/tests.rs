@@ -519,8 +519,9 @@ async fn mod_n_opens_a_new_draft(cx: &mut TestAppContext) {
         "ctrl-n"
     });
     draw(cx);
+    // The draft starts with the project of the session that was open.
     let view = env.app.read_with(cx, |app, cx| app.main_view(cx));
-    assert_eq!(view, Some(MainView::Draft(None)));
+    assert!(matches!(view, Some(MainView::Draft(Some(_)))), "{view:?}");
 }
 
 #[gpui::test]

@@ -119,6 +119,15 @@ pub async fn create(
     if req.thinking.as_deref().is_some_and(str::is_empty) {
         return Err(ApiErr::bad_request("thinking must not be empty"));
     }
+    // A repeated call with the same id waits here until the first call has finished.
+    let _create_guard = match &req.client_request_id {
+        Some(id) if !id.is_empty() && id.len() <= 128 => Some(
+            request_lock(&format!("{}\n{id}", user.user_id))
+                .lock_owned()
+                .await,
+        ),
+        _ => None,
+    };
     if let Some(id) = &req.client_request_id {
         if id.is_empty() || id.len() > 128 {
             return Err(ApiErr::bad_request("client_request_id is not valid"));
