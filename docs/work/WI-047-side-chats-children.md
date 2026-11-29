@@ -26,3 +26,12 @@ Add side chats and the children API. See `docs/design-v3.md` sections 5 and 6. W
 - Root and `ui/` pass fmt, clippy and tests.
 
 ## Log
+
+### Plan (codex gpt-6.1-terra, high)
+
+- Migration `0008`: change the trigger CHECK with the `writable_schema` steps of `0004`. `child_count` is a computed subquery on `parent_session_id` and `archived_at`. Each change of the count raises `rev` of the parent in the same transaction. Test an upgrade of a database that has 1-7 and 9 and then gets 8.
+- Protocol: `SessionTrigger::SideChat`, `Session.child_count` (serde default), `StartSession.fork_from` (default), request and response types for the side chat and the children list. Wire tests.
+- Runner: fork is a distinct start mode. The pi session id of a side chat is the Perry session id, so a retry finds the file by id. Look for one `*_<id>.jsonl` in the session directory before a fork. Resume it with `--session` when it exists. Else `--fork <parent file> --session-id <id>`. An empty parent starts a new session with the same id. Report the file from `get_state`.
+- Server: both child kinds go through one parent lock. Create reads the parent again under the lock. Archive and delete handle both kinds first. A child never removes the worktree or chat directory of the parent. Restore of a child needs a live parent. `session_updated` for the parent after each count change. Idempotency by `client_request_id`. The delegates endpoint still filters by trigger.
+- Client core and fixture: create and children list; the fixture copies the parent messages at the fork.
+- Docs and tests as in the acceptance criteria.
