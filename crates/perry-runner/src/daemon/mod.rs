@@ -13,6 +13,7 @@ mod forward;
 pub mod fs;
 pub mod git_ops;
 pub mod layer_ops;
+mod pi_schemas;
 pub mod secret_ops;
 mod terminal_ops;
 

@@ -178,7 +178,8 @@ impl Fake {
                     axum::Json(json!({"service": "perry", "version": "0.1.0", "protocol": 3}))
                 }),
             )
-            .route("/api/v1/workspaces", get(workspaces))
+            .route("/api/v1/workspaces", get(workspaces).post(create_workspace))
+            .route("/api/v1/workspaces/{ws}", patch(update_workspace))
             .route("/api/v1/workspaces/{ws}/projects", get(projects))
             .route(
                 "/api/v1/workspaces/{ws}/sessions",
@@ -436,6 +437,48 @@ impl Fake {
 async fn workspaces(State(sh): St, h: HeaderMap) -> Response {
     auth!(sh, h);
     list(sh.state.lock().unwrap().workspaces.clone())
+}
+
+/// `POST /workspaces`: the new workspace gets the ID `id(100 + count)` and the user as owner.
+async fn create_workspace(
+    State(sh): St,
+    h: HeaderMap,
+    axum::Json(req): axum::Json<perry_protocol::rest::CreateWorkspaceRequest>,
+) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let n = 100 + st.workspaces.len() as u64;
+    let mut ws = workspace_json(n, &req.name);
+    ws["slug"] = Value::String(req.slug);
+    st.workspaces.push(ws.clone());
+    (StatusCode::CREATED, axum::Json(ws)).into_response()
+}
+
+/// `PATCH /workspaces/{ws}`: name and archive only.
+async fn update_workspace(
+    State(sh): St,
+    h: HeaderMap,
+    Path(ws): Path<String>,
+    axum::Json(req): axum::Json<perry_protocol::rest::UpdateWorkspaceRequest>,
+) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let Some(item) = st.workspaces.iter_mut().find(|x| x["id"] == ws.as_str()) else {
+        return (
+            StatusCode::NOT_FOUND,
+            r#"{"code":"not_found","message":"no"}"#,
+        )
+            .into_response();
+    };
+    if let Some(name) = req.name {
+        item["name"] = Value::String(name);
+    }
+    match req.archived {
+        Some(true) => item["archived_at"] = json!("2026-07-01T00:00:00Z"),
+        Some(false) => item["archived_at"] = Value::Null,
+        None => {}
+    }
+    axum::Json(item.clone()).into_response()
 }
 
 async fn projects(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Response {

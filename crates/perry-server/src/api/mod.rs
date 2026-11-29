@@ -31,6 +31,7 @@ mod marks;
 pub(crate) mod merge_back;
 mod meta;
 mod models;
+mod pi_settings;
 mod projects;
 mod prompts;
 pub mod runner;
@@ -130,6 +131,12 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/workspaces/{ws}/session-marks", get(marks::list))
         .route("/workspaces/{ws}/models", get(models::list))
+        .route(
+            "/workspaces/{ws}/pi/settings-schema",
+            get(pi_settings::schema),
+        )
+        .route("/workspaces/{ws}/pi/settings", get(pi_settings::values))
+        .route("/pi/settings", get(pi_settings::global_values))
         .route("/sessions/{s}/marks", axum::routing::put(marks::put))
         .route("/sessions/{s}/delegates", get(delegates::list))
         .route("/sessions/{s}/children", get(children::list))

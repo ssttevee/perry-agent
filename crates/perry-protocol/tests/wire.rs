@@ -1666,5 +1666,31 @@ fn merge_back_wire_shapes() {
             text: "text".into(),
         },
         json!({"merge_id": "m1", "side_chat_id": SESSION, "text": "text"}),
+
+#[test]
+fn pi_schemas_messages() {
+    check(
+        ServerToRunner::PiSchemas { id: RequestId(5) },
+        json!({"type": "pi_schemas", "id": 5}),
+    );
+    check(
+        RunnerToServer::PiSchemasResult {
+            id: RequestId(5),
+            pi_version: "1.7.0".to_owned(),
+            settings: json!({"type": "object"}),
+            models: None,
+        },
+        json!({"type": "pi_schemas_result", "id": 5, "pi_version": "1.7.0",
+            "settings": {"type": "object"}}),
+    );
+    check(
+        RunnerToServer::PiSchemasResult {
+            id: RequestId(5),
+            pi_version: "1.7.0".to_owned(),
+            settings: json!({"type": "object"}),
+            models: Some(json!({"title": "models"})),
+        },
+        json!({"type": "pi_schemas_result", "id": 5, "pi_version": "1.7.0",
+            "settings": {"type": "object"}, "models": {"title": "models"}}),
     );
 }

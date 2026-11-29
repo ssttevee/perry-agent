@@ -621,3 +621,64 @@ pub struct ModelsResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<DefaultModel>,
 }
+
+// ---- pi settings (WI-057) ----
+
+/// Perry notes for one top-level key of the pi settings schema.
+///
+/// The server keeps one table of these notes (`crates/perry-server/src/api/pi_settings.rs`).
+/// A key that the table does not list gets `group: "Other"` and no other note.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PiKeyAnnotation {
+    /// The key has no effect in RPC mode, or Perry owns it. A form must not show it.
+    #[serde(default)]
+    pub hidden: bool,
+    /// Perry sets this value. A form shows it as read-only. For example `defaultProjectTrust`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forced: Option<serde_json::Value>,
+    /// The section of the form.
+    pub group: String,
+    /// A short text to show next to the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+/// Response of `GET /workspaces/{ws}/pi/settings-schema`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PiSettingsSchemaResponse {
+    /// The version of the pi package in the runner image (`unknown` if it has no version).
+    pub pi_version: String,
+    /// `schemas/settings.schema.json` of pi 1.7.0 or later, without change.
+    pub schema: serde_json::Value,
+    /// The Perry notes for each top-level key of the schema.
+    pub perry: std::collections::BTreeMap<String, PiKeyAnnotation>,
+}
+
+/// The values of one settings key in the layers.
+///
+/// A field that is not set is absent. A JSON `null` that a layer holds is kept as `null`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PiSettingValue {
+    /// The value in the global layer (only for keys that the pi schema knows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global: Option<serde_json::Value>,
+    /// The value in the workspace layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<serde_json::Value>,
+    /// The value in the generated `settings.json` that pi reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<serde_json::Value>,
+}
+
+/// Response of `GET /workspaces/{ws}/pi/settings`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PiSettingsResponse {
+    /// For each top-level key that a layer or the merge has.
+    pub values: std::collections::BTreeMap<String, PiSettingValue>,
+}
+
+/// Response of `GET /pi/settings` (instance admins): the global `settings.json` as an object.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PiGlobalSettingsResponse {
+    pub settings: serde_json::Map<String, serde_json::Value>,
+}

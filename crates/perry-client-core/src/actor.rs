@@ -60,6 +60,8 @@ pub(crate) enum ActorCmd {
     Reconnect,
     /// Subscribe to a terminal (a new replay).
     WatchTerminal(TerminalId),
+    /// Subscribe to a workspace that this client made, and load its lists.
+    WatchWorkspace(perry_protocol::Workspace),
     UnwatchTerminal(TerminalId),
     /// Input and resize go to the server at once. They are lost when the connection is down.
     TerminalInput(TerminalId, Vec<u8>),
@@ -247,6 +249,7 @@ async fn run(inner: Arc<Inner>, server: ServerId, mut rx: UnboundedReceiver<Acto
                         Some(
                             ActorCmd::Open(_)
                             | ActorCmd::WatchTerminal(_)
+                            | ActorCmd::WatchWorkspace(_)
                             | ActorCmd::UnwatchTerminal(_)
                             | ActorCmd::TerminalInput(..)
                             | ActorCmd::TerminalResize(..),
@@ -287,6 +290,7 @@ async fn wait(rx: &mut UnboundedReceiver<ActorCmd>, syncs: &mut Syncs, delay: Du
                 Some(
                     ActorCmd::Open(_)
                     | ActorCmd::WatchTerminal(_)
+                    | ActorCmd::WatchWorkspace(_)
                     | ActorCmd::UnwatchTerminal(_)
                     | ActorCmd::TerminalInput(..)
                     | ActorCmd::TerminalResize(..),
@@ -645,6 +649,19 @@ impl Conn<'_> {
                     }
                     Some(ActorCmd::WatchTerminal(id)) => {
                         if let Err(e) = self.watch_terminal(id).await {
+                            return Exit::from_error(e, true);
+                        }
+                    }
+                    Some(ActorCmd::WatchWorkspace(workspace)) => {
+                        // A list that was in flight at the connect can have left the new
+                        // workspace out. Put it back before the loads.
+                        let id = workspace.id;
+                        self.inner.upsert_workspace(self.server, workspace);
+                        let topics = vec![Topic::Workspace(id)];
+                        if let Err(e) = self.tx.send(&ClientMsg::Subscribe { topics }).await {
+                            return Exit::from_error(e, true);
+                        }
+                        if let Err(e) = self.load_workspace(id).await {
                             return Exit::from_error(e, true);
                         }
                     }
