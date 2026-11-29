@@ -141,7 +141,17 @@ Merged as 9191514 and deployed. Chrome, fresh web build.
 
 - Fork titles: two forks of the same message give "Fork of Images check" and "Fork of Images check (2)". Pass.
 - Pin: fail. At 390 px with touch emulation (DPR 3), a tap on reply text or on the blank part of a user row shows no action row. At 1440 px, a mouse click on the same places does not keep the row after the mouse moves away. Hover still works. The GPUI tests pass, so they do not model the real event path. Sent back to the child.
-- Viewer buttons: not checked yet.
+- Viewer buttons: see the pin fix check below.
+
+### Orchestrator check of the pin fix (2026-11-29)
+
+Merged as 3c6b896 and deployed. Chrome, fresh web build.
+
+- 1440 px, mouse: a click on reply text pins its row. The time and copy button stay after the mouse moves to the sidebar. Pass.
+- 390 px, DPR 3, touch emulation (CDP touch events): a tap on the blank part of a user row moves the row to it, with "Fork from here" and "Edit and resend" in one line. A tap on reply text moves the row back. Pass.
+- A tap on "Fork from here" opens "Fork of Images check (3)" with the history before that message. Pass.
+- Viewer (bob, separate browser context): a click pins a row with only the copy button. No fork buttons and no "Side chat" button. Pass.
+- Not checked: a real phone.
 
 ### Touch pin fix (branch `ssttevee/wi-064-touch-pin-fix`)
 
@@ -154,6 +164,9 @@ The first pin change did not work in the real web build (live check after merge 
 - Review (codex gpt-6.1-terra, high): P2, a drag that ends near its start, or a double click, could leave selected text and still pin: a selection with text now blocks the pin. Checks: `scripts/check-all.sh` passes after the merge of main (1420 tests, 0 failed); `ui/web/build-web.sh release` passes. Known limit: a lingering selection with text blocks a tap on a blank part of a row until the next press on text clears it.
 
 ## Follow-ups
+
+- A viewer still sees the prompt box, the paperclip, "Rename" and "Archive". The server refuses these actions. Hide them for viewers.
+- A fork from an image-only message does not put the images back in the prompt box.
 
 - Idempotency: a `client_request_id` for the fork would let a client retry after a lost answer (the text is not stored; it could be read again from the entry).
 - A runner request to remove a session file would let the server clean up the file of a fork whose row it could not store (also the leftover forked files of failed side chats from WI-047).
