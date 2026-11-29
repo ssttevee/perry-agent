@@ -1,7 +1,10 @@
 //! The rows of the message list, built from a [`SessionView`] of the client core.
 //!
-//! A tool call and its result are one row. Streaming blocks come last. Each text block has a
-//! number, so a selection can span rows (see `selection`).
+//! The rows follow the work log of design v2 section 6.1. A turn runs from a user message to
+//! the next one. In a finished turn, all tool calls and thinking fold into one `Fold` row, and
+//! the assistant texts stay visible. In a running turn, the tool calls between two texts form
+//! one `Group` row. Each text block has a number, so a selection can span rows (see
+//! `selection`). The code has no GPUI types.
 
 use super::markdown;
 use perry_client_core::SessionView;
@@ -23,26 +26,81 @@ pub enum ToolState {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffKind {
+    Added,
+    Removed,
+    Context,
+    /// The marker of skipped lines.
+    Skip,
+}
+
+/// One line of the diff of an `edit` tool result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: DiffKind,
+    pub text: String,
+}
+
+/// A tool call with its result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolRow {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    pub args: String,
+    pub state: ToolState,
+    pub output: String,
+    /// The diff of an `edit` result (from `details.diff`).
+    pub diff: Option<Vec<DiffLine>>,
+}
+
+/// One entry of a work log.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorkItem {
+    Tool(ToolRow),
+    Thinking { id: String, text: String },
+}
+
+impl WorkItem {
+    pub fn id(&self) -> &str {
+        match self {
+            WorkItem::Tool(t) => &t.id,
+            WorkItem::Thinking { id, .. } => id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkKind {
+    /// The tool calls between two texts in a running turn.
+    Group,
+    /// All work of a finished turn.
+    Fold,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
     User {
         text: String,
+        /// Milliseconds since the epoch.
+        time: Option<f64>,
     },
     Assistant {
         blocks: Vec<markdown::Block>,
         /// The agent still writes this text.
         live: bool,
+        time: Option<f64>,
     },
-    Thinking {
-        text: String,
-    },
-    Tool {
+    Work {
+        /// The key of the open state: `turn:N` for a fold, `group:<first item>` for a group.
         id: String,
-        name: String,
-        summary: String,
-        args: String,
-        state: ToolState,
-        output: String,
+        kind: WorkKind,
+        /// "Worked for 2m 10s", "Read 3 files, changed 2 files" or the latest tool.
+        label: String,
+        /// The latest tool of a running turn is still active.
+        running: bool,
+        items: Vec<WorkItem>,
     },
     Bash {
         command: String,
@@ -58,9 +116,8 @@ impl Row {
     /// The selectable text blocks of this row, in order.
     pub fn text_blocks(&self) -> Vec<&str> {
         match self {
-            Row::User { text } => vec![text.as_str()],
+            Row::User { text, .. } => vec![text.as_str()],
             Row::Assistant { blocks, .. } => blocks.iter().map(|b| b.plain()).collect(),
-            Row::Thinking { text } => vec![text.as_str()],
             _ => vec![],
         }
     }
@@ -73,6 +130,10 @@ pub struct Transcript {
     pub block_start: Vec<usize>,
     /// All text blocks, in order.
     pub blocks: Vec<String>,
+    /// The agent runs a turn now.
+    pub running: bool,
+    /// The time (ms since the epoch) of the user message that started the running turn.
+    pub working_since: Option<f64>,
 }
 
 impl Transcript {
@@ -87,6 +148,8 @@ impl Transcript {
             rows,
             block_start,
             blocks,
+            running: false,
+            working_since: None,
         }
     }
 
@@ -96,7 +159,26 @@ impl Transcript {
 
     /// Build with a cache, so text that did not change is not parsed again.
     pub fn build_with(view: &SessionView, cache: &mut MarkdownCache) -> Self {
-        Self::from_rows(build_rows(view, cache))
+        let (rows, working_since) = build_rows(view, cache);
+        let mut t = Self::from_rows(rows);
+        t.running = view.running;
+        t.working_since = working_since;
+        t
+    }
+
+    /// All tool rows, also the ones inside a work log.
+    pub fn tool_rows(&self) -> impl Iterator<Item = &ToolRow> {
+        self.rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Work { items, .. } => Some(items),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|i| match i {
+                WorkItem::Tool(t) => Some(t),
+                _ => None,
+            })
     }
 }
 
@@ -176,24 +258,48 @@ pub fn args_summary(name: &str, args: &Value) -> String {
     out
 }
 
-fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> Vec<Row> {
+/// The pieces of a turn before the fold.
+enum Piece {
+    User {
+        text: String,
+        time: Option<f64>,
+    },
+    Text {
+        blocks: Vec<markdown::Block>,
+        live: bool,
+        time: Option<f64>,
+    },
+    Work(WorkItem),
+    Row(Row),
+}
+
+fn timestamp(t: f64) -> Option<f64> {
+    (t > 0.0).then_some(t)
+}
+
+fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f64>) {
     // Results that arrived as messages, by tool call ID.
-    let mut results: HashMap<&str, (&str, bool)> = HashMap::new();
+    let mut results: HashMap<&str, (&str, bool, Option<&Value>)> = HashMap::new();
     for m in &view.messages {
         if let Message::ToolResult {
             tool_call_id,
             text,
             is_error,
+            details,
             ..
         } = m
         {
-            results.insert(tool_call_id.as_str(), (text.as_str(), *is_error));
+            results.insert(
+                tool_call_id.as_str(),
+                (text.as_str(), *is_error, details.as_ref()),
+            );
         }
     }
     let mut seen_calls: Vec<&str> = Vec::new();
-    let mut rows = Vec::new();
     let tool_row = |id: &str, name: &str, args: &Value| {
-        let (state, output) = match view.tools.get(id) {
+        let live = view.tools.get(id);
+        let result = results.get(id);
+        let (state, output) = match live {
             Some(t) => (
                 match t.status {
                     ToolStatus::Running => ToolState::Running,
@@ -202,8 +308,8 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> Vec<Row> {
                 },
                 output_text(&t.output),
             ),
-            None => match results.get(id) {
-                Some((text, err)) => (
+            None => match result {
+                Some((text, err, _)) => (
                     if *err {
                         ToolState::Failed
                     } else {
@@ -215,34 +321,68 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> Vec<Row> {
             },
         };
         // The live tool state can lag behind a result message that holds the full text.
-        let output = match (output.is_empty(), results.get(id)) {
-            (true, Some((text, _))) => truncate((*text).to_owned(), OUTPUT_LIMIT),
+        let output = match (output.is_empty(), result) {
+            (true, Some((text, _, _))) => truncate((*text).to_owned(), OUTPUT_LIMIT),
             _ => output,
         };
-        Row::Tool {
+        let details = live
+            .and_then(|t| t.output.get("details"))
+            .or_else(|| result.and_then(|(_, _, d)| *d));
+        WorkItem::Tool(ToolRow {
             id: id.to_owned(),
             name: name.to_owned(),
             summary: args_summary(name, args),
             args: serde_json::to_string_pretty(args).unwrap_or_default(),
             state,
             output,
+            diff: if name == "edit" {
+                details.and_then(edit_diff)
+            } else {
+                None
+            },
+        })
+    };
+    let mut pieces: Vec<Piece> = Vec::new();
+    // The end of each turn: the latest message time.
+    let mut ends: Vec<Option<f64>> = Vec::new();
+    let note_time = |ends: &mut Vec<Option<f64>>, t: f64| {
+        if let (Some(last), Some(t)) = (ends.last_mut(), timestamp(t)) {
+            *last = Some(last.map_or(t, |l| l.max(t)));
         }
     };
-    for m in &view.messages {
+    for (mi, m) in view.messages.iter().enumerate() {
         match m {
-            Message::User { text, .. } => rows.push(Row::User { text: text.clone() }),
-            Message::Assistant { blocks, .. } => {
-                for b in blocks {
+            Message::User {
+                text,
+                timestamp: ts,
+            } => {
+                pieces.push(Piece::User {
+                    text: text.clone(),
+                    time: timestamp(*ts),
+                });
+                ends.push(timestamp(*ts));
+            }
+            Message::Assistant {
+                blocks,
+                timestamp: ts,
+                ..
+            } => {
+                note_time(&mut ends, *ts);
+                for (bi, b) in blocks.iter().enumerate() {
                     match b {
                         Block::Text { text } if !text.trim().is_empty() => {
-                            rows.push(Row::Assistant {
+                            pieces.push(Piece::Text {
                                 blocks: md.parse(text),
                                 live: false,
+                                time: timestamp(*ts),
                             })
                         }
                         Block::Text { .. } => {}
                         Block::Thinking { text } if !text.trim().is_empty() => {
-                            rows.push(Row::Thinking { text: text.clone() })
+                            pieces.push(Piece::Work(WorkItem::Thinking {
+                                id: format!("think:{mi}:{bi}"),
+                                text: text.clone(),
+                            }))
                         }
                         Block::Thinking { .. } => {}
                         Block::ToolCall {
@@ -251,11 +391,11 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> Vec<Row> {
                             arguments,
                         } => {
                             seen_calls.push(id);
-                            rows.push(tool_row(id, name, arguments));
+                            pieces.push(Piece::Work(tool_row(id, name, arguments)));
                         }
-                        Block::Image { mime_type } => rows.push(Row::Note {
+                        Block::Image { mime_type } => pieces.push(Piece::Row(Row::Note {
                             text: format!("[image: {mime_type}]"),
-                        }),
+                        })),
                     }
                 }
             }
@@ -264,11 +404,13 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> Vec<Row> {
                 tool_name,
                 is_error,
                 text,
-                ..
+                details,
+                timestamp: ts,
             } => {
-                // A result with no call in the transcript gets its own row.
+                note_time(&mut ends, *ts);
+                // A result with no call in the transcript gets its own item.
                 if !seen_calls.contains(&tool_call_id.as_str()) {
-                    rows.push(Row::Tool {
+                    pieces.push(Piece::Work(WorkItem::Tool(ToolRow {
                         id: tool_call_id.clone(),
                         name: tool_name.clone(),
                         summary: tool_name.clone(),
@@ -279,7 +421,12 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> Vec<Row> {
                             ToolState::Done
                         },
                         output: truncate(text.clone(), OUTPUT_LIMIT),
-                    });
+                        diff: if tool_name == "edit" {
+                            details.as_ref().and_then(edit_diff)
+                        } else {
+                            None
+                        },
+                    })));
                 }
             }
             Message::Bash {
@@ -287,33 +434,284 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> Vec<Row> {
                 output,
                 exit_code,
                 ..
-            } => rows.push(Row::Bash {
+            } => pieces.push(Piece::Row(Row::Bash {
                 command: command.clone(),
                 output: truncate(output.clone(), OUTPUT_LIMIT),
                 exit_code: *exit_code,
-            }),
+            })),
         }
     }
     if let Some(streaming) = &view.streaming {
-        for b in streaming {
+        for (bi, b) in streaming.iter().enumerate() {
             match b {
-                Block::Text { text } if !text.is_empty() => rows.push(Row::Assistant {
+                Block::Text { text } if !text.is_empty() => pieces.push(Piece::Text {
                     blocks: md.parse(text),
                     live: true,
+                    time: None,
                 }),
                 Block::Thinking { text } if !text.is_empty() => {
-                    rows.push(Row::Thinking { text: text.clone() })
+                    pieces.push(Piece::Work(WorkItem::Thinking {
+                        id: format!("think:s:{bi}"),
+                        text: text.clone(),
+                    }))
                 }
                 Block::ToolCall {
                     id,
                     name,
                     arguments,
-                } => rows.push(tool_row(id, name, arguments)),
+                } => pieces.push(Piece::Work(tool_row(id, name, arguments))),
                 _ => {}
             }
         }
     }
-    rows
+
+    // Split into turns. Pieces before the first user message form a turn without a user.
+    let mut turns: Vec<Vec<Piece>> = Vec::new();
+    for p in pieces {
+        if matches!(p, Piece::User { .. }) || turns.is_empty() {
+            turns.push(Vec::new());
+        }
+        turns.last_mut().unwrap().push(p);
+    }
+    let has_leading_turn = turns
+        .first()
+        .is_some_and(|t| !matches!(t.first(), Some(Piece::User { .. })));
+    let last = turns.len().saturating_sub(1);
+    let mut rows = Vec::new();
+    let mut working_since = None;
+    for (n, turn) in turns.into_iter().enumerate() {
+        let running = view.running && n == last;
+        let ends_ix = if has_leading_turn {
+            n.checked_sub(1)
+        } else {
+            Some(n)
+        };
+        let start = match turn.first() {
+            Some(Piece::User { time, .. }) => *time,
+            _ => None,
+        };
+        let end = ends_ix.and_then(|i| ends.get(i).copied().flatten());
+        if running {
+            working_since = start;
+        }
+        fold_turn(&mut rows, n, turn, running, start, end);
+    }
+    (rows, working_since)
+}
+
+fn fold_turn(
+    rows: &mut Vec<Row>,
+    n: usize,
+    turn: Vec<Piece>,
+    running: bool,
+    start: Option<f64>,
+    end: Option<f64>,
+) {
+    if running {
+        // Tool calls between two texts form one group. The last group shows the latest tool.
+        let mut group: Vec<WorkItem> = Vec::new();
+        let flush = |rows: &mut Vec<Row>, group: &mut Vec<WorkItem>, last: bool| {
+            if group.is_empty() {
+                return;
+            }
+            let items = std::mem::take(group);
+            rows.push(group_row(items, last));
+        };
+        for piece in turn {
+            match piece {
+                Piece::Work(item) => group.push(item),
+                other => {
+                    flush(rows, &mut group, false);
+                    push_piece(rows, other);
+                }
+            }
+        }
+        flush(rows, &mut group, true);
+        return;
+    }
+    let mut work: Vec<WorkItem> = Vec::new();
+    let mut rest: Vec<Piece> = Vec::new();
+    let mut user: Option<Piece> = None;
+    for piece in turn {
+        match piece {
+            Piece::Work(item) => work.push(item),
+            p @ Piece::User { .. } => user = Some(p),
+            other => rest.push(other),
+        }
+    }
+    if let Some(u) = user {
+        push_piece(rows, u);
+    }
+    if !work.is_empty() {
+        let label = match (start, end) {
+            (Some(s), Some(e)) if e > s => format!("Worked for {}", format_duration(e - s)),
+            _ => "Worked".to_owned(),
+        };
+        rows.push(Row::Work {
+            id: format!("turn:{n}"),
+            kind: WorkKind::Fold,
+            label,
+            running: false,
+            items: work,
+        });
+    }
+    for piece in rest {
+        push_piece(rows, piece);
+    }
+}
+
+fn group_row(items: Vec<WorkItem>, latest: bool) -> Row {
+    // Only the last group of a running turn is active. The state of its last tool decides.
+    let active = latest
+        && items.last().is_some_and(|i| match i {
+            WorkItem::Tool(t) => matches!(t.state, ToolState::Running | ToolState::Pending),
+            WorkItem::Thinking { .. } => true,
+        });
+    let label = if active {
+        items.last().map(latest_label).unwrap_or_default()
+    } else {
+        tool_summary(&items)
+    };
+    Row::Work {
+        id: format!("group:{}", items[0].id()),
+        kind: WorkKind::Group,
+        label,
+        running: active,
+        items,
+    }
+}
+
+fn push_piece(rows: &mut Vec<Row>, piece: Piece) {
+    match piece {
+        Piece::User { text, time } => rows.push(Row::User { text, time }),
+        Piece::Text { blocks, live, time } => rows.push(Row::Assistant { blocks, live, time }),
+        Piece::Row(r) => rows.push(r),
+        Piece::Work(_) => {}
+    }
+}
+
+/// The class of a pi tool, for the summary text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolClass {
+    Read,
+    Change,
+    Run,
+    Search,
+    Delegate,
+    Other,
+}
+
+fn class_of(name: &str) -> ToolClass {
+    match name {
+        "read" => ToolClass::Read,
+        "edit" | "write" => ToolClass::Change,
+        "bash" => ToolClass::Run,
+        "grep" | "find" | "ls" => ToolClass::Search,
+        "delegate" => ToolClass::Delegate,
+        _ => ToolClass::Other,
+    }
+}
+
+/// "Read 3 files, changed 2 files, ran 4 commands". Thinking does not count.
+pub fn tool_summary(items: &[WorkItem]) -> String {
+    const ORDER: [ToolClass; 6] = [
+        ToolClass::Read,
+        ToolClass::Change,
+        ToolClass::Run,
+        ToolClass::Search,
+        ToolClass::Delegate,
+        ToolClass::Other,
+    ];
+    let mut counts = [0usize; 6];
+    for item in items {
+        if let WorkItem::Tool(t) = item {
+            let c = class_of(&t.name);
+            counts[ORDER.iter().position(|o| *o == c).unwrap()] += 1;
+        }
+    }
+    let parts: Vec<String> = ORDER
+        .iter()
+        .zip(counts)
+        .filter(|(_, n)| *n > 0)
+        .map(|(c, n)| {
+            let s = if n == 1 { "" } else { "s" };
+            match c {
+                ToolClass::Read => format!("read {n} file{s}"),
+                ToolClass::Change => format!("changed {n} file{s}"),
+                ToolClass::Run => format!("ran {n} command{s}"),
+                ToolClass::Search => format!("searched {n} time{s}"),
+                ToolClass::Delegate => format!("delegated {n} task{s}"),
+                ToolClass::Other => format!("used {n} tool{s}"),
+            }
+        })
+        .collect();
+    if parts.is_empty() {
+        return "Thinking".to_owned();
+    }
+    let mut text = parts.join(", ");
+    // Capitalize the first letter.
+    let first = text.remove(0).to_ascii_uppercase();
+    text.insert(0, first);
+    text
+}
+
+/// The label of the latest item of a running group, for example "Reading src/main.rs".
+pub fn latest_label(item: &WorkItem) -> String {
+    match item {
+        WorkItem::Thinking { .. } => "Thinking".to_owned(),
+        WorkItem::Tool(t) => {
+            let verb = match class_of(&t.name) {
+                ToolClass::Read => "Reading",
+                ToolClass::Change => "Editing",
+                ToolClass::Run => "Running",
+                ToolClass::Search => "Searching",
+                ToolClass::Delegate => "Delegating",
+                ToolClass::Other => return format!("Using {}: {}", t.name, t.summary),
+            };
+            format!("{verb} {}", t.summary)
+        }
+    }
+}
+
+/// "12s", "2m 10s" or "1h 5m" from milliseconds.
+pub fn format_duration(ms: f64) -> String {
+    let secs = (ms.max(0.0) / 1000.0).round() as u64;
+    match secs {
+        0..=59 => format!("{secs}s"),
+        60..=3599 => format!("{}m {}s", secs / 60, secs % 60),
+        _ => format!("{}h {}m", secs / 3600, secs % 3600 / 60),
+    }
+}
+
+/// The time of day (UTC) of a message time, for example "14:05".
+pub fn clock_label(ms: f64) -> String {
+    let secs = (ms / 1000.0) as u64;
+    format!("{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60)
+}
+
+/// Read the lines of the `details.diff` text of an `edit` result. Pi writes a leading `+`, `-`
+/// or space, then the line number and the text. A line that has no such prefix is a skip marker.
+pub fn edit_diff(details: &Value) -> Option<Vec<DiffLine>> {
+    let text = details.get("diff")?.as_str()?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some(
+        text.lines()
+            .map(|line| {
+                let kind = match line.chars().next() {
+                    Some('+') => DiffKind::Added,
+                    Some('-') => DiffKind::Removed,
+                    Some(' ') if line.trim() != "..." => DiffKind::Context,
+                    _ => DiffKind::Skip,
+                };
+                DiffLine {
+                    kind,
+                    text: line.to_owned(),
+                }
+            })
+            .collect(),
+    )
 }
 
 /// What changed between two row lists: replace `removed` old rows at `start` by `inserted`
@@ -354,76 +752,255 @@ mod tests {
     use perry_client_core::session::ToolExecution;
     use serde_json::json;
 
-    fn user(t: &str) -> Message {
+    fn user_at(t: &str, ts: f64) -> Message {
         Message::User {
             text: t.into(),
-            timestamp: 1.0,
+            timestamp: ts,
         }
     }
 
-    fn assistant(blocks: Vec<Block>) -> Message {
+    fn user(t: &str) -> Message {
+        user_at(t, 1.0)
+    }
+
+    fn assistant_at(blocks: Vec<Block>, ts: f64) -> Message {
         Message::Assistant {
             blocks,
             model: "m".into(),
             stop_reason: "stop".into(),
-            timestamp: 2.0,
+            timestamp: ts,
+        }
+    }
+
+    fn assistant(blocks: Vec<Block>) -> Message {
+        assistant_at(blocks, 2.0)
+    }
+
+    fn text(t: &str) -> Block {
+        Block::Text { text: t.into() }
+    }
+
+    fn call_named(id: &str, name: &str, args: Value) -> Block {
+        Block::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: args,
         }
     }
 
     fn call(id: &str) -> Block {
-        Block::ToolCall {
-            id: id.into(),
-            name: "bash".into(),
-            arguments: json!({"command": "ls -la\nmore"}),
+        call_named(id, "bash", json!({"command": "ls -la\nmore"}))
+    }
+
+    fn result(id: &str, name: &str, out: &str) -> Message {
+        Message::ToolResult {
+            tool_call_id: id.into(),
+            tool_name: name.into(),
+            text: out.into(),
+            is_error: false,
+            details: None,
+            timestamp: 3.0,
+        }
+    }
+
+    fn running_view(messages: Vec<Message>) -> SessionView {
+        SessionView {
+            messages,
+            running: true,
+            ..Default::default()
         }
     }
 
     #[test]
-    fn tool_call_and_result_make_one_row() {
+    fn a_finished_turn_folds_the_work_and_keeps_the_texts() {
         let view = SessionView {
             messages: vec![
-                user("hi"),
-                assistant(vec![
-                    Block::Text {
-                        text: "Let me look.".into(),
-                    },
-                    call("c1"),
-                ]),
+                user_at("hi", 1_000.0),
+                assistant_at(vec![text("Let me look."), call("c1")], 2_000.0),
+                result("c1", "bash", "file.txt"),
+                assistant_at(vec![text("Done.")], 131_000.0),
+            ],
+            ..Default::default()
+        };
+        let t = Transcript::build(&view);
+        assert_eq!(t.rows.len(), 4, "{:?}", t.rows);
+        assert!(matches!(&t.rows[0], Row::User { text, .. } if text == "hi"));
+        let Row::Work {
+            kind,
+            label,
+            items,
+            running,
+            id,
+        } = &t.rows[1]
+        else {
+            panic!("{:?}", t.rows[1])
+        };
+        assert_eq!(*kind, WorkKind::Fold);
+        assert_eq!(label, "Worked for 2m 10s");
+        assert!(!running);
+        assert_eq!(id, "turn:0");
+        let WorkItem::Tool(tool) = &items[0] else {
+            panic!()
+        };
+        assert_eq!(tool.summary, "ls -la");
+        assert_eq!(tool.state, ToolState::Done);
+        assert_eq!(tool.output, "file.txt");
+        assert!(matches!(&t.rows[2], Row::Assistant { .. }));
+        assert!(matches!(&t.rows[3], Row::Assistant { .. }));
+        assert_eq!(t.tool_rows().count(), 1);
+    }
+
+    #[test]
+    fn a_running_turn_groups_tools_between_texts() {
+        let view = running_view(vec![
+            user("go"),
+            assistant(vec![
+                call_named("a", "read", json!({"path": "a.rs"})),
+                call_named("b", "read", json!({"path": "b.rs"})),
+                call_named("c", "edit", json!({"path": "a.rs"})),
+            ]),
+            result("a", "read", "x"),
+            result("b", "read", "y"),
+            result("c", "edit", "z"),
+            assistant(vec![
+                text("Now the tests."),
+                call_named("d", "bash", json!({"command": "cargo test"})),
+            ]),
+        ]);
+        let t = Transcript::build(&view);
+        // user, group(a,b,c), text, group(d)
+        assert_eq!(t.rows.len(), 4, "{:?}", t.rows);
+        let Row::Work {
+            kind,
+            label,
+            running,
+            ..
+        } = &t.rows[1]
+        else {
+            panic!()
+        };
+        assert_eq!(*kind, WorkKind::Group);
+        assert_eq!(label, "Read 2 files, changed 1 file");
+        assert!(!running);
+        // The last group has no result yet: it shows the latest tool.
+        let Row::Work { label, running, .. } = &t.rows[3] else {
+            panic!()
+        };
+        assert_eq!(label, "Running cargo test");
+        assert!(*running);
+        assert!(t.running);
+    }
+
+    #[test]
+    fn an_earlier_turn_folds_while_the_last_turn_runs() {
+        let view = running_view(vec![
+            user("one"),
+            assistant(vec![call("c1"), text("ok")]),
+            user("two"),
+            assistant(vec![call("c2")]),
+        ]);
+        let t = Transcript::build(&view);
+        let kinds: Vec<_> = t
+            .rows
+            .iter()
+            .map(|r| match r {
+                Row::Work { kind, .. } => format!("{kind:?}"),
+                Row::User { .. } => "user".into(),
+                Row::Assistant { .. } => "text".into(),
+                _ => "other".into(),
+            })
+            .collect();
+        assert_eq!(kinds, vec!["user", "Fold", "text", "user", "Group"]);
+        assert_eq!(t.working_since, Some(1.0));
+    }
+
+    #[test]
+    fn tool_summary_uses_the_pi_tool_names() {
+        let tool = |name: &str| {
+            WorkItem::Tool(ToolRow {
+                id: name.into(),
+                name: name.into(),
+                summary: String::new(),
+                args: String::new(),
+                state: ToolState::Done,
+                output: String::new(),
+                diff: None,
+            })
+        };
+        let items = vec![
+            tool("read"),
+            tool("read"),
+            tool("read"),
+            tool("edit"),
+            tool("write"),
+            tool("bash"),
+            tool("grep"),
+            tool("ls"),
+            tool("delegate"),
+            tool("web_fetch"),
+            WorkItem::Thinking {
+                id: "t".into(),
+                text: "x".into(),
+            },
+        ];
+        assert_eq!(
+            tool_summary(&items),
+            "Read 3 files, changed 2 files, ran 1 command, searched 2 times, delegated 1 task, used 1 tool"
+        );
+        assert_eq!(tool_summary(&items[10..]), "Thinking");
+    }
+
+    #[test]
+    fn durations_and_clock() {
+        assert_eq!(format_duration(12_000.0), "12s");
+        assert_eq!(format_duration(130_000.0), "2m 10s");
+        assert_eq!(format_duration(3_900_000.0), "1h 5m");
+        assert_eq!(format_duration(-5.0), "0s");
+        assert_eq!(clock_label(14.0 * 3_600_000.0 + 5.0 * 60_000.0), "14:05");
+    }
+
+    #[test]
+    fn edit_details_give_a_diff() {
+        let details = json!({"diff": "  1 keep\n-2 old\n+2 new\n   ...", "firstChangedLine": 2});
+        let diff = edit_diff(&details).unwrap();
+        let kinds: Vec<_> = diff.iter().map(|l| l.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                DiffKind::Context,
+                DiffKind::Removed,
+                DiffKind::Added,
+                DiffKind::Skip
+            ]
+        );
+        assert!(edit_diff(&json!({"diff": ""})).is_none());
+        assert!(edit_diff(&json!({"other": 1})).is_none());
+        // The row gets the diff from the result message.
+        let view = SessionView {
+            messages: vec![
+                user("x"),
+                assistant(vec![call_named("e1", "edit", json!({"path": "a.rs"}))]),
                 Message::ToolResult {
-                    tool_call_id: "c1".into(),
-                    tool_name: "bash".into(),
-                    text: "file.txt".into(),
+                    tool_call_id: "e1".into(),
+                    tool_name: "edit".into(),
+                    text: "ok".into(),
                     is_error: false,
+                    details: Some(details),
                     timestamp: 3.0,
                 },
             ],
             ..Default::default()
         };
         let t = Transcript::build(&view);
-        assert_eq!(t.rows.len(), 3);
-        let Row::Tool {
-            summary,
-            state,
-            output,
-            ..
-        } = &t.rows[2]
-        else {
-            panic!()
-        };
-        assert_eq!(summary, "ls -la");
-        assert_eq!(*state, ToolState::Done);
-        assert_eq!(output, "file.txt");
+        assert!(t.tool_rows().next().unwrap().diff.is_some());
     }
 
     #[test]
     fn live_tool_state_wins_and_streaming_comes_last() {
-        let mut view = SessionView {
-            messages: vec![assistant(vec![call("c1")])],
-            streaming: Some(vec![Block::Text {
-                text: "partial `co".into(),
-            }]),
-            ..Default::default()
-        };
+        let mut view = running_view(vec![assistant(vec![call("c1")])]);
+        view.streaming = Some(vec![Block::Text {
+            text: "partial `co".into(),
+        }]);
         view.tools.insert(
             "c1".into(),
             ToolExecution {
@@ -435,9 +1012,9 @@ mod tests {
             },
         );
         let t = Transcript::build(&view);
-        assert!(
-            matches!(&t.rows[0], Row::Tool { state: ToolState::Running, output, .. } if output == "so far")
-        );
+        let tool = t.tool_rows().next().unwrap();
+        assert_eq!(tool.state, ToolState::Running);
+        assert_eq!(tool.output, "so far");
         assert!(matches!(&t.rows[1], Row::Assistant { live: true, .. }));
         // Text blocks are numbered in order.
         assert_eq!(t.blocks, vec!["partial `co".to_owned()]);
@@ -445,7 +1022,32 @@ mod tests {
     }
 
     #[test]
-    fn an_orphan_result_gets_a_row_and_a_call_without_result_is_pending() {
+    fn live_edit_details_give_a_diff() {
+        let mut view = running_view(vec![assistant(vec![call_named(
+            "e1",
+            "edit",
+            json!({"path": "a.rs"}),
+        )])]);
+        view.tools.insert(
+            "e1".into(),
+            ToolExecution {
+                name: "edit".into(),
+                args: json!({}),
+                status: ToolStatus::Done,
+                output: json!({"content": [{"type": "text", "text": "ok"}],
+                               "details": {"diff": "-1 a\n+1 b"}}),
+                parent: None,
+            },
+        );
+        let t = Transcript::build(&view);
+        assert_eq!(
+            t.tool_rows().next().unwrap().diff.as_ref().unwrap().len(),
+            2
+        );
+    }
+
+    #[test]
+    fn an_orphan_result_gets_an_item_and_a_call_without_result_is_pending() {
         let view = SessionView {
             messages: vec![
                 Message::ToolResult {
@@ -453,6 +1055,7 @@ mod tests {
                     tool_name: "read".into(),
                     text: "t".into(),
                     is_error: true,
+                    details: None,
                     timestamp: 0.0,
                 },
                 assistant(vec![call("c9")]),
@@ -460,20 +1063,8 @@ mod tests {
             ..Default::default()
         };
         let t = Transcript::build(&view);
-        assert!(matches!(
-            &t.rows[0],
-            Row::Tool {
-                state: ToolState::Failed,
-                ..
-            }
-        ));
-        assert!(matches!(
-            &t.rows[1],
-            Row::Tool {
-                state: ToolState::Pending,
-                ..
-            }
-        ));
+        let states: Vec<_> = t.tool_rows().map(|r| r.state).collect();
+        assert_eq!(states, vec![ToolState::Failed, ToolState::Pending]);
     }
 
     #[test]
@@ -539,11 +1130,15 @@ mod tests {
     #[test]
     fn selection_blocks_follow_row_order() {
         let t = Transcript::from_rows(vec![
-            Row::User { text: "q".into() },
+            Row::User {
+                text: "q".into(),
+                time: None,
+            },
             Row::Note { text: "n".into() },
             Row::Assistant {
                 blocks: markdown::parse("p1\n\n```\ncode\n```"),
                 live: false,
+                time: None,
             },
         ]);
         assert_eq!(t.blocks, vec!["q", "p1", "code"]);
