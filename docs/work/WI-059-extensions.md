@@ -95,7 +95,7 @@ What I did not do:
 - No `pi --help` fallback (the SDK path works, so it is not needed).
 - No client core cache for the discovery. The page loads it at each open and after each save.
 
-Test results: `scripts/check-all.sh` (root and `ui/`: fmt, clippy, tests, wasm check), `node --test docker/runner/pi/perry/*.test.mjs` and `node --test docker/runner/pi/introspect/introspect.test.mjs` pass, and `ui/web/build-web.sh release` builds. See the numbers at the end of this note.
+Test results: `scripts/check-all.sh` (root and `ui/`: fmt, clippy, tests, wasm check), `node --test docker/runner/pi/perry/*.test.mjs` and `node --test docker/runner/pi/introspect/introspect.test.mjs` pass, and `ui/web/build-web.sh release` builds. Numbers: `scripts/check-all.sh` ran 1324 tests with 0 failed (after the merge of `main`, which had only doc changes). The first run found one old nav test (`the_navigation_has_groups_and_the_instance_group_is_for_admins`) that needs the new `Extensions` entry; I fixed it. `ui/web/build-web.sh release` built the wasm bundle.
 
 ### Live check for the orchestrator
 
