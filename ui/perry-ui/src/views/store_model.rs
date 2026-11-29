@@ -8,6 +8,8 @@ use crate::model::snapshot::Snapshot;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{AsyncApp, Context, EventEmitter, Task};
 use perry_client_core::{Change, ClientStore, SessionKey, TerminalKey};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The longest time that a change waits before the views see it.
@@ -51,6 +53,9 @@ async fn next_change(changes: &mut UnboundedReceiver<Change>, cx: &AsyncApp) -> 
 pub struct StoreModel {
     pub store: ClientStore,
     pub snapshot: Snapshot,
+    /// How many views show each open session. A session can be in the main view and in a
+    /// delegate tab at the same time. The store closes it when the last view goes away.
+    open_refs: Arc<Mutex<HashMap<SessionKey, usize>>>,
     /// The reader task. Dropping the model drops the task and the channel.
     _reader: Task<()>,
 }
@@ -77,7 +82,19 @@ impl StoreModel {
         Self {
             snapshot: Snapshot::read(&store),
             store,
+            open_refs: Arc::default(),
             _reader: reader,
+        }
+    }
+
+    /// A view shows this session. Keep the returned guard as long as the view lives. The guard
+    /// closes the session in the store when it is the last one for this session.
+    pub fn hold_session(&self, key: SessionKey) -> SessionHold {
+        *self.open_refs.lock().unwrap().entry(key).or_insert(0) += 1;
+        SessionHold {
+            key,
+            store: self.store.clone(),
+            refs: self.open_refs.clone(),
         }
     }
 
@@ -107,5 +124,33 @@ impl StoreModel {
         self.snapshot = Snapshot::read(&self.store);
         cx.emit(ModelEvent::Lists);
         cx.notify();
+    }
+}
+
+/// One view of an open session (see [`StoreModel::hold_session`]).
+pub struct SessionHold {
+    key: SessionKey,
+    store: ClientStore,
+    refs: Arc<Mutex<HashMap<SessionKey, usize>>>,
+}
+
+impl Drop for SessionHold {
+    fn drop(&mut self) {
+        let last = {
+            let mut refs = self.refs.lock().unwrap();
+            match refs.get_mut(&self.key) {
+                Some(n) if *n > 1 => {
+                    *n -= 1;
+                    false
+                }
+                _ => {
+                    refs.remove(&self.key);
+                    true
+                }
+            }
+        };
+        if last {
+            self.store.close_session(self.key);
+        }
     }
 }

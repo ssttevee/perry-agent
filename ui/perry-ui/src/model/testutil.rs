@@ -47,6 +47,7 @@ pub fn server(sid: u64, name: &str) -> ServerSnapshot {
         workspaces: vec![],
         projects: vec![],
         sessions: vec![],
+        delegates: vec![],
         marks: Default::default(),
     }
 }

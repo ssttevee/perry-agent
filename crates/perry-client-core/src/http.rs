@@ -148,8 +148,10 @@ impl Api {
         Ok(self.get::<List<Project>>(&path).await?.items)
     }
 
+    /// The sessions of a workspace, with the delegate sessions. The store keeps delegates out of
+    /// its top-level lists, and the sidebar counts them for each parent.
     pub async fn sessions(&self, workspace: WorkspaceId) -> Result<Vec<Session>> {
-        let path = format!("/workspaces/{workspace}/sessions");
+        let path = format!("/workspaces/{workspace}/sessions?include_delegates=true");
         Ok(self.get::<List<Session>>(&path).await?.items)
     }
 

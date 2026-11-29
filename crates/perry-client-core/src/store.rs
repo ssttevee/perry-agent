@@ -732,6 +732,20 @@ impl ClientStore {
         out
     }
 
+    /// All delegate sessions that the client knows on one server (any parent), in no set order.
+    /// [`Store::server_sessions`] has the top-level sessions.
+    pub fn server_delegates(&self, server: ServerId) -> Vec<Session> {
+        self.inner
+            .with(server, |s| {
+                s.sessions
+                    .iter()
+                    .filter(|x| x.parent_session_id.is_some())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn session_view(&self, key: SessionKey) -> Option<SessionView> {
         self.inner
             .with(key.server, |s| s.views.get(&key.id).cloned())

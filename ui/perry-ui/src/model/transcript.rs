@@ -53,6 +53,85 @@ pub struct ToolRow {
     pub output: String,
     /// The diff of an `edit` result (from `details.diff`).
     pub diff: Option<Vec<DiffLine>>,
+    /// The link to the delegate session of a `delegate` call.
+    pub delegate: Option<DelegateLink>,
+}
+
+/// The state of a delegate, from the `details.status` of its tool events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelegateState {
+    Running,
+    Done,
+    Failed,
+    Aborted,
+}
+
+impl DelegateState {
+    /// The words of the runner: `starting`, `running`, `done`, `failed` and `aborted`. Other
+    /// words give `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "starting" | "running" => Some(Self::Running),
+            "done" => Some(Self::Done),
+            "failed" => Some(Self::Failed),
+            "aborted" => Some(Self::Aborted),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Aborted => "aborted",
+        }
+    }
+}
+
+/// What a `delegate` tool row knows about its delegate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DelegateLink {
+    /// The title from the arguments (`title`, else the first line of `task`).
+    pub title: String,
+    /// The delegate session ID from `details.session_id`. `None` until the first update.
+    pub session_id: Option<String>,
+    pub state: DelegateState,
+}
+
+/// Read the link of a `delegate` call. `details` is the `details` of the latest update or of
+/// the result. A missing or unknown status follows the state of the tool call.
+pub fn delegate_link(args: &Value, details: Option<&Value>, tool: ToolState) -> DelegateLink {
+    let text = |v: Option<&Value>| {
+        v.and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+    };
+    let title = text(args.get("title"))
+        .or_else(|| {
+            text(args.get("task")).map(|t| {
+                let line = t.lines().next().unwrap_or("");
+                let mut out: String = line.chars().take(60).collect();
+                if line.chars().count() > 60 {
+                    out.push('…');
+                }
+                out
+            })
+        })
+        .unwrap_or_else(|| "Delegate".to_owned());
+    let state = text(details.and_then(|d| d.get("status")))
+        .and_then(|s| DelegateState::parse(&s))
+        .unwrap_or(match tool {
+            ToolState::Pending | ToolState::Running => DelegateState::Running,
+            ToolState::Done => DelegateState::Done,
+            ToolState::Failed => DelegateState::Failed,
+        });
+    DelegateLink {
+        title,
+        session_id: text(details.and_then(|d| d.get("session_id"))),
+        state,
+    }
 }
 
 /// One entry of a work log.
@@ -325,9 +404,14 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
             (true, Some((text, _, _))) => truncate((*text).to_owned(), OUTPUT_LIMIT),
             _ => output,
         };
-        let details = live
+        // The live output is the partial result or the final result. A result message is the
+        // fallback. The live details win only when they have a session ID, so a start event
+        // does not hide the details of the message.
+        let live_details = live
             .and_then(|t| t.output.get("details"))
-            .or_else(|| result.and_then(|(_, _, d)| *d));
+            .filter(|d| !d.is_null());
+        let result_details = result.and_then(|(_, _, d)| *d);
+        let details = live_details.or(result_details);
         WorkItem::Tool(ToolRow {
             id: id.to_owned(),
             name: name.to_owned(),
@@ -340,6 +424,7 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
             } else {
                 None
             },
+            delegate: (name == "delegate").then(|| delegate_link(args, details, state)),
         })
     };
     let mut pieces: Vec<Piece> = Vec::new();
@@ -426,6 +511,17 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
                         } else {
                             None
                         },
+                        delegate: (tool_name == "delegate").then(|| {
+                            delegate_link(
+                                &Value::Null,
+                                details.as_ref(),
+                                if *is_error {
+                                    ToolState::Failed
+                                } else {
+                                    ToolState::Done
+                                },
+                            )
+                        }),
                     })));
                 }
             }
@@ -925,6 +1021,7 @@ mod tests {
                 state: ToolState::Done,
                 output: String::new(),
                 diff: None,
+                delegate: None,
             })
         };
         let items = vec![

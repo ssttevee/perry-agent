@@ -302,7 +302,7 @@ pub struct MailboxRow {
     pub model: Option<String>,
     /// The session came from a schedule.
     pub scheduled: bool,
-    /// The number of delegates. The server does not report delegates yet (WI-035), so this is 0.
+    /// The number of delegates of the session that the client knows (not archived).
     pub delegates: usize,
     pub status: SessionStatus,
     pub state: MailboxState,
@@ -353,7 +353,11 @@ pub fn build_mailbox(
     };
     let mut out = Mailbox::default();
     for s in &server.sessions {
-        if s.workspace_id != workspace.workspace || s.archived_at.is_some() {
+        // A delegate is part of its parent. It is never a row of its own.
+        if s.workspace_id != workspace.workspace
+            || s.archived_at.is_some()
+            || s.parent_session_id.is_some()
+        {
             continue;
         }
         if !projects.is_empty() && !projects.contains(&s.project_id) {
@@ -386,7 +390,11 @@ pub fn build_mailbox(
             branch: s.worktree.as_ref().map(|w| w.branch.clone()),
             model: s.model.clone(),
             scheduled: s.trigger == SessionTrigger::Schedule,
-            delegates: 0,
+            delegates: server
+                .delegates
+                .iter()
+                .filter(|d| d.parent_session_id == Some(s.id) && d.archived_at.is_none())
+                .count(),
             status: s.status,
             state,
             last_prompt_ms,
