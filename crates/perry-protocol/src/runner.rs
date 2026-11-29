@@ -166,6 +166,11 @@ pub enum ServerToRunner {
     /// List the slash commands that pi offers in `cwd` (`get_commands`). The runner uses a
     /// short, separate pi process, like for `models`. Response: `commands_result`.
     Commands { id: RequestId, cwd: String },
+    /// Describe the pi extensions and packages that a pi session in `cwd` loads (WI-059). The
+    /// runner runs the SDK introspection script and caches the answer for each `cwd`.
+    /// Response: `extensions_result`. A runner that does not know this request answers `error`
+    /// with the code `unsupported`.
+    Extensions { id: RequestId, cwd: String },
     /// Read the HTML export of a session (`<ws>/.perry/exports/<session>.html`, at most 8 MiB).
     /// Response: `export_result`, or `error` with the code `not_found`.
     ReadExport {
@@ -352,6 +357,11 @@ pub enum RunnerToServer {
     CommandsResult {
         id: RequestId,
         commands: Vec<crate::parity::SlashCommand>,
+    },
+    /// The answer to `extensions`.
+    ExtensionsResult {
+        id: RequestId,
+        info: crate::extensions::ExtensionsInfo,
     },
     /// The answer to `read_export`.
     ExportResult {
