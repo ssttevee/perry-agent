@@ -156,7 +156,9 @@ impl perry_ui::Host for WebHost {
         input.click();
         Some(
             async move {
-                let files = rx.await.map_err(|_| "The file chooser closed.".to_owned())?;
+                let files = rx
+                    .await
+                    .map_err(|_| "The file chooser closed.".to_owned())?;
                 let mut out = Vec::new();
                 for file in files {
                     let buffer = wasm_bindgen_futures::JsFuture::from(file.array_buffer())
