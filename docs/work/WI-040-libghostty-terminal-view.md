@@ -27,3 +27,14 @@ Prove that libghostty-vt works in GPUI on the desktop and in the wasm build, and
 - `ui/` passes fmt, clippy and tests, and the wasm check. The server image builds.
 
 ## Log
+
+### Plan (codex gpt-6.1-terra, high effort)
+
+1. Prove the toolchain first: add `terminal` to the `ui/` workspace, pin `libghostty-vt` to one full git revision, and run a minimal native and a `wasm32-unknown-unknown` build before the view.
+2. Model in `ui/terminal/src`: `model.rs` (terminal, render state, output callback), `input.rs` (key and paste encode), selection, `view.rs` and paint, `lib.rs`. Ghostty handles are `!Send`, so keep them on the UI thread. Copy `WRITE_PTY` bytes in the callback and deliver them after the call. Use `thiserror`.
+3. View: update the render state after feed, resize and scroll. Group cells into runs of one style. Paint backgrounds with `paint_quad`, text with `ShapedLine`, at cell-aligned positions. Wide cells and their spacer are one glyph. Compute columns and rows from the view bounds and the font metrics, and notify the caller only when they change. Wheel scrolls the viewport, a drag selects, copy uses the GPUI clipboard.
+4. Input: map `gpui::Keystroke` to key code, modifiers and action. Give printable text separately. Update the key encoder from the terminal modes before each encode. Use the paste encoder with the bracketed paste mode.
+5. Demos: PTY code in a desktop example only (non-wasm dev dependencies). A `#terminal-demo` route in `ui/web` with a checked-in deterministic capture (colors, CJK, scrollback, a full-screen program).
+6. Wasm: register the Web Crypto random source before the first terminal. Compare the release wasm (raw, gzip, Brotli) with a baseline built by the same tools. Feed 1 MiB in Chrome and check the final screen. If the static link fails: look for duplicate compiler-rt and `memcpy` symbols, align the Zig, Rust and `wasm-opt` features (SIMD, bulk memory), then use the section 8.4 fallback.
+7. Repeatable builds: document the Zig PATH, add a pinned Zig 0.17 archive with checksums for each Docker architecture, make `check-all.sh` check for Zig, document `GHOSTTY_SOURCE_DIR` and `GHOSTTY_ZIG_SYSTEM_DIR`.
+8. Verify: fmt, clippy, tests, wasm check, `build-web.sh release`, `check-all.sh --docker`, desktop and Chrome checks. Record the results here.
