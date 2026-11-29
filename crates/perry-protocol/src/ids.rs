@@ -81,22 +81,38 @@ macro_rules! id_type {
     };
 }
 
-id_type!(/// ID of a user.
-    UserId);
-id_type!(/// ID of a workspace.
-    WorkspaceId);
-id_type!(/// ID of a project.
-    ProjectId);
-id_type!(/// ID of a Perry session. This is not the pi session ID.
-    SessionId);
-id_type!(/// ID of a worktree.
-    WorktreeId);
-id_type!(/// ID of a schedule.
-    ScheduleId);
-id_type!(/// ID of one run of a schedule.
-    ScheduleRunId);
-id_type!(/// ID of an API token.
-    ApiTokenId);
+id_type!(
+    /// ID of a user.
+    UserId
+);
+id_type!(
+    /// ID of a workspace.
+    WorkspaceId
+);
+id_type!(
+    /// ID of a project.
+    ProjectId
+);
+id_type!(
+    /// ID of a Perry session. This is not the pi session ID.
+    SessionId
+);
+id_type!(
+    /// ID of a worktree.
+    WorktreeId
+);
+id_type!(
+    /// ID of a schedule.
+    ScheduleId
+);
+id_type!(
+    /// ID of one run of a schedule.
+    ScheduleRunId
+);
+id_type!(
+    /// ID of an API token.
+    ApiTokenId
+);
 
 /// Correlation ID of a runner protocol request. The response echoes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
