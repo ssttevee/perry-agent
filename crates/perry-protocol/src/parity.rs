@@ -132,3 +132,19 @@ pub struct ExportResponse {
     /// The path of the HTML file in the workspace.
     pub path: String,
 }
+
+/// Body of `POST /sessions/{s}/fork`: a new top-level session from a user message (WI-064).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkSessionRequest {
+    /// The pi entry id of a user message on the active branch.
+    pub entry_id: String,
+}
+
+/// Response of `POST /sessions/{s}/fork`: the new session and the text of the message. The new
+/// session ends before that message. "Edit and resend" puts `text` in the prompt box.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForkSessionResponse {
+    #[serde(flatten)]
+    pub session: crate::Session,
+    pub text: String,
+}

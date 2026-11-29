@@ -117,6 +117,7 @@ fn test_session() -> Session {
         last_run_ended_at: None,
         child_count: 2,
         fork_entry_id: None,
+        forked_from: None,
         pending_merge: None,
     }
 }
@@ -1800,4 +1801,75 @@ fn pi_schemas_messages() {
         json!({"type": "pi_schemas_result", "id": 5, "pi_version": "1.7.0",
             "settings": {"type": "object"}, "models": {"title": "models"}}),
     );
+}
+
+/// WI-064: the fork request, its answer and the new session field.
+#[test]
+fn fork_from_message_types() {
+    check(
+        ServerToRunner::ForkSession {
+            id: RequestId(3),
+            session_id: session(),
+            cwd: "/ws/chats/c-1".into(),
+            parent_pi_session_file: "/ws/sessions/p.jsonl".into(),
+            entry_id: "e9".into(),
+            model: None,
+            env: Default::default(),
+        },
+        json!({"type": "fork_session", "id": 3, "session_id": SESSION, "cwd": "/ws/chats/c-1",
+               "parent_pi_session_file": "/ws/sessions/p.jsonl", "entry_id": "e9"}),
+    );
+    check(
+        RunnerToServer::SessionForked {
+            id: RequestId(3),
+            session_id: session(),
+            pi_session_id: Some("pi-2".into()),
+            pi_session_file: Some("/ws/sessions/n.jsonl".into()),
+            epoch: Some("e1".into()),
+            last_seq: Some(0),
+            text: "the prompt".into(),
+        },
+        json!({"type": "session_forked", "id": 3, "session_id": SESSION,
+               "pi_session_id": "pi-2", "pi_session_file": "/ws/sessions/n.jsonl",
+               "epoch": "e1", "last_seq": 0, "text": "the prompt"}),
+    );
+    check(
+        GitOp::WorktreeFork {
+            repo_path: "/ws/projects/app".into(),
+            worktree_path: "/ws/worktrees/app/b".into(),
+            branch: "perry/b".into(),
+            from_worktree_path: "/ws/worktrees/app/a".into(),
+        },
+        json!({"op": "worktree_fork", "repo_path": "/ws/projects/app",
+               "worktree_path": "/ws/worktrees/app/b", "branch": "perry/b",
+               "from_worktree_path": "/ws/worktrees/app/a"}),
+    );
+    check(
+        ForkSessionRequest {
+            entry_id: "e9".into(),
+        },
+        json!({"entry_id": "e9"}),
+    );
+    let mut with_fork = test_session_json();
+    with_fork["forked_from"] = json!(SESSION);
+    let parsed: Session = serde_json::from_value(with_fork.clone()).unwrap();
+    assert_eq!(parsed.forked_from.as_deref(), Some(SESSION));
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), with_fork);
+    let none: Session = serde_json::from_value(test_session_json()).unwrap();
+    assert_eq!(none.forked_from, None);
+    assert!(
+        serde_json::to_value(&none)
+            .unwrap()
+            .get("forked_from")
+            .is_none()
+    );
+    let response = ForkSessionResponse {
+        session: parsed,
+        text: "hello".into(),
+    };
+    let value = serde_json::to_value(&response).unwrap();
+    assert_eq!(value["text"], "hello");
+    assert_eq!(value["id"], SESSION);
+    let back: ForkSessionResponse = serde_json::from_value(value).unwrap();
+    assert_eq!(back, response);
 }
