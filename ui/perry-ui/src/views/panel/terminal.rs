@@ -220,6 +220,7 @@ pub(super) fn render_overlay(app: &PerryApp, cx: &mut Context<PerryApp>) -> Opti
     }
     Some(
         div()
+            .debug_selector(|| "terminal-overlay".to_owned())
             .id("terminal-overlay")
             .absolute()
             .size_full()
@@ -710,3 +711,6 @@ impl PerryApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

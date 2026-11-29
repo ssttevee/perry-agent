@@ -1,0 +1,338 @@
+//! GPUI tests with the echo terminal of the fixture server.
+
+use super::*;
+use crate::host::{Host, HostGlobal};
+use crate::model::panel::PanelTab;
+use crate::theme::Theme;
+use crate::views::store_model::StoreModel;
+use futures::future::LocalBoxFuture;
+use gpui::{TestAppContext, VisualTestContext};
+use perry_client_core::{ClientStore, MemoryCache, MemoryCredentials, Options};
+use perry_fixture::{FixtureServer, TOKEN};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+struct NoHost;
+
+impl Host for NoHost {
+    fn sign_in(
+        &self,
+        _: ClientStore,
+        _: ServerId,
+    ) -> LocalBoxFuture<'static, perry_client_core::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn open_url(&self, _: &str) {}
+}
+
+struct Env {
+    fixture: FixtureServer,
+    app: Entity<PerryApp>,
+    session: SessionKey,
+}
+
+/// A tokio runtime that lives to the end of the process (see the settings tests).
+fn runtime() -> &'static tokio::runtime::Runtime {
+    let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap(),
+    ));
+    std::mem::forget(rt.enter());
+    rt
+}
+
+fn wait_for(
+    cx: &mut VisualTestContext,
+    what: &str,
+    mut cond: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    for _ in 0..600 {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        if cond(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timeout: {what}");
+}
+
+/// Start a fixture, open the app, open the first session and the panel.
+fn start<'a>(
+    cx: &'a mut TestAppContext,
+    setup: impl FnOnce(&FixtureServer),
+) -> (Env, &'a mut VisualTestContext) {
+    let rt = runtime();
+    cx.executor().allow_parking();
+    let fixture = rt.block_on(FixtureServer::start("T", 0));
+    setup(&fixture);
+    let store = ClientStore::new(
+        Arc::new(MemoryCache::new()),
+        Arc::new(MemoryCredentials::new()),
+        Options::default(),
+    )
+    .unwrap();
+    let server = rt
+        .block_on(store.add_server("T", &fixture.url(), Some(TOKEN)))
+        .unwrap();
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        cx.set_global(HostGlobal(Rc::new(NoHost)));
+        crate::views::bind_keys(cx);
+    });
+    let s = store.clone();
+    let (app, cx) = cx.add_window_view(move |window, cx| {
+        let model = cx.new(|cx| StoreModel::new(s, cx));
+        PerryApp::new(model, window, cx)
+    });
+    let session = SessionKey::new(
+        server,
+        FixtureServer::session_id(10).parse().expect("session id"),
+    );
+    let st = store.clone();
+    wait_for(cx, "the session", move |_| {
+        st.server_sessions(server)
+            .iter()
+            .any(|s| s.id == session.id)
+    });
+    app.update_in(cx, |app, window, cx| {
+        app.select(session, window, cx);
+        app.set_panel_open(true, cx);
+    });
+    // The rights need the workspace of the session in the lists.
+    wait_for(cx, "the workspace", |cx| {
+        app.read_with(cx, |app, cx| {
+            app.model.read(cx).snapshot.locate(session).is_some()
+        })
+    });
+    (
+        Env {
+            fixture,
+            app,
+            session,
+        },
+        cx,
+    )
+}
+
+fn keys(env: &Env, cx: &mut VisualTestContext) -> Vec<TerminalKey> {
+    env.app.read_with(cx, |app, _| {
+        app.panel_ui.terminals.entries.keys().copied().collect()
+    })
+}
+
+fn view(env: &Env, key: TerminalKey, cx: &mut VisualTestContext) -> Entity<TerminalView> {
+    env.app.read_with(cx, |app, _| {
+        app.panel_ui.terminals.entries[&key].view.clone()
+    })
+}
+
+fn screen(v: &Entity<TerminalView>, cx: &mut VisualTestContext) -> String {
+    v.read_with(cx, |v, _| v.model().screen_text().unwrap_or_default())
+}
+
+fn tabs(env: &Env, cx: &mut VisualTestContext) -> Vec<PanelTab> {
+    env.app.read_with(cx, |app, _| {
+        app.panel()
+            .session(env.session)
+            .map(|s| s.tabs.clone())
+            .unwrap_or_default()
+    })
+}
+
+/// Make a terminal and wait for its first prompt.
+fn open_terminal(env: &Env, cx: &mut VisualTestContext) -> TerminalKey {
+    let before = keys(env, cx).len();
+    env.app
+        .update_in(cx, |app, window, cx| app.new_terminal(window, cx));
+    wait_for(cx, "a terminal tab", |cx| keys(env, cx).len() == before + 1);
+    let key = *keys(env, cx).last().unwrap();
+    let v = view(env, key, cx);
+    wait_for(cx, "the prompt", |cx| {
+        screen(&v, cx).contains("Perry fixture terminal")
+    });
+    key
+}
+
+#[gpui::test]
+async fn a_terminal_opens_echoes_typed_text_and_closes(cx: &mut TestAppContext) {
+    let (env, cx) = start(cx, |_| {});
+    let key = open_terminal(&env, cx);
+    // The tab is the active tab and has the title of the server.
+    assert_eq!(tabs(&env, cx), vec![PanelTab::Terminal(key.id.to_string())]);
+    let label = env.app.read_with(cx, |app, _| {
+        app.panel_ui.terminals.label(&key.id.to_string())
+    });
+    assert_eq!(label.as_ref(), "Terminal 1");
+    let v = view(&env, key, cx);
+    assert!(screen(&v, cx).contains("Perry fixture terminal"));
+
+    // A paste is input: the fixture echoes the line.
+    v.update(cx, |v, cx| v.paste_text("hello\r", cx));
+    wait_for(cx, "the echo", |cx| screen(&v, cx).contains("echo: hello"));
+
+    // The size that the server has is the size of the view.
+    let size = v.read_with(cx, |v, _| v.model().size());
+    wait_for(cx, "the size", |_| {
+        env.fixture
+            .terminals()
+            .iter()
+            .any(|(_, c, r)| (*c, *r) == size)
+    });
+
+    // The "x" of a running terminal asks first. "Keep open" keeps it.
+    env.app.update(cx, |app, cx| {
+        app.close_tab_request(PanelTab::Terminal(key.id.to_string()), cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("terminal-overlay").is_some());
+    env.app.update(cx, |app, cx| {
+        app.panel_ui.terminals.overlay = None;
+        cx.notify();
+    });
+    assert_eq!(tabs(&env, cx).len(), 1);
+    assert_eq!(env.fixture.terminals().len(), 1);
+
+    // Confirm: the server closes the terminal and the tab goes.
+    env.app.update(cx, |app, cx| {
+        app.close_tab_request(PanelTab::Terminal(key.id.to_string()), cx);
+        app.close_terminal_now(key, cx);
+    });
+    wait_for(cx, "the close", |cx| tabs(&env, cx).is_empty());
+    assert!(env.fixture.terminals().is_empty());
+    assert!(keys(&env, cx).is_empty());
+}
+
+#[gpui::test]
+async fn a_size_goes_to_the_server_only_from_the_visible_tab(cx: &mut TestAppContext) {
+    let (env, cx) = start(cx, |_| {});
+    let key = open_terminal(&env, cx);
+    let size = view(&env, key, cx).read_with(cx, |v, _| v.model().size());
+    let server_size = |env: &Env| {
+        let (_, c, r) = env.fixture.terminals().remove(0);
+        (c, r)
+    };
+    // The visible tab sends the size of its view.
+    wait_for(cx, "the size", |_| server_size(&env) == size);
+    let store = env.app.read_with(cx, |app, cx| app.store(cx));
+    // The panel closes: the tab is hidden. A size event of the view does not go out.
+    env.app.update(cx, |app, cx| app.set_panel_open(false, cx));
+    env.app.update(cx, |app, cx| {
+        app.on_terminal_view_event(
+            key,
+            &TerminalEvent::Resize {
+                cols: 120,
+                rows: 40,
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(server_size(&env), size);
+    // Another client changes the size. The tab shows again and sends its own size.
+    store.terminal_resize(key, 90, 30).unwrap();
+    wait_for(cx, "the other size", |_| server_size(&env).0 == 90);
+    env.app.update(cx, |app, cx| app.set_panel_open(true, cx));
+    wait_for(cx, "the size again", |_| server_size(&env) == size);
+}
+
+#[gpui::test]
+async fn a_viewer_cannot_make_type_or_close_on_the_server(cx: &mut TestAppContext) {
+    let (env, cx) = start(cx, |f| f.set_role(Some("viewer")));
+    // The role comes with the workspace list.
+    wait_for(cx, "no right", |cx| {
+        env.app
+            .read_with(cx, |app, cx| !app.can_edit_terminal(env.session, cx))
+    });
+    env.app
+        .update_in(cx, |app, window, cx| app.new_terminal(window, cx));
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(env.fixture.terminals().is_empty());
+    assert!(tabs(&env, cx).is_empty());
+}
+
+#[gpui::test]
+async fn an_ended_terminal_shows_its_end_and_closes_without_a_question(cx: &mut TestAppContext) {
+    let (env, cx) = start(cx, |_| {});
+    let key = open_terminal(&env, cx);
+    let v = view(&env, key, cx);
+    v.update(cx, |v, cx| v.paste_text("exit\r", cx));
+    wait_for(cx, "the end", |cx| {
+        env.app.read_with(cx, |app, _| {
+            app.panel_ui.terminals.entries[&key].ended.is_some()
+        })
+    });
+    let text = env.app.read_with(cx, |app, _| {
+        app.panel_ui.terminals.entries[&key].ended.clone().unwrap()
+    });
+    assert!(text.contains("code 0"), "{text}");
+    // No question: the tab goes at once.
+    env.app.update(cx, |app, cx| {
+        app.close_tab_request(PanelTab::Terminal(key.id.to_string()), cx)
+    });
+    assert!(tabs(&env, cx).is_empty());
+    assert!(
+        env.app
+            .read_with(cx, |app, _| app.panel_ui.terminals.overlay.is_none())
+    );
+}
+
+#[gpui::test]
+async fn a_closed_tab_can_be_opened_again_from_the_list(cx: &mut TestAppContext) {
+    let (env, cx) = start(cx, |_| {});
+    let key = open_terminal(&env, cx);
+    let v = view(&env, key, cx);
+    v.update(cx, |v, cx| v.paste_text("one\r", cx));
+    wait_for(cx, "the echo", |cx| screen(&v, cx).contains("echo: one"));
+    // A close of the tab on this client only: use the local drop that a viewer uses.
+    env.app.update(cx, |app, cx| app.drop_terminal_tab(key, cx));
+    assert!(tabs(&env, cx).is_empty());
+    env.app
+        .update(cx, |app, cx| app.refresh_terminals(env.session, cx));
+    wait_for(cx, "the list", |cx| {
+        env.app.read_with(cx, |app, _| {
+            !app.panel_ui
+                .terminals
+                .reopenable(env.session, &[])
+                .is_empty()
+        })
+    });
+    let listed = env.app.read_with(cx, |app, _| {
+        app.panel_ui
+            .terminals
+            .reopenable(env.session, &[])
+            .remove(0)
+    });
+    env.app.update_in(cx, |app, window, cx| {
+        app.reopen_terminal(listed, window, cx)
+    });
+    wait_for(cx, "the replay", |cx| {
+        let key = keys(&env, cx).first().copied();
+        key.is_some_and(|k| screen(&view(&env, k, cx), cx).contains("echo: one"))
+    });
+    assert_eq!(tabs(&env, cx).len(), 1);
+}
+
+#[gpui::test]
+async fn mod_j_shows_the_terminal_and_makes_one_if_none_exists(cx: &mut TestAppContext) {
+    let (env, cx) = start(cx, |_| {});
+    env.app
+        .update_in(cx, |app, window, cx| app.show_terminal(window, cx));
+    wait_for(cx, "the first terminal", |cx| tabs(&env, cx).len() == 1);
+    // A second press shows the same tab and makes no new one.
+    env.app
+        .update_in(cx, |app, window, cx| app.show_terminal(window, cx));
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(tabs(&env, cx).len(), 1);
+    assert_eq!(env.fixture.terminals().len(), 1);
+}
