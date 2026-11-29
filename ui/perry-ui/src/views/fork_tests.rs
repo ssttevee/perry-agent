@@ -373,3 +373,136 @@ async fn a_viewer_sees_no_fork_actions(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("fork-here-0").is_none());
     assert!(cx.debug_bounds("fork-edit-0").is_none());
 }
+
+/// A point over the rendered text of a row. The text column is centered and has a limited
+/// width, so the point is found by pressing the left button on a grid until the selection model
+/// starts a drag (the real text handler took the press). The press is released again.
+fn text_point(
+    s: &Setup,
+    cx: &mut VisualTestContext,
+    row: &'static str,
+) -> gpui::Point<gpui::Pixels> {
+    let selection = pane(s, cx).read_with(cx, |p, _| p.selection_model());
+    let b = cx.debug_bounds(row).unwrap_or_else(|| panic!("no {row}"));
+    let mut y = b.top() + gpui::px(6.);
+    while y < b.bottom() {
+        let mut x = b.left() + gpui::px(4.);
+        while x < b.right() {
+            let at = gpui::point(x, y);
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
+            let hit = selection.read_with(cx, |m, _| m.dragging);
+            cx.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::none());
+            if hit {
+                cx.run_until_parked();
+                return at;
+            }
+            x += gpui::px(12.);
+        }
+        y += gpui::px(6.);
+    }
+    panic!("no text in {row}");
+}
+
+fn click_at(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+    // The text handlers need the pointer over the text (hover), like a real pointer.
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_click_on_the_rendered_text_pins_the_row_with_the_selection_handlers(
+    cx: &mut TestAppContext,
+) {
+    for width in [390., 1400.] {
+        let (s, cx) = start(cx, width);
+        show_both_rows(&s, cx, width);
+        // The reply text. The press of this click sets a caret in the selection model.
+        let reply = text_point(&s, cx, "row-1");
+        let user = text_point(&s, cx, "row-0");
+        // A blank point of the user row: its far left, outside the text column.
+        let blank = {
+            let b = cx.debug_bounds("row-0").unwrap();
+            gpui::point(b.left() + gpui::px(2.), b.top() + gpui::px(10.))
+        };
+        // The probe above pressed and released on text, so a caret exists and no row is pinned.
+        active_none_or_clear(&s, cx);
+        click_at(cx, reply);
+        assert!(
+            pane(&s, cx).read_with(cx, |p, cx| p.test_has_selection(cx)),
+            "the press set a caret: the test uses the real selection handlers"
+        );
+        assert_eq!(active(&s, cx), Some(1), "{width}: reply text");
+        // The text of the user bubble (it is at the right edge).
+        click_at(cx, user);
+        assert_eq!(active(&s, cx), Some(0), "{width}: user text");
+        // The blank left part of the user row, while a caret from the click before exists.
+        click_at(cx, reply);
+        assert_eq!(active(&s, cx), Some(1));
+        click_at(cx, blank);
+        assert_eq!(
+            active(&s, cx),
+            Some(0),
+            "{width}: blank part of the user row"
+        );
+        wait_for(cx, "the pinned row", |cx| {
+            cx.debug_bounds("fork-here-0").is_some()
+        });
+    }
+}
+
+#[gpui::test]
+async fn a_drag_that_selects_text_does_not_pin_the_row(cx: &mut TestAppContext) {
+    let (s, cx) = start(cx, 1400.);
+    show_both_rows(&s, cx, 1400.);
+    let from = text_point(&s, cx, "row-1");
+    let to = gpui::point(from.x + gpui::px(60.), from.y);
+    active_none_or_clear(&s, cx);
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(active(&s, cx), None, "a drag is a selection, not a tap");
+}
+
+/// The probe clicks of `text_point` pin rows too (they are clicks). Unpin before the real test.
+fn active_none_or_clear(s: &Setup, cx: &mut VisualTestContext) {
+    pane(s, cx).update(cx, |p, cx| p.tap_empty_area(cx));
+    pane(s, cx).update(cx, |p, cx| p.tap_empty_area(cx));
+    assert_eq!(active(s, cx), None);
+}
+
+#[gpui::test]
+async fn a_click_that_leaves_selected_text_does_not_pin_the_row(cx: &mut TestAppContext) {
+    use crate::model::selection::{Pos, Selection};
+    let (s, cx) = start(cx, 1400.);
+    show_both_rows(&s, cx, 1400.);
+    active_none_or_clear(&s, cx);
+    // A double click selects a word and does not move the pointer.
+    let model = pane(&s, cx).read_with(cx, |p, _| p.selection_model());
+    model.update(cx, |m, _| {
+        m.selection = Some(Selection {
+            anchor: Pos {
+                block: 0,
+                offset: 0,
+            },
+            head: Pos {
+                block: 0,
+                offset: 4,
+            },
+        })
+    });
+    pane(&s, cx).update(cx, |p, cx| p.tap_row(1, false, cx));
+    assert_eq!(active(&s, cx), None);
+    // A caret is not a selection.
+    model.update(cx, |m, _| {
+        m.selection = Some(Selection::caret(Pos {
+            block: 0,
+            offset: 2,
+        }))
+    });
+    pane(&s, cx).update(cx, |p, cx| p.tap_row(1, false, cx));
+    assert_eq!(active(&s, cx), Some(1));
+}
