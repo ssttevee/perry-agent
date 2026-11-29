@@ -77,6 +77,23 @@ Not done:
 8. "Children" tab: an idle side chat says "idle". A finished delegate says "finished".
 9. Window of 390 px: the side chat tab bar shows the model, the status, "Merge back" and "Open in main view" in one line; the tooltip shows after a long touch.
 
+### Orchestrator browser check (2026-11-29)
+
+The check used Chrome on the local stack with `strata`.
+
+- These pass:
+  - the "Merge back" tooltip;
+  - the context row "Context from WI-059 check";
+  - the tab title from the first prompt;
+  - "Merge back", the chip and delivery (the parent answer used the side chat result);
+  - the "+" separator;
+  - "idle" in the Children tab.
+- Bug: the live "Working for Ns" row does not end when the turn has a custom message. This occurs in the side chat and in the parent. A reload fixes it.
+- Bug: the side chat pane shows the forked parent history again.
+- Bug: the notice "The context goes with the next prompt of the main session." stays after delivery.
+- Bug: a long child title in the "+" menu is clipped with no ellipsis.
+- These went back to the WI-065 child as fixes on a new branch.
+
 ## Follow-ups
 
 - WI-062 (prompt images): the prompt box has a new first child, the merge chip (`merge_chip_slot` calls `render_merge_chip`). It is above the queue cards. The attachment slot and the `controls` list are unchanged. `send_prompt` in `views/session/mod.rs` now has an early return when a merge is pending and the behavior is not a normal prompt. Keep that check when you pass images to `store.send_prompt`. The tooltip helper `widgets::tip` is free to use for the attach button.
