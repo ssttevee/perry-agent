@@ -1,10 +1,10 @@
 # WI-047: Side chats and the children API (backend)
 
-- Status: todo
+- Status: in-progress
 - Wave: 13
 - Depends on: WI-044, WI-046
 - Path: `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/fixture`
-- Branch:
+- Branch: ssttevee/add-side-chats-children
 
 ## Goal
 
