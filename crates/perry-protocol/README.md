@@ -129,7 +129,8 @@ Server to runner:
 {"type": "write_layers", "id": 8, "files": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}, {"scope": "workspace", "path": "old.md", "content": null}]}
 {"type": "sync_config", "id": 10, "layers": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}], "secrets": {"provider_keys": {"anthropic": "k"}, "git_credentials": [{"host": "github.com", "username": "x-access-token", "password": "t"}]}}
 {"type": "ping", "id": 9}
-{"type": "terminal_open", "id": 12, "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "session_id": "…", "cwd": "/ws/projects/app", "cols": 80, "rows": 24}
+{"type": "terminal_open", "id": 12, "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "session_id": "…", "cwd": "/ws/projects/app", "cols": 80, "rows": 24, "title": "Terminal 1", "created_by": "…", "created_at": "2026-11-29T10:00:00.000Z"}
+{"type": "terminal_list", "id": 15}
 {"type": "terminal_input", "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "data": "bHMK"}
 {"type": "terminal_resize", "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "cols": 100, "rows": 30}
 {"type": "terminal_close", "id": 13, "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1"}
@@ -193,6 +194,7 @@ Response map:
 | `ping` | `pong` |
 | `terminal_open`, `terminal_close`, `terminal_unsubscribe` | `ack` |
 | `terminal_subscribe` | `terminal_replay` (error code `unknown_terminal`) |
+| `terminal_list` | `terminal_list_result` (the open terminals with title, creator and time; the runner forgets an ended terminal) |
 | `terminal_input`, `terminal_resize` | none |
 | any | `error` with the same `id` |
 
