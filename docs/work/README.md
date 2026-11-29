@@ -66,6 +66,19 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-041](WI-041-terminal-tab.md) | Terminal tab | 9 | 039, 040, 042 | done |
 | [WI-036](WI-036-delegates-ui.md) | Delegates tab and transcript rows | 10 | 032, 034, 035 | done |
 
+**Iteration 3** (plan: [`docs/design-v3.md`](../design-v3.md)):
+
+| Item | Title | Wave | Depends on | Status |
+|---|---|---|---|---|
+| [WI-043](WI-043-ui-fixes.md) | UI fixes and session view polish | 11 | — | todo |
+| [WI-044](WI-044-session-state-fixes.md) | Session state fixes | 11 | — | todo |
+| [WI-045](WI-045-model-list.md) | Model list and model picker | 11 | — | todo |
+| [WI-046](WI-046-chats.md) | Chats (sessions without a project) | 11 | — | todo |
+| [WI-048](WI-048-terminal-follow-ups.md) | Terminal follow-ups | 11 | — | todo |
+| [WI-047](WI-047-side-chats-children.md) | Side chats and the children list | 12 | 044, 046 | todo |
+| [WI-049](WI-049-settings-follow-ups.md) | Settings follow-ups | 12 | 043 | todo |
+| [WI-050](WI-050-runtime-git-follow-ups.md) | Runtime and git follow-ups | 12 | 044 | todo |
+
 ## Backlog (not yet in a wave)
 
 These come from the follow-ups of done items. The orchestrator makes them work items when needed.
