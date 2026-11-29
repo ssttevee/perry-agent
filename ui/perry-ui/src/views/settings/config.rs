@@ -620,6 +620,10 @@ impl ConfigView {
         self.busy
     }
 
+    pub(crate) fn test_conflict(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.conflict)
+    }
+
     pub(crate) fn test_server_changed(&self) -> bool {
         self.editor.as_ref().is_some_and(|e| e.server_changed)
     }

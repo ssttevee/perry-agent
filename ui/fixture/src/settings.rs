@@ -290,7 +290,7 @@ pub(crate) async fn add_member(
     if !allowed(&st.settings, Need::Owner) {
         return forbidden();
     }
-    let target = (900..=903).find(|n| req["user_id"] == id(*n).as_str());
+    let target = (900..=904).find(|n| req["user_id"] == id(*n).as_str());
     let Some(target) = target else {
         return err(StatusCode::NOT_FOUND, "not_found", "user not found");
     };

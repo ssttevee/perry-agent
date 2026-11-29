@@ -942,6 +942,32 @@ impl SchedulesView {
         self.conflict
     }
 
+    /// Open the form of the selected schedule and change its name.
+    pub(crate) fn test_edit_name(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let s = self.selected_schedule().cloned();
+        self.open_form(s, window, cx);
+        self.inputs
+            .name
+            .update(cx, |i, cx| i.set_text(name, window, cx));
+    }
+
+    pub(crate) fn test_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(window, cx);
+    }
+
+    pub(crate) fn test_reload_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_after_conflict(window, cx);
+    }
+
+    pub(crate) fn test_form_name(&self, cx: &gpui::App) -> String {
+        self.inputs.name.read(cx).text().to_owned()
+    }
+
     pub(crate) fn test_form_open(&self) -> bool {
         self.form.is_some()
     }

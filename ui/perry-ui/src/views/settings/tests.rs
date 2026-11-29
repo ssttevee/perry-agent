@@ -1034,3 +1034,257 @@ async fn the_admin_state_is_asked_again_after_a_reconnect(cx: &mut TestAppContex
     });
     env.store.shutdown();
 }
+
+// ---- WI-049: lookup, mask, conflicts and live runs ----
+
+#[gpui::test]
+async fn add_member_through_the_lookup(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Members, cx);
+    let members = pane.read_with(cx, |p, _| p.test_members()).unwrap();
+    wait_for(cx, "members", |cx| {
+        members.read_with(cx, |m, _| m.test_members().len() == 3)
+    });
+
+    // One letter is too short for a lookup. A name finds users that are not members.
+    members.update_in(cx, |m, window, cx| m.test_type("v", window, cx));
+    draw(cx);
+    assert!(members.read_with(cx, |m, _| m.test_results().is_empty()));
+    members.update_in(cx, |m, window, cx| m.test_type("vera", window, cx));
+    wait_for(cx, "the lookup", |cx| {
+        members.read_with(cx, |m, _| m.test_results().len() == 2)
+    });
+    // A member is not an answer (Olive is a member).
+    members.update_in(cx, |m, window, cx| m.test_type("olive", window, cx));
+    wait_for(cx, "an empty answer", |cx| {
+        members.read_with(cx, |m, _| m.test_results().is_empty())
+    });
+    // Choose the second user and add it.
+    members.update_in(cx, |m, window, cx| m.test_type("vera", window, cx));
+    wait_for(cx, "the lookup", |cx| {
+        members.read_with(cx, |m, _| m.test_results() == ["Vera", "Vera Stone"])
+    });
+    members.update_in(cx, |m, window, cx| m.test_choose(1, window, cx));
+    draw(cx);
+    // The choice keeps the results: the text change of the choice is not a new lookup.
+    assert_eq!(
+        members.read_with(cx, |m, _| m.test_results().len()),
+        2,
+        "a choice does not start a new lookup"
+    );
+    members.update_in(cx, |m, window, cx| m.test_add_selected(window, cx));
+    wait_for(cx, "four members", |cx| {
+        members.read_with(cx, |m, _| m.test_members().len() == 4)
+    });
+    assert!(
+        members
+            .read_with(cx, |m, _| m.test_members())
+            .iter()
+            .any(|(name, role)| name == "Vera Stone" && *role == Role::Editor)
+    );
+    // A text that is no user ID and no choice gives a hint and no request.
+    members.update_in(cx, |m, window, cx| m.test_type("nobody", window, cx));
+    members.update_in(cx, |m, window, cx| m.test_add_selected(window, cx));
+    draw(cx);
+    assert!(
+        members
+            .read_with(cx, |m, _| m.test_error().map(str::to_owned))
+            .unwrap()
+            .contains("Choose a user")
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_secret_value_is_masked_and_cleared_when_the_user_leaves(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Secrets, cx);
+    let secrets = pane.read_with(cx, |p, _| p.test_secrets()).unwrap();
+    wait_for(cx, "secrets", |cx| {
+        secrets.read_with(cx, |s, _| !s.test_names().is_empty())
+    });
+    // Masked by default. The eye button shows the text and hides it again.
+    assert!(secrets.read_with(cx, |s, cx| s.test_masked(cx)));
+    secrets.update_in(cx, |s, window, cx| {
+        s.test_fill("openai", "sk-secret", window, cx)
+    });
+    assert_eq!(
+        secrets.read_with(cx, |s, cx| s.test_value_text(cx)),
+        "sk-secret"
+    );
+    secrets.update(cx, |s, cx| s.test_toggle(cx));
+    assert!(!secrets.read_with(cx, |s, cx| s.test_masked(cx)));
+    secrets.update(cx, |s, cx| s.test_toggle(cx));
+    assert!(secrets.read_with(cx, |s, cx| s.test_masked(cx)));
+    draw(cx);
+
+    // The value is gone after the user goes to another section, and the input is masked.
+    secrets.update(cx, |s, cx| s.test_toggle(cx));
+    show(&pane, Section::Members, cx);
+    draw(cx);
+    assert_eq!(secrets.read_with(cx, |s, cx| s.test_value_text(cx)), "");
+    assert!(secrets.read_with(cx, |s, cx| s.test_masked(cx)));
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_config_save_after_a_change_by_someone_else_shows_the_conflict(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Config, cx);
+    let config = pane.read_with(cx, |p, _| p.test_config()).unwrap();
+    wait_for(cx, "files", |cx| {
+        config.read_with(cx, |c, _| !c.test_files().is_empty())
+    });
+    config.update_in(cx, |c, window, cx| c.test_select("AGENTS.md", window, cx));
+    config.update_in(cx, |c, window, cx| c.test_type("my text", window, cx));
+
+    // Someone else saves the file first. The save of this user gets a 412, and the text stays.
+    env.fixture
+        .change_config_file("workspace", "AGENTS.md", "their text");
+    config.update_in(cx, |c, window, cx| c.test_save(window, cx));
+    wait_for(cx, "the conflict", |cx| {
+        config.read_with(cx, |c, _| c.test_conflict())
+    });
+    assert_eq!(config.read_with(cx, |c, cx| c.test_text(cx)), "my text");
+    assert_eq!(
+        env.fixture.config_file("workspace", "AGENTS.md").as_deref(),
+        Some("their text")
+    );
+    assert!(config.read_with(cx, |c, _| c.test_error().is_none()));
+    draw(cx);
+
+    // Reload keeps the text, shows the new version, and the next save replaces it.
+    config.update_in(cx, |c, window, cx| c.test_reload(window, cx));
+    wait_for(cx, "the reload", |cx| {
+        config.read_with(cx, |c, _| !c.test_conflict() && c.test_server_changed())
+    });
+    assert_eq!(config.read_with(cx, |c, cx| c.test_text(cx)), "my text");
+    config.update_in(cx, |c, window, cx| c.test_save(window, cx));
+    wait_for(cx, "the save", |cx| {
+        config.read_with(cx, |c, cx| !c.test_busy() && !c.is_dirty(cx))
+    });
+    assert_eq!(
+        env.fixture.config_file("workspace", "AGENTS.md").as_deref(),
+        Some("my text")
+    );
+
+    // A new file that someone else created in the meantime gives the conflict as well.
+    config.update_in(cx, |c, window, cx| c.test_new_file("NEW.md", window, cx));
+    config.update_in(cx, |c, window, cx| c.test_type("mine", window, cx));
+    env.fixture
+        .change_config_file("workspace", "NEW.md", "theirs");
+    config.update_in(cx, |c, window, cx| c.test_save(window, cx));
+    wait_for(cx, "the create conflict", |cx| {
+        config.read_with(cx, |c, _| c.test_conflict())
+    });
+    assert_eq!(
+        env.fixture.config_file("workspace", "NEW.md").as_deref(),
+        Some("theirs")
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_schedule_save_after_a_change_by_someone_else_keeps_the_form(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Schedules, cx);
+    let schedules = pane.read_with(cx, |p, _| p.test_schedules()).unwrap();
+    wait_for(cx, "schedules", |cx| {
+        schedules.read_with(cx, |s, _| !s.test_names().is_empty())
+    });
+    schedules.update_in(cx, |s, window, cx| s.test_select_first(window, cx));
+    schedules.update_in(cx, |s, window, cx| s.test_edit_name("My name", window, cx));
+
+    env.fixture.change_schedule(1, "Their name");
+    schedules.update_in(cx, |s, window, cx| s.test_submit(window, cx));
+    wait_for(cx, "the conflict", |cx| {
+        schedules.read_with(cx, |s, _| s.test_conflict())
+    });
+    // The form stays open with the text of the user.
+    assert!(schedules.read_with(cx, |s, _| s.test_form_open()));
+    assert_eq!(
+        schedules.read_with(cx, |s, cx| s.test_form_name(cx)),
+        "My name"
+    );
+    draw(cx);
+
+    // Reload shows the new version in the form. The next save works.
+    schedules.update_in(cx, |s, window, cx| s.test_reload_conflict(window, cx));
+    wait_for(cx, "the new version", |cx| {
+        schedules.read_with(cx, |s, cx| s.test_form_name(cx) == "Their name")
+    });
+    assert!(!schedules.read_with(cx, |s, _| s.test_conflict()));
+    schedules.update_in(cx, |s, window, cx| s.test_edit_name("Final", window, cx));
+    schedules.update_in(cx, |s, window, cx| s.test_submit(window, cx));
+    wait_for(cx, "the save", |cx| {
+        schedules.read_with(cx, |s, _| !s.test_form_open() && !s.test_busy())
+    });
+    wait_for(cx, "the new name", |cx| {
+        schedules.read_with(cx, |s, _| s.test_names() == ["Final"])
+    });
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_run_event_shows_a_new_run_and_its_end_at_once(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Schedules, cx);
+    let schedules = pane.read_with(cx, |p, _| p.test_schedules()).unwrap();
+    wait_for(cx, "schedules", |cx| {
+        schedules.read_with(cx, |s, _| !s.test_names().is_empty())
+    });
+    schedules.update_in(cx, |s, window, cx| s.test_select_first(window, cx));
+    wait_for(cx, "runs", |cx| {
+        schedules.read_with(cx, |s, _| s.test_runs().len() == 3)
+    });
+    // The server starts a run (a schedule fired). The view shows it with no reload.
+    env.fixture.push_run(1, 5, None);
+    wait_for(cx, "the live run", |cx| {
+        schedules.read_with(cx, |s, _| {
+            s.test_runs().len() == 4 && s.test_runs()[0] == "open"
+        })
+    });
+    // The same run ends: the row changes, and there is no second row.
+    env.fixture.push_run(1, 5, Some("success"));
+    wait_for(cx, "the run end", |cx| {
+        schedules.read_with(cx, |s, _| {
+            s.test_runs().len() == 4 && s.test_runs()[0] == "success"
+        })
+    });
+    // An event of a schedule that is not shown does not add a row here.
+    env.fixture.push_run(2, 6, None);
+    draw(cx);
+    assert_eq!(schedules.read_with(cx, |s, _| s.test_runs().len()), 4);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_rebuilt_sections_draw_in_a_wide_and_a_narrow_window(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    for section in [
+        Section::Members,
+        Section::Projects,
+        Section::Schedules,
+        Section::Config,
+        Section::Secrets,
+    ] {
+        show(&pane, section, cx);
+        for width in [1280., 400.] {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(800.)));
+            draw(cx);
+        }
+    }
+    env.store.shutdown();
+}

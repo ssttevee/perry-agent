@@ -858,4 +858,49 @@ mod tests {
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["AGENTS.md", "settings.json", "skills/a"]);
     }
+
+    fn file(path: &str, content: &str, revision: u64) -> perry_protocol::ConfigFile {
+        serde_json::from_value(
+            json!({"scope": "workspace", "workspace_id": id(1), "path": path,
+            "content": content, "updated_by": null, "updated_at": "2026-01-01T00:00:00Z",
+            "revision": revision}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_editor_picks_the_write_condition_and_follows_the_server_revision() {
+        use perry_client_core::ConfigWrite;
+        assert_eq!(Editor::new_file().write_condition(), ConfigWrite::Create);
+        let mut editor = Editor::open_file(&file("a.md", "x", 3));
+        assert_eq!(editor.write_condition(), ConfigWrite::Replace(3));
+        // An older server sends no revision: write in any case.
+        assert_eq!(
+            Editor::open_file(&file("a.md", "x", 0)).write_condition(),
+            ConfigWrite::Any
+        );
+        // A 412 keeps the text. A reload takes the new revision and the new saved state.
+        editor.mark_conflict();
+        assert!(editor.conflict);
+        editor.take_server(&file("a.md", "theirs", 4), "mine");
+        assert!(!editor.conflict && editor.server_changed);
+        assert_eq!(editor.write_condition(), ConfigWrite::Replace(4));
+        assert!(editor.dirty("", "mine"));
+        // The same text as the server: nothing differs.
+        editor.take_server(&file("a.md", "mine", 5), "mine");
+        assert!(!editor.server_changed && !editor.dirty("", "mine"));
+        // The file was deleted: a save writes it again.
+        editor.file_gone();
+        assert_eq!(editor.write_condition(), ConfigWrite::Any);
+    }
+
+    #[test]
+    fn a_412_has_its_own_text() {
+        let error = Error::Api {
+            status: 412,
+            code: "precondition_failed".into(),
+            message: "x".into(),
+        };
+        assert!(error_text(&error).starts_with("Changed by someone else"));
+    }
 }
