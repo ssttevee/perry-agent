@@ -1,6 +1,7 @@
 //! `RunLauncher`: start the session of a claimed run.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use perry_protocol::SessionMode;
 use perry_scheduler::{ClaimedRun, Clock, RunLauncher};
@@ -100,14 +101,16 @@ pub(crate) async fn launch_run(
     if project.archived_at.is_some() {
         return Err(ApiErr::conflict("the project is archived").into());
     }
+    // A `fixed_branch` run holds this lock from the checkout to the end of the launch, so
+    // that two runs of one project do not switch the checkout under each other.
+    let mut _checkout_lock = None;
     let mode = match schedule.worktree_mode {
         db::WorktreeMode::FreshWorktree => SessionMode::Worktree,
         db::WorktreeMode::Checkout => SessionMode::Checkout,
         db::WorktreeMode::FixedBranch => {
-            return Err(ApiErr::conflict(
-                "worktree_mode fixed_branch is not supported yet: the runner has no git checkout",
-            )
-            .into());
+            _checkout_lock = Some(checkout_lock(&project.id).lock_owned().await);
+            checkout_fixed_branch(st, schedule, &project).await?;
+            SessionMode::Checkout
         }
     };
 
@@ -176,5 +179,66 @@ pub(crate) async fn launch_run(
     if let Some(row) = st.db.get_session(&session.id).await? {
         st.publish_session_updated(&row).await;
     }
+    Ok(())
+}
+
+/// One lock for each project. It serializes the runs that switch the project checkout.
+fn checkout_lock(project_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    LOCKS
+        .get_or_init(Mutex::default)
+        .lock()
+        .expect("checkout locks")
+        .entry(project_id.to_owned())
+        .or_default()
+        .clone()
+}
+
+/// Check out the branch of a `fixed_branch` schedule in the project checkout.
+///
+/// The run fails (409) if a session that runs in the checkout is busy, because the new branch
+/// would change its files. The runner refuses a dirty tree and a branch of another worktree.
+async fn checkout_fixed_branch(
+    st: &AppState,
+    schedule: &db::Schedule,
+    project: &db::Project,
+) -> Result<(), LaunchError> {
+    let branch = schedule
+        .branch
+        .as_deref()
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| ApiErr::conflict("the schedule has no branch for fixed_branch"))?;
+    let sessions = st
+        .db
+        .list_sessions(db::SessionFilter {
+            project_id: Some(project.id.clone()),
+            ..Default::default()
+        })
+        .await?;
+    let busy = sessions.iter().any(|s| {
+        s.worktree_id.is_none()
+            && s.cwd == project.path
+            && matches!(
+                s.status,
+                db::SessionStatus::Running | db::SessionStatus::WaitingUi
+            )
+    });
+    if busy {
+        return Err(ApiErr::conflict(
+            "a session is busy in the project checkout, so the branch cannot change",
+        )
+        .into());
+    }
+    let ws = crate::api::mapping::id(&project.workspace_id)?;
+    st.runner
+        .git(
+            ws,
+            perry_protocol::runner::GitOp::Checkout {
+                repo_path: project.path.clone(),
+                branch: branch.to_owned(),
+            },
+        )
+        .await
+        .map_err(ApiErr::from)?;
     Ok(())
 }

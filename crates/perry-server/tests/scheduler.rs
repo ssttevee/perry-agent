@@ -252,28 +252,114 @@ async fn checkout_mode_makes_no_worktree() {
 }
 
 #[tokio::test]
-async fn fixed_branch_and_a_missing_project_fail_the_run() {
+async fn a_missing_project_fails_the_run() {
     let h = harness().await;
-    for spec in [
-        Spec {
-            mode: WorktreeMode::FixedBranch,
-            ..Spec::default()
-        },
-        Spec {
+    let s = h
+        .schedule(Spec {
             project: false,
             ..Spec::default()
-        },
-    ] {
-        let s = h.schedule(spec).await;
-        h.plan_and_advance(&s).await;
-        let report = h.scheduler.tick_once().await.unwrap();
-        assert_eq!(report.launch_failures.len(), 1);
-        let runs = h.runs(&s).await;
-        assert_eq!(runs[0].outcome.as_deref(), Some("failed"));
-        assert!(runs[0].finished_at.is_some() && runs[0].session_id.is_none());
-        h.clock.set(at("2030-01-01T12:00:30Z"));
-    }
+        })
+        .await;
+    h.plan_and_advance(&s).await;
+    let report = h.scheduler.tick_once().await.unwrap();
+    assert_eq!(report.launch_failures.len(), 1);
+    let runs = h.runs(&s).await;
+    assert_eq!(runs[0].outcome.as_deref(), Some("failed"));
+    assert!(runs[0].finished_at.is_some() && runs[0].session_id.is_none());
     assert!(h.runner.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_fixed_branch_run_checks_out_the_branch_first() {
+    let h = harness().await;
+    let s = h
+        .schedule(Spec {
+            mode: WorktreeMode::FixedBranch,
+            ..Spec::default()
+        })
+        .await;
+    h.plan_and_advance(&s).await;
+    let report = h.scheduler.tick_once().await.unwrap();
+    assert_eq!((report.started, report.launch_failures.len()), (1, 0));
+    let calls = h.runner.calls();
+    assert!(matches!(
+        &calls[0],
+        Call::Git { op: GitOp::Checkout { repo_path, branch }, .. }
+            if repo_path == "/ws/projects/app" && branch == "release"
+    ));
+    assert!(!calls.iter().any(|c| matches!(
+        c,
+        Call::Git {
+            op: GitOp::WorktreeAdd { .. },
+            ..
+        }
+    )));
+    let run = &h.runs(&s).await[0];
+    let session =
+        h.db.get_session(run.session_id.as_ref().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(session.cwd, "/ws/projects/app");
+    assert!(session.worktree_id.is_none());
+    assert_eq!(h.prompts(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_checkout_fails_the_run_without_a_session_or_prompt() {
+    let h = harness().await;
+    let s = h
+        .schedule(Spec {
+            mode: WorktreeMode::FixedBranch,
+            ..Spec::default()
+        })
+        .await;
+    h.plan_and_advance(&s).await;
+    h.runner.fail_next_git(RunnerError::Rejected {
+        code: "dirty_tree".into(),
+        message: "the working tree has uncommitted changes".into(),
+    });
+    let report = h.scheduler.tick_once().await.unwrap();
+    assert_eq!(report.launch_failures.len(), 1);
+    let runs = h.runs(&s).await;
+    assert_eq!(runs[0].outcome.as_deref(), Some("failed"));
+    assert!(runs[0].session_id.is_none());
+    assert_eq!(h.prompts(), 0);
+}
+
+#[tokio::test]
+async fn a_fixed_branch_run_does_not_switch_a_busy_checkout() {
+    let h = harness().await;
+    let s = h
+        .schedule(Spec {
+            mode: WorktreeMode::FixedBranch,
+            overlap: Overlap::Parallel,
+            ..Spec::default()
+        })
+        .await;
+    h.plan_and_advance(&s).await;
+    assert_eq!(h.scheduler.tick_once().await.unwrap().started, 1);
+    let first = h.runs(&s).await[0].clone();
+    h.set_status(&first, SessionStatus::Running).await;
+    // The next run finds a busy session in the checkout and fails, with no second checkout.
+    h.clock.advance(chrono::Duration::seconds(60));
+    let report = h.scheduler.tick_once().await.unwrap();
+    assert_eq!(report.launch_failures.len(), 1);
+    let checkouts = h
+        .runner
+        .calls()
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                Call::Git {
+                    op: GitOp::Checkout { .. },
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(checkouts, 1);
 }
 
 #[tokio::test]
