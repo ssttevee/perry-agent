@@ -99,6 +99,8 @@ struct FakeHost {
     forwarders: Mutex<HashMap<String, Arc<Forwarder>>>,
     /// The number of live activity guards.
     guards: Arc<std::sync::atomic::AtomicUsize>,
+    /// The number of guards that the host gave out, live or not.
+    acquired: std::sync::atomic::AtomicUsize,
 }
 
 struct HeldGuard(Arc<std::sync::atomic::AtomicUsize>);
@@ -120,6 +122,7 @@ impl FakeHost {
             forward: std::sync::atomic::AtomicBool::new(false),
             forwarders: Mutex::new(HashMap::new()),
             guards: Arc::default(),
+            acquired: Default::default(),
         })
     }
 
@@ -220,6 +223,8 @@ impl WorkspaceHost for FakeHost {
     }
 
     fn activity_guard(&self, _id: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.acquired
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.guards
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Some(Box::new(HeldGuard(self.guards.clone())))
@@ -868,6 +873,63 @@ async fn a_runner_that_goes_away_releases_the_guards() {
     s.host.forwarders.lock().unwrap().get(&ws).unwrap().cut();
     s.wait_status("alice", &sid, "stopped").await;
     wait_guards(&s.host, 0).await;
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_reconnect_rebuilds_the_guards_of_running_sessions() {
+    let s = Server::new().await;
+    s.host
+        .forward
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let ws = s.workspace("alice", "team").await;
+    let mut sessions = Vec::new();
+    for slug in ["one", "two", "three"] {
+        let project = s.project("alice", &ws, slug).await;
+        let session = s
+            .session("alice", &project, json!({"mode": "checkout"}))
+            .await;
+        sessions.push(session["id"].as_str().unwrap().to_owned());
+    }
+    // Two sessions run a quiet task. The third one is idle.
+    for sid in &sessions[..2] {
+        let (st, _) = s
+            .post(
+                "alice",
+                &format!("/sessions/{sid}/prompt"),
+                json!({"text": "long", "behavior": "prompt"}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK);
+        s.wait_status("alice", sid, "running").await;
+    }
+    wait_guards(&s.host, 2).await;
+
+    // The network breaks. The runner and its sessions stay. The pool drops the guards when it
+    // loses the connection. It must hold the runner again from the states that the runner
+    // reports after the reconnect.
+    s.host.forwarders.lock().unwrap().get(&ws).unwrap().cut();
+    // Four guards were taken in total: two before the cut, and two new ones after it.
+    for _ in 0..200 {
+        if s.host.acquired.load(std::sync::atomic::Ordering::SeqCst) >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(s.host.acquired.load(std::sync::atomic::Ordering::SeqCst), 4);
+    wait_guards(&s.host, 2).await;
+
+    // A run that ends is released after the reconnect, and the idle session holds nothing.
+    let (st, _) = s
+        .post(
+            "alice",
+            &format!("/sessions/{}/abort", sessions[0]),
+            json!({}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    s.wait_status("alice", &sessions[0], "idle").await;
+    wait_guards(&s.host, 1).await;
     s.app.shutdown().await;
 }
 
