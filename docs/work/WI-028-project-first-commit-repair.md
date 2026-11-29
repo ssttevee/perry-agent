@@ -27,4 +27,14 @@ Projects that Perry made with `git init` before WI-027 have no commit. A worktre
 
 ## Log
 
+Plan (from the design review with codex/gpt-6.1-terra, high effort):
+
+- `perry-git`: add `Git::make_initial_commit(path) -> Result<bool>`. `init_project` calls it. It uses `update-ref` with an expected old value of zero, so a concurrent commit stays safe.
+- Protocol: `GitOp::InitialCommit { repo_path }`, `GitResult::InitialCommit { created }`, REST `InitialCommitResponse { created }`.
+- Server: `POST /projects/{id}/initial-commit` (editor or owner) uses the existing `RunnerClient::git`. It answers `200 {"created": bool}`. Runner errors keep the existing status mapping.
+- Client core: `HttpClient::initial_commit`.
+- UI: the New session dialog shows the `base_not_commit` message, a hint and a "Make first commit" button. A successful repair keeps the dialog open for a retry.
+- Fixture: per-project unborn state, `409 base_not_commit`, and the new endpoint.
+- If the project already has a commit, the result is `created: false`. The UI then tells the user to check the base branch.
+
 ## Follow-ups
