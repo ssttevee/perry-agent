@@ -76,31 +76,53 @@ impl Git {
                 self.run(None, args!["init", "-q", path]).await?;
             }
         }
-        // Make the first commit only if HEAD has no commit. Then a retry or an
-        // existing repository gets no new commit. Build the commit with plumbing
-        // commands: they ignore the index, the hooks and the signing settings.
-        if self.resolve_commit(path, "HEAD").await?.is_none() {
-            let author = self
-                .clone()
-                .with_env("GIT_AUTHOR_NAME", "Perry")
-                .with_env("GIT_AUTHOR_EMAIL", "perry@localhost")
-                .with_env("GIT_COMMITTER_NAME", "Perry")
-                .with_env("GIT_COMMITTER_EMAIL", "perry@localhost");
-            let tree = author
-                .run_text(
-                    Some(path),
-                    args!["hash-object", "-t", "tree", "-w", "--stdin"],
-                )
-                .await?;
-            let commit = author
-                .run_text(
-                    Some(path),
-                    args!["commit-tree", tree, "-m", "Initial commit"],
-                )
-                .await?;
-            self.run(Some(path), args!["update-ref", "HEAD", commit])
-                .await?;
-        }
+        self.make_initial_commit(path).await?;
         Ok(())
+    }
+
+    /// Make an empty first commit in `repo` if HEAD has no commit.
+    ///
+    /// Return `true` if the function made the commit. Return `false` if HEAD
+    /// already has a commit; then nothing changes. The author is
+    /// `Perry <perry@localhost>`. The function builds the commit with plumbing
+    /// commands, so the index, hooks and signing settings have no effect.
+    pub async fn make_initial_commit(&self, repo: &Path) -> Result<bool> {
+        if self.resolve_commit(repo, "HEAD").await?.is_some() {
+            return Ok(false);
+        }
+        let author = self
+            .clone()
+            .with_env("GIT_AUTHOR_NAME", "Perry")
+            .with_env("GIT_AUTHOR_EMAIL", "perry@localhost")
+            .with_env("GIT_COMMITTER_NAME", "Perry")
+            .with_env("GIT_COMMITTER_EMAIL", "perry@localhost");
+        let tree = author
+            .run_text(
+                Some(repo),
+                args!["hash-object", "-t", "tree", "-w", "--stdin"],
+            )
+            .await?;
+        let commit = author
+            .run_text(
+                Some(repo),
+                args!["commit-tree", tree, "-m", "Initial commit"],
+            )
+            .await?;
+        // The old value "0000..." makes git refuse the update if a commit
+        // appeared in the meantime. Then report `false` if HEAD has a commit now.
+        let zero = "0".repeat(40);
+        match self
+            .run(Some(repo), args!["update-ref", "HEAD", commit, zero])
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(e) => {
+                if self.resolve_commit(repo, "HEAD").await?.is_some() {
+                    Ok(false)
+                } else {
+                    Err(e)
+                }
+            }
+        }
     }
 }
