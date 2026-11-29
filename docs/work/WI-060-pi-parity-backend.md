@@ -1,10 +1,10 @@
 # WI-060: Pi parity backend
 
-- Status: todo
+- Status: in-progress
 - Wave: 15
 - Depends on: —
 - Path: `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/fixture`
-- Branch: —
+- Branch: `ssttevee/pi-parity-backend`
 
 ## Goal
 
