@@ -35,16 +35,16 @@ fn ws_id() -> WorkspaceId {
     WS.parse().unwrap()
 }
 
-struct Env {
-    fixture: FixtureServer,
-    store: ClientStore,
-    server: ServerId,
-    app: Entity<PerryApp>,
+pub(super) struct Env {
+    pub(super) fixture: FixtureServer,
+    pub(super) store: ClientStore,
+    pub(super) server: ServerId,
+    pub(super) app: Entity<PerryApp>,
 }
 
 /// A tokio runtime that lives to the end of the process. The thread of the test keeps it entered,
 /// because the harness still polls pending requests after the test body ends.
-fn runtime() -> &'static tokio::runtime::Runtime {
+pub(super) fn runtime() -> &'static tokio::runtime::Runtime {
     let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -57,7 +57,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 }
 
 /// Draw, and give the real network a moment. The loop ends when `cond` is true.
-fn wait_for(
+pub(super) fn wait_for(
     cx: &mut VisualTestContext,
     what: &str,
     mut cond: impl FnMut(&mut VisualTestContext) -> bool,
@@ -75,7 +75,7 @@ fn wait_for(
     panic!("timeout: {what}");
 }
 
-fn draw(cx: &mut VisualTestContext) {
+pub(super) fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_millis(100));
     cx.run_until_parked();
@@ -84,7 +84,7 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 /// Start a fixture with a role, connect a store and open the app. Wait for the workspace.
-fn start<'a>(
+pub(super) fn start<'a>(
     rt: &tokio::runtime::Runtime,
     cx: &'a mut TestAppContext,
     setup: impl FnOnce(&FixtureServer),
@@ -127,7 +127,11 @@ fn start<'a>(
     )
 }
 
-fn open(env: &Env, target: SettingsTarget, cx: &mut VisualTestContext) -> Entity<SettingsPane> {
+pub(super) fn open(
+    env: &Env,
+    target: SettingsTarget,
+    cx: &mut VisualTestContext,
+) -> Entity<SettingsPane> {
     env.app.update_in(cx, |app, window, cx| {
         app.open_settings(target, None, window, cx)
     });
@@ -137,11 +141,11 @@ fn open(env: &Env, target: SettingsTarget, cx: &mut VisualTestContext) -> Entity
         .expect("a settings pane")
 }
 
-fn ws_target(env: &Env) -> SettingsTarget {
+pub(super) fn ws_target(env: &Env) -> SettingsTarget {
     SettingsTarget::Workspace(env.server, ws_id())
 }
 
-fn show(pane: &Entity<SettingsPane>, section: Section, cx: &mut VisualTestContext) {
+pub(super) fn show(pane: &Entity<SettingsPane>, section: Section, cx: &mut VisualTestContext) {
     pane.update_in(cx, |p, window, cx| p.show_section(section, window, cx));
     draw(cx);
 }
@@ -734,6 +738,7 @@ async fn the_navigation_has_groups_and_the_instance_group_is_for_admins(cx: &mut
             Section::Members,
             Section::Projects,
             Section::Schedules,
+            Section::PiSettings,
             Section::Config,
             Section::Secrets
         ]
