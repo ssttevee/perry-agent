@@ -33,10 +33,10 @@ test("the tool is not registered at depth 1 or without the env", () => {
   const tools = [];
   const saved = { ...process.env };
   Object.assign(process.env, base, { PERRY_DELEGATE_DEPTH: "1" });
-  register({ registerTool: (t) => tools.push(t) });
+  register({ registerTool: (t) => tools.push(t), on() {} });
   assert.equal(tools.length, 0);
   process.env.PERRY_DELEGATE_DEPTH = "0";
-  register({ registerTool: (t) => tools.push(t) });
+  register({ registerTool: (t) => tools.push(t), on() {} });
   assert.equal(tools[0].name, "delegate");
   assert.deepEqual(tools[0].parameters.required, ["task"]);
   for (const k of Object.keys(base).concat("PERRY_DELEGATE_DEPTH")) {
