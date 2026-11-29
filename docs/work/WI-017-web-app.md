@@ -1,6 +1,6 @@
 # WI-017: Web app build
 
-- Status: review
+- Status: done
 - Wave: 3
 - Depends on: WI-008, WI-015
 - Path: `ui/web` (new crate in the `ui/` workspace), `crates/perry-server` (static files), `docker/server`
@@ -106,6 +106,14 @@ Follow-ups:
 - If the client build hashes file names, use `Cache-Control: public, max-age=31536000, immutable` for those files.
 - Add an `ETag` if a build tool does not keep file times (Docker `COPY` keeps them).
 - Set the public origin equal to `base_url`, or add it to `auth.allowed_origins` in `deploy/` config.
+
+### Orchestrator check after the merge (2026-11-28)
+
+- Built the server image with the web stage (about 6.5 min with warm caches) and restarted the local stack. The image has `/usr/share/perry/web` (index.html, JS glue, 8.4 MB wasm).
+- A browser with no session goes from `/` to the login. Sign-in through Authelia returns to `/`, and the app loads with the cookie session.
+- Desktop Chrome (1280 px): the tree, a worktree session, and a streamed reply from the real model (screenshots at 4 s showed a partial line and status `running` with Abort and Steer; the end showed 30 lines and status `idle`).
+- Phone width (412 px, Chrome device emulation): the Menu button opens the sidebar as an overlay; picking Settings closes it; the settings screens fit the width.
+- The T3 browser preview timed out on the self-signed site twice, so the check used Chrome through `puppeteer-core` with `--ignore-certificate-errors`.
 
 ## Follow-ups
 
