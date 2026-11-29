@@ -582,6 +582,19 @@ impl ClientStore {
             .ok_or(Error::UnknownServer(server))
     }
 
+    /// Forget the token of a server and drop the connection. The status becomes
+    /// [`ConnectionStatus::AuthRequired`] on native builds.
+    pub fn sign_out(&self, server: ServerId) -> Result<()> {
+        self.inner.creds.delete(server)?;
+        let http = self.inner.http.clone();
+        self.inner
+            .with(server, |s| {
+                s.api = Api::new(http, &s.config.base_url, None);
+                let _ = s.cmd.unbounded_send(ActorCmd::Reconnect);
+            })
+            .ok_or(Error::UnknownServer(server))
+    }
+
     /// Drop the connection and connect again at once.
     pub fn reconnect(&self, server: ServerId) {
         self.inner.with(server, |s| {

@@ -724,6 +724,15 @@ async fn a_missing_or_bad_token_waits_for_sign_in() {
     store.set_token(bad, "secret").unwrap();
     wait_connected(&store, bad).await;
     assert_eq!(creds.get(bad).unwrap().as_deref(), Some("secret"));
+    // Sign out forgets the token and waits for a new sign-in.
+    store.sign_out(bad).unwrap();
+    wait_until("signed out", || {
+        store.connection_status(bad) == Some(ConnectionStatus::AuthRequired)
+    })
+    .await;
+    assert_eq!(creds.get(bad).unwrap(), None);
+    store.set_token(bad, "secret").unwrap();
+    wait_connected(&store, bad).await;
     wait_until("list", || !store.server_sessions(bad).is_empty()).await;
     assert_eq!(
         store.connection_status(none),
