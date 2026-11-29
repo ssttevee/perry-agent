@@ -1,10 +1,10 @@
 # WI-033: Settings view
 
-- Status: todo
+- Status: in-progress
 - Wave: 9
 - Depends on: WI-042
 - Path: `ui/perry-ui` (`views/settings/`, `model/settings.rs`)
-- Branch:
+- Branch: ssttevee/wi-033-settings-view
 
 ## Goal
 
