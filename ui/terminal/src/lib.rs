@@ -16,6 +16,7 @@ mod view;
 pub use error::{Error, Result};
 pub use input::{key_from_name, key_input, mods_from};
 pub use libghostty_vt::key::{Key, Mods};
+pub use libghostty_vt::mouse::{Action as MouseAction, Button as MouseButton, TrackingMode};
 pub use model::*;
 pub use random::ensure as install_random_source;
 pub use view::{

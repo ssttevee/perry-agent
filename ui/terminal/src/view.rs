@@ -7,7 +7,7 @@
 use crate::boxdraw;
 use crate::{
     input,
-    model::{CursorShape, Frame, KeyAction, Rgb, TerminalModel, UnderlineKind},
+    model::{CursorShape, Frame, KeyAction, MouseInput, Rgb, TerminalModel, UnderlineKind},
 };
 use gpui::{
     Action, App, Bounds, ClipboardItem, Context, ElementId, ElementInputHandler, Entity,
@@ -17,6 +17,7 @@ use gpui::{
     ScrollEvent, SharedString, Size, StrikethroughStyle, Style, Styled, TextAlign, TextRun,
     UTF16Selection, UnderlineStyle, Window, actions, div, fill, outline, point, px, relative, size,
 };
+use libghostty_vt::mouse::{Action as MAction, Button as MButton};
 use std::{ops::Range, rc::Rc};
 
 actions!(perry_terminal, [Copy, Paste]);
@@ -112,6 +113,9 @@ pub struct TerminalView {
     font_size: Pixels,
     metrics: Option<Metrics>,
     selecting: bool,
+    /// The buttons whose press went to the program. Their release goes there too, also when
+    /// the program stops tracking in between.
+    reported: Vec<MouseButton>,
     scroll_remainder: Pixels,
     title: String,
     /// The last size sent in a `Resize` event.
@@ -131,6 +135,7 @@ impl TerminalView {
             font_size: px(13.),
             metrics: None,
             selecting: false,
+            reported: Vec::new(),
             scroll_remainder: Pixels::ZERO,
             title: String::new(),
             last_size: (cols, rows),
@@ -278,6 +283,50 @@ impl TerminalView {
         }
     }
 
+    /// The position in cells (with the fraction), clamped into the grid.
+    fn cell_pos(&self, position: Point<Pixels>) -> Option<(f32, f32)> {
+        let m = self.metrics?;
+        let rel = position - m.bounds.origin;
+        let (cols, rows) = self.model.size();
+        let col = (rel.x / m.cell.width).clamp(0., f32::from(cols) - 0.01);
+        let row = (rel.y / m.cell.height).clamp(0., f32::from(rows) - 0.01);
+        Some((col, row))
+    }
+
+    /// Send a mouse event to the program. The model gives no bytes when the program does not
+    /// track the mouse.
+    fn report_mouse(
+        &mut self,
+        action: MAction,
+        button: Option<MButton>,
+        position: Point<Pixels>,
+        modifiers: &gpui::Modifiers,
+        any_button_pressed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((col, row)) = self.cell_pos(position) else {
+            return;
+        };
+        let input = MouseInput {
+            action,
+            button,
+            mods: input::mods_from(modifiers),
+            col,
+            row,
+            any_button_pressed,
+        };
+        match self.model.encode_mouse(&input) {
+            Ok(bytes) => self.send(bytes, cx),
+            Err(e) => tracing::warn!("cannot encode the mouse event: {e}"),
+        }
+    }
+
+    /// Does the program get mouse events? Shift keeps the selection for the user, as in other
+    /// terminals.
+    fn reports_mouse(&self, modifiers: &gpui::Modifiers) -> bool {
+        self.model.is_mouse_tracking() && !modifiers.shift
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -285,6 +334,27 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        if self.reports_mouse(&event.modifiers) {
+            if let Some(button) = mouse_button(event.button) {
+                if !self.reported.contains(&event.button) {
+                    self.reported.push(event.button);
+                }
+                self.report_mouse(
+                    MAction::Press,
+                    Some(button),
+                    event.position,
+                    &event.modifiers,
+                    true,
+                    cx,
+                );
+            }
+            // A click that the program gets does not change the selection.
+            self.selecting = false;
+            return;
+        }
+        if event.button != MouseButton::Left {
+            return;
+        }
         let Some((col, row)) = self.cell_at(event.position) else {
             return;
         };
@@ -300,6 +370,18 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.reports_mouse(&event.modifiers) {
+            let button = event.pressed_button.and_then(mouse_button);
+            self.report_mouse(
+                MAction::Motion,
+                button,
+                event.position,
+                &event.modifiers,
+                event.pressed_button.is_some(),
+                cx,
+            );
+            return;
+        }
         if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -309,27 +391,86 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _cx: &mut Context<Self>) {
-        self.selecting = false;
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.reported.iter().position(|b| *b == event.button) {
+            self.reported.remove(i);
+            if let Some(button) = mouse_button(event.button) {
+                // The release goes to the program, also when it stopped tracking meanwhile
+                // (the encoder then returns nothing).
+                self.report_mouse(
+                    MAction::Release,
+                    Some(button),
+                    event.position,
+                    &event.modifiers,
+                    !self.reported.is_empty(),
+                    cx,
+                );
+            }
+            return;
+        }
+        if event.button == MouseButton::Left {
+            self.selecting = false;
+        }
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.metrics else {
             return;
         };
-        // A program that tracks the mouse gets no scrollback scroll. Mouse reporting is a
-        // follow-up of WI-040.
-        if self.model.is_mouse_tracking() || self.model.is_alternate_screen() {
+        let tracking = self.reports_mouse(&event.modifiers);
+        let arrows = !tracking && self.model.alternate_scroll();
+        // A program that tracks the mouse gets wheel events, a full-screen program that has
+        // the alternate scroll mode gets arrow keys, and any other full-screen program gets
+        // nothing (it has no scrollback).
+        if self.model.is_alternate_screen() && !tracking && !arrows {
             return;
         }
         let dy = event.delta.pixel_delta(m.cell.height).y;
         self.scroll_remainder += dy;
         let rows = (self.scroll_remainder / m.cell.height).trunc();
-        if rows != 0. {
-            self.scroll_remainder -= m.cell.height * rows;
-            // A positive delta moves the content down: it shows older rows.
+        if rows == 0. {
+            return;
+        }
+        self.scroll_remainder -= m.cell.height * rows;
+        cx.stop_propagation();
+        // A positive delta moves the content down: it shows older rows (wheel up).
+        if tracking {
+            let button = if rows > 0. {
+                MButton::Four
+            } else {
+                MButton::Five
+            };
+            for _ in 0..(rows.abs() as usize).min(MAX_WHEEL_EVENTS) {
+                self.report_mouse(
+                    MAction::Press,
+                    Some(button),
+                    event.position,
+                    &event.modifiers,
+                    !self.reported.is_empty(),
+                    cx,
+                );
+            }
+        } else if arrows {
+            let key = if rows > 0. {
+                libghostty_vt::key::Key::ArrowUp
+            } else {
+                libghostty_vt::key::Key::ArrowDown
+            };
+            let input = crate::model::KeyInput {
+                key,
+                mods: libghostty_vt::key::Mods::empty(),
+                action: KeyAction::Press,
+                text: None,
+                unshifted: None,
+            };
+            for _ in 0..(rows.abs() as usize).min(MAX_WHEEL_EVENTS) {
+                match self.model.encode_key(&input) {
+                    Ok(bytes) => self.send(bytes, cx),
+                    Err(e) => tracing::warn!("cannot encode the key: {e}"),
+                }
+            }
+        } else {
             let _ = self.model.scroll_by(-(rows as isize));
-            cx.stop_propagation();
             cx.notify();
         }
     }
@@ -459,13 +600,32 @@ impl Render for TerminalView {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
             .size_full()
             .overflow_hidden()
             .child(TerminalElement { view: cx.entity() })
+    }
+}
+
+/// The most wheel events (or arrow keys) that one scroll event sends.
+const MAX_WHEEL_EVENTS: usize = 10;
+
+/// The button of the mouse protocol for a GPUI button. The navigation buttons have none.
+fn mouse_button(button: MouseButton) -> Option<MButton> {
+    match button {
+        MouseButton::Left => Some(MButton::Left),
+        MouseButton::Right => Some(MButton::Right),
+        MouseButton::Middle => Some(MButton::Middle),
+        _ => None,
     }
 }
 
