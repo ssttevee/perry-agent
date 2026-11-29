@@ -1,6 +1,6 @@
 # WI-056: Settings navigation and workspaces
 
-- Status: in-progress
+- Status: done
 - Wave: 15
 - Depends on: —
 - Path: `ui/perry-ui` (settings, sidebar switcher, shell), `crates/perry-client-core`, `ui/fixture`
@@ -53,4 +53,31 @@ Codex review (gpt-6.1-terra). It found five P2 items and no P1 item. All are fix
 - Escape closed the settings while the switcher was open. The shell now closes the switcher first (test added).
 - In the narrow layout the popover covered its button. The popover now sits 48 px lower there.
 
+### Done
+
+What I did:
+
+- Client core: `create_workspace`, `update_workspace`, `archive_workspace`, `delete_workspace` and `ActorCmd::WatchWorkspace`. A test covers create, the push and the rename.
+- Fixture: `POST /workspaces` and `PATCH /workspaces/{ws}`.
+- A shared switcher widget (`views/workspace_switcher.rs`). The sidebar and the settings nav use it. Each server has a "New workspace…" row.
+- Settings nav: order workspace, Instance · server, App. "Manage servers…" keeps the target. "Global config" keeps the workspace on the same server. A pick keeps the section when it exists. The empty state shows "No workspace" and "Make a workspace".
+- `NewWorkspaceDialog` (shell modal): name, slug from the name, and for admins the owner and the image. A "New workspace…" button is on each server row in App > Servers.
+- Workspace > General has Rename and Archive (owner or admin). After an archive the pane moves to another workspace.
+- Removed the repeated titles in Members, Projects, Schedules, Secrets, Config files and Servers. The main list is now a card without a title.
+- Marked the places for "Pi settings" (WI-058) and "Extensions" (WI-059) in `Section` and `nav_groups`.
+
+What I did not do:
+
+- No test for the archive result that arrives after the user moved, and none for the actor race that the review found. Both fixes are small and checked by reading.
+- No check in a real browser or at phone width. The orchestrator checks the UI after the merge.
+- `delete_workspace` has no UI. The server route exists, and the call is in client core.
+- The "no page repeats its label" test reads the source files. GPUI tests have no helper to read the rendered text.
+
+Test results: `scripts/check-all.sh` passes (root and `ui/`, fmt, clippy, tests, wasm check). `ui/web/build-web.sh release` passes.
+
 ## Follow-ups
+
+- Add a UI for "Delete workspace" (admin only, with a typed confirm). The client core call exists.
+- Add a way to restore an archived workspace (`PATCH` with `archived: false`). Admins need a list of archived workspaces.
+- A text helper for GPUI tests, so that tests can read the rendered page text.
+- In the narrow layout the "Settings" page header and the switcher button are two rows. Check the layout on a phone (WI-067).
