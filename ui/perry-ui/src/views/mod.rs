@@ -12,10 +12,10 @@ pub mod store_model;
 
 use crate::host::{Host, HostGlobal, LocalSettingsGlobal};
 use crate::model::local_settings::LocalSettings;
-use crate::theme::Theme;
+use crate::theme::{self, ThemeChoice, ThemeSetting};
 use gpui::{
     App, AppContext as _, Bounds, KeyBinding, KeyBindingContextPredicate, SharedString,
-    TitlebarOptions, WindowBounds, WindowOptions, actions, px, size,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, px, size,
 };
 use perry_client_core::ClientStore;
 use shell::PerryApp;
@@ -25,7 +25,7 @@ use store_model::StoreModel;
 
 pub use crate::host::local_settings;
 
-actions!(perry, [Quit]);
+actions!(perry, [Quit, ToggleRightPanel, OpenSettings, CloseSettings]);
 
 fn load_fonts(cx: &App) -> bool {
     let fonts = [
@@ -48,14 +48,19 @@ pub fn install(host: Rc<dyn Host>, cx: &mut App) -> bool {
     if !load_fonts(cx) {
         return false;
     }
-    cx.set_global(Theme::light());
-    cx.set_global(LocalSettingsGlobal(LocalSettings::new(
-        host.local_settings(),
-    )));
+    let settings = LocalSettings::new(host.local_settings());
+    theme::apply(settings.get::<ThemeSetting>(), cx.window_appearance(), cx);
+    cx.set_global(LocalSettingsGlobal(settings));
     cx.set_global(HostGlobal(host));
     bind_keys(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
     true
+}
+
+/// Make a theme choice the current one and store it in the local settings.
+pub fn set_theme_choice(choice: ThemeChoice, window: &Window, cx: &mut App) {
+    local_settings(cx).set::<ThemeSetting>(&choice);
+    theme::apply(choice, window.appearance(), cx);
 }
 
 /// Bind the keys of the session pane and the app.
@@ -63,6 +68,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     crate::widgets::input::bind_keys(cx);
     // `load` resolves `secondary-` with the host OS: Cmd on macOS, Ctrl elsewhere.
     let pane = Rc::new(KeyBindingContextPredicate::parse("SessionPane").unwrap());
+    let settings = Rc::new(KeyBindingContextPredicate::parse("Settings").unwrap());
     let bindings = [
         KeyBinding::load(
             "secondary-c",
@@ -73,6 +79,23 @@ pub(crate) fn bind_keys(cx: &mut App) {
             cx,
         ),
         KeyBinding::load("secondary-q", Box::new(Quit), None, false, None, cx),
+        KeyBinding::load(
+            "secondary-alt-b",
+            Box::new(ToggleRightPanel),
+            None,
+            false,
+            None,
+            cx,
+        ),
+        KeyBinding::load("secondary-,", Box::new(OpenSettings), None, false, None, cx),
+        KeyBinding::load(
+            "escape",
+            Box::new(CloseSettings),
+            Some(settings),
+            false,
+            None,
+            cx,
+        ),
     ]
     .into_iter()
     .collect::<Result<Vec<_>, _>>();

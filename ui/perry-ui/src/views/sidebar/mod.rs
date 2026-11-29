@@ -9,7 +9,7 @@ mod tree;
 use crate::model::merged as merged_model;
 use crate::theme::theme;
 use crate::views::shell::PerryApp;
-use crate::widgets::{Kind, button};
+use crate::widgets::{Kind, button, icon};
 use gpui::{AnyElement, Context, FontWeight, IntoElement, Pixels, Rgba, div, prelude::*, px};
 use perry_client_core::ConnectionStatus;
 use perry_protocol::SessionStatus;
@@ -74,7 +74,7 @@ impl PerryApp {
                     .rounded_md()
                     .text_size(px(12.))
                     .cursor_pointer()
-                    .when(on, |d| d.bg(t.accent_bg).font_weight(FontWeight::SEMIBOLD))
+                    .when(on, |d| d.bg(t.active).font_weight(FontWeight::SEMIBOLD))
                     .hover(|d| d.bg(t.hover))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -107,7 +107,7 @@ impl PerryApp {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(t.panel)
+            .bg(t.sidebar)
             .border_r_1()
             .border_color(t.border)
             .child(
@@ -143,6 +143,33 @@ impl PerryApp {
                     .flex_col()
                     .gap_0p5()
                     .children(content),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .p_2()
+                    .border_t_1()
+                    .border_color(t.border)
+                    .child(
+                        div()
+                            .id("sidebar-settings")
+                            .h(px(32.))
+                            .px_2()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(t.secondary)
+                            .hover(|d| d.bg(t.hover))
+                            .child(icon("settings"))
+                            .child("Settings")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_default_settings(window, cx)
+                            })),
+                    ),
             )
             .into_any_element()
     }

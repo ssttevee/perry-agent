@@ -2,21 +2,24 @@
 
 use crate::host::host;
 use crate::model::forms::project_choices;
-use crate::model::panel::PanelModel;
+use crate::model::panel::{PanelLayout, PanelModel, PanelOpenSetting};
+use crate::model::snapshot::session_title;
 use crate::model::tree::NodeId;
 use crate::theme::theme;
 use crate::views::dialogs::{
     AddServerDialog, ConfirmDialog, DialogEvent, ModelDialog, NewSessionDialog, RenameDialog,
 };
+use crate::views::panel::PanelUi;
 use crate::views::router::MainView;
 use crate::views::session::{PaneEvent, SessionPane};
 use crate::views::settings::{Section, SettingsEvent, SettingsPane, SettingsTarget};
 use crate::views::sidebar::{self, Tab};
 use crate::views::store_model::{ModelEvent, StoreModel};
-use crate::widgets::{Kind, button};
+use crate::views::{CloseSettings, OpenSettings, ToggleRightPanel};
+use crate::widgets::{Kind, button, icon};
 use gpui::{
-    AnyElement, AnyView, AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement,
-    Render, Subscription, Window, div, prelude::*, px,
+    AnyElement, AnyView, AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    IntoElement, MouseButton, MouseMoveEvent, Render, Subscription, Window, div, prelude::*, px,
 };
 use perry_client_core::{ServerId, SessionKey};
 use perry_protocol::ProjectId;
@@ -26,7 +29,9 @@ use std::collections::HashSet;
 /// closes, not a fixed column. This applies to a phone and to a narrow desktop window.
 pub const NARROW_WIDTH: f32 = 700.;
 /// The width of the sidebar.
-const SIDEBAR_WIDTH: f32 = 300.;
+pub const SIDEBAR_WIDTH: f32 = 256.;
+/// The height of the top bar.
+pub const TOP_BAR_HEIGHT: f32 = 52.;
 
 /// `true` if a window of this width uses the narrow layout.
 pub fn is_narrow(width: f32) -> bool {
@@ -53,8 +58,16 @@ pub struct PerryApp {
     pending_nav: Option<MainView>,
     /// The draft view is open. The inner value is the project that it starts with.
     draft: Option<Option<(ServerId, ProjectId)>>,
-    /// The tabs of the right panel for each session. The shell does not render them yet.
+    /// The tabs of the right panel for each session.
     panel: PanelModel,
+    pub(super) panel_ui: PanelUi,
+    /// The view to show again when the settings close.
+    back: Option<MainView>,
+    /// The user wants to close the settings, and the confirm dialog for unsaved text is open.
+    pending_close: bool,
+    /// The width of the window at the last render. A drag of the panel uses it.
+    viewport_width: f32,
+    focus: FocusHandle,
     modal: Option<ModalState>,
     notice: Option<Notice>,
     pub(super) signing_in: HashSet<ServerId>,
@@ -100,6 +113,18 @@ impl PerryApp {
                 cx.notify();
             },
         );
+        // `System` follows the appearance of the window. The theme changes when the OS does.
+        let appearance = window.observe_window_appearance(|window, cx| {
+            let choice = crate::theme::choice(cx);
+            if choice == crate::theme::ThemeChoice::System {
+                crate::theme::apply(choice, window.appearance(), cx);
+            }
+        });
+        let mut panel = PanelModel::default();
+        panel.set_open(crate::views::local_settings(cx).get::<PanelOpenSetting>());
+        let panel_ui = PanelUi::from_settings(cx);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         let has_servers = !model.read(cx).snapshot.servers.is_empty();
         Self {
             model,
@@ -110,13 +135,18 @@ impl PerryApp {
             settings: None,
             pending_nav: None,
             draft: None,
-            panel: PanelModel::default(),
+            panel,
+            panel_ui,
+            back: None,
+            pending_close: false,
+            viewport_width: 0.,
+            focus,
             modal: None,
             notice: None,
             signing_in: HashSet::new(),
             confirm_remove: None,
             sidebar_open: false,
-            _subscriptions: vec![sub],
+            _subscriptions: vec![sub, appearance],
         }
     }
 
@@ -208,17 +238,76 @@ impl PerryApp {
             .is_some_and(|(pane, _)| pane.read(cx).has_unsaved(cx));
         if leaves_settings && unsaved {
             self.pending_nav = Some(to);
-            let dialog = cx.new(|_| {
-                ConfirmDialog::new(
-                    "Unsaved changes",
-                    "The config editor has changes that are not saved. Discard them?",
-                    "Discard changes",
-                )
-            });
-            self.show_dialog(dialog, window, cx);
+            self.confirm_discard(window, cx);
             return;
         }
         self.go(to, window, cx);
+    }
+
+    fn confirm_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(|_| {
+            ConfirmDialog::new(
+                "Unsaved changes",
+                "The config editor has changes that are not saved. Discard them?",
+                "Discard changes",
+            )
+        });
+        self.show_dialog(dialog, window, cx);
+    }
+
+    /// The settings target for the button and for `mod+,`: the workspace of the open session,
+    /// else the first workspace, else the global config of the first server.
+    fn default_settings_target(&self, cx: &gpui::App) -> Option<SettingsTarget> {
+        let snap = &self.model.read(cx).snapshot;
+        if let Some(key) = self.selected
+            && let Some(session) = snap.session(key)
+        {
+            return Some(SettingsTarget::Workspace(key.server, session.workspace_id));
+        }
+        snap.servers.iter().find_map(|s| {
+            s.workspaces
+                .first()
+                .map(|w| SettingsTarget::Workspace(s.id, w.id))
+                .or(Some(SettingsTarget::Global(s.id)))
+        })
+    }
+
+    /// Open the settings with the default target (the button and `mod+,`).
+    pub fn open_default_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            return;
+        }
+        if let Some(target) = self.default_settings_target(cx) {
+            self.open_settings(target, None, window, cx);
+        }
+    }
+
+    /// Close the settings and go back to the view that was open before (`Escape`). The
+    /// unsaved-text guard applies.
+    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_none() || self.modal.is_some() {
+            return;
+        }
+        let snap = &self.model.read(cx).snapshot;
+        let back = self
+            .back
+            .filter(|v| v.server().is_none_or(|s| snap.server(s).is_some()));
+        if let Some(view) = back {
+            self.navigate(view, window, cx);
+            return;
+        }
+        let unsaved = self
+            .settings
+            .as_ref()
+            .is_some_and(|(pane, _)| pane.read(cx).has_unsaved(cx));
+        if unsaved {
+            self.pending_close = true;
+            self.confirm_discard(window, cx);
+        } else {
+            self.settings = None;
+            self.back = None;
+            cx.notify();
+        }
     }
 
     fn go(&mut self, to: MainView, window: &mut Window, cx: &mut Context<Self>) {
@@ -261,6 +350,7 @@ impl PerryApp {
 
     fn open_draft_now(&mut self, project: Option<(ServerId, ProjectId)>, cx: &mut Context<Self>) {
         self.sidebar_open = false;
+        self.back = None;
         // Dropping the old panes closes their sessions.
         self.settings = None;
         self.pane = None;
@@ -284,6 +374,9 @@ impl PerryApp {
             }
             self.close_sidebar(cx);
             return;
+        }
+        if self.settings.is_none() {
+            self.back = self.main_view(cx);
         }
         // Dropping the old pane closes its session view.
         self.pane = None;
@@ -335,6 +428,7 @@ impl PerryApp {
             return;
         }
         self.settings = None;
+        self.back = None;
         self.draft = None;
         // Dropping the old pane closes its session.
         self.pane = None;
@@ -375,12 +469,19 @@ impl PerryApp {
     ) {
         self.modal = None;
         match event {
-            DialogEvent::Close => self.pending_nav = None,
+            DialogEvent::Close => {
+                self.pending_nav = None;
+                self.pending_close = false;
+            }
             DialogEvent::Confirmed => {
                 if let Some(nav) = self.pending_nav.take() {
                     // The user chose to discard the text. Close the pane at once.
                     self.settings = None;
                     self.go(nav, window, cx);
+                } else if self.pending_close {
+                    self.pending_close = false;
+                    self.settings = None;
+                    self.back = None;
                 }
             }
             DialogEvent::ServerAdded(id) => {
@@ -513,31 +614,211 @@ impl PerryApp {
     }
 }
 
+impl PerryApp {
+    /// The top bar: the session title, the project and the branch, and the panel toggle.
+    fn render_top_bar(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx).clone();
+        let in_settings = self.settings.is_some();
+        let view = self.main_view(cx);
+        let mut left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .overflow_hidden();
+        if in_settings {
+            left = left
+                .child(
+                    div()
+                        .id("settings-back")
+                        .flex_none()
+                        .h(px(28.))
+                        .px_2()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(t.secondary)
+                        .hover(|d| d.bg(t.hover))
+                        .child(icon("arrow-left"))
+                        .child("Back")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
+                        ),
+                )
+                .child(div().font_weight(FontWeight::MEDIUM).child("Settings"));
+        } else {
+            if narrow {
+                left = left.child(
+                    div()
+                        .id("sidebar-toggle")
+                        .flex_none()
+                        .size(px(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(t.secondary)
+                        .hover(|d| d.bg(t.hover))
+                        .child(icon("panel-left"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sidebar_open = !this.sidebar_open;
+                            cx.notify();
+                        })),
+                );
+            }
+            match view {
+                Some(MainView::Session(key)) => {
+                    let snap = &self.model.read(cx).snapshot;
+                    let session = snap.session(key);
+                    let title = session.map_or_else(|| "Session".to_owned(), session_title);
+                    let project = snap.locate(key).map(|(_, p)| p.name.clone());
+                    let branch = session
+                        .and_then(|s| s.worktree.as_ref())
+                        .map(|w| w.branch.clone());
+                    left = left.child(
+                        div()
+                            .flex_none()
+                            .max_w(px(360.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    );
+                    if let Some(project) = project {
+                        left = left.child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(12.))
+                                .text_color(t.muted)
+                                .child(format!("· {project}")),
+                        );
+                    }
+                    if let Some(branch) = branch {
+                        left = left.child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .text_size(px(12.))
+                                .text_color(t.muted)
+                                .child(icon("git-branch").size(px(12.)))
+                                .child(branch),
+                        );
+                    }
+                }
+                Some(MainView::Draft(_)) => {
+                    left = left.child(div().font_weight(FontWeight::MEDIUM).child("New session"));
+                }
+                _ => {
+                    left = left.child(div().font_weight(FontWeight::MEDIUM).child("Perry"));
+                }
+            }
+        }
+        let open = self.panel().is_open();
+        let toggle = self.panel_session(cx).is_some();
+        div()
+            .id("top-bar")
+            .flex_none()
+            .h(px(TOP_BAR_HEIGHT))
+            .px_4()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(t.border)
+            .bg(t.bg)
+            .child(left)
+            .when(toggle, |d| {
+                d.child(
+                    div()
+                        .id("panel-toggle")
+                        .flex_none()
+                        .size(px(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(if open { t.text } else { t.secondary })
+                        .when(open, |d| d.bg(t.active))
+                        .hover(|d| d.bg(t.hover))
+                        .child(icon("panel-right"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx))),
+                )
+            })
+            .into_any_element()
+    }
+}
+
 impl Render for PerryApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
         let viewport = window.viewport_size().width;
-        let narrow = is_narrow(f32::from(viewport));
+        let window_width = f32::from(viewport);
+        self.viewport_width = window_width;
+        let narrow = is_narrow(window_width);
+        let in_settings = self.settings.is_some();
         let sidebar_width = px(SIDEBAR_WIDTH).min(viewport);
+        let layout = PanelLayout::for_window(window_width);
         let notice = self.notice.as_ref().map(|n| match n {
             Notice::Info(s) => (s.clone(), t.muted),
             Notice::Error(s) => (s.clone(), t.error),
         });
-        let main = match (&self.settings, &self.pane) {
-            (Some((settings, _)), _) => settings.clone().into_any_element(),
-            (None, Some((pane, _))) => pane.clone().into_any_element(),
-            (None, None) => self.render_empty(cx),
+        let main = match (&self.settings, &self.pane, self.draft) {
+            (Some((settings, _)), _, _) => settings.clone().into_any_element(),
+            (None, _, Some(_)) => self.render_draft_placeholder(cx),
+            (None, Some((pane, _)), None) => pane.clone().into_any_element(),
+            (None, None, None) => self.render_empty(cx),
+        };
+        let panel = self.render_panel(window_width, layout, cx);
+        let (docked, sheet) = match layout {
+            PanelLayout::Docked => (panel, None),
+            _ => (None, panel),
         };
         div()
             .relative()
             .size_full()
             .flex()
             .flex_row()
+            .key_context(if in_settings {
+                "PerryApp Settings"
+            } else {
+                "PerryApp"
+            })
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| this.toggle_panel(cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_default_settings(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &CloseSettings, window, cx| this.close_settings(window, cx)),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
+                this.on_panel_drag(e, f32::from(window.viewport_size().width), cx)
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.end_panel_resize(cx)),
+            )
             .font_family(crate::theme::UI_FONT)
-            .text_size(px(14.))
+            .text_size(px(crate::theme::size::TEXT))
             .text_color(t.text)
             .bg(t.bg)
-            .when(!narrow, |d| {
+            .when(!narrow && !in_settings, |d| {
                 d.child(sidebar::render(self, px(SIDEBAR_WIDTH), cx))
             })
             .child(
@@ -547,33 +828,7 @@ impl Render for PerryApp {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .when(narrow, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .px_2()
-                                .py_1()
-                                .bg(t.panel)
-                                .border_b_1()
-                                .border_color(t.border)
-                                .child(button("sidebar-toggle", "Menu", Kind::Plain, cx).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.sidebar_open = !this.sidebar_open;
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(16.))
-                                        .child("Perry"),
-                                ),
-                        )
-                    })
+                    .child(self.render_top_bar(narrow, cx))
                     .when_some(notice, |d, (text, color)| {
                         d.child(
                             div()
@@ -584,7 +839,7 @@ impl Render for PerryApp {
                                 .justify_between()
                                 .px_4()
                                 .py_1()
-                                .bg(t.raised)
+                                .bg(t.card)
                                 .border_b_1()
                                 .border_color(t.border)
                                 .text_color(color)
@@ -602,9 +857,35 @@ impl Render for PerryApp {
                                 ),
                         )
                     })
-                    .child(main),
+                    .child(div().flex_1().min_h_0().flex().flex_col().child(main)),
             )
-            .when(narrow && self.sidebar_open, |d| {
+            .children(docked)
+            .when_some(sheet, |d, panel| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .when(layout == PanelLayout::Overlay, |d| {
+                            d.child(
+                                div()
+                                    .id("panel-scrim")
+                                    .flex_1()
+                                    .h_full()
+                                    .bg(t.scrim)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.set_panel_open(false, cx)
+                                        }),
+                                    ),
+                            )
+                        })
+                        .child(panel),
+                )
+            })
+            .when(narrow && self.sidebar_open && !in_settings, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -617,11 +898,25 @@ impl Render for PerryApp {
                                 .id("sidebar-scrim")
                                 .flex_1()
                                 .h_full()
-                                .bg(gpui::hsla(0., 0., 0., 0.3))
+                                .bg(t.scrim)
                                 .on_click(cx.listener(|this, _, _, cx| this.close_sidebar(cx))),
                         ),
                 )
             })
             .children(self.modal.as_ref().map(|m| m.view.clone()))
+    }
+}
+
+impl PerryApp {
+    fn render_draft_placeholder(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(theme(cx).muted)
+            .child("The new session view comes with WI-034.")
+            .into_any_element()
     }
 }

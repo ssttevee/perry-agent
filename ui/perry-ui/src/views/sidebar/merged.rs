@@ -37,7 +37,7 @@ impl PerryApp {
                     .cursor_pointer()
                     .flex()
                     .flex_col()
-                    .when(selected, |d| d.bg(t.accent_bg))
+                    .when(selected, |d| d.bg(t.active))
                     .hover(|d| d.bg(t.hover))
                     .child(
                         div()

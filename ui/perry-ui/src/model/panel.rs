@@ -7,8 +7,77 @@
 //! The views of the panel are in `views/panel/`. Each [`PanelTab`] kind has one render entry in
 //! its own file there.
 
+use crate::model::local_settings::SettingKey;
 use perry_client_core::SessionKey;
 use std::collections::HashMap;
+
+/// The width of the panel when the user has not changed it.
+pub const DEFAULT_WIDTH: f32 = 540.;
+/// The smallest width of the docked panel.
+pub const MIN_WIDTH: f32 = 360.;
+/// The largest width of the docked panel, as a part of the window width.
+pub const MAX_WIDTH_FRACTION: f32 = 0.7;
+/// Below this window width the panel is a sheet over the main column.
+pub const OVERLAY_BELOW: f32 = 980.;
+/// Below this window width the panel is a full-screen sheet.
+pub const FULL_SCREEN_BELOW: f32 = 700.;
+
+/// The local setting for the width of the panel in logical pixels.
+pub struct PanelWidthSetting;
+
+impl SettingKey for PanelWidthSetting {
+    type Value = f32;
+    const KEY: &'static str = "panel.width";
+    fn default_value() -> f32 {
+        DEFAULT_WIDTH
+    }
+}
+
+/// The local setting for the "panel is open" flag.
+pub struct PanelOpenSetting;
+
+impl SettingKey for PanelOpenSetting {
+    type Value = bool;
+    const KEY: &'static str = "panel.open";
+    fn default_value() -> bool {
+        false
+    }
+}
+
+/// How the panel shows in a window of a given width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelLayout {
+    /// A column next to the main column.
+    Docked,
+    /// A sheet over the right part of the main column.
+    Overlay,
+    /// A sheet over the whole window, with a close button.
+    FullScreen,
+}
+
+impl PanelLayout {
+    pub fn for_window(width: f32) -> Self {
+        if width < FULL_SCREEN_BELOW {
+            PanelLayout::FullScreen
+        } else if width < OVERLAY_BELOW {
+            PanelLayout::Overlay
+        } else {
+            PanelLayout::Docked
+        }
+    }
+}
+
+/// Limit a panel width to 360 px up to 70 % of the window. A width that is not a finite number
+/// gives the default. In a window so narrow that 70 % is less than 360 px, the minimum wins.
+pub fn clamp_width(width: f32, window_width: f32) -> f32 {
+    let width = if width.is_finite() {
+        width
+    } else {
+        DEFAULT_WIDTH
+    };
+    let max = (window_width * MAX_WIDTH_FRACTION).max(MIN_WIDTH);
+    width.clamp(MIN_WIDTH, max)
+}
 
 /// One tab of the right panel.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -118,6 +187,34 @@ impl PanelModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_width_stays_between_360_px_and_70_percent() {
+        assert_eq!(clamp_width(540., 1280.), 540.);
+        assert_eq!(clamp_width(100., 1280.), 360.);
+        assert_eq!(clamp_width(2000., 1280.), 896.);
+        // 70 % of 1000 px is 700 px.
+        assert_eq!(clamp_width(800., 1000.), 700.);
+        // The minimum wins when the window is narrow.
+        assert_eq!(clamp_width(540., 400.), 360.);
+    }
+
+    #[test]
+    fn a_bad_stored_width_gives_the_default() {
+        assert_eq!(clamp_width(f32::NAN, 1280.), DEFAULT_WIDTH);
+        assert_eq!(clamp_width(f32::INFINITY, 1280.), DEFAULT_WIDTH);
+        assert_eq!(clamp_width(f32::NEG_INFINITY, 1280.), DEFAULT_WIDTH);
+        assert_eq!(clamp_width(-5., 1280.), 360.);
+    }
+
+    #[test]
+    fn the_layout_follows_the_window_width() {
+        assert_eq!(PanelLayout::for_window(1280.), PanelLayout::Docked);
+        assert_eq!(PanelLayout::for_window(980.), PanelLayout::Docked);
+        assert_eq!(PanelLayout::for_window(979.9), PanelLayout::Overlay);
+        assert_eq!(PanelLayout::for_window(700.), PanelLayout::Overlay);
+        assert_eq!(PanelLayout::for_window(699.9), PanelLayout::FullScreen);
+    }
     use crate::model::testutil::id;
     use perry_client_core::ServerId;
 
