@@ -895,6 +895,32 @@ impl RunnerClient {
         }
     }
 
+    /// Read the JSON Schema files of the pi package in the runner (WI-057).
+    ///
+    /// Returns the pi version, the settings schema and the models schema (when it exists).
+    pub async fn pi_schemas(&self) -> Result<perry_protocol::runner::PiSchemas, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::PiSchemas { id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::PiSchemasResult {
+                pi_version,
+                settings,
+                models,
+                ..
+            } => Ok(perry_protocol::runner::PiSchemas {
+                pi_version,
+                settings,
+                models,
+            }),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// Write layer files and build the agent dir again.
     pub async fn write_layers(&self, files: Vec<LayerFile>) -> Result<(), ClientError> {
         let r = self
@@ -1455,6 +1481,7 @@ impl Conn<'_> {
             | RunnerToServer::RpcResult { id, .. }
             | RunnerToServer::GitResult { id, .. }
             | RunnerToServer::ModelsResult { id, .. }
+            | RunnerToServer::PiSchemasResult { id, .. }
             | RunnerToServer::FsResult { id, .. } => {
                 // Rebuild the message for the waiting caller.
                 let msg = serde_json::from_str::<RunnerToServer>(text).expect("parsed above");

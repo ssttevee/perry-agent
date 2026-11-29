@@ -392,6 +392,17 @@ impl Core {
                     core.reply(id, result).await;
                 });
             }
+            ServerToRunner::PiSchemas { id } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let pi_bin = core.state.config.pi_bin.clone();
+                    let result =
+                        tokio::task::spawn_blocking(move || super::pi_schemas::read(id, &pi_bin))
+                            .await
+                            .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())));
+                    core.reply(id, result).await;
+                });
+            }
             ServerToRunner::TerminalOpen {
                 id,
                 terminal_id,

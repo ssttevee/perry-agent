@@ -19,6 +19,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// The JSON Schema files of the pi package in a runner (the content of `pi_schemas_result`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PiSchemas {
+    pub pi_version: String,
+    pub settings: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Value>,
+}
+
 /// Message from server to runner.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
