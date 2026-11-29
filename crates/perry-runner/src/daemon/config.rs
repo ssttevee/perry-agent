@@ -93,7 +93,7 @@ impl DaemonConfig {
     /// | `PERRY_IDLE_TIMEOUT_SECS` | `1800` | Idle stop of a pi process. |
     /// | `PERRY_HARD_IDLE_TIMEOUT_SECS` | `7200` | Stop after no event at all. `0` turns it off. |
     /// | `PERRY_BUFFER_CAPACITY` | `10000` | Events kept for each session. |
-    /// | `PERRY_DELEGATE_EXTENSION` | `/opt/perry/pi/delegate/index.ts` if it exists | The delegate extension. An empty value turns it off. |
+    /// | `PERRY_DELEGATE_EXTENSION` | `/opt/perry/pi/perry/index.ts` if it exists | The delegate extension. An empty value turns it off. |
     pub fn from_env() -> Result<Self, ConfigError> {
         let get = |name: &'static str| std::env::var(name).ok().filter(|v| !v.is_empty());
         let token = get("PERRY_RUNNER_TOKEN").ok_or(ConfigError::Missing("PERRY_RUNNER_TOKEN"))?;

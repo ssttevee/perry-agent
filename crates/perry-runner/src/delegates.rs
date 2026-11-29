@@ -36,7 +36,7 @@ use crate::pi::PiBackend;
 use crate::supervisor::{SESSION_STOPPED_EVENT, SessionSupervisor};
 
 /// Where the runner image installs the extension.
-pub const DEFAULT_EXTENSION: &str = "/opt/perry/pi/delegate/index.ts";
+pub const DEFAULT_EXTENSION: &str = "/opt/perry/pi/perry/index.ts";
 
 /// The longest result text. The runner cuts the last assistant text at this size.
 pub const MAX_TEXT_BYTES: usize = 50 * 1024;
