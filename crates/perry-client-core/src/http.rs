@@ -171,6 +171,12 @@ impl Api {
         .await
     }
 
+    /// The delegate sessions of a session (`GET /sessions/{s}/delegates`), oldest first.
+    pub async fn delegates(&self, session: SessionId) -> Result<Vec<Session>> {
+        let path = format!("/sessions/{session}/delegates");
+        Ok(self.get::<List<Session>>(&path).await?.items)
+    }
+
     pub async fn create_session(
         &self,
         project: ProjectId,

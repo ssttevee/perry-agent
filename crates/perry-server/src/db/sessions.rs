@@ -3,8 +3,12 @@
 use sqlx::QueryBuilder;
 
 use super::enums::PromptKind;
+use super::enums::SessionTrigger;
 use super::error::{DbError, Result};
-use super::models::{NewSession, Session, SessionFilter, SessionPrompt, UpdateSession};
+use super::models::{
+    DelegateFilter, NewDelegateSession, NewSession, Session, SessionFilter, SessionPrompt,
+    UpdateSession,
+};
 use super::{Db, new_id, now};
 
 impl Db {
@@ -97,6 +101,68 @@ impl Db {
         )
     }
 
+    /// Create a delegate session of a parent, or find the one that has the same
+    /// `delegate_key`. Returns the row and `true` when the row is new.
+    ///
+    /// The parent must exist, must not be archived and must not be a delegate. A key that
+    /// exists already returns its row, also when the parent is archived now.
+    pub async fn create_delegate_session(
+        &self,
+        new: NewDelegateSession,
+    ) -> Result<(Session, bool)> {
+        let mut tx = self.pool.begin().await?;
+        let existing: Option<Session> =
+            sqlx::query_as("SELECT * FROM sessions WHERE delegate_key = ?")
+                .bind(&new.delegate_key)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if let Some(row) = existing {
+            if row.parent_session_id.as_deref() != Some(new.parent_session_id.as_str()) {
+                return Err(DbError::Conflict(
+                    "the delegate key belongs to another parent".into(),
+                ));
+            }
+            return Ok((row, false));
+        }
+        let parent: Session = sqlx::query_as("SELECT * FROM sessions WHERE id = ?")
+            .bind(&new.parent_session_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(DbError::NotFound)?;
+        if parent.archived_at.is_some() {
+            return Err(DbError::Conflict("the parent session is archived".into()));
+        }
+        if parent.parent_session_id.is_some() || parent.trigger == SessionTrigger::Delegate {
+            return Err(DbError::Conflict(
+                "a delegate cannot start delegates".into(),
+            ));
+        }
+        let now = now();
+        let session = sqlx::query_as(
+            "INSERT INTO sessions (id, workspace_id, project_id, title, cwd, worktree_id, model,
+                                   trigger, created_by, created_at, last_activity_at,
+                                   parent_session_id, delegate_key)
+             VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        )
+        .bind(new_id())
+        .bind(&parent.workspace_id)
+        .bind(&parent.project_id)
+        .bind(&new.title)
+        .bind(&parent.cwd)
+        // No model in the request: the delegate uses the model of its parent.
+        .bind(new.model.as_ref().or(parent.model.as_ref()))
+        .bind(SessionTrigger::Delegate)
+        .bind(&parent.created_by)
+        .bind(&now)
+        .bind(&now)
+        .bind(&parent.id)
+        .bind(&new.delegate_key)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok((session, true))
+    }
+
     /// Get a session by ID. Archived sessions are included.
     pub async fn get_session(&self, id: &str) -> Result<Option<Session>> {
         Ok(sqlx::query_as("SELECT * FROM sessions WHERE id = ?")
@@ -134,6 +200,16 @@ impl Db {
         }
         if let Some(v) = filter.trigger {
             q.push(" AND trigger = ").push_bind(v);
+        }
+        match &filter.delegates {
+            DelegateFilter::Include => {}
+            DelegateFilter::Exclude => {
+                q.push(" AND parent_session_id IS NULL");
+            }
+            DelegateFilter::Of(parent) => {
+                q.push(" AND parent_session_id = ")
+                    .push_bind(parent.clone());
+            }
         }
         if filter.archived == Some(true) {
             q.push(" AND archived_at IS NOT NULL");

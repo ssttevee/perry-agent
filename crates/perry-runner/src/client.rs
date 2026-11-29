@@ -31,7 +31,8 @@ use futures_util::{SinkExt, StreamExt};
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
 use perry_protocol::runner::{
-    FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerSecrets, RunnerToServer, ServerToRunner,
+    FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerRequest, RunnerResponse, RunnerSecrets,
+    RunnerToServer, ServerToRunner,
 };
 use perry_protocol::{
     RUNNER_PROTOCOL_VERSION, RequestId, SessionId, SessionStatus, TerminalExitReason, TerminalId,
@@ -167,6 +168,9 @@ pub enum ClientEvent {
     SessionUnknown { session_id: SessionId },
     /// An error that no request caused (for example a rejected `hello`).
     Error { code: String, message: String },
+    /// A request of the runner. Answer it with [`RunnerClient::respond`], from another task:
+    /// the reader of the event channel must not wait for the answer.
+    Request { rid: String, body: RunnerRequest },
     /// Live output of a terminal. `offset` is the byte offset of the first byte. A client
     /// that watches terminals uses the offsets to find lost output.
     TerminalOutput {
@@ -198,6 +202,8 @@ pub struct StartSession {
     pub pi_session_file: Option<String>,
     pub model: Option<String>,
     pub env: BTreeMap<String, String>,
+    /// The session is a delegate (the pi process has no `delegate` tool).
+    pub delegate: bool,
 }
 
 /// The answer to `start_session`: the data for the `sessions` index.
@@ -283,8 +289,8 @@ enum Cmd {
         msg: ServerToRunner,
         reply: ReplayReply,
     },
-    /// A message without a response (`terminal_input`, `terminal_resize`). It is dropped when
-    /// the connection is down.
+    /// A message without a response (`terminal_input`, `terminal_resize`, or the answer to a
+    /// runner request). It is dropped when the connection is down.
     Send(ServerToRunner),
     Forget(RequestId),
     Shutdown,
@@ -464,6 +470,7 @@ impl RunnerClient {
             pi_session_file,
             model,
             env,
+            delegate,
             ..
         } = params;
         let resp = self
@@ -475,6 +482,7 @@ impl RunnerClient {
                     pi_session_file,
                     model,
                     env,
+                    delegate,
                 },
                 self.config.request_timeout,
                 None,
@@ -825,6 +833,17 @@ impl RunnerClient {
         expect_ack(r)
     }
 
+    /// Answer a runner request ([`ClientEvent::Request`]). The answer goes out on the
+    /// connection that is up now. When the connection is down, the runner has already failed
+    /// the request with `disconnected`, so the answer is dropped.
+    pub fn respond(&self, rid: impl Into<String>, result: RunnerResponse) {
+        let msg = ServerToRunner::Response {
+            rid: rid.into(),
+            result,
+        };
+        let _ = self.cmds.send(Cmd::Send(msg));
+    }
+
     /// Check the connection.
     pub async fn ping(&self) -> Result<(), ClientError> {
         let r = self
@@ -963,7 +982,7 @@ async fn actor(
                         Some(Cmd::Replay { reply, .. }) => {
                             let _ = reply.send(Err(ClientError::NotConnected));
                         }
-                        Some(Cmd::Send(_)) | Some(Cmd::Forget(_)) => {}
+                        Some(Cmd::Send(_) | Cmd::Forget(_)) => {}
                     },
                 }
             }
@@ -1012,7 +1031,7 @@ async fn actor(
                     Some(Cmd::Replay { reply, .. }) => {
                         let _ = reply.send(Err(ClientError::NotConnected));
                     }
-                    Some(Cmd::Send(_)) | Some(Cmd::Forget(_)) => {}
+                    Some(Cmd::Send(_) | Cmd::Forget(_)) => {}
                 },
             }
         }
@@ -1062,15 +1081,19 @@ impl Conn<'_> {
     /// Deliver a control event. It waits in the backlog when the channel is full.
     fn emit_control(&mut self, event: ClientEvent) {
         if self.backlog.len() >= BACKLOG_LIMIT {
-            // Drop the oldest state change. It is replaced by a newer one.
-            if let Some(i) = self
-                .backlog
-                .iter()
-                .position(|e| matches!(e, ClientEvent::SessionState { .. }))
-            {
+            // Drop the oldest event that can be lost. A state change is replaced by a newer
+            // one. A client finds lost terminal output with the offsets. A runner request
+            // must stay: the runner waits for its answer. Drop it last.
+            let lost = [
+                |e: &ClientEvent| matches!(e, ClientEvent::SessionState { .. }),
+                |e: &ClientEvent| matches!(e, ClientEvent::TerminalOutput { .. }),
+                |e: &ClientEvent| !matches!(e, ClientEvent::Request { .. }),
+                |_: &ClientEvent| true,
+            ]
+            .iter()
+            .find_map(|keep| self.backlog.iter().position(keep));
+            if let Some(i) = lost {
                 self.backlog.remove(i);
-            } else {
-                self.backlog.pop_front();
             }
         }
         self.backlog.push_back(event);
@@ -1206,6 +1229,9 @@ impl Conn<'_> {
                     session_id,
                     request,
                 });
+            }
+            RunnerToServer::Request { rid, body } => {
+                self.emit_control(ClientEvent::Request { rid, body });
             }
             RunnerToServer::ResyncResult {
                 id,
@@ -1514,4 +1540,60 @@ async fn run_connection(
         t.resync = None;
     }
     exit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A full backlog drops terminal output before a runner request.
+    #[test]
+    fn a_full_backlog_keeps_runner_requests() {
+        let shared = Shared {
+            next_id: AtomicU64::new(1),
+            tracked: Mutex::new(HashMap::new()),
+            state: watch::channel(ConnectionState::Disconnected).0,
+            generation: AtomicU64::new(0),
+        };
+        // A channel with no room, so every control event goes to the backlog.
+        let (tx, _rx) = mpsc::channel(1);
+        tx.try_send(ClientEvent::TerminalExited {
+            terminal_id: TerminalId::new(),
+            code: None,
+            reason: TerminalExitReason::Closed,
+        })
+        .unwrap();
+        let mut conn = Conn {
+            shared: &shared,
+            events: &tx,
+            pending: HashMap::new(),
+            outbox: Vec::new(),
+            dirty: HashSet::new(),
+            backlog: VecDeque::new(),
+        };
+        let request = ClientEvent::Request {
+            rid: "r-1".to_owned(),
+            body: RunnerRequest::CreateDelegate {
+                delegate_key: "k".to_owned(),
+                parent_session_id: SessionId::new(),
+                task: "t".to_owned(),
+                title: None,
+                model: None,
+            },
+        };
+        conn.emit_control(request);
+        let terminal_id = TerminalId::new();
+        for offset in 0..(BACKLOG_LIMIT as u64 + 10) {
+            conn.emit_control(ClientEvent::TerminalOutput {
+                terminal_id,
+                offset,
+                data: vec![0],
+            });
+        }
+        assert_eq!(conn.backlog.len(), BACKLOG_LIMIT);
+        assert!(matches!(
+            conn.backlog.front(),
+            Some(ClientEvent::Request { .. })
+        ));
+    }
 }
