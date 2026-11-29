@@ -158,7 +158,7 @@ impl Fake {
             .route(
                 "/api/v1/version",
                 get(|| async {
-                    axum::Json(json!({"service": "perry", "version": "0.1.0", "protocol": 1}))
+                    axum::Json(json!({"service": "perry", "version": "0.1.0", "protocol": 2}))
                 }),
             )
             .route("/api/v1/workspaces", get(workspaces))

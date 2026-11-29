@@ -117,7 +117,7 @@ The server opens the WebSocket. The first message is `hello`. Each request has a
 Server to runner:
 
 ```json
-{"type": "hello", "token": "secret", "protocol": 1}
+{"type": "hello", "token": "secret", "protocol": 2}
 {"type": "start_session", "id": 1, "session_id": "…", "cwd": "/ws/projects/app", "pi_session_file": "/ws/sessions/a.jsonl", "model": "m", "env": {"KEY": "v"}}
 {"type": "stop_session", "id": 3, "session_id": "…"}
 {"type": "rpc", "id": 4, "session_id": "…", "command": {"type": "prompt", "message": "hi"}}
@@ -151,7 +151,7 @@ Server to runner:
 Runner to server:
 
 ```json
-{"type": "hello_ack", "runner_version": "0.1.0", "protocol": 1, "boot_id": "18c3f-1a2b"}
+{"type": "hello_ack", "runner_version": "0.1.0", "protocol": 2, "boot_id": "18c3f-1a2b"}
 {"type": "session_started", "id": 1, "session_id": "…", "pi_session_id": "pi-1", "pi_session_file": "/ws/sessions/a.jsonl", "epoch": "k3j9x", "last_seq": 0}
 {"type": "ack", "id": 3}
 {"type": "rpc_result", "id": 4, "session_id": "…", "response": {"type": "response", "success": true}, "epoch": "k3j9x", "last_seq": 9}
@@ -245,7 +245,7 @@ Rules:
 `GET /api/v1/version`:
 
 ```json
-{"service": "perry", "version": "0.1.0", "protocol": 1}
+{"service": "perry", "version": "0.1.0", "protocol": 2}
 ```
 
 `GET /api/v1/sessions/{s}/entries`:

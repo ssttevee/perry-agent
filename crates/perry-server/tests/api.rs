@@ -320,7 +320,7 @@ async fn version_is_public() {
     let (st, v) = h.call(None, Method::GET, "/version", None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v["service"], "perry");
-    assert_eq!(v["protocol"], 1);
+    assert_eq!(v["protocol"], perry_protocol::PROTOCOL_VERSION);
 }
 
 #[tokio::test]
