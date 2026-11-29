@@ -1081,15 +1081,19 @@ impl Conn<'_> {
     /// Deliver a control event. It waits in the backlog when the channel is full.
     fn emit_control(&mut self, event: ClientEvent) {
         if self.backlog.len() >= BACKLOG_LIMIT {
-            // Drop the oldest state change. It is replaced by a newer one.
-            if let Some(i) = self
-                .backlog
-                .iter()
-                .position(|e| matches!(e, ClientEvent::SessionState { .. }))
-            {
+            // Drop the oldest event that can be lost. A state change is replaced by a newer
+            // one. A client finds lost terminal output with the offsets. A runner request
+            // must stay: the runner waits for its answer. Drop it last.
+            let lost = [
+                |e: &ClientEvent| matches!(e, ClientEvent::SessionState { .. }),
+                |e: &ClientEvent| matches!(e, ClientEvent::TerminalOutput { .. }),
+                |e: &ClientEvent| !matches!(e, ClientEvent::Request { .. }),
+                |_: &ClientEvent| true,
+            ]
+            .iter()
+            .find_map(|keep| self.backlog.iter().position(keep));
+            if let Some(i) = lost {
                 self.backlog.remove(i);
-            } else {
-                self.backlog.pop_front();
             }
         }
         self.backlog.push_back(event);
@@ -1536,4 +1540,60 @@ async fn run_connection(
         t.resync = None;
     }
     exit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A full backlog drops terminal output before a runner request.
+    #[test]
+    fn a_full_backlog_keeps_runner_requests() {
+        let shared = Shared {
+            next_id: AtomicU64::new(1),
+            tracked: Mutex::new(HashMap::new()),
+            state: watch::channel(ConnectionState::Disconnected).0,
+            generation: AtomicU64::new(0),
+        };
+        // A channel with no room, so every control event goes to the backlog.
+        let (tx, _rx) = mpsc::channel(1);
+        tx.try_send(ClientEvent::TerminalExited {
+            terminal_id: TerminalId::new(),
+            code: None,
+            reason: TerminalExitReason::Closed,
+        })
+        .unwrap();
+        let mut conn = Conn {
+            shared: &shared,
+            events: &tx,
+            pending: HashMap::new(),
+            outbox: Vec::new(),
+            dirty: HashSet::new(),
+            backlog: VecDeque::new(),
+        };
+        let request = ClientEvent::Request {
+            rid: "r-1".to_owned(),
+            body: RunnerRequest::CreateDelegate {
+                delegate_key: "k".to_owned(),
+                parent_session_id: SessionId::new(),
+                task: "t".to_owned(),
+                title: None,
+                model: None,
+            },
+        };
+        conn.emit_control(request);
+        let terminal_id = TerminalId::new();
+        for offset in 0..(BACKLOG_LIMIT as u64 + 10) {
+            conn.emit_control(ClientEvent::TerminalOutput {
+                terminal_id,
+                offset,
+                data: vec![0],
+            });
+        }
+        assert_eq!(conn.backlog.len(), BACKLOG_LIMIT);
+        assert!(matches!(
+            conn.backlog.front(),
+            Some(ClientEvent::Request { .. })
+        ));
+    }
 }
