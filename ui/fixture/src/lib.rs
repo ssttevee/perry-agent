@@ -218,6 +218,18 @@ impl FixtureServer {
         self.shared.state.lock().unwrap().fail_create = Some(how);
     }
 
+    /// The IDs of the sessions that got an abort call.
+    pub fn aborted(&self) -> Vec<String> {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .aborted
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     /// The number of sessions in the fixture.
     pub fn session_count(&self) -> usize {
         self.shared.state.lock().unwrap().sessions.len()

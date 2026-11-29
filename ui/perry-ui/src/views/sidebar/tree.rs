@@ -89,7 +89,7 @@ impl PerryApp {
                             button(("newp", i), "+", Kind::Plain, cx).on_click(cx.listener(
                                 move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.open_new_session(Some((s, p)), window, cx);
+                                    this.open_draft(Some((s, p)), window, cx);
                                 },
                             )),
                         )

@@ -127,9 +127,7 @@ impl PerryApp {
                     )
                     .child(
                         button("new-session", "New session", Kind::Primary, cx).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_new_session(None, window, cx)
-                            }),
+                            cx.listener(|this, _, window, cx| this.open_draft(None, window, cx)),
                         ),
                     ),
             )
