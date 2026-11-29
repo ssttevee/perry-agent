@@ -927,3 +927,20 @@ async fn abort_model_rename_and_archive_reach_the_server() {
     assert!(store.rename_session(missing, "x").await.is_err());
     store.shutdown();
 }
+
+#[tokio::test]
+async fn rename_server_updates_the_store_and_the_cache() {
+    let a = fake_with_sessions(vec![]).await;
+    let (store, cache, _) = new_store();
+    let id = store.add_server("A", &a.url(), Some("ta")).await.unwrap();
+    store.rename_server(id, "Home").await.unwrap();
+    assert_eq!(store.servers()[0].config.name, "Home");
+    assert_eq!(cache.list_servers().unwrap()[0].name, "Home");
+    assert!(
+        store
+            .rename_server(perry_client_core::ServerId(99), "x")
+            .await
+            .is_err()
+    );
+    store.shutdown();
+}

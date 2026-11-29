@@ -27,3 +27,14 @@ Make the settings a full window view with a left navigation, in the T3 Code styl
 - `ui/` passes fmt, clippy and tests, and the wasm check.
 
 ## Log
+
+### Plan (codex/gpt-6.1-terra, high)
+
+- Target: add `SettingsTarget::App` (no server). `server()` gives `Option<ServerId>`. Extend `Section` with `AppGeneral`, `Servers`, `WorkspaceGeneral` and `GlobalConfig`. The groups follow the target, the workspace rights and `GET /me`. Do not call `/me` for `App`.
+- Pane: keep the lazy section entities. Add the narrow page state. All section changes go through the unsaved-text guard.
+- Shell bridge: `SettingsEvent` gets an add-server action. The Servers view owns sign in, rename and remove, and talks to the store and the host. The shell keeps the add-server dialog.
+- Workspace General: name and runner state from the snapshot; "Recreate runner" only when `/me` says admin.
+- Client core: `Cache::rename_server` (memory and SQLite), `ClientStore::rename_server`, `Api::recreate_workspace`, `ClientStore::recreate_runner`. Fixture route for recreate.
+- Layout helpers in `common.rs`: `section_card` and `settings_row`. Rows stack below 512 px. Narrow layout: nav list page, then a section page with "Back".
+- Order of commits: client-core calls, target and nav, new sections, restyle, tests, notes.
+- Risks: stale admin state in async calls, losing editor text on navigation or resize, conflicts with WI-032.
