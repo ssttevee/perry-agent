@@ -165,6 +165,7 @@ impl FixtureServer {
             session_json(11, 1, "Long session", "idle", "2026-03-02T10:00:00Z"),
             session_json(12, 2, "Write the guide", "idle", "2026-03-03T10:00:00Z"),
         ];
+        // The entries of session 10 have ids, so a side chat of it has a fork point.
         let mut first = Vec::new();
         push_entry(&mut first, user_entry("The build fails. Please look."));
         push_entry(&mut first, assistant_entry(REPLY));
@@ -726,7 +727,8 @@ async fn run_turn(sh: Arc<Shared>, sid: String, text: String) {
         json!({"type": "message_end",
         "message": {"role": "user", "content": text, "timestamp": clock()}}),
     );
-    merge::after_user_message(&sh, &sid);
+    // Real pi lists the custom messages of the run in `agent_end`.
+    let customs = merge::after_user_message(&sh, &sid);
     let wants_tool = text.contains("tool");
     let wants_ask = text.contains("ask");
     let wants_delegate = text.contains("delegate");
@@ -829,7 +831,7 @@ async fn run_turn(sh: Arc<Shared>, sid: String, text: String) {
             json!({"type": "message_end", "message": assistant_message(&reply)}),
         );
     }
-    emit(&sh, &sid, json!({"type": "agent_end", "messages": []}));
+    emit(&sh, &sid, json!({"type": "agent_end", "messages": customs}));
     marks::bump(&sh, &sid, marks::Activity::RunEnd);
     // Keep the transcript for a later open.
     {
