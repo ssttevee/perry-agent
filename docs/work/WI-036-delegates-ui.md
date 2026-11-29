@@ -46,6 +46,7 @@ Show delegates in the parent transcript and in right panel tabs. See `docs/desig
   - Medium, a closed pane could reopen its session through a late open task: fixed (see Done).
   - Medium, a later update without a session ID removed the link: fixed, with a test.
   - Medium, a deleted delegate stayed in the store: fixed in `load_delegates` for the loaded parent. A deletion while the client was offline shows only after that load.
+- Checks: `scripts/check-all.sh` and `ui/web/build-web.sh release` pass after the review fixes. The shell skips `load_delegates` in test builds (tokio wake breaks the GPUI test scheduler).
 - Not done or different:
   - The sidebar count shows only delegates that the client knows (events, the opened session, the "+" menu). After a restart a parent that was not opened shows no count. The list limit blocks a combined list, so a server count field is needed.
   - No test for the two-view session count (`SessionHold`) and no check in a real window.
