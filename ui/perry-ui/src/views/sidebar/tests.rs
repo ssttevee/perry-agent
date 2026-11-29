@@ -383,6 +383,41 @@ async fn the_shelves_are_collapsed_at_first_and_the_state_is_kept(cx: &mut TestA
     assert!(!cx.update(|_, cx| local_settings(cx).get::<WorkingShelfOpenSetting>()));
 }
 
+/// Click the element with the debug selector `selector`.
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("no element {selector}"));
+    cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+}
+
+#[gpui::test]
+async fn a_click_on_each_shelf_header_toggles_it_and_keeps_the_state(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    // Put one session on the Settled shelf, so that the shelf has a row to draw.
+    let k = key(&env, 0, 12);
+    env.app
+        .update_in(cx, |app, window, cx| app.set_settled(k, true, window, cx));
+    let st = env.store.clone();
+    wait_for(cx, "the settle", move |_| {
+        st.marks_of(k).is_some_and(|m| m.settled_rev.is_some())
+    });
+    draw(cx);
+    for (selector, index) in [("shelf-Working", 0usize), ("shelf-Settled", 1)] {
+        for expect_open in [true, false] {
+            click(cx, selector);
+            draw(cx);
+            let open = env.app.read_with(cx, |app, _| {
+                let (w, s) = app.test_shelves_open();
+                [w, s][index]
+            });
+            assert_eq!(open, expect_open, "{selector}");
+        }
+    }
+}
+
 #[gpui::test]
 async fn search_highlights_with_the_arrows_opens_with_enter_and_clears_with_escape(
     cx: &mut TestAppContext,
