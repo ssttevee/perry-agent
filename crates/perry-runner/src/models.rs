@@ -4,60 +4,21 @@
 //! that session. [`query`] starts a short, separate `pi --mode rpc --no-session` and stops it.
 //! [`ModelCache`] keeps the answer for a short time.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::path::Path;
 
 use perry_protocol::ModelInfo;
 use serde_json::{Value, json};
 
-use crate::backend::{AgentBackend, AgentSession, SessionConfig};
+use crate::backend::AgentSession;
 use crate::error::{Error, Result};
-use crate::pi::PiBackend;
-
-/// How long the runner keeps an answer.
-pub const CACHE_TTL: Duration = Duration::from_secs(60);
-/// How long one pi command can take in the short process.
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
-/// The grace time when the short process stops.
-const STOP_GRACE: Duration = Duration::from_secs(2);
+use crate::short_pi::{TtlCache, data_of, with_session};
 
 /// Ask a short pi process for the models and the thinking levels of each model.
 ///
 /// `pi_bin` is the pi program. `agent_dir` is the pi agent dir (the models and the keys).
 /// `cwd` is the working directory (a project can have its own `.pi` models).
 pub async fn query(pi_bin: &Path, agent_dir: &Path, cwd: &Path) -> Result<Vec<ModelInfo>> {
-    let backend = PiBackend::new(pi_bin).with_command_timeout(COMMAND_TIMEOUT);
-    let mut config = SessionConfig {
-        cwd: cwd.to_path_buf(),
-        no_session: true,
-        ..SessionConfig::default()
-    };
-    config.env.insert(
-        "PI_CODING_AGENT_DIR".to_owned(),
-        agent_dir.display().to_string(),
-    );
-    let (session, _events) = backend.start(&config).await?;
-    let result = collect(&session).await;
-    if let Err(e) = session.stop(STOP_GRACE).await {
-        tracing::warn!(error = %e, "error while stopping the model query process");
-    }
-    result
-}
-
-/// The `data` of a successful pi response, or the pi error text.
-fn data_of(response: &Value, command: &str) -> Result<Value> {
-    if response.get("success").and_then(Value::as_bool) == Some(true) {
-        return Ok(response.get("data").cloned().unwrap_or(Value::Null));
-    }
-    let text = response
-        .get("error")
-        .and_then(Value::as_str)
-        .unwrap_or("no error text");
-    Err(Error::InvalidCommand(format!(
-        "pi `{command}` failed: {text}"
-    )))
+    with_session(pi_bin, agent_dir, cwd, async |session| collect(session).await).await
 }
 
 async fn collect(session: &impl AgentSession) -> Result<Vec<ModelInfo>> {
@@ -130,36 +91,16 @@ async fn levels_of(session: &impl AgentSession, provider: &str, id: &str) -> Res
     })
 }
 
-#[derive(Default)]
-struct Inner {
-    /// Grows at each `clear`. A query that started before a `clear` does not store its answer.
-    generation: u64,
-    entries: HashMap<PathBuf, (Instant, Vec<ModelInfo>)>,
-}
-
 /// A cache of model lists for each `cwd`.
 #[derive(Default)]
 pub struct ModelCache {
-    inner: Mutex<Inner>,
-    /// One query at a time. A second caller waits and then finds the answer in the cache.
-    query_lock: tokio::sync::Mutex<()>,
+    cache: TtlCache<Vec<ModelInfo>>,
 }
 
 impl ModelCache {
     /// Drop all answers (the config changed).
     pub fn clear(&self) {
-        let mut inner = self.inner.lock().expect("model cache lock");
-        inner.generation += 1;
-        inner.entries.clear();
-    }
-
-    fn get(&self, cwd: &Path) -> Option<Vec<ModelInfo>> {
-        let inner = self.inner.lock().expect("model cache lock");
-        inner
-            .entries
-            .get(cwd)
-            .filter(|(at, _)| at.elapsed() < CACHE_TTL)
-            .map(|(_, models)| models.clone())
+        self.cache.clear();
     }
 
     /// The models for `cwd`: from the cache, or from a new query. Errors are not cached.
@@ -169,21 +110,8 @@ impl ModelCache {
         agent_dir: &Path,
         cwd: &Path,
     ) -> Result<Vec<ModelInfo>> {
-        if let Some(models) = self.get(cwd) {
-            return Ok(models);
-        }
-        let _turn = self.query_lock.lock().await;
-        if let Some(models) = self.get(cwd) {
-            return Ok(models);
-        }
-        let generation = self.inner.lock().expect("model cache lock").generation;
-        let models = query(pi_bin, agent_dir, cwd).await?;
-        let mut inner = self.inner.lock().expect("model cache lock");
-        if inner.generation == generation {
-            inner
-                .entries
-                .insert(cwd.to_path_buf(), (Instant::now(), models.clone()));
-        }
-        Ok(models)
+        self.cache
+            .get_or_query(cwd, async || query(pi_bin, agent_dir, cwd).await)
+            .await
     }
 }

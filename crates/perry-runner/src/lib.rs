@@ -21,6 +21,7 @@ pub mod delegates;
 pub mod error;
 pub mod models;
 pub mod pi;
+pub mod short_pi;
 pub mod supervisor;
 pub mod terminal;
 
