@@ -4,6 +4,7 @@ pub mod button;
 pub mod chevron;
 pub mod icon;
 pub mod input;
+pub mod schema_form;
 pub mod text;
 
 pub use button::{Kind, button};

@@ -613,7 +613,11 @@ mod tests {
     #[test]
     fn the_schema_maps_to_controls() {
         let fields = build_fields(&schema());
-        assert!(fields.iter().all(|f| f.top() != "$schema" && f.top() != "old"));
+        assert!(
+            fields
+                .iter()
+                .all(|f| f.top() != "$schema" && f.top() != "old")
+        );
         assert_eq!(by_key(&fields, "name").kind, FieldKind::Text);
         assert_eq!(
             by_key(&fields, "name").description.as_deref(),
@@ -710,7 +714,10 @@ mod tests {
             f.group = if f.top() == "retry" { "Net" } else { "Model" }.to_owned();
         }
         let g = grouped(&fields, "", &["Net", "Missing", "Model"]);
-        assert_eq!(g.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["Net", "Model"]);
+        assert_eq!(
+            g.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["Net", "Model"]
+        );
         let g = grouped(&fields, "retry", &["Net", "Model"]);
         assert_eq!(g.len(), 1);
     }
@@ -739,7 +746,12 @@ mod tests {
         );
         assert!(text.ends_with("}\n"));
         // Top-level keys are sorted. Indents are two spaces.
-        let keys: Vec<&str> = out.as_object().unwrap().keys().map(String::as_str).collect();
+        let keys: Vec<&str> = out
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         assert!(text.contains("\n  \"apiKey\""));
         assert_eq!(keys.len(), 4);
         assert!(text.find("apiKey").unwrap() < text.find("name").unwrap());
@@ -755,7 +767,10 @@ mod tests {
         // A key that was never set stays absent. A set after a reset brings it back.
         state.reset(&["nothing".into()]);
         state.set(&["retry".into(), "enabled".into()], json!(true));
-        assert_eq!(state.get(&["retry".into(), "enabled".into()]), Some(&json!(true)));
+        assert_eq!(
+            state.get(&["retry".into(), "enabled".into()]),
+            Some(&json!(true))
+        );
         state.discard();
         assert!(!state.is_dirty());
         assert_eq!(state.settings(), state.original());
@@ -806,8 +821,16 @@ mod tests {
         assert_eq!(parse_number("2.5", false, None, None), Ok(json!(2.5)));
         assert_eq!(parse_number("3.0", false, None, None), Ok(json!(3)));
         assert!(parse_number("2.5", true, None, None).is_err());
-        assert!(parse_number("-1", true, Some(0.), None).unwrap_err().contains("at least 0"));
-        assert!(parse_number("11", true, None, Some(10.)).unwrap_err().contains("at most 10"));
+        assert!(
+            parse_number("-1", true, Some(0.), None)
+                .unwrap_err()
+                .contains("at least 0")
+        );
+        assert!(
+            parse_number("11", true, None, Some(10.))
+                .unwrap_err()
+                .contains("at most 10")
+        );
         assert!(parse_number("abc", false, None, None).is_err());
         assert!(parse_number("NaN", false, None, None).is_err());
         assert!(parse_number("", false, None, None).is_err());
@@ -817,7 +840,11 @@ mod tests {
     fn lists_and_json_round_trip() {
         assert_eq!(parse_list(" a \n\n b\n"), [json!("a"), json!("b")]);
         assert_eq!(list_text(&json!(["a", "b"])), "a\nb");
-        assert!(parse_json("{").unwrap_err().starts_with("This is not valid JSON"));
+        assert!(
+            parse_json("{")
+                .unwrap_err()
+                .starts_with("This is not valid JSON")
+        );
         assert_eq!(parse_json("[1]"), Ok(json!([1])));
     }
 

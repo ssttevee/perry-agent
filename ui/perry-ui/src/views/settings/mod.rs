@@ -18,6 +18,7 @@
 pub mod common;
 pub mod config;
 pub mod members;
+pub mod pi_settings;
 pub mod projects;
 pub mod schedules;
 pub mod secrets;
@@ -42,6 +43,7 @@ use members::MembersView;
 use perry_client_core::{ConfigTarget, ServerId, SessionKey};
 use perry_protocol::rest::UpdateWorkspaceRequest;
 use perry_protocol::{Role, Workspace, WorkspaceId};
+use pi_settings::{PiScope, PiSettingsView};
 use projects::ProjectsView;
 use schedules::SchedulesView;
 use secrets::SecretsView;
@@ -90,10 +92,14 @@ pub enum Section {
     Members,
     Projects,
     Schedules,
-    // WI-058 adds `PiSettings` and WI-059 adds `Extensions` here, between `Schedules` and
-    // `Config`. They also go to the lists in `nav_groups` (workspace group and Instance group).
+    /// Workspace > Pi settings: the form of the workspace layer (WI-058).
+    PiSettings,
+    // WI-059 adds `Extensions` here, between `PiSettings` and `Config`. It also goes to the
+    // lists in `nav_groups` (workspace group and Instance group).
     Config,
     Secrets,
+    /// Instance > Pi settings: the form of the global layer (instance admins).
+    GlobalPiSettings,
     /// Instance > Config files, the global layer (instance admins).
     GlobalConfig,
 }
@@ -106,6 +112,7 @@ impl Section {
             Section::Members => "Members",
             Section::Projects => "Projects",
             Section::Schedules => "Schedules",
+            Section::PiSettings | Section::GlobalPiSettings => "Pi settings",
             Section::Config => "Config files",
             Section::Secrets => "Secrets",
             Section::GlobalConfig => "Config files",
@@ -143,6 +150,9 @@ pub struct SettingsPane {
     config: Option<Entity<ConfigView>>,
     /// The global config layer.
     global: Option<Entity<ConfigView>>,
+    /// The pi settings form of the workspace layer and of the global layer.
+    pi: Option<Entity<PiSettingsView>>,
+    global_pi: Option<Entity<PiSettingsView>>,
     secrets: Option<Entity<SecretsView>>,
     flash: Option<Flash>,
     /// The workspace switcher popover in the navigation.
@@ -190,6 +200,8 @@ impl SettingsPane {
             schedules: None,
             config: None,
             global: None,
+            pi: None,
+            global_pi: None,
             secrets: None,
             flash: None,
             switcher_open: false,
@@ -312,6 +324,10 @@ impl SettingsPane {
             .into_iter()
             .flatten()
             .any(|c| c.read(cx).is_dirty(cx))
+            || [&self.pi, &self.global_pi]
+                .into_iter()
+                .flatten()
+                .any(|c| c.read(cx).is_dirty(cx))
     }
 
     /// The navigation, in this order: the workspace of the target, the instance group for an
@@ -325,9 +341,13 @@ impl SettingsPane {
                 Section::Members,
                 Section::Projects,
                 Section::Schedules,
-                // WI-058: Section::PiSettings. WI-059: Section::Extensions.
-                Section::Config,
             ];
+            // The page needs the right to change the config files.
+            if self.caps(cx).manage_content {
+                items.push(Section::PiSettings);
+            }
+            // WI-059: Section::Extensions goes here.
+            items.push(Section::Config);
             if self.caps(cx).manage_secrets {
                 items.push(Section::Secrets);
             }
@@ -352,8 +372,8 @@ impl SettingsPane {
                 .map_or_else(String::new, |s| s.name.clone());
             groups.push(NavGroup {
                 title: format!("Instance · {name}"),
-                // WI-058: Section::PiSettings. WI-059: Section::Extensions.
-                items: vec![Section::GlobalConfig],
+                // WI-059: Section::Extensions goes after Section::GlobalPiSettings.
+                items: vec![Section::GlobalPiSettings, Section::GlobalConfig],
             });
         }
         groups.push(NavGroup {
@@ -378,11 +398,12 @@ impl SettingsPane {
         if section.is_app() {
             return true;
         }
-        if section == Section::GlobalConfig {
+        if matches!(section, Section::GlobalConfig | Section::GlobalPiSettings) {
             return self.target.server().is_some() && self.is_admin != Some(false);
         }
         self.workspace(cx).is_some()
             && (section != Section::Secrets || self.caps(cx).manage_secrets)
+            && (section != Section::PiSettings || self.caps(cx).manage_content)
     }
 
     /// The server or the workspace of the target is gone (the user removed the server): fall
@@ -409,6 +430,8 @@ impl SettingsPane {
         self.schedules = None;
         self.config = None;
         self.global = None;
+        self.pi = None;
+        self.global_pi = None;
         self.secrets = None;
         self.child_subs.clear();
         self.renaming = None;
@@ -426,7 +449,10 @@ impl SettingsPane {
         // workspace. Show the servers instead.
         if matches!(self.target, SettingsTarget::Global(_))
             && self.is_admin == Some(false)
-            && self.section == Section::GlobalConfig
+            && matches!(
+                self.section,
+                Section::GlobalConfig | Section::GlobalPiSettings
+            )
         {
             self.section = Section::Servers;
         }
@@ -454,11 +480,21 @@ impl SettingsPane {
             let admin = self.is_admin == Some(true);
             v.update(cx, |v, cx| v.set_can_write(admin, cx));
         }
+        if let Some(v) = &self.pi {
+            v.update(cx, |v, cx| v.set_can_write(write, cx));
+        }
+        if let Some(v) = &self.global_pi {
+            let admin = self.is_admin == Some(true);
+            v.update(cx, |v, cx| v.set_can_write(admin, cx));
+        }
         if let Some(v) = &self.secrets {
             v.update(cx, |v, cx| v.set_caps(caps, window, cx));
         }
         // The secrets page goes away when the role loses the right.
         if self.section == Section::Secrets && !caps.manage_secrets {
+            self.section = Section::WorkspaceGeneral;
+        }
+        if self.section == Section::PiSettings && !caps.manage_content {
             self.section = Section::WorkspaceGeneral;
         }
     }
@@ -517,7 +553,11 @@ impl SettingsPane {
     /// sections stay. The global layer stays on the same server only.
     pub fn section_after_pick(&self, server: ServerId) -> Option<Section> {
         match self.section {
-            Section::GlobalConfig if self.target.server() != Some(server) => None,
+            Section::GlobalConfig | Section::GlobalPiSettings
+                if self.target.server() != Some(server) =>
+            {
+                None
+            }
             section => Some(section),
         }
     }
@@ -739,6 +779,27 @@ impl SettingsPane {
                     .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
                 self.config = Some(view);
             }
+            (Section::PiSettings, Some(ctx), Some(ws))
+                if self.pi.is_none() && caps.manage_content =>
+            {
+                let write = caps.manage_content;
+                let view = cx
+                    .new(|cx| PiSettingsView::new(ctx, PiScope::Workspace(ws), write, window, cx));
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.pi = Some(view);
+            }
+            (Section::GlobalPiSettings, Some(ctx), _)
+                if self.global_pi.is_none() && self.is_admin == Some(true) =>
+            {
+                let schema_workspace = ws.or_else(|| self.first_workspace(ctx.server, cx));
+                let view = cx.new(|cx| {
+                    PiSettingsView::new(ctx, PiScope::Global { schema_workspace }, true, window, cx)
+                });
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.global_pi = Some(view);
+            }
             (Section::Secrets, Some(ctx), Some(ws))
                 if self.secrets.is_none() && caps.manage_secrets =>
             {
@@ -828,7 +889,10 @@ impl SettingsPane {
     fn page_title(&self, cx: &gpui::App) -> String {
         let group = if self.section.is_app() {
             "App".to_owned()
-        } else if self.section == Section::GlobalConfig {
+        } else if matches!(
+            self.section,
+            Section::GlobalConfig | Section::GlobalPiSettings
+        ) {
             "Instance".to_owned()
         } else {
             self.workspace(cx)
@@ -1234,6 +1298,12 @@ impl SettingsPane {
                 .servers
                 .clone()
                 .map_or_else(|| loading(cx), IntoElement::into_any_element),
+            Section::GlobalPiSettings => match (self.is_admin, &self.global_pi) {
+                (Some(true), Some(view)) => view.clone().into_any_element(),
+                (Some(_), _) => muted("Only instance admins can change the Instance settings.", cx)
+                    .into_any_element(),
+                (None, _) => loading(cx),
+            },
             Section::GlobalConfig => match (self.is_admin, &self.global) {
                 (Some(true), Some(view)) => view.clone().into_any_element(),
                 (Some(_), _) => muted(
@@ -1254,6 +1324,7 @@ impl SettingsPane {
                     Section::Members => self.members.clone().map(IntoElement::into_any_element),
                     Section::Projects => self.projects.clone().map(IntoElement::into_any_element),
                     Section::Schedules => self.schedules.clone().map(IntoElement::into_any_element),
+                    Section::PiSettings => self.pi.clone().map(IntoElement::into_any_element),
                     Section::Config => self.config.clone().map(IntoElement::into_any_element),
                     Section::Secrets => self.secrets.clone().map(IntoElement::into_any_element),
                     _ => None,
@@ -1331,6 +1402,8 @@ impl Render for SettingsPane {
 }
 
 #[cfg(test)]
+mod pi_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -1349,6 +1422,12 @@ impl SettingsPane {
     }
     pub(crate) fn test_config(&self) -> Option<Entity<ConfigView>> {
         self.config.clone()
+    }
+    pub(crate) fn test_pi(&self) -> Option<Entity<PiSettingsView>> {
+        self.pi.clone()
+    }
+    pub(crate) fn test_global_pi(&self) -> Option<Entity<PiSettingsView>> {
+        self.global_pi.clone()
     }
     pub(crate) fn test_global(&self) -> Option<Entity<ConfigView>> {
         self.global.clone()
