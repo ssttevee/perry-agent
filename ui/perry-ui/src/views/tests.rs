@@ -434,6 +434,8 @@ async fn the_theme_choice_changes_the_tokens_and_is_stored(cx: &mut TestAppConte
 
 #[gpui::test]
 async fn the_panel_opens_closes_and_keeps_tabs_for_each_session(cx: &mut TestAppContext) {
+    // The Files tab asks the (offline) server for the changes, so a tokio thread wakes a task.
+    cx.executor().allow_parking();
     let runtime = test_runtime();
     let _enter = runtime.enter();
     let (store, key) = cached_store();

@@ -52,6 +52,21 @@ impl FilesPanel {
         }
     }
 
+    /// The error of a reload that failed while the tab still shows the older data.
+    fn stale_error(
+        &mut self,
+        key: SessionKey,
+        path: &str,
+        mode: FileMode,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let tab = self.tab(key, path, cx)?;
+        match mode {
+            FileMode::Diff => tab.diff.value.as_ref().and(tab.diff.error.clone()),
+            FileMode::File => tab.content.value.as_ref().and(tab.content.error.clone()),
+        }
+    }
+
     /// Does the changes list say that the file has a change?
     pub(crate) fn is_changed(
         &mut self,
@@ -95,7 +110,10 @@ impl FilesPanel {
                 _ => return None,
             },
         };
-        let selection = tab.selection.read(cx).selection;
+        let selection = match mode {
+            FileMode::Diff => tab.diff_selection.read(cx).selection,
+            FileMode::File => tab.file_selection.read(cx).selection,
+        };
         match selection {
             Some(s) if !s.is_empty() => Some(copy_lines(&s, texts)),
             _ => Some(texts.join("\n")),
@@ -231,6 +249,15 @@ impl FilesPanel {
             FileMode::File => self.render_text_body(key, path, cx),
         };
         let key_path = path.to_owned();
+        let stale = self.stale_error(key, path, mode, cx).map(|e| {
+            div()
+                .flex_none()
+                .px_2()
+                .pb_1()
+                .text_size(px(size::XSMALL))
+                .text_color(t.error)
+                .child(format!("Cannot reload, the text may be old: {e}"))
+        });
         div()
             .debug_selector(|| "file-tab".to_owned())
             .id("file-tab")
@@ -249,6 +276,7 @@ impl FilesPanel {
                 }
             }))
             .child(header)
+            .children(stale)
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -450,7 +478,7 @@ impl FilesPanel {
         let Some(tab) = self.tab(key, path, cx) else {
             return Vec::new();
         };
-        let selection = tab.selection.clone();
+        let selection = tab.file_selection.clone();
         let Some(FileBody::Text(lines)) = tab.content.value.as_ref() else {
             return Vec::new();
         };
@@ -481,7 +509,7 @@ impl FilesPanel {
         let Some(tab) = self.tab(key, path, cx) else {
             return Vec::new();
         };
-        let selection = tab.selection.clone();
+        let selection = tab.diff_selection.clone();
         let Some(ParsedDiff { lines, digits, .. }) = tab.diff.value.as_ref() else {
             return Vec::new();
         };

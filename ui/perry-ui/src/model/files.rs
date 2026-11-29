@@ -280,14 +280,17 @@ impl FileTree {
     /// to request: the root and the open folders that have a list or an error.
     pub fn refresh(&mut self) -> Vec<String> {
         self.generation += 1;
-        self.loading.clear();
-        self.errors.clear();
         let mut dirs: Vec<String> = self
             .expanded
             .iter()
-            .filter(|d| self.dirs.contains_key(d.as_str()))
+            .filter(|d| {
+                let d = d.as_str();
+                self.dirs.contains_key(d) || self.loading.contains(d) || self.errors.contains_key(d)
+            })
             .cloned()
             .collect();
+        self.loading.clear();
+        self.errors.clear();
         dirs.push(String::new());
         dirs.sort();
         dirs.dedup();
@@ -573,6 +576,21 @@ mod tests {
         assert_eq!(root, g);
         t.finish_load("", root, Ok((vec![entry("new", FileKind::File)], false)));
         assert_eq!(names(&t)[0], "new");
+    }
+
+    #[test]
+    fn refresh_requests_open_folders_that_are_loading_or_failed() {
+        let mut t = root_tree();
+        t.toggle("src");
+        t.toggle("assets");
+        let old = t.start_load("src").unwrap();
+        let g = t.start_load("assets").unwrap();
+        t.finish_load("assets", g, Err("boom".to_owned()));
+        let dirs = t.refresh();
+        assert_eq!(dirs, ["", "assets", "src"]);
+        assert!(!t.finish_load("src", old, Ok((vec![], false))));
+        // The new request can start, because the old one was dropped.
+        assert!(t.start_load("src").is_some());
     }
 
     #[test]

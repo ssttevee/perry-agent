@@ -73,9 +73,11 @@ pub(super) struct FileTab {
     pub(super) mode: FileMode,
     pub(super) content: Loadable<FileBody>,
     pub(super) diff: Loadable<ParsedDiff>,
-    pub(super) selection: Entity<SelectionModel>,
+    /// One selection for each mode: the line indexes of the two modes do not match.
+    pub(super) file_selection: Entity<SelectionModel>,
+    pub(super) diff_selection: Entity<SelectionModel>,
     pub(super) scroll: UniformListScrollHandle,
-    _observe: Subscription,
+    _observe: [Subscription; 2],
 }
 
 /// The Files state of one session.
@@ -269,13 +271,14 @@ impl FilesPanel {
                 .map(|c| crate::model::files::file_body(&c))
                 .map_err(|e| e.to_string());
             let _ = this.update(cx, |this, cx| {
-                if let Some(tab) = this.tab(key, &path, cx) {
+                if let Some(tab) = this.existing_tab(key, &path) {
                     let changed = match (&tab.content.value, &result) {
                         (Some(old), Ok(new)) => old != new,
                         _ => true,
                     };
+                    let selection = tab.file_selection.clone();
                     if tab.content.finish(generation, result) && changed {
-                        tab.selection.update(cx, |m, _| m.selection = None);
+                        selection.update(cx, |m, _| m.selection = None);
                     }
                 }
                 cx.notify();
@@ -299,19 +302,33 @@ impl FilesPanel {
                 .map(|d| ParsedDiff::new(&d.diff, d.truncated))
                 .map_err(|e| e.to_string());
             let _ = this.update(cx, |this, cx| {
-                if let Some(tab) = this.tab(key, &path, cx) {
+                if let Some(tab) = this.existing_tab(key, &path) {
                     let changed = match (&tab.diff.value, &result) {
                         (Some(old), Ok(new)) => old.texts != new.texts,
                         _ => true,
                     };
+                    let selection = tab.diff_selection.clone();
                     if tab.diff.finish(generation, result) && changed {
-                        tab.selection.update(cx, |m, _| m.selection = None);
+                        selection.update(cx, |m, _| m.selection = None);
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// The state of an open `file:` tab. A late answer for a closed tab finds nothing.
+    pub(super) fn existing_tab(&mut self, key: SessionKey, path: &str) -> Option<&mut FileTab> {
+        self.sessions.get_mut(&key)?.tabs.get_mut(path)
+    }
+
+    /// Drop the state of a closed `file:` tab.
+    pub(crate) fn forget_file(&mut self, key: SessionKey, path: &str, cx: &mut Context<Self>) {
+        if let Some(s) = self.sessions.get_mut(&key) {
+            s.tabs.remove(path);
+        }
         cx.notify();
     }
 
@@ -323,15 +340,20 @@ impl FilesPanel {
         cx: &mut Context<Self>,
     ) -> Option<&mut FileTab> {
         if !self.session(key, cx).tabs.contains_key(path) {
-            let selection = cx.new(|_| SelectionModel::default());
-            let observe = cx.observe(&selection, |_, _, cx| cx.notify());
+            let file_selection = cx.new(|_| SelectionModel::default());
+            let diff_selection = cx.new(|_| SelectionModel::default());
+            let observe = [
+                cx.observe(&file_selection, |_, _, cx| cx.notify()),
+                cx.observe(&diff_selection, |_, _, cx| cx.notify()),
+            ];
             self.session(key, cx).tabs.insert(
                 path.to_owned(),
                 FileTab {
                     mode: FileMode::File,
                     content: Loadable::default(),
                     diff: Loadable::default(),
-                    selection,
+                    file_selection,
+                    diff_selection,
                     scroll: UniformListScrollHandle::new(),
                     _observe: observe,
                 },

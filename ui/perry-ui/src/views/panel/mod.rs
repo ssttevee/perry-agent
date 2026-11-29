@@ -137,6 +137,13 @@ impl PerryApp {
         files
     }
 
+    /// Drop the Files state of a `file:` tab that the user closed.
+    fn forget_file_state(&mut self, key: SessionKey, tab: &PanelTab, cx: &mut Context<Self>) {
+        if let (PanelTab::File(path), Some(files)) = (tab, &self.panel_ui.files) {
+            files.update(cx, |files, cx| files.forget_file(key, path, cx));
+        }
+    }
+
     /// The session whose tabs the panel shows. The panel exists only for a session view.
     pub fn panel_session(&self, cx: &App) -> Option<SessionKey> {
         match self.main_view(cx) {
@@ -300,6 +307,7 @@ impl PerryApp {
                                         cx.stop_propagation();
                                         if let Some(key) = this.panel_session(cx) {
                                             this.panel_mut().close_tab(key, &close_tab);
+                                            this.forget_file_state(key, &close_tab, cx);
                                         }
                                         cx.notify();
                                     })),

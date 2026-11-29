@@ -363,7 +363,9 @@ async fn a_selection_over_lines_copies_the_text(cx: &mut TestAppContext) {
     );
     // Select from line 0 offset 2 to line 2 offset 7.
     let selection = f.read_with(cx, |f, _| {
-        f.sessions[&env.key].tabs["README.md"].selection.clone()
+        f.sessions[&env.key].tabs["README.md"]
+            .file_selection
+            .clone()
     });
     selection.update(cx, |m, _| {
         m.selection = Some(Selection {
@@ -408,5 +410,57 @@ async fn a_finished_bash_call_loads_the_changes_again(cx: &mut TestAppContext) {
         })
     });
     assert!(!env.fixture.prompts().is_empty());
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn each_mode_keeps_its_own_selection_and_a_closed_tab_drops_its_state(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    wait_for(cx, "the change row", |cx| {
+        cx.debug_bounds("change-0").is_some()
+    });
+    click(cx, "change-0");
+    let f = files(&env, cx);
+    f.update(cx, |f, cx| f.load_content(env.key, "src/main.rs", cx));
+    wait_for(cx, "both loaded", |cx| {
+        f.read_with(cx, |f, _| {
+            body(f, &env, "src/main.rs").is_some() && !diff_kinds(f, &env, "src/main.rs").is_empty()
+        })
+    });
+    let (diff_sel, file_sel) = f.read_with(cx, |f, _| {
+        let t = &f.sessions[&env.key].tabs["src/main.rs"];
+        (t.diff_selection.clone(), t.file_selection.clone())
+    });
+    let sel = |block, offset| Pos { block, offset };
+    diff_sel.update(cx, |m, _| {
+        m.selection = Some(Selection {
+            anchor: sel(5, 0),
+            head: sel(5, 3),
+        })
+    });
+    // The copy follows the mode in view. The diff mode copies the diff line (the fixture diff has no space prefix on context lines).
+    let copied = f.update(cx, |f, cx| f.copy_text_of(env.key, "src/main.rs", cx));
+    assert_eq!(copied.as_deref(), Some("fn "));
+    f.update(cx, |f, cx| {
+        f.set_file_mode(env.key, "src/main.rs", FileMode::File, cx)
+    });
+    // The file mode has no selection, so the copy gives the whole file.
+    let copied = f
+        .update(cx, |f, cx| f.copy_text_of(env.key, "src/main.rs", cx))
+        .unwrap();
+    assert!(copied.starts_with("fn main() {\n"));
+    file_sel.update(cx, |m, _| m.selection = None);
+    assert!(diff_sel.read_with(cx, |m, _| m.selection.is_some()));
+
+    // Closing the tab drops the state. A late answer does not make it again.
+    // (A draw would make the state again, because the tab is still the active one.)
+    f.update(cx, |f, cx| {
+        f.forget_file(env.key, "src/main.rs", cx);
+        assert!(!f.sessions[&env.key].tabs.contains_key("src/main.rs"));
+        assert!(f.existing_tab(env.key, "src/main.rs").is_none());
+    });
     env.store.shutdown();
 }
