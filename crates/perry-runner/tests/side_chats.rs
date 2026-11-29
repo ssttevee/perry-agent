@@ -113,6 +113,7 @@ impl Fixture {
         parent_file: &Path,
         stored_fork: Option<String>,
         fork: bool,
+        resume_file: Option<&str>,
     ) -> (Option<String>, String) {
         let started = self
             .client
@@ -122,6 +123,7 @@ impl Fixture {
                     cwd: self.dir.path().display().to_string(),
                     env: self.env(),
                     delegate: true,
+                    pi_session_file: resume_file.map(str::to_owned),
                     fork_from: fork.then(|| parent_file.display().to_string()),
                     side_chat_of: Some(SideChatOf {
                         parent_session_id: parent,
@@ -224,7 +226,7 @@ async fn the_fork_point_and_the_env_of_a_side_chat() {
     let file = fx.parent_file(&[user("p1", "start"), assistant("p2", "ok")]);
     let parent = fx.start_parent(&file).await;
     let side = SessionId::new();
-    let (fork, _) = fx.start_side(side, parent, &file, None, true).await;
+    let (fork, _) = fx.start_side(side, parent, &file, None, true, None).await;
     assert_eq!(fork.as_deref(), Some("p2"));
     let line = fx.start_line(side);
     assert_eq!(line["perry"]["kind"], "side_chat");
@@ -242,7 +244,9 @@ async fn an_empty_parent_gives_no_fork_point_and_a_block_that_says_so() {
     let parent = SessionId::new();
     let missing = fx.sessions().join("nothing.jsonl");
     let side = SessionId::new();
-    let (fork, side_file) = fx.start_side(side, parent, &missing, None, true).await;
+    let (fork, side_file) = fx
+        .start_side(side, parent, &missing, None, true, None)
+        .await;
     assert_eq!(fork, None);
     let c = creds(&fx.start_line(side));
     let (status, body) = get(&c, "/side-chat/context").await;
@@ -263,7 +267,7 @@ async fn the_first_block_then_deltas_and_the_cursor_after_a_restart() {
     let file = fx.parent_file(&[user("p1", "start"), assistant("p2", "ok")]);
     let parent = fx.start_parent(&file).await;
     let side = SessionId::new();
-    let (fork, side_file) = fx.start_side(side, parent, &file, None, true).await;
+    let (fork, side_file) = fx.start_side(side, parent, &file, None, true, None).await;
     assert_eq!(fork.as_deref(), Some("p2"));
     let c = creds(&fx.start_line(side));
 
@@ -304,7 +308,7 @@ async fn the_first_block_then_deltas_and_the_cursor_after_a_restart() {
     // A runner restart: the side chat starts again from its file and the stored fork point.
     fx.client.stop_session(side).await.unwrap();
     fx.client.remove_session(side).await.unwrap();
-    fx.start_side(side, parent, &file, fork.clone(), false)
+    fx.start_side(side, parent, &file, fork.clone(), false, Some(&side_file))
         .await;
     let c = creds(&fx.start_line(side));
     let (_, again) = get(&c, "/side-chat/context").await;
@@ -323,7 +327,7 @@ async fn the_first_block_keeps_the_newest_items_under_the_cap() {
     let file = fx.parent_file(&[user("p0", "start")]);
     let parent = fx.start_parent(&file).await;
     let side = SessionId::new();
-    fx.start_side(side, parent, &file, None, true).await;
+    fx.start_side(side, parent, &file, None, true, None).await;
     let c = creds(&fx.start_line(side));
     let many: Vec<Value> = (1..=300)
         .map(|i| {
@@ -353,7 +357,7 @@ async fn the_read_tool_pages_a_running_parent_and_a_stopped_parent() {
     let file = fx.parent_file(&entries);
     let parent = fx.start_parent(&file).await;
     let side = SessionId::new();
-    fx.start_side(side, parent, &file, None, true).await;
+    fx.start_side(side, parent, &file, None, true, None).await;
     let c = creds(&fx.start_line(side));
 
     // The parent runs (a live process): the answer comes from `get_entries`.
