@@ -654,3 +654,27 @@ async fn the_settings_open_with_a_key_hide_the_sidebar_and_go_back_with_escape(
     assert_eq!(view(cx), Some(MainView::Draft(None)));
     store.shutdown();
 }
+
+#[gpui::test]
+async fn back_from_the_settings_skips_a_session_that_is_gone(cx: &mut TestAppContext) {
+    let runtime = test_runtime();
+    let _enter = runtime.enter();
+    let (store, key) = cached_store();
+    cx.executor().allow_parking();
+    let (app, cx, _) = shell(cx, &store);
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    app.update_in(cx, |app, window, cx| app.select(key, window, cx));
+    draw(cx);
+    cx.dispatch_action(OpenSettings);
+    draw(cx);
+    // The session is gone from the lists while the settings are open.
+    let gone = SessionKey::new(key.server, crate::model::testutil::id(98).parse().unwrap());
+    app.update(cx, |app, _| {
+        app.set_back_for_test(Some(MainView::Session(gone)))
+    });
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    let view = app.read_with(cx, |app, cx| app.main_view(cx));
+    assert_eq!(view, None, "no pane for a missing session");
+    store.shutdown();
+}

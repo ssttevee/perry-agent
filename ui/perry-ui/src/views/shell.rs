@@ -156,6 +156,11 @@ impl PerryApp {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_back_for_test(&mut self, view: Option<MainView>) {
+        self.back = view;
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_pending_nav(&self) -> Option<MainView> {
         self.pending_nav
     }
@@ -291,7 +296,11 @@ impl PerryApp {
         let snap = &self.model.read(cx).snapshot;
         let back = self
             .back
-            .filter(|v| v.server().is_none_or(|s| snap.server(s).is_some()));
+            .filter(|v| v.server().is_none_or(|s| snap.server(s).is_some()))
+            .filter(|v| match v {
+                MainView::Session(key) => snap.session(*key).is_some(),
+                _ => true,
+            });
         if let Some(view) = back {
             self.navigate(view, window, cx);
             return;
@@ -621,11 +630,29 @@ impl PerryApp {
                 "Select a session, or start a new one."
             })
             .when(none, |d| {
+                // Without a server the settings view has no target. The theme is a local
+                // setting, so the user can still choose it here.
+                let current = crate::theme::choice(cx);
+                let mut themes = div().flex().flex_row().items_center().gap_1();
+                for (i, option) in crate::theme::ThemeChoice::ALL.into_iter().enumerate() {
+                    themes = themes.child(
+                        crate::views::settings::common::choice(
+                            ("empty-theme", i),
+                            option.label(),
+                            current == option,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            crate::views::set_theme_choice(option, window, cx);
+                        })),
+                    );
+                }
                 d.child(
                     button("empty-add", "Add server", Kind::Primary, cx).on_click(
                         cx.listener(|this, _, window, cx| this.open_add_server(window, cx)),
                     ),
                 )
+                .child(themes)
             })
             .into_any_element()
     }
