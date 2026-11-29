@@ -299,6 +299,7 @@ impl Core {
                             .await
                             .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())))
                             .map(|()| RunnerToServer::Ack { id });
+                    core.state.models.clear();
                     core.reply(id, result).await;
                 });
             }
@@ -317,6 +318,25 @@ impl Core {
                     .await
                     .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())))
                     .map(|()| RunnerToServer::Ack { id });
+                    core.state.models.clear();
+                    core.reply(id, result).await;
+                });
+            }
+            ServerToRunner::Models { id, cwd } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let config = &core.state.config;
+                    let result = core
+                        .state
+                        .models
+                        .models(
+                            &config.pi_bin,
+                            &config.agent_dir(),
+                            std::path::Path::new(&cwd),
+                        )
+                        .await
+                        .map(|models| RunnerToServer::ModelsResult { id, models })
+                        .map_err(|e| OpError::new("models_failed", e.to_string()));
                     core.reply(id, result).await;
                 });
             }
@@ -606,6 +626,7 @@ impl Core {
             session_dir: config.session_dir(),
             session_file: pi_session_file.map(PathBuf::from),
             model,
+            no_session: false,
             // The delegate values win over `env`: the server cannot set the token.
             env_hook: self.state.delegates.prepare_session(session_id, delegate),
         };

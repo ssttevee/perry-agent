@@ -73,6 +73,7 @@ struct State_ {
     settings: settings::Settings,
     /// The session marks of the fixture user, by session ID.
     marks: marks::Marks,
+    models: models::Models,
     terminals: terminal::Terminals,
 }
 
@@ -188,6 +189,7 @@ impl FixtureServer {
             .merge(settings_routes())
             .merge(files_routes())
             .merge(marks::routes())
+            .merge(models::routes())
             .merge(terminal::routes())
             .route("/api/v1/ws", get(ws_handler))
             .with_state(shared.clone());
@@ -224,6 +226,26 @@ impl FixtureServer {
     /// Make the next create call fail in the given way.
     pub fn fail_next_create(&self, how: FailCreate) {
         self.shared.state.lock().unwrap().fail_create = Some(how);
+    }
+
+    /// The bodies of the `POST /sessions/{s}/model` calls, with the session ID as `session`.
+    pub fn model_sets(&self) -> Vec<Value> {
+        self.shared.state.lock().unwrap().models.sets.clone()
+    }
+
+    /// The number of `GET /workspaces/{ws}/models` calls.
+    pub fn models_requests(&self) -> u32 {
+        self.shared.state.lock().unwrap().models.requests
+    }
+
+    /// Make the model list call fail with `502` (or work again).
+    pub fn set_models_fail(&self, fail: bool) {
+        self.shared.state.lock().unwrap().models.fail = fail;
+    }
+
+    /// Name a default model that is not in the list.
+    pub fn set_models_missing_default(&self, missing: bool) {
+        self.shared.state.lock().unwrap().models.missing_default = missing;
     }
 
     /// The IDs of the sessions that got an abort call.
@@ -399,6 +421,7 @@ macro_rules! auth {
 mod delegates;
 mod files;
 mod marks;
+mod models;
 mod settings;
 mod terminal;
 
@@ -730,6 +753,9 @@ async fn set_model(
     auth!(h);
     let updated = {
         let mut st = sh.state.lock().unwrap();
+        let mut body = req.clone();
+        body["session"] = json!(s);
+        st.models.sets.push(body);
         st.sessions
             .iter_mut()
             .find(|x| x["id"] == s.as_str())

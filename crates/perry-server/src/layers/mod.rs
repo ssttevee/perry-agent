@@ -133,6 +133,47 @@ pub async fn layer_snapshot(db: &Db, workspace_id: &str) -> Result<Vec<LayerFile
     Ok(files)
 }
 
+/// The default model of a workspace: `defaultProvider`, `defaultModel` and
+/// `defaultThinkingLevel` of the merged `settings.json` (the workspace layer wins over the
+/// global layer for each key). A layer with a `settings.json` that is not valid is skipped.
+/// Returns `None` when there is no default provider and model.
+pub async fn default_model(
+    db: &Db,
+    workspace_id: &str,
+) -> Result<Option<perry_protocol::rest::DefaultModel>, PushError> {
+    let mut merged: serde_json::Map<String, serde_json::Value> = Default::default();
+    for (scope, owner) in [
+        (ConfigScope::Global, None),
+        (ConfigScope::Workspace, Some(workspace_id)),
+    ] {
+        let rows = db.list_config_files(scope, owner).await?;
+        let Some(row) = rows.into_iter().find(|r| r.path == "settings.json") else {
+            continue;
+        };
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&row.content) {
+            for key in ["defaultProvider", "defaultModel", "defaultThinkingLevel"] {
+                if let Some(v) = map.get(key) {
+                    merged.insert(key.to_owned(), v.clone());
+                }
+            }
+        }
+    }
+    let text = |k: &str| {
+        merged
+            .get(k)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    Ok(text("defaultProvider")
+        .zip(text("defaultModel"))
+        .map(|(provider, id)| perry_protocol::rest::DefaultModel {
+            provider,
+            id,
+            thinking: text("defaultThinkingLevel"),
+        }))
+}
+
 fn keyed_lock(key: String) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
     LOCKS

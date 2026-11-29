@@ -520,3 +520,22 @@ pub struct CreateTerminalRequest {
     pub cols: u16,
     pub rows: u16,
 }
+
+// ---- models ----
+
+/// The default model from the generated pi settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefaultModel {
+    pub provider: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+}
+
+/// Response of `GET /workspaces/{ws}/models`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelsResponse {
+    pub items: Vec<crate::model::ModelInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<DefaultModel>,
+}

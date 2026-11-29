@@ -387,6 +387,7 @@ PATCH|DELETE      /workspaces/{ws}/members/{user}
 GET|POST          /workspaces/{ws}/projects
 GET|PATCH|DELETE  /projects/{p}
 GET               /workspaces/{ws}/session-marks {items: [SessionMarks]} of the caller
+GET               /workspaces/{ws}/models        {items: [ModelInfo], default?}; View; 502 for a pi failure
 PUT               /sessions/{s}/marks            {settled?, seen?} → SessionMarks; View right
 POST  /projects/{p}/initial-commit     (editor or owner) -> {created}
 

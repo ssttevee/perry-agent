@@ -28,6 +28,7 @@ mod hub;
 pub(crate) mod mapping;
 mod marks;
 mod meta;
+mod models;
 mod projects;
 pub mod runner;
 mod schedules;
@@ -119,6 +120,7 @@ pub fn router(state: AppState) -> Router {
                 .delete(sessions::delete),
         )
         .route("/workspaces/{ws}/session-marks", get(marks::list))
+        .route("/workspaces/{ws}/models", get(models::list))
         .route("/sessions/{s}/marks", axum::routing::put(marks::put))
         .route("/sessions/{s}/delegates", get(delegates::list))
         .route("/sessions/{s}/entries", get(sessions::entries))

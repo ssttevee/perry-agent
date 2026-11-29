@@ -2,7 +2,7 @@
 //! that has cached data and no reachable server. They check that layout and paint do not
 //! panic, and that the views show the cached sessions.
 
-use super::dialogs::{AddServerDialog, ModelDialog, RenameDialog};
+use super::dialogs::{AddServerDialog, RenameDialog};
 use super::shell::PerryApp;
 use super::store_model::StoreModel;
 use crate::host::{Host, HostGlobal};
@@ -176,9 +176,6 @@ async fn the_dialogs_render(cx: &mut TestAppContext) {
     let s = store.clone();
     let (_, cx) = cx.add_window_view(|window, cx| RenameDialog::new(s, key, &session, window, cx));
     draw(cx);
-    let s = store.clone();
-    let (_, cx) = cx.add_window_view(|window, cx| ModelDialog::new(s, key, window, cx));
-    draw(cx);
     store.shutdown();
 }
 
@@ -311,9 +308,6 @@ async fn the_dialogs_keep_their_buttons_inside_a_small_window(cx: &mut TestAppCo
     let s = store.clone();
     let (_, cx) = cx.add_window_view(|window, cx| RenameDialog::new(s, key, &session, window, cx));
     check(cx, "rename");
-    let s = store.clone();
-    let (_, cx) = cx.add_window_view(|window, cx| ModelDialog::new(s, key, window, cx));
-    check(cx, "model");
     store.shutdown();
 }
 

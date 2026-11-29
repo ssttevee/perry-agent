@@ -6,9 +6,10 @@ use perry_protocol::rest::{
     AddMemberRequest, ApiError, ChangesResponse, CreateProjectRequest, CreateScheduleRequest,
     CreateSessionRequest, CreateSessionResponse, CreateTerminalRequest, Empty, EntriesQuery,
     EntriesResponse, FileContent, FileDiff, FilePathQuery, FilesQuery, FilesResponse,
-    InitialCommitResponse, List, MeResponse, PromptRequest, PutConfigFileRequest, PutSecretRequest,
-    PutSessionMarks, RunScheduleResponse, SetModelRequest, UiResponseRequest, UpdateMemberRequest,
-    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest, VersionResponse,
+    InitialCommitResponse, List, MeResponse, ModelsResponse, PromptRequest, PutConfigFileRequest,
+    PutSecretRequest, PutSessionMarks, RunScheduleResponse, SetModelRequest, UiResponseRequest,
+    UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
+    VersionResponse,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, Schedule, ScheduleId, ScheduleRun, SecretInfo, Session,
@@ -151,6 +152,11 @@ impl Api {
     pub async fn sessions(&self, workspace: WorkspaceId) -> Result<Vec<Session>> {
         let path = format!("/workspaces/{workspace}/sessions");
         Ok(self.get::<List<Session>>(&path).await?.items)
+    }
+
+    /// The models that pi offers in a workspace, with the default model.
+    pub async fn models(&self, workspace: WorkspaceId) -> Result<ModelsResponse> {
+        self.get(&format!("/workspaces/{workspace}/models")).await
     }
 
     /// The session marks of the caller in a workspace.

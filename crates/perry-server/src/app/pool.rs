@@ -1350,6 +1350,18 @@ impl RunnerClient for RunnerPool {
             .map_err(map_err)
     }
 
+    async fn models(
+        &self,
+        workspace: WorkspaceId,
+        cwd: String,
+    ) -> Result<Vec<perry_protocol::ModelInfo>, RunnerError> {
+        self.client(workspace)
+            .await?
+            .models(cwd)
+            .await
+            .map_err(map_err)
+    }
+
     async fn write_layers(
         &self,
         workspace: WorkspaceId,

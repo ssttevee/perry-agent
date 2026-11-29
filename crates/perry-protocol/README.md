@@ -127,6 +127,7 @@ Server to runner:
 {"type": "git", "id": 7, "op": {"op": "worktree_add", "repo_path": "/ws/projects/app", "worktree_path": "/ws/worktrees/app/fix", "branch": "perry/fix", "base_branch": "main"}}
 {"type": "fs", "id": 12, "cwd": "/ws/projects/app", "op": {"op": "list", "path": "src"}}
 {"type": "write_layers", "id": 8, "files": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}, {"scope": "workspace", "path": "old.md", "content": null}]}
+{"type": "models", "id": 13, "cwd": "/ws/projects/app"}
 {"type": "sync_config", "id": 10, "layers": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}], "secrets": {"provider_keys": {"anthropic": "k"}, "git_credentials": [{"host": "github.com", "username": "x-access-token", "password": "t"}]}}
 {"type": "ping", "id": 9}
 {"type": "terminal_open", "id": 12, "terminal_id": "018f6b2e-7c3c-7000-8000-0000000000a1", "session_id": "…", "cwd": "/ws/projects/app", "cols": 80, "rows": 24}
@@ -146,6 +147,8 @@ Server to runner:
 
 `remove_session` stops the pi process of a session and drops its buffer. A session that the runner does not know is not an error: the runner answers `ack`. A later `start_session` for the same ID makes a new epoch.
 
+`models` starts a short, separate `pi --mode rpc --no-session` in `cwd`. It reads the models, and the thinking levels of each reasoning model. A model without reasoning has `["off"]`. The runner keeps the answer for 60 s for each `cwd`, and a `sync_config` drops it. A failure gives an `error` message. The server answers `GET /workspaces/{ws}/models` with `{items: [ModelInfo], default?: {provider, id, thinking?}}` (`View` right, 502 for a pi failure).
+
 `sync_config` replaces both layers and the secrets. `layers` is the full state (the runner removes the files that it does not list). The runner owns `auth.json` entries only for the providers in `provider_keys`. It keeps other entries, for example OAuth logins. It writes `git_credentials` to a private file for the git credential store. A `write_layers` message changes only the listed files and keeps the secrets as they are.
 
 Runner to server:
@@ -161,6 +164,7 @@ Runner to server:
 {"type": "ui_request", "session_id": "…", "request": {"id": "r1"}}
 {"type": "resync_result", "id": 6, "session_id": "…", "status": "replayed", "last_seq": 20, "epoch": "k3j9x"}
 {"type": "git_result", "id": 7, "result": {"op": "status", "status": {"branch": "perry/fix", "ahead": 2, "behind": 0, "changed_files": 1}}}
+{"type": "models_result", "id": 13, "models": [{"provider": "strata", "id": "iq3_s", "name": "IQ3 S", "reasoning": true, "thinking_levels": ["off", "high"]}]}
 {"type": "fs_result", "id": 12, "result": {"op": "list", "truncated": false, "items": [{"name": "main.rs", "kind": "file", "size": 10}]}}
 {"type": "error", "id": 2, "code": "spawn_failed", "message": "no pi"}
 {"type": "pong", "id": 9}
@@ -190,6 +194,7 @@ Response map:
 | `resync` | replayed `session_event` messages, then `resync_result` |
 | `git` | `git_result` |
 | `fs` | `fs_result` |
+| `models` | `models_result` |
 | `ping` | `pong` |
 | `terminal_open`, `terminal_close`, `terminal_unsubscribe` | `ack` |
 | `terminal_subscribe` | `terminal_replay` (error code `unknown_terminal`) |

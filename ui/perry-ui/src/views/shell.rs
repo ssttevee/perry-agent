@@ -4,9 +4,7 @@ use crate::host::host;
 use crate::model::panel::{PanelLayout, PanelModel, PanelOpenSetting};
 use crate::model::snapshot::session_title;
 use crate::theme::theme;
-use crate::views::dialogs::{
-    AddServerDialog, ConfirmDialog, DialogEvent, ModelDialog, RenameDialog,
-};
+use crate::views::dialogs::{AddServerDialog, ConfirmDialog, DialogEvent, RenameDialog};
 use crate::views::draft::{DraftEvent, DraftPane};
 use crate::views::panel::PanelUi;
 use crate::views::router::MainView;
@@ -521,7 +519,6 @@ impl PerryApp {
                 window,
                 |this, _, event: &PaneEvent, window, cx| match event {
                     PaneEvent::Rename(key) => this.open_rename(*key, window, cx),
-                    PaneEvent::SetModel(key) => this.open_model(*key, window, cx),
                     PaneEvent::OpenInMain(key) => this.open_session(*key, window, cx),
                     PaneEvent::OpenDelegate(key) => this.open_delegate_tab(*key, cx),
                 },
@@ -600,12 +597,6 @@ impl PerryApp {
         };
         let store = self.store(cx);
         let dialog = cx.new(|cx| RenameDialog::new(store, key, &session, window, cx));
-        self.show_dialog(dialog, window, cx);
-    }
-
-    fn open_model(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.store(cx);
-        let dialog = cx.new(|cx| ModelDialog::new(store, key, window, cx));
         self.show_dialog(dialog, window, cx);
     }
 

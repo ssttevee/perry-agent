@@ -13,8 +13,9 @@
 
 use crate::host::new_request_id;
 use crate::model::forms::{DraftFields, ProjectChoice, build_session_request, project_choices};
-use crate::model::prompt::{self, THINKING_LEVELS};
+use crate::model::prompt;
 use crate::theme::theme;
+use crate::views::model_picker::ModelPicker;
 use crate::views::session::{PROMPT_MAX_HEIGHT, chip, column, menu_chip, prompt_card, send_button};
 use crate::views::store_model::StoreModel;
 use crate::widgets::input::focus_input;
@@ -24,7 +25,7 @@ use gpui::{
     prelude::*, px,
 };
 use perry_client_core::{ClientStore, ServerId, SessionKey};
-use perry_protocol::{ProjectId, SessionMode};
+use perry_protocol::{ProjectId, SessionMode, WorkspaceId};
 
 /// What the draft asks of the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,8 +57,8 @@ pub struct DraftPane {
     selected: Option<(ServerId, ProjectId)>,
     mode: SessionMode,
     base: Entity<TextInput>,
-    model_id: Entity<TextInput>,
-    thinking: Option<&'static str>,
+    /// The model and the thinking level (design-v3 section 3).
+    picker: Entity<ModelPicker>,
     input: Entity<TextInput>,
     panel: Option<Panel>,
     /// The idempotency key of this draft.
@@ -86,25 +87,29 @@ impl DraftPane {
             .with_growth(PROMPT_MAX_HEIGHT, true)
         });
         let base = cx.new(|cx| TextInput::single_line("Base branch (default)", cx));
-        let model_id = cx.new(|cx| TextInput::single_line("Model ID (default)", cx));
         focus_input(&input, window, cx);
-        let subs = vec![
-            cx.subscribe_in(&input, window, |this, _, event: &Submitted, _, cx| {
-                this.send(event.0.clone(), cx)
-            }),
-        ];
+        let mut subs =
+            vec![
+                cx.subscribe_in(&input, window, |this, _, event: &Submitted, _, cx| {
+                    this.send(event.0.clone(), cx)
+                }),
+            ];
         let choices = project_choices(&model.read(cx).snapshot);
         let selected = project
             .filter(|(s, p)| choices.iter().any(|c| c.server == *s && c.project.id == *p))
             .or_else(|| choices.first().map(|c| (c.server, c.project.id)));
+        let target = selected.and_then(|(s, p)| workspace_of(&model.read(cx).snapshot, s, p));
+        let store = model.read(cx).store.clone();
+        let picker = cx.new(|cx| ModelPicker::new(store, target, true, cx));
+        // The chip shows the model and the level, so the draft repaints with the picker.
+        subs.push(cx.observe(&picker, |_, _, cx| cx.notify()));
         Self {
             store: model.read(cx).store.clone(),
             model,
             selected,
             mode: SessionMode::Worktree,
             base,
-            model_id,
-            thinking: None,
+            picker,
             input,
             panel: None,
             request_id: new_request_id(cx),
@@ -131,6 +136,8 @@ impl DraftPane {
             .any(|c| (c.server, c.project.id) == project);
         if known {
             self.selected = Some(project);
+            let target = workspace_of(&self.model.read(cx).snapshot, project.0, project.1);
+            self.picker.update(cx, |p, cx| p.set_target(target, cx));
             self.clear_repair();
             cx.notify();
         }
@@ -172,13 +179,14 @@ impl DraftPane {
             cx.notify();
             return;
         };
-        let model_text = self.model_id.read(cx).text().to_owned();
+        let model_text = self.picker.read(cx).model_text().unwrap_or_default();
+        let thinking = self.picker.read(cx).thinking().map(str::to_owned);
         let base_text = self.base.read(cx).text().to_owned();
         let request = build_session_request(&DraftFields {
             mode: self.mode,
             base_branch: &base_text,
             model: &model_text,
-            thinking: self.thinking,
+            thinking: thinking.as_deref(),
             prompt: &text,
             client_request_id: &self.request_id,
         });
@@ -274,6 +282,9 @@ impl DraftPane {
         } else {
             Some(panel)
         };
+        if self.panel == Some(Panel::Model) {
+            self.picker.update(cx, |p, cx| p.ensure_loaded(cx));
+        }
         cx.notify();
     }
 
@@ -316,45 +327,21 @@ impl DraftPane {
                 }
                 list.into_any_element()
             }
-            Panel::Model => {
-                let mut levels = div().flex().flex_row().flex_wrap().gap_1();
-                levels = levels.child(
-                    chip("think-default", "default", self.thinking.is_none(), cx).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.thinking = None;
-                            cx.notify();
-                        }),
-                    ),
-                );
-                for (i, level) in THINKING_LEVELS.iter().copied().enumerate() {
-                    levels = levels.child(
-                        chip(("think", i), level, self.thinking == Some(level), cx).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.thinking = Some(level);
-                                cx.notify();
-                            }),
-                        ),
-                    );
-                }
-                frame
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(t.muted)
-                            .child("Model ID"),
-                    )
-                    .child(self.model_id.clone())
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(t.muted)
-                            .child("Thinking level"),
-                    )
-                    .child(levels)
-                    .into_any_element()
-            }
+            Panel::Model => self.picker.clone().into_any_element(),
         })
     }
+}
+
+/// The workspace of a project, for the model list.
+fn workspace_of(
+    snap: &crate::model::snapshot::Snapshot,
+    server: ServerId,
+    project: ProjectId,
+) -> Option<(ServerId, WorkspaceId)> {
+    project_choices(snap)
+        .into_iter()
+        .find(|c| c.server == server && c.project.id == project)
+        .map(|c| (server, c.project.workspace_id))
 }
 
 /// The text for a failed create call. A lost answer does not tell if the server made the
@@ -402,18 +389,10 @@ impl Render for DraftPane {
                     .into_any_element(),
             );
         }
-        let model_label = self.model_id.read(cx).text().trim().to_owned();
-        let model_label = format!(
-            "{}{}",
-            if model_label.is_empty() {
-                "default model"
-            } else {
-                &model_label
-            },
-            self.thinking.map(|l| format!(" · {l}")).unwrap_or_default()
-        );
+        let model_label = self.picker.read(cx).label();
         controls.push(
             menu_chip("draft-model-picker", model_label, cx)
+                .debug_selector(|| "draft-model-picker".to_owned())
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Model, cx)))
                 .into_any_element(),
         );
@@ -535,6 +514,9 @@ impl DraftPane {
     }
     pub(crate) fn test_busy(&self) -> bool {
         self.busy
+    }
+    pub(crate) fn test_picker(&self) -> Entity<ModelPicker> {
+        self.picker.clone()
     }
     pub(crate) fn test_request_id(&self) -> &str {
         &self.request_id

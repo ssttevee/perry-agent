@@ -1308,3 +1308,48 @@ fn terminal_runner_messages_and_rest_types() {
                "created_by": USER, "created_at": "2026-11-28T10:00:00Z", "exited": false}),
     );
 }
+
+#[test]
+fn models_messages() {
+    check(
+        ServerToRunner::Models {
+            id: RequestId(4),
+            cwd: "/ws/projects/app".to_owned(),
+        },
+        json!({"type": "models", "id": 4, "cwd": "/ws/projects/app"}),
+    );
+    let model = ModelInfo {
+        provider: "strata".to_owned(),
+        id: "iq3_s".to_owned(),
+        name: "IQ3 S".to_owned(),
+        reasoning: true,
+        thinking_levels: vec!["off".to_owned(), "high".to_owned()],
+    };
+    let model_json = json!({"provider": "strata", "id": "iq3_s", "name": "IQ3 S",
+        "reasoning": true, "thinking_levels": ["off", "high"]});
+    check(
+        RunnerToServer::ModelsResult {
+            id: RequestId(4),
+            models: vec![model.clone()],
+        },
+        json!({"type": "models_result", "id": 4, "models": [model_json.clone()]}),
+    );
+    check(
+        ModelsResponse {
+            items: vec![model],
+            default: Some(DefaultModel {
+                provider: "strata".to_owned(),
+                id: "iq3_s".to_owned(),
+                thinking: None,
+            }),
+        },
+        json!({"items": [model_json], "default": {"provider": "strata", "id": "iq3_s"}}),
+    );
+    check(
+        ModelsResponse {
+            items: Vec::new(),
+            default: None,
+        },
+        json!({"items": []}),
+    );
+}
