@@ -1825,7 +1825,11 @@ async fn migration_0008_applies_after_0009() {
     let mut old = sqlx::migrate!("./migrations");
     let all = old.migrations.to_vec();
     assert!(all.iter().any(|m| m.version == 8));
-    old.migrations = std::borrow::Cow::Owned(all.into_iter().filter(|m| m.version != 8).collect());
+    old.migrations = std::borrow::Cow::Owned(
+        all.into_iter()
+            .filter(|m| m.version != 8 && m.version != 10)
+            .collect(),
+    );
     old.run(db.pool()).await.unwrap();
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")

@@ -14,6 +14,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 use super::Shared;
+use std::sync::Arc;
 
 const ARCHIVED_AT: &str = "2026-07-01T00:00:00Z";
 
@@ -117,6 +118,27 @@ pub(crate) async fn children(
     list(items)
 }
 
+/// A side chat gets the title of its first prompt: its first 48 characters (design-v4
+/// section 5.4). A title that is not "Side chat N" stays.
+pub(crate) fn name_side_chat(sh: &Arc<Shared>, id: &str, text: &str) {
+    let mut st = sh.state.lock().unwrap();
+    let first = !st.prompts.iter().any(|(sid, _)| sid == id);
+    let Some(row) = st.sessions.iter_mut().find(|x| x["id"] == id) else {
+        return;
+    };
+    let default = row["title"]
+        .as_str()
+        .and_then(|t| t.strip_prefix("Side chat "))
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    if row["trigger"] != "side_chat" || !first || !default {
+        return;
+    }
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !flat.is_empty() {
+        row["title"] = json!(flat.chars().take(48).collect::<String>());
+    }
+}
+
 /// `POST /sessions/{s}/side-chats`.
 pub(crate) async fn create_side_chat(
     State(sh): St,
@@ -147,7 +169,13 @@ pub(crate) async fn create_side_chat(
         let n = st.next;
         let mut child = parent.clone();
         child["id"] = json!(super::id(n));
-        child["title"] = Value::Null;
+        // "Side chat N": N counts the side chats of the parent (the server does the same).
+        let side_chats = st
+            .sessions
+            .iter()
+            .filter(|x| x["parent_session_id"] == s.as_str() && x["trigger"] == "side_chat")
+            .count();
+        child["title"] = json!(format!("Side chat {}", side_chats + 1));
         child["status"] = json!("idle");
         child["trigger"] = json!("side_chat");
         child["parent_session_id"] = json!(s);
@@ -163,6 +191,10 @@ pub(crate) async fn create_side_chat(
         child["tokens_out"] = json!(0);
         // The fork: the side chat starts with the transcript of the parent.
         let copy = st.entries.get(&s).cloned().unwrap_or_default();
+        // The fork point: the last entry that came from the parent, when it has an id.
+        if let Some(entry_id) = copy.last().and_then(|e| e["id"].as_str()) {
+            child["fork_entry_id"] = json!(entry_id);
+        }
         let child_id = super::id(n);
         st.entries.insert(child_id.clone(), copy);
         st.sessions.push(child.clone());
@@ -175,6 +207,7 @@ pub(crate) async fn create_side_chat(
     refresh_parent(&sh, &s);
     if let Some(text) = text {
         let id = child["id"].as_str().unwrap().to_owned();
+        name_side_chat(&sh, &id, &text);
         sh.state
             .lock()
             .unwrap()

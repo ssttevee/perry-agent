@@ -798,6 +798,7 @@ async fn prompt(
 ) -> Response {
     auth!(h);
     let text = req["text"].as_str().unwrap_or("").to_owned();
+    children::name_side_chat(&sh, &s, &text);
     let running = {
         let mut st = sh.state.lock().unwrap();
         st.prompts.push((s.clone(), text.clone()));

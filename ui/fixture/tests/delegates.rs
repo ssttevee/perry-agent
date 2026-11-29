@@ -123,6 +123,19 @@ async fn a_side_chat_forks_the_transcript_and_the_children_list_has_both_kinds()
     assert_eq!(side["parent_session_id"], json!(parent));
     assert!(side["worktree"].is_null());
     let side_id = side["id"].as_str().unwrap().to_owned();
+    // The title is "Side chat N". The first prompt renames it to its first 48 characters.
+    assert_eq!(side["title"], "Side chat 1");
+    http(
+        &server,
+        "POST",
+        &format!("/api/v1/sessions/{side_id}/prompt"),
+        Some(json!({"text": format!("  what changed\nin the   parent? {}", "z".repeat(60))})),
+    )
+    .await;
+    let renamed = http(&server, "GET", &format!("/api/v1/sessions/{side_id}"), None).await;
+    let title = renamed["title"].as_str().unwrap();
+    assert_eq!(title.chars().count(), 48);
+    assert!(title.starts_with("what changed in the parent? zzzz"), "{title}");
     let copy = http(
         &server,
         "GET",

@@ -116,6 +116,7 @@ fn test_session() -> Session {
         last_prompt_at: Some("2026-11-28T10:01:00Z".into()),
         last_run_ended_at: None,
         child_count: 2,
+        fork_entry_id: None,
     }
 }
 
@@ -428,6 +429,7 @@ fn server_to_runner_all_variants() {
             env: BTreeMap::from([("KEY".to_owned(), "v".to_owned())]),
             delegate: false,
             fork_from: None,
+            side_chat_of: None,
         },
         json!({"type": "start_session", "id": 1, "session_id": SESSION, "cwd": "/ws/projects/app",
                "model": "m", "env": {"KEY": "v"}}),
@@ -442,6 +444,7 @@ fn server_to_runner_all_variants() {
             env: BTreeMap::new(),
             delegate: true,
             fork_from: None,
+            side_chat_of: None,
         },
         json!({"type": "start_session", "id": 2, "session_id": SESSION, "cwd": "/x",
                "pi_session_file": "/ws/sessions/a.jsonl", "delegate": true}),
@@ -456,6 +459,7 @@ fn server_to_runner_all_variants() {
             env: BTreeMap::new(),
             delegate: true,
             fork_from: Some("/ws/sessions/parent.jsonl".into()),
+            side_chat_of: None,
         },
         json!({"type": "start_session", "id": 3, "session_id": SESSION, "cwd": "/x",
                "delegate": true, "fork_from": "/ws/sessions/parent.jsonl"}),
@@ -604,6 +608,7 @@ fn runner_to_server_all_variants() {
             pi_session_file: Some("/ws/sessions/a.jsonl".into()),
             epoch: Some("e1".into()),
             last_seq: Some(0),
+            fork_entry_id: None,
         },
         json!({"type": "session_started", "id": 1, "session_id": SESSION,
                "pi_session_id": "pi-1", "pi_session_file": "/ws/sessions/a.jsonl",
@@ -1542,6 +1547,57 @@ fn side_chat_types() {
         json!({"archived": true}),
     );
     check(SessionTrigger::SideChat, json!("side_chat"));
+    // The fork point of a side chat (WI-063): sent when set, not sent when missing.
+    let mut with_fork = test_session_json();
+    with_fork["fork_entry_id"] = json!("e7");
+    let parsed: Session = serde_json::from_value(with_fork.clone()).unwrap();
+    assert_eq!(parsed.fork_entry_id.as_deref(), Some("e7"));
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), with_fork);
+    let none: Session = serde_json::from_value(test_session_json()).unwrap();
+    assert_eq!(none.fork_entry_id, None);
+    assert!(
+        serde_json::to_value(&none)
+            .unwrap()
+            .get("fork_entry_id")
+            .is_none()
+    );
+    // The start of a side chat names its parent. An older runner message has no such field.
+    let start = ServerToRunner::StartSession {
+        id: RequestId(1),
+        session_id: session(),
+        cwd: "/w".into(),
+        pi_session_file: None,
+        model: None,
+        env: Default::default(),
+        delegate: true,
+        fork_from: Some("/ws/sessions/p.jsonl".into()),
+        side_chat_of: Some(perry_protocol::runner::SideChatOf {
+            parent_session_id: session(),
+            parent_pi_session_file: Some("/ws/sessions/p.jsonl".into()),
+            fork_entry_id: Some("e7".into()),
+        }),
+    };
+    check(start.clone(), serde_json::to_value(&start).unwrap());
+    let mut plain = serde_json::to_value(&start).unwrap();
+    plain.as_object_mut().unwrap().remove("side_chat_of");
+    let parsed: ServerToRunner = serde_json::from_value(plain).unwrap();
+    assert!(matches!(
+        parsed,
+        ServerToRunner::StartSession {
+            side_chat_of: None,
+            ..
+        }
+    ));
+    let started = RunnerToServer::SessionStarted {
+        id: RequestId(1),
+        session_id: session(),
+        pi_session_id: None,
+        pi_session_file: None,
+        epoch: None,
+        last_seq: None,
+        fork_entry_id: Some("e7".into()),
+    };
+    check(started.clone(), serde_json::to_value(&started).unwrap());
     // A Session without `child_count` (an older server) decodes as 0, and 0 is not sent.
     let mut fixture = test_session_json();
     fixture.as_object_mut().unwrap().remove("child_count");
