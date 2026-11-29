@@ -1,10 +1,10 @@
 # WI-063: Side chats v2 backend: locks, fork point, context, read tool, titles
 
-- Status: todo
+- Status: in-progress
 - Wave: 15
 - Depends on: —
 - Path: `docker/runner/pi/` (the Perry extension), `docker/runner/Dockerfile`, `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/fixture`
-- Branch: —
+- Branch: ssttevee/side-chats-v2-backend
 
 ## Goal
 
