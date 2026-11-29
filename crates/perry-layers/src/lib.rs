@@ -12,6 +12,7 @@
 //! .agent/settings.json           merged settings
 //! .agent/AGENTS.md               global context file
 //! .agent/models.json             workspace file, else global file
+//! .agent/mcp.json                merged file: `mcpServers` joined by name, workspace wins
 //! .agent/SYSTEM.md               workspace file, else global file
 //! .agent/APPEND_SYSTEM.md        workspace file, else global file
 //! .agent/auth.json               from the secrets
@@ -21,10 +22,13 @@
 //! ```
 
 mod apply;
+mod mcp;
 mod merge;
 mod plan;
 
 pub use apply::ApplyReport;
+pub use mcp::merge_mcp;
+pub use merge::merged_settings_view;
 pub use plan::{Layout, Plan, PlannedFile, build_plan};
 
 use std::collections::BTreeMap;
@@ -48,6 +52,15 @@ pub enum LayerError {
     /// A settings value has the wrong type.
     #[error("{layer} layer: settings.json: {reason}")]
     SettingsShape { layer: &'static str, reason: String },
+    /// An `mcp.json` file is not valid JSON.
+    #[error("{layer} layer: invalid JSON in mcp.json: {source}")]
+    McpJson {
+        layer: &'static str,
+        source: serde_json::Error,
+    },
+    /// An `mcp.json` file has the wrong shape.
+    #[error("{layer} layer: mcp.json: {reason}")]
+    McpShape { layer: &'static str, reason: String },
     /// A secret name is empty.
     #[error("secret name must not be empty")]
     EmptySecretName,

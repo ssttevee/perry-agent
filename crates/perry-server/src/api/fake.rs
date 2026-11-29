@@ -75,6 +75,9 @@ pub enum Call {
         workspace: WorkspaceId,
         session: SessionId,
     },
+    PiSchemas {
+        workspace: WorkspaceId,
+    },
     WriteLayers {
         workspace: WorkspaceId,
         files: Vec<LayerFile>,
@@ -131,6 +134,8 @@ struct Inner {
     fail_fs: Option<RunnerError>,
     fs_reply: Option<FsResult>,
     fail_models: Option<RunnerError>,
+    fail_pi_schemas: Option<RunnerError>,
+    pi_schemas_reply: Option<perry_protocol::runner::PiSchemas>,
     fail_chat_dir: Option<RunnerError>,
     models_reply: Option<Vec<perry_protocol::ModelInfo>>,
     fail_commands: Option<RunnerError>,
@@ -140,6 +145,7 @@ struct Inner {
     fail_reload: Option<RunnerError>,
     initial_commit_exists: bool,
     fail_start: Option<RunnerError>,
+    fork_entry_id: Option<String>,
     fail_stop: Option<RunnerError>,
     fail_sync: Option<RunnerError>,
     sync_delay: std::time::Duration,
@@ -264,6 +270,16 @@ impl FakeRunner {
         self.lock().fail_models = Some(error);
     }
 
+    /// Make the next `pi_schemas` call fail.
+    pub fn fail_next_pi_schemas(&self, error: RunnerError) {
+        self.lock().fail_pi_schemas = Some(error);
+    }
+
+    /// Set the answer of the `pi_schemas` calls. The default answer is a small schema.
+    pub fn set_pi_schemas(&self, schemas: perry_protocol::runner::PiSchemas) {
+        self.lock().pi_schemas_reply = Some(schemas);
+    }
+
     /// Set the answer of the `models` calls. The default answer is a list of two providers.
     pub fn set_models(&self, models: Vec<perry_protocol::ModelInfo>) {
         self.lock().models_reply = Some(models);
@@ -322,6 +338,11 @@ impl FakeRunner {
     /// Make the next `start_session` call fail.
     pub fn fail_next_start(&self, error: RunnerError) {
         self.lock().fail_start = Some(error);
+    }
+
+    /// The fork point that the next side chat starts report.
+    pub fn set_fork_entry_id(&self, id: Option<String>) {
+        self.lock().fork_entry_id = id;
     }
 
     /// Set the replay that the next `terminal_subscribe` calls return.
@@ -384,6 +405,7 @@ impl RunnerClient for FakeRunner {
             pi_session_file: Some(format!("/ws/sessions/{session}.jsonl")),
             epoch: None,
             last_seq: None,
+            fork_entry_id: self.lock().fork_entry_id.clone(),
         })
     }
 
@@ -587,6 +609,34 @@ impl RunnerClient for FakeRunner {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+
+    async fn pi_schemas(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<perry_protocol::runner::PiSchemas, RunnerError> {
+        self.record(Call::PiSchemas { workspace })?;
+        if let Some(err) = self.lock().fail_pi_schemas.take() {
+            return Err(err);
+        }
+        if let Some(reply) = self.lock().pi_schemas_reply.clone() {
+            return Ok(reply);
+        }
+        Ok(perry_protocol::runner::PiSchemas {
+            pi_version: "1.7.0".to_owned(),
+            settings: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "defaultModel": {"type": "string"},
+                    "retry": {"type": "object"},
+                    "extensions": {"type": "array", "items": {"type": "string"}},
+                    "apiKeyHelper": {"type": "string"},
+                    "compaction": {"type": "object"},
+                    "defaultProjectTrust": {"type": "string"}
+                }
+            }),
+            models: None,
+        })
     }
 
     async fn models(

@@ -217,6 +217,81 @@ pub(crate) async fn recreate(State(sh): St, h: HeaderMap, Path(_ws): Path<String
     axum::Json(st.workspaces[0].clone()).into_response()
 }
 
+/// `POST /workspaces`: any signed-in user makes a workspace and becomes its owner. The rules
+/// follow the real server: the slug is 1 to 64 characters of `a-z 0-9 -` and the name is not
+/// empty. A slug that exists gives 409.
+pub(crate) async fn create_workspace(
+    State(sh): St,
+    h: HeaderMap,
+    axum::Json(req): axum::Json<Value>,
+) -> Response {
+    auth!(h);
+    let slug = req["slug"].as_str().unwrap_or_default().to_owned();
+    let name = req["name"].as_str().unwrap_or_default().trim().to_owned();
+    let valid = (1..=64).contains(&slug.len())
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !slug.starts_with('-')
+        && !slug.ends_with('-');
+    if !valid {
+        return err(StatusCode::BAD_REQUEST, "bad_request", "invalid slug");
+    }
+    if name.is_empty() {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "name must not be empty",
+        );
+    }
+    let mut st = sh.state.lock().unwrap();
+    if st.workspaces.iter().any(|w| w["slug"] == slug.as_str()) {
+        return err(StatusCode::CONFLICT, "conflict", "the slug is in use");
+    }
+    st.next += 1;
+    let n = st.next;
+    let item = json!({"id": super::id(n), "slug": slug, "name": name,
+        "owner_id": super::id(ME), "runner_state": "running",
+        "runner_image": req["runner_image"].clone(),
+        "created_at": T0, "archived_at": null, "my_role": "owner"});
+    st.workspaces.push(item.clone());
+    (StatusCode::CREATED, axum::Json(item)).into_response()
+}
+
+/// `PATCH /workspaces/{ws}`: rename and archive (owner or admin).
+pub(crate) async fn update_workspace(
+    State(sh): St,
+    h: HeaderMap,
+    Path(ws): Path<String>,
+    axum::Json(req): axum::Json<Value>,
+) -> Response {
+    auth!(h);
+    let mut st = sh.state.lock().unwrap();
+    let allowed = st.settings.is_admin || st.settings.role.as_deref() == Some("owner");
+    let Some(item) = st.workspaces.iter_mut().find(|w| w["id"] == ws.as_str()) else {
+        return err(StatusCode::NOT_FOUND, "not_found", "no such workspace");
+    };
+    if !allowed {
+        return err(StatusCode::FORBIDDEN, "forbidden", "owners only");
+    }
+    if let Some(name) = req["name"].as_str() {
+        if name.trim().is_empty() {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "name must not be empty",
+            );
+        }
+        item["name"] = json!(name);
+    }
+    match req["archived"].as_bool() {
+        Some(true) => item["archived_at"] = json!(T0),
+        Some(false) => item["archived_at"] = Value::Null,
+        None => {}
+    }
+    axum::Json(item.clone()).into_response()
+}
+
 // ---- user lookup ----
 
 /// `GET /users?query=`: admins and owners can look up users by name or email.

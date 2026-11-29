@@ -6,8 +6,8 @@
 //! user leaves the section or loses the right to see secrets.
 
 use super::common::{
-    Ctx, Flash, Load, SectionEvent, button_row, choice, load_state, muted, rows_stack,
-    section_card, settings_row, spawn_op, title,
+    Ctx, Flash, Load, SectionEvent, button_row, choice, load_state, muted, rows_card, rows_stack,
+    section_card, settings_row, spawn_op,
 };
 use crate::model::settings::{Caps, SecretKind, error_text, secret_label, secret_name, sync_note};
 use crate::theme::theme;
@@ -225,15 +225,10 @@ impl Render for SecretsView {
         let t = theme(cx).clone();
         let stack = rows_stack(window);
         if !self.caps.manage_secrets {
-            return div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(title("Secrets"))
-                .child(muted(
-                    "Only owners and instance admins can see secrets.",
-                    cx,
-                ));
+            return div().flex().flex_col().gap_3().child(muted(
+                "Only owners and instance admins can see secrets.",
+                cx,
+            ));
         }
         let mut rows: Vec<AnyElement> = Vec::new();
         if let Some(state) = load_state(&self.secrets, cx) {
@@ -394,12 +389,11 @@ impl Render for SecretsView {
             .flex()
             .flex_col()
             .gap_4()
-            .child(title("Secrets"))
             .child(muted(
                 "The server never sends a secret value back. This list shows names only.",
                 cx,
             ))
-            .child(section_card("Secrets", rows, cx))
+            .child(rows_card(rows, cx))
             .child(section_card("Set a secret", form_rows, cx))
             .children(error_line(&self.error, cx))
     }

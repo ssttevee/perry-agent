@@ -199,3 +199,31 @@ fn normalize(p: &Path) -> PathBuf {
     }
     out
 }
+
+/// Show the merged settings of two layers, as the generator makes them.
+///
+/// The result is what `build_plan` writes to `.agent/settings.json` for the same layers:
+/// resource lists are joined (relative paths made absolute against `<root>/.config/global`
+/// and `<root>/.config/workspace`), the conventional resource directories (`skills/` and so
+/// on) are added when a layer has files there, the workspace wins for other keys, and
+/// `defaultProjectTrust` is `"always"`. Only `settings.json` and the file names matter: a
+/// caller can pass empty content for the other files. A client uses it to show effective
+/// values.
+pub fn merged_settings_view(
+    root: &Path,
+    global: &LayerFiles,
+    workspace: &LayerFiles,
+) -> Result<Value, LayerError> {
+    merge_settings(
+        &LayerInput {
+            name: "global",
+            dir: root.join(crate::Layout::GLOBAL_DIR),
+            files: global,
+        },
+        &LayerInput {
+            name: "workspace",
+            dir: root.join(crate::Layout::WORKSPACE_DIR),
+            files: workspace,
+        },
+    )
+}

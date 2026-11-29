@@ -231,6 +231,10 @@ pub struct Session {
     /// The number of children (delegates and side chats) that are not archived. 0 when missing.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub child_count: u64,
+    /// For a side chat: the id of the last pi entry that came from the parent when the side
+    /// chat forked. `None` for other sessions, and for a side chat of an empty parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_entry_id: Option<String>,
 }
 
 /// The settle and seen state of one session for one user.

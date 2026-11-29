@@ -19,6 +19,29 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// The JSON Schema files of the pi package in a runner (the content of `pi_schemas_result`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PiSchemas {
+    pub pi_version: String,
+    pub settings: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Value>,
+}
+
+/// The parent of a side chat, as the server gives it with `start_session`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SideChatOf {
+    pub parent_session_id: SessionId,
+    /// The pi session file of the parent now. `None` when the parent has no file yet. The
+    /// runner reads it when the parent has no live process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_pi_session_file: Option<String>,
+    /// The fork point that the server stored (`Session.fork_entry_id`). `None` at the first
+    /// start, and for a side chat of a parent that had no entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_entry_id: Option<String>,
+}
+
 /// Message from server to runner.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -49,6 +72,10 @@ pub enum ServerToRunner {
         /// Ignored when `pi_session_file` is set.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fork_from: Option<String>,
+        /// Set for each start of a side chat (the first fork and each later resume). The runner
+        /// gives the side chat its parent for the context hook and the read tool.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side_chat_of: Option<SideChatOf>,
     },
     /// Stop the pi process of a session. Response: `ack`.
     StopSession {
@@ -134,6 +161,10 @@ pub enum ServerToRunner {
         id: RequestId,
         session_id: SessionId,
     },
+    /// Read the JSON Schema files of the installed pi package (`pi_schemas`). The runner reads
+    /// files only and starts no pi process. Response: `pi_schemas_result`. A runner that does
+    /// not know this request answers `error` with the code `unsupported`.
+    PiSchemas { id: RequestId },
     /// Response: `pong`.
     Ping { id: RequestId },
     /// Start a shell on a PTY in `cwd`. The runner keeps the output. Response: `ack`.
@@ -223,6 +254,10 @@ pub enum RunnerToServer {
         /// The newest `seq` of the session at this time (0 for none).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_seq: Option<u64>,
+        /// For a side chat that the runner forked in this start: the id of the last entry that
+        /// came from the parent (the fork point). `None` in all other cases.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fork_entry_id: Option<String>,
     },
     /// The raw pi response to an `rpc` command.
     ///
@@ -304,6 +339,17 @@ pub enum RunnerToServer {
     ExportResult {
         id: RequestId,
         html: String,
+    },
+    /// The answer to `pi_schemas`.
+    PiSchemasResult {
+        id: RequestId,
+        /// The version of the installed pi package (from its `package.json`, else `unknown`).
+        pi_version: String,
+        /// `schemas/settings.schema.json` of the pi package.
+        settings: Value,
+        /// `schemas/models.schema.json`. It is absent when the package has no such file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        models: Option<Value>,
     },
     Error {
         /// Set when the error answers a request.

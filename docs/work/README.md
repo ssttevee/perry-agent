@@ -88,10 +88,10 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | Item | Title | Wave | Depends on | Status |
 |---|---|---|---|---|
 | [WI-055](WI-055-mobile-web.md) | Mobile web: scale fix and phone layout | 15 | — | done |
-| [WI-056](WI-056-settings-nav-workspaces.md) | Settings navigation and workspaces | 15 | — | todo |
-| [WI-057](WI-057-pi-settings-backend.md) | Pi settings backend | 15 | — | todo |
+| [WI-056](WI-056-settings-nav-workspaces.md) | Settings navigation and workspaces | 15 | — | done |
+| [WI-057](WI-057-pi-settings-backend.md) | Pi settings backend | 15 | — | done |
 | [WI-060](WI-060-pi-parity-backend.md) | Pi parity backend | 15 | — | todo |
-| [WI-063](WI-063-side-chats-v2-backend.md) | Side chats v2 backend: context and read tool | 15 | — | todo |
+| [WI-063](WI-063-side-chats-v2-backend.md) | Side chats v2 backend: context and read tool | 15 | — | done |
 | [WI-067](WI-067-lan-mode.md) | LAN mode for phone tests | 15 | — | todo |
 | [WI-058](WI-058-pi-settings-form.md) | Pi settings form (UI) | 16 | 056, 057 | todo |
 | [WI-061](WI-061-pi-parity-ui.md) | Pi parity UI | 16 | 060 | todo |
@@ -127,4 +127,5 @@ These come from the follow-ups of done items. The orchestrator makes them work i
   - Session view: sender names and local time in the hover row (plan: WI-043); repeated provider errors could fold into one row (plan: WI-043) (WI-034).
   - Tests: the real-PTY runner tests `echo_and_exit_code` and `close_remove_session_and_unsubscribe` failed once each under load (plan: WI-048); the BuildKit cache mounts of the Dockerfiles need per-branch ids (plan: WI-053).
 - Runner image drift (found in the WI-053 browser check, 2026-11-29): with two open terminals that no client watched (recovered from the runner after a server restart) and no running session, the image check still found the runner busy and kept the old image (`runner_busy` in `app/pool.rs`: likely a terminal guard of a recovered terminal). Decide whether open shells without a watcher block the replacement (they end with the container), and make the reason visible in the log.
+- Settings (found in the WI-056 browser check): App > Servers shows "Sign in" for a connected server; at phone width the settings pane header repeats "Settings".
 - Side chats (found in the WI-051 browser check): titles, the "+" menu separator and "idle". Plan: WI-063, WI-065.

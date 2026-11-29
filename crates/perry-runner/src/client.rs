@@ -216,6 +216,8 @@ pub struct StartSession {
     /// Fork the new session from this pi session file (a side chat). See
     /// `ServerToRunner::StartSession::fork_from`.
     pub fork_from: Option<String>,
+    /// The parent of a side chat. See `ServerToRunner::StartSession::side_chat_of`.
+    pub side_chat_of: Option<perry_protocol::runner::SideChatOf>,
 }
 
 /// The answer to `start_session`: the data for the `sessions` index.
@@ -227,6 +229,8 @@ pub struct SessionStarted {
     pub epoch: Option<String>,
     /// The newest `seq` of the session when the runner answered.
     pub last_seq: Option<u64>,
+    /// The fork point of a side chat that the runner forked in this start.
+    pub fork_entry_id: Option<String>,
 }
 
 /// The answer to `resync`.
@@ -486,6 +490,7 @@ impl RunnerClient {
             env,
             delegate,
             fork_from,
+            side_chat_of,
             ..
         } = params;
         let resp = self
@@ -499,6 +504,7 @@ impl RunnerClient {
                     env,
                     delegate,
                     fork_from,
+                    side_chat_of,
                 },
                 self.config.request_timeout,
                 None,
@@ -510,6 +516,7 @@ impl RunnerClient {
                 pi_session_file,
                 epoch,
                 last_seq,
+                fork_entry_id,
                 ..
             } => {
                 self.shared
@@ -524,6 +531,7 @@ impl RunnerClient {
                     pi_session_file,
                     epoch,
                     last_seq,
+                    fork_entry_id,
                 })
             }
             _ => Err(ClientError::UnexpectedResponse),
@@ -949,6 +957,32 @@ impl RunnerClient {
             .await?;
         match r {
             RunnerToServer::Ack { .. } => Ok(()),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Read the JSON Schema files of the pi package in the runner (WI-057).
+    ///
+    /// Returns the pi version, the settings schema and the models schema (when it exists).
+    pub async fn pi_schemas(&self) -> Result<perry_protocol::runner::PiSchemas, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::PiSchemas { id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::PiSchemasResult {
+                pi_version,
+                settings,
+                models,
+                ..
+            } => Ok(perry_protocol::runner::PiSchemas {
+                pi_version,
+                settings,
+                models,
+            }),
             _ => Err(ClientError::UnexpectedResponse),
         }
     }
@@ -1518,6 +1552,7 @@ impl Conn<'_> {
             | RunnerToServer::ModelsResult { id, .. }
             | RunnerToServer::CommandsResult { id, .. }
             | RunnerToServer::ExportResult { id, .. }
+            | RunnerToServer::PiSchemasResult { id, .. }
             | RunnerToServer::FsResult { id, .. } => {
                 // Rebuild the message for the waiting caller.
                 let msg = serde_json::from_str::<RunnerToServer>(text).expect("parsed above");

@@ -31,12 +31,14 @@ mod marks;
 mod meta;
 mod models;
 mod pi_parity;
+mod pi_settings;
 mod projects;
 mod prompts;
 pub mod runner;
 mod schedules;
 mod secrets;
 pub(crate) mod sessions;
+pub(crate) mod side_chats;
 mod state;
 pub mod terminals;
 mod users;
@@ -139,6 +141,12 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{s}/export", post(pi_parity::export))
         .route("/sessions/{s}/export.html", get(pi_parity::export_html))
         .route("/sessions/{s}/reload", post(pi_parity::reload))
+        .route(
+            "/workspaces/{ws}/pi/settings-schema",
+            get(pi_settings::schema),
+        )
+        .route("/workspaces/{ws}/pi/settings", get(pi_settings::values))
+        .route("/pi/settings", get(pi_settings::global_values))
         .route("/sessions/{s}/marks", axum::routing::put(marks::put))
         .route("/sessions/{s}/delegates", get(delegates::list))
         .route("/sessions/{s}/children", get(children::list))

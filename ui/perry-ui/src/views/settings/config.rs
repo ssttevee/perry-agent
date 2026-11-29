@@ -547,10 +547,6 @@ impl ConfigView {
 impl Render for ConfigView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stack = rows_stack(window);
-        let heading = match self.target {
-            ConfigTarget::Global => "Global config layer",
-            ConfigTarget::Workspace(_) => "Workspace config layer",
-        };
         div()
             .flex()
             .flex_col()
@@ -560,8 +556,7 @@ impl Render for ConfigView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .justify_between()
-                    .child(title(heading))
+                    .justify_end()
                     .child(
                         button("reload-files", "Reload", Kind::Plain, cx)
                             .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),

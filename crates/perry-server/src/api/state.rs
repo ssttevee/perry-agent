@@ -86,6 +86,8 @@ pub struct StateInner {
     pub hub: Hub,
     /// The open terminals (design-v2 section 8.3).
     pub terminals: super::terminals::Registry,
+    /// The pi settings schemas of the runner images (WI-057).
+    pub pi_schemas: super::pi_settings::SchemaCache,
     /// The workspace root inside the runner, without a trailing `/`.
     pub ws_root: String,
     /// One lock for each parent session. `create_delegate` and the archive take it.
@@ -124,6 +126,7 @@ impl AppState {
             db,
             runner,
             hooks,
+            pi_schemas: Default::default(),
             ws_root: config.ws_root.trim_end_matches('/').to_owned(),
             terminals: Default::default(),
             parent_locks: Default::default(),

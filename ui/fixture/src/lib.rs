@@ -75,6 +75,7 @@ struct State_ {
     marks: marks::Marks,
     models: models::Models,
     parity: parity::Parity,
+    pi_settings: pi_settings::PiSettings,
     terminals: terminal::Terminals,
     /// The `restored_from` value that a restore (`archived: false`) answers with.
     restored_from: Option<String>,
@@ -181,7 +182,11 @@ impl FixtureServer {
                     axum::Json(json!({"service": "perry", "version": "0.1.0", "protocol": 3}))
                 }),
             )
-            .route("/api/v1/workspaces", get(workspaces))
+            .route(
+                "/api/v1/workspaces",
+                get(workspaces).post(settings::create_workspace),
+            )
+            .route("/api/v1/workspaces/{ws}", patch(settings::update_workspace))
             .route("/api/v1/workspaces/{ws}/projects", get(projects))
             .route(
                 "/api/v1/workspaces/{ws}/sessions",
@@ -209,6 +214,7 @@ impl FixtureServer {
             .merge(marks::routes())
             .merge(models::routes())
             .merge(parity::routes())
+            .merge(pi_settings::routes())
             .merge(terminal::routes())
             .route("/api/v1/ws", get(ws_handler))
             .with_state(shared.clone());
@@ -250,6 +256,21 @@ impl FixtureServer {
     /// The bodies of the `POST /sessions/{s}/model` calls, with the session ID as `session`.
     pub fn model_sets(&self) -> Vec<Value> {
         self.shared.state.lock().unwrap().models.sets.clone()
+    }
+
+    /// The number of `GET /workspaces/{ws}/pi/settings-schema` calls.
+    pub fn pi_schema_requests(&self) -> u32 {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .pi_settings
+            .schema_requests
+    }
+
+    /// Make the pi settings schema call answer `501` (an old runner), or work again.
+    pub fn set_pi_schema_unsupported(&self, on: bool) {
+        self.shared.state.lock().unwrap().pi_settings.unsupported = on;
     }
 
     /// The number of `GET /workspaces/{ws}/models` calls.
@@ -536,6 +557,7 @@ mod files;
 mod marks;
 mod models;
 mod parity;
+mod pi_settings;
 mod settings;
 mod terminal;
 
@@ -813,6 +835,7 @@ async fn prompt(
 ) -> Response {
     auth!(h);
     let text = req["text"].as_str().unwrap_or("").to_owned();
+    children::name_side_chat(&sh, &s, &text);
     let running = {
         let mut st = sh.state.lock().unwrap();
         st.prompts.push((s.clone(), text.clone()));

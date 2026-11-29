@@ -603,3 +603,107 @@ fn auth_json_keeps_preserved_entries_and_secrets_replace_them() {
         })
     );
 }
+
+fn mcp_of(g: &LayerFiles, w: &LayerFiles) -> Option<Value> {
+    let plan = build_plan(Path::new("/ws"), g, w, &Secrets::default()).unwrap();
+    plan.get(".agent/mcp.json")
+        .map(|b| serde_json::from_slice(b).unwrap())
+}
+
+#[test]
+fn mcp_json_is_absent_when_no_layer_has_it() {
+    assert!(mcp_of(&LayerFiles::new(), &LayerFiles::new()).is_none());
+}
+
+#[test]
+fn mcp_servers_join_by_name_and_workspace_wins() {
+    let g = files(&[(
+        "mcp.json",
+        r#"{"mcpServers": {"a": {"command": "ga"}, "b": {"command": "gb"}}, "x": 1}"#,
+    )]);
+    let w = files(&[(
+        "mcp.json",
+        r#"{"mcpServers": {"b": {"url": "https://w/b"}, "c": {"command": "wc"}}, "x": 2}"#,
+    )]);
+    let merged = mcp_of(&g, &w).unwrap();
+    assert_eq!(
+        merged,
+        json!({"mcpServers": {
+            "a": {"command": "ga"},
+            // The workspace entry replaces the whole global entry.
+            "b": {"url": "https://w/b"},
+            "c": {"command": "wc"}}, "x": 2})
+    );
+    // One layer alone.
+    let only_g = mcp_of(&g, &LayerFiles::new()).unwrap();
+    assert_eq!(only_g["mcpServers"]["b"], json!({"command": "gb"}));
+    let only_w = mcp_of(&LayerFiles::new(), &w).unwrap();
+    assert_eq!(only_w["mcpServers"].as_object().unwrap().len(), 2);
+}
+
+#[test]
+fn mcp_json_layers_are_copied_too() {
+    let g = files(&[("mcp.json", r#"{"mcpServers": {}}"#)]);
+    let plan = build_plan(
+        Path::new("/ws"),
+        &g,
+        &LayerFiles::new(),
+        &Secrets::default(),
+    )
+    .unwrap();
+    assert!(plan.get(".config/global/mcp.json").is_some());
+    let merged = plan.get(".agent/mcp.json").unwrap();
+    assert!(merged.ends_with(b"\n"));
+}
+
+#[test]
+fn bad_mcp_json_is_an_error() {
+    let ok = LayerFiles::new();
+    let bad = |c: &str| files(&[("mcp.json", c)]);
+    for (content, expect) in [
+        ("{", "invalid JSON"),
+        ("[]", "must be an object"),
+        (r#"{"mcpServers": []}"#, "`mcpServers` must be an object"),
+    ] {
+        let err = build_plan(Path::new("/ws"), &ok, &bad(content), &Secrets::default())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("workspace layer"), "{err}");
+        assert!(err.contains(expect), "{err}");
+    }
+}
+
+#[test]
+fn mcp_json_is_owned_and_removed_when_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    apply(
+        root,
+        &files(&[("mcp.json", r#"{"mcpServers": {"a": {}}}"#)]),
+        &LayerFiles::new(),
+    );
+    assert!(root.join(".agent/mcp.json").exists());
+    apply(root, &LayerFiles::new(), &LayerFiles::new());
+    assert!(!root.join(".agent/mcp.json").exists());
+}
+
+#[test]
+fn merged_settings_view_matches_the_plan() {
+    let g = files(&[
+        (
+            "settings.json",
+            r#"{"retry": {"enabled": true, "maxRetries": 5}, "skills": ["s"]}"#,
+        ),
+        ("skills/a/SKILL.md", ""),
+    ]);
+    let w = files(&[("settings.json", r#"{"retry": {"maxRetries": 1}}"#)]);
+    let view = perry_layers::merged_settings_view(Path::new("/ws"), &g, &w).unwrap();
+    assert_eq!(view, settings_of(Path::new("/ws"), &g, &w));
+    assert_eq!(view["retry"], json!({"enabled": true, "maxRetries": 1}));
+    assert_eq!(view["defaultProjectTrust"], "always");
+    // The conventional directory of the global layer is in the list.
+    assert_eq!(
+        view["skills"],
+        json!(["/ws/.config/global/skills", "/ws/.config/global/s"])
+    );
+}

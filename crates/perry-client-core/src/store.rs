@@ -17,9 +17,10 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use perry_protocol::rest::{
     AddMemberRequest, ChangesResponse, CreateChatRequest, CreateProjectRequest,
     CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse, CreateSideChatRequest,
-    FileContent, FileDiff, FilesResponse, ImageInput, ModelsResponse, PromptRequest,
-    PutSessionMarks, SetModelRequest, UiResponse, UiResponseRequest, UpdateMemberRequest,
-    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
+    CreateWorkspaceRequest, FileContent, FileDiff, FilesResponse, ImageInput, ModelsResponse,
+    PromptRequest, PutSessionMarks, SetModelRequest, UiResponse, UiResponseRequest,
+    UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
+    UpdateWorkspaceRequest,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, PromptBehavior, Role, Schedule, ScheduleId,
@@ -190,6 +191,8 @@ pub(crate) struct Inner {
     project_tickets: Mutex<HashMap<(ServerId, WorkspaceId), (u64, u64)>>,
     /// The model lists of the workspaces, and a counter that grows at each invalidation.
     models: Mutex<ModelCache>,
+    /// The pi settings schema and values (see `pi_settings.rs`).
+    pub(crate) pi_settings: Mutex<crate::pi_settings::PiSettingsCache>,
     subscribers: Mutex<Vec<UnboundedSender<Change>>>,
     /// The watched terminals (see `terminal.rs`).
     terminals: Mutex<HashMap<crate::ids::TerminalKey, crate::terminal::TerminalState>>,
@@ -636,7 +639,7 @@ impl Inner {
 /// On native, create the store inside a tokio runtime.
 #[derive(Clone)]
 pub struct ClientStore {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 impl ClientStore {
@@ -656,6 +659,7 @@ impl ClientStore {
             servers: Mutex::new(BTreeMap::new()),
             project_tickets: Mutex::new(HashMap::new()),
             models: Mutex::new(ModelCache::default()),
+            pi_settings: Mutex::new(Default::default()),
             subscribers: Mutex::new(Vec::new()),
             terminals: Mutex::new(HashMap::new()),
         });
@@ -1249,6 +1253,63 @@ impl ClientStore {
         Ok(item)
     }
 
+    /// Make a workspace (`POST /workspaces`). The answer goes into the cache, and the actor
+    /// subscribes to the workspace at once, because the server pushes to subscribers only.
+    pub async fn create_workspace(
+        &self,
+        server: ServerId,
+        request: CreateWorkspaceRequest,
+    ) -> Result<Workspace> {
+        let item = self
+            .inner
+            .require_api(server)?
+            .create_workspace(&request)
+            .await?;
+        self.inner.upsert_workspace(server, item.clone());
+        self.inner.with(server, |s| {
+            let _ = s.cmd.unbounded_send(ActorCmd::WatchWorkspace(item.clone()));
+        });
+        Ok(item)
+    }
+
+    /// Change a workspace (`PATCH /workspaces/{ws}`). The answer updates the cache.
+    pub async fn update_workspace(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        request: UpdateWorkspaceRequest,
+    ) -> Result<Workspace> {
+        let item = self
+            .inner
+            .require_api(server)?
+            .update_workspace(workspace, &request)
+            .await?;
+        self.inner.upsert_workspace(server, item.clone());
+        Ok(item)
+    }
+
+    /// Archive a workspace. The lists of the UI do not show an archived workspace.
+    pub async fn archive_workspace(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+    ) -> Result<Workspace> {
+        let request = UpdateWorkspaceRequest {
+            archived: Some(true),
+            ..Default::default()
+        };
+        self.update_workspace(server, workspace, request).await
+    }
+
+    /// Delete a workspace with all its data (`DELETE /workspaces/{ws}`), then reload the list.
+    pub async fn delete_workspace(&self, server: ServerId, workspace: WorkspaceId) -> Result<()> {
+        let api = self.inner.require_api(server)?;
+        api.delete_workspace(workspace).await?;
+        let items = api.workspaces().await?;
+        self.inner.set_workspaces(server, items);
+        Ok(())
+    }
+
     pub async fn members(&self, server: ServerId, workspace: WorkspaceId) -> Result<Vec<Member>> {
         self.inner.require_api(server)?.members(workspace).await
     }
@@ -1649,6 +1710,7 @@ impl ClientStore {
         let api = self.inner.require_api(server)?;
         let result = api.put_config_file(target, path, content, when).await;
         self.invalidate_models(server);
+        self.invalidate_pi_settings(server);
         result
     }
 
@@ -1661,6 +1723,7 @@ impl ClientStore {
         let api = self.inner.require_api(server)?;
         let result = api.delete_config_file(target, path).await;
         self.invalidate_models(server);
+        self.invalidate_pi_settings(server);
         result
     }
 

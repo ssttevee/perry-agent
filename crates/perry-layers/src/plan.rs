@@ -100,6 +100,15 @@ pub fn build_plan(
         false,
     );
 
+    // mcp.json: the two files merged by server name.
+    if let Some(mcp) = crate::mcp::merge_mcp(global.get("mcp.json"), workspace.get("mcp.json"))? {
+        put(
+            format!("{}/mcp.json", Layout::AGENT_DIR),
+            to_json_bytes(&mcp),
+            false,
+        );
+    }
+
     // Context files.
     if let Some(bytes) = global.get("AGENTS.md") {
         put(

@@ -53,6 +53,8 @@ pub struct StartSession {
     /// Fork the new session from this pi session file (a side chat). See
     /// `perry_protocol::runner::ServerToRunner::StartSession::fork_from`.
     pub fork_from: Option<String>,
+    /// Set for each start of a side chat: its parent (WI-063).
+    pub side_chat_of: Option<perry_protocol::runner::SideChatOf>,
 }
 
 /// The answer to `start_session`.
@@ -64,6 +66,8 @@ pub struct SessionStarted {
     pub epoch: Option<String>,
     /// The newest `seq` of the session when the runner answered.
     pub last_seq: Option<u64>,
+    /// The fork point of a side chat that the runner forked in this start.
+    pub fork_entry_id: Option<String>,
 }
 
 /// The position of the event stream of a session just before a command ran in the runner.
@@ -315,6 +319,18 @@ pub trait RunnerClient: Send + Sync + 'static {
     ) -> Result<(), RunnerError> {
         Err(RunnerError::Unavailable(
             "this runner client cannot reload sessions".to_owned(),
+        ))
+    }
+
+    /// Read the JSON Schema files of the pi package in the runner (WI-057). The runner reads
+    /// files only. A runner that is too old answers `Rejected` with the code `unsupported`.
+    /// The default body fails, so an adapter without this method still builds.
+    async fn pi_schemas(
+        &self,
+        _workspace: WorkspaceId,
+    ) -> Result<perry_protocol::runner::PiSchemas, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot read the pi schemas".to_owned(),
         ))
     }
 

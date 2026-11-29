@@ -1,9 +1,13 @@
 //! The settings view (design section 5): a left navigation and one section at a time.
 //!
 //! - App: General (theme) and Servers (add, rename, remove, sign in, sign out). No server is needed.
-//! - Workspace: General (name, runner state, recreate), Members, Projects, Schedules, Config
-//!   files and Secrets.
+//! - Workspace: General (name, rename, archive, runner state, recreate), Members, Projects,
+//!   Schedules, Config files and Secrets.
 //! - Instance (instance admins): the global config layer of the server.
+//!
+//! The groups are in this order: the workspace, the instance, the app. A workspace switcher sits
+//! at the top of the navigation. It is the widget of the sidebar (`views/workspace_switcher.rs`).
+//! A pick opens the settings of the other workspace and keeps the section when it exists there.
 //!
 //! On a narrow window the navigation is a list page and a section is a second page with "Back".
 //!
@@ -19,10 +23,15 @@ pub mod schedules;
 pub mod secrets;
 pub mod servers;
 
+use crate::model::mailbox::WorkspaceKey;
 use crate::model::settings::{Caps, caps, error_text};
 use crate::theme::theme;
 use crate::views::store_model::StoreModel;
-use crate::widgets::{Kind, button};
+use crate::views::workspace_switcher::{
+    SwitcherAction, SwitcherView, switcher_button, switcher_popover,
+};
+use crate::widgets::input::{Submitted, focus_input};
+use crate::widgets::{Kind, TextInput, button};
 use common::{Ctx, Flash, SectionEvent, choice, muted, spawn_op};
 use config::ConfigView;
 use gpui::{
@@ -31,6 +40,7 @@ use gpui::{
 };
 use members::MembersView;
 use perry_client_core::{ConfigTarget, ServerId, SessionKey};
+use perry_protocol::rest::UpdateWorkspaceRequest;
 use perry_protocol::{Role, Workspace, WorkspaceId};
 use projects::ProjectsView;
 use schedules::SchedulesView;
@@ -63,6 +73,8 @@ pub enum SettingsEvent {
     OpenSession(SessionKey),
     /// The user wants the "Add server" dialog.
     AddServer,
+    /// The user wants the "New workspace" dialog for a server.
+    NewWorkspace(ServerId),
     /// Open other settings (the shell applies the unsaved-text guard).
     Open(SettingsTarget, Option<Section>),
 }
@@ -78,9 +90,11 @@ pub enum Section {
     Members,
     Projects,
     Schedules,
+    // WI-058 adds `PiSettings` and WI-059 adds `Extensions` here, between `Schedules` and
+    // `Config`. They also go to the lists in `nav_groups` (workspace group and Instance group).
     Config,
     Secrets,
-    /// Instance > Global config (instance admins).
+    /// Instance > Config files, the global layer (instance admins).
     GlobalConfig,
 }
 
@@ -94,7 +108,7 @@ impl Section {
             Section::Schedules => "Schedules",
             Section::Config => "Config files",
             Section::Secrets => "Secrets",
-            Section::GlobalConfig => "Global config",
+            Section::GlobalConfig => "Config files",
         }
     }
 
@@ -131,6 +145,14 @@ pub struct SettingsPane {
     global: Option<Entity<ConfigView>>,
     secrets: Option<Entity<SecretsView>>,
     flash: Option<Flash>,
+    /// The workspace switcher popover in the navigation.
+    switcher_open: bool,
+    switcher_filter: Entity<TextInput>,
+    switcher_focus: gpui::FocusHandle,
+    /// The new name that the user types in Workspace > General.
+    renaming: Option<(Entity<TextInput>, Subscription)>,
+    confirm_archive: bool,
+    archiving: bool,
     recreating: bool,
     confirm_recreate: bool,
     /// The connection count of the server at the last change. A new connection (after a
@@ -150,6 +172,8 @@ impl SettingsPane {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = model.read(cx).store.clone();
+        let switcher_filter = cx.new(|cx| TextInput::single_line("Filter workspaces", cx));
+        let filter_sub = cx.observe(&switcher_filter, |_, _, cx| cx.notify());
         let mut pane = Self {
             ctx: target.server().map(|server| Ctx { store, server }),
             is_admin: None,
@@ -168,15 +192,24 @@ impl SettingsPane {
             global: None,
             secrets: None,
             flash: None,
+            switcher_open: false,
+            switcher_filter,
+            switcher_focus: cx.focus_handle(),
+            renaming: None,
+            confirm_archive: false,
+            archiving: false,
             recreating: false,
             confirm_recreate: false,
             seen_connections: 0,
-            _subs: vec![cx.observe_in(&model, window, |this, _, window, cx| {
-                this.retarget_if_gone(window, cx);
-                this.refresh_me_on_connect(window, cx);
-                this.push_caps(window, cx);
-                cx.notify();
-            })],
+            _subs: vec![
+                cx.observe_in(&model, window, |this, _, window, cx| {
+                    this.retarget_if_gone(window, cx);
+                    this.refresh_me_on_connect(window, cx);
+                    this.push_caps(window, cx);
+                    cx.notify();
+                }),
+                filter_sub,
+            ],
             child_subs: Vec::new(),
             model,
             target,
@@ -281,19 +314,18 @@ impl SettingsPane {
             .any(|c| c.read(cx).is_dirty(cx))
     }
 
-    /// The navigation: App always, the workspace of the target, and the instance group for an
-    /// instance admin.
+    /// The navigation, in this order: the workspace of the target, the instance group for an
+    /// instance admin, and the app. With no workspace in the target, the workspace group has no
+    /// items (the pane shows "No workspace. Make a workspace.") as long as a server exists.
     pub fn nav_groups(&self, cx: &gpui::App) -> Vec<NavGroup> {
-        let mut groups = vec![NavGroup {
-            title: "App".to_owned(),
-            items: vec![Section::AppGeneral, Section::Servers],
-        }];
+        let mut groups = Vec::new();
         if let Some(ws) = self.workspace(cx) {
             let mut items = vec![
                 Section::WorkspaceGeneral,
                 Section::Members,
                 Section::Projects,
                 Section::Schedules,
+                // WI-058: Section::PiSettings. WI-059: Section::Extensions.
                 Section::Config,
             ];
             if self.caps(cx).manage_secrets {
@@ -303,14 +335,42 @@ impl SettingsPane {
                 title: ws.name,
                 items,
             });
-        }
-        if self.target.server().is_some() && self.is_admin == Some(true) {
+        } else if self.make_workspace_server(cx).is_some() {
             groups.push(NavGroup {
-                title: "Instance".to_owned(),
+                title: "Workspace".to_owned(),
+                items: Vec::new(),
+            });
+        }
+        if let Some(server) = self.target.server()
+            && self.is_admin == Some(true)
+        {
+            let name = self
+                .model
+                .read(cx)
+                .snapshot
+                .server(server)
+                .map_or_else(String::new, |s| s.name.clone());
+            groups.push(NavGroup {
+                title: format!("Instance · {name}"),
+                // WI-058: Section::PiSettings. WI-059: Section::Extensions.
                 items: vec![Section::GlobalConfig],
             });
         }
+        groups.push(NavGroup {
+            title: "App".to_owned(),
+            items: vec![Section::AppGeneral, Section::Servers],
+        });
         groups
+    }
+
+    /// The server for "Make a workspace" when the target has no workspace: the server of the
+    /// target, else the first server.
+    fn make_workspace_server(&self, cx: &gpui::App) -> Option<ServerId> {
+        let snap = &self.model.read(cx).snapshot;
+        self.target
+            .server()
+            .filter(|s| snap.server(*s).is_some())
+            .or_else(|| snap.servers.first().map(|s| s.id))
     }
 
     /// `true` if the user can open the section now.
@@ -351,6 +411,8 @@ impl SettingsPane {
         self.global = None;
         self.secrets = None;
         self.child_subs.clear();
+        self.renaming = None;
+        self.confirm_archive = false;
         self.recreating = false;
         self.confirm_recreate = false;
         if !self.section.is_app() {
@@ -360,6 +422,14 @@ impl SettingsPane {
     }
 
     fn after_me(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A user who is not an admin has no use for the global layer of a server without a
+        // workspace. Show the servers instead.
+        if matches!(self.target, SettingsTarget::Global(_))
+            && self.is_admin == Some(false)
+            && self.section == Section::GlobalConfig
+        {
+            self.section = Section::Servers;
+        }
         self.ensure_section(window, cx);
         self.push_caps(window, cx);
         cx.notify();
@@ -401,10 +471,228 @@ impl SettingsPane {
             }
             SectionEvent::OpenSession(key) => cx.emit(SettingsEvent::OpenSession(*key)),
             SectionEvent::AddServer => cx.emit(SettingsEvent::AddServer),
+            SectionEvent::NewWorkspace(server) => cx.emit(SettingsEvent::NewWorkspace(*server)),
+            SectionEvent::OpenSettings(
+                SettingsTarget::Global(server),
+                Some(Section::GlobalConfig),
+            ) => self.open_global_config(*server, cx),
             SectionEvent::OpenSettings(target, section) => {
                 cx.emit(SettingsEvent::Open(*target, *section))
             }
         }
+    }
+
+    /// "Global config" of a server. The pane keeps its workspace when the server is the same.
+    /// Else the target is the first workspace of that server, so that the workspace group stays.
+    /// A server without a workspace gets the `Global` target.
+    fn open_global_config(&mut self, server: ServerId, cx: &mut Context<Self>) {
+        if self.target.server() == Some(server) {
+            cx.emit(SettingsEvent::Open(
+                self.target,
+                Some(Section::GlobalConfig),
+            ));
+            return;
+        }
+        let target = self
+            .first_workspace(server, cx)
+            .map_or(SettingsTarget::Global(server), |ws| {
+                SettingsTarget::Workspace(server, ws)
+            });
+        cx.emit(SettingsEvent::Open(target, Some(Section::GlobalConfig)));
+    }
+
+    /// The first workspace of a server that is not archived.
+    fn first_workspace(&self, server: ServerId, cx: &gpui::App) -> Option<WorkspaceId> {
+        self.model
+            .read(cx)
+            .snapshot
+            .server(server)?
+            .workspaces
+            .iter()
+            .find(|w| w.archived_at.is_none())
+            .map(|w| w.id)
+    }
+
+    /// The section that stays after a pick of another workspace. App sections and workspace
+    /// sections stay. The global layer stays on the same server only.
+    pub fn section_after_pick(&self, server: ServerId) -> Option<Section> {
+        match self.section {
+            Section::GlobalConfig if self.target.server() != Some(server) => None,
+            section => Some(section),
+        }
+    }
+
+    /// A choice in the switcher popover.
+    fn on_switcher_action(
+        &mut self,
+        action: SwitcherAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            SwitcherAction::Pick(key) => {
+                self.switcher_open = false;
+                let target = SettingsTarget::Workspace(key.server, key.workspace);
+                if target != self.target {
+                    let section = self.section_after_pick(key.server);
+                    cx.emit(SettingsEvent::Open(target, section));
+                }
+            }
+            SwitcherAction::NewWorkspace(server) => {
+                self.switcher_open = false;
+                cx.emit(SettingsEvent::NewWorkspace(server));
+            }
+            SwitcherAction::ManageServers => {
+                self.switcher_open = false;
+                self.show_section(Section::Servers, window, cx);
+            }
+            SwitcherAction::AddServer => {
+                self.switcher_open = false;
+                cx.emit(SettingsEvent::AddServer);
+            }
+            SwitcherAction::Close => self.switcher_open = false,
+            // The sidebar handles these. The settings popover does not show them.
+            SwitcherAction::SignIn(_) | SwitcherAction::Retry(_) | SwitcherAction::Remove(_) => {}
+        }
+        cx.notify();
+    }
+
+    /// Close the switcher popover. Returns `true` if it was open (`Escape`).
+    pub fn close_switcher(&mut self, cx: &mut Context<Self>) -> bool {
+        let was_open = std::mem::take(&mut self.switcher_open);
+        if was_open {
+            cx.notify();
+        }
+        was_open
+    }
+
+    fn toggle_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.switcher_open = !self.switcher_open;
+        if self.switcher_open {
+            self.switcher_filter
+                .update(cx, |i, cx| i.set_text("", window, cx));
+            window.focus(&self.switcher_focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// The target after the archive of the workspace: the first other workspace of the server,
+    /// else the server alone.
+    fn target_after_archive(
+        &self,
+        server: ServerId,
+        archived: WorkspaceId,
+        cx: &gpui::App,
+    ) -> SettingsTarget {
+        let snap = &self.model.read(cx).snapshot;
+        snap.server(server)
+            .and_then(|s| {
+                s.workspaces
+                    .iter()
+                    .find(|w| w.id != archived && w.archived_at.is_none())
+            })
+            .map_or(SettingsTarget::Global(server), |w| {
+                SettingsTarget::Workspace(server, w.id)
+            })
+    }
+
+    /// Start to rename the workspace (owner or admin).
+    fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspace(cx) else {
+            return;
+        };
+        if !self.caps(cx).manage_members {
+            return;
+        }
+        let input = cx.new(|cx| TextInput::single_line("Name", cx));
+        input.update(cx, |i, cx| i.set_text(&ws.name, window, cx));
+        focus_input(&input, window, cx);
+        let sub = cx.subscribe_in(&input, window, |this, _, _: &Submitted, window, cx| {
+            this.finish_rename(window, cx)
+        });
+        self.renaming = Some((input, sub));
+        cx.notify();
+    }
+
+    fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let SettingsTarget::Workspace(server, ws) = self.target else {
+            return;
+        };
+        let Some((input, _)) = &self.renaming else {
+            return;
+        };
+        let name = input.read(cx).text().trim().to_owned();
+        if name.is_empty() {
+            self.flash = Some(Flash::Error("The name cannot be empty.".to_owned()));
+            cx.notify();
+            return;
+        }
+        self.renaming = None;
+        let store = self.model.read(cx).store.clone();
+        let request = UpdateWorkspaceRequest {
+            name: Some(name),
+            ..Default::default()
+        };
+        spawn_op(
+            window,
+            cx,
+            async move { store.update_workspace(server, ws, request).await },
+            |this, result, _, cx| {
+                // On success the store has the new name already, so the views show it.
+                if let Err(e) = result {
+                    this.flash = Some(Flash::Error(format!(
+                        "Cannot rename the workspace: {}",
+                        error_text(&e)
+                    )));
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    /// Archive the workspace (owner or admin). Two presses: ask, then do it. The pane goes to
+    /// another workspace of the server.
+    fn archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let SettingsTarget::Workspace(server, ws) = self.target else {
+            return;
+        };
+        if !self.caps(cx).manage_members || self.archiving {
+            return;
+        }
+        if !self.confirm_archive {
+            self.confirm_archive = true;
+            cx.notify();
+            return;
+        }
+        self.confirm_archive = false;
+        self.archiving = true;
+        let store = self.model.read(cx).store.clone();
+        spawn_op(
+            window,
+            cx,
+            async move { store.archive_workspace(server, ws).await },
+            move |this, result, _, cx| {
+                this.archiving = false;
+                match result {
+                    // Move only if the user is still on the archived workspace. Else the
+                    // user went somewhere else, and the pane stays there.
+                    Ok(_) if this.target == SettingsTarget::Workspace(server, ws) => {
+                        let next = this.target_after_archive(server, ws, cx);
+                        cx.emit(SettingsEvent::Open(next, None));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        this.flash = Some(Flash::Error(format!(
+                            "Cannot archive the workspace: {}",
+                            error_text(&e)
+                        )));
+                    }
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
     }
 
     /// Build the view of the open section if it does not exist.
@@ -552,8 +840,21 @@ impl SettingsPane {
     fn render_nav(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let mut list = div().flex().flex_col().gap_px().px_2().py_2();
+        let snap = self.model.read(cx).snapshot.clone();
+        let current = match self.target {
+            SettingsTarget::Workspace(server, workspace) => {
+                Some(WorkspaceKey { server, workspace })
+            }
+            _ => None,
+        };
+        list = list.child(
+            switcher_button("settings-switcher", &snap, current, self.switcher_open, cx)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_switcher(window, cx))),
+        );
+        let make_server = self.make_workspace_server(cx);
         let mut index = 0usize;
         for group in self.nav_groups(cx) {
+            let no_items = group.items.is_empty();
             list = list.child(
                 div()
                     .px_2()
@@ -564,6 +865,39 @@ impl SettingsPane {
                     .text_color(t.muted)
                     .child(group.title),
             );
+            if no_items && let Some(server) = make_server {
+                // The empty state: the user has no workspace here.
+                list = list
+                    .child(
+                        div()
+                            .id("settings-no-workspace")
+                            .px_2()
+                            .py_1()
+                            .text_size(px(13.))
+                            .text_color(t.muted)
+                            .child("No workspace."),
+                    )
+                    .child(
+                        div()
+                            .id("settings-make-workspace")
+                            .h(px(32.))
+                            .px_2()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_size(px(14.))
+                            .text_color(t.secondary)
+                            .hover(|d| d.bg(t.hover))
+                            .child(crate::widgets::icon("plus", t.secondary))
+                            .child("Make a workspace")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(SettingsEvent::NewWorkspace(server))
+                            })),
+                    );
+            }
             for section in group.items {
                 let active = !narrow && self.section == section;
                 list = list.child(
@@ -726,8 +1060,44 @@ impl SettingsPane {
         } else {
             role.to_owned()
         };
+        let can_manage = self.caps(cx).manage_members;
+        let name_control: AnyElement =
+            match &self.renaming {
+                Some((input, _)) => div()
+                    .flex()
+                    .flex_row()
+                    .gap_1()
+                    .items_center()
+                    .child(div().flex_1().min_w(px(160.)).child(input.clone()))
+                    .child(
+                        button("rename-ws-save", "Save", Kind::Primary, cx).on_click(
+                            cx.listener(|this, _, window, cx| this.finish_rename(window, cx)),
+                        ),
+                    )
+                    .child(
+                        button("rename-ws-cancel", "Cancel", Kind::Plain, cx).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.renaming = None;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+                None => div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .items_center()
+                    .child(value(ws.name.clone()))
+                    .when(can_manage, |d| {
+                        d.child(button("rename-ws", "Rename", Kind::Plain, cx).on_click(
+                            cx.listener(|this, _, window, cx| this.start_rename(window, cx)),
+                        ))
+                    })
+                    .into_any_element(),
+            };
         let mut rows = vec![
-            common::settings_row("Name", None, value(ws.name.clone()), stack).into_any_element(),
+            common::settings_row("Name", None, name_control, stack).into_any_element(),
             common::settings_row("Your role", None, value(role), stack).into_any_element(),
             common::settings_row(
                 "Runner",
@@ -781,7 +1151,79 @@ impl SettingsPane {
                 .into_any_element(),
             );
         }
-        common::section_card("Workspace", rows, cx).into_any_element()
+        if can_manage {
+            let label = if self.archiving {
+                "Archiving…"
+            } else if self.confirm_archive {
+                "Confirm archive"
+            } else {
+                "Archive workspace"
+            };
+            rows.push(
+                common::settings_row(
+                    "Archive workspace",
+                    Some(
+                        muted(
+                            "Hide the workspace and stop its runner. The data stays. Instance admins can restore it.",
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                    button("archive-workspace", label, Kind::Danger, cx)
+                        .on_click(cx.listener(|this, _, window, cx| this.archive(window, cx))),
+                    stack,
+                )
+                .into_any_element(),
+            );
+        }
+        common::rows_card(rows, cx).into_any_element()
+    }
+
+    /// The popover of the workspace switcher, over the whole pane.
+    fn render_switcher_overlay(&self, narrow: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.switcher_open {
+            return None;
+        }
+        let snap = self.model.read(cx).snapshot.clone();
+        let current = match self.target {
+            SettingsTarget::Workspace(server, workspace) => {
+                Some(WorkspaceKey { server, workspace })
+            }
+            _ => None,
+        };
+        let signing_in = std::collections::HashSet::new();
+        let view = SwitcherView {
+            snap: &snap,
+            current,
+            filter: &self.switcher_filter,
+            focus: &self.switcher_focus,
+            id: "settings-switch",
+            // In the narrow layout the page header (48 px) is above the navigation.
+            top: if narrow { 92. } else { 44. },
+            left: 8.,
+            single: crate::host::host(cx).single_server(),
+            server_actions: false,
+            signing_in: &signing_in,
+            confirm_remove: None,
+        };
+        let popover = switcher_popover(view, Self::on_switcher_action, cx);
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .child(
+                    div()
+                        .id("settings-switcher-away")
+                        .absolute()
+                        .size_full()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.switcher_open = false;
+                            cx.notify();
+                        })),
+                )
+                .child(popover)
+                .into_any_element(),
+        )
     }
 
     fn render_body(&self, stack: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -827,7 +1269,8 @@ impl Render for SettingsPane {
         let t = theme(cx).clone();
         let narrow = crate::views::shell::is_narrow(f32::from(window.viewport_size().width));
         let stack = common::rows_stack(window);
-        let root = div().size_full().flex().flex_row().bg(t.bg);
+        let root = div().size_full().relative().flex().flex_row().bg(t.bg);
+        let overlay = self.render_switcher_overlay(narrow, cx);
         if narrow && self.show_list {
             return root
                 .flex_col()
@@ -843,7 +1286,8 @@ impl Render for SettingsPane {
                         .font_weight(FontWeight::MEDIUM)
                         .child("Settings"),
                 )
-                .child(div().flex_1().min_h_0().child(self.render_nav(true, cx)));
+                .child(div().flex_1().min_h_0().child(self.render_nav(true, cx)))
+                .children(overlay);
         }
         let me_error = self.me_error.clone();
         let body = self.render_body(stack, cx);
@@ -882,6 +1326,7 @@ impl Render for SettingsPane {
                             ),
                     ),
             )
+            .children(overlay)
     }
 }
 
@@ -919,6 +1364,34 @@ impl SettingsPane {
     }
     pub(crate) fn test_show_list(&self) -> bool {
         self.show_list
+    }
+    pub(crate) fn test_switcher_open(&self) -> bool {
+        self.switcher_open
+    }
+    pub(crate) fn test_toggle_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_switcher(window, cx);
+    }
+    pub(crate) fn test_switcher_action(
+        &mut self,
+        action: SwitcherAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_switcher_action(action, window, cx);
+    }
+    pub(crate) fn test_rename(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_rename(window, cx);
+        if let Some((input, _)) = &self.renaming {
+            input.update(cx, |i, cx| i.set_text(name, window, cx));
+        }
+        self.finish_rename(window, cx);
+    }
+    /// Press "Archive workspace" once (asks) or twice (archives).
+    pub(crate) fn test_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.archive(window, cx);
+    }
+    pub(crate) fn test_confirm_archive(&self) -> bool {
+        self.confirm_archive
     }
     pub(crate) fn test_recreate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recreate(window, cx);

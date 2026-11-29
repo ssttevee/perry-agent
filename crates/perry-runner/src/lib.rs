@@ -22,6 +22,7 @@ pub mod error;
 pub mod models;
 pub mod pi;
 pub mod short_pi;
+pub mod side_chat;
 pub mod slash_commands;
 pub mod stats;
 pub mod supervisor;

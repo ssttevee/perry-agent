@@ -206,6 +206,8 @@ pub struct Session {
     /// The number of children (delegates and side chats) that are not archived. Triggers of
     /// the database keep it (migration 0008).
     pub child_count: i64,
+    /// For a side chat: the last pi entry that came from the parent at the fork (migration 0010).
+    pub fork_entry_id: Option<String>,
 }
 
 impl Session {
@@ -276,6 +278,7 @@ pub struct UpdateSession {
     pub model: Option<Option<String>>,
     pub status: Option<SessionStatus>,
     pub last_activity_at: Option<String>,
+    pub fork_entry_id: Option<Option<String>>,
 }
 
 /// Filter for session lists. Order: `last_activity_at` descending, then `id` descending.
