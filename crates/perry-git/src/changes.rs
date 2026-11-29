@@ -370,7 +370,7 @@ u UU N... 1 2 3 4 aaa bbb ccc conflict.rs\0\
 
     #[test]
     fn numstat_parses_rename_and_binary() {
-        let out = b"3\t1\tsrc/a b.rs\0-\t-\timg.png\00\t0\t\0old.rs\0new.rs\0";
+        let out = b"3\t1\tsrc/a b.rs\0-\t-\timg.png\x000\t0\t\0old.rs\0new.rs\0";
         let r = parse_numstat(out).unwrap();
         assert_eq!(r.len(), 3);
         assert_eq!(r[0].0, "src/a b.rs");

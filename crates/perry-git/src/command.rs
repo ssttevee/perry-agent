@@ -127,22 +127,24 @@ impl Git {
         let mut stderr = child.stderr.take().expect("stderr is piped");
         let limit = u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1);
         let mut out = Vec::new();
-        let mut out_reader = (&mut stdout).take(limit);
-        let mut err_reader = (&mut stderr).take(64 * 1024);
-        let (read_out, err_text) = tokio::join!(out_reader.read_to_end(&mut out), async {
+        // Read standard error in its own task. If git fills a pipe that nobody reads, it blocks.
+        let err_task = tokio::spawn(async move {
             let mut buf = Vec::new();
-            let _ = err_reader.read_to_end(&mut buf).await;
+            let _ = (&mut stderr).take(64 * 1024).read_to_end(&mut buf).await;
             buf
         });
+        let read_out = (&mut stdout).take(limit).read_to_end(&mut out).await;
         read_out.map_err(Error::Io)?;
         let truncated = out.len() > cap;
         if truncated {
             out.truncate(cap);
             let _ = child.start_kill();
             let _ = child.wait().await;
+            err_task.abort();
             return Ok((out, true));
         }
         let status = child.wait().await.map_err(Error::Io)?;
+        let err_text = err_task.await.unwrap_or_default();
         let code = status.code();
         if code.is_some_and(|c| ok_codes.contains(&c)) {
             Ok((out, false))

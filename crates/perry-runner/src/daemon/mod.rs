@@ -9,6 +9,7 @@
 mod config;
 mod conn;
 mod forward;
+pub mod fs;
 pub mod git_ops;
 pub mod layer_ops;
 pub mod secret_ops;
