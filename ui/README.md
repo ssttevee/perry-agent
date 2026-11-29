@@ -9,8 +9,28 @@ This directory is a separate Cargo workspace. The root workspace does not list i
   - `widgets/`: the text input, selectable text and buttons.
   - `views/`: the root view, the session view, the dialogs and the bridge to the client store (`store_model`).
   - `views/settings/`: the settings pane. It has one view for each section: members, projects, schedules, config files and secrets. `model/settings.rs` has the logic without GPUI (rights, request building, the config editor state, error text).
+- `terminal` (`perry-terminal`): a terminal on libghostty-vt. `TerminalModel` has no transport and no GPUI (feed, resize, keys, paste, scroll, selection, `Frame`). `TerminalView` draws it in GPUI and emits `TerminalEvent` (`Input`, `Resize`, `Title`). See "Terminal" below.
 - `desktop`: the native entry point. It owns the tokio runtime, the SQLite cache and the OS keychain.
 - `fixture`: a fake Perry server for tests and manual runs.
+
+## Terminal
+
+`perry-terminal` uses `libghostty-vt` from https://github.com/uzaaft/libghostty-rs at the git revision in `terminal/Cargo.toml`. This revision is the first with `wasm32-unknown-unknown` support. The crates.io release 0.2.2 does not have it. The build script of `libghostty-vt-sys` builds a Zig static library, so **every build of `ui/` needs Zig 0.17** (the native build, `cargo test` and the wasm build). It also fetches the pinned Ghostty source with `git`, and Zig fetches the Ghostty packages. A cold build needs the network once.
+
+Zig setting:
+
+- Put `zig` on `PATH`. On the dev machine: `export PATH="<zig dir>:$PATH"`. Or set `ZIG=/path/to/zig`.
+- Offline builds: set `GHOSTTY_SOURCE_DIR` to a checkout of Ghostty at the commit that `libghostty-vt-sys/build.rs` pins, and `GHOSTTY_ZIG_SYSTEM_DIR` to a prepared Zig package directory.
+- `LIBGHOSTTY_VT_SYS_OPTIMIZE` (`ReleaseSmall`, `ReleaseFast`, ...) and `LIBGHOSTTY_VT_SYS_CPU` set the optimize mode and the CPU model of the Zig build.
+- The server image installs Zig 0.17 in the web stage (`docker/server/Dockerfile`, with a SHA-256 check). `scripts/check-all.sh` stops with a clear message when Zig 0.17 is missing.
+
+The web build registers a secure random source with Web Crypto before the first terminal (`perry_terminal::install_random_source`, called by `TerminalModel::new`).
+
+Demos:
+
+- Desktop shell: `cargo run -p perry-terminal --example shell`. It runs `$SHELL` on a PTY. The PTY code is in the example only (the real PTY is in the runner, WI-039). `PERRY_TERMINAL_SMOKE_MS=3000` closes the window after 3 seconds.
+- Web: build with `ui/web/build-web.sh`, serve `ui/web/dist`, and open `index.html#terminal-demo` (a recorded stream: colors, wide characters, scrollback and a `vim` session) or `#terminal-demo-bench` (feeds 1 MiB and writes the time to the `data-terminal-bench` attribute of `<html>`).
+- The recording is `terminal/demo/capture.bin`. `terminal/demo/record.py` makes it again (it needs `vim`).
 
 ## Checks
 
