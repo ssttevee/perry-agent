@@ -260,6 +260,7 @@ struct StartParams {
     env: std::collections::BTreeMap<String, String>,
     delegate: bool,
     fork_from: Option<String>,
+    side_chat_of: Option<perry_protocol::runner::SideChatOf>,
 }
 
 fn session_of(msg: &ServerToRunner) -> Option<SessionId> {
@@ -557,6 +558,7 @@ impl Core {
                 env,
                 delegate,
                 fork_from,
+                side_chat_of,
             } => {
                 let params = StartParams {
                     cwd,
@@ -565,6 +567,7 @@ impl Core {
                     env,
                     delegate,
                     fork_from,
+                    side_chat_of,
                 };
                 let r = self.start_session(id, session_id, params).await;
                 self.reply(id, r).await;
@@ -695,6 +698,7 @@ impl Core {
             env,
             delegate,
             fork_from,
+            side_chat_of,
         } = params;
         let key = session_id.to_string();
         let config = &self.state.config;
@@ -736,7 +740,17 @@ impl Core {
             model,
             no_session: false,
             // The delegate values win over `env`: the server cannot set the token.
-            env_hook: self.state.delegates.prepare_session(session_id, delegate),
+            env_hook: self.state.delegates.prepare_session_of(
+                session_id,
+                delegate,
+                side_chat_of
+                    .as_ref()
+                    .map(|side| crate::side_chat::SideChatLink {
+                        parent: side.parent_session_id,
+                        parent_file: side.parent_pi_session_file.as_ref().map(PathBuf::from),
+                        fork_entry_id: side.fork_entry_id.clone(),
+                    }),
+            ),
         };
         tokio::fs::create_dir_all(&session_config.session_dir)
             .await
@@ -758,6 +772,20 @@ impl Core {
             }
         }
         let status = sup.status(&key).await?;
+        // The fork point of a side chat: read it before the side chat writes an entry, so it is
+        // the last entry that came from the parent. The server stores the value and sends it
+        // again with each later start.
+        let mut fork_entry_id = None;
+        if let Some(side) = &side_chat_of
+            && side.fork_entry_id.is_none()
+            && let Some(file) = &status.session_file
+        {
+            let parent_file = side.parent_pi_session_file.as_ref().map(PathBuf::from);
+            fork_entry_id = crate::side_chat::fork_point_of_file(file, parent_file.as_deref()).await;
+            self.state
+                .delegates
+                .set_fork_entry(session_id, fork_entry_id.clone());
+        }
         Ok(RunnerToServer::SessionStarted {
             id,
             session_id,
@@ -765,6 +793,7 @@ impl Core {
             pi_session_file: status.session_file.map(|p| p.display().to_string()),
             epoch: Some(status.epoch),
             last_seq: Some(status.last_seq),
+            fork_entry_id,
         })
     }
 

@@ -443,6 +443,7 @@ pub(crate) async fn create_session_core(
                 env: Default::default(),
                 delegate: false,
                 fork_from: None,
+                side_chat_of: None,
             },
         )
         .await;
@@ -569,6 +570,7 @@ async fn create_chat_core(st: &AppState, params: ChatParams<'_>) -> ApiResult<db
                 env: Default::default(),
                 delegate: false,
                 fork_from: None,
+                side_chat_of: None,
             },
         )
         .await;

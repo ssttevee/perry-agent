@@ -323,7 +323,8 @@ impl Db {
                 last_run_ended_at = CASE WHEN ?9 = 'error' AND status <> 'error'
                     THEN ?11 ELSE last_run_ended_at END,
                 status = COALESCE(?9, status),
-                last_activity_at = COALESCE(?10, last_activity_at)
+                last_activity_at = COALESCE(?10, last_activity_at),
+                fork_entry_id = CASE WHEN ?13 THEN ?14 ELSE fork_entry_id END
              WHERE id = ?12 RETURNING *",
         )
         .bind(u.pi_session_id.is_some())
@@ -338,6 +339,8 @@ impl Db {
         .bind(&u.last_activity_at)
         .bind(now())
         .bind(id)
+        .bind(u.fork_entry_id.is_some())
+        .bind(u.fork_entry_id.flatten())
         .fetch_optional(&self.pool)
         .await?
         .ok_or(DbError::NotFound)
