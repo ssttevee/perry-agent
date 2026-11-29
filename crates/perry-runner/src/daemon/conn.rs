@@ -36,7 +36,8 @@ struct Core {
 
 enum Frame {
     Msg(Box<ServerToRunner>),
-    Bad(String),
+    /// A frame that does not parse. `id` is the request ID when the frame has one.
+    Bad(String, Option<RequestId>),
     Closed,
 }
 
@@ -50,14 +51,23 @@ where
             Some(Ok(Message::Text(text))) => {
                 return match serde_json::from_str::<ServerToRunner>(text.as_str()) {
                     Ok(m) => Frame::Msg(Box::new(m)),
-                    Err(e) => Frame::Bad(e.to_string()),
+                    Err(e) => Frame::Bad(e.to_string(), request_id_of(text.as_str())),
                 };
             }
-            Some(Ok(Message::Binary(_))) => return Frame::Bad("binary frames are not used".into()),
+            Some(Ok(Message::Binary(_))) => {
+                return Frame::Bad("binary frames are not used".into(), None);
+            }
             // Ping and pong frames are handled by the WebSocket layer.
             Some(Ok(_)) => {}
         }
     }
+}
+
+/// The `id` of a request frame that does not parse. An older runner ignores such a frame, so
+/// the server would wait for its timeout. This runner answers at once.
+fn request_id_of(text: &str) -> Option<RequestId> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    serde_json::from_value(value.get("id")?.clone()).ok()
 }
 
 fn error_msg(id: Option<RequestId>, e: OpError) -> RunnerToServer {
@@ -121,7 +131,7 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
                 return;
             }
         },
-        Ok(Frame::Bad(_)) => {
+        Ok(Frame::Bad(..)) => {
             let _ = sink
                 .send(Message::text(reject("bad_message", "send hello first")))
                 .await;
@@ -203,11 +213,14 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
         };
         match frame {
             Frame::Closed => break,
-            Frame::Bad(reason) => {
-                let _ = core
-                    .out
-                    .send(error_msg(None, OpError::new("bad_message", reason)))
-                    .await;
+            Frame::Bad(reason, id) => {
+                // A request with an `id` that this runner does not know gets `unsupported`
+                // at once. Other bad frames get `bad_message`.
+                let e = match id {
+                    Some(_) => OpError::new("unsupported", reason),
+                    None => OpError::new("bad_message", reason),
+                };
+                let _ = core.out.send(error_msg(id, e)).await;
             }
             Frame::Msg(msg) => core.dispatch(*msg, &mut workers).await,
         }

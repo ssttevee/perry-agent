@@ -65,6 +65,10 @@ pub const SESSION_HOLD_MAX_QUIET: Duration = Duration::from_secs(6 * 3600);
 
 const EVENT_CHANNEL: usize = 4096;
 
+/// The image check does not replace a runner that a request used, or that connected, in this
+/// time. A shorter check interval makes it shorter.
+const IMAGE_CHECK_SETTLE: Duration = Duration::from_secs(30);
+
 /// Called each time a runner connection is up. This is the place for work that must happen on
 /// each connect, for example the push of the config layers (`layers::push_workspace`).
 ///
@@ -248,6 +252,9 @@ struct SessionGuards {
     /// The terminals that a client watches. They hold the runner like a running session, with
     /// the same limit for a quiet time.
     terminals: Mutex<HashMap<TerminalId, (HeldGuard, Instant)>>,
+    /// When the connection came up. `None` while it is down. The guards are not complete
+    /// until the client has resynced the sessions after this time.
+    connected_at: Mutex<Option<Instant>>,
 }
 
 impl SessionGuards {
@@ -257,7 +264,20 @@ impl SessionGuards {
             workspace,
             held: Mutex::new(HashMap::new()),
             terminals: Mutex::new(HashMap::new()),
+            connected_at: Mutex::new(None),
         })
+    }
+
+    fn set_connected(&self, up: bool) {
+        *self.connected_at.lock().unwrap_or_else(|e| e.into_inner()) = up.then(Instant::now);
+    }
+
+    /// How long the connection is up, or `None` when it is down.
+    fn connected_for(&self) -> Option<Duration> {
+        self.connected_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|t| t.elapsed())
     }
 
     /// Hold (`true`) or release (`false`) the guard of a session. A second hold only
@@ -335,6 +355,20 @@ impl SessionGuards {
             });
     }
 
+    /// True if a session or a watched terminal holds the runner.
+    fn any(&self) -> bool {
+        !self
+            .held
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+            || !self
+                .terminals
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
+    }
+
     fn clear(&self) {
         self.held.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.terminals
@@ -372,6 +406,14 @@ pub struct RunnerPool {
     ready_timeout: Duration,
     /// See [`SESSION_HOLD_MAX_QUIET`].
     hold_max_quiet: Duration,
+    /// The last image check of each workspace: `true` for an outdated runner image.
+    /// A workspace with no entry has no known result.
+    image_drift: Mutex<HashMap<WorkspaceId, bool>>,
+    /// When a request last got a client of each workspace (see `runner_busy`).
+    last_use: Mutex<HashMap<WorkspaceId, Instant>>,
+    /// The time after a request or a connect in which the image check does not replace the
+    /// runner, in milliseconds. A prompt can be on its way, and the guards can be incomplete.
+    settle_ms: std::sync::atomic::AtomicU64,
     /// The boot ID of the last runner process of each workspace (see `hello_ack`).
     boots: Arc<Mutex<HashMap<WorkspaceId, String>>>,
     /// For each workspace: `true` after the runner was removed for a delete.
@@ -401,6 +443,18 @@ impl RunnerPool {
         tweak: Option<ClientTweak>,
         on_connect: Option<Arc<dyn RunnerConnectHook>>,
     ) -> Arc<Self> {
+        Self::with_hold_max_quiet(host, db, tweak, on_connect, SESSION_HOLD_MAX_QUIET)
+    }
+
+    /// Like `new`. `hold_max_quiet` is the time without an event after which a session or a
+    /// terminal does not hold its runner any more (`docker.session_guard_max_quiet_secs`).
+    pub fn with_hold_max_quiet(
+        host: Arc<dyn WorkspaceHost>,
+        db: Db,
+        tweak: Option<ClientTweak>,
+        on_connect: Option<Arc<dyn RunnerConnectHook>>,
+        hold_max_quiet: Duration,
+    ) -> Arc<Self> {
         Arc::new(Self {
             host,
             db,
@@ -410,7 +464,10 @@ impl RunnerPool {
             connect_timeout: Duration::from_secs(10),
             on_connect,
             ready_timeout: READY_TIMEOUT,
-            hold_max_quiet: SESSION_HOLD_MAX_QUIET,
+            hold_max_quiet,
+            image_drift: Mutex::new(HashMap::new()),
+            last_use: Mutex::new(HashMap::new()),
+            settle_ms: std::sync::atomic::AtomicU64::new(IMAGE_CHECK_SETTLE.as_millis() as u64),
             boots: Arc::default(),
             lifecycle: Mutex::new(HashMap::new()),
             request_handler: Arc::new(std::sync::OnceLock::new()),
@@ -467,6 +524,12 @@ impl RunnerPool {
             .await
             .map_err(|e| RunnerError::Unavailable(e.to_string()))?;
         self.host.record_activity(&id);
+        // Still under the lifecycle read lock. The image check takes the write lock, so it sees
+        // this time when it looks again.
+        self.last_use
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(ws, Instant::now());
         self.attach(ws, endpoint).await
     }
 
@@ -635,9 +698,162 @@ impl RunnerPool {
         let result = self.host.recreate(&ws.to_string()).await;
         if result.is_ok() {
             self.evict(ws).await;
+            self.set_drift(ws, None);
         }
         drop(deleted);
         result
+    }
+
+    fn set_drift(&self, ws: WorkspaceId, outdated: Option<bool>) {
+        let mut map = self.image_drift.lock().unwrap_or_else(|e| e.into_inner());
+        match outdated {
+            Some(v) => map.insert(ws, v),
+            None => map.remove(&ws),
+        };
+    }
+
+    /// The result of the last image check of a workspace.
+    pub fn image_drift(&self, ws: WorkspaceId) -> Option<bool> {
+        self.image_drift
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&ws)
+            .copied()
+    }
+
+    /// True if the runner of the workspace works for a session or a terminal, or if the pool
+    /// cannot tell. "Cannot tell" is busy. These cases are busy:
+    ///
+    /// - a request got the client of the workspace a short time ago (a prompt can be on its way);
+    /// - there is no connection, the connection is down, or it came up a short time ago (the
+    ///   resync of the sessions may not be done, so the guards may be incomplete);
+    /// - a guard is held, or the index has a `running` or `waiting_ui` session, or the index
+    ///   cannot be read.
+    async fn runner_busy(&self, ws: WorkspaceId) -> bool {
+        let settle =
+            Duration::from_millis(self.settle_ms.load(std::sync::atomic::Ordering::SeqCst));
+        let used = self
+            .last_use
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&ws)
+            .is_some_and(|t| t.elapsed() < settle);
+        if used {
+            return true;
+        }
+        let entry = {
+            let slot = self.slot(ws);
+            let guard = slot.lock().await;
+            guard.as_ref().map(|e| (e.client.clone(), e.guards.clone()))
+        };
+        let Some((client, guards)) = entry else {
+            return true;
+        };
+        if !matches!(client.state(), ConnectionState::Connected { .. }) {
+            return true;
+        }
+        if guards.connected_for().is_none_or(|up| up < settle) || guards.any() {
+            return true;
+        }
+        match self
+            .db
+            .list_sessions(SessionFilter {
+                workspace_id: Some(ws.to_string()),
+                archived: Some(false),
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(rows) => rows.iter().any(|row| {
+                matches!(
+                    row.status,
+                    db::SessionStatus::Running | db::SessionStatus::WaitingUi
+                )
+            }),
+            Err(err) => {
+                tracing::warn!(workspace = %ws, %err, "cannot read the sessions for the image check");
+                true
+            }
+        }
+    }
+
+    /// Check the image of one runner. An idle runner with an old image is created again, like
+    /// `recreate_runner` does. A busy one stays, and the result is kept for the workspace API
+    /// (`image_drift`). A check that cannot tell does nothing.
+    pub async fn check_image_drift(&self, ws: WorkspaceId) {
+        let id = ws.to_string();
+        let Some(outdated) = self.host.runner_image_outdated(&id).await else {
+            self.set_drift(ws, None);
+            return;
+        };
+        if !outdated {
+            self.set_drift(ws, Some(false));
+            return;
+        }
+        if self.runner_busy(ws).await {
+            if self.image_drift(ws) != Some(true) {
+                tracing::warn!(workspace = %ws,
+                    "the runner uses an old image; it is busy, so it keeps running");
+            }
+            self.set_drift(ws, Some(true));
+            return;
+        }
+        // Take the lifecycle lock for writing, then check again: a prompt can have started
+        // while we waited for the lock.
+        let lifecycle = self.lifecycle(ws);
+        let deleted = lifecycle.write().await;
+        if *deleted
+            || self.host.runner_image_outdated(&id).await != Some(true)
+            || self.runner_busy(ws).await
+        {
+            drop(deleted);
+            self.set_drift(ws, Some(true));
+            return;
+        }
+        tracing::info!(workspace = %ws, "the runner uses an old image; it is created again");
+        match self.host.recreate(&id).await {
+            Ok(()) => {
+                self.evict(ws).await;
+                self.set_drift(ws, None);
+            }
+            Err(err) => {
+                tracing::warn!(workspace = %ws, %err, "cannot create the runner again");
+                self.set_drift(ws, Some(true));
+            }
+        }
+        drop(deleted);
+    }
+
+    /// Check the image of every runner with a connection.
+    pub async fn check_image_drift_all(&self) {
+        let workspaces: Vec<WorkspaceId> = self
+            .slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .copied()
+            .collect();
+        for ws in workspaces {
+            self.check_image_drift(ws).await;
+        }
+    }
+
+    /// Run `check_image_drift_all` every `every`. The first check comes after one period, so
+    /// the states of the sessions are known again after a server start.
+    pub fn spawn_image_check(self: &Arc<Self>, every: Duration) -> tokio::task::JoinHandle<()> {
+        self.settle_ms.store(
+            every.min(IMAGE_CHECK_SETTLE).as_millis() as u64,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        let pool = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+            loop {
+                tick.tick().await;
+                let Some(pool) = pool.upgrade() else { return };
+                pool.check_image_drift_all().await;
+            }
+        })
     }
 
     /// The host stopped the runner of a workspace (the idle timer). Drop the connection and
@@ -914,6 +1130,7 @@ async fn pump(
                 // The client sends one `Connected` event for each connection, and it counts
                 // them in `generation()`. So the nth event is the generation n.
                 connects += 1;
+                guards.set_connected(true);
                 let generation = connects;
                 match hook.clone() {
                     Some(hook) => {
@@ -948,6 +1165,7 @@ async fn pump(
                 // A session can end while the connection is down, and its "idle" event is
                 // lost. So release all guards. The next state event holds the runner again.
                 guards.clear();
+                guards.set_connected(false);
                 None
             }
             ClientEvent::SessionEvent {
@@ -1097,6 +1315,10 @@ fn stopped_state(ws: WorkspaceId, session_id: SessionId) -> RunnerEvent {
 
 #[async_trait]
 impl RunnerClient for RunnerPool {
+    fn runner_image_outdated(&self, workspace: WorkspaceId) -> Option<bool> {
+        self.image_drift(workspace)
+    }
+
     async fn start_session(
         &self,
         workspace: WorkspaceId,

@@ -31,7 +31,9 @@ pub async fn list(
     let mut items = Vec::with_capacity(rows.len());
     for row in &rows {
         let role = st.db.member_role(&user.user_id, &row.id).await?;
-        items.push(mapping::workspace(row, role)?);
+        let mut view = mapping::workspace(row, role)?;
+        view.runner_image_outdated = st.runner.runner_image_outdated(view.id);
+        items.push(view);
     }
     Ok(Json(List { items }))
 }
@@ -87,7 +89,9 @@ pub async fn get(
 ) -> ApiResult<Json<p::Workspace>> {
     let row = st.authorize(&user, &ws.to_string(), Action::View).await?;
     let role = st.db.member_role(&user.user_id, &row.id).await?;
-    Ok(Json(mapping::workspace(&row, role)?))
+    let mut view = mapping::workspace(&row, role)?;
+    view.runner_image_outdated = st.runner.runner_image_outdated(ws);
+    Ok(Json(view))
 }
 
 /// Owners (and instance admins) change settings and archive. See the role table in design section 7.

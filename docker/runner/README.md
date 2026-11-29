@@ -18,8 +18,9 @@ Build args:
 | `RUST_VERSION` | `1.100.0` | Rust image tag for the build stage. |
 | `NODE_VERSION` | `22.23.5` | Node image tag. pi needs Node 22.19 or newer. |
 | `PI_VERSION` | `1.7.0` | Version of `@earendil-works/pi-coding-agent`. |
+| `CACHE_SUFFIX` | `main` | Suffix of the BuildKit cache id of the `target` directory (`perry-runner-target-<suffix>`). |
 
-The build stage sets `RUSTUP_TOOLCHAIN`, so rustup does not read `rust-toolchain.toml` and does not download the `wasm32` target. BuildKit cache mounts keep the Cargo registry and the `target` directory between builds.
+The build stage sets `RUSTUP_TOOLCHAIN`, so rustup does not read `rust-toolchain.toml` and does not download the `wasm32` target. BuildKit cache mounts keep the Cargo registry and the `target` directory between builds. The Cargo registry cache (`perry-cargo-registry`, `perry-cargo-git`) is shared. The `target` cache has the id `perry-runner-target-<CACHE_SUFFIX>`. A `target` cache of another branch can hold stale build output, so use one suffix for each branch: `docker build --build-arg CACHE_SUFFIX=my-branch ...`. `scripts/check-all.sh --docker` does this with the branch name (or `PERRY_CACHE_SUFFIX`; `detached` for a detached HEAD). The server image (`docker/server/Dockerfile`) has the same arg, for `perry-server-target-<suffix>`, `perry-ui-target-<suffix>` and `perry-ui-tools-<suffix>`. Remove old caches with `docker builder prune`.
 
 ## Run
 

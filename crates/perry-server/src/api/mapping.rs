@@ -72,6 +72,7 @@ pub fn workspace(row: &d::Workspace, my_role: Option<d::Role>) -> ApiResult<p::W
         created_at: row.created_at.clone(),
         archived_at: row.archived_at.clone(),
         my_role: my_role.map(role),
+        runner_image_outdated: None,
     })
 }
 

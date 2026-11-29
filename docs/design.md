@@ -169,9 +169,11 @@ Any user can create a workspace. The creator becomes its owner.
 - The runner token is an encrypted workspace secret with the reserved name `perry.runner_token`. The server saves it before it creates the container.
 - `runner_state` holds the intent and the state. `starting`, `running` and `error` mean "should run": at startup, the server reconcile starts these runners again. `stopping`, `stopped` and `removing` mean "should not run". `none` means "never started".
 - Containers and volumes have the label `perry.workspace=<id>`. The server does not mount or delete a volume without this label.
-- At the next start of a stopped runner, the server compares the image ID of the container with the local image ID of `docker.runner_image`. If they differ, it creates the container again with the same volumes and token. A running runner is not replaced. An admin can use `POST /workspaces/{ws}/recreate`.
+- At the next start of a stopped runner, the server compares the image ID of the container with the local image ID of `docker.runner_image`. If they differ, it creates the container again with the same volumes and token. A running runner is not replaced at a start. An admin can use `POST /workspaces/{ws}/recreate`.
+- Every `docker.image_check_interval_secs` (default 300; 0 turns it off) the server compares the image ID of each connected runner with `docker.runner_image`. If they differ and no session of the workspace works and no terminal is watched, the server creates the container again, like `recreate`. The check is made again under the lifecycle lock. Else the runner keeps running, the server logs it once, and the workspace has `runner_image_outdated: true` (the settings show "Runner image is out of date"). A check that cannot tell (no image, Docker error) sets nothing: a missing field never means "current".
 - `perry-server --config <file> cleanup-orphans [--apply]` removes containers and volumes with the `perry.workspace` label and no workspace row. It is a dry run without `--apply`. Stop the server before you use it.
-- While a session is `running` or `waiting_ui`, the server holds an activity guard for its runner (at most six hours), so that the idle stop does not stop the runner during a long tool call.
+- While a session is `running` or `waiting_ui`, the server holds an activity guard for its runner, so that the idle stop does not stop the runner during a long tool call. A guard ends after `docker.session_guard_max_quiet_secs` (default 21600, six hours) without an event. After a reconnect the client resyncs each tracked session. The runner then sends the current `session_state` of each one, and the pool takes the guards again.
+- A runner that gets a request type or a frame that it cannot parse, and that has an `id`, answers `error {code: "unsupported"}` at once. An older runner ignores such a request, so the server waits for its timeout. The image check above replaces such a runner when it is idle.
 - The server process must be on `perry-net` to reach `perry-ws-<id>`. A server that runs on the host (for example in development on Docker Desktop) cannot resolve the alias. See WI-020.
 
 ### 8.2 Filesystem layout in the runner
@@ -399,6 +401,7 @@ GET  /version                          {service, version, protocol}
 GET|POST          /workspaces
 GET|PATCH|DELETE  /workspaces/{ws}
 POST              /workspaces/{ws}/recreate      admin only; new runner container, same volumes
+                                                 (Workspace has `runner_image_outdated?: bool` from the last image check)
 GET|POST          /workspaces/{ws}/members
 PATCH|DELETE      /workspaces/{ws}/members/{user}
 GET|POST          /workspaces/{ws}/projects

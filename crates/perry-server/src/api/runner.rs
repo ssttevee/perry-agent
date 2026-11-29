@@ -170,6 +170,12 @@ pub enum RunnerEvent {
 /// The API view of the runners of all workspaces.
 #[async_trait]
 pub trait RunnerClient: Send + Sync + 'static {
+    /// `Some(true)` when the runner of the workspace uses an old image (the last check of the
+    /// server). `None` when the server has not checked or cannot tell.
+    fn runner_image_outdated(&self, _workspace: WorkspaceId) -> Option<bool> {
+        None
+    }
+
     async fn start_session(
         &self,
         workspace: WorkspaceId,

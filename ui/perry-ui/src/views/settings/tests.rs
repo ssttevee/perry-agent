@@ -1029,3 +1029,16 @@ async fn the_admin_state_is_asked_again_after_a_reconnect(cx: &mut TestAppContex
     });
     env.store.shutdown();
 }
+
+#[test]
+fn the_runner_row_says_when_the_image_is_out_of_date() {
+    let mut ws = crate::model::testutil::workspace(1, "w");
+    assert_eq!(super::image_outdated_text(&ws), None);
+    ws.runner_image_outdated = Some(false);
+    assert_eq!(super::image_outdated_text(&ws), None);
+    ws.runner_image_outdated = Some(true);
+    assert_eq!(
+        super::image_outdated_text(&ws),
+        Some("Runner image is out of date")
+    );
+}

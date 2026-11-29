@@ -629,6 +629,56 @@ async fn a_new_connection_replaces_the_old_one() {
 }
 
 #[tokio::test]
+async fn an_unknown_or_bad_request_with_an_id_gets_unsupported_at_once() {
+    let fx = Fixture::new().await;
+    let mut ws = raw(&fx).await;
+    let text = |t: &str| Message::text(t.to_owned());
+    // A request type that this runner does not know.
+    ws.send(text(r#"{"type":"future_op","id":41,"x":1}"#))
+        .await
+        .unwrap();
+    match raw_next(&mut ws).await {
+        RunnerToServer::Error { id, code, .. } => {
+            assert_eq!(id, Some(RequestId(41)));
+            assert_eq!(code, "unsupported");
+        }
+        other => panic!("{other:?}"),
+    }
+    // A known type with bad fields.
+    ws.send(text(r#"{"type":"fs","id":42,"cwd":7}"#))
+        .await
+        .unwrap();
+    match raw_next(&mut ws).await {
+        RunnerToServer::Error { id, code, .. } => {
+            assert_eq!(id, Some(RequestId(42)));
+            assert_eq!(code, "unsupported");
+        }
+        other => panic!("{other:?}"),
+    }
+    // No id, or an id that is not a number: `bad_message` without an id.
+    for bad in [
+        r#"{"type":"future_op"}"#,
+        r#"{"type":"future_op","id":"x"}"#,
+    ] {
+        ws.send(text(bad)).await.unwrap();
+        match raw_next(&mut ws).await {
+            RunnerToServer::Error { id, code, .. } => {
+                assert_eq!(id, None);
+                assert_eq!(code, "bad_message");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // The connection still works.
+    raw_send(&mut ws, ServerToRunner::Ping { id: RequestId(43) }).await;
+    assert!(matches!(
+        raw_next(&mut ws).await,
+        RunnerToServer::Pong { id: RequestId(43) }
+    ));
+    fx.finish().await;
+}
+
+#[tokio::test]
 async fn concurrent_requests_get_their_own_responses() {
     let fx = Fixture::new().await;
     let (client, _rx) = fx.client().await;

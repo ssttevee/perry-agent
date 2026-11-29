@@ -946,6 +946,24 @@ async fn idle_stop_only_looks_at_running_workspaces() {
 }
 
 #[tokio::test]
+async fn a_zero_guard_cap_is_rejected_and_the_default_is_six_hours() {
+    let e = env().await;
+    let r = WorkspaceRuntime::new(
+        e.db.clone(),
+        e.docker.clone(),
+        e.health.clone(),
+        DockerConfig {
+            session_guard_max_quiet_secs: 0,
+            ..config()
+        },
+    );
+    assert!(matches!(r, Err(RuntimeError::InvalidConfig(_))));
+    assert_eq!(DockerConfig::default().session_guard_max_quiet_secs, 21600);
+    let c: DockerConfig = toml::from_str("session_guard_max_quiet_secs = 60").unwrap();
+    assert_eq!(c.session_guard_max_quiet_secs, 60);
+}
+
+#[tokio::test]
 async fn a_short_stop_timeout_is_rejected() {
     let e = env().await;
     let r = WorkspaceRuntime::new(
@@ -1109,6 +1127,22 @@ async fn a_running_container_with_an_old_image_is_not_replaced() {
     e.rt.ensure_running(&id).await.unwrap();
     assert_eq!(e.docker.count("remove_container"), 0);
     assert_eq!(e.docker.count("create_container"), 1);
+}
+
+#[tokio::test]
+async fn the_image_check_says_true_false_or_unknown() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    // No container: unknown.
+    assert_eq!(e.rt.runner_image_outdated(&id).await, None);
+    e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(e.rt.runner_image_outdated(&id).await, Some(false));
+    // A new build of the tag.
+    e.docker.set_image("perry-runner:dev", "id:new");
+    assert_eq!(e.rt.runner_image_outdated(&id).await, Some(true));
+    // The image is gone: unknown, never "current".
+    e.docker.remove_image("perry-runner:dev");
+    assert_eq!(e.rt.runner_image_outdated(&id).await, None);
 }
 
 #[tokio::test]

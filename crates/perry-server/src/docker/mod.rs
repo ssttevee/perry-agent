@@ -37,6 +37,9 @@ pub use runtime::{
 /// The minimum stop timeout. The runner entrypoint needs up to 40 s to stop cleanly.
 pub const MIN_STOP_TIMEOUT_SECS: u64 = 45;
 
+/// The default of `session_guard_max_quiet_secs`: six hours.
+pub const DEFAULT_SESSION_GUARD_MAX_QUIET_SECS: u64 = 6 * 3600;
+
 /// Docker and runner settings.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -55,6 +58,12 @@ pub struct DockerConfig {
     pub health_interval_ms: u64,
     /// Stop a runner after this many idle seconds. `None` (the default) turns it off.
     pub idle_timeout_secs: Option<u64>,
+    /// A running session or a watched terminal holds its runner against the idle stop. The
+    /// hold ends after this many seconds without an event. At least 1. Default: six hours.
+    pub session_guard_max_quiet_secs: u64,
+    /// How often the server checks whether a runner uses an old image, in seconds. An idle
+    /// runner with an old image is created again. `0` turns the check off. Default: 300.
+    pub image_check_interval_secs: u64,
 }
 
 impl Default for DockerConfig {
@@ -67,6 +76,8 @@ impl Default for DockerConfig {
             health_timeout_secs: 120,
             health_interval_ms: 500,
             idle_timeout_secs: None,
+            session_guard_max_quiet_secs: DEFAULT_SESSION_GUARD_MAX_QUIET_SECS,
+            image_check_interval_secs: 300,
         }
     }
 }

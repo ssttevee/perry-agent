@@ -3,7 +3,10 @@
 #
 #   scripts/check-all.sh            fmt, clippy and tests for the root and ui/ workspaces,
 #                                   and the wasm check of perry-web
-#   scripts/check-all.sh --docker   also build the images of docker/server and docker/runner
+#   scripts/check-all.sh --docker   also build the images of docker/server and docker/runner.
+#                                   The builds get the build arg CACHE_SUFFIX (the branch name,
+#                                   made safe for a cache id), so that two branches do not share
+#                                   a stale BuildKit target cache. PERRY_CACHE_SUFFIX sets it.
 #
 # Set PERRY_GIT_WORKAROUND=1 when ~/.gitconfig rewrites GitHub URLs to SSH and cargo
 # cannot fetch Zed.
@@ -72,10 +75,15 @@ cargo test --all-features
 )
 
 if [ "$docker" = 1 ]; then
-  step "docker: server image"
-  docker build -f docker/server/Dockerfile -t perry-server:check .
-  step "docker: runner image"
-  docker build -f docker/runner/Dockerfile -t perry-runner:check .
+  # The branch name, with each character that a cache id does not like replaced by "-".
+  # A detached HEAD has no branch name. Then the suffix is "detached".
+  suffix="${PERRY_CACHE_SUFFIX:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)}"
+  if [ -z "$suffix" ] || [ "$suffix" = HEAD ]; then suffix=detached; fi
+  suffix="$(printf '%s' "$suffix" | tr -c 'A-Za-z0-9_.\n-' '-' | cut -c1-48)"
+  step "docker: server image (cache suffix $suffix)"
+  docker build --build-arg "CACHE_SUFFIX=$suffix" -f docker/server/Dockerfile -t perry-server:check .
+  step "docker: runner image (cache suffix $suffix)"
+  docker build --build-arg "CACHE_SUFFIX=$suffix" -f docker/runner/Dockerfile -t perry-runner:check .
 fi
 
 printf '\nAll checks passed.\n'

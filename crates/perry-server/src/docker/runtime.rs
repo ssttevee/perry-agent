@@ -193,6 +193,11 @@ impl WorkspaceRuntime {
                 "stop_timeout_secs must be at least {MIN_STOP_TIMEOUT_SECS}"
             )));
         }
+        if config.session_guard_max_quiet_secs == 0 {
+            return Err(RuntimeError::InvalidConfig(
+                "session_guard_max_quiet_secs must be at least 1".to_owned(),
+            ));
+        }
         Ok(Self {
             db,
             docker,
@@ -695,12 +700,25 @@ impl WorkspaceRuntime {
         if c.image_id.is_empty() {
             return None;
         }
-        let changed = c.image_id != want;
-        if changed && c.running {
-            tracing::warn!(have = %c.image, want = %self.config.runner_image,
-                "the runner uses an old image; use recreate or stop the runner to change it");
+        Some(c.image_id != want)
+    }
+
+    /// True if the container of the workspace uses another image than the local image of
+    /// `docker.runner_image`. `None` if this cannot be checked (no container, no image,
+    /// Docker failed). `None` never means "current".
+    pub async fn runner_image_outdated(&self, id: &str) -> Option<bool> {
+        let c = match self.docker.inspect_container(&container_name(id)).await {
+            Ok(Some(c)) => c,
+            Ok(None) => return None,
+            Err(e) => {
+                tracing::warn!(workspace = %id, error = %e, "cannot inspect the runner container");
+                return None;
+            }
+        };
+        if self.check_owner(&c.labels, id).is_err() {
+            return None;
         }
-        Some(changed)
+        self.image_changed(&c).await
     }
 
     /// Create the network, the volumes and the container.

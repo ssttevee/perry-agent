@@ -5,18 +5,22 @@
 
 ARG RUST_VERSION=1.100.0
 ARG DEBIAN_VERSION=bookworm
+# The suffix of the BuildKit cache ids of the target directories. Use one value for each
+# branch, so that two branches do not share a stale target cache.
+ARG CACHE_SUFFIX=main
 
 # ---- Build stage: build the perry-server binary ----
 FROM rust:${RUST_VERSION}-${DEBIAN_VERSION} AS build
 ARG RUST_VERSION
+ARG CACHE_SUFFIX
 # Use the toolchain of the base image. This stops rustup from reading
 # rust-toolchain.toml and from downloading the wasm32 target.
 ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
 WORKDIR /src
 COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/src/target \
+RUN --mount=type=cache,id=perry-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=perry-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=perry-server-target-${CACHE_SUFFIX},target=/src/target \
     cargo build --locked --release -p perry-server \
     && install -D target/release/perry-server /out/perry-server
 
@@ -26,6 +30,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # builds libghostty-vt for the terminal (WI-040).
 FROM rust:${RUST_VERSION}-${DEBIAN_VERSION} AS web
 ARG RUST_VERSION
+ARG CACHE_SUFFIX
 ARG TARGETARCH
 ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
 RUN rustup target add wasm32-unknown-unknown --toolchain ${RUST_VERSION}
@@ -50,10 +55,10 @@ RUN set -eux; \
     zig version
 WORKDIR /src
 COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/src/ui/target \
-    --mount=type=cache,target=/src/ui/web/.tools \
+RUN --mount=type=cache,id=perry-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=perry-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=perry-ui-target-${CACHE_SUFFIX},target=/src/ui/target \
+    --mount=type=cache,id=perry-ui-tools-${CACHE_SUFFIX},target=/src/ui/web/.tools \
     ui/web/build-web.sh release \
     && mkdir -p /out && cp -r ui/web/dist /out/web
 

@@ -185,7 +185,7 @@ Use the same method for the workspace data volumes (`perry-ws-<id>-data`). Stop 
 
 1. Build a new server image and runner image.
 2. Run `docker compose … up -d --build`. The server starts the runners of workspaces that were running.
-3. A stopped runner container uses the new image at its next start. The server compares the image ID of the container with the image ID of `docker.runner_image`. A running runner keeps its old image until it stops. An admin can call `POST /api/v1/workspaces/{id}/recreate` to replace the container at once. The volumes stay.
+3. A stopped runner container uses the new image at its next start. The server compares the image ID of the container with the image ID of `docker.runner_image`. A running runner keeps its old image until it stops. Every `docker.image_check_interval_secs` (default 300) the server checks the running runners. It creates an idle runner again with the new image. A runner with a working session or a watched terminal keeps running, and the workspace settings show "Runner image is out of date". An admin can also call `POST /api/v1/workspaces/{id}/recreate` to replace the container at once. The volumes stay.
 
 ## 4. Known limits
 

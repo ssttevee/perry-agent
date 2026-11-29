@@ -5,18 +5,22 @@
 
 ARG RUST_VERSION=1.100.0
 ARG NODE_VERSION=22.23.5
+# The suffix of the BuildKit cache ids of the target directory. Use one value for each branch,
+# so that two branches do not share a stale target cache. See docker/runner/README.md.
+ARG CACHE_SUFFIX=main
 
 # ---- Build stage: build the perry-runner binary ----
 FROM rust:${RUST_VERSION}-bookworm AS build
 ARG RUST_VERSION
+ARG CACHE_SUFFIX
 # Use the toolchain of the base image. This stops rustup from reading
 # rust-toolchain.toml and from downloading the wasm32 target.
 ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
 WORKDIR /src
 COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/src/target \
+RUN --mount=type=cache,id=perry-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=perry-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=perry-runner-target-${CACHE_SUFFIX},target=/src/target \
     cargo build --locked --release -p perry-runner --features client \
     && install -D target/release/perry-runner /out/perry-runner
 
