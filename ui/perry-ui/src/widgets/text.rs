@@ -332,8 +332,7 @@ mod tests {
                 );
             }
         }
-        let v = opened.0.borrow().clone();
-        v
+        opened.0.take()
     }
 
     #[gpui::test]

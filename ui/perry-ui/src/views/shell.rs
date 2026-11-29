@@ -306,12 +306,12 @@ impl PerryApp {
             cx.notify();
             return true;
         }
-        if self.settings.is_none() && self.draft.is_none() {
-            if let Some((pane, _)) = &self.pane
-                && pane.update(cx, |p, cx| p.dismiss_dialog(cx))
-            {
-                return true;
-            }
+        if self.settings.is_none()
+            && self.draft.is_none()
+            && let Some((pane, _)) = &self.pane
+            && pane.update(cx, |p, cx| p.dismiss_dialog(cx))
+        {
+            return true;
         }
         if self.close_terminal_question(cx) {
             return true;
