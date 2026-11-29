@@ -647,6 +647,7 @@ mod tests {
             settled_at: settled.map(|_| "2026-11-20T00:00:00Z".to_owned()),
             unsettled_at: None,
             seen_rev: seen,
+            version: 0,
         }
     }
 

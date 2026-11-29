@@ -249,6 +249,25 @@ pub struct CreateSessionResponse {
     pub prompt_error: Option<String>,
 }
 
+/// Response of `PATCH /sessions/{s}`: the session, and where a restored worktree came from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpdateSessionResponse {
+    #[serde(flatten)]
+    pub session: crate::Session,
+    /// Set when this call made the worktree of an archived session again (`archived: false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_from: Option<RestoredFrom>,
+}
+
+/// Response of `GET /sessions/{s}/worktree-status`.
+///
+/// `status` is `null` when the session has no worktree, or its worktree was removed (an
+/// archived session).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeStatusResponse {
+    pub status: Option<crate::runner::WorktreeStatus>,
+}
+
 /// Body of `PATCH /sessions/{s}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSessionRequest {
@@ -282,6 +301,10 @@ pub struct EntriesResponse {
     /// apply those events with care (by message identity).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seq: Option<u64>,
+    /// The prompts in the queue of pi at `last_seq`. Events after `last_seq` replace it.
+    /// Missing means "unknown" (an older server or runner), not "empty".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueuedPrompts>,
 }
 
 /// An image in a prompt.

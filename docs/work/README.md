@@ -71,7 +71,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | Item | Title | Wave | Depends on | Status |
 |---|---|---|---|---|
 | [WI-043](WI-043-ui-fixes.md) | UI fixes and session view polish | 11 | — | done |
-| [WI-044](WI-044-session-state-fixes.md) | Session state fixes | 11 | — | todo |
+| [WI-044](WI-044-session-state-fixes.md) | Session state fixes | 11 | — | done |
 | [WI-045](WI-045-model-list.md) | Model list and model picker | 11 | — | done |
 | [WI-048](WI-048-terminal-follow-ups.md) | Terminal follow-ups | 11 | — | done |
 | [WI-052](WI-052-backlog-audit.md) | Backlog audit | 11 | — | done |

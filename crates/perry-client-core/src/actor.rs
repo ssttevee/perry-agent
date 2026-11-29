@@ -426,8 +426,9 @@ impl Conn<'_> {
     async fn load_workspace(&mut self, id: perry_protocol::WorkspaceId) -> Result<(), Error> {
         let projects = self.api.projects(id).await?;
         self.inner.set_projects(self.server, id, projects);
+        let since = self.inner.sessions_clock(self.server);
         let sessions = self.api.sessions(id).await?;
-        self.inner.set_sessions(self.server, id, sessions);
+        self.inner.set_sessions(self.server, id, sessions, since);
         let marks = self.api.session_marks(id).await?;
         self.inner.set_session_marks(self.server, id, marks);
         Ok(())
@@ -513,6 +514,16 @@ impl Conn<'_> {
             None => Vec::new(),
         };
         let mut view = SessionView::from_entries(&entries);
+        // The queue at the baseline. The events after it (`ready` and the live ones) replace
+        // it. An answer without a queue (an older server) keeps what the view had.
+        match response.queue {
+            Some(queue) => view.queue = queue,
+            None => {
+                if let Some(old) = self.inner.update_view(key, |v| v.queue.clone()) {
+                    view.queue = old;
+                }
+            }
+        }
         view.running = running;
         view.last_seq = sync.buf.last_seq;
         view.sync = SyncStatus::Syncing;

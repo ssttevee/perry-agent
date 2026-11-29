@@ -235,6 +235,14 @@ impl Api {
     }
 
     /// The changed files of the session `cwd` against `HEAD`.
+    pub async fn worktree_status(
+        &self,
+        session: SessionId,
+    ) -> Result<perry_protocol::rest::WorktreeStatusResponse> {
+        self.get(&format!("/sessions/{session}/worktree-status"))
+            .await
+    }
+
     pub async fn changes(&self, session: SessionId) -> Result<ChangesResponse> {
         self.get(&format!("/sessions/{session}/changes")).await
     }
@@ -295,7 +303,7 @@ impl Api {
         &self,
         session: SessionId,
         request: &UpdateSessionRequest,
-    ) -> Result<Session> {
+    ) -> Result<perry_protocol::rest::UpdateSessionResponse> {
         let rb = self
             .request(Method::PATCH, &format!("/sessions/{session}"))
             .json(request);

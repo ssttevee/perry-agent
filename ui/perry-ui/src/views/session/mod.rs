@@ -44,6 +44,9 @@ pub enum PaneEvent {
 
 impl EventEmitter<PaneEvent> for SessionPane {}
 
+/// The note after a restore that made the branch at the tip of the base branch.
+const RESTORED_FROM_BASE_TIP: &str = "The worktree was made again from the current base branch, because Perry did not store the commit that this session started from. The files can differ from the old state.";
+
 struct ActiveDialog {
     dialog: UiDialog,
     input: Option<Entity<TextInput>>,
@@ -70,6 +73,8 @@ pub struct SessionPane {
     behavior: PromptBehavior,
     sending: bool,
     error: Option<String>,
+    /// A note that is not an error (for example after a restore from the base tip).
+    notice: Option<String>,
     expanded: HashSet<String>,
     /// The copy button that shows a check mark now.
     copied: Option<SharedString>,
@@ -179,6 +184,7 @@ impl SessionPane {
             behavior: PromptBehavior::Prompt,
             sending: false,
             error: None,
+            notice: None,
             expanded: HashSet::new(),
             copied: None,
             ticker: None,
@@ -248,6 +254,16 @@ impl SessionPane {
     #[cfg(test)]
     pub(crate) fn test_error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_archive(&mut self, archived: bool, cx: &mut Context<Self>) {
+        self.archive(archived, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     #[cfg(test)]
@@ -510,12 +526,24 @@ impl SessionPane {
         let store = self.model.read(cx).store.clone();
         let key = self.key;
         cx.spawn(async move |this, cx| {
-            if let Err(e) = store.archive_session(key, archived).await {
-                let _ = this.update(cx, |this, cx| {
-                    this.error = Some(format!("Cannot change the archive state: {e}"));
-                    cx.notify();
-                });
-            }
+            let result = if archived {
+                store.archive_session(key, true).await.map(|_| None)
+            } else {
+                store.restore_session(key).await.map(|(_, from)| from)
+            };
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(from) => {
+                        this.error = None;
+                        this.notice = (from == Some(perry_protocol::RestoredFrom::BaseTip))
+                            .then(|| RESTORED_FROM_BASE_TIP.to_owned());
+                    }
+                    Err(e) => {
+                        this.error = Some(format!("Cannot change the archive state: {e}"));
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -893,6 +921,18 @@ impl Render for SessionPane {
                         .text_color(t.error)
                         .text_size(px(12.))
                         .child(e),
+                )
+            })
+            .when_some(self.notice.clone(), |d, n| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px_4()
+                        .py_1()
+                        .bg(t.card)
+                        .text_color(t.muted)
+                        .text_size(px(12.))
+                        .child(n),
                 )
             })
             .child(

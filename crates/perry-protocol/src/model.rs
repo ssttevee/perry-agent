@@ -168,6 +168,21 @@ pub struct Worktree {
     pub removed_at: Option<Timestamp>,
 }
 
+/// Where the branch of a restored session worktree came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoredFrom {
+    /// The branch of the session still existed.
+    Branch,
+    /// The branch was made again at the commit that the session started from.
+    BaseCommit,
+    /// The branch was made again at the current tip of the base branch, because no start
+    /// commit is known (the session is from before Perry stored it). The UI shows a note.
+    BaseTip,
+    /// The worktree was already there (a repeated restore).
+    Existing,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub id: SessionId,
@@ -194,6 +209,10 @@ pub struct Session {
     /// Counter of meaningful activity. See design v2 section 4.4. Only the server changes it.
     #[serde(default)]
     pub activity_rev: u64,
+    /// Counter that the server raises at each change of the session row. A client keeps the
+    /// value with the highest `rev`. 0 when missing.
+    #[serde(default)]
+    pub rev: u64,
     /// The time of the last recorded prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_prompt_at: Option<Timestamp>,
@@ -217,6 +236,14 @@ pub struct SessionMarks {
     /// The `activity_rev` that the user has seen. `None` when the user has seen nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen_rev: Option<u64>,
+    /// Counter that the server raises at each change of these marks. A client ignores a value
+    /// with a lower `version` than the one that it has. 0 when missing.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub version: u64,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,4 +335,43 @@ pub struct ModelInfo {
     pub reasoning: bool,
     /// The thinking levels of the model. A model without reasoning has `["off"]`.
     pub thinking_levels: Vec<String>,
+}
+
+/// The prompts that pi holds in its queue: steering messages and follow-up messages.
+///
+/// Pi sends the complete queue in each `queue_update` event. The runner keeps the last one
+/// and gives it with the entries (`EntriesResponse.queue`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct QueuedPrompts {
+    #[serde(default)]
+    pub steering: Vec<String>,
+    #[serde(default)]
+    pub follow_up: Vec<String>,
+}
+
+impl QueuedPrompts {
+    /// Read a pi `queue_update` event (`{steering, followUp}`). A missing or wrong field
+    /// gives an empty list.
+    pub fn from_event(event: &serde_json::Value) -> Self {
+        let list = |key: &str| {
+            event
+                .get(key)
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|i| i.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Self {
+            steering: list("steering"),
+            follow_up: list("followUp"),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.steering.is_empty() && self.follow_up.is_empty()
+    }
 }

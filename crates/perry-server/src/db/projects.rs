@@ -121,8 +121,8 @@ impl Db {
     /// Record a new worktree.
     pub async fn create_worktree(&self, new: NewWorktree) -> Result<Worktree> {
         Ok(sqlx::query_as(
-            "INSERT INTO worktrees (id, project_id, path, branch, base_branch, created_at)
-             VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
+            "INSERT INTO worktrees (id, project_id, path, branch, base_branch, created_at, base_commit)
+             VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
         )
         .bind(new_id())
         .bind(&new.project_id)
@@ -130,6 +130,7 @@ impl Db {
         .bind(&new.branch)
         .bind(&new.base_branch)
         .bind(now())
+        .bind(&new.base_commit)
         .fetch_one(&self.pool)
         .await?)
     }

@@ -78,6 +78,10 @@ struct FakeState {
     /// The epoch of the event stream of a session. A session without an epoch behaves like
     /// a server from before the epoch change: no epoch and no watermark anywhere.
     epochs: HashMap<SessionId, String>,
+    /// The `restored_from` value that a restore (`archived: false`) answers with.
+    restored_from: Option<String>,
+    /// The pi queue that `GET /sessions/{s}/entries` returns (none: the field is missing).
+    queues: HashMap<SessionId, Value>,
     /// UI requests that wait for an answer. The server sends them with a subscription.
     pending_ui: HashMap<SessionId, Vec<Value>>,
     prompts: Vec<(String, PromptRequest)>,
@@ -97,6 +101,10 @@ pub struct Shared {
     tx: broadcast::Sender<Push>,
     blocked: AtomicBool,
     fail_entries: AtomicBool,
+    /// When set, `POST /projects/{p}/sessions` waits for this gate before it answers.
+    create_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// When set, `GET /workspaces/{ws}/sessions` takes its snapshot, then waits for this gate.
+    list_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     conns: AtomicUsize,
     total_conns: AtomicUsize,
 }
@@ -151,6 +159,8 @@ impl Fake {
             tx,
             blocked: AtomicBool::new(false),
             fail_entries: AtomicBool::new(false),
+            create_gate: Mutex::new(None),
+            list_gate: Mutex::new(None),
             conns: AtomicUsize::new(0),
             total_conns: AtomicUsize::new(0),
         });
@@ -214,10 +224,26 @@ impl Fake {
         self.with(|s| s.sessions.push(v));
     }
 
+    /// Replace the stored session with the same `id`.
+    pub fn replace_session(&self, v: Value) {
+        self.with(|s| {
+            if let Some(x) = s.sessions.iter_mut().find(|x| x["id"] == v["id"]) {
+                *x = v;
+            }
+        });
+    }
+
     /// Set the marks that the server returns for a session.
     pub fn set_marks(&self, session: &str, marks: Value) {
         self.with(|s| {
             s.marks.insert(session.to_owned(), marks);
+        });
+    }
+
+    /// Forget the marks of a session (the list of the server does not have them).
+    pub fn remove_marks(&self, session: &str) {
+        self.with(|s| {
+            s.marks.remove(session);
         });
     }
 
@@ -240,6 +266,21 @@ impl Fake {
     pub fn set_epoch(&self, session: SessionId, epoch: &str) {
         self.with(|s| {
             s.epochs.insert(session, epoch.to_owned());
+        });
+    }
+
+    /// Make a restore (`archived: false`) answer with this `restored_from` value.
+    pub fn set_restored_from(&self, value: &str) {
+        self.with(|s| s.restored_from = Some(value.to_owned()));
+    }
+
+    /// Set the queue that the entries answer carries (the `queue` field).
+    pub fn set_queue(&self, session: SessionId, steering: &[&str], follow_up: &[&str]) {
+        self.with(|s| {
+            s.queues.insert(
+                session,
+                json!({"steering": steering, "follow_up": follow_up}),
+            );
         });
     }
 
@@ -285,6 +326,23 @@ impl Fake {
 
     pub fn send(&self, msg: ServerMsg) {
         let _ = self.shared.tx.send(Push::Msg(Box::new(msg)));
+    }
+
+    /// Make `POST /projects/{p}/sessions` store the session and then wait. The answer is the
+    /// session as it was stored (so it gets older while the gate is closed). Call
+    /// `notify_one` on the gate to send the answer.
+    pub fn gate_create(&self) -> Arc<tokio::sync::Notify> {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *self.shared.create_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    /// Make the next session list take its snapshot and then wait. Call `notify_one` on the
+    /// gate to send the answer.
+    pub fn gate_next_list(&self) -> Arc<tokio::sync::Notify> {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *self.shared.list_gate.lock().unwrap() = Some(gate.clone());
+        gate
     }
 
     /// Close all WebSocket connections.
@@ -385,6 +443,10 @@ async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Respon
         .filter(|p| p["parent_session_id"].is_null())
         .cloned()
         .collect();
+    let gate = sh.list_gate.lock().unwrap().take();
+    if let Some(gate) = gate {
+        gate.notified().await;
+    }
     list(items)
 }
 
@@ -441,6 +503,8 @@ async fn put_marks(
         Some(false) => marks["seen_rev"] = Value::Null,
         None => {}
     }
+    let version = marks["version"].as_u64().unwrap_or(0) + 1;
+    marks["version"] = json!(version);
     let out = marks.clone();
     st.marks_puts.push((s, req));
     axum::Json(out).into_response()
@@ -453,18 +517,25 @@ async fn create_session(
     axum::Json(req): axum::Json<CreateSessionRequest>,
 ) -> Response {
     auth!(sh, h);
-    let mut st = sh.state.lock().unwrap();
-    let ws = st
-        .projects
-        .iter()
-        .find(|x| x["id"] == p.as_str())
-        .map(|x| x["workspace_id"].clone());
-    let n = 5000 + st.created.len() as u64;
-    let mut session = session_json(n, 0, 0, "idle", "2026-06-01T00:00:00Z");
-    session["workspace_id"] = ws.unwrap_or(Value::Null);
-    session["project_id"] = Value::String(p.clone());
-    st.created.push((p, req));
-    st.sessions.push(session.clone());
+    let session = {
+        let mut st = sh.state.lock().unwrap();
+        let ws = st
+            .projects
+            .iter()
+            .find(|x| x["id"] == p.as_str())
+            .map(|x| x["workspace_id"].clone());
+        let n = 5000 + st.created.len() as u64;
+        let mut session = session_json(n, 0, 0, "idle", "2026-06-01T00:00:00Z");
+        session["workspace_id"] = ws.unwrap_or(Value::Null);
+        session["project_id"] = Value::String(p.clone());
+        st.created.push((p, req));
+        st.sessions.push(session.clone());
+        session
+    };
+    let gate = sh.create_gate.lock().unwrap().clone();
+    if let Some(gate) = gate {
+        gate.notified().await;
+    }
     axum::Json(session).into_response()
 }
 
@@ -499,6 +570,9 @@ async fn entries(
             .map_or(0, |(s, _)| *s);
         body["epoch"] = json!(epoch);
         body["last_seq"] = json!(newest);
+    }
+    if let Some(queue) = st.queues.get(&session) {
+        body["queue"] = queue.clone();
     }
     axum::Json(body).into_response()
 }
@@ -575,7 +649,13 @@ async fn update_session(
         Some(false) => session["archived_at"] = Value::Null,
         None => {}
     }
-    let out = session.clone();
+    let mut out = session.clone();
+    // A restore of a worktree session says where the branch came from.
+    if req.archived == Some(false)
+        && let Some(from) = st.restored_from.clone()
+    {
+        out["restored_from"] = json!(from);
+    }
     st.updates.push((s, req));
     axum::Json(out).into_response()
 }

@@ -267,38 +267,7 @@ pub struct SessionView {
     pub queue: QueuedPrompts,
 }
 
-/// The queued prompts of a session: steering messages and follow-up messages.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct QueuedPrompts {
-    pub steering: Vec<String>,
-    pub follow_up: Vec<String>,
-}
-
-impl QueuedPrompts {
-    /// Read a pi `queue_update` event. A missing or wrong field gives an empty list.
-    pub fn from_event(event: &Value) -> Self {
-        let list = |key: &str| {
-            event
-                .get(key)
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|i| i.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        Self {
-            steering: list("steering"),
-            follow_up: list("followUp"),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.steering.is_empty() && self.follow_up.is_empty()
-    }
-}
+pub use perry_protocol::QueuedPrompts;
 
 impl SessionView {
     /// Build a view from raw pi session entries. An entry has `"type": "message"` and a
@@ -461,8 +430,13 @@ impl SessionView {
                 self.finish_tool(&tool_call_id, result, is_error);
             }
             PiEvent::Unknown { payload, .. } => {
-                if payload.get("type").and_then(Value::as_str) == Some("queue_update") {
+                let kind = payload.get("type").and_then(Value::as_str);
+                if kind == Some("queue_update") {
                     self.queue = QueuedPrompts::from_event(&payload);
+                } else if kind == Some("perry_session_stopped") {
+                    // The pi process and its queue are gone.
+                    self.queue = QueuedPrompts::default();
+                    self.keep_unknown(&payload);
                 } else {
                     self.keep_unknown(&payload);
                 }

@@ -67,7 +67,7 @@ impl Db {
     /// Keep (or clear) the error of the first step of a create call. A repeated create call
     /// returns it.
     pub async fn set_create_error(&self, id: &str, error: Option<&str>) -> Result<()> {
-        sqlx::query("UPDATE sessions SET create_error = ? WHERE id = ?")
+        sqlx::query("UPDATE sessions SET rev = rev + 1, create_error = ? WHERE id = ?")
             .bind(error)
             .bind(id)
             .execute(&self.pool)
@@ -230,6 +230,7 @@ impl Db {
     pub async fn update_session(&self, id: &str, u: UpdateSession) -> Result<Session> {
         sqlx::query_as(
             "UPDATE sessions SET
+                rev = rev + 1,
                 pi_session_id = CASE WHEN ?1 THEN ?2 ELSE pi_session_id END,
                 pi_session_file = CASE WHEN ?3 THEN ?4 ELSE pi_session_file END,
                 title = CASE WHEN ?5 THEN ?6 ELSE title END,
@@ -263,7 +264,7 @@ impl Db {
     /// `last_run_ended_at`. It does not change `last_activity_at`.
     pub async fn record_run_end(&self, id: &str) -> Result<Session> {
         sqlx::query_as(
-            "UPDATE sessions SET activity_rev = activity_rev + 1, last_run_ended_at = ?
+            "UPDATE sessions SET rev = rev + 1, activity_rev = activity_rev + 1, last_run_ended_at = ?
              WHERE id = ? RETURNING *",
         )
         .bind(now())
@@ -276,7 +277,7 @@ impl Db {
     /// Record the start of an extension UI request: add 1 to `activity_rev`.
     pub async fn record_ui_request(&self, id: &str) -> Result<Session> {
         sqlx::query_as(
-            "UPDATE sessions SET activity_rev = activity_rev + 1 WHERE id = ? RETURNING *",
+            "UPDATE sessions SET rev = rev + 1, activity_rev = activity_rev + 1 WHERE id = ? RETURNING *",
         )
         .bind(id)
         .fetch_optional(&self.pool)
@@ -301,12 +302,13 @@ impl Db {
         if let Some(run_id) = run_id {
             check_run_matches(&mut tx, run_id, &workspace_id, Some(&project_id)).await?;
         }
-        let session =
-            sqlx::query_as("UPDATE sessions SET schedule_run_id = ? WHERE id = ? RETURNING *")
-                .bind(run_id)
-                .bind(session_id)
-                .fetch_one(&mut *tx)
-                .await?;
+        let session = sqlx::query_as(
+            "UPDATE sessions SET rev = rev + 1, schedule_run_id = ? WHERE id = ? RETURNING *",
+        )
+        .bind(run_id)
+        .bind(session_id)
+        .fetch_one(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(session)
     }
@@ -320,7 +322,7 @@ impl Db {
         tokens_out: i64,
     ) -> Result<Session> {
         sqlx::query_as(
-            "UPDATE sessions SET cost_usd = cost_usd + ?, tokens_in = tokens_in + ?,
+            "UPDATE sessions SET rev = rev + 1, cost_usd = cost_usd + ?, tokens_in = tokens_in + ?,
                 tokens_out = tokens_out + ?, last_activity_at = ?
              WHERE id = ? RETURNING *",
         )
@@ -337,7 +339,7 @@ impl Db {
     /// Archive a session (idempotent).
     pub async fn archive_session(&self, id: &str) -> Result<Session> {
         sqlx::query_as(
-            "UPDATE sessions SET archived_at = COALESCE(archived_at, ?) WHERE id = ? RETURNING *",
+            "UPDATE sessions SET rev = rev + 1, archived_at = COALESCE(archived_at, ?) WHERE id = ? RETURNING *",
         )
         .bind(now())
         .bind(id)
@@ -348,11 +350,34 @@ impl Db {
 
     /// Restore an archived session.
     pub async fn unarchive_session(&self, id: &str) -> Result<Session> {
-        sqlx::query_as("UPDATE sessions SET archived_at = NULL WHERE id = ? RETURNING *")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(DbError::NotFound)
+        sqlx::query_as(
+            "UPDATE sessions SET rev = rev + 1, archived_at = NULL WHERE id = ? RETURNING *",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(DbError::NotFound)
+    }
+
+    /// Restore an archived session whose worktree the runner made again. In one transaction:
+    /// clear `removed_at` of the worktree (if any) and `archived_at` of the session.
+    pub async fn restore_session(&self, id: &str, worktree_id: Option<&str>) -> Result<Session> {
+        let mut tx = self.pool.begin().await?;
+        if let Some(worktree_id) = worktree_id {
+            sqlx::query("UPDATE worktrees SET removed_at = NULL WHERE id = ?")
+                .bind(worktree_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let session = sqlx::query_as(
+            "UPDATE sessions SET rev = rev + 1, archived_at = NULL WHERE id = ? RETURNING *",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(DbError::NotFound)?;
+        tx.commit().await?;
+        Ok(session)
     }
 
     /// Delete a session and its prompts.
@@ -390,7 +415,7 @@ impl Db {
         .fetch_one(&mut *tx)
         .await?;
         sqlx::query(
-            "UPDATE sessions SET last_activity_at = ?1, last_prompt_at = ?1,
+            "UPDATE sessions SET rev = rev + 1, last_activity_at = ?1, last_prompt_at = ?1,
                 activity_rev = activity_rev + 1 WHERE id = ?2",
         )
         .bind(&now)

@@ -89,10 +89,10 @@ sessions(id, workspace_id, project_id, pi_session_id, pi_session_file, title, cw
          trigger[manual|schedule|delegate], schedule_run_id NULL, created_by, created_at,
          last_activity_at, archived_at, cost_usd, tokens_in, tokens_out,
          activity_rev, last_prompt_at NULL, last_run_ended_at NULL,
-         parent_session_id NULL, delegate_key NULL UNIQUE)
+         parent_session_id NULL, delegate_key NULL UNIQUE, rev)
 session_marks(user_id, session_id, settled_rev NULL, settled_at NULL, unsettled_at NULL,
-              seen_rev NULL)                       -- per user; cascade on delete
-worktrees(id, project_id, path, branch, base_branch, created_at, removed_at)
+              seen_rev NULL, version)              -- per user; cascade on delete
+worktrees(id, project_id, path, branch, base_branch, created_at, removed_at, base_commit NULL)
 session_prompts(id, session_id, user_id, kind[prompt|steer|follow_up], text, sent_at)
 schedules(id, workspace_id, project_id NULL, name, cron, timezone, prompt, model,
           worktree_mode[fresh_worktree|fixed_branch|checkout], branch NULL,
@@ -104,6 +104,8 @@ secrets(id, scope[global|workspace|user], owner_id, name, value_encrypted, updat
 ```
 
 `activity_rev` counts the meaningful activity of a session: a recorded prompt, the end of an agent run (`agent_end`), the start of a UI request and the change to `error`. An idle stop, usage updates and tool events do not change it (`last_activity_at` changes for them). `session_marks` keeps the settle and seen state of each user. The rules that use these fields are in `docs/design-v2.md` section 4.4. The client-core helper `mailbox_state` is the one place for them.
+
+`sessions.rev` is a counter that the server raises in every `UPDATE` of a session row (the SQL of each statement does it, not a trigger, so `RETURNING` shows the new value). `Session.rev` carries it. A client keeps the `Session` with the highest `rev`: an HTTP answer, a `session_updated` event, a list and the cache all pass the same check, and a value with a lower `rev` is dropped. An equal `rev` is the same row state (or an older server that sends no `rev`), so the last one wins. A list never removes a row that a newer event added. This fixes the case where the answer of a create call (older) came after the `running` event (newer). `session_marks.version` works in the same way for the marks of one user: the server raises it in the same transaction as the write, and the client ignores an event or a load answer with a lower `version`. `worktrees.base_commit` is the commit that the session branch started from (section 11). Rows from before migration `0006` have no value.
 
 A delegate session has a `parent_session_id` and the trigger `delegate`. It has the project, the `cwd` and the creator of its parent, and no worktree. `delegate_key` (`<parent_session_id>/<toolCallId>`) makes the creation of a delegate safe to repeat. See `docs/design-v2.md` section 7.
 
@@ -231,6 +233,7 @@ Design iteration 2 adds terminals: shells in the runner container. `docs/design-
 - The first `seq` of a session is 1. A request for events `since` a `seq` is exclusive: it returns the events after that `seq`.
 - The runner adds one event of its own, `perry_session_stopped`, with the reason `idle`, `requested` or `exited`. The server maps it to the session status.
 - Each session event stream has an `epoch`, an opaque string. The runner makes it when it creates the session entry. It stays the same for idle stops and process restarts. A new runner process, or a session that was removed and created again, has a new epoch, and `seq` starts at 1. A `seq` is only valid inside one epoch.
+- The runner keeps the last `queue_update` event of each session (the complete pi queue: steering and follow-up messages). It updates it under the same lock as the event buffer, so the queue and the `seq` always match. The event also stays in the ring buffer, so a resync replays it. The runner clears the queue when the pi process stops and when a new process starts, because the queue is part of the process. `get_entries` returns the queue at the `last_seq` mark (`EntriesResponse.queue`, always set by a runner that knows the field; missing means "unknown"). The client shows it after a reload, and later `queue_update` events replace it. A `perry_session_stopped` event clears it in the client.
 - `GET /sessions/{s}/entries` returns the `epoch` and a `last_seq` that the runner reads just before it asks pi for the entries. Live events continue after `last_seq`. The entries can already contain some later events, so a client applies replayed events by message identity.
 - The server forwards events to subscribed clients. The server does not store events.
 - A client that reconnects sends its last `epoch` and `seq`. If the epoch is the current one and the ring buffer still has that `seq`, the runner replays the gap. Otherwise the answer is `gap`: the client reloads the entries, takes the `epoch` and `last_seq` from the response, and then follows live events. A client that sees a new epoch in a live event reloads in the same way.
@@ -306,8 +309,15 @@ Verified with pi 1.7.0 (WI-005):
 - If the base branch has no commit (for example a clone of an empty remote), the worktree request fails with `409 base_not_commit`.
 - A project can have no commit (an old `git init` project, or a clone of an empty remote). To repair it, the client calls `POST /projects/{p}/initial-commit`. The runner makes the same empty first commit as init, and only if HEAD has no commit. The answer is `{created}`: `false` means the project already had a commit. The draft session offers this call after a `base_not_commit` error.
 - Pi stores the cwd in the session and never changes it. So one worktree belongs to one session.
-- To archive a session, the client calls the API. The runner removes the worktree. It keeps the branch if the branch has commits that are not merged into the base branch.
-- The client shows for each worktree session: the branch, the commits ahead and behind the base, and the uncommitted changes.
+- To archive a session, the client calls the API. The runner removes the worktree. It keeps the branch if the branch has commits that are not merged into the base branch. It deletes the branch if the base branch has all its commits.
+- At create time the runner resolves the base once and makes the branch at that commit (`git worktree add -b <branch> <path> <commit>`). The server stores the commit in `worktrees.base_commit`.
+- To restore an archived worktree session (`PATCH /sessions/{s}` with `archived: false`), the server asks the runner for a `worktree_restore`, because pi resumes the session file in the same `cwd`. One lock for each session serializes restore, archive and delete. The runner:
+  - does nothing if the path is already a worktree of the session branch (a repeated call);
+  - fails with `worktree_path_exists` if the path exists and is something else (the server answers 409);
+  - adds the worktree on the branch if the branch exists (`restored_from: "branch"`);
+  - else makes the branch at `base_commit` (`"base_commit"`). If the row has no `base_commit` (it is from before migration `0006`), or the commit is gone, it uses the current tip of the base branch (`"base_tip"`). If the base branch is gone, it fails with `base_missing` (the server answers 409).
+  The server clears `worktrees.removed_at` and `sessions.archived_at` in one transaction after the worktree exists, so a retry after a failure is safe. The answer carries `restored_from`. For `base_tip` the UI shows a note: the files can differ from the old state.
+- The client shows for each worktree session: the branch, the commits ahead and behind the base, and the number of changed files (top bar). `GET /sessions/{s}/worktree-status` gives them from the runner git operation `status`. The client asks again when the session opens, after the tool calls that reload the Files tab (`edit`, `write`, `bash`), and when the worktree appears or goes away.
 
 ## 12. Scheduled tasks
 
@@ -393,9 +403,10 @@ POST  /projects/{p}/initial-commit     (editor or owner) -> {created}
 
 GET   /workspaces/{ws}/sessions?project=&status=&trigger=&archived=&parent=&include_delegates=
 POST  /projects/{p}/sessions           {mode, base_branch?, title?, model?, prompt?, thinking?, client_request_id?} → Session + prompt_error? (201; 200 for a repeated client_request_id)
-GET|PATCH|DELETE /sessions/{s}
+GET|PATCH|DELETE /sessions/{s}         PATCH {title?, archived?} → Session + restored_from? (branch|base_commit|base_tip|existing; set when a restore made the worktree again).
+                                       Restore errors: 409 worktree_path_exists, 409 base_missing, the usual runner codes.
 GET   /sessions/{s}/delegates          the delegate sessions of a session, oldest first
-GET   /sessions/{s}/entries?since=
+GET   /sessions/{s}/entries?since=     {entries, cursor, epoch?, last_seq?, queue?: {steering, follow_up}}
 POST  /sessions/{s}/prompt             {text, behavior: prompt|steer|follow_up, images?}
 POST  /sessions/{s}/abort
 POST  /sessions/{s}/model              {provider, model_id, thinking?}
@@ -404,6 +415,8 @@ GET   /sessions/{s}/files?path=        {items: [{name, kind, size}], truncated} 
 GET   /sessions/{s}/files/content?path=  {path, size, binary, too_large, text}    (View)
 GET   /sessions/{s}/changes            {items: [{path, status, old_path?, additions?, deletions?, binary}]}   (View)
 GET   /sessions/{s}/changes/diff?path= {path, diff, truncated}                    (View)
+GET   /sessions/{s}/worktree-status    {status: {branch, ahead, behind, changed_files} | null}   (View)
+                                       null: no worktree (or removed). 409 status_unavailable: git failed (for example the base branch is gone).
 
 GET|POST          /workspaces/{ws}/schedules
 GET|PATCH|DELETE  /schedules/{id}
@@ -438,6 +451,7 @@ Runner protocol (server to runner WebSocket, JSON):
 - Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `fs {cwd, op}`, `write_layers {files}`, `sync_config {layers, secrets}`, `remove_session {session_id}`, `ping`, `terminal_open`, `terminal_input`, `terminal_resize`, `terminal_close`, `terminal_subscribe`, `terminal_unsubscribe`, `response {rid, result}`.
 - `sync_config` carries the full layers and the merged secrets in one message, so that layers and secrets do not get out of step. The server sends it when a runner connects and after each change.
 - Runner to server: `hello_ack {runner_version, protocol, boot_id}`, `session_event {session_id, epoch, seq, event}`, `session_state`, `ui_request`, `git_result`, `fs_result`, `error`, `pong`, `terminal_replay`, `terminal_output`, `terminal_exited`, `request {rid, body}`.
+- `git` has the ops `clone`, `init`, `worktree_add` (the result has `base_commit`), `worktree_restore` (the result has `restored_from`), `worktree_remove`, `status` and `initial_commit`. Rejection codes that the server maps to 409: `base_not_commit`, `worktree_path_exists`, `base_missing`.
 - `fs` has the ops `list`, `read`, `changes` and `diff`. Paths are relative to the session `cwd`. The details are in `docs/design-v2.md` section 8.2.
 - A runner request (`request`) has a runner-made `rid` with the prefix `r-`. The server answers with `response {rid, result}` (server to runner). The only body today is `create_delegate`. The server handles each runner request in its own task. The runner waits 30 s, and an open request fails with `disconnected` when the connection ends.
 - `start_session` has the flag `delegate` for a delegate session.

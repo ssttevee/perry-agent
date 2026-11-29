@@ -42,6 +42,20 @@ pub struct RemoveOutcome {
     pub branch: BranchOutcome,
 }
 
+/// Where the branch of a restored worktree came from ([`Git::restore_worktree`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreSource {
+    /// The branch still existed. The worktree uses it as it is.
+    Branch,
+    /// The branch was gone. Perry made it again at the commit that the session started from.
+    BaseCommit,
+    /// The branch was gone and no usable start commit is known. Perry made it at the current
+    /// tip of the base branch.
+    BaseTip,
+    /// The worktree already exists on that branch at that path (a repeated restore).
+    AlreadyPresent,
+}
+
 /// One entry of `git worktree list`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worktree {
@@ -104,17 +118,24 @@ impl Git {
     /// Create a worktree at exactly `path` with a new branch `branch` from `base`.
     ///
     /// Use this when the caller chose the path and the branch name. It never
-    /// replaces an existing branch or directory.
+    /// replaces an existing branch or directory. The function resolves `base` once and
+    /// starts the branch at that commit. It returns the commit ID, so that a restore can
+    /// make the branch again at the same commit.
     pub async fn add_worktree(
         &self,
         project: &Path,
         path: &Path,
         branch: &str,
         base: &str,
-    ) -> Result<()> {
+    ) -> Result<String> {
         check_ref_arg(branch, "branch")?;
         check_ref_arg(base, "base")?;
-        self.require_commit(project, base).await?;
+        let commit =
+            self.resolve_commit(project, base)
+                .await?
+                .ok_or_else(|| Error::BaseNotCommit {
+                    base: base.to_owned(),
+                })?;
         let path = absolute(path)?;
         if tokio::fs::try_exists(&path).await.map_err(Error::Io)? {
             return Err(Error::InvalidInput(format!(
@@ -127,10 +148,96 @@ impl Git {
         }
         self.run(
             Some(project),
-            args!["worktree", "add", "-q", "-b", branch, path, base],
+            args!["worktree", "add", "-q", "-b", branch, path, commit.as_str()],
         )
         .await?;
-        Ok(())
+        Ok(commit)
+    }
+
+    /// Make the worktree of an archived session again, at exactly `path`.
+    ///
+    /// - The path exists and is a worktree of this project on `branch`: nothing to do
+    ///   ([`RestoreSource::AlreadyPresent`]). A repeated call after a failure is safe.
+    /// - The path exists otherwise: [`Error::PathExists`]. The function never uses it.
+    /// - `branch` exists: add the worktree on it ([`RestoreSource::Branch`]).
+    /// - Else make `branch` at `base_commit` ([`RestoreSource::BaseCommit`]). When `base_commit`
+    ///   is `None` or the commit is gone, use the tip of `base_branch`
+    ///   ([`RestoreSource::BaseTip`]). If that is not a commit, the result is
+    ///   [`Error::BaseMissing`].
+    pub async fn restore_worktree(
+        &self,
+        project: &Path,
+        path: &Path,
+        branch: &str,
+        base_branch: &str,
+        base_commit: Option<&str>,
+    ) -> Result<RestoreSource> {
+        check_ref_arg(branch, "branch")?;
+        check_ref_arg(base_branch, "base")?;
+        if let Some(commit) = base_commit {
+            check_ref_arg(commit, "base commit")?;
+        }
+        let path = absolute(path)?;
+        // An entry of a removed worktree can be left behind. It would make git refuse the path.
+        self.prune_worktrees(project).await?;
+        if tokio::fs::try_exists(&path).await.map_err(Error::Io)? {
+            // Compare real paths: git can report a path with symlinks resolved.
+            let real = tokio::fs::canonicalize(&path).await.map_err(Error::Io)?;
+            let mut known = false;
+            for w in self.list_worktrees(project).await? {
+                if !w.prunable
+                    && w.branch.as_deref() == Some(branch)
+                    && tokio::fs::canonicalize(&w.path)
+                        .await
+                        .is_ok_and(|p| p == real)
+                {
+                    known = true;
+                    break;
+                }
+            }
+            return if known {
+                Ok(RestoreSource::AlreadyPresent)
+            } else {
+                Err(Error::PathExists {
+                    path: path.display().to_string(),
+                })
+            };
+        }
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(Error::Io)?;
+        }
+        if self.branch_exists(project, branch).await? {
+            self.run(Some(project), args!["worktree", "add", "-q", path, branch])
+                .await?;
+            return Ok(RestoreSource::Branch);
+        }
+        let (start, source) = match base_commit {
+            Some(commit) => match self.resolve_commit(project, commit).await? {
+                Some(id) => (Some(id), RestoreSource::BaseCommit),
+                None => (None, RestoreSource::BaseTip),
+            },
+            None => (None, RestoreSource::BaseTip),
+        };
+        let start = match start {
+            Some(id) => id,
+            None => {
+                let tip = format!("refs/heads/{base_branch}");
+                match self.resolve_commit(project, &tip).await? {
+                    Some(id) => id,
+                    None => {
+                        return Err(Error::BaseMissing {
+                            base: base_branch.to_owned(),
+                        });
+                    }
+                }
+            }
+        };
+        self.run(
+            Some(project),
+            args!["worktree", "add", "-q", "-b", branch, path, start.as_str()],
+        )
+        .await?;
+        Ok(source)
     }
 
     /// Remove a worktree. Keep `branch` if it has commits outside `base`.

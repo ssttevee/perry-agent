@@ -134,6 +134,7 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{s}/files/content", get(files::content))
         .route("/sessions/{s}/changes", get(files::changes))
         .route("/sessions/{s}/changes/diff", get(files::diff))
+        .route("/sessions/{s}/worktree-status", get(files::worktree_status))
         .route(
             "/sessions/{s}/terminals",
             get(terminals::list).post(terminals::create),

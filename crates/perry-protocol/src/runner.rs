@@ -212,6 +212,9 @@ pub enum RunnerToServer {
         epoch: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_seq: Option<u64>,
+        /// The pi queue at `last_seq`. The runner sets it for `get_entries` only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue: Option<QueuedPrompts>,
     },
     /// Not a response. One pi event with its session sequence number.
     ///
@@ -362,6 +365,17 @@ pub enum GitOp {
         branch: String,
         base_branch: String,
     },
+    /// Make the worktree of an archived session again at `worktree_path`. Use the branch if
+    /// it exists. Else make it at `base_commit`, or at the tip of `base_branch` when there
+    /// is no usable `base_commit`. Safe to repeat.
+    WorktreeRestore {
+        repo_path: String,
+        worktree_path: String,
+        branch: String,
+        base_branch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_commit: Option<String>,
+    },
     /// The runner keeps the branch if it has commits that are not in the base branch.
     WorktreeRemove {
         repo_path: String,
@@ -421,7 +435,14 @@ pub enum GitResult {
         default_branch: String,
     },
     Init,
-    WorktreeAdd,
+    /// `base_commit` is the commit that the new branch starts at (missing: an older runner).
+    WorktreeAdd {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_commit: Option<String>,
+    },
+    WorktreeRestore {
+        restored_from: RestoredFrom,
+    },
     WorktreeRemove {
         branch_kept: bool,
     },

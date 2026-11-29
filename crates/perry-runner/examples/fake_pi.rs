@@ -108,6 +108,8 @@ fn main() {
     let mut current = String::new();
     let mut ui_id = String::new();
     let mut tick = 0u32;
+    // The pi queue: (steering, follow-up). Each change sends the complete `queue_update`.
+    let mut queue: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     loop {
         match rx.recv_timeout(Duration::from_millis(20)) {
             Ok(Input::Eof) => {
@@ -121,14 +123,14 @@ fn main() {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(Run::Short { left }) = &mut run {
                     if *left == 0 {
-                        finish(&mut run, "done", &current);
+                        finish(&mut run, "done", &current, &mut queue);
                     } else {
                         *left -= 1;
                         tick += 1;
                         emit(delta(&format!("token{tick}")));
                     }
                 } else if matches!(run, Some(Run::Fail)) {
-                    finish(&mut run, "error", &current);
+                    finish(&mut run, "error", &current, &mut queue);
                 }
             }
             Ok(Input::Line(line)) => {
@@ -232,6 +234,12 @@ fn main() {
                                 continue;
                             }
                             reply("prompt", true, json!({"disposition":"queued"}));
+                            if cmd["streamingBehavior"] == "steer" {
+                                queue.0.push(message);
+                            } else {
+                                queue.1.push(message);
+                            }
+                            emit_queue(&queue);
                             continue;
                         }
                         reply("prompt", true, json!({"disposition":"started"}));
@@ -276,7 +284,7 @@ fn main() {
                     "abort" => {
                         reply("abort", true, Value::Null);
                         if run.is_some() {
-                            finish(&mut run, "aborted", &current);
+                            finish(&mut run, "aborted", &current, &mut queue);
                         }
                     }
                     "extension_ui_response" => {
@@ -286,7 +294,7 @@ fn main() {
                                 None => "cancelled".to_owned(),
                             };
                             emit(delta(&text));
-                            finish(&mut run, "done", &current);
+                            finish(&mut run, "done", &current, &mut queue);
                         }
                     }
                     other => reply(other, false, json!({"error": "unknown command"})),
@@ -300,8 +308,24 @@ fn delta(text: &str) -> Value {
     json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":text}})
 }
 
-fn finish(run: &mut Option<Run>, how: &str, prompt: &str) {
+fn emit_queue(queue: &(Vec<String>, Vec<String>)) {
+    emit(json!({"type":"queue_update","steering":queue.0,"followUp":queue.1}));
+}
+
+fn finish(run: &mut Option<Run>, how: &str, prompt: &str, queue: &mut (Vec<String>, Vec<String>)) {
     *run = None;
+    // An abort clears the queue. A normal end delivers the first queued prompt.
+    if !(queue.0.is_empty() && queue.1.is_empty()) {
+        if how == "aborted" {
+            queue.0.clear();
+            queue.1.clear();
+        } else if !queue.0.is_empty() {
+            queue.0.remove(0);
+        } else {
+            queue.1.remove(0);
+        }
+        emit_queue(queue);
+    }
     let stop = match how {
         "done" => "stop",
         other => other,

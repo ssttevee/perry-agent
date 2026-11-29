@@ -527,10 +527,13 @@ impl Core {
             } => {
                 // Read the position of the event stream before the command runs. Events
                 // after it can be in the response, but no event is missed.
+                // For `get_entries` the mark also has the pi queue at that position.
+                let wants_queue =
+                    command.get("type").and_then(Value::as_str) == Some("get_entries");
                 let mark = self
                     .state
                     .supervisor
-                    .watermark(&session_id.to_string())
+                    .watermark_with_queue(&session_id.to_string())
                     .ok();
                 let r =
                     self.rpc(session_id, command)
@@ -539,8 +542,12 @@ impl Core {
                             id,
                             session_id,
                             response,
-                            epoch: mark.as_ref().map(|(e, _)| e.clone()),
-                            last_seq: mark.as_ref().map(|(_, s)| *s),
+                            epoch: mark.as_ref().map(|(e, _, _)| e.clone()),
+                            last_seq: mark.as_ref().map(|(_, s, _)| *s),
+                            queue: mark
+                                .as_ref()
+                                .filter(|_| wants_queue)
+                                .map(|(_, _, q)| q.clone()),
                         });
                 self.reply(id, r).await;
             }

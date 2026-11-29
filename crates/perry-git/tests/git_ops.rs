@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use perry_git::{BranchOutcome, Git};
+use perry_git::{BranchOutcome, Git, RestoreSource};
 use tempfile::TempDir;
 
 struct Env {
@@ -683,4 +683,148 @@ async fn make_initial_commit_keeps_an_existing_commit() {
     let head = env.sh(&p, &["rev-parse", "HEAD"]).await;
     assert!(!env.git.make_initial_commit(&p).await.unwrap());
     assert_eq!(env.sh(&p, &["rev-parse", "HEAD"]).await, head);
+}
+
+#[tokio::test]
+async fn add_worktree_returns_the_commit_that_the_branch_starts_at() {
+    let env = Env::new();
+    let p = env.project().await;
+    let tip = env.sh(&p, &["rev-parse", "main"]).await;
+    let commit = env
+        .git
+        .add_worktree(&p, &env.path("wts/a"), "perry/a", "main")
+        .await
+        .unwrap();
+    assert_eq!(commit, tip);
+    // The base moves on. The stored commit still names the start of the first branch.
+    env.commit_file(&p, "later.txt").await;
+    assert_ne!(env.sh(&p, &["rev-parse", "main"]).await, commit);
+}
+
+#[tokio::test]
+async fn restore_uses_the_kept_branch() {
+    let env = Env::new();
+    let p = env.project().await;
+    let wt = env.path("wts/app/fix");
+    env.git
+        .add_worktree(&p, &wt, "perry/fix", "main")
+        .await
+        .unwrap();
+    env.commit_file(&wt, "work.txt").await;
+    let out = env
+        .git
+        .remove_worktree(&p, &wt, "perry/fix", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(out.branch, BranchOutcome::KeptUnmerged);
+    assert!(!wt.exists());
+
+    let source = env
+        .git
+        .restore_worktree(
+            &p,
+            &wt,
+            "perry/fix",
+            "main",
+            Some("0000000000000000000000000000000000000000"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(source, RestoreSource::Branch);
+    assert!(wt.join("work.txt").exists());
+    assert_eq!(
+        env.git.current_branch(&wt).await.unwrap().as_deref(),
+        Some("perry/fix")
+    );
+    // A repeated call finds the worktree and changes nothing.
+    let source = env
+        .git
+        .restore_worktree(&p, &wt, "perry/fix", "main", None)
+        .await
+        .unwrap();
+    assert_eq!(source, RestoreSource::AlreadyPresent);
+}
+
+#[tokio::test]
+async fn restore_makes_a_deleted_branch_again_at_the_base_commit() {
+    let env = Env::new();
+    let p = env.project().await;
+    let wt = env.path("wts/app/fix");
+    let start = env
+        .git
+        .add_worktree(&p, &wt, "perry/fix", "main")
+        .await
+        .unwrap();
+    // The archive deletes the branch (no commits outside the base).
+    let out = env
+        .git
+        .remove_worktree(&p, &wt, "perry/fix", "main", false)
+        .await
+        .unwrap();
+    assert_eq!(out.branch, BranchOutcome::Deleted);
+    // The base branch moves on. The restored branch must start at the old commit.
+    env.commit_file(&p, "later.txt").await;
+    let source = env
+        .git
+        .restore_worktree(&p, &wt, "perry/fix", "main", Some(&start))
+        .await
+        .unwrap();
+    assert_eq!(source, RestoreSource::BaseCommit);
+    assert!(!wt.join("later.txt").exists());
+    assert_eq!(env.sh(&wt, &["rev-parse", "HEAD"]).await, start);
+}
+
+#[tokio::test]
+async fn restore_without_a_base_commit_uses_the_base_tip() {
+    let env = Env::new();
+    let p = env.project().await;
+    let wt = env.path("wts/app/fix");
+    env.git
+        .add_worktree(&p, &wt, "perry/fix", "main")
+        .await
+        .unwrap();
+    env.git
+        .remove_worktree(&p, &wt, "perry/fix", "main", false)
+        .await
+        .unwrap();
+    env.commit_file(&p, "later.txt").await;
+    let tip = env.sh(&p, &["rev-parse", "main"]).await;
+    // A row from before the base commit was stored, and a commit that is gone: both use the tip.
+    for (n, commit) in [
+        (0, None),
+        (1, Some("1111111111111111111111111111111111111111")),
+    ] {
+        let wt = env.path(&format!("wts/app/again{n}"));
+        let source = env
+            .git
+            .restore_worktree(&p, &wt, &format!("perry/again{n}"), "main", commit)
+            .await
+            .unwrap();
+        assert_eq!(source, RestoreSource::BaseTip);
+        assert_eq!(env.sh(&wt, &["rev-parse", "HEAD"]).await, tip);
+    }
+}
+
+#[tokio::test]
+async fn restore_fails_for_a_used_path_and_a_missing_base() {
+    let env = Env::new();
+    let p = env.project().await;
+    // The path exists and is not a worktree of the branch.
+    let busy = env.path("wts/busy");
+    std::fs::create_dir_all(&busy).unwrap();
+    let err = env
+        .git
+        .restore_worktree(&p, &busy, "perry/x", "main", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, perry_git::Error::PathExists { .. }), "{err}");
+    assert!(busy.exists());
+    // The base branch is gone and the branch is gone.
+    let err = env
+        .git
+        .restore_worktree(&p, &env.path("wts/y"), "perry/y", "gone", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, perry_git::Error::BaseMissing { .. }), "{err}");
+    assert!(!env.path("wts/y").exists());
 }

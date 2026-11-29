@@ -12,6 +12,7 @@ use crate::views::session::{PaneEvent, SessionPane};
 use crate::views::settings::{Section, SettingsEvent, SettingsPane, SettingsTarget};
 use crate::views::sidebar;
 use crate::views::store_model::{ModelEvent, StoreModel};
+use crate::views::worktree_status::WorktreeStatusModel;
 use crate::views::{
     CloseOverlay, CloseSettings, NewSession, OpenSettings, SettleSession, ShowTerminal,
     ToggleRightPanel,
@@ -61,6 +62,8 @@ pub struct PerryApp {
     /// The tabs of the right panel for each session.
     panel: PanelModel,
     pub(super) panel_ui: PanelUi,
+    /// The ahead, behind and changed counts of the open worktree session (top bar).
+    worktree_status: Entity<WorktreeStatusModel>,
     /// The view to show again when the settings close.
     back: Option<MainView>,
     /// The user wants to close the settings, and the confirm dialog for unsaved text is open.
@@ -132,6 +135,8 @@ impl PerryApp {
         let (sidebar_state, sidebar_subs) = sidebar::SidebarState::new(window, cx);
         let mut subscriptions = vec![sub, appearance];
         subscriptions.extend(sidebar_subs);
+        let worktree_status = cx.new(|cx| WorktreeStatusModel::new(model.clone(), cx));
+        subscriptions.push(cx.observe(&worktree_status, |_, _, cx| cx.notify()));
         let mut app = Self {
             model,
             sidebar: sidebar_state,
@@ -143,6 +148,7 @@ impl PerryApp {
             draft_pane: None,
             panel,
             panel_ui,
+            worktree_status,
             back: None,
             pending_close: false,
             viewport_width: 0.,
@@ -155,6 +161,11 @@ impl PerryApp {
         };
         app.sync_sidebar(cx);
         app
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_worktree_label(&self, key: SessionKey, cx: &gpui::App) -> Option<String> {
+        self.worktree_status.read(cx).label(key)
     }
 
     #[cfg(test)]
@@ -588,6 +599,8 @@ impl PerryApp {
             );
         self.pane = Some((pane, sub));
         self.selected = Some(key);
+        self.worktree_status
+            .update(cx, |status, cx| status.watch_session(key, cx));
         // The list of the workspace has no delegates. Load those of the opened session. A test
         // build skips this: the answer would wake the GPUI test scheduler from a tokio thread
         // (see `store_model.rs`). The tests get delegates from the live events.
@@ -812,6 +825,7 @@ impl PerryApp {
                     let branch = session
                         .and_then(|s| s.worktree.as_ref())
                         .map(|w| w.branch.clone());
+                    let worktree_label = self.worktree_status.read(cx).label(key);
                     left = left.child(
                         div()
                             .flex_none()
@@ -846,6 +860,17 @@ impl PerryApp {
                                 .text_color(t.muted)
                                 .child(icon("git-branch", t.muted).size(px(12.)))
                                 .child(branch),
+                        );
+                    }
+                    if let Some(label) = worktree_label {
+                        left = left.child(
+                            div()
+                                .debug_selector(|| "worktree-status".to_owned())
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .text_size(px(12.))
+                                .text_color(t.muted)
+                                .child(label),
                         );
                     }
                 }

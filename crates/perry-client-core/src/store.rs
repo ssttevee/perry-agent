@@ -154,6 +154,11 @@ pub(crate) struct ServerState {
     pub projects: Vec<Project>,
     pub sessions: Vec<Session>,
     pub session_marks: HashMap<SessionId, SessionMarks>,
+    /// Counts the accepted session upserts. `touched` has the count of the last upsert of each
+    /// session. A list that was asked for at count `n` must not drop a session that was
+    /// touched after `n` (an event added it while the list was in transit).
+    pub upsert_clock: u64,
+    pub touched: HashMap<SessionId, u64>,
     pub views: HashMap<SessionId, SessionView>,
     pub open: BTreeSet<SessionId>,
     pub ui_requests: HashMap<SessionId, Vec<Value>>,
@@ -337,18 +342,61 @@ impl Inner {
         self.notify(Change::Projects(server));
     }
 
-    pub fn set_sessions(&self, server: ServerId, workspace: WorkspaceId, items: Vec<Session>) {
-        warn_cache(
-            "sessions",
-            self.cache.replace_sessions(server, workspace, &items),
-        );
+    /// The clock to pass to [`Inner::set_sessions`]: read it before the list is requested.
+    pub fn sessions_clock(&self, server: ServerId) -> u64 {
+        self.with(server, |s| s.upsert_clock).unwrap_or(0)
+    }
+
+    /// Replace the sessions of a workspace with a list. `since` is [`Inner::sessions_clock`]
+    /// from before the request: a session that an upsert touched after it stays, even if the
+    /// list does not have it.
+    pub fn set_sessions(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        items: Vec<Session>,
+        since: u64,
+    ) {
         self.with(server, |s| {
+            // A row that the store holds with a higher `rev` is newer than the list (an event
+            // came while the list was in transit). Keep it. A list that is newer replaces it.
+            let items: Vec<Session> = items
+                .into_iter()
+                .map(|item| match s.sessions.iter().find(|x| x.id == item.id) {
+                    Some(old) if old.rev > item.rev => old.clone(),
+                    _ => item,
+                })
+                .collect();
             // The list does not have delegate sessions. Keep those that a `session_updated`
-            // event or a delegates call gave us, unless the new list has them.
-            s.sessions.retain(|x| {
-                x.workspace_id != workspace
-                    || (x.parent_session_id.is_some() && !items.iter().any(|i| i.id == x.id))
-            });
+            // event or a delegates call gave us, unless the new list has them. Keep the
+            // sessions that an upsert added after the list was requested too.
+            let touched = s.touched.clone();
+            let mut items = items;
+            let kept: Vec<Session> = s
+                .sessions
+                .iter()
+                .filter(|x| {
+                    x.workspace_id == workspace
+                        && !items.iter().any(|i| i.id == x.id)
+                        && (x.parent_session_id.is_some()
+                            || touched.get(&x.id).is_some_and(|t| *t > since))
+                })
+                .cloned()
+                .collect();
+            s.sessions.retain(|x| x.workspace_id != workspace);
+            // The cache has the list and the kept sessions of the workspace, but not the
+            // delegates (they were not there before either).
+            let mut cached = items.clone();
+            cached.extend(
+                kept.iter()
+                    .filter(|x| x.parent_session_id.is_none())
+                    .cloned(),
+            );
+            items.extend(kept);
+            warn_cache(
+                "sessions",
+                self.cache.replace_sessions(server, workspace, &cached),
+            );
             s.sessions.extend(items);
             // A session that is gone takes its marks with it.
             let known: std::collections::HashSet<SessionId> =
@@ -358,17 +406,17 @@ impl Inner {
         self.notify(Change::Sessions(server));
     }
 
-    /// Replace the marks of one workspace (after a load).
+    /// Apply the marks of one workspace after a load.
+    ///
+    /// Marks never go away on the server, so a row that the store has and the list does not
+    /// have came after the list was made: keep it. A row that the store holds with a higher
+    /// `version` is newer than the list row: keep it. Equal `version`: the list wins.
     pub fn set_session_marks(
         &self,
         server: ServerId,
         workspace: WorkspaceId,
         items: Vec<SessionMarks>,
     ) {
-        warn_cache(
-            "session marks",
-            self.cache.replace_session_marks(server, workspace, &items),
-        );
         self.with(server, |s| {
             let in_workspace: std::collections::HashSet<SessionId> = s
                 .sessions
@@ -376,43 +424,98 @@ impl Inner {
                 .filter(|x| x.workspace_id == workspace)
                 .map(|x| x.id)
                 .collect();
-            s.session_marks.retain(|id, _| !in_workspace.contains(id));
-            s.session_marks
-                .extend(items.into_iter().map(|m| (m.session_id, m)));
+            for item in items {
+                match s.session_marks.get(&item.session_id) {
+                    Some(old) if old.version > item.version => {}
+                    _ => {
+                        s.session_marks.insert(item.session_id, item);
+                    }
+                }
+            }
+            let merged: Vec<SessionMarks> = s
+                .session_marks
+                .values()
+                .filter(|m| in_workspace.contains(&m.session_id))
+                .cloned()
+                .collect();
+            warn_cache(
+                "session marks",
+                self.cache.replace_session_marks(server, workspace, &merged),
+            );
         });
         self.notify(Change::SessionMarks(server));
     }
 
     /// Apply the marks of one session (a command answer or a `session_marks` event). The
-    /// marks of a session that this store does not know are dropped.
+    /// marks of a session that this store does not know are dropped, and so are marks with a
+    /// lower `version` than the stored ones (an equal `version` is the same state).
     pub fn upsert_session_marks(&self, server: ServerId, item: SessionMarks) {
-        let workspace = self
+        let accepted = self
             .with(server, |s| {
-                s.sessions
+                let Some(workspace) = s
+                    .sessions
                     .iter()
                     .find(|x| x.id == item.session_id)
                     .map(|x| x.workspace_id)
+                else {
+                    return false;
+                };
+                if s.session_marks
+                    .get(&item.session_id)
+                    .is_some_and(|old| old.version > item.version)
+                {
+                    return false;
+                }
+                // The cache write stays inside the lock, so an older value cannot follow a
+                // newer one into the cache.
+                warn_cache(
+                    "session marks",
+                    self.cache.upsert_session_marks(server, workspace, &item),
+                );
+                s.session_marks.insert(item.session_id, item);
+                true
             })
-            .flatten();
-        let Some(workspace) = workspace else { return };
-        warn_cache(
-            "session marks",
-            self.cache.upsert_session_marks(server, workspace, &item),
-        );
-        self.with(server, |s| s.session_marks.insert(item.session_id, item));
-        self.notify(Change::SessionMarks(server));
+            .unwrap_or(false);
+        if accepted {
+            self.notify(Change::SessionMarks(server));
+        }
     }
 
+    /// Apply a session from an answer, an event, a list or the cache.
+    ///
+    /// The server raises `rev` at each change of the row, so a value with a lower `rev` than
+    /// the stored one is older and is dropped. An equal `rev` is the same row state (or an
+    /// older server that sends no `rev`), so the last one wins.
     pub fn upsert_session(&self, server: ServerId, item: Session) {
-        warn_cache("session", self.cache.upsert_session(server, &item));
         let id = item.id;
         let drop_ui = item.status != SessionStatus::WaitingUi;
-        self.with(server, |s| {
-            match s.sessions.iter_mut().find(|x| x.id == item.id) {
-                Some(x) => *x = item,
-                None => s.sessions.push(item),
-            }
-        });
+        let accepted = self
+            .with(server, |s| {
+                let accepted = match s.sessions.iter_mut().find(|x| x.id == item.id) {
+                    Some(x) if x.rev > item.rev => false,
+                    Some(x) => {
+                        *x = item.clone();
+                        true
+                    }
+                    None => {
+                        s.sessions.push(item.clone());
+                        true
+                    }
+                };
+                // The cache write stays inside the lock, so an older row cannot follow a
+                // newer one into the cache.
+                if accepted {
+                    warn_cache("session", self.cache.upsert_session(server, &item));
+                    s.upsert_clock += 1;
+                    let clock = s.upsert_clock;
+                    s.touched.insert(item.id, clock);
+                }
+                accepted
+            })
+            .unwrap_or(false);
+        if !accepted {
+            return;
+        }
         self.notify(Change::Sessions(server));
         if drop_ui {
             self.clear_ui_requests(SessionKey::new(server, id));
@@ -497,6 +600,8 @@ impl Inner {
                 .map(|m| (m.session_id, m))
                 .collect(),
             sessions: cached.sessions,
+            upsert_clock: 0,
+            touched: HashMap::new(),
             views: HashMap::new(),
             open: BTreeSet::new(),
             ui_requests: HashMap::new(),
@@ -942,6 +1047,26 @@ impl ClientStore {
         .await
     }
 
+    /// Restore an archived session. A worktree session gets its worktree again. The second
+    /// value says where the branch came from when the server made the worktree:
+    /// [`RestoredFrom::BaseTip`] means the session started from an older commit that Perry did
+    /// not store, so the files can differ from the old state (the UI shows a note).
+    pub async fn restore_session(
+        &self,
+        key: SessionKey,
+    ) -> Result<(Session, Option<perry_protocol::RestoredFrom>)> {
+        let response = self
+            .update_session_full(
+                key,
+                UpdateSessionRequest {
+                    title: None,
+                    archived: Some(false),
+                },
+            )
+            .await?;
+        Ok((response.session, response.restored_from))
+    }
+
     /// Change the marks of a session: `settled` settles or unsettles it, `seen` marks it as
     /// seen or not. The store keeps the answer. Use [`crate::mailbox::mailbox_state`] for
     /// the rules.
@@ -961,10 +1086,19 @@ impl ClientStore {
         key: SessionKey,
         request: UpdateSessionRequest,
     ) -> Result<Session> {
+        Ok(self.update_session_full(key, request).await?.session)
+    }
+
+    async fn update_session_full(
+        &self,
+        key: SessionKey,
+        request: UpdateSessionRequest,
+    ) -> Result<perry_protocol::rest::UpdateSessionResponse> {
         let api = self.inner.require_api(key.server)?;
-        let session = api.update_session(key.id, &request).await?;
-        self.inner.upsert_session(key.server, session.clone());
-        Ok(session)
+        let response = api.update_session(key.id, &request).await?;
+        self.inner
+            .upsert_session(key.server, response.session.clone());
+        Ok(response)
     }
 
     // ---- settings (WI-022) ----
@@ -1235,6 +1369,22 @@ impl ClientStore {
             .require_api(server)?
             .session_prompts(session)
             .await
+    }
+
+    /// The git state of the worktree of a session: the branch, the commits ahead and behind
+    /// the base branch, and the number of changed files. `None` when the session has no
+    /// worktree (or its worktree was removed).
+    pub async fn worktree_status(
+        &self,
+        server: ServerId,
+        session: SessionId,
+    ) -> Result<Option<perry_protocol::runner::WorktreeStatus>> {
+        Ok(self
+            .inner
+            .require_api(server)?
+            .worktree_status(session)
+            .await?
+            .status)
     }
 
     /// The changed files of the session `cwd` against `HEAD`.

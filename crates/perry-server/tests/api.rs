@@ -1015,7 +1015,7 @@ async fn session_operations() {
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // rename, archive (removes the worktree), cannot restore, delete.
+    // rename, archive (removes the worktree), restore (makes it again), archive, delete.
     let (st, v) = h
         .patch(&alice, &format!("/sessions/{s}"), json!({"title": "New"}))
         .await;
@@ -1050,14 +1050,20 @@ async fn session_operations() {
         )
         .await;
     assert_eq!(st, StatusCode::CONFLICT);
-    let (st, _) = h
+    let (st, v) = h
         .patch(
             &alice,
             &format!("/sessions/{s}"),
             json!({"archived": false}),
         )
         .await;
-    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(v["archived_at"].is_null());
+    assert!(v["worktree"]["removed_at"].is_null());
+    let (st, _) = h
+        .patch(&alice, &format!("/sessions/{s}"), json!({"archived": true}))
+        .await;
+    assert_eq!(st, StatusCode::OK);
     let (st, _) = h.delete(&alice, &format!("/sessions/{s}")).await;
     assert_eq!(st, StatusCode::OK);
     let (st, _) = h.get(&alice, &format!("/sessions/{s}")).await;
@@ -1746,6 +1752,20 @@ async fn entries_carry_the_epoch_and_the_watermark() {
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["epoch"], "e1");
     assert_eq!(v["last_seq"], 12);
+    // Without a queue from the runner the field is missing ("unknown").
+    assert!(v.get("queue").is_none(), "{v}");
+
+    // The pi queue at the watermark goes to the client (bug 8: a reload shows it).
+    h.runner.set_queue(Some(perry_protocol::QueuedPrompts {
+        steering: vec!["s".into()],
+        follow_up: vec!["a".into(), "b".into()],
+    }));
+    let (st, v) = h.get(&alice, &format!("/sessions/{s}/entries")).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["queue"],
+        json!({"steering": ["s"], "follow_up": ["a", "b"]})
+    );
 }
 
 #[tokio::test]
@@ -2151,4 +2171,263 @@ async fn client_request_id_must_not_be_empty() {
         )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+fn restore_ops(h: &H) -> Vec<perry_protocol::runner::GitOp> {
+    h.runner
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::Git {
+                op: op @ perry_protocol::runner::GitOp::WorktreeRestore { .. },
+                ..
+            } => Some(op),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn restore_makes_the_worktree_again_from_the_stored_base_commit() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "worktree"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The create stored the commit that the runner returned.
+    let row = h.db.get_session(&s).await.unwrap().unwrap();
+    let wt =
+        h.db.get_worktree(row.worktree_id.as_deref().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        wt.base_commit.as_deref(),
+        Some("0123456789abcdef0123456789abcdef01234567")
+    );
+    let (st, _) = h
+        .patch(&alice, &format!("/sessions/{s}"), json!({"archived": true}))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, v) = h
+        .patch(
+            &alice,
+            &format!("/sessions/{s}"),
+            json!({"archived": false}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["restored_from"], "base_commit");
+    assert!(v["archived_at"].is_null());
+    assert!(v["worktree"]["removed_at"].is_null());
+    let ops = restore_ops(&h);
+    assert_eq!(ops.len(), 1);
+    match &ops[0] {
+        perry_protocol::runner::GitOp::WorktreeRestore {
+            worktree_path,
+            branch,
+            base_commit,
+            ..
+        } => {
+            assert_eq!(worktree_path, &wt.path);
+            assert_eq!(branch, &wt.branch);
+            assert_eq!(base_commit.as_deref(), wt.base_commit.as_deref());
+        }
+        _ => unreachable!(),
+    }
+    // A second restore of an open session does nothing.
+    let (st, v) = h
+        .patch(
+            &alice,
+            &format!("/sessions/{s}"),
+            json!({"archived": false}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(v.get("restored_from").is_none());
+    assert_eq!(restore_ops(&h).len(), 1);
+}
+
+#[tokio::test]
+async fn restore_of_an_old_row_uses_the_base_tip_and_says_so() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "worktree"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A row from before migration 0006 has no base commit.
+    sqlx::query("UPDATE worktrees SET base_commit = NULL")
+        .execute(h.db.pool())
+        .await
+        .unwrap();
+    h.patch(&alice, &format!("/sessions/{s}"), json!({"archived": true}))
+        .await;
+    let (st, v) = h
+        .patch(
+            &alice,
+            &format!("/sessions/{s}"),
+            json!({"archived": false}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["restored_from"], "base_tip");
+    match &restore_ops(&h)[0] {
+        perry_protocol::runner::GitOp::WorktreeRestore { base_commit, .. } => {
+            assert!(base_commit.is_none());
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn a_failed_restore_changes_nothing_and_a_retry_works() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "worktree"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    h.patch(&alice, &format!("/sessions/{s}"), json!({"archived": true}))
+        .await;
+
+    for (code, expected_status, expected_code) in [
+        (
+            "worktree_path_exists",
+            StatusCode::CONFLICT,
+            "worktree_path_exists",
+        ),
+        ("base_missing", StatusCode::CONFLICT, "base_missing"),
+        ("git_failed", StatusCode::BAD_GATEWAY, "runner_error"),
+    ] {
+        h.runner.fail_next_git(RunnerError::Rejected {
+            code: code.to_owned(),
+            message: "no".to_owned(),
+        });
+        let (st, v) = h
+            .patch(
+                &alice,
+                &format!("/sessions/{s}"),
+                json!({"archived": false}),
+            )
+            .await;
+        assert_eq!(st, expected_status, "{v}");
+        assert_eq!(v["code"], expected_code);
+        // The session stays archived and its worktree stays removed.
+        let (_, v) = h.get(&alice, &format!("/sessions/{s}")).await;
+        assert!(v["archived_at"].is_string(), "{v}");
+        assert!(v["worktree"]["removed_at"].is_string(), "{v}");
+    }
+    let (st, v) = h
+        .patch(
+            &alice,
+            &format!("/sessions/{s}"),
+            json!({"archived": false}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(v["archived_at"].is_null());
+    assert!(v["worktree"]["removed_at"].is_null());
+}
+
+#[tokio::test]
+async fn parallel_restores_make_the_worktree_once() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "worktree"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    h.patch(&alice, &format!("/sessions/{s}"), json!({"archived": true}))
+        .await;
+    let path = format!("/sessions/{s}");
+    let (a, b) = tokio::join!(
+        h.patch(&alice, &path, json!({"archived": false})),
+        h.patch(&alice, &path, json!({"archived": false})),
+    );
+    assert_eq!(a.0, StatusCode::OK, "{}", a.1);
+    assert_eq!(b.0, StatusCode::OK, "{}", b.1);
+    assert_eq!(restore_ops(&h).len(), 1);
+}
+
+#[tokio::test]
+async fn worktree_status_has_the_counts_and_follows_the_access_rules() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let carol = h.user("carol", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "worktree"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("/sessions/{s}/worktree-status");
+    h.runner
+        .set_git_status(perry_protocol::runner::WorktreeStatus {
+            branch: "perry/x".to_owned(),
+            ahead: 2,
+            behind: 1,
+            changed_files: 3,
+        });
+    let (st, v) = h.get(&alice, &path).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["status"],
+        json!({"branch": "perry/x", "ahead": 2, "behind": 1, "changed_files": 3})
+    );
+    // The runner got the path and the base branch of the worktree.
+    assert!(h.runner.calls().iter().any(|c| matches!(
+        c,
+        Call::Git { op: perry_protocol::runner::GitOp::Status { base_branch, .. }, .. }
+            if base_branch == "main"
+    )));
+    // A stranger has no access.
+    let (st, _) = h.get(&carol, &path).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    // A git failure (for example a missing base branch) is a conflict that the UI can show.
+    h.runner.fail_next_git(RunnerError::Rejected {
+        code: "git_failed".to_owned(),
+        message: "unknown revision".to_owned(),
+    });
+    let (st, v) = h.get(&alice, &path).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "status_unavailable");
+    // A checkout session has no worktree: the status is null.
+    let c = h
+        .session(&alice, &project, json!({"mode": "checkout"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (st, v) = h
+        .get(&alice, &format!("/sessions/{c}/worktree-status"))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(v["status"].is_null());
+    // An archived session has no worktree anymore.
+    h.patch(&alice, &format!("/sessions/{s}"), json!({"archived": true}))
+        .await;
+    let (st, v) = h.get(&alice, &path).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(v["status"].is_null());
 }

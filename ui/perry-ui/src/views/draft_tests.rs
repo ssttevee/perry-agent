@@ -543,3 +543,103 @@ async fn a_user_message_shows_the_name_of_its_sender(cx: &mut TestAppContext) {
     drop(task);
     rig.store.shutdown();
 }
+
+#[gpui::test]
+async fn a_restore_from_the_base_tip_shows_a_note(cx: &mut TestAppContext) {
+    let rig = Rig::start(cx, |_| {});
+    let (app, cx) = rig.app(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    wait_for(cx, "the lists", |cx| {
+        app.read_with(cx, |app, cx| {
+            !app.test_model().read(cx).snapshot.servers.is_empty()
+        })
+    });
+    app.update_in(cx, |app, window, cx| app.open_draft(None, window, cx));
+    wait_for(cx, "the draft", |cx| {
+        app.read_with(cx, |app, _| app.draft_pane().is_some())
+    });
+    let draft = app.read_with(cx, |app, _| app.draft_pane().cloned().unwrap());
+    draft.update_in(cx, |d, window, cx| d.test_set_text("Hi", window, cx));
+    draft.update(cx, |d, cx| d.test_send_input(cx));
+    wait_for(cx, "the session pane", |cx| {
+        app.read_with(cx, |app, _| app.pane().is_some())
+    });
+    let pane = app.read_with(cx, |app, _| app.pane().cloned().unwrap());
+
+    // A restore of a session without a stored base commit shows a note.
+    let server = rig.store.servers()[0].config.id;
+    let archived = |rig: &Rig| {
+        rig.store
+            .server_sessions(server)
+            .iter()
+            .any(|s| s.archived_at.is_some())
+    };
+    rig.fixture.set_restored_from(Some("base_tip"));
+    pane.update(cx, |p, cx| p.test_archive(true, cx));
+    wait_for(cx, "archived", |_| archived(&rig));
+    pane.update(cx, |p, cx| p.test_archive(false, cx));
+    wait_for(cx, "the note", |cx| {
+        pane.read_with(cx, |p, _| {
+            p.test_notice().is_some() || p.test_error().is_some()
+        })
+    });
+    let error = pane.read_with(cx, |p, _| p.test_error().map(str::to_owned));
+    assert_eq!(error, None);
+    let note = pane.read_with(cx, |p, _| p.test_notice().unwrap().to_owned());
+    assert!(note.contains("current base branch"), "{note}");
+    assert!(pane.read_with(cx, |p, _| p.test_error().is_none()));
+
+    // A restore from the kept branch shows no note.
+    rig.fixture.set_restored_from(Some("branch"));
+    pane.update(cx, |p, cx| p.test_archive(true, cx));
+    wait_for(cx, "archived again", |_| archived(&rig));
+    pane.update(cx, |p, cx| p.test_archive(false, cx));
+    wait_for(cx, "the note is gone", |cx| {
+        pane.read_with(cx, |p, _| p.test_notice().is_none())
+    });
+    rig.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_top_bar_shows_the_worktree_status_and_loads_it_again_after_a_tool_call(
+    cx: &mut TestAppContext,
+) {
+    let rig = Rig::start(cx, |f| f.set_worktree_counts(2, 1, 3));
+    let (app, cx) = rig.app(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    wait_for(cx, "the lists", |cx| {
+        app.read_with(cx, |app, cx| {
+            !app.test_model().read(cx).snapshot.servers.is_empty()
+        })
+    });
+    app.update_in(cx, |app, window, cx| app.open_draft(None, window, cx));
+    wait_for(cx, "the draft", |cx| {
+        app.read_with(cx, |app, _| app.draft_pane().is_some())
+    });
+    let draft = app.read_with(cx, |app, _| app.draft_pane().cloned().unwrap());
+    draft.update(cx, |d, cx| {
+        d.test_set_mode(perry_protocol::SessionMode::Worktree, cx)
+    });
+    draft.update_in(cx, |d, window, cx| {
+        d.test_set_text("run a tool", window, cx)
+    });
+    draft.update(cx, |d, cx| d.test_send_input(cx));
+    wait_for(cx, "the session pane", |cx| {
+        app.read_with(cx, |app, _| app.pane().is_some())
+    });
+    let key = app.read_with(cx, |app, _| app.selected.unwrap());
+    let label =
+        |cx: &mut VisualTestContext| app.read_with(cx, |app, cx| app.test_worktree_label(key, cx));
+
+    // The first status comes when the session opens.
+    wait_for(cx, "the first status", |cx| {
+        label(cx).as_deref() == Some("↑2 ↓1 · 3 changed")
+    });
+    // The agent ends its `bash` call about a second later. The status is asked again.
+    rig.fixture.set_worktree_counts(0, 0, 5);
+    wait_for(cx, "the status after the tool call", |cx| {
+        label(cx).as_deref() == Some("↑0 ↓0 · 5 changed")
+    });
+    assert_eq!(rig.fixture.worktree_status_requests(), 2);
+    rig.store.shutdown();
+}

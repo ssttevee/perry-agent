@@ -156,6 +156,8 @@ pub struct Worktree {
     pub base_branch: String,
     pub created_at: String,
     pub removed_at: Option<String>,
+    /// The commit that the branch started at. `None` for a row from before migration 0006.
+    pub base_commit: Option<String>,
 }
 
 /// Input to create a worktree.
@@ -165,6 +167,7 @@ pub struct NewWorktree {
     pub path: String,
     pub branch: String,
     pub base_branch: String,
+    pub base_commit: Option<String>,
 }
 
 /// A session. This is an index of a pi session. The content stays in the pi JSONL file.
@@ -191,6 +194,8 @@ pub struct Session {
     pub tokens_out: i64,
     /// Counter of meaningful activity (design v2 section 4.4).
     pub activity_rev: i64,
+    /// Counter that every change of the row raises. Orders `Session` values for clients.
+    pub rev: i64,
     pub last_prompt_at: Option<String>,
     pub last_run_ended_at: Option<String>,
     /// The parent of a delegate session. `None` for all other sessions.
@@ -208,6 +213,8 @@ pub struct SessionMarks {
     pub settled_at: Option<String>,
     pub unsettled_at: Option<String>,
     pub seen_rev: Option<i64>,
+    /// Counter that each change of the row raises.
+    pub version: i64,
 }
 
 /// Input to create a delegate session ([`Db::create_delegate_session`]). The session gets

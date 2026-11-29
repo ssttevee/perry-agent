@@ -666,3 +666,89 @@ async fn remove_session_races_with_send_without_leaking_a_process() {
     ));
     assert!(sup.session_ids().is_empty());
 }
+
+fn queue_of(steering: &[&str], follow_up: &[&str]) -> perry_protocol::QueuedPrompts {
+    perry_protocol::QueuedPrompts {
+        steering: steering.iter().map(|s| s.to_string()).collect(),
+        follow_up: follow_up.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+#[tokio::test]
+async fn the_pi_queue_is_kept_with_its_seq_and_clears_with_the_process() {
+    let fx = Fixture::new();
+    let sup = supervisor(cfg());
+    sup.create_session("s1", fx.config()).await.unwrap();
+    let mut rx = sup.subscribe("s1").unwrap();
+    // No queue at the start.
+    let (_, _, queue) = sup.watermark_with_queue("s1").unwrap();
+    assert!(queue.is_empty());
+
+    sup.send("s1", commands::prompt("ui", None)).await.unwrap();
+    let req = wait_for_type(&mut rx, "extension_ui_request").await;
+    let request_id = req.event["id"].as_str().unwrap().to_owned();
+
+    // Enqueue: the snapshot is the complete queue, at the `seq` of its event.
+    sup.send("s1", commands::prompt("a", Some(Behavior::FollowUp)))
+        .await
+        .unwrap();
+    sup.send("s1", commands::prompt("b", Some(Behavior::Steer)))
+        .await
+        .unwrap();
+    sup.send("s1", commands::prompt("c", Some(Behavior::FollowUp)))
+        .await
+        .unwrap();
+    let last = next_matching(&mut rx, |e| {
+        kind(e) == "queue_update" && e.event["followUp"] == json!(["a", "c"])
+    })
+    .await;
+    let (_, seq, queue) = sup.watermark_with_queue("s1").unwrap();
+    assert_eq!(seq, last.seq);
+    assert_eq!(queue, queue_of(&["b"], &["a", "c"]));
+    // The event stays in the buffer, so a resync replays it.
+    assert!(
+        sup.events_since("s1", last.seq - 1)
+            .unwrap()
+            .iter()
+            .any(|e| e.seq == last.seq)
+    );
+
+    // Delivery: the queue gets shorter.
+    sup.ui_response("s1", commands::ui_confirmed(&request_id, true))
+        .await
+        .unwrap();
+    wait_for_type(&mut rx, "agent_settled").await;
+    let (_, _, queue) = sup.watermark_with_queue("s1").unwrap();
+    assert_eq!(queue, queue_of(&[], &["a", "c"]));
+
+    // Abort clears it.
+    sup.send("s1", commands::prompt("long", None))
+        .await
+        .unwrap();
+    wait_for_type(&mut rx, "agent_start").await;
+    sup.send("s1", commands::abort()).await.unwrap();
+    wait_for_type(&mut rx, "agent_settled").await;
+    let (_, _, queue) = sup.watermark_with_queue("s1").unwrap();
+    assert!(queue.is_empty());
+
+    // A process that stops takes its queue with it.
+    sup.send("s1", commands::prompt("long", None))
+        .await
+        .unwrap();
+    wait_for_type(&mut rx, "agent_start").await;
+    sup.send("s1", commands::prompt("x", Some(Behavior::FollowUp)))
+        .await
+        .unwrap();
+    next_matching(&mut rx, |e| {
+        kind(e) == "queue_update" && e.event["followUp"] == json!(["x"])
+    })
+    .await;
+    assert_eq!(
+        sup.watermark_with_queue("s1").unwrap().2,
+        queue_of(&[], &["x"])
+    );
+    sup.stop_session("s1").await.unwrap();
+    wait_for_type(&mut rx, SESSION_STOPPED_EVENT).await;
+    assert!(sup.watermark_with_queue("s1").unwrap().2.is_empty());
+    sup.shutdown().await;
+}

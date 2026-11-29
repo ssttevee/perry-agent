@@ -172,6 +172,37 @@ pub(crate) async fn changes(State(_sh): St, h: HeaderMap, Path(_s): Path<String>
     .into_response()
 }
 
+/// The git state of the worktree of a session. A session without a worktree has `null`.
+pub(crate) async fn worktree_status(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+) -> Response {
+    auth!(h);
+    let mut st = sh.state.lock().unwrap();
+    st.worktree_status_requests += 1;
+    let Some(session) = st.sessions.iter().find(|x| x["id"] == s.as_str()) else {
+        return not_found();
+    };
+    if st.worktree_status_fails {
+        return error(
+            StatusCode::CONFLICT,
+            "status_unavailable",
+            "the base branch does not exist",
+        );
+    }
+    let worktree = &session["worktree"];
+    if worktree.is_null() || !worktree["removed_at"].is_null() {
+        return axum::Json(json!({"status": null})).into_response();
+    }
+    let (ahead, behind, changed_files) = st.worktree_counts;
+    axum::Json(
+        json!({"status": {"branch": worktree["branch"], "ahead": ahead,
+        "behind": behind, "changed_files": changed_files}}),
+    )
+    .into_response()
+}
+
 pub(crate) async fn diff(
     State(_sh): St,
     h: HeaderMap,

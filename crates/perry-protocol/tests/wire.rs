@@ -111,6 +111,7 @@ fn test_session() -> Session {
         tokens_in: 10,
         tokens_out: 20,
         activity_rev: 3,
+        rev: 5,
         last_prompt_at: Some("2026-11-28T10:01:00Z".into()),
         last_run_ended_at: None,
     }
@@ -125,7 +126,7 @@ fn test_session_json() -> Value {
            "model": null, "status": "waiting_ui", "trigger": "schedule", "schedule_run_id": RUN,
            "created_by": USER, "created_at": "2026-11-28T10:00:00Z", "last_activity_at": null,
            "archived_at": null, "cost_usd": 0.5, "tokens_in": 10, "tokens_out": 20,
-           "activity_rev": 3, "last_prompt_at": "2026-11-28T10:01:00Z"})
+           "activity_rev": 3, "rev": 5, "last_prompt_at": "2026-11-28T10:01:00Z"})
 }
 
 fn test_run() -> ScheduleRun {
@@ -373,10 +374,11 @@ fn server_msg_all_variants() {
                 settled_at: Some("2026-11-28T10:02:00Z".into()),
                 unsettled_at: None,
                 seen_rev: None,
+                version: 4,
             },
         },
         json!({"type": "session_marks", "marks": {"session_id": SESSION, "settled_rev": 2,
-               "settled_at": "2026-11-28T10:02:00Z"}}),
+               "settled_at": "2026-11-28T10:02:00Z", "version": 4}}),
     );
     check(
         ServerMsg::ResyncResult {
@@ -595,9 +597,26 @@ fn runner_to_server_all_variants() {
             response: json!({"type": "response", "success": true}),
             epoch: Some("e1".into()),
             last_seq: Some(9),
+            queue: None,
         },
         json!({"type": "rpc_result", "id": 4, "session_id": SESSION,
                "response": {"type": "response", "success": true}, "epoch": "e1", "last_seq": 9}),
+    );
+    check(
+        RunnerToServer::RpcResult {
+            id: RequestId(5),
+            session_id: session(),
+            response: json!({"type": "response", "success": true}),
+            epoch: Some("e1".into()),
+            last_seq: Some(9),
+            queue: Some(QueuedPrompts {
+                steering: vec!["s".into()],
+                follow_up: vec!["a".into(), "b".into()],
+            }),
+        },
+        json!({"type": "rpc_result", "id": 5, "session_id": SESSION,
+               "response": {"type": "response", "success": true}, "epoch": "e1", "last_seq": 9,
+               "queue": {"steering": ["s"], "follow_up": ["a", "b"]}}),
     );
     check(
         RunnerToServer::SessionEvent {
@@ -707,6 +726,17 @@ fn git_ops_and_results() {
                "branch": "perry/x", "base_branch": "main"}),
     );
     check(
+        GitOp::WorktreeRestore {
+            repo_path: "/r".into(),
+            worktree_path: "/w".into(),
+            branch: "perry/x".into(),
+            base_branch: "main".into(),
+            base_commit: Some("abc123".into()),
+        },
+        json!({"op": "worktree_restore", "repo_path": "/r", "worktree_path": "/w",
+               "branch": "perry/x", "base_branch": "main", "base_commit": "abc123"}),
+    );
+    check(
         GitOp::WorktreeRemove {
             repo_path: "/r".into(),
             worktree_path: "/w".into(),
@@ -744,7 +774,27 @@ fn git_ops_and_results() {
         json!({"op": "clone", "default_branch": "main"}),
     );
     check(GitResult::Init, json!({"op": "init"}));
-    check(GitResult::WorktreeAdd, json!({"op": "worktree_add"}));
+    check(
+        GitResult::WorktreeAdd { base_commit: None },
+        json!({"op": "worktree_add"}),
+    );
+    check(
+        GitResult::WorktreeAdd {
+            base_commit: Some("abc123".into()),
+        },
+        json!({"op": "worktree_add", "base_commit": "abc123"}),
+    );
+    // An older runner sends the result without `base_commit`.
+    assert_eq!(
+        serde_json::from_value::<GitResult>(json!({"op": "worktree_add"})).unwrap(),
+        GitResult::WorktreeAdd { base_commit: None }
+    );
+    check(
+        GitResult::WorktreeRestore {
+            restored_from: RestoredFrom::BaseTip,
+        },
+        json!({"op": "worktree_restore", "restored_from": "base_tip"}),
+    );
     check(
         GitResult::WorktreeRemove { branch_kept: true },
         json!({"op": "worktree_remove", "branch_kept": true}),
@@ -933,8 +983,23 @@ fn rest_responses() {
             cursor: Some("e1".into()),
             epoch: Some("ep".into()),
             last_seq: Some(12),
+            queue: None,
         },
         json!({"entries": [{"id": "e1"}], "cursor": "e1", "epoch": "ep", "last_seq": 12}),
+    );
+    check(
+        EntriesResponse {
+            entries: vec![],
+            cursor: None,
+            epoch: Some("ep".into()),
+            last_seq: Some(12),
+            queue: Some(QueuedPrompts {
+                steering: vec![],
+                follow_up: vec!["next".into()],
+            }),
+        },
+        json!({"entries": [], "cursor": null, "epoch": "ep", "last_seq": 12,
+               "queue": {"steering": [], "follow_up": ["next"]}}),
     );
     check(
         List {

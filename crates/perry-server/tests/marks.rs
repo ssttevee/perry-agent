@@ -544,3 +544,37 @@ async fn a_runner_event_cannot_change_a_session_of_another_workspace() {
     .await;
     assert_eq!(h.rev(&alice, &s).await, 0);
 }
+
+#[tokio::test]
+async fn the_marks_version_rises_with_each_change_for_each_user() {
+    let h = harness().await;
+    let alice = h.user("alice").await;
+    let bob = h.user("bob").await;
+    let (ws, s) = h.setup(&alice).await;
+    h.add_member(&alice, &ws, &bob, "viewer").await;
+    let path = format!("/sessions/{s}/marks");
+
+    let (_, v) = h.put(&alice, &path, json!({"settled": true})).await;
+    assert_eq!(v["version"], 1, "{v}");
+    let (_, v) = h.put(&alice, &path, json!({"seen": true})).await;
+    assert_eq!(v["version"], 2, "{v}");
+    let (_, v) = h.put(&alice, &path, json!({"settled": false})).await;
+    assert_eq!(v["version"], 3, "{v}");
+    // Bob has his own counter.
+    let (_, v) = h.put(&bob, &path, json!({"seen": true})).await;
+    assert_eq!(v["version"], 1, "{v}");
+    // The list has the version too.
+    let (_, list) = h
+        .get(&alice, &format!("/workspaces/{ws}/session-marks"))
+        .await;
+    assert_eq!(list["items"][0]["version"], 3, "{list}");
+
+    // Parallel changes get different versions: no value is used twice.
+    let (a, b) = tokio::join!(
+        h.put(&alice, &path, json!({"seen": false})),
+        h.put(&alice, &path, json!({"seen": true})),
+    );
+    let mut versions = [a.1["version"].as_u64(), b.1["version"].as_u64()];
+    versions.sort();
+    assert_eq!(versions, [Some(4), Some(5)]);
+}
