@@ -370,16 +370,25 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.reports_mouse(&event.modifiers) {
-            let button = event.pressed_button.and_then(mouse_button);
-            self.report_mouse(
-                MAction::Motion,
-                button,
-                event.position,
-                &event.modifiers,
-                event.pressed_button.is_some(),
-                cx,
-            );
+        // A gesture belongs to the program or to the selection from its press to its
+        // release. So a change of the shift key in the middle of a drag does not send motion
+        // for a press that the program never got, and does not cut a reported drag.
+        let reported_drag = !self.reported.is_empty();
+        let free_motion = !self.selecting
+            && event.pressed_button.is_none()
+            && self.reports_mouse(&event.modifiers);
+        if reported_drag || free_motion {
+            if self.model.is_mouse_tracking() {
+                let button = event.pressed_button.and_then(mouse_button);
+                self.report_mouse(
+                    MAction::Motion,
+                    button,
+                    event.position,
+                    &event.modifiers,
+                    event.pressed_button.is_some(),
+                    cx,
+                );
+            }
             return;
         }
         if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
