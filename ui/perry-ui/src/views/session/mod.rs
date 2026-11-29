@@ -21,6 +21,7 @@ use perry_client_core::{SessionKey, SessionView};
 use perry_protocol::{PromptBehavior, SessionStatus};
 use std::collections::HashSet;
 
+mod fork;
 mod parity;
 mod parity_view;
 mod prompt_box;
@@ -44,6 +45,12 @@ pub enum PaneEvent {
     OpenDelegate(SessionKey),
     /// The `/side` action: start a side chat of this session.
     StartSideChat(SessionKey),
+    /// "Fork from here" (`edit: false`) or "Edit and resend" (`edit: true`) on a user message.
+    Fork {
+        key: SessionKey,
+        entry_id: String,
+        edit: bool,
+    },
 }
 
 impl EventEmitter<PaneEvent> for SessionPane {}
@@ -298,6 +305,11 @@ impl SessionPane {
     pub(crate) fn test_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.prompt_text(cx);
         self.send(text, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_key(&self) -> SessionKey {
+        self.key
     }
 
     #[cfg(test)]

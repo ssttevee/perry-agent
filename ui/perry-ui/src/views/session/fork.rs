@@ -1,0 +1,78 @@
+//! The fork actions of a user message (WI-064, design-v4 section 7.4): "Fork from here" and
+//! "Edit and resend" in the hover row. The pane only asks. The shell makes the call, opens the
+//! new session and, for "Edit and resend", puts the text in its prompt box.
+
+use super::{PaneEvent, SessionPane};
+use crate::theme::theme;
+use gpui::{AnyElement, App, Context, IntoElement, SharedString, div, prelude::*, px};
+
+/// The label of the plain fork.
+pub const FORK_LABEL: &str = "Fork from here";
+/// The label of the fork that puts the text of the message in the prompt box.
+pub const EDIT_LABEL: &str = "Edit and resend";
+
+impl SessionPane {
+    /// The session can be forked: it is a top-level session that is not archived, and the pane
+    /// is not a read-only view (a side chat and a delegate have a parent, so the server refuses
+    /// them too).
+    pub(super) fn can_fork(&self, cx: &App) -> bool {
+        !self.read_only
+            && self
+                .model
+                .read(cx)
+                .snapshot
+                .session(self.key)
+                .is_some_and(|s| s.archived_at.is_none() && s.parent_session_id.is_none())
+    }
+
+    /// The two buttons of a user message with a pi entry id. The caller checks `can_fork`.
+    pub(super) fn fork_actions(
+        &self,
+        ix: usize,
+        entry_id: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx).clone();
+        let button = |id: &'static str, label: &'static str, edit: bool, cx: &mut Context<Self>| {
+            let entry = entry_id.to_owned();
+            let selector: SharedString = format!("{id}-{ix}").into();
+            div()
+                .debug_selector({
+                    let selector = selector.clone();
+                    move || selector.to_string()
+                })
+                .id(selector)
+                .px_1()
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|d| d.bg(t.hover).text_color(t.text))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.request_fork(entry.clone(), edit, cx);
+                }))
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(button("fork-here", FORK_LABEL, false, cx))
+            .child(button("fork-edit", EDIT_LABEL, true, cx))
+            .into_any_element()
+    }
+
+    /// Ask the shell to fork this session at the user message with `entry_id`.
+    pub(crate) fn request_fork(&mut self, entry_id: String, edit: bool, cx: &mut Context<Self>) {
+        if !self.can_fork(cx) {
+            return;
+        }
+        cx.emit(PaneEvent::Fork {
+            key: self.key,
+            entry_id,
+            edit,
+        });
+    }
+}

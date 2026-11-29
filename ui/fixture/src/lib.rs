@@ -119,6 +119,15 @@ fn user_entry(text: &str) -> Value {
     json!({"type": "message", "message": {"role": "user", "content": text, "timestamp": clock()}})
 }
 
+/// Append an entry with an `id` and a `parentId`, like pi does. The id is the position, so a
+/// fork (a prefix of the entries) keeps the ids of the source.
+fn push_entry(log: &mut Vec<Value>, mut entry: Value) {
+    let parent = log.last().map(|e| e["id"].clone());
+    entry["id"] = json!(format!("e{}", log.len() + 1));
+    entry["parentId"] = parent.unwrap_or(Value::Null);
+    log.push(entry);
+}
+
 fn assistant_entry(text: &str) -> Value {
     json!({"type": "message", "message": assistant_message(text)})
 }
@@ -155,19 +164,19 @@ impl FixtureServer {
             session_json(11, 1, "Long session", "idle", "2026-03-02T10:00:00Z"),
             session_json(12, 2, "Write the guide", "idle", "2026-03-03T10:00:00Z"),
         ];
-        st.entries.insert(
-            id(10),
-            vec![
-                user_entry("The build fails. Please look."),
-                assistant_entry(REPLY),
-            ],
-        );
+        let mut first = Vec::new();
+        push_entry(&mut first, user_entry("The build fails. Please look."));
+        push_entry(&mut first, assistant_entry(REPLY));
+        st.entries.insert(id(10), first);
         let mut long = Vec::new();
         for i in 0..400 {
-            long.push(user_entry(&format!("Question {i}")));
-            long.push(assistant_entry(&format!(
-                "Answer {i}. This text is a bit longer, so that the row has more than one line when the window is narrow. `code {i}`"
-            )));
+            push_entry(&mut long, user_entry(&format!("Question {i}")));
+            push_entry(
+                &mut long,
+                assistant_entry(&format!(
+                    "Answer {i}. This text is a bit longer, so that the row has more than one line when the window is narrow. `code {i}`"
+                )),
+            );
         }
         st.entries.insert(id(11), long);
         let shared = Arc::new(Shared {
@@ -200,6 +209,7 @@ impl FixtureServer {
                 "/api/v1/sessions/{s}/side-chats",
                 post(children::create_side_chat),
             )
+            .route("/api/v1/sessions/{s}/fork", post(fork::fork_session))
             .route("/api/v1/sessions/{s}/entries", get(entries))
             .route("/api/v1/sessions/{s}/prompt", post(prompt))
             .route("/api/v1/sessions/{s}/prompts", get(session_prompts))
@@ -293,6 +303,17 @@ impl FixtureServer {
     /// `("POST compact", {"instructions": "x"})`.
     pub fn parity_calls(&self) -> Vec<(String, Value)> {
         self.shared.state.lock().unwrap().parity.calls.clone()
+    }
+
+    /// The number of transcript entries of a session.
+    pub fn entry_count(&self, session: &str) -> usize {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .entries
+            .get(session)
+            .map_or(0, Vec::len)
     }
 
     /// Make `POST /sessions/{s}/reload` answer `409 busy` (or work again).
@@ -560,6 +581,7 @@ macro_rules! auth {
 mod children;
 mod delegates;
 mod files;
+mod fork;
 mod marks;
 mod merge;
 mod models;
@@ -794,9 +816,9 @@ async fn run_turn(sh: Arc<Shared>, sid: String, text: String) {
     {
         let mut st = sh.state.lock().unwrap();
         let log = st.entries.entry(sid.clone()).or_default();
-        log.push(user_entry(&text));
+        push_entry(log, user_entry(&text));
         if !reply.is_empty() {
-            log.push(assistant_entry(&reply));
+            push_entry(log, assistant_entry(&reply));
         }
     }
     parity::after_turn(&sh, &sid, &text);
