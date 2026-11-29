@@ -34,6 +34,17 @@ pub const PROMPT_MAX_HEIGHT: f32 = 208.;
 
 actions!(perry_session, [CopySelection]);
 
+/// The usage text of the session strip: "$0.0123 · 1.8k in · 550 out".
+fn usage_label(tokens_in: u64, tokens_out: u64, cost: f64) -> String {
+    use crate::model::stats::{cost_label, tokens_label};
+    format!(
+        "{} · {} in · {} out",
+        cost_label(cost),
+        tokens_label(tokens_in),
+        tokens_label(tokens_out)
+    )
+}
+
 /// What the pane asks of the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneEvent {
@@ -699,10 +710,11 @@ impl SessionPane {
             Some(s) => (
                 s.archived_at.is_some(),
                 Some(s.status),
-                format!(
-                    "${:.4} · {} in · {} out",
-                    s.cost_usd, s.tokens_in, s.tokens_out
-                ),
+                // The stats of pi are newer than the totals of the session list (they can be 0).
+                match self.view(cx).and_then(|v| v.parity.stats) {
+                    Some(st) => usage_label(st.tokens.input, st.tokens.output, st.cost),
+                    None => usage_label(s.tokens_in, s.tokens_out, s.cost_usd),
+                },
             ),
             None => (false, None, String::new()),
         };
@@ -1057,5 +1069,19 @@ impl Render for SessionPane {
             .children(self.render_session_menu(compact, cx))
             .children(self.render_toasts(cx))
             .children(self.render_ui_dialog(cx))
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::usage_label;
+
+    #[test]
+    fn the_usage_text_has_cost_and_tokens() {
+        assert_eq!(
+            usage_label(1841, 550, 0.0123),
+            "$0.0123 · 1.8k in · 550 out"
+        );
+        assert_eq!(usage_label(0, 0, 0.0), "$0.0000 · 0 in · 0 out");
     }
 }

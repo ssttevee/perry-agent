@@ -100,6 +100,10 @@ pub struct ParityView {
     /// A user bash command that runs now.
     #[serde(default)]
     pub bash: Option<LiveBash>,
+    /// The ID of the last user bash command that ended. A late update event of it is ignored,
+    /// so that it does not start a live row that never ends.
+    #[serde(default)]
+    pub bash_done_id: Option<String>,
     /// The status entries of the extensions (`setStatus`), by key.
     #[serde(default)]
     pub statuses: BTreeMap<String, String>,
@@ -143,6 +147,13 @@ fn push_capped<T>(list: &mut Vec<T>, item: T) {
 impl ParityView {
     /// The process of the session stopped or restarted. The extension state belongs to the
     /// process, so it is gone.
+    /// The user bash command ended (the answer of the request or the final message).
+    pub fn end_bash(&mut self) {
+        if let Some(id) = self.bash.take().and_then(|b| b.id) {
+            self.bash_done_id = Some(id);
+        }
+    }
+
     pub fn process_ended(&mut self) {
         self.statuses.clear();
         self.widgets.clear();
@@ -182,6 +193,9 @@ impl ParityView {
             "bash_execution_update" => {
                 let delta = text_of(raw, "delta").unwrap_or_default();
                 let id = text_of(raw, "id").map(str::to_owned);
+                if id.is_some() && id == self.bash_done_id {
+                    return applied;
+                }
                 let live = self.bash.get_or_insert_with(LiveBash::default);
                 if live.id.is_some() && id.is_some() && live.id != id {
                     // Another command started.

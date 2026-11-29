@@ -294,7 +294,12 @@ impl SessionPane {
                         .child(div().h_full().w(relative(fill)).bg(color)),
                 )
                 .child(percent_label(percent))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_stats(cx)))
+                // The press opens the popover (not the release), so that no later event of the
+                // same click can close it again.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.toggle_stats(cx)),
+                )
                 .into_any_element(),
         )
     }

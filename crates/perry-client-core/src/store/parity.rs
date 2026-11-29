@@ -55,7 +55,8 @@ impl ClientStore {
     }
 
     /// Run a shell command of the user. `exclude_from_context` is `true` for `!!cmd`. The
-    /// answer comes when the command ends. The live output is in `view.parity.bash`.
+    /// answer comes when the command ends. The live output is in `view.parity.bash`. When the
+    /// answer comes, the live output ends and the view has the finished message.
     pub async fn run_bash(
         &self,
         key: SessionKey,
@@ -63,14 +64,22 @@ impl ClientStore {
         exclude_from_context: bool,
     ) -> Result<BashResponse> {
         let api = self.inner.require_api(key.server)?;
-        api.bash(
-            key.id,
-            &BashRequest {
-                command: command.to_owned(),
-                exclude_from_context,
-            },
-        )
-        .await
+        let since = self.session_view(key).map_or(0, |v| v.messages.len());
+        let response = api
+            .bash(
+                key.id,
+                &BashRequest {
+                    command: command.to_owned(),
+                    exclude_from_context,
+                },
+            )
+            .await?;
+        // The answer ends the command. Do not wait for an event that can be missing.
+        let (output, exit_code) = (response.output.clone(), response.exit_code.map(i64::from));
+        self.inner.update_view(key, |v| {
+            v.finish_bash(since, command, &output, exit_code);
+        });
+        Ok(response)
     }
 
     /// Stop the shell command of the user.
