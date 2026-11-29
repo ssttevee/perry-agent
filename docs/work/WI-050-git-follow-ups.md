@@ -23,3 +23,11 @@ Do the git row of `docs/design-v3.md` section 7.
 - Root passes fmt, clippy and tests.
 
 ## Log
+
+### Plan (codex gpt-6.1-terra, high)
+
+1. Credentials: put the `git_env` variables (the path of the credential file, not the secret) in the session env and in the terminal env. Keep the user git config. Test the file mode, the replace and the log.
+2. Checkout: add `GitOp::Checkout { repo_path, branch }` and `GitResult::Checkout { commit }`. Use a local branch if it exists. Else fetch from `origin` and track. Reject a dirty tree. Never force. Add error codes.
+3. Scheduler: call checkout before `create_session_core` in `launch_run`. A failure fails the run. Guard a project checkout that a live session uses.
+4. Schedule edit: check that scheduler writes do not change `edit_revision`. A mode change to `fixed_branch` needs a branch. Test a stale `If-Match` after a scheduler tick.
+5. Run all checks, update the work item and the index.
