@@ -25,3 +25,12 @@ Do the runtime row of `docs/design-v3.md` section 7.
 - Root passes fmt, clippy and tests; `scripts/check-all.sh --docker` builds the images.
 
 ## Log
+
+### Plan (from codex gpt-6.1-terra, high effort; summary)
+
+1. Guards: the runner sends the current `SessionState` in the resync of each tracked session. The pool uses it to rebuild the guards and keeps the event order. A `[docker]` setting `session_guard_max_quiet_secs` (default 21600) sets the cap. Tests: reconnect with running, `waiting_ui`, idle and unknown sessions, and the default and set cap.
+2. Runner: keep the request `id` when typed parsing fails, and answer `error {code: "unsupported"}` at once. Tests: unknown type, known type with bad fields, bad id.
+3. Image drift: a runtime call that compares image IDs and returns `Option<bool>` (`None` = unknown, never "current"). A periodic check and a check after connect. Recheck under the lifecycle write lock before `recreate`. Do not recreate while a session or a watched terminal is active, or while the state is uncertain. Field `runner_image_outdated` on the workspace API, UI text "Runner image is out of date".
+4. Files: `rustix` 1.1 (feature `fs`) with `openat` and `NOFOLLOW` for each component. Test with a directory swap to a symlink during reads.
+5. Dockerfiles: `ARG CACHE_SUFFIX=main` in cache ids. `check-all.sh --docker` passes the branch name. Document it.
+6. Docs and work item. Main risk: a recreate during a reconnect or a new activity start.
