@@ -74,7 +74,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-044](WI-044-session-state-fixes.md) | Session state fixes | 11 | — | todo |
 | [WI-045](WI-045-model-list.md) | Model list and model picker | 11 | — | todo |
 | [WI-048](WI-048-terminal-follow-ups.md) | Terminal follow-ups | 11 | — | todo |
-| [WI-052](WI-052-backlog-audit.md) | Backlog audit | 11 | — | todo |
+| [WI-052](WI-052-backlog-audit.md) | Backlog audit | 11 | — | done |
 | [WI-046](WI-046-chats.md) | Chats (sessions without a project) | 12 | 044 | todo |
 | [WI-049](WI-049-settings-follow-ups.md) | Settings follow-ups | 12 | 043 | todo |
 | [WI-053](WI-053-runtime-follow-ups.md) | Runtime follow-ups | 12 | 044 | todo |
@@ -98,7 +98,7 @@ These come from the follow-ups of done items. The orchestrator makes them work i
 - Runtime: one shared lifecycle lock for `WorkspaceRuntime` and the pool; barrier tests for the delete race (WI-023). Rebuild the activity guards after a runner reconnect; make the six-hour guard cap a `[docker]` setting (plan: WI-053); a check or admin API for image drift of running runners (WI-025).
 - Stack: pin base images by digest; test on amd64 and native Linux (non-root server with `group_add` for the socket); a login rate limit at the proxy; a live e2e with a real model key (`PERRY_E2E_MODEL_KEY`); run `deploy/e2e.sh` in CI (there is no CI config yet) (WI-020).
 - Settings: a user lookup API for "add member"; conditional writes (revision or ETag) for config files and schedules; use the `schedule_run` WebSocket event in the client store; masked secret input (plan: WI-049) (WI-022).
-- Sessions: save the session epoch in the client cache (WI-024).
+- Sessions: save the session epoch in the client cache; let the UI fixture answer a foreign epoch with `gap` (it uses one fixed epoch now) (WI-024).
 - Iteration 2 (WI-030 to WI-042):
   - Delegates: a `delegate_count` on `Session` (or a counts call), so the sidebar card is right after a restart; check with a real model that a prompt to a running delegate joins the first run (blocked: the containers could not reach the local model host after an OrbStack restart). Plan for the hidden Archive and settle keys and the parent link: WI-043 (WI-035, WI-036).
   - Terminals: a rate limit for input and a limit of terminals for each session; mouse reporting, bold and italic faces and joined box-drawing lines in the view; the rebuild of the server terminal list after a server restart; the first lost click on the "+" menu. Plan: WI-048 (WI-039, WI-040, WI-041). IME preview is not in the plan.

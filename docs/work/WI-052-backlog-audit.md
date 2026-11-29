@@ -1,6 +1,6 @@
 # WI-052: Backlog audit
 
-- Status: in-progress
+- Status: done
 - Wave: 11
 - Depends on: —
 - Path: `docs/work/README.md`
@@ -31,7 +31,6 @@ Audit date: 2026-11-29. I read the code and the Logs only. I ran no build.
 - Protocol: the response of `POST /projects/{p}/sessions`: documented by WI-024 (`crates/perry-protocol/README.md:81`, `CreateSessionResponse`).
 - Protocol: `remove_session`: done by WI-024 (`crates/perry-protocol/src/runner.rs:79`; the server calls it on archive and delete).
 - Protocol: `last_seq` on `session_started`, the runner epoch, and the gap message to subscribers: done by WI-024 (`ServerMsg::Gap` at `crates/perry-protocol/src/client_ws.rs:107`).
-- Sessions: let the UI fixture answer a foreign epoch with `gap`: done (`ui/fixture/src/lib.rs:29`, `:960`).
 - Runtime: an `ActivityGuard` for running sessions: done by WI-025 (`SessionGuards` in `crates/perry-server/src/app/pool.rs:271`).
 - Proxy: a login redirect for the grant route: done by WI-025 (already noted in its Log).
 - Pi session tracking and `get_entries` shape in the fake pi: the fake answers the agreed shape (`crates/perry-server/src/api/fake.rs:320`). The real-pi check stays open.
@@ -55,6 +54,7 @@ Audit date: 2026-11-29. I read the code and the Logs only. I ran no build.
 - No model list route. No sender name in the protocol (only `user_id`, `rest.rs:131`). Links only styled (`model/markdown.rs`). No prompt images in the UI.
 - No lifecycle lock shared with the runtime (`docker/runtime.rs:180` has its own locks). No barrier tests.
 - Dockerfiles use tags, no digest (`docker/*/Dockerfile`), and the cache mounts have no `id=`. No `.github` folder, so no CI.
+- The UI fixture uses one fixed epoch (`ui/fixture/src/lib.rs:29`). It ignores the epoch of `resync` and chooses replay or gap from `last_seq` only (`:949`). It does not answer a foreign epoch with `gap`. The fixture compiles now, so only this part stays open.
 - The client ignores `schedule_run` (`crates/perry-client-core/src/actor.rs:770`). No user lookup route. No masked secret input. `cache.rs` has no epoch.
 - No `delegate_count`, no `terminal_list`, no `version` on `SessionMarks` (`crates/perry-protocol/src/model.rs:207`), no `openat` walk, no terminal rate limit.
 
@@ -64,5 +64,7 @@ Audit date: 2026-11-29. I read the code and the Logs only. I ran no build.
 - I did not check that the two real-PTY tests are still unstable.
 
 ## Follow-ups
+
+- Review (codex gpt-6.1-terra): it found that the fixture entry was not done. I put it back in the backlog.
 
 - Design section 7 plans most kept gaps. The ones outside the plan: PKCE, token API, proxy logout, `get_entries` against a real pi, Docker digests, CI, tool output selection, prompt images in the UI, `delegate_count`, drift check for running runners, a shared lifecycle lock.
