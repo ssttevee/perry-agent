@@ -290,7 +290,7 @@ Pi has two layers: the agent dir and the project `.pi/` directory. Perry adds a 
 Secret names (WI-018):
 
 - `provider.<name>`: an API key. It goes into `auth.json`.
-- `git.<host>`: a git credential (`user:password` or a token). The runner writes it to a credential file (mode 0600) for its own git operations.
+- `git.<host>`: a git credential (`user:password` or a token). The runner writes it to a credential file (mode 0600). Its own git operations and the git of pi sessions use it, through `GIT_CONFIG_*` variables that name the file (the variables hold no secret).
 - `perry.*`: reserved for Perry (for example `perry.runner_token`). The API hides these names and rejects writes.
 
 A config or secret write returns the header `x-perry-sync: ok` or `pending`. `pending` means that the push to the runner failed; the next runner connect pushes again.
@@ -344,6 +344,7 @@ Verified with pi 1.7.0 (WI-005):
 - Run outcomes: empty while the run is open, then `success`, `failed`, `skipped` or `cancelled`.
 - A run ends when its session settles. If the scheduler never saw the session run, the run ends as `success` after `unseen_run_timeout_secs` (default 300), so that a lost event cannot block the `skip` and `queue` rules for ever.
 - Each claimed run records the server process token (`claimed_by`). At startup, the server ends open runs of other processes as `failed`. It does not start them again, because pi can already have the prompt.
+- A `fixed_branch` schedule checks out its branch in the project checkout (runner op `checkout`) before the session starts. The run fails with 409 if a session in the checkout is busy, if the tree has changes to tracked files (`dirty_tree`), if another worktree has the branch (`branch_in_use`) or if the branch exists nowhere (`branch_missing`). A branch that only `origin` has is fetched. One lock for each project serializes these runs. The schedule API checks the branch name against the git rules.
 - "Run now" follows the `overlap` rule. With `skip` or `queue` it returns 409 while a run is open. It does not change `next_run_at`.
 - v1 decision: a schedule must have a project. The API rejects a schedule without a project.
 - The `[scheduler]` config section sets `enabled`, `tick_interval_secs` (15), `catch_up_grace_secs` (60) and `unseen_run_timeout_secs` (300).
