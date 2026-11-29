@@ -39,4 +39,11 @@ Codex plan (gpt-6.1-terra, high):
 
 Risks: dependency source drift, a resize with the same physical size, pixel diff noise.
 
+### Review
+
+Codex review (gpt-6.1-terra, high). No P1 finding. Two P2 findings, both fixed:
+
+- P2: `select` returned early for the open session, so the panel sheet stayed open after a tap on the same session. Fix: the panel close now runs before the early return. The test checks this case.
+- P2: the CDP script used a fixed delay and a pixel change as the only success sign. Fix: the script waits for two equal screenshots before and after the tap. It reads the visible button position from the first screenshot.
+
 ## Follow-ups

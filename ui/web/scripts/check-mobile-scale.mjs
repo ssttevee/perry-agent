@@ -105,6 +105,19 @@ async function tap(kind, x, y) {
   }
 }
 
+// Wait until two screenshots in a row are the same: the app has loaded and nothing moves.
+async function stableShot(timeoutMs = 30000) {
+  const end = Date.now() + timeoutMs;
+  let last = await shot();
+  while (Date.now() < end) {
+    await sleep(700);
+    const next = await shot();
+    if ((await diffRatio(last, next)) === 0) return next;
+    last = next;
+  }
+  throw new Error('the page did not become stable (is the app loaded and signed in?)');
+}
+
 let failed = 0;
 try {
   await send('Page.enable');
@@ -115,14 +128,14 @@ try {
       });
       await send('Emulation.setTouchEmulationEnabled', { enabled: kind === 'touch' });
       await send('Page.navigate', { url });
-      await sleep(6000); // The wasm needs time to start and to draw.
-      const before = await shot();
+      await sleep(3000); // The wasm needs time to start.
+      const before = await stableShot();
       const found = fixedButton ?? (await findButton(before));
       if (!Array.isArray(found)) console.log('button not found, raw:', JSON.stringify(found));
       const [bx, by] = Array.isArray(found) ? found : [30, 26];
       await tap(kind, bx, by);
-      await sleep(1200);
-      const after = await shot();
+      await sleep(500);
+      const after = await stableShot();
       const ratio = await diffRatio(before, after);
       // An open drawer changes a large part of the left side. A miss changes almost nothing.
       const ok = ratio > 0.03;

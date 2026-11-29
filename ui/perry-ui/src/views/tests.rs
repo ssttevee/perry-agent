@@ -541,6 +541,11 @@ async fn a_session_opens_with_the_panel_closed_at_phone_width(cx: &mut TestAppCo
     app.update_in(cx, |app, _, cx| app.set_panel_open(true, cx));
     draw(cx);
     assert!(app.read_with(cx, |app, _| app.panel().is_open()));
+
+    // A tap on the session that is already open closes the sheet too.
+    app.update_in(cx, |app, window, cx| app.select(key, window, cx));
+    draw(cx);
+    assert!(!app.read_with(cx, |app, _| app.panel().is_open()));
 }
 
 #[gpui::test]
