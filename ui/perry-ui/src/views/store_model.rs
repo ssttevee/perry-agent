@@ -5,8 +5,8 @@
 //! kind of change. A stream of deltas thus does not redraw more often than every 33 ms.
 
 use crate::model::snapshot::Snapshot;
-use futures::StreamExt;
-use gpui::{Context, EventEmitter, Task};
+use futures::channel::mpsc::UnboundedReceiver;
+use gpui::{AsyncApp, Context, EventEmitter, Task};
 use perry_client_core::{Change, ClientStore, SessionKey};
 use std::time::Duration;
 
@@ -23,6 +23,29 @@ pub enum ModelEvent {
     UiRequests(SessionKey),
 }
 
+/// Wait for the next change of the store.
+///
+/// In a test the store actors run on a tokio thread. A wake from that thread breaks the
+/// deterministic scheduler of the GPUI test platform ("Your test is not deterministic"). So a
+/// test build does not await the channel. It looks at the channel on a timer of the executor,
+/// and the timer wakes the task on the test thread. The batching below is the same.
+async fn next_change(changes: &mut UnboundedReceiver<Change>, cx: &AsyncApp) -> Option<Change> {
+    #[cfg(not(test))]
+    {
+        use futures::StreamExt as _;
+        let _ = cx;
+        changes.next().await
+    }
+    #[cfg(test)]
+    loop {
+        match changes.try_recv() {
+            Ok(change) => return Some(change),
+            Err(error) if error.is_closed() => return None,
+            Err(_) => cx.background_executor().timer(COALESCE).await,
+        }
+    }
+}
+
 pub struct StoreModel {
     pub store: ClientStore,
     pub snapshot: Snapshot,
@@ -36,7 +59,7 @@ impl StoreModel {
     pub fn new(store: ClientStore, cx: &mut Context<Self>) -> Self {
         let mut changes = store.subscribe();
         let reader = cx.spawn(async move |this, cx| {
-            while let Some(first) = changes.next().await {
+            while let Some(first) = next_change(&mut changes, cx).await {
                 let mut batch = vec![first];
                 cx.background_executor().timer(COALESCE).await;
                 while let Ok(change) = changes.try_recv() {
