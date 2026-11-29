@@ -405,6 +405,10 @@ pub enum GitOp {
     },
     /// Make an empty first commit if HEAD of the repository has no commit.
     InitialCommit { repo_path: String },
+    /// Check out `branch` in the project checkout at `repo_path`. A branch that only
+    /// `origin` has is fetched and tracked. The runner refuses a dirty tree and a branch
+    /// of another worktree.
+    Checkout { repo_path: String, branch: String },
 }
 
 /// A file system operation inside a session `cwd`. Paths are relative to the `cwd`.
@@ -468,6 +472,10 @@ pub enum GitResult {
     /// `created` is `false` if HEAD already had a commit.
     InitialCommit {
         created: bool,
+    },
+    /// `commit` is the commit at HEAD after the checkout.
+    Checkout {
+        commit: String,
     },
 }
 

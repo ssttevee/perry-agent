@@ -146,6 +146,7 @@ Server to runner:
 {"type": "remove_session", "id": 11, "session_id": "…"}
 {"type": "git", "id": 7, "op": {"op": "worktree_add", "repo_path": "/ws/projects/app", "worktree_path": "/ws/worktrees/app/fix", "branch": "perry/fix", "base_branch": "main"}}
 {"type": "git", "id": 13, "op": {"op": "worktree_restore", "repo_path": "/ws/projects/app", "worktree_path": "/ws/worktrees/app/fix", "branch": "perry/fix", "base_branch": "main", "base_commit": "0123abc"}}
+{"type": "git", "id": 14, "op": {"op": "checkout", "repo_path": "/ws/projects/app", "branch": "release"}}
 {"type": "fs", "id": 12, "cwd": "/ws/projects/app", "op": {"op": "list", "path": "src"}}
 {"type": "write_layers", "id": 8, "files": [{"scope": "global", "path": "AGENTS.md", "content": "# hi"}, {"scope": "workspace", "path": "old.md", "content": null}]}
 {"type": "models", "id": 13, "cwd": "/ws/projects/app"}
@@ -187,6 +188,7 @@ Runner to server:
 {"type": "resync_result", "id": 6, "session_id": "…", "status": "replayed", "last_seq": 20, "epoch": "k3j9x"}
 {"type": "git_result", "id": 7, "result": {"op": "status", "status": {"branch": "perry/fix", "ahead": 2, "behind": 0, "changed_files": 1}}}
 {"type": "models_result", "id": 13, "models": [{"provider": "strata", "id": "iq3_s", "name": "IQ3 S", "reasoning": true, "thinking_levels": ["off", "high"]}]}
+{"type": "git_result", "id": 14, "result": {"op": "checkout", "commit": "0123abc"}}
 {"type": "git_result", "id": 13, "result": {"op": "worktree_restore", "restored_from": "base_tip"}}
 {"type": "rpc_result", "id": 14, "session_id": "…", "response": {"type": "response", "success": true}, "epoch": "k3j9x", "last_seq": 9, "queue": {"steering": [], "follow_up": ["next"]}}
 {"type": "fs_result", "id": 12, "result": {"op": "list", "truncated": false, "items": [{"name": "main.rs", "kind": "file", "size": 10}]}}
