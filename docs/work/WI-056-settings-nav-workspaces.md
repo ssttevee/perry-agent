@@ -75,6 +75,14 @@ What I did not do:
 
 Test results: `scripts/check-all.sh` passes (root and `ui/`, fmt, clippy, tests, wasm check). `ui/web/build-web.sh release` passes.
 
+### Orchestrator browser check (2026-11-29, Chrome, local stack)
+
+- "Manage servers…" opens App > Servers and keeps the "Demo" group and "Instance · Perry". The switcher is at the top of the settings nav.
+- Members has no repeated title.
+- "New workspace…" from the settings switcher: the slug follows the name; "Make workspace" made "WI-056 test" and switched to it. Archive (two presses) archived it and moved back to Demo.
+- Phone width (390 px): the nav shows all groups.
+- Small findings (backlog): App > Servers shows "Sign in" for a server that is connected; at phone width the pane header repeats "Settings" under the top bar "Settings".
+
 ## Follow-ups
 
 - Add a UI for "Delete workspace" (admin only, with a typed confirm). The client core call exists.
