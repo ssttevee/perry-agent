@@ -277,8 +277,18 @@ Design iteration 2 adds terminals: shells in the runner container. `docs/design-
 - The runner forwards the request to the server. The server sends it to all clients that show the session. It sets the session status to `waiting_ui`.
 - The first `extension_ui_response` from an `editor` wins. The runner sends it to pi.
 - A request with a `timeout` resolves in pi itself.
-- Fire-and-forget methods (`notify`, `setStatus`, `setWidget`, `setTitle`) go to clients as events.
+- Fire-and-forget methods (`notify`, `setStatus`, `setWidget`, `setTitle`, `set_editor_text`) go to clients as session events (`extension_ui_request` with the same fields). Only the four dialog methods also make a `ui_request` message.
 - When a client subscribes to a session, the server sends the UI requests that still wait for an answer.
+
+### 9.5 Pi parity (design-v4 section 7.1)
+
+- Short pi process: `perry-runner::short_pi::with_session` starts `pi --mode rpc --no-session` in a cwd, runs one operation and stops the process. `models` and `commands` use it. `TtlCache` keeps the answers for 60 s for each cwd; `write_layers` and `sync_config` clear the caches.
+- Runner requests (additive): `commands {cwd}` → `commands_result`; `read_export {session_id}` → `export_result {html}`; `reload_session {session_id}` → `ack` (error code `busy`). An old runner answers `unsupported`; the server maps it to 501 `runner_outdated`.
+- Events that the runner adds to the stream: `stats` (after each `agent_settled`, from `get_session_stats`; fields of `SessionStats`, `context_percent` is missing when pi gives null) and `perry_session_reloaded` (after a reload). All pi events (`compaction_*`, `auto_retry_*`, `bash_execution_update`, `extension_error`, `session_info_changed`, the fire-and-forget `extension_ui_request`) already pass through as raw events.
+- Slow pi commands (`compact`, `bash`) run beside the session worker, so `abort` and `abort_bash` of the same session are not blocked. They count as in flight until they end. The pi command timeout is 30 minutes.
+- The export file is read only without symbolic links in its path (`not_found` otherwise).
+- The server never sends `set_steering_mode`, `set_follow_up_mode`, `set_auto_compaction` or `set_auto_retry` (pi writes `settings.json` for them).
+- Client core: `Message::{Custom, CompactionSummary, BranchSummary}` (plus the existing `Bash`) and `SessionView::parity` (`ParityView`: stats, compacting, retry, live bash, extension statuses and widgets, notices, editor request, errors, session name). `ClientStore` has `commands`, `compact`, `refresh_stats`, `run_bash`, `abort_bash`, `clear_queue`, `abort_retry`, `export_session`, `download_export` and `reload_session`.
 
 ## 10. Config layers
 
@@ -420,6 +430,8 @@ GET|POST          /workspaces/{ws}/projects
 GET|PATCH|DELETE  /projects/{p}
 GET               /workspaces/{ws}/session-marks {items: [SessionMarks]} of the caller
 GET               /workspaces/{ws}/models        {items: [ModelInfo], default?}; View; 502 for a pi failure
+GET               /workspaces/{ws}/commands?project=  {items: [{name, description?, source: extension|prompt|skill|builtin}]}; View.
+                                                 Short pi process, cached 60 s for each cwd; `project` makes the cwd the project path.
 PUT               /sessions/{s}/marks            {settled?, seen?} → SessionMarks; View right
 POST  /projects/{p}/initial-commit     (editor or owner) -> {created}
 
@@ -437,6 +449,18 @@ POST  /sessions/{s}/prompt             {text, behavior: prompt|steer|follow_up, 
 POST  /sessions/{s}/abort
 POST  /sessions/{s}/model              {provider, model_id, thinking?}
 POST  /sessions/{s}/ui-response        {request_id, value|confirmed|cancelled}
+POST  /sessions/{s}/compact            {instructions?} → {summary, tokens_before?}; UseSessions. Events: compaction_start, compaction_end.
+GET   /sessions/{s}/stats              {stats?: SessionStats}; View. The server keeps the last `stats` event in memory.
+POST  /sessions/{s}/bash               {command, exclude_from_context?} → {output, exit_code?, cancelled, truncated}; UseSessions.
+                                       Waits until the command ends. Live output: `bash_execution_update` events.
+POST  /sessions/{s}/bash/abort         UseSessions. No process: nothing to do (200).
+POST  /sessions/{s}/queue/clear        → {steering: [..], follow_up: [..]}; UseSessions. The texts go back to the prompt box.
+POST  /sessions/{s}/retry/abort        UseSessions
+POST  /sessions/{s}/export             → {path}; UseSessions. pi writes `/ws/.perry/exports/<session>.html`.
+GET   /sessions/{s}/export.html        the file as an attachment (View); 404 until an export exists; 413 over 8 MiB
+POST  /sessions/{s}/reload             restart the idle pi process on the same file; UseSessions. 409 `busy` while the agent
+                                       runs, compacts, runs a command or waits for a dialog answer.
+                                       An old runner gives 501 `runner_outdated` for all the endpoints of this block.
 GET   /sessions/{s}/files?path=        {items: [{name, kind, size}], truncated}   (View)
 GET   /sessions/{s}/files/content?path=  {path, size, binary, too_large, text}    (View)
 GET   /sessions/{s}/changes            {items: [{path, status, old_path?, additions?, deletions?, binary}]}   (View)
