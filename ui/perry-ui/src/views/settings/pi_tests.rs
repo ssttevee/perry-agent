@@ -365,3 +365,55 @@ async fn the_form_draws_at_a_phone_width(cx: &mut TestAppContext) {
     ));
     env.store.shutdown();
 }
+
+#[gpui::test]
+async fn a_saved_edit_does_not_come_back_over_a_later_change_of_another_user(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let (_pane, page) = pi_page(&env, cx);
+    let form = page.read_with(cx, |p, _| p.test_form());
+    form.update(cx, |f, cx| f.test_set("transport", json!("sse"), cx));
+    save(&page, cx);
+    wait_for(cx, "clean", |cx| form.read_with(cx, |f, _| !f.is_dirty()));
+    // Another user changes the same key. A reload shows it, and the form is not dirty.
+    env.fixture.change_config_file(
+        "workspace",
+        "settings.json",
+        "{\"transport\": \"websocket\"}",
+    );
+    page.update_in(cx, |p, window, cx| p.test_reload(window, cx));
+    wait_for(cx, "the new value", |cx| {
+        form.read_with(cx, |f, _| {
+            f.test_effective("transport") == Some(json!("websocket"))
+        })
+    });
+    assert!(!form.read_with(cx, |f, _| f.is_dirty()));
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn text_that_is_not_valid_counts_as_unsaved_and_survives_a_reload(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let (pane, page) = pi_page(&env, cx);
+    let form = page.read_with(cx, |p, _| p.test_form());
+    form.update_in(cx, |f, window, cx| {
+        f.test_type("packages", "[1,", window, cx)
+    });
+    assert!(form.read_with(cx, |f, _| f.is_dirty()));
+    assert!(pane.read_with(cx, |p, cx| p.has_unsaved(cx)));
+    page.update_in(cx, |p, window, cx| p.test_reload(window, cx));
+    draw(cx);
+    wait_for(cx, "the reload", |cx| {
+        page.read_with(cx, |p, _| p.test_ready())
+    });
+    draw(cx);
+    assert!(form.read_with(cx, |f, _| f.test_error("packages").is_some()));
+    assert_eq!(
+        form.read_with(cx, |f, cx| f.test_input_text("packages", cx)),
+        "[1,"
+    );
+    env.store.shutdown();
+}

@@ -101,10 +101,26 @@ impl SchemaForm {
 
     /// Set the fields. The inputs are built again.
     pub fn set_fields(&mut self, fields: Vec<Field>, window: &mut Window, cx: &mut Context<Self>) {
+        // The same fields as before (a reload): keep the inputs. Text that is not valid stays.
+        if self.fields == fields && !self.slots.is_empty() {
+            return;
+        }
+        // Text that is not valid stays for the fields that are still there.
+        let kept: Vec<(String, String)> = self
+            .errors
+            .keys()
+            .filter(|k| fields.iter().any(|f| f.key() == **k))
+            .filter_map(|k| {
+                self.slots
+                    .get(k)
+                    .map(|s| (k.clone(), s.input.read(cx).text().to_owned()))
+            })
+            .collect();
+        self.errors
+            .retain(|k, _| kept.iter().any(|(key, _)| key == k));
         self.fields = fields;
         self.slots.clear();
         self.skip.clear();
-        self.errors.clear();
         for field in self.fields.clone() {
             if !needs_input(&field.kind) {
                 continue;
@@ -121,6 +137,12 @@ impl SchemaForm {
             });
             self.slots.insert(key, Slot { input, _sub: sub });
         }
+        for (key, text) in kept {
+            if let Some(slot) = self.slots.get(&key) {
+                *self.skip.entry(key).or_default() += 1;
+                slot.input.update(cx, |i, cx| i.set_text(&text, window, cx));
+            }
+        }
         self.sync_inputs(window, cx);
         cx.notify();
     }
@@ -134,6 +156,18 @@ impl SchemaForm {
     ) {
         self.state = FormState::new(layer);
         self.errors.clear();
+        self.sync_inputs(window, cx);
+        cx.notify();
+    }
+
+    /// The layer file was saved. The edits that it holds are done.
+    pub fn commit_layer(
+        &mut self,
+        layer: Map<String, Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.commit(layer);
         self.sync_inputs(window, cx);
         cx.notify();
     }
@@ -180,8 +214,9 @@ impl SchemaForm {
 
     // ---- data for the host ----
 
+    /// `true` if the form has edits or text that is not valid yet. Both are unsaved text.
     pub fn is_dirty(&self) -> bool {
-        self.state.is_dirty()
+        self.state.is_dirty() || !self.errors.is_empty()
     }
 
     /// `true` if a field has text that is not valid. The host must not save then.
@@ -649,6 +684,10 @@ impl SchemaForm {
 
     pub(crate) fn test_error(&self, key: &str) -> Option<&str> {
         self.errors.get(key).map(String::as_str)
+    }
+
+    pub(crate) fn test_input_text(&self, key: &str, cx: &App) -> String {
+        self.slots[key].input.read(cx).text().to_owned()
     }
 
     pub(crate) fn test_effective(&self, key: &str) -> Option<Value> {

@@ -286,7 +286,7 @@ impl PiSettingsView {
                 self.conflict = false;
                 if let Ok(layer) = parse_layer(&saved.value.content) {
                     self.form
-                        .update(cx, |f, cx| f.rebase_layer(layer, window, cx));
+                        .update(cx, |f, cx| f.commit_layer(layer, window, cx));
                 }
                 let flash = match sync_note(saved.sync, "Pi settings") {
                     Some(note) => Flash::Warn(note),

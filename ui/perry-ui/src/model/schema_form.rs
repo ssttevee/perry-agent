@@ -438,6 +438,17 @@ impl FormState {
         self.rebuild();
     }
 
+    /// The file was saved as `saved`. The edits that it holds are done and go away. An edit that
+    /// the saved file does not hold (the user made it during the save) stays.
+    pub fn commit(&mut self, saved: Map<String, Value>) {
+        self.edits.retain(|path, edit| match edit {
+            Some(value) => get_in(&saved, path) != Some(value),
+            None => get_in(&saved, path).is_some(),
+        });
+        self.original = saved;
+        self.rebuild();
+    }
+
     /// The text to save.
     pub fn to_text(&self) -> String {
         serialize(&self.current)
@@ -799,6 +810,25 @@ mod tests {
         state.rebase(obj(json!({"a": 1, "c": 3})));
         assert_eq!(state.settings(), &obj(json!({"a": 1, "b": 2, "c": 3})));
         assert!(state.is_dirty());
+    }
+
+    #[test]
+    fn a_commit_drops_the_saved_edits_so_a_later_rebase_does_not_bring_them_back() {
+        let mut state = FormState::new(obj(json!({"a": 1})));
+        state.set(&["b".into()], json!(2));
+        state.reset(&["a".into()]);
+        let saved = obj(json!({"b": 2}));
+        state.commit(saved.clone());
+        assert!(!state.is_dirty());
+        // Another user sets `b` to 9. The rebase keeps no old edit.
+        state.rebase(obj(json!({"b": 9})));
+        assert_eq!(state.settings(), &obj(json!({"b": 9})));
+        // An edit that the saved file does not hold stays.
+        let mut state = FormState::new(Map::new());
+        state.set(&["b".into()], json!(3));
+        state.commit(obj(json!({"b": 2})));
+        assert!(state.is_dirty());
+        assert_eq!(state.get(&["b".into()]), Some(&json!(3)));
     }
 
     #[test]
