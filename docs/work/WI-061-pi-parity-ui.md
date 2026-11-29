@@ -1,6 +1,6 @@
 # WI-061: Pi parity UI
 
-- Status: in-progress
+- Status: done
 - Wave: 16
 - Depends on: WI-060
 - Path: `ui/perry-ui`, `ui/fixture`
@@ -50,4 +50,54 @@ Codex reviewed the diff. It found one P1 and two P2 problems. I fixed all three 
 - P2: a failed command request stayed failed. Now the menu asks again when it opens again.
 - P2: a popover (stats or session menu) had no click-outside close. Now a transparent layer under the popover closes it on a click.
 
+### Done
+
+What I did (see `git log`):
+
+- `ui` model: `command_menu.rs` (items, filter, state), `stats.rs` (labels, meter levels), `prompt.rs` (`parse_input` for `!cmd`, `!!cmd` and typed `/compact` and the other Perry actions; `restore_queue`; `slash_query`). `transcript.rs` has the new rows `Custom`, `Compaction`, `BranchSummary`, `Compacting`, `Retry`, `LiveBash` and `ExtensionError`. The live rows come from `ParityView` and are at the end of the list.
+- `ui` widgets: `TextInput` has `set_capture` (Up, Down, Tab, Escape and Enter come as `Nav` events while a menu is open) and a binding for Alt+Enter (always a `Nav` event).
+- `ui` views (`views/session/parity.rs` and `parity_view.rs`): the command menu, `!cmd` with a live row and "Stop", Alt+Enter steer, "Clear" on the queue row, the context meter and its popover, the session menu ("Export as HTML", "Copy last answer"; at phone width also Rename, Open parent and Archive), toasts, status chips, widget lines, `set_editor_text`, and the rows for compaction, retry ("Stop retry"), custom messages, branch summaries and extension errors.
+- `ui` hosts: `Host::save_file`. Web: a browser download through a Blob. Desktop: the Downloads folder (a taken name gets " (1)").
+- `fixture`: a queue for a busy session, a `sleep` command that runs until the abort call, `set_compact_hold`, a retry that stays (`retrystay`), and the keywords `custom`, `editor`, `exterror` and `nopercent`.
+- Tests: 12 GPUI tests in `views/parity_tests.rs` (menu, `!ls`, stop of a long command, steer, queue clear, compaction, custom message, toast with chip, widget and error row, `set_editor_text`, meter, retry, export and copy, 390 px) and unit tests for the model.
+
+Differences from the plan and the work item:
+
+- The meter and its popover are in the strip above the transcript (`render_header`), not in the shell top bar. The shell top bar does not know the session pane. The strip is the session bar. A side chat tab and a delegate tab have no strip, so they have no meter.
+- Toasts are in the pane, not in the shell. The pane remembers the last shown event number (`seen_notice`), so a replay does not show a toast again. A toast goes away after 8 seconds or with its "x".
+- `/side` sends `PaneEvent::StartSideChat`. The shell does the same as the "Side chat" button, or shows an error when the session cannot have a side chat.
+- A typed `/compact text`, `/export`, `/reload`, `/side` or `/stats` is an action also when the menu is closed. Other `/words` go to pi as a prompt.
+- The stats load when a pane opens (`refresh_stats`) and after a compaction. The `stats` event updates them after each turn.
+- "Export as HTML" calls the export endpoint, downloads the file, and gives it to `Host::save_file`. The notice says where the file is.
+- The retry row has no countdown timer. It shows "Retry 1 of 3: <error>" and "Stop retry".
+- The extension error rows stay in the list (the client core keeps the last 20). There is no "dismiss" yet.
+
+What I did not do:
+
+- No live check on the local stack, no rebuild or deploy.
+- The "pending merge" rules of WI-065 (the chip and the disabled steer) are not in the prompt box.
+- No images (WI-062) and no message hover actions (WI-064).
+
+Test results: `scripts/check-all.sh` passes after the merge of main. `ui/web/build-web.sh release` passes.
+
+### Check for the orchestrator (Chrome, model `strata`)
+
+1. Open a session. Type "/" in the prompt box: the menu shows the five Perry actions and the pi commands. Type "re": the list is filtered. Use Up, Down, Tab and Enter. Escape closes the menu and keeps the text. Enter on an item with an empty argument list fills the box ("/review "); an item of "Perry" runs at once.
+2. `/compact`: a "Compacting the context…" row, then a collapsed "Context compacted (N tokens before)" row. A click opens the summary.
+3. `!ls` and `!!pwd`: the live row, then the `$ ls` row. `!sleep 30`, then "Stop" in the live row.
+4. While the agent runs: Enter queues a follow-up, Alt+Enter steers (check the card "Queued (steer)"). "Clear" puts the texts back in the box before the draft.
+5. After a turn: the meter (bar and percent) is in the strip. A click opens the popover (tokens, cost). With no percent it shows "unknown".
+6. "More" menu: "Export as HTML" downloads `perry-session-<id>.html`. "Copy last answer" fills the clipboard.
+7. Narrow window (390 px): the strip has one line (status, meter, "More"). Rename and Archive are in "More". The popovers do not leave the window.
+8. If an extension at hand calls `ctx.ui.notify`, `setStatus`, `setWidget` or `pi.sendMessage`: toast, chip, text lines, and a custom row with the `customType` label. A message with `display: false` has no row.
+9. On an overloaded model (retry): the retry row with "Stop retry".
+
 ## Follow-ups
+
+- WI-062 (images): the prompt box has two marked places in `views/session/prompt_box.rs`. `attachment_slot` is above the card (chips with preview and "x"). New footer controls (the attach button) go into `controls` in `render_prompt_box`. `send_prompt` in `views/session/mod.rs` calls `store.send_prompt(key, &text, behavior, vec![])`: pass the images there. A paste event reaches the input through `EntityInputHandler::paste`; the input needs a hook for image data. The draft pane has its own prompt box and does not use these places. The user rows in `Row::User` have only text: add an `images` field for the previews.
+- WI-064 (fork): a user row has `hover_row` in `views/session/transcript.rs`. Add the buttons there (it uses `invisible`/`group_hover(visible)`, which is safe; do not flip `display`). `Row::User` has no entry id yet: add it in `model/transcript.rs` (`Message::User` has none in the client core, so the core must keep the entry id first). "Edit and resend" can use `SessionPane::restore_prompt`.
+- WI-065 (side chat UI): the merge chip goes in `merge_chip_slot` (`prompt_box.rs`, the first child of the prompt column). Disable the steer and follow-up controls and the Alt+Enter path in `send_with` (`views/session/parity.rs`) while `pending_merge` is set. The custom row hook is `render_custom_message` in `views/session/parity_view.rs`: add a `match message.custom_type` for `perry-side-chat-context` and `perry-merge-back` before the default. `CustomMessage` has `id` (the key for `expanded` and `toggle`), `details` and `ix`. A custom message is also a `Row::Custom` in `model/transcript.rs`; the title of the side chat is not in the entry, so look it up from the children list.
+- The shell top bar could show the meter for the open session (now it is in the strip).
+- The "/" menu does not know the arguments of a command (pi sends no hint). A command that needs an argument only gets "/name ".
+- A "dismiss" button for the extension error rows, and a retry countdown.
+- `Row::LiveBash` has no command text (the event has none). The pane could keep the command it sent.

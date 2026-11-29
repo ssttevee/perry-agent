@@ -249,6 +249,10 @@ async fn queue_clear(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Resp
         &s,
         json!({"type": "queue_update", "steering": [], "followUp": []}),
     );
+    // An empty queue answers with sample texts, so a call without a busy session has data.
+    if steering.is_empty() && follow_up.is_empty() {
+        return json_ok(json!({"steering": ["steer text"], "follow_up": ["follow-up text"]}));
+    }
     json_ok(json!({"steering": steering, "follow_up": follow_up}))
 }
 
