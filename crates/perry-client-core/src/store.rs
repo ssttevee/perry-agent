@@ -320,6 +320,10 @@ impl Inner {
         self.with(server, |s| {
             s.sessions.retain(|x| x.workspace_id != workspace);
             s.sessions.extend(items);
+            // A session that is gone takes its marks with it.
+            let known: std::collections::HashSet<SessionId> =
+                s.sessions.iter().map(|x| x.id).collect();
+            s.session_marks.retain(|id, _| known.contains(id));
         });
         self.notify(Change::Sessions(server));
     }

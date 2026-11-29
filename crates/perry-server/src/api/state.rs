@@ -339,13 +339,17 @@ impl AppState {
                         event,
                     },
                 );
-                if run_ended {
-                    // The end of a run is meaningful activity (design v2 section 4.4).
+                if run_ended
+                    && self
+                        .runner_session(workspace_id, session_id)
+                        .await
+                        .is_some()
+                {
+                    // The end of a run is meaningful activity (design v2 section 4.4). The
+                    // check above keeps a runner from changing a session of another workspace.
                     match self.db.record_run_end(&session_id.to_string()).await {
-                        Ok(row) if row.workspace_id == workspace_id.to_string() => {
-                            self.publish_session_updated(&row).await;
-                        }
-                        Ok(_) | Err(DbError::NotFound) => {}
+                        Ok(row) => self.publish_session_updated(&row).await,
+                        Err(DbError::NotFound) => {}
                         Err(err) => tracing::error!(%err, "cannot record the end of a run"),
                     }
                 }

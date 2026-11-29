@@ -124,3 +124,27 @@ async fn cached_marks_are_there_before_the_server_answers() {
     );
     store.shutdown();
 }
+
+#[tokio::test]
+async fn the_marks_of_a_removed_session_are_dropped_on_a_reload() {
+    let fake = fake_with_sessions(vec![
+        session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z"),
+        session_json(11, 1, 2, "idle", "2026-03-02T00:00:00Z"),
+    ])
+    .await;
+    fake.set_marks(&id(10), marks_json(10, Some(0), None));
+    fake.set_marks(&id(11), marks_json(11, None, Some(0)));
+    let (store, cache, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("marks", || store.session_marks(server).len() == 2).await;
+    fake.remove_session(&id(10));
+    // A reconnect reloads the lists.
+    fake.kick();
+    wait_until("marks dropped", || store.session_marks(server).len() == 1).await;
+    assert!(store.marks_of(SessionKey::new(server, sid(10))).is_none());
+    // The cache write follows the memory change.
+    wait_until("cache pruned", || {
+        cache.load(server).unwrap().session_marks.len() == 1
+    })
+    .await;
+}

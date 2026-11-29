@@ -224,6 +224,11 @@ impl Fake {
         self.with(|s| s.marks_puts.clone())
     }
 
+    /// Remove a session from the lists of the server.
+    pub fn remove_session(&self, session: &str) {
+        self.with(|s| s.sessions.retain(|x| x["id"] != session));
+    }
+
     pub fn set_entries(&self, session: SessionId, entries: Vec<Value>) {
         self.with(|s| {
             s.entries.insert(session, entries);

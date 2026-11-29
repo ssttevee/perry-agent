@@ -519,3 +519,28 @@ async fn a_recorded_prompt_reaches_the_subscribers() {
         other => panic!("unexpected {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn a_runner_event_cannot_change_a_session_of_another_workspace() {
+    let h = harness().await;
+    let alice = h.user("alice").await;
+    let (_ws, s) = h.setup(&alice).await;
+    let (st, v) = h
+        .post(
+            &alice,
+            "/workspaces",
+            json!({"slug": "other", "name": "other"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let other = v["id"].as_str().unwrap().to_owned();
+    h.emit(RunnerEvent::SessionEvent {
+        workspace_id: wid(&other),
+        session_id: sid(&s),
+        epoch: None,
+        seq: 1,
+        event: json!({"type": "agent_end"}),
+    })
+    .await;
+    assert_eq!(h.rev(&alice, &s).await, 0);
+}

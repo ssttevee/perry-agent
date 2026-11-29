@@ -52,7 +52,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 
 | Item | Title | Wave | Depends on | Status |
 |---|---|---|---|---|
-| [WI-030](WI-030-session-marks.md) | Session marks (settle and seen) | 8 | — | todo |
+| [WI-030](WI-030-session-marks.md) | Session marks (settle and seen) | 8 | — | done |
 | [WI-031](WI-031-ui-module-split.md) | UI module split and interfaces | 8 | — | todo |
 | [WI-035](WI-035-delegates-backend.md) | Delegates: extension, runner, server | 8 | — | todo |
 | [WI-037](WI-037-files-api.md) | Files API: runner and server | 8 | — | todo |
