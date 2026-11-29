@@ -102,6 +102,18 @@ What I did not do:
 8. A viewer (no `UseSessions` right) gets 403 from the endpoint.
 9. Light and dark theme.
 
+### Orchestrator live check (2026-11-29)
+
+The check used the local stack with `strata`, through the API and in Chrome.
+
+- Forks at the first and the second user message work. The title is "Fork of WI-064 check", and `forked_from` is set. The parent keeps all 9 entries.
+- A fork at an assistant entry or an unknown id gives 409 `invalid_entry`.
+- The fork at the second message answered "apple, grape", so it has only the first turn. After a runner recreate, it resumed the new file with the same answer.
+- A worktree fork has its own branch at the old HEAD. The uncommitted file of the old worktree is not there.
+- The desktop hover row shows "Fork from here" and "Edit and resend". "Edit and resend" opens the new session with the text in the prompt box.
+- Bug: at 390 px with touch, a tap on a message does not show the action row, so a phone cannot fork or copy. This went back to the WI-064 child.
+- Not checked: the old runner (501) and the viewer 403. Server tests cover them.
+
 ## Follow-ups
 
 - Idempotency: a `client_request_id` for the fork would let a client retry after a lost answer (the text is not stored; it could be read again from the entry).
