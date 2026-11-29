@@ -33,4 +33,11 @@ Make side chats work like T3 Code side chats: context from the main session at t
 
 ## Log
 
+### Pi facts (checked with pi 1.7.0 in `perry-runner:dev`, a mock OpenAI-compatible model, offline)
+
+- `--fork <file> --session-id <id>` keeps the entry ids. The new file has a new header (`id`, new `timestamp`, `parentSession` = the source path) and then copies of all non-header entries of the parent with the same `id` and `parentId`. The side chat entries follow, and their `parentId` chain continues from the last copied entry. The fork point is therefore the id of the last copied entry. An entry that came from the parent has a `timestamp` that is not later than the `timestamp` of the new header. The side chat own entries are later.
+- A message that `before_agent_start` returns (`{message: {customType, content, display, details}}`) is stored as an entry `{"type":"custom_message","customType","content","display","details","id","parentId","timestamp"}`. It comes after the user message of the prompt (the parent of the custom entry is the user entry). The hook runs before the entry is stored, so a read of the session file inside the hook does not show the message of the same turn.
+- The LLM gets the custom message as a message with role `user` (`convertToLlm`, `custom` case). It follows the user message of the prompt. `display` only controls the TUI. `details` is not sent to the LLM.
+- RPC `get_entries {since}` returns entries in append order with `leafId`. An unknown `since` is an error.
+
 ## Follow-ups
