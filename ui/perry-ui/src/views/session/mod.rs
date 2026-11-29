@@ -10,7 +10,9 @@ use crate::views::modal::modal_with_footer;
 use crate::views::model_picker::{ModelPicker, ModelPickerEvent};
 use crate::views::store_model::{ModelEvent, SessionHold, StoreModel};
 use crate::widgets::input::focus_input;
-use crate::widgets::{Changed, Kind, Nav, SelectionModel, Submitted, TextInput, button, icon};
+use crate::widgets::{
+    Changed, Kind, Nav, PastedImages, SelectionModel, Submitted, TextInput, button, icon,
+};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FollowMode,
     IntoElement, ListAlignment, ListState, Render, SharedString, Subscription, Task, Window,
@@ -21,6 +23,7 @@ use perry_client_core::{SessionKey, SessionView};
 use perry_protocol::{PromptBehavior, SessionStatus};
 use std::collections::HashSet;
 
+mod attachments;
 mod parity;
 mod parity_view;
 mod prompt_box;
@@ -118,6 +121,8 @@ pub struct SessionPane {
     in_panel: bool,
     /// The state of "Merge back" and of the merge chip (WI-065).
     merge: side_chat::MergeUi,
+    /// The images of the prompt box and the large view (WI-062).
+    attach: attachments::AttachUi,
     _subscriptions: Vec<Subscription>,
     /// Stops the live updates of the session when the last view of it goes away. It is the
     /// last field, so the store closes the session after the pane has dropped the rest.
@@ -194,6 +199,11 @@ impl SessionPane {
             cx.subscribe_in(&input, window, |this, _, event: &Nav, window, cx| {
                 this.on_nav(event, window, cx)
             }),
+            cx.subscribe(&input, |this, _, event: &PastedImages, cx| {
+                if !this.read_only {
+                    this.on_pasted_images(&event.0, cx);
+                }
+            }),
             cx.subscribe_in(
                 &model,
                 window,
@@ -241,6 +251,7 @@ impl SessionPane {
             read_only,
             in_panel,
             merge: Default::default(),
+            attach: Default::default(),
             _subscriptions: subs,
             _hold: model.read(cx).hold_session(key),
         };
@@ -268,6 +279,7 @@ impl SessionPane {
         pane.init_parity(cx);
         pane.refresh(cx);
         if !read_only {
+            pane.load_block_images(cx);
             pane.sync_dialog(window, cx);
             focus_input(&pane.input, window, cx);
         }
@@ -535,7 +547,8 @@ impl SessionPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sending || !prompt::can_send(&text) {
+        let has_images = !self.attach.items.is_empty();
+        if self.sending || !(prompt::can_send(&text) || has_images) {
             return;
         }
         self.sending = true;
@@ -554,12 +567,18 @@ impl SessionPane {
         }
         let store = self.model.read(cx).store.clone();
         let key = self.key;
+        // The images that this send takes. A new image that the user adds during the request
+        // stays for the next prompt.
+        let sent_ids = self.attach.items.ids();
+        let images = self.attach.items.to_inputs();
         cx.spawn_in(window, async move |this, cx| {
-            let result = store.send_prompt(key, &text, behavior, vec![]).await;
+            let result = store.send_prompt(key, &text, behavior, images).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.sending = false;
                 match result {
                     Ok(()) => {
+                        this.attach.items.remove_all(&sent_ids);
+                        this.sync_previews();
                         let input = this.input.clone();
                         // Keep a new draft that the user typed while the request ran.
                         if input.read(cx).text() == text {
@@ -1020,14 +1039,22 @@ impl Render for SessionPane {
         let t = theme(cx).clone();
         let running = self.running(cx);
         let compact = crate::views::shell::is_narrow(f32::from(window.viewport_size().width));
-        div()
+        let root = div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
-            .flex_col()
-            .when(!self.in_panel, |d| d.child(self.render_header(compact, cx)))
+            .flex_col();
+        // A drop of files on the pane attaches images. The web has no paths: gpui_web gives a
+        // drop as a paste instead.
+        #[cfg(not(target_family = "wasm"))]
+        let root = root.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+            if !this.read_only {
+                this.add_paths(paths.paths().to_vec(), cx);
+            }
+        }));
+        root.when(!self.in_panel, |d| d.child(self.render_header(compact, cx)))
             .when_some(self.error.clone(), |d, e| {
                 d.child(
                     div()
@@ -1083,6 +1110,7 @@ impl Render for SessionPane {
             .children(self.render_session_menu(compact, cx))
             .children(self.render_toasts(cx))
             .children(self.render_ui_dialog(cx))
+            .children(self.render_zoom(cx))
     }
 }
 

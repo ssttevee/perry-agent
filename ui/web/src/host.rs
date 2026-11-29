@@ -115,6 +115,61 @@ impl perry_ui::Host for WebHost {
         Ok(format!("The browser downloads {file_name}."))
     }
 
+    fn pick_images(
+        &self,
+    ) -> Option<LocalBoxFuture<'static, Result<Vec<perry_ui::host::PickedFile>, String>>> {
+        use wasm_bindgen::JsCast as _;
+        use wasm_bindgen::closure::Closure;
+        let document = web_sys::window()?.document()?;
+        let input = document
+            .create_element("input")
+            .ok()?
+            .dyn_into::<web_sys::HtmlInputElement>()
+            .ok()?;
+        input.set_type("file");
+        input.set_accept("image/png,image/jpeg,image/gif,image/webp");
+        input.set_multiple(true);
+        let (tx, rx) = futures::channel::oneshot::channel::<Vec<web_sys::File>>();
+        let tx = Rc::new(std::cell::RefCell::new(Some(tx)));
+        let finish = {
+            let tx = tx.clone();
+            let input = input.clone();
+            move |chosen: bool| {
+                let mut files = Vec::new();
+                if let Some(list) = chosen.then(|| input.files()).flatten() {
+                    files.extend((0..list.length()).filter_map(|i| list.get(i)));
+                }
+                if let Some(tx) = tx.borrow_mut().take() {
+                    let _ = tx.send(files);
+                }
+            }
+        };
+        // Only one of the two events fires. The other closure stays: it is small.
+        let on_change = Closure::once_into_js({
+            let finish = finish.clone();
+            move || finish(true)
+        });
+        let on_cancel = Closure::once_into_js(move || finish(false));
+        let _ = input.add_event_listener_with_callback("change", on_change.unchecked_ref());
+        let _ = input.add_event_listener_with_callback("cancel", on_cancel.unchecked_ref());
+        // The click opens the chooser. It runs inside the click of the user.
+        input.click();
+        Some(
+            async move {
+                let files = rx.await.map_err(|_| "The file chooser closed.".to_owned())?;
+                let mut out = Vec::new();
+                for file in files {
+                    let buffer = wasm_bindgen_futures::JsFuture::from(file.array_buffer())
+                        .await
+                        .map_err(|e| format!("Cannot read {}: {e:?}", file.name()))?;
+                    out.push((file.name(), js_sys::Uint8Array::new(&buffer).to_vec()));
+                }
+                Ok(out)
+            }
+            .boxed_local(),
+        )
+    }
+
     fn local_settings(&self) -> Rc<dyn LocalSettingsBackend> {
         Rc::new(crate::settings::LocalStorageSettings)
     }

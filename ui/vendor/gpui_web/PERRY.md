@@ -20,3 +20,10 @@ Keep the changes small, so that they can go upstream.
 3. `src/window.rs`: the early return check also compares the CSS size
    (`WebWindowInner::last_css_size`), so that a change of CSS size with the same backing size
    still gives a resize.
+4. `src/events.rs`, `register_drop`: a drop of image files (`dataTransfer.files`) reads the blobs and
+   gives them to the focused input handler as `InputHandler::paste` with `ClipboardEntry::Image`
+   entries. This is the same path as a pasted image (`register_paste`). Other files and a drop with
+   no focused input do nothing. The old code only called `prevent_default`.
+   - `Cargo.toml`: the `web-sys` feature `FileList` is new.
+   - Reason: Perry adds images to the prompt by drop (WI-062). GPUI has no web type for a dropped
+     `File`, and `ExternalPaths` needs file system paths.

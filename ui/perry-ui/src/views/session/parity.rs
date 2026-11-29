@@ -226,7 +226,14 @@ impl SessionPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !prompt::can_send(&text) {
+        let has_images = !self.attach.items.is_empty();
+        if !(prompt::can_send(&text) || has_images) {
+            return;
+        }
+        // A prompt with images is always a prompt for the agent: `!cmd` and `/action` have no
+        // images.
+        if has_images {
+            self.send_prompt(text, behavior, window, cx);
             return;
         }
         match prompt::parse_input(&text) {

@@ -8,7 +8,7 @@
 
 use super::markdown;
 use perry_client_core::SessionView;
-use perry_client_core::session::{Block, Message, ToolStatus};
+use perry_client_core::session::{Block, Message, ToolStatus, UserImage};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -162,6 +162,8 @@ pub enum WorkKind {
 pub enum Row {
     User {
         text: String,
+        /// The images of the prompt (WI-062).
+        images: Vec<UserImage>,
         /// Milliseconds since the epoch.
         time: Option<f64>,
     },
@@ -390,6 +392,7 @@ pub fn args_summary(name: &str, args: &Value) -> String {
 enum Piece {
     User {
         text: String,
+        images: Vec<UserImage>,
         time: Option<f64>,
     },
     Text {
@@ -499,10 +502,12 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
         match m {
             Message::User {
                 text,
+                images,
                 timestamp: ts,
             } => {
                 pieces.push(Piece::User {
                     text: text.clone(),
+                    images: images.clone(),
                     time: timestamp(*ts),
                 });
                 ends.push(timestamp(*ts));
@@ -829,7 +834,7 @@ fn group_row(items: Vec<WorkItem>, latest: bool) -> Row {
 
 fn push_piece(rows: &mut Vec<Row>, piece: Piece) {
     match piece {
-        Piece::User { text, time } => rows.push(Row::User { text, time }),
+        Piece::User { text, images, time } => rows.push(Row::User { text, images, time }),
         Piece::Text { blocks, live, time } => rows.push(Row::Assistant { blocks, live, time }),
         Piece::Row(r) => rows.push(r),
         Piece::Work(_) => {}
@@ -1003,6 +1008,7 @@ mod tests {
     fn user_at(t: &str, ts: f64) -> Message {
         Message::User {
             text: t.into(),
+            images: vec![],
             timestamp: ts,
         }
     }

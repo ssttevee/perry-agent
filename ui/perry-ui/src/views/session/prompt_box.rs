@@ -206,18 +206,12 @@ impl SessionPane {
         self.render_merge_chip(cx)
     }
 
-    /// The place for the chips of attached images (WI-062). It is empty now. The footer of the
-    /// card also takes more controls: add them to `controls` in `render_prompt_box` (for
-    /// example an attach button before the model picker).
-    fn attachment_slot(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
-        None
-    }
-
     /// The box under the transcript. `running` is `true` while the agent works.
     pub(super) fn render_prompt_box(&self, running: bool, cx: &mut Context<Self>) -> AnyElement {
         let behavior = prompt::normalize(self.behavior, running);
-        let empty = !prompt::can_send(self.input.read(cx).text());
-        let mut controls: Vec<AnyElement> = Vec::new();
+        let empty =
+            !(prompt::can_send(self.input.read(cx).text()) || !self.attach.items.is_empty());
+        let mut controls: Vec<AnyElement> = vec![self.attach_button(cx)];
         // The model picker: a chip that opens the panel above the card.
         let session = self.model.read(cx).snapshot.any_session(self.key).cloned();
         let target = session.as_ref().map(|s| (self.key.server, s.workspace_id));
@@ -305,7 +299,7 @@ impl SessionPane {
                     .children(self.render_status_chips(cx))
                     .children(self.render_command_menu(cx))
                     .when(self.model_panel, |d| d.child(self.picker.clone()))
-                    // Slot for WI-062: the chips of the attached images, above the card.
+                    // The chips of the attached images, above the card.
                     .children(self.attachment_slot(cx))
                     .child(prompt_card(&self.input, controls, action, cx))
                     .children(self.render_widgets(WidgetPlacement::BelowEditor, cx)),

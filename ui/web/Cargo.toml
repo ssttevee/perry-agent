@@ -22,5 +22,5 @@ tracing.workspace = true
 wasm-bindgen = "0.2.130"
 js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Location", "Storage", "Performance", "Document", "Element", "console", "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement", "HtmlElement"] }
+web-sys = { version = "0.3", features = ["Window", "Location", "Storage", "Performance", "Document", "Element", "console", "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement", "HtmlElement", "HtmlInputElement", "File", "FileList", "Event"] }
 gpui_web = { git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", default-features = false }
