@@ -403,6 +403,7 @@ impl FilesPanel {
         let t = theme(cx);
         let mut row = div()
             .id(("line", ix))
+            .debug_selector(move || format!("line-{ix}"))
             .h(px(LINE_HEIGHT))
             .min_w_full()
             .flex()

@@ -19,6 +19,8 @@ mod delegate;
 mod file;
 mod files;
 mod terminal;
+#[cfg(test)]
+mod tests;
 
 use crate::host::local_settings;
 use crate::model::panel::{

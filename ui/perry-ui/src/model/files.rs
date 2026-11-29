@@ -49,6 +49,11 @@ impl<T> Default for Loadable<T> {
 }
 
 impl<T> Loadable<T> {
+    /// The number of requests that started.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Nothing was requested yet.
     pub fn is_idle(&self) -> bool {
         self.value.is_none() && self.error.is_none() && !self.loading

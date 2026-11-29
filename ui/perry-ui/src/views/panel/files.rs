@@ -121,6 +121,13 @@ fn observe_tools(watch: &mut ToolWatch, calls: &[(String, String, bool)]) -> boo
     )
 }
 
+#[cfg(test)]
+impl SessionFiles {
+    pub(super) fn filter_for_test(&self) -> Entity<TextInput> {
+        self.filter.clone()
+    }
+}
+
 impl FilesPanel {
     pub(crate) fn new(model: Entity<StoreModel>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.subscribe(&model, |this, _, event: &ModelEvent, cx| {
