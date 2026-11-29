@@ -1,10 +1,10 @@
 # WI-065: Side chats v2 UI
 
-- Status: todo
+- Status: in-progress
 - Wave: 17
 - Depends on: WI-061, WI-066
 - Path: `ui/perry-ui`, `ui/fixture`
-- Branch: —
+- Branch: ssttevee/side-chats-v2-ui
 
 ## Goal
 
