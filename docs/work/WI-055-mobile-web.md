@@ -1,10 +1,10 @@
 # WI-055: Mobile web: scale fix and phone layout
 
-- Status: todo
+- Status: in-progress
 - Wave: 15
 - Depends on: —
 - Path: `ui/vendor/gpui_web` (new), `ui/Cargo.toml`, `ui/web`, `ui/perry-ui`
-- Branch: —
+- Branch: ssttevee/fix-mobile-web-dpr
 
 ## Goal
 
