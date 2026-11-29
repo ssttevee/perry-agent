@@ -1,10 +1,10 @@
 # WI-043: UI fixes and session view polish
 
-- Status: todo
+- Status: in-progress
 - Wave: 11
 - Depends on: —
 - Path: `ui/perry-ui`, `ui/terminal` (palette API only), and for sender names `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/fixture`
-- Branch:
+- Branch: `ssttevee/implement-wi-043-ui-fixes`
 
 ## Goal
 
