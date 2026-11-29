@@ -493,6 +493,14 @@ impl Editor {
         self.conflict = true;
     }
 
+    /// A reload shows that someone deleted the open file. A save then writes it again.
+    pub fn file_gone(&mut self) {
+        if !self.is_new() {
+            self.revision = 0;
+            self.conflict = false;
+        }
+    }
+
     /// The server version after a conflict (or any reload): take its revision and its content as
     /// the saved state. The text of the user stays in the editor field, so that the user can
     /// save it over the new version, or revert to the new version.

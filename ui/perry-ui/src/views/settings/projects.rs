@@ -1,14 +1,16 @@
 //! Projects: add by git URL (clone) or init, and archive. Editors, owners and admins manage them.
 
-use super::common::{Ctx, Flash, SectionEvent, button_row, card, choice, muted, spawn_op, title};
+use super::common::{
+    Ctx, Flash, SectionEvent, button_row, choice, muted, rows_stack, section_card, settings_row,
+    spawn_op, title,
+};
 use crate::model::settings::{Caps, ProjectFields, build_project, error_text};
-use crate::theme::theme;
-use crate::views::dialogs::{error_line, field};
+use crate::views::dialogs::error_line;
 use crate::views::store_model::StoreModel;
 use crate::widgets::{Kind, Submitted, TextInput, button};
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, Subscription,
+    Window, div, prelude::*, px,
 };
 use perry_protocol::{Project, ProjectId, WorkspaceId};
 
@@ -185,13 +187,19 @@ impl ProjectsView {
 }
 
 impl Render for ProjectsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx).clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stack = rows_stack(window);
         let can = self.caps.manage_content;
         let projects = self.projects(cx);
-        let mut list = div().flex().flex_col().gap_2();
+        let mut rows: Vec<AnyElement> = Vec::new();
         if projects.is_empty() {
-            list = list.child(muted("No projects yet.", cx));
+            rows.push(
+                div()
+                    .px_4()
+                    .py_3()
+                    .child(muted("No projects yet.", cx))
+                    .into_any_element(),
+            );
         }
         for (i, p) in projects.into_iter().enumerate() {
             let confirming = self.confirm_archive == Some(p.id);
@@ -200,28 +208,14 @@ impl Render for ProjectsView {
                 .git_url
                 .clone()
                 .unwrap_or_else(|| "empty repository (git init)".to_owned());
-            let mut row = card(cx)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_between()
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(p.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(t.muted)
-                                .child(format!("{} · {}", p.slug, p.default_branch)),
-                        ),
-                )
-                .child(muted(source, cx));
-            if can {
-                row = row.child(
-                    button_row().child(
+            let desc = muted(
+                format!("{} · {} · {}", p.slug, p.default_branch, source),
+                cx,
+            )
+            .into_any_element();
+            let control = if can {
+                button_row()
+                    .child(
                         button(
                             ("archive", i),
                             if confirming {
@@ -246,65 +240,84 @@ impl Render for ProjectsView {
                                 }
                             },
                         )),
-                    ),
-                );
-            }
-            list = list.child(row);
+                    )
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            };
+            rows.push(settings_row(p.name.clone(), Some(desc), control, stack).into_any_element());
         }
         let mut body = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .child(title("Projects"))
-            .child(list);
+            .child(section_card("Projects", rows, cx));
         if can {
             let clone = self.is_clone;
-            body = body.child(
-                card(cx)
-                    .gap_2()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Add a project"),
-                    )
-                    .child(
-                        button_row()
-                            .child(choice("mode-clone", "Clone a git URL", clone, cx).on_click(
+            let input =
+                |input: &Entity<TextInput>| div().w(px(320.)).max_w_full().child(input.clone());
+            let mut form: Vec<AnyElement> = vec![
+                settings_row(
+                    "Source",
+                    None,
+                    button_row()
+                        .child(choice("mode-clone", "Clone a git URL", clone, cx).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.is_clone = true;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            choice("mode-init", "Empty repository", !clone, cx).on_click(
                                 cx.listener(|this, _, _, cx| {
-                                    this.is_clone = true;
+                                    this.is_clone = false;
                                     cx.notify();
                                 }),
-                            ))
-                            .child(
-                                choice("mode-init", "Empty repository", !clone, cx).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.is_clone = false;
-                                        cx.notify();
-                                    }),
-                                ),
                             ),
-                    )
-                    .when(clone, |d| d.child(field("Git URL", &self.url, cx)))
-                    .child(field("Slug", &self.slug, cx))
-                    .child(field("Name", &self.name, cx))
-                    .child(field("Default branch", &self.branch, cx))
-                    .children(error_line(&self.error, cx))
-                    .child(
-                        button(
-                            "add-project",
-                            if self.busy {
-                                "Working… (a clone can take a while)"
-                            } else if clone {
-                                "Clone project"
-                            } else {
-                                "Create project"
-                            },
-                            Kind::Primary,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
-                    ),
+                        ),
+                    stack,
+                )
+                .into_any_element(),
+            ];
+            if clone {
+                form.push(
+                    settings_row("Git URL", None, input(&self.url), stack).into_any_element(),
+                );
+            }
+            form.push(settings_row("Slug", None, input(&self.slug), stack).into_any_element());
+            form.push(settings_row("Name", None, input(&self.name), stack).into_any_element());
+            form.push(
+                settings_row("Default branch", None, input(&self.branch), stack).into_any_element(),
             );
+            form.push(
+                settings_row(
+                    if clone {
+                        "Clone project"
+                    } else {
+                        "Create project"
+                    },
+                    None,
+                    button(
+                        "add-project",
+                        if self.busy {
+                            "Working… (a clone can take a while)"
+                        } else if clone {
+                            "Clone project"
+                        } else {
+                            "Create project"
+                        },
+                        Kind::Primary,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
+                    stack,
+                )
+                .into_any_element(),
+            );
+            body = body
+                .child(section_card("Add a project", form, cx))
+                .children(error_line(&self.error, cx));
         } else {
             body = body.children(error_line(&self.error, cx)).child(muted(
                 "Only editors, owners and instance admins can change projects.",

@@ -379,6 +379,7 @@ async fn the_editor_keeps_text_on_a_switch_a_failed_save_and_a_reload(cx: &mut T
         perry_client_core::ConfigTarget::Workspace(ws_id()),
         "settings.json",
         "{\"other\": 1}",
+        perry_client_core::ConfigWrite::Any,
     ))
     .unwrap();
     config.update_in(cx, |c, window, cx| c.test_reload(window, cx));
@@ -534,6 +535,10 @@ async fn schedules_run_now_a_conflict_and_a_form_error(cx: &mut TestAppContext) 
         schedules.read_with(cx, |s, _| {
             s.test_runs().first().map(String::as_str) == Some("open")
         })
+    });
+    // The run event can come before the answer of the request. Wait for the answer.
+    wait_for(cx, "the answer", |cx| {
+        schedules.read_with(cx, |s, _| !s.test_busy())
     });
     // The first run is still open, so the second request gets 409.
     schedules.update_in(cx, |s, window, cx| s.test_run_now(window, cx));

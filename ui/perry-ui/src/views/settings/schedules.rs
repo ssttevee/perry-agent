@@ -934,6 +934,10 @@ impl SchedulesView {
         self.submit(window, cx);
     }
 
+    pub(crate) fn test_busy(&self) -> bool {
+        self.busy
+    }
+
     pub(crate) fn test_conflict(&self) -> bool {
         self.conflict
     }

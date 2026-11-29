@@ -8,7 +8,8 @@
 //! - A failed save keeps the text and shows the message of the server.
 
 use super::common::{
-    Ctx, Flash, Load, SectionEvent, button_row, card, load_state, muted, spawn_op, title,
+    Ctx, Flash, Load, SectionEvent, button_row, card, choice, load_state, muted, rows_stack,
+    section_card, settings_row, spawn_op, title,
 };
 use crate::model::settings::CHANGED_BY_SOMEONE_ELSE;
 use crate::model::settings::{
@@ -18,8 +19,8 @@ use crate::theme::theme;
 use crate::views::dialogs::{error_line, field};
 use crate::widgets::{Kind, TextInput, button};
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, Window, div, prelude::*,
-    px,
+    AnyElement, AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, Window, div,
+    prelude::*, px,
 };
 use perry_client_core::ConfigTarget;
 use perry_protocol::ConfigFile;
@@ -127,7 +128,6 @@ impl ConfigView {
         {
             let file = files.iter().find(|f| f.path == editor.path);
             let text_now = self.text.read(cx).text().to_owned();
-            let was_conflict = editor.conflict;
             match editor.reconcile(file.map(|f| f.content.as_str()), &text_now) {
                 Reconcile::Keep => {}
                 Reconcile::Replace(content) => self.set_text(&content, window, cx),
@@ -139,10 +139,10 @@ impl ConfigView {
             // Take the revision of the server version. After a conflict the user's text stays
             // and the next save replaces the new version on purpose.
             let text_after = self.text.read(cx).text().to_owned();
-            if let (Some(editor), Some(file)) = (&mut self.editor, file)
-                && (was_conflict || !editor.server_changed)
-            {
-                editor.take_server(file, &text_after);
+            match (&mut self.editor, file) {
+                (Some(editor), Some(file)) => editor.take_server(file, &text_after),
+                (Some(editor), None) => editor.file_gone(),
+                _ => {}
             }
         }
         self.files = Load::Ready(files);
@@ -341,21 +341,20 @@ impl ConfigView {
 
     // ---- render ----
 
-    fn render_files(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let t = theme(cx).clone();
-        let mut col = div().w(px(230.)).flex_none().flex().flex_col().gap_1();
-        if self.can_write {
-            col = col.child(
-                button("new-file", "New file", Kind::Primary, cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.new_file(window, cx))),
-            );
-        }
+    fn render_files(&self, stack: bool, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows: Vec<AnyElement> = Vec::new();
         if let Some(state) = load_state(&self.files, cx) {
-            col = col.child(state);
+            rows.push(div().px_4().py_3().child(state).into_any_element());
         }
         if let Load::Ready(files) = &self.files {
             if files.is_empty() {
-                col = col.child(muted("No files in this layer.", cx));
+                rows.push(
+                    div()
+                        .px_4()
+                        .py_3()
+                        .child(muted("No files in this layer.", cx))
+                        .into_any_element(),
+                );
             }
             for (i, f) in files.iter().enumerate() {
                 let path = f.path.clone();
@@ -364,35 +363,51 @@ impl ConfigView {
                     .as_ref()
                     .is_some_and(|e| !e.is_new() && e.path == f.path);
                 let dirty = open && self.is_dirty(cx);
-                col = col.child(
-                    div()
-                        .id(("file", i))
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .when(open, |d| d.bg(t.active))
-                        .hover(|d| d.bg(t.hover))
-                        .child(format!("{}{}", f.path, if dirty { " •" } else { "" }))
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.select(&path, window, cx)),
-                        ),
+                let desc = muted(
+                    format!(
+                        "updated {} · revision {}",
+                        crate::model::settings::short_time(&f.updated_at),
+                        f.revision
+                    ),
+                    cx,
+                )
+                .into_any_element();
+                rows.push(
+                    settings_row(
+                        format!("{}{}", f.path, if dirty { " •" } else { "" }),
+                        Some(desc),
+                        choice(("file", i), if open { "Editing" } else { "Open" }, open, cx)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select(&path, window, cx)
+                            })),
+                        stack,
+                    )
+                    .into_any_element(),
                 );
             }
         }
-        col
+        if self.can_write {
+            rows.push(
+                settings_row(
+                    "New file",
+                    Some(muted("Add a file to this layer.", cx).into_any_element()),
+                    button("new-file", "New file", Kind::Primary, cx)
+                        .on_click(cx.listener(|this, _, window, cx| this.new_file(window, cx))),
+                    stack,
+                )
+                .into_any_element(),
+            );
+        }
+        section_card("Files", rows, cx).into_any_element()
     }
 
     fn render_editor(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme(cx).clone();
         let Some(editor) = &self.editor else {
-            return div()
-                .flex_1()
-                .child(muted("Select a file.", cx))
-                .into_any_element();
+            return div().child(muted("Select a file.", cx)).into_any_element();
         };
         let dirty = self.is_dirty(cx);
-        let mut col = card(cx).flex_1().min_w_0().gap_2();
+        let mut col = card(cx).min_w_0().gap_2();
         if editor.is_new() {
             col = col.child(field("File path in the layer", &self.path, cx));
         } else {
@@ -519,7 +534,8 @@ impl ConfigView {
 }
 
 impl Render for ConfigView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stack = rows_stack(window);
         let heading = match self.target {
             ConfigTarget::Global => "Global config layer",
             ConfigTarget::Workspace(_) => "Workspace config layer",
@@ -527,7 +543,7 @@ impl Render for ConfigView {
         div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .child(
                 div()
                     .flex()
@@ -548,15 +564,8 @@ impl Render for ConfigView {
             .when(!self.can_write, |d| {
                 d.child(muted("You can read this layer, but not change it.", cx))
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_3()
-                    .items_start()
-                    .child(self.render_files(cx))
-                    .child(self.render_editor(cx)),
-            )
+            .child(self.render_files(stack, cx))
+            .child(self.render_editor(cx))
     }
 }
 
