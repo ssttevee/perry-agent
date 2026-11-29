@@ -2132,6 +2132,8 @@ async fn failed_first_prompt_gives_prompt_error() {
         .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(again["id"], v["id"]);
+    // The retry still tells that the first prompt failed.
+    assert_eq!(again["prompt_error"], v["prompt_error"]);
     assert_eq!(rpc_count(&h, "prompt"), 1);
 }
 

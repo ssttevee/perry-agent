@@ -416,7 +416,9 @@ impl PerryApp {
                         if let Some((text, error)) = restore
                             && let Some((pane, _)) = &this.pane
                         {
-                            pane.update(cx, |p, cx| p.restore_prompt(text, error, window, cx));
+                            pane.update(cx, |p, cx| {
+                                p.restore_prompt(text, error.as_deref(), window, cx)
+                            });
                         }
                     }
                 },

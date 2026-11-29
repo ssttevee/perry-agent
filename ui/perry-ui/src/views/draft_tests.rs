@@ -287,3 +287,22 @@ async fn the_stop_button_aborts_a_running_session(cx: &mut TestAppContext) {
     wait_for(cx, "the abort", |_| !rig.fixture.aborted().is_empty());
     rig.store.shutdown();
 }
+
+#[gpui::test]
+async fn an_edit_during_the_request_goes_to_the_new_session(cx: &mut TestAppContext) {
+    let rig = Rig::start(cx, |_| {});
+    let model = rig.model(cx);
+    let (draft, cx) = rig.draft(cx, model, 0);
+    let events = capture(cx, &draft);
+    draft.update_in(cx, |d, window, cx| d.test_set_text("first", window, cx));
+    draft.update(cx, |d, cx| d.test_send_input(cx));
+    // The request runs. The user types more text in the field.
+    draft.update_in(cx, |d, window, cx| {
+        d.test_set_text("first and more", window, cx)
+    });
+    wait_for(cx, "the session", |_| !events.lock().unwrap().is_empty());
+    let DraftEvent::Created { restore, .. } = events.lock().unwrap()[0].clone();
+    assert_eq!(restore, Some(("first and more".to_owned(), None)));
+    assert_eq!(rig.fixture.creates()[0]["prompt"], "first");
+    rig.store.shutdown();
+}

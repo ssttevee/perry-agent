@@ -5,3 +5,4 @@ ALTER TABLE sessions ADD COLUMN client_request_id TEXT;
 CREATE UNIQUE INDEX sessions_client_request
     ON sessions(created_by, client_request_id)
     WHERE client_request_id IS NOT NULL;
+ALTER TABLE sessions ADD COLUMN create_error TEXT;

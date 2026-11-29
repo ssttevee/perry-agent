@@ -60,6 +60,28 @@ impl Db {
         Ok(session)
     }
 
+    /// Keep (or clear) the error of the first step of a create call. A repeated create call
+    /// returns it.
+    pub async fn set_create_error(&self, id: &str, error: Option<&str>) -> Result<()> {
+        sqlx::query("UPDATE sessions SET create_error = ? WHERE id = ?")
+            .bind(error)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The error of the first step of the create call of a session, if it failed.
+    pub async fn get_create_error(&self, id: &str) -> Result<Option<String>> {
+        Ok(
+            sqlx::query_scalar("SELECT create_error FROM sessions WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?
+                .flatten(),
+        )
+    }
+
     /// Get the session that a user made with a `client_request_id`.
     pub async fn get_session_by_client_request(
         &self,

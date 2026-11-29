@@ -33,7 +33,7 @@ pub enum DraftEvent {
     /// text back into the prompt box and show the error.
     Created {
         key: SessionKey,
-        restore: Option<(String, String)>,
+        restore: Option<(String, Option<String>)>,
     },
 }
 
@@ -197,12 +197,21 @@ impl DraftPane {
                 match result {
                     Ok(response) => {
                         let key = SessionKey::new(choice.server, response.session.id);
-                        let restore = response.prompt_error.map(|e| {
-                            (
+                        // The user can edit the field while the request runs. A failed first
+                        // step, or an edit, puts the text of the field back into the session.
+                        let current = this.input.read(cx).text().to_owned();
+                        let restore = match response.prompt_error {
+                            Some(e) => Some((
                                 text.clone(),
-                                format!("The session was made, but the prompt was not sent: {e}"),
-                            )
-                        });
+                                Some(format!(
+                                    "The session was made, but the prompt was not sent: {e}"
+                                )),
+                            )),
+                            None if current != text && !current.trim().is_empty() => {
+                                Some((current, None))
+                            }
+                            None => None,
+                        };
                         cx.emit(DraftEvent::Created { key, restore });
                     }
                     Err(perry_client_core::Error::Api { code, message, .. })

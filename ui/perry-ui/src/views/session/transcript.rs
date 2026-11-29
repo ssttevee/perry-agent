@@ -28,9 +28,16 @@ const OUTPUT_MAX: f32 = 320.;
 const COPIED_FOR: Duration = Duration::from_millis(1500);
 
 /// A user message that is probably taller than [`USER_CLIP`]. The row cannot measure the text
-/// before it draws it, so it guesses from the number of lines and characters.
+/// before it draws it, so it estimates the wrapped lines. It assumes a narrow line of 50
+/// characters, so a narrow window still gets the "Show full message" control. A text that fits
+/// can get the control too. That does no harm.
 fn is_long(text: &str) -> bool {
-    text.lines().count() > 8 || text.chars().count() > 700
+    const CHARS_PER_LINE: usize = 50;
+    const MAX_LINES: usize = 8;
+    text.lines()
+        .map(|l| l.chars().count().max(1).div_ceil(CHARS_PER_LINE))
+        .sum::<usize>()
+        > MAX_LINES
 }
 
 /// The centered column of the transcript and the prompt box.

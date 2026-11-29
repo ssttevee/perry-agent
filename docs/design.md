@@ -292,7 +292,7 @@ Verified with pi 1.7.0 (WI-005):
   - `checkout`: the session runs in `/ws/projects/<project>/`.
   - `worktree`: the runner runs `git worktree add -b perry/<slug> /ws/worktrees/<project>/<slug> <base>`. The session runs in the worktree.
 - If the base branch has no commit (for example a clone of an empty remote), the worktree request fails with `409 base_not_commit`.
-- A project can have no commit (an old `git init` project, or a clone of an empty remote). To repair it, the client calls `POST /projects/{p}/initial-commit`. The runner makes the same empty first commit as init, and only if HEAD has no commit. The answer is `{created}`: `false` means the project already had a commit. The New session dialog offers this call after a `base_not_commit` error.
+- A project can have no commit (an old `git init` project, or a clone of an empty remote). To repair it, the client calls `POST /projects/{p}/initial-commit`. The runner makes the same empty first commit as init, and only if HEAD has no commit. The answer is `{created}`: `false` means the project already had a commit. The draft session offers this call after a `base_not_commit` error.
 - Pi stores the cwd in the session and never changes it. So one worktree belongs to one session.
 - To archive a session, the client calls the API. The runner removes the worktree. It keeps the branch if the branch has commits that are not merged into the base branch.
 - The client shows for each worktree session: the branch, the commits ahead and behind the base, and the uncommitted changes.

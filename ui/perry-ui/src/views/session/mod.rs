@@ -151,12 +151,12 @@ impl SessionPane {
     pub fn restore_prompt(
         &mut self,
         text: &str,
-        error: &str,
+        error: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.input.update(cx, |i, cx| i.set_text(text, window, cx));
-        self.error = Some(error.to_owned());
+        self.error = error.map(str::to_owned);
         focus_input(&self.input, window, cx);
         cx.notify();
     }

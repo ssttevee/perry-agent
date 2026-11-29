@@ -85,6 +85,19 @@ fn new_slug() -> String {
     format!("s-{}", &id[id.len() - 8..])
 }
 
+/// One lock for each `(user, client_request_id)`. A repeated call waits until the first call
+/// has finished, so it never sees a session that the first call still rolls back, and it
+/// reads the final `prompt_error`.
+fn request_lock(key: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let mut map = LOCKS.get_or_init(Default::default).lock().unwrap();
+    // Drop the locks that no call uses now.
+    map.retain(|_, l| Arc::strong_count(l) > 1);
+    map.entry(key.to_owned()).or_default().clone()
+}
+
 pub async fn create(
     State(st): State<AppState>,
     Auth(user): Auth,
@@ -157,6 +170,13 @@ pub async fn create(
     let mut prompt_error = None;
     if let Err(err) = first_steps(&st, &user.user_id, &session, &req).await {
         tracing::warn!(session = %session.id, code = err.code, "first step failed");
+        if let Err(e) = st
+            .db
+            .set_create_error(&session.id, Some(&err.message))
+            .await
+        {
+            tracing::error!(%e, session = %session.id, "cannot keep the create error");
+        }
         prompt_error = Some(err.message);
         st.set_status(&session, SessionStatus::Error).await;
     }
@@ -186,11 +206,13 @@ async fn replay(
             "client_request_id belongs to a session of another project",
         ));
     }
+    // Read the row again: the first call can have changed its status.
+    let row = st.db.get_session(&row.id).await?.unwrap_or_else(|| row.clone());
     Ok((
         StatusCode::OK,
         Json(CreateSessionResponse {
-            session: st.session_view(row).await?,
-            prompt_error: None,
+            session: st.session_view(&row).await?,
+            prompt_error: st.db.get_create_error(&row.id).await?,
         }),
     ))
 }
