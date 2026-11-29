@@ -1,10 +1,10 @@
 # WI-038: Files tab
 
-- Status: todo
+- Status: in-progress
 - Wave: 9
 - Depends on: WI-037, WI-042
 - Path: `ui/perry-ui` (`views/panel/files.rs`, `model/`)
-- Branch:
+- Branch: ssttevee/implement-files-tab
 
 ## Goal
 
