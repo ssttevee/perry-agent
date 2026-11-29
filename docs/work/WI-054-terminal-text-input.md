@@ -66,7 +66,7 @@ Review (codex/gpt-6.1-terra, high): 5 findings, all fixed.
 - Medium: UTF-16 ranges could split a surrogate pair. `snap` and `text_for_range` keep pairs whole, and `adjusted_range` agrees.
 - Medium: a short preedit left half of a wide cursor visible. The background is now at least as wide as the cursor.
 
-Checks: `PERRY_GIT_WORKAROUND=1 scripts/check-all.sh` passes; `ui/web/build-web.sh release` works.
+Checks: `ui/` fmt, clippy, tests and the wasm check pass; root fmt and clippy pass; `ui/web/build-web.sh release` works; the browser IME check passes again with the final build. `scripts/check-all.sh` passed once. In a later run the root test `perry-client-core` `rev::a_list_that_was_made_before_an_event_does_not_remove_the_new_session` timed out at "reconnect" (5 s wait) while the machine load was about 60 (parallel agents). I did not change that crate. Treat it as load-sensitive.
 
 ## Follow-ups
 
