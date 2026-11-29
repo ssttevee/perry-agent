@@ -219,3 +219,34 @@ fn keystroke_mapping() {
     assert_eq!(perry_terminal::key_from_name("pageup"), Some(Key::PageUp));
     assert_eq!(perry_terminal::key_from_name("shift"), None);
 }
+
+#[test]
+fn recorded_vim_session_shows_vim() {
+    // The capture of the web demo: text with colors and 60 rows of output, then vim at 80x24.
+    let capture = include_bytes!("../demo/capture.bin");
+    let mut m = model(80, 24);
+    m.feed(capture);
+    assert!(m.is_alternate_screen(), "vim uses the alternate screen");
+    let f = m.frame().unwrap();
+    let screen: Vec<String> = (0..f.rows).map(|r| f.row_text(r)).collect();
+    let all = screen.join("\n");
+    assert!(all.contains("fn count_words"), "vim shows the source file:\n{all}");
+    assert!(all.contains("perry-terminal-demo.rs"), "vim shows the status line:\n{all}");
+    assert!(f.cursor.is_some());
+}
+
+#[test]
+fn recorded_text_part_has_scrollback_and_wide_characters() {
+    let capture = include_bytes!("../demo/capture.bin");
+    let split = capture
+        .windows(b"Starting vim".len())
+        .position(|w| w == b"Starting vim")
+        .unwrap();
+    let mut m = model(80, 24);
+    m.feed(&capture[..split]);
+    let text = m.screen_text().unwrap();
+    assert!(text.contains("Perry terminal demo"));
+    assert!(text.contains("\u{4e2d}\u{6587}"));
+    assert!(text.contains("scrollback line 01"));
+    assert!(m.scroll().total > 24);
+}

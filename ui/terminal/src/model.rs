@@ -215,6 +215,8 @@ pub struct TerminalModel {
 impl TerminalModel {
     /// Make a terminal. The size is in cells.
     pub fn new(cols: u16, rows: u16) -> Result<Self> {
+        // The random source must exist before the first libghostty-vt call.
+        crate::random::ensure()?;
         let cols = cols.max(1);
         let rows = rows.max(1);
         let mut term = Terminal::new(cols, rows)?;

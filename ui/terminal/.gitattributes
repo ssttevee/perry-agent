@@ -1,0 +1,2 @@
+# The capture is a byte stream with CR and LF. Git must not change it.
+demo/capture.bin binary
