@@ -1,10 +1,10 @@
 # WI-066: Side chats v2 backend: merge back
 
-- Status: todo
+- Status: in-progress
 - Wave: 16
 - Depends on: WI-063
 - Path: `docker/runner/pi/perry/`, `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/fixture`
-- Branch: —
+- Branch: ssttevee/side-chats-merge-back
 
 ## Goal
 
