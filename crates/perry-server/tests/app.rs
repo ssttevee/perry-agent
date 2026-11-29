@@ -848,6 +848,32 @@ async fn a_running_session_holds_the_runner_and_the_end_releases_it() {
 }
 
 #[tokio::test]
+async fn the_guard_cap_comes_from_the_docker_config() {
+    // A cap of one second: a quiet run loses its guard while its status stays `running`.
+    let s = Server::with_options("[docker]\nsession_guard_max_quiet_secs = 1", None).await;
+    let ws = s.workspace("alice", "team").await;
+    let project = s.project("alice", &ws, "app").await;
+    let session = s
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let sid = session["id"].as_str().unwrap().to_owned();
+    let (st, _) = s
+        .post(
+            "alice",
+            &format!("/sessions/{sid}/prompt"),
+            json!({"text": "long", "behavior": "prompt"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    s.wait_status("alice", &sid, "running").await;
+    wait_guards(&s.host, 1).await;
+    wait_guards(&s.host, 0).await;
+    let (_, v) = s.get("alice", &format!("/sessions/{sid}")).await;
+    assert_eq!(v["status"], "running");
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_runner_that_goes_away_releases_the_guards() {
     let s = Server::new().await;
     s.host

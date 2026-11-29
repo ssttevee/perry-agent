@@ -51,6 +51,9 @@ mode = "dev"
 # health_timeout_secs = 120
 # health_interval_ms = 500
 # idle_timeout_secs = 3600   # stop idle runners. Off by default.
+# session_guard_max_quiet_secs = 21600   # a running session or a watched terminal holds its
+#                                        # runner against the idle stop. The hold ends after
+#                                        # this many seconds without an event. At least 1.
 
 [proxy]
 # The workspace port proxy (design section 8.3). It is off until you set base_domain.

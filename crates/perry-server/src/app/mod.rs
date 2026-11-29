@@ -154,11 +154,12 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
         Some(extra) => Arc::new(ChainHook(vec![push, extra])),
         None => push,
     };
-    let pool = RunnerPool::new(
+    let pool = RunnerPool::with_hold_max_quiet(
         deps.host.clone(),
         db.clone(),
         deps.client_tweak,
         Some(on_connect),
+        std::time::Duration::from_secs(config.docker.session_guard_max_quiet_secs.max(1)),
     );
     {
         // An idle stop of a runner: the pool drops its connection (weak: no cycle).

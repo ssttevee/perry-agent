@@ -401,6 +401,18 @@ impl RunnerPool {
         tweak: Option<ClientTweak>,
         on_connect: Option<Arc<dyn RunnerConnectHook>>,
     ) -> Arc<Self> {
+        Self::with_hold_max_quiet(host, db, tweak, on_connect, SESSION_HOLD_MAX_QUIET)
+    }
+
+    /// Like `new`. `hold_max_quiet` is the time without an event after which a session or a
+    /// terminal does not hold its runner any more (`docker.session_guard_max_quiet_secs`).
+    pub fn with_hold_max_quiet(
+        host: Arc<dyn WorkspaceHost>,
+        db: Db,
+        tweak: Option<ClientTweak>,
+        on_connect: Option<Arc<dyn RunnerConnectHook>>,
+        hold_max_quiet: Duration,
+    ) -> Arc<Self> {
         Arc::new(Self {
             host,
             db,
@@ -410,7 +422,7 @@ impl RunnerPool {
             connect_timeout: Duration::from_secs(10),
             on_connect,
             ready_timeout: READY_TIMEOUT,
-            hold_max_quiet: SESSION_HOLD_MAX_QUIET,
+            hold_max_quiet,
             boots: Arc::default(),
             lifecycle: Mutex::new(HashMap::new()),
             request_handler: Arc::new(std::sync::OnceLock::new()),

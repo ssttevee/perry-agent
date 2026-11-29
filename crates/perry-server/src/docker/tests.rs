@@ -946,6 +946,24 @@ async fn idle_stop_only_looks_at_running_workspaces() {
 }
 
 #[tokio::test]
+async fn a_zero_guard_cap_is_rejected_and_the_default_is_six_hours() {
+    let e = env().await;
+    let r = WorkspaceRuntime::new(
+        e.db.clone(),
+        e.docker.clone(),
+        e.health.clone(),
+        DockerConfig {
+            session_guard_max_quiet_secs: 0,
+            ..config()
+        },
+    );
+    assert!(matches!(r, Err(RuntimeError::InvalidConfig(_))));
+    assert_eq!(DockerConfig::default().session_guard_max_quiet_secs, 21600);
+    let c: DockerConfig = toml::from_str("session_guard_max_quiet_secs = 60").unwrap();
+    assert_eq!(c.session_guard_max_quiet_secs, 60);
+}
+
+#[tokio::test]
 async fn a_short_stop_timeout_is_rejected() {
     let e = env().await;
     let r = WorkspaceRuntime::new(

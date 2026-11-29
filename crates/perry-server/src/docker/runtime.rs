@@ -193,6 +193,11 @@ impl WorkspaceRuntime {
                 "stop_timeout_secs must be at least {MIN_STOP_TIMEOUT_SECS}"
             )));
         }
+        if config.session_guard_max_quiet_secs == 0 {
+            return Err(RuntimeError::InvalidConfig(
+                "session_guard_max_quiet_secs must be at least 1".to_owned(),
+            ));
+        }
         Ok(Self {
             db,
             docker,
