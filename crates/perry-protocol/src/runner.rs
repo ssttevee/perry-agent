@@ -96,6 +96,49 @@ pub enum ServerToRunner {
     },
     /// Response: `pong`.
     Ping { id: RequestId },
+    /// Start a shell on a PTY in `cwd`. The runner keeps the output. Response: `ack`.
+    /// The `session_id` ties the terminal to a session: `remove_session` ends it.
+    TerminalOpen {
+        id: RequestId,
+        terminal_id: TerminalId,
+        session_id: SessionId,
+        cwd: String,
+        cols: u16,
+        rows: u16,
+    },
+    /// Write bytes to the PTY. `data` is base64 text. There is no response (an unknown
+    /// terminal is ignored).
+    TerminalInput {
+        terminal_id: TerminalId,
+        data: String,
+    },
+    /// Set the PTY size. There is no response. The runner ignores sizes outside the limits.
+    TerminalResize {
+        terminal_id: TerminalId,
+        cols: u16,
+        rows: u16,
+    },
+    /// End a terminal: stop the shell. Response: `ack`. An unknown terminal is not an error.
+    TerminalClose {
+        id: RequestId,
+        terminal_id: TerminalId,
+    },
+    /// Watch a terminal on this connection and get its replay. Response: `terminal_replay`
+    /// (or `error` with the code `unknown_terminal`).
+    ///
+    /// The first subscribe of a connection also starts the live `terminal_output` messages.
+    /// A later subscribe only asks for a new replay. The live messages continue without a
+    /// break, so the receiver uses the offsets to skip the bytes that the replay holds. After
+    /// each replay the runner sends `SIGWINCH` to the shell.
+    TerminalSubscribe {
+        id: RequestId,
+        terminal_id: TerminalId,
+    },
+    /// Stop the live output of a terminal on this connection. Response: `ack`.
+    TerminalUnsubscribe {
+        id: RequestId,
+        terminal_id: TerminalId,
+    },
 }
 
 /// Message from runner to server.
@@ -105,6 +148,11 @@ pub enum RunnerToServer {
     HelloAck {
         runner_version: String,
         protocol: u32,
+        /// An opaque ID of this runner process. It stays the same while the process runs, and
+        /// it changes after a restart. The server uses it to see that terminals are gone. A
+        /// missing value means "unknown".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boot_id: Option<String>,
     },
     /// A request finished and has no data to return.
     Ack {
@@ -190,6 +238,27 @@ pub enum RunnerToServer {
     },
     Pong {
         id: RequestId,
+    },
+    /// The answer to `terminal_subscribe`. `data` is the kept output (base64) from `offset`
+    /// to the end at this time. When the runner dropped old output, `offset` is after the
+    /// next `\n` in the kept bytes.
+    TerminalReplay {
+        id: RequestId,
+        terminal_id: TerminalId,
+        offset: u64,
+        data: String,
+    },
+    /// Not a response. Live output. `offset` is the byte offset of the first byte of `data`.
+    TerminalOutput {
+        terminal_id: TerminalId,
+        offset: u64,
+        data: String,
+    },
+    /// Not a response. The terminal ended. It is the last message about this terminal.
+    TerminalExited {
+        terminal_id: TerminalId,
+        code: Option<i32>,
+        reason: TerminalExitReason,
     },
 }
 

@@ -238,3 +238,30 @@ pub struct SecretInfo {
     pub name: String,
     pub updated_at: Timestamp,
 }
+
+/// Why a terminal ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalExitReason {
+    /// The shell exited. `code` has the exit status (`null` after a signal).
+    Exited,
+    /// A user closed the terminal (`DELETE /terminals/{t}`).
+    Closed,
+    /// The session of the terminal was archived or deleted.
+    SessionArchived,
+    /// The terminal had no watcher for 24 hours.
+    Timeout,
+    /// The runner process restarted. Terminals do not live through a restart.
+    RunnerRestarted,
+}
+
+/// A shell on a PTY in the runner (design-v2 section 8.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Terminal {
+    pub id: TerminalId,
+    pub session_id: SessionId,
+    pub title: String,
+    pub created_by: Option<UserId>,
+    pub created_at: Timestamp,
+    pub exited: bool,
+}

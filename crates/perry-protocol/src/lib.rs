@@ -15,6 +15,7 @@ pub mod model;
 pub mod patch;
 pub mod rest;
 pub mod runner;
+pub mod terminal;
 
 pub use ids::*;
 pub use model::*;

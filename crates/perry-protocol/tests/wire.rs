@@ -471,8 +471,17 @@ fn runner_to_server_all_variants() {
         RunnerToServer::HelloAck {
             runner_version: "0.1.0".into(),
             protocol: 1,
+            boot_id: None,
         },
         json!({"type": "hello_ack", "runner_version": "0.1.0", "protocol": 1}),
+    );
+    check(
+        RunnerToServer::HelloAck {
+            runner_version: "0.1.0".into(),
+            protocol: 1,
+            boot_id: Some("b1".into()),
+        },
+        json!({"type": "hello_ack", "runner_version": "0.1.0", "protocol": 1, "boot_id": "b1"}),
     );
     check(
         RunnerToServer::Ack { id: RequestId(3) },
@@ -956,4 +965,157 @@ fn old_messages_without_epoch_still_parse() {
     let e: EntriesResponse =
         serde_json::from_value(json!({"entries": [], "cursor": null})).unwrap();
     assert_eq!((e.epoch, e.last_seq), (None, None));
+}
+
+const TERMINAL: &str = "018f6b2e-7c3c-7000-8000-0000000000a1";
+
+fn terminal() -> TerminalId {
+    TERMINAL.parse().unwrap()
+}
+
+#[test]
+fn terminal_topic_and_client_messages() {
+    let topic: Topic = format!("terminal:{TERMINAL}").parse().unwrap();
+    assert_eq!(topic, Topic::Terminal(terminal()));
+    assert_eq!(topic.to_string(), format!("terminal:{TERMINAL}"));
+    check(
+        ClientMsg::TerminalInput {
+            terminal_id: terminal(),
+            data: "bHMK".into(),
+        },
+        json!({"type": "terminal_input", "terminal_id": TERMINAL, "data": "bHMK"}),
+    );
+    check(
+        ClientMsg::TerminalResize {
+            terminal_id: terminal(),
+            cols: 80,
+            rows: 24,
+        },
+        json!({"type": "terminal_resize", "terminal_id": TERMINAL, "cols": 80, "rows": 24}),
+    );
+    check(
+        ServerMsg::TerminalReplay {
+            terminal_id: terminal(),
+            seq: 10,
+            data: "aGk=".into(),
+        },
+        json!({"type": "terminal_replay", "terminal_id": TERMINAL, "seq": 10, "data": "aGk="}),
+    );
+    check(
+        ServerMsg::TerminalOutput {
+            terminal_id: terminal(),
+            seq: 12,
+            data: "aGk=".into(),
+        },
+        json!({"type": "terminal_output", "terminal_id": TERMINAL, "seq": 12, "data": "aGk="}),
+    );
+    check(
+        ServerMsg::TerminalGap {
+            terminal_id: terminal(),
+        },
+        json!({"type": "terminal_gap", "terminal_id": TERMINAL}),
+    );
+    check(
+        ServerMsg::TerminalExited {
+            terminal_id: terminal(),
+            code: None,
+            reason: TerminalExitReason::RunnerRestarted,
+        },
+        json!({"type": "terminal_exited", "terminal_id": TERMINAL, "code": null,
+               "reason": "runner_restarted"}),
+    );
+}
+
+#[test]
+fn terminal_runner_messages_and_rest_types() {
+    check(
+        ServerToRunner::TerminalOpen {
+            id: RequestId(1),
+            terminal_id: terminal(),
+            session_id: session(),
+            cwd: "/ws/projects/app".into(),
+            cols: 80,
+            rows: 24,
+        },
+        json!({"type": "terminal_open", "id": 1, "terminal_id": TERMINAL,
+               "session_id": SESSION, "cwd": "/ws/projects/app", "cols": 80, "rows": 24}),
+    );
+    check(
+        ServerToRunner::TerminalInput {
+            terminal_id: terminal(),
+            data: "bHMK".into(),
+        },
+        json!({"type": "terminal_input", "terminal_id": TERMINAL, "data": "bHMK"}),
+    );
+    check(
+        ServerToRunner::TerminalResize {
+            terminal_id: terminal(),
+            cols: 100,
+            rows: 30,
+        },
+        json!({"type": "terminal_resize", "terminal_id": TERMINAL, "cols": 100, "rows": 30}),
+    );
+    check(
+        ServerToRunner::TerminalClose {
+            id: RequestId(2),
+            terminal_id: terminal(),
+        },
+        json!({"type": "terminal_close", "id": 2, "terminal_id": TERMINAL}),
+    );
+    check(
+        ServerToRunner::TerminalSubscribe {
+            id: RequestId(3),
+            terminal_id: terminal(),
+        },
+        json!({"type": "terminal_subscribe", "id": 3, "terminal_id": TERMINAL}),
+    );
+    check(
+        ServerToRunner::TerminalUnsubscribe {
+            id: RequestId(4),
+            terminal_id: terminal(),
+        },
+        json!({"type": "terminal_unsubscribe", "id": 4, "terminal_id": TERMINAL}),
+    );
+    check(
+        RunnerToServer::TerminalReplay {
+            id: RequestId(3),
+            terminal_id: terminal(),
+            offset: 7,
+            data: "aGk=".into(),
+        },
+        json!({"type": "terminal_replay", "id": 3, "terminal_id": TERMINAL, "offset": 7,
+               "data": "aGk="}),
+    );
+    check(
+        RunnerToServer::TerminalOutput {
+            terminal_id: terminal(),
+            offset: 9,
+            data: "aGk=".into(),
+        },
+        json!({"type": "terminal_output", "terminal_id": TERMINAL, "offset": 9, "data": "aGk="}),
+    );
+    check(
+        RunnerToServer::TerminalExited {
+            terminal_id: terminal(),
+            code: Some(3),
+            reason: TerminalExitReason::Exited,
+        },
+        json!({"type": "terminal_exited", "terminal_id": TERMINAL, "code": 3, "reason": "exited"}),
+    );
+    check(
+        CreateTerminalRequest { cols: 80, rows: 24 },
+        json!({"cols": 80, "rows": 24}),
+    );
+    check(
+        Terminal {
+            id: terminal(),
+            session_id: session(),
+            title: "Terminal 1".into(),
+            created_by: Some(user()),
+            created_at: "2026-11-28T10:00:00Z".into(),
+            exited: false,
+        },
+        json!({"id": TERMINAL, "session_id": SESSION, "title": "Terminal 1",
+               "created_by": USER, "created_at": "2026-11-28T10:00:00Z", "exited": false}),
+    );
 }

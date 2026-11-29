@@ -28,6 +28,18 @@ pub enum ClientMsg {
         epoch: Option<String>,
     },
     Ping,
+    /// Type into a terminal. `data` is base64 text. Needs the `Edit` right.
+    TerminalInput {
+        terminal_id: TerminalId,
+        data: String,
+    },
+    /// Set the size of a terminal. Needs the `Edit` right. The limits are in
+    /// [`crate::terminal`].
+    TerminalResize {
+        terminal_id: TerminalId,
+        cols: u16,
+        rows: u16,
+    },
 }
 
 /// Result of a resync request.
@@ -89,6 +101,33 @@ pub enum ServerMsg {
     /// `resync`.
     Gap {
         session_id: SessionId,
+    },
+    /// The kept output of a terminal, sent first after `subscribe` to `terminal:<id>`. The
+    /// client resets its terminal and feeds `data`. `seq` is the byte offset of the first byte
+    /// of `data`. The next `terminal_output` has `seq` equal to the end of this replay.
+    TerminalReplay {
+        terminal_id: TerminalId,
+        seq: u64,
+        data: String,
+    },
+    /// Live output of a terminal. `seq` is the byte offset of the first byte of `data`. A
+    /// client that sees another `seq` than the one it expects subscribes again.
+    TerminalOutput {
+        terminal_id: TerminalId,
+        seq: u64,
+        data: String,
+    },
+    /// The server dropped output of a terminal for this connection. The client sends
+    /// `unsubscribe` and `subscribe` to get a new replay. The server sends no more output of
+    /// the terminal until then.
+    TerminalGap {
+        terminal_id: TerminalId,
+    },
+    /// The terminal ended. `code` is the exit status of the shell, or `null`.
+    TerminalExited {
+        terminal_id: TerminalId,
+        code: Option<i32>,
+        reason: TerminalExitReason,
     },
     /// An error for the connection or for one message.
     Error {
