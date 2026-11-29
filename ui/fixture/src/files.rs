@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 /// A tree: `(directory, [(name, kind, size)])`. The empty directory is the root.
-const TREE: &[(&str, &[(&str, &str, u64)])] = &[
+/// A directory entry: name, kind and size.
+type Entry = (&'static str, &'static str, u64);
+
+const TREE: &[(&str, &[Entry])] = &[
     (
         "",
         &[
@@ -48,22 +51,25 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
         .into_response()
 }
 
-/// Normalize a path of a request. `Err` is the error answer.
-fn clean(path: &str) -> Result<String, Response> {
-    let bad = |m: &str| error(StatusCode::BAD_REQUEST, "invalid_path", m);
+/// Normalize a path of a request. `Err` is the message of a `400 invalid_path`.
+fn clean(path: &str) -> Result<String, &'static str> {
     if path.starts_with('/') {
-        return Err(bad("the path must be relative"));
+        return Err("the path must be relative");
     }
     let mut parts = Vec::new();
     for part in path.split('/') {
         match part {
             "" | "." => {}
-            ".." => return Err(bad("the path has a .. component")),
-            ".git" => return Err(bad("the path has a .git component")),
+            ".." => return Err("the path has a .. component"),
+            ".git" => return Err("the path has a .git component"),
             p => parts.push(p),
         }
     }
     Ok(parts.join("/"))
+}
+
+fn invalid(message: &str) -> Response {
+    error(StatusCode::BAD_REQUEST, "invalid_path", message)
 }
 
 fn not_found() -> Response {
@@ -83,7 +89,7 @@ pub(crate) async fn list(
     auth!(h);
     let dir = match clean(q.get("path").map_or("", String::as_str)) {
         Ok(d) => d,
-        Err(e) => return e,
+        Err(m) => return invalid(m),
     };
     let Some((_, entries)) = TREE.iter().find(|(d, _)| *d == dir) else {
         return if TREE
@@ -118,7 +124,7 @@ pub(crate) async fn content(
     };
     let path = match clean(raw) {
         Ok(p) => p,
-        Err(e) => return e,
+        Err(m) => return invalid(m),
     };
     let body = |size: u64, binary: bool, too_large: bool, text: Option<&str>| {
         let mut v = json!({"path": path, "size": size, "binary": binary, "too_large": too_large});
@@ -178,7 +184,7 @@ pub(crate) async fn diff(
     };
     let path = match clean(raw) {
         Ok(p) => p,
-        Err(e) => return e,
+        Err(m) => return invalid(m),
     };
     let text = if path == "src/main.rs" {
         MAIN_RS_DIFF

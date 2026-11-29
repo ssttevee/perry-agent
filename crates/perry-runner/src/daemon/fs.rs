@@ -704,4 +704,40 @@ mod tests {
         let d = diff(&project, "secret-link").await;
         assert!(!d.diff.contains("TOPSECRET"), "{}", d.diff);
     }
+
+    #[tokio::test]
+    async fn a_subdirectory_cwd_sees_only_its_own_changes() {
+        let tmp = repo();
+        let dir = tmp.path();
+        write(dir, "src/lib.rs", b"fn main() {}\nmore\n");
+        write(dir, "a.txt", b"outside change\n");
+        write(dir, "src/new.rs", b"n\n");
+        write(dir, "top-untracked.txt", b"t\n");
+        let sub = dir.join("src");
+        let items = changes(&sub).await;
+        let paths: Vec<_> = items.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(items.len(), 2, "{paths:?}");
+        assert_eq!(find(&items, "lib.rs").additions, Some(1));
+        assert_eq!(find(&items, "new.rs").status, ChangeStatus::Untracked);
+        assert!(diff(&sub, "lib.rs").await.diff.contains("+more"));
+        assert!(diff(&sub, "new.rs").await.diff.contains("+n"));
+    }
+
+    // macOS refuses file names that are not UTF-8.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_name_that_is_not_utf8_does_not_fail_the_list() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = repo();
+        let dir = tmp.path();
+        let odd = dir.join(std::ffi::OsStr::from_bytes(b"odd\xff.txt"));
+        std::fs::write(&odd, "x\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-q", "-m", "odd"]);
+        std::fs::write(&odd, "y\n").unwrap();
+        write(dir, "a.txt", b"changed\n");
+        let items = changes(dir).await;
+        assert!(items.iter().any(|c| c.path == "a.txt"));
+        assert!(items.iter().any(|c| c.path.starts_with("odd")));
+    }
 }

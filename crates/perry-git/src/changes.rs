@@ -74,6 +74,23 @@ impl Git {
             )
             .await?;
         let mut changes = parse_status(&status)?;
+        // Status paths are relative to the repository root. Keep only the files under `cwd`
+        // and make the paths relative to `cwd`.
+        let prefix = self
+            .run_text(Some(cwd), args!["rev-parse", "--show-prefix"])
+            .await?;
+        if !prefix.is_empty() {
+            changes.retain_mut(|c| {
+                let Some(rest) = c.path.strip_prefix(&prefix) else {
+                    return false;
+                };
+                c.path = rest.to_owned();
+                if let Some(old) = &c.old_path {
+                    c.old_path = Some(old.strip_prefix(&prefix).unwrap_or(old).to_owned());
+                }
+                true
+            });
+        }
         let base = self.compare_base(cwd).await?;
         let numstat = self
             .run(
@@ -85,6 +102,7 @@ impl Git {
                     "--numstat",
                     "-z",
                     "--find-renames",
+                    "--relative",
                     "--no-ext-diff",
                     "--"
                 ],
@@ -123,6 +141,7 @@ impl Git {
                     "--literal-pathspecs",
                     "diff",
                     base,
+                    "--relative",
                     "--no-ext-diff",
                     "--no-color",
                     "--",
@@ -268,7 +287,8 @@ fn parse_status(out: &[u8]) -> Result<Vec<Change>> {
                     b'2' => 10,
                     _ => 11,
                 };
-                let text = std::str::from_utf8(rec).map_err(|_| bad())?;
+                // A name that is not UTF-8 becomes lossy text. It must not fail the list.
+                let text = String::from_utf8_lossy(rec);
                 let mut parts = text.splitn(fields, ' ');
                 let _kind = parts.next();
                 let xy = parts.next().ok_or_else(bad)?.as_bytes();
@@ -312,7 +332,7 @@ fn parse_numstat(out: &[u8]) -> Result<Vec<(String, Counts)>> {
     let mut records = out.split(|b| *b == 0).filter(|r| !r.is_empty());
     while let Some(rec) = records.next() {
         let bad = || Error::Parse(format!("numstat record: {:?}", utf8(rec)));
-        let text = std::str::from_utf8(rec).map_err(|_| bad())?;
+        let text = String::from_utf8_lossy(rec);
         let mut parts = text.splitn(3, '\t');
         let (Some(add), Some(del), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
             return Err(bad());
