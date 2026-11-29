@@ -24,6 +24,7 @@ use perry_protocol::{PromptBehavior, SessionStatus};
 use std::collections::HashSet;
 
 mod attachments;
+mod fork;
 mod parity;
 mod parity_view;
 mod prompt_box;
@@ -59,6 +60,12 @@ pub enum PaneEvent {
     OpenDelegate(SessionKey),
     /// The `/side` action: start a side chat of this session.
     StartSideChat(SessionKey),
+    /// "Fork from here" (`edit: false`) or "Edit and resend" (`edit: true`) on a user message.
+    Fork {
+        key: SessionKey,
+        entry_id: String,
+        edit: bool,
+    },
 }
 
 impl EventEmitter<PaneEvent> for SessionPane {}
@@ -107,6 +114,8 @@ pub struct SessionPane {
     /// The number of user messages for which the prompts were last answered. A change asks
     /// again. A failed request leaves it as it was, so the next refresh tries again.
     prompts_asked_for: Option<usize>,
+    /// The number of user messages for which the pane asked for entry ids (WI-064).
+    ids_asked_for: Option<usize>,
     /// The number of the newest request. An answer of an older request is dropped.
     prompts_request: u64,
     /// The user message count of the request that runs now, if any.
@@ -215,7 +224,10 @@ impl SessionPane {
                     ModelEvent::UiRequests(k) if *k == this.key && !this.read_only => {
                         this.sync_dialog(window, cx)
                     }
-                    ModelEvent::Lists => cx.notify(),
+                    ModelEvent::Lists => {
+                        this.sync_merge_notice(cx);
+                        cx.notify()
+                    }
                     _ => {}
                 },
             ),
@@ -245,6 +257,7 @@ impl SessionPane {
             parity: Default::default(),
             prompts: Vec::new(),
             prompts_asked_for: None,
+            ids_asked_for: None,
             prompts_request: 0,
             prompts_inflight: None,
             row_senders: Default::default(),
@@ -272,6 +285,14 @@ impl SessionPane {
                     this.error = Some(format!("Cannot open the session: {e}"));
                     cx.notify();
                 });
+                return;
+            }
+            // The stats of the last turn. They load after the view exists: the open call
+            // replaces a view that the store does not know yet, and that would drop stats that
+            // came earlier. A session with no live pi has none, and the strip keeps the totals
+            // of the session list.
+            if !read_only && let Err(e) = store.refresh_stats(key).await {
+                tracing::debug!("cannot read the stats of the session: {e}");
             }
         })
         .detach();
@@ -325,6 +346,11 @@ impl SessionPane {
     pub(crate) fn test_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.prompt_text(cx);
         self.send(text, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_key(&self) -> SessionKey {
+        self.key
     }
 
     #[cfg(test)]
@@ -399,6 +425,7 @@ impl SessionPane {
 
     /// Build the rows again and tell the list what changed.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.sync_merge_notice(cx);
         let Some(view) = self.view(cx) else {
             return;
         };
@@ -421,6 +448,7 @@ impl SessionPane {
         }
         self.transcript = new;
         self.sync_senders(cx);
+        self.sync_entry_ids(cx);
         self.sync_ticker(cx);
         self.sync_parity(cx);
         cx.notify();

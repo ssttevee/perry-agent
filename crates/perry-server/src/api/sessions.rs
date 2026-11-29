@@ -87,7 +87,7 @@ pub(super) fn check_rpc(response: Value) -> ApiResult<Value> {
 }
 
 /// Make a short name that is safe in a branch and in a path.
-fn new_slug() -> String {
+pub(super) fn new_slug() -> String {
     let id = db::new_id().replace('-', "");
     format!("s-{}", &id[id.len() - 8..])
 }
@@ -496,7 +496,7 @@ struct ChatParams<'a> {
 }
 
 /// The directory of a chat: `<ws_root>/chats/<slug>`.
-fn chat_dir_path(st: &AppState, slug: &str) -> String {
+pub(super) fn chat_dir_path(st: &AppState, slug: &str) -> String {
     format!("{}/chats/{slug}", st.ws_root)
 }
 
@@ -610,7 +610,7 @@ async fn create_chat_core(st: &AppState, params: ChatParams<'_>) -> ApiResult<db
     }
 }
 
-async fn remove_worktree_best_effort(
+pub(super) async fn remove_worktree_best_effort(
     st: &AppState,
     ws: WorkspaceId,
     project: &db::Project,
@@ -629,7 +629,7 @@ async fn remove_worktree_best_effort(
     }
 }
 
-async fn undo_worktree(
+pub(super) async fn undo_worktree(
     st: &AppState,
     ws: WorkspaceId,
     project: &db::Project,

@@ -17,11 +17,18 @@ use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px};
 use perry_client_core::SessionKey;
 use perry_protocol::{PendingMerge, PromptBehavior};
 
+/// The notice after a merge back.
+const MERGE_NOTICE: &str = "The context goes with the next prompt of the main session.";
+
 /// The state of the merge parts of a pane.
 #[derive(Default)]
 pub(super) struct MergeUi {
     /// A merge or a cancel call runs.
     busy: bool,
+    /// The notice "The context goes with the next prompt" is on. It ends with the pending
+    /// merge of this side chat. The number is the `rev` of the parent in the answer of the
+    /// merge call: a snapshot of the parent with this `rev` or a newer one is not old.
+    notice_rev: Option<u64>,
 }
 
 impl SessionPane {
@@ -54,6 +61,30 @@ impl SessionPane {
             .then_some(PENDING_RULE)
     }
 
+    /// Clear the merge notice when the parent does not hold the merge of this side chat any
+    /// more (it was delivered, cancelled or replaced). Call it after each model change.
+    pub(super) fn sync_merge_notice(&mut self, cx: &gpui::App) {
+        let Some(rev) = self.merge.notice_rev else {
+            return;
+        };
+        let snap = &self.model.read(cx).snapshot;
+        let Some(parent) = self.parent_key(cx).and_then(|k| snap.any_session(k)) else {
+            return;
+        };
+        let held = parent
+            .pending_merge
+            .as_ref()
+            .is_some_and(|m| m.side_chat_id == self.key.id);
+        // A snapshot older than the merge call can miss the merge. Wait for a newer one.
+        if !held && parent.rev >= rev {
+            self.merge.notice_rev = None;
+            // Do not clear a newer notice of another action.
+            if self.notice.as_deref() == Some(MERGE_NOTICE) {
+                self.notice = None;
+            }
+        }
+    }
+
     /// "Merge back": add what the side chat did to the next prompt of the parent.
     fn merge_back(&mut self, cx: &mut Context<Self>) {
         if self.merge.busy {
@@ -69,10 +100,9 @@ impl SessionPane {
             let _ = this.update(cx, |this, cx| {
                 this.merge.busy = false;
                 match result {
-                    Ok(_) => {
-                        this.notice = Some(
-                            "The context goes with the next prompt of the main session.".to_owned(),
-                        )
+                    Ok(parent) => {
+                        this.merge.notice_rev = Some(parent.rev);
+                        this.notice = Some(MERGE_NOTICE.to_owned());
                     }
                     Err(e) => this.error = Some(format!("Cannot merge back: {e}")),
                 }

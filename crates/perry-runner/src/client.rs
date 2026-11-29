@@ -233,6 +233,28 @@ pub struct SessionStarted {
     pub fork_entry_id: Option<String>,
 }
 
+/// Parameters of [`RunnerClient::fork_session`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ForkSession {
+    pub cwd: String,
+    /// The pi session file of the session to fork from.
+    pub parent_pi_session_file: String,
+    /// The pi entry id of a user message on the active branch.
+    pub entry_id: String,
+    pub model: Option<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+/// The answer to `fork_session`: the new session and the text of the message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionForked {
+    pub pi_session_id: Option<String>,
+    pub pi_session_file: Option<String>,
+    pub epoch: Option<String>,
+    pub last_seq: Option<u64>,
+    pub text: String,
+}
+
 /// The answer to `resync`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResyncOutcome {
@@ -474,6 +496,63 @@ impl RunnerClient {
                 let _ = self.cmds.send(Cmd::Forget(id));
                 Err(ClientError::Timeout)
             }
+        }
+    }
+
+    /// Make a new pi session from a user message of the session file of another session
+    /// (WI-064). An older runner answers with the error code `unsupported`.
+    pub async fn fork_session(
+        &self,
+        session_id: SessionId,
+        params: ForkSession,
+    ) -> Result<SessionForked, ClientError> {
+        let ForkSession {
+            cwd,
+            parent_pi_session_file,
+            entry_id,
+            model,
+            env,
+        } = params;
+        let resp = self
+            .request(
+                |id| ServerToRunner::ForkSession {
+                    id,
+                    session_id,
+                    cwd,
+                    parent_pi_session_file,
+                    entry_id,
+                    model,
+                    env,
+                },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match resp {
+            RunnerToServer::SessionForked {
+                pi_session_id,
+                pi_session_file,
+                epoch,
+                last_seq,
+                text,
+                ..
+            } => {
+                self.shared
+                    .tracked
+                    .lock()
+                    .expect("tracked lock")
+                    .entry(session_id)
+                    .or_default()
+                    .observe_epoch(&epoch);
+                Ok(SessionForked {
+                    pi_session_id,
+                    pi_session_file,
+                    epoch,
+                    last_seq,
+                    text,
+                })
+            }
+            _ => Err(ClientError::UnexpectedResponse),
         }
     }
 
@@ -1565,6 +1644,7 @@ impl Conn<'_> {
             | RunnerToServer::TerminalListResult { id, .. }
             | RunnerToServer::Pong { id }
             | RunnerToServer::SessionStarted { id, .. }
+            | RunnerToServer::SessionForked { id, .. }
             | RunnerToServer::RpcResult { id, .. }
             | RunnerToServer::GitResult { id, .. }
             | RunnerToServer::ModelsResult { id, .. }

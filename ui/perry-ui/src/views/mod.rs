@@ -2,6 +2,7 @@
 
 pub mod dialogs;
 pub mod draft;
+pub mod fork;
 pub mod modal;
 pub mod model_picker;
 pub mod panel;
@@ -179,6 +180,8 @@ mod delegate_tests;
 mod draft_tests;
 #[cfg(test)]
 mod first_commit_tests;
+#[cfg(test)]
+mod fork_tests;
 #[cfg(test)]
 mod images_tests;
 #[cfg(test)]

@@ -235,6 +235,10 @@ pub struct Session {
     /// chat forked. `None` for other sessions, and for a side chat of an empty parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_entry_id: Option<String>,
+    /// For a session that was forked from a message of another session (WI-064): the id of
+    /// that session. The new session is top-level, so this is not `parent_session_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<SessionId>,
     /// The context that a side chat merged back into this session (WI-066). The next prompt
     /// of this session carries it. `None` when nothing is pending.
     #[serde(default, skip_serializing_if = "Option::is_none")]

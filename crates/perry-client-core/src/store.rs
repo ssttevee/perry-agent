@@ -253,6 +253,17 @@ impl Inner {
         .flatten()
     }
 
+    /// The fork point of a side chat: the id of the last entry that came from its parent.
+    pub fn session_fork_entry_id(&self, server: ServerId, id: SessionId) -> Option<String> {
+        self.with(server, |s| {
+            s.sessions
+                .iter()
+                .find(|x| x.id == id)
+                .and_then(|x| x.fork_entry_id.clone())
+        })
+        .flatten()
+    }
+
     pub fn set_workspaces(&self, server: ServerId, items: Vec<Workspace>) {
         warn_cache("workspaces", self.cache.replace_workspaces(server, &items));
         self.with(server, |s| {
@@ -941,7 +952,16 @@ impl ClientStore {
     /// Open a session. The view shows the cached entries at once. The actor then syncs it:
     /// it loads the entries, follows live events and keeps the view in sync after reconnects.
     pub async fn open_session(&self, key: SessionKey) -> Result<()> {
-        let cached = self.inner.cache.load_entries(key.server, key.id)?;
+        let mut cached = self.inner.cache.load_entries(key.server, key.id)?;
+        // The cache keeps no entry ids, so it cannot be cut at the fork point. An old cache of
+        // a side chat can hold the history of its parent. Start empty: the entries load next.
+        if self
+            .inner
+            .session_fork_entry_id(key.server, key.id)
+            .is_some()
+        {
+            cached.clear();
+        }
         let running = matches!(
             self.inner.session_status(key.server, key.id),
             Some(SessionStatus::Running | SessionStatus::WaitingUi)
@@ -1804,6 +1824,7 @@ impl ClientStore {
 }
 
 mod extensions;
+mod fork;
 mod parity;
 mod terminals;
 

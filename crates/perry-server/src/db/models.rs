@@ -208,6 +208,8 @@ pub struct Session {
     pub child_count: i64,
     /// For a side chat: the last pi entry that came from the parent at the fork (migration 0010).
     pub fork_entry_id: Option<String>,
+    /// The session that this session was forked from, by "Fork from here" (migration 0012).
+    pub forked_from: Option<String>,
 }
 
 impl Session {
@@ -279,6 +281,7 @@ pub struct UpdateSession {
     pub status: Option<SessionStatus>,
     pub last_activity_at: Option<String>,
     pub fork_entry_id: Option<Option<String>>,
+    pub forked_from: Option<Option<String>>,
 }
 
 /// Filter for session lists. Order: `last_activity_at` descending, then `id` descending.

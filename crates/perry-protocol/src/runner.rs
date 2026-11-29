@@ -184,6 +184,25 @@ pub enum ServerToRunner {
         id: RequestId,
         session_id: SessionId,
     },
+    /// Make a new pi session from a user message of an existing pi session file (WI-064). The
+    /// runner starts pi on `parent_pi_session_file`, sends the pi `fork` command for
+    /// `entry_id`, and keeps the process as the process of the new session. It does not change
+    /// the parent file. Response: `session_forked`, or `error` with the code `fork_cancelled`
+    /// (an extension cancelled the fork), `invalid_input` (pi does not accept the entry) or
+    /// `not_found` (the parent file is missing). A runner that does not know this request
+    /// answers `error` with the code `unsupported`.
+    ForkSession {
+        id: RequestId,
+        session_id: SessionId,
+        /// Working directory of the new session.
+        cwd: String,
+        parent_pi_session_file: String,
+        entry_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+    },
     /// Read the JSON Schema files of the installed pi package (`pi_schemas`). The runner reads
     /// files only and starts no pi process. Response: `pi_schemas_result`. A runner that does
     /// not know this request answers `error` with the code `unsupported`.
@@ -281,6 +300,19 @@ pub enum RunnerToServer {
         /// came from the parent (the fork point). `None` in all other cases.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fork_entry_id: Option<String>,
+    },
+    /// The answer to `fork_session`: the new session. `text` is the text of the message that
+    /// the session was forked from.
+    SessionForked {
+        id: RequestId,
+        session_id: SessionId,
+        pi_session_id: Option<String>,
+        pi_session_file: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_seq: Option<u64>,
+        text: String,
     },
     /// The raw pi response to an `rpc` command.
     ///
@@ -508,6 +540,15 @@ pub enum GitOp {
     Status {
         worktree_path: String,
         base_branch: String,
+    },
+    /// Make a worktree and a new branch at the commit of HEAD in the worktree `from_worktree`
+    /// (WI-064: a fork from a message). Uncommitted changes do not go with it. Result:
+    /// `worktree_add` with the commit.
+    WorktreeFork {
+        repo_path: String,
+        worktree_path: String,
+        branch: String,
+        from_worktree_path: String,
     },
     /// Make an empty first commit if HEAD of the repository has no commit.
     InitialCommit { repo_path: String },

@@ -10,6 +10,7 @@ mod chat_dir;
 mod config;
 mod conn;
 mod export_ops;
+mod fork_ops;
 mod forward;
 pub mod fs;
 pub mod git_ops;

@@ -1,10 +1,10 @@
 # WI-064: Fork from a message
 
-- Status: todo
+- Status: done
 - Wave: 17
 - Depends on: WI-060, WI-061
 - Path: `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/perry-ui`, `ui/fixture`
-- Branch: —
+- Branch: ssttevee/fork-from-message
 
 ## Goal
 
@@ -25,4 +25,99 @@ Let users fork a session from a user message, and edit and resend a message in a
 
 ## Log
 
+### Pi facts (checked with pi 1.7.0 in `perry-runner:dev`, a mock OpenAI-compatible model, offline)
+
+- `get_fork_messages` returns `{messages: [{entryId, text}]}` for the user messages of the active branch. `fork {entryId}` answers `{text, cancelled: false}`. An assistant entry id or an unknown id gives `success: false`, error `Invalid entry ID for forking`. A cancel by an extension gives `{cancelled: true}` with no `text` (from the pi docs; no extension was tried).
+- `fork` makes a NEW session in the same process. The new file is `<dir>/<timestamp>_<new uuid>.jsonl`. The pi session id is new: it is not the id of `--session-id`. The header has `parentSession` = the file that the process had open. `get_state` then gives the new `sessionFile` and `sessionId`.
+- The new file holds the entries up to the parent of the chosen user message (the chosen message is not in it). The entry ids and `parentId` values are the same as in the source. `messageCount` of the state goes down.
+- Short comparison of the two starts:
+  - `--fork <parent file> --session-id <id>`, then `fork`: this makes an intermediate full copy of the parent (`<ts>_<id>.jsonl`) that stays on disk and is not used. `parentSession` of the result points to this copy.
+  - `--session <parent file>`, then `fork`: no copy. The parent file is byte-equal after the fork (md5 checked). `parentSession` is the parent file. The new process is already the process of the new session.
+- Fork from the first user message: the new file does not exist on disk until the first assistant message (pi writes it late). `get_state` still gives its path. `--session <that path>` of a missing file starts an empty session at that path (checked), so a restart before the first prompt does not fail.
+- Decision: use the direct path (`--session <parent file>` in the runner, then `fork {entryId}`), not the two-step `--fork` path and not a separate short process. The same long process is the process of the new session. No file is left over. The runner reads the new file with `get_state` and reports it.
+- Limits: the Perry session id cannot be the pi session id of a fork (pi makes the id). A retry that finds no stored file forks again and leaves an unused small file. A restart after the fork resumes with the stored `pi_session_file`.
+
+### Plan (codex gpt-6.1-terra, high, role design)
+
+- Commits: (1) protocol: a new runner request `fork_session` (an old runner answers `unsupported`, so the server gives 501 `runner_outdated`) and the REST types; (2) runner: handler with `--session <parent file>`, then `fork {entryId}`, then `get_state`; stop and clean up on a cancel, an invalid entry or a bad state; (3) server: migration `0012` (`sessions.forked_from`), route, new module; (4) client core: keep the entry id on user messages; store call that returns the session and the text; (5) ui: ids in `Row::User`, two buttons in `hover_row`, fixture endpoint, GPUI tests; (6) docs.
+- Server rules: `UseSessions` right. Take the parent lock, read the row again, refuse an archived parent. Keep the lock through the source choice and the runner call. Take the new session lock after it. No DB transaction across runner calls. The new session is top-level (no `parent_session_id`, no child count change).
+- Failure: stop the new process, remove the new row, the new worktree or chat directory and the worktree record. Never touch the parent resources. Remove the forked file when its path is known.
+- The text is sent in the HTTP response only (not stored). A lost response loses the text; the user can fork again.
+- Risk: pi picks the new session id, so a retry cannot find an earlier forked file by the Perry id.
+
+### Review (codex gpt-6.1-terra, high, role review)
+
+Fixed:
+
+- P2: a user message that came from a live event had no entry id, so a session that the user just started had no fork actions until a reload. The pane now reads the entries once for each number of user messages when the agent is idle (`sync_entry_ids`, `ClientStore::refresh_entry_ids`, `SessionView::adopt_entry_ids`). The n-th live user message gets the id of the n-th entry message when the texts are the same. Tests: `live_user_messages_adopt_the_entry_ids_of_the_server`, `a_message_sent_in_this_session_gets_its_entry_id_after_the_turn`.
+- P2 (partly): a failed fork could leave the new pi file. The runner now removes a file that pi made when a step after the `fork` command fails (`fork_ops::discard`).
+
+Not changed:
+
+- The file of a fork stays when the server fails to store the session row after the runner fork (a database error). The server has no runner request to remove a session file (the same limit as WI-047). The file is small and nothing uses it.
+
+### Done
+
+What I did (see `git log`):
+
+- Pi check first (see "Pi facts"): the direct path is better than the two-step path. The runner starts pi with `--session <parent file>` and sends `fork {entryId}`; the same process becomes the process of the new session and nothing is copied.
+- `protocol`: the runner request `fork_session` and the answer `session_forked`, the git op `worktree_fork`, `Session.forked_from`, and the REST types `ForkSessionRequest` and `ForkSessionResponse`. New variants and fields only. Both protocol versions are unchanged.
+- `git`: `Git::fork_worktree` (new worktree and branch at the commit of HEAD of another worktree).
+- `runner`: new module `daemon/fork_ops.rs`, the request arm in `conn.rs`, `RunnerClient::fork_session`, the git op arm. The fake pi has `fork` (`FAKE_PI_FORK=cancel` makes it cancel).
+- `server`: migration `0012` (`sessions.forked_from`), new module `api/fork.rs` and the route `POST /sessions/{s}/fork`, the `RunnerClient` method `fork_session` (default body fails, pool and fake implement it).
+- `client-core`: `Message::User.entry_id`, the active branch rule, `ClientStore::fork_session` and `refresh_entry_ids`.
+- `ui`: the hover row of a user message has "Fork from here" and "Edit and resend" (new `views/session/fork.rs`, `views/fork.rs`). The fixture has the fork endpoint and entry ids.
+- Docs: `docs/design.md` (sections 5, 9.7 and 14), `docs/design-v4.md` section 7.4 (the start command), the protocol README.
+
+Tests:
+
+- Runner (`tests/fork.rs`, 5): the text, the new file, the parent file unchanged, the start flags, the first message, a cancel, an entry that pi refuses, paths outside the session directory, and a resume of the new file.
+- Server (`tests/fork.rs`, 9 and a db migration test): chat, worktree (base commit and ops), checkout, rights, archived source, child and no file, the three runner errors with their API codes, cleanup of a chat and of a worktree, a failed worktree creation, the source lock wait.
+- perry-git (1): the worktree at HEAD without uncommitted changes.
+- Client core: the entry ids and the active branch, the adoption of ids, the store call.
+- UI (`views/fork_tests.rs`, 7 GPUI tests): both actions, a cancel and an invalid entry, the worktree note, the live message ids, 390 px width.
+- `scripts/check-all.sh` passes after the merge of main (root and ui: fmt, clippy, tests, wasm check; 1394 tests, 0 failed). `ui/web/build-web.sh release` passes.
+
+Differences from the work item and the design:
+
+- The runner starts pi with `--session <parent file>`, not `--fork <parent file>` (see "Pi facts").
+- The Perry session id is not the pi session id of a fork (pi makes it). A retry after a failure forks again. The server never sends the same fork twice (the call is not idempotent).
+- The note about uncommitted changes shows in the notice bar after a worktree fork (not before it).
+- `get_entries` has no active-branch marker. Client core takes the last entry as the leaf and follows `parentId`.
+
+What I did not do:
+
+- No live check on the local stack (the orchestrator does it).
+- No `/tree` navigation, no clone (`clone` RPC), no fork of a side chat or a delegate (the server answers 409).
+
+### What the orchestrator must check on the local stack (strata model)
+
+1. Build the runner image and the server. Make a chat with two or three turns. Hover over the first user message (Chrome, desktop width): "Fork from here" and "Edit and resend" show next to the copy button. Click "Fork from here": the new session opens with an empty transcript (the fork is before the first message) and an empty prompt box. The title is "Fork of ...". `GET /sessions/{new}` has `forked_from`. The old session still has all messages.
+2. Hover over the second user message and click "Edit and resend": the new session has the first turn only, and the prompt box has the text of the second message. Send it: the answer arrives, and the old session did not change.
+3. Do the same in a project session with a worktree. Make an uncommitted change in the old worktree first (ask the agent to create a file, do not commit). The new session has its own worktree at the commit of the old HEAD; the file is not there. The notice bar says that uncommitted changes do not come with it.
+4. A message that you sent in the open session (not loaded from the server) shows the actions after the turn ends.
+5. Restart the runner container (or wait for the idle stop) and send a prompt in the fork: it resumes the NEW file and keeps the history.
+6. With an old runner image: the fork gives 501 `runner_outdated` and the notice bar says that the runner is too old.
+7. Narrow window (390 px at DPR 1 and 3): the hover row fits; check that a tap on a message shows the buttons on a touch device (hover on a phone is the same as for the copy button).
+8. A viewer (no `UseSessions` right) gets 403 from the endpoint.
+9. Light and dark theme.
+
+### Orchestrator live check (2026-11-29)
+
+The check used the local stack with `strata`, through the API and in Chrome.
+
+- Forks at the first and the second user message work. The title is "Fork of WI-064 check", and `forked_from` is set. The parent keeps all 9 entries.
+- A fork at an assistant entry or an unknown id gives 409 `invalid_entry`.
+- The fork at the second message answered "apple, grape", so it has only the first turn. After a runner recreate, it resumed the new file with the same answer.
+- A worktree fork has its own branch at the old HEAD. The uncommitted file of the old worktree is not there.
+- The desktop hover row shows "Fork from here" and "Edit and resend". "Edit and resend" opens the new session with the text in the prompt box.
+- Bug: at 390 px with touch, a tap on a message does not show the action row, so a phone cannot fork or copy. This went back to the WI-064 child.
+- Not checked: the old runner (501) and the viewer 403. Server tests cover them.
+
 ## Follow-ups
+
+- Idempotency: a `client_request_id` for the fork would let a client retry after a lost answer (the text is not stored; it could be read again from the entry).
+- A runner request to remove a session file would let the server clean up the file of a fork whose row it could not store (also the leftover forked files of failed side chats from WI-047).
+- `get_entries` could send the `leafId` that pi gives. Then client core does not need the "last entry is the leaf" rule. Also needed for `/tree`.
+- Fork of a side chat or of a delegate (now 409).
+- The UI shows the buttons for viewers too (the server refuses with 403). The pane has no rights model yet.

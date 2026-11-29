@@ -156,7 +156,8 @@ pub(crate) fn before_prompt(sh: &Shared, session: &str, request: &Value) -> Opti
 
 /// Called by the scripted run after the user message. A side chat gets the context message at
 /// its first run, and a parent with a delivered merge gets the `perry-merge-back` message.
-pub(crate) fn after_user_message(sh: &Shared, sid: &str) {
+pub(crate) fn after_user_message(sh: &Shared, sid: &str) -> Vec<Value> {
+    let mut customs = Vec::new();
     let (context, delivery) = {
         let mut st = sh.state.lock().unwrap();
         let side = st
@@ -175,24 +176,21 @@ pub(crate) fn after_user_message(sh: &Shared, sid: &str) {
         (context, st.parity.merge_deliveries.remove(sid))
     };
     if let Some(parent) = context {
-        super::emit(
-            sh,
-            sid,
-            json!({"type": "message_end", "message": {"role": "custom",
-                "customType": "perry-side-chat-context",
-                "content": "You are in a side chat beside the main session.\n\n- No new activity.",
-                "display": true, "details": {"through_entry_id": "e1", "parent_session_id": parent},
-                "timestamp": super::clock()}}),
-        );
+        let message = json!({"role": "custom",
+            "customType": "perry-side-chat-context",
+            "content": "You are in a side chat beside the main session.\n\n- No new activity.",
+            "display": true, "details": {"through_entry_id": "e1", "parent_session_id": parent},
+            "timestamp": super::clock()});
+        super::emit(sh, sid, json!({"type": "message_end", "message": message}));
+        customs.push(message);
     }
     if let Some(d) = delivery {
-        super::emit(
-            sh,
-            sid,
-            json!({"type": "message_end", "message": {"role": "custom",
-                "customType": "perry-merge-back", "content": d["text"],
-                "display": true, "details": {"merge_id": "m1", "side_chat_id": d["side_chat_id"]},
-                "timestamp": super::clock()}}),
-        );
+        let message = json!({"role": "custom",
+            "customType": "perry-merge-back", "content": d["text"],
+            "display": true, "details": {"merge_id": "m1", "side_chat_id": d["side_chat_id"]},
+            "timestamp": super::clock()});
+        super::emit(sh, sid, json!({"type": "message_end", "message": message}));
+        customs.push(message);
     }
+    customs
 }

@@ -254,8 +254,8 @@ impl SessionPane {
         group: &SharedString,
         label: Option<&str>,
         time: Option<f64>,
-        copy_id: String,
-        copy_text: String,
+        (copy_id, copy_text): (String, String),
+        actions: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx).clone();
@@ -273,6 +273,7 @@ impl SessionPane {
             .children(label.map(|l| l.to_owned()))
             .children(time.map(|ms| clock_label(ms, utc_offset_minutes(cx, ms))))
             .child(copy)
+            .children(actions)
             .into_any_element()
     }
 
@@ -294,6 +295,7 @@ impl SessionPane {
         let group: SharedString = format!("row-{ix}").into();
         let outer = |inner: AnyElement| {
             div()
+                .debug_selector(move || format!("row-{ix}"))
                 .id(("row", ix))
                 .w_full()
                 .px_4()
@@ -302,7 +304,12 @@ impl SessionPane {
                 .into_any_element()
         };
         match row {
-            Row::User { text, images, time } => {
+            Row::User {
+                text,
+                images,
+                time,
+                entry_id,
+            } => {
                 let long = is_long(&text);
                 let key = format!("msg:{ix}");
                 let open = self.expanded.contains(&key);
@@ -312,8 +319,11 @@ impl SessionPane {
                     &group,
                     sender.as_deref(),
                     time,
-                    format!("copy-user-{ix}"),
-                    text.clone(),
+                    (format!("copy-user-{ix}"), text.clone()),
+                    entry_id
+                        .as_deref()
+                        .filter(|_| self.can_fork(cx))
+                        .map(|id| self.fork_actions(ix, id, cx)),
                     cx,
                 );
                 let toggle_key = key.clone();
@@ -371,8 +381,8 @@ impl SessionPane {
                     &group,
                     None,
                     time,
-                    format!("copy-reply-{ix}"),
-                    copy_text,
+                    (format!("copy-reply-{ix}"), copy_text),
+                    None,
                     cx,
                 );
                 outer(

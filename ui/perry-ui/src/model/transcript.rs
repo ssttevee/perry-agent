@@ -166,6 +166,9 @@ pub enum Row {
         images: Vec<UserImage>,
         /// Milliseconds since the epoch.
         time: Option<f64>,
+        /// The pi entry id of a message on the active branch. A fork starts from it. `None` for
+        /// a message that came from a live event.
+        entry_id: Option<String>,
     },
     Assistant {
         blocks: Vec<markdown::Block>,
@@ -394,6 +397,7 @@ enum Piece {
         text: String,
         images: Vec<UserImage>,
         time: Option<f64>,
+        entry_id: Option<String>,
     },
     Text {
         blocks: Vec<markdown::Block>,
@@ -504,11 +508,13 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
                 text,
                 images,
                 timestamp: ts,
+                entry_id,
             } => {
                 pieces.push(Piece::User {
                     text: text.clone(),
                     images: images.clone(),
                     time: timestamp(*ts),
+                    entry_id: entry_id.clone(),
                 });
                 ends.push(timestamp(*ts));
             }
@@ -834,7 +840,17 @@ fn group_row(items: Vec<WorkItem>, latest: bool) -> Row {
 
 fn push_piece(rows: &mut Vec<Row>, piece: Piece) {
     match piece {
-        Piece::User { text, images, time } => rows.push(Row::User { text, images, time }),
+        Piece::User {
+            text,
+            images,
+            time,
+            entry_id,
+        } => rows.push(Row::User {
+            text,
+            images,
+            time,
+            entry_id,
+        }),
         Piece::Text { blocks, live, time } => rows.push(Row::Assistant { blocks, live, time }),
         Piece::Row(r) => rows.push(r),
         Piece::Work(_) => {}
@@ -1010,6 +1026,7 @@ mod tests {
             text: t.into(),
             images: vec![],
             timestamp: ts,
+            entry_id: None,
         }
     }
 
@@ -1477,6 +1494,7 @@ mod tests {
             messages: vec![Message::User {
                 text: String::new(),
                 images: vec![image.clone()],
+                entry_id: None,
                 timestamp: 1.0,
             }],
             ..Default::default()
@@ -1493,6 +1511,7 @@ mod tests {
                 text: "q".into(),
                 images: vec![],
                 time: None,
+                entry_id: None,
             },
             Row::Note { text: "n".into() },
             Row::Assistant {

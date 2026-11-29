@@ -57,6 +57,10 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<UserImage>,
         timestamp: f64,
+        /// The pi entry id, for a user message on the active branch that came from the session
+        /// entries. A message from a live event has none. A fork needs this id (WI-064).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_id: Option<String>,
     },
     Assistant {
         blocks: Vec<Block>,
@@ -119,6 +123,7 @@ impl Message {
                 text: content_text(content),
                 images: content_images(content),
                 timestamp: *timestamp,
+                entry_id: None,
             },
             PiMessage::Assistant {
                 content,
@@ -250,6 +255,32 @@ impl Message {
     }
 }
 
+/// The ids of the entries on the active branch: the last entry and its chain of `parentId`.
+/// Pi appends each new entry to the active leaf, so the last entry is the leaf. The result is
+/// empty when the entries have no ids.
+fn active_branch(entries: &[Value]) -> std::collections::HashSet<String> {
+    let parents: std::collections::HashMap<&str, Option<&str>> = entries
+        .iter()
+        .filter_map(|e| {
+            let id = e.get("id").and_then(Value::as_str)?;
+            Some((id, e.get("parentId").and_then(Value::as_str)))
+        })
+        .collect();
+    let mut active = std::collections::HashSet::new();
+    let mut at = entries
+        .iter()
+        .rev()
+        .find_map(|e| e.get("id").and_then(Value::as_str));
+    while let Some(id) = at {
+        // A cycle cannot happen in a pi file, but a bad file must not loop for ever.
+        if !active.insert(id.to_owned()) {
+            break;
+        }
+        at = parents.get(id).copied().flatten();
+    }
+    active
+}
+
 /// Text of a pi `content` value: a string, or an array of blocks.
 pub(crate) fn content_text(content: &Value) -> String {
     match content {
@@ -373,30 +404,77 @@ pub struct SessionView {
 
 pub use perry_protocol::QueuedPrompts;
 
+/// The entries of a side chat after its fork point: drop all entries up to and with the entry
+/// that has the id `fork_entry_id`. When `fork_entry_id` is `None`, or no entry has this id,
+/// all entries stay (the history is never cut by a guess).
+pub fn entries_after_fork(entries: Vec<Value>, fork_entry_id: Option<&str>) -> Vec<Value> {
+    let Some(fork) = fork_entry_id else {
+        return entries;
+    };
+    match entries
+        .iter()
+        .position(|e| e.get("id").and_then(Value::as_str) == Some(fork))
+    {
+        Some(at) => entries.into_iter().skip(at + 1).collect(),
+        None => entries,
+    }
+}
+
 impl SessionView {
     /// Build a view from raw pi session entries. An entry has `"type": "message"` and a
     /// `message` field. A bare message with a `role` is also accepted. Other entries are skipped.
     pub fn from_entries(entries: &[Value]) -> Self {
         let mut view = Self::default();
+        let active = active_branch(entries);
         for entry in entries {
-            if let Some(message) = message_from_entry(entry) {
-                view.messages.push(message);
-                continue;
-            }
-            let raw = match entry.get("type").and_then(Value::as_str) {
-                Some("message") => entry.get("message"),
-                _ if entry.get("role").is_some() => Some(entry),
-                _ => None,
-            };
-            if let Some(message) = raw
-                .and_then(|m| serde_json::from_value::<PiMessage>(m.clone()).ok())
-                .and_then(|m| Message::from_pi(&m))
+            let message = message_from_entry(entry).or_else(|| {
+                let raw = match entry.get("type").and_then(Value::as_str) {
+                    Some("message") => entry.get("message"),
+                    _ if entry.get("role").is_some() => Some(entry),
+                    _ => None,
+                };
+                raw.and_then(|m| serde_json::from_value::<PiMessage>(m.clone()).ok())
+                    .and_then(|m| Message::from_pi(&m))
+            });
+            // Entries are the durable history. Keep every message.
+            let Some(mut message) = message else { continue };
+            if let Message::User { entry_id, .. } = &mut message
+                && let Some(id) = entry.get("id").and_then(Value::as_str)
+                && active.contains(id)
             {
-                // Entries are the durable history. Keep every message.
-                view.messages.push(message);
+                *entry_id = Some(id.to_owned());
             }
+            view.messages.push(message);
         }
         view
+    }
+
+    /// Give the user messages that came from live events the entry ids of `fresh` (a view made
+    /// from the entries of the server). The n-th user message is matched with the n-th user
+    /// message of `fresh`, and only when their texts are the same. Returns true when an id was
+    /// set. The fork of a message needs the id (WI-064).
+    pub fn adopt_entry_ids(&mut self, fresh: &SessionView) -> bool {
+        let ids = fresh.messages.iter().filter_map(|m| match m {
+            Message::User { text, entry_id, .. } => Some((text, entry_id)),
+            _ => None,
+        });
+        let mut changed = false;
+        let mine = self.messages.iter_mut().filter_map(|m| match m {
+            Message::User { text, entry_id, .. } => Some((text, entry_id)),
+            _ => None,
+        });
+        for ((text, entry_id), (fresh_text, fresh_id)) in mine.zip(ids) {
+            if text != fresh_text {
+                // The histories differ from here (an entry that is not yet stored, or a branch
+                // jump). Do not guess.
+                break;
+            }
+            if entry_id.is_none() && fresh_id.is_some() {
+                *entry_id = fresh_id.clone();
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Build a view from the values that [`SessionView::to_cache_entries`] made.
@@ -495,6 +573,20 @@ impl SessionView {
                 self.push_unique(message);
             }
             return;
+        }
+        // These events list messages. A message with a role that `pi-codes` does not know (for
+        // example `custom`) makes the typed parse fail. The turn state must not depend on it.
+        match raw.get("type").and_then(Value::as_str) {
+            Some("agent_start") => {
+                self.running = true;
+                return;
+            }
+            Some("agent_end") => {
+                self.running = false;
+                self.streaming = None;
+                return;
+            }
+            _ => {}
         }
         let event = match PiEvent::from_value(raw.clone()) {
             Ok(event) => event,
@@ -866,6 +958,83 @@ mod tests {
     }
 
     #[test]
+    fn user_messages_on_the_active_branch_keep_their_entry_id() {
+        let user = |id: &str, parent: Option<&str>, text: &str| {
+            json!({"type": "message", "id": id, "parentId": parent,
+                   "message": {"role": "user", "content": text, "timestamp": 1.0}})
+        };
+        let assistant = |id: &str, parent: &str| {
+            json!({"type": "message", "id": id, "parentId": parent,
+                   "message": {"role": "assistant", "content": [], "model": "m",
+                               "stopReason": "stop", "timestamp": 2.0}})
+        };
+        // u1 - a1 - u2 - a2 is the old branch. A jump back to a1 made u3 (the active leaf).
+        let entries = vec![
+            user("u1", None, "one"),
+            assistant("a1", "u1"),
+            user("u2", Some("a1"), "old"),
+            assistant("a2", "u2"),
+            user("u3", Some("a1"), "new"),
+        ];
+        let ids: Vec<Option<String>> = SessionView::from_entries(&entries)
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::User { entry_id, .. } => Some(entry_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, [Some("u1".to_owned()), None, Some("u3".to_owned())]);
+        // Entries without ids give no entry id. A live message has none.
+        let bare =
+            SessionView::from_entries(&[json!({"role": "user", "content": "x", "timestamp": 1.0})]);
+        assert!(matches!(
+            &bare.messages[0],
+            Message::User { entry_id: None, .. }
+        ));
+        // The cache keeps the id.
+        let view = SessionView::from_entries(&entries);
+        let back = SessionView::from_cache_entries(&view.to_cache_entries());
+        assert_eq!(back.messages, view.messages);
+    }
+
+    #[test]
+    fn live_user_messages_adopt_the_entry_ids_of_the_server() {
+        let live = |text: &str| Message::User {
+            text: text.into(),
+            timestamp: 1.0,
+            entry_id: None,
+        };
+        let entry = |id: &str, parent: Option<&str>, text: &str| {
+            json!({"type": "message", "id": id, "parentId": parent,
+                   "message": {"role": "user", "content": text, "timestamp": 1.0}})
+        };
+        let fresh =
+            SessionView::from_entries(&[entry("e1", None, "one"), entry("e2", Some("e1"), "two")]);
+        let mut view = SessionView {
+            messages: vec![live("one"), live("two"), live("three")],
+            ..Default::default()
+        };
+        assert!(view.adopt_entry_ids(&fresh));
+        let ids: Vec<Option<&str>> = view
+            .messages
+            .iter()
+            .map(|m| match m {
+                Message::User { entry_id, .. } => entry_id.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, [Some("e1"), Some("e2"), None]);
+        // A second call changes nothing. A text that differs stops the match.
+        assert!(!view.adopt_entry_ids(&fresh));
+        let mut other = SessionView {
+            messages: vec![live("zero"), live("two")],
+            ..Default::default()
+        };
+        assert!(!other.adopt_entry_ids(&fresh));
+    }
+
+    #[test]
     fn entries_and_cache_round_trip() {
         let entries = vec![
             json!({"type": "session", "id": "x"}),
@@ -876,5 +1045,33 @@ mod tests {
         assert_eq!(v.messages.len(), 2);
         let cached = SessionView::from_cache_entries(&v.to_cache_entries());
         assert_eq!(cached.messages, v.messages);
+    }
+
+    #[test]
+    fn agent_end_with_a_custom_message_ends_the_turn() {
+        let mut v = SessionView::default();
+        v.apply_event(1, &json!({"type": "agent_start"}));
+        assert!(v.running);
+        let custom = json!({"role": "custom", "customType": "perry-side-chat-context",
+            "content": "x", "display": true, "timestamp": 1});
+        v.apply_event(2, &json!({"type": "agent_end", "messages": [custom]}));
+        assert!(!v.running);
+        assert!(v.unknown_events.is_empty());
+    }
+
+    #[test]
+    fn the_entries_of_a_side_chat_start_after_the_fork_point() {
+        let e = |id: &str| json!({"id": id, "type": "message"});
+        let all = vec![e("a"), e("b"), e("c"), e("d")];
+        let ids = |v: Vec<Value>| -> Vec<String> {
+            v.iter()
+                .map(|x| x["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(ids(entries_after_fork(all.clone(), Some("b"))), ["c", "d"]);
+        assert_eq!(ids(entries_after_fork(all.clone(), Some("d"))).len(), 0);
+        // No fork point, or an unknown one: nothing is cut.
+        assert_eq!(entries_after_fork(all.clone(), None).len(), 4);
+        assert_eq!(entries_after_fork(all, Some("zz")).len(), 4);
     }
 }
