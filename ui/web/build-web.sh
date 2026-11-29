@@ -27,7 +27,7 @@ if [ -z "$bindgen_version" ]; then
 fi
 
 if [ "$("$tools/bin/wasm-bindgen" --version 2>/dev/null || true)" != "wasm-bindgen $bindgen_version" ]; then
-  cargo install wasm-bindgen-cli --version "$bindgen_version" --locked --root "$tools"
+  cargo install wasm-bindgen-cli --version "$bindgen_version" --locked --force --root "$tools"
 fi
 if [ "$profile" = release ] && [ "${WASM_OPT:-1}" = 1 ] && [ ! -x "$tools/bin/wasm-opt" ]; then
   cargo install wasm-opt --version "$WASM_OPT_VERSION" --locked --root "$tools"

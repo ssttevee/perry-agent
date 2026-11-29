@@ -63,7 +63,15 @@ What I did not do:
 - I did not build the Docker image (a cold build needs the Zed fetch and about 5 minutes of compile time for the web stage). The stage uses the same script that I ran on the host.
 - No test of a real phone or the virtual keyboard.
 
+Review (codex/gpt-6.1-terra, high):
+
+- Fixed: `build-web.sh` now uses `cargo install --force` for `wasm-bindgen-cli`, so a version change replaces the old tool.
+- Not a bug in this part: `deploy/setup.sh` writes `[web] dir`, and the server config on this branch has no `web` field yet. The server part adds it. Merge both parts together.
+- Open (server side): if the browser blocks the session cookie, the server redirects `/` to the login again before the app loads, so the app guard cannot stop that loop. The server login flow needs its own guard.
+
 ## Follow-ups
+
+- Server: stop a redirect loop when the browser does not keep the session cookie.
 
 - Run the acceptance checks with the real server: sign-in with the cookie, a streamed reply, settings, at desktop width and at 412 px.
 - The tree arrows `▸` and `▾` show as a missing-glyph box on the web, because the bundled fonts do not have them (the browser fallback only covers CJK and emoji). Use text or a drawn shape instead.
