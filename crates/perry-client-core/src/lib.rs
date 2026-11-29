@@ -31,6 +31,7 @@ pub mod error;
 pub mod http;
 pub mod ids;
 pub mod mailbox;
+mod pi_settings;
 pub mod session;
 pub mod settings;
 pub mod store;

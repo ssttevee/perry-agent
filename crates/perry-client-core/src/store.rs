@@ -190,6 +190,8 @@ pub(crate) struct Inner {
     project_tickets: Mutex<HashMap<(ServerId, WorkspaceId), (u64, u64)>>,
     /// The model lists of the workspaces, and a counter that grows at each invalidation.
     models: Mutex<ModelCache>,
+    /// The pi settings schema and values (see `pi_settings.rs`).
+    pub(crate) pi_settings: Mutex<crate::pi_settings::PiSettingsCache>,
     subscribers: Mutex<Vec<UnboundedSender<Change>>>,
     /// The watched terminals (see `terminal.rs`).
     terminals: Mutex<HashMap<crate::ids::TerminalKey, crate::terminal::TerminalState>>,
@@ -636,7 +638,7 @@ impl Inner {
 /// On native, create the store inside a tokio runtime.
 #[derive(Clone)]
 pub struct ClientStore {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 impl ClientStore {
@@ -656,6 +658,7 @@ impl ClientStore {
             servers: Mutex::new(BTreeMap::new()),
             project_tickets: Mutex::new(HashMap::new()),
             models: Mutex::new(ModelCache::default()),
+            pi_settings: Mutex::new(Default::default()),
             subscribers: Mutex::new(Vec::new()),
             terminals: Mutex::new(HashMap::new()),
         });
@@ -1649,6 +1652,7 @@ impl ClientStore {
         let api = self.inner.require_api(server)?;
         let result = api.put_config_file(target, path, content, when).await;
         self.invalidate_models(server);
+        self.invalidate_pi_settings(server);
         result
     }
 
@@ -1661,6 +1665,7 @@ impl ClientStore {
         let api = self.inner.require_api(server)?;
         let result = api.delete_config_file(target, path).await;
         self.invalidate_models(server);
+        self.invalidate_pi_settings(server);
         result
     }
 
