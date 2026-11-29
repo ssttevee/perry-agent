@@ -190,6 +190,11 @@ impl Fake {
             .route("/api/v1/sessions/{s}/delegates", get(delegates))
             .route("/api/v1/sessions/{s}/children", get(children))
             .route("/api/v1/sessions/{s}/side-chats", post(create_side_chat))
+            .route("/api/v1/sessions/{s}/merge-back", post(merge_back))
+            .route(
+                "/api/v1/sessions/{s}/pending-merge",
+                axum::routing::delete(cancel_merge),
+            )
             .route("/api/v1/projects/{p}/sessions", post(create_session))
             .route(
                 "/api/v1/projects/{p}/initial-commit",
@@ -560,6 +565,41 @@ async fn create_side_chat(
     st.side_chats.push((s, req));
     st.sessions.push(session.clone());
     (StatusCode::CREATED, axum::Json(session)).into_response()
+}
+
+/// The side chat merges back: its parent gets a `pending_merge` and a higher rev.
+async fn merge_back(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let Some(parent_id) = st
+        .sessions
+        .iter()
+        .find(|x| x["id"] == s.as_str())
+        .map(|x| x["parent_session_id"].clone())
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(parent) = st.sessions.iter_mut().find(|x| x["id"] == parent_id) else {
+        return StatusCode::CONFLICT.into_response();
+    };
+    parent["pending_merge"] =
+        json!({"side_chat_id": s, "title": "Side chat 1", "created_at": "2026-06-01T00:00:00Z"});
+    parent["rev"] = json!(parent["rev"].as_u64().unwrap_or(0) + 1);
+    axum::Json(parent.clone()).into_response()
+}
+
+async fn cancel_merge(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let Some(parent) = st.sessions.iter_mut().find(|x| x["id"] == s.as_str()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if parent["pending_merge"].is_null() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    parent.as_object_mut().unwrap().remove("pending_merge");
+    parent["rev"] = json!(parent["rev"].as_u64().unwrap_or(0) + 1);
+    axum::Json(parent.clone()).into_response()
 }
 
 async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Response {

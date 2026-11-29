@@ -703,8 +703,16 @@ impl Core {
             ServerToRunner::Rpc {
                 id,
                 session_id,
-                command,
+                mut command,
             } => {
+                // A prompt can carry a merge back (WI-066). Keep it for the extension. Pi
+                // never gets the key.
+                let merge = crate::merge::take_context(&mut command)
+                    .filter(|_| command.get("type").and_then(Value::as_str) == Some("prompt"));
+                let merge_id = merge.as_ref().map(|m| m.merge_id.clone());
+                if let Some(context) = merge {
+                    self.state.delegates.set_merge(session_id, context);
+                }
                 // Read the position of the event stream before the command runs. Events
                 // after it can be in the response, but no event is missed.
                 // For `get_entries` the mark also has the pi queue at that position.
@@ -715,20 +723,27 @@ impl Core {
                     .supervisor
                     .watermark_with_queue(&session_id.to_string())
                     .ok();
-                let r =
-                    self.rpc(session_id, command)
-                        .await
-                        .map(|response| RunnerToServer::RpcResult {
-                            id,
-                            session_id,
-                            response,
-                            epoch: mark.as_ref().map(|(e, _, _)| e.clone()),
-                            last_seq: mark.as_ref().map(|(_, s, _)| *s),
-                            queue: mark
-                                .as_ref()
-                                .filter(|_| wants_queue)
-                                .map(|(_, _, q)| q.clone()),
-                        });
+                let sent = self.rpc(session_id, command).await;
+                if let Some(merge_id) = &merge_id {
+                    // Pi did not take the prompt: the context does not belong to a run.
+                    let taken = sent
+                        .as_ref()
+                        .is_ok_and(|r| r.get("success").and_then(Value::as_bool) != Some(false));
+                    if !taken {
+                        self.state.delegates.clear_merge(session_id, merge_id);
+                    }
+                }
+                let r = sent.map(|response| RunnerToServer::RpcResult {
+                    id,
+                    session_id,
+                    response,
+                    epoch: mark.as_ref().map(|(e, _, _)| e.clone()),
+                    last_seq: mark.as_ref().map(|(_, s, _)| *s),
+                    queue: mark
+                        .as_ref()
+                        .filter(|_| wants_queue)
+                        .map(|(_, _, q)| q.clone()),
+                });
                 self.reply(id, r).await;
             }
             ServerToRunner::UiResponse {

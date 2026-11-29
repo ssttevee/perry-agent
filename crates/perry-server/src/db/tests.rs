@@ -118,7 +118,7 @@ async fn migrations_0003_and_0004_keep_existing_data() {
             .fetch_all(db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
         .fetch_one(db.pool())
         .await
@@ -1827,7 +1827,7 @@ async fn migration_0008_applies_after_0009() {
     assert!(all.iter().any(|m| m.version == 8));
     old.migrations = std::borrow::Cow::Owned(
         all.into_iter()
-            .filter(|m| m.version != 8 && m.version != 10)
+            .filter(|m| m.version != 8 && m.version != 10 && m.version != 11)
             .collect(),
     );
     old.run(db.pool()).await.unwrap();
@@ -1869,7 +1869,7 @@ async fn migration_0008_applies_after_0009() {
             .fetch_all(db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     let counts: Vec<(String, i64)> =
         sqlx::query_as("SELECT id, child_count FROM sessions ORDER BY id")
             .fetch_all(db.pool())
@@ -2095,4 +2095,116 @@ async fn migration_0010_adds_the_fork_point_and_keeps_the_rows() {
     assert!(kept.fork_entry_id.is_some(), "None keeps the value");
     let cleared = db.update_session("c1", set(Some(None))).await.unwrap();
     assert_eq!(cleared.fork_entry_id, None);
+}
+
+/// Migration 0011 adds `session_merges`. The rows from before stay. A parent has one pending
+/// merge. A same side chat replaces it, another one conflicts, a cancel and a mark work, and a
+/// delete of a session removes its merges.
+#[tokio::test]
+async fn migration_0011_adds_session_merges_and_the_merge_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("perry.db"), key()).await.unwrap();
+    let mut old = sqlx::migrate!("./migrations");
+    let all = old.migrations.to_vec();
+    old.migrations = std::borrow::Cow::Owned(all.into_iter().filter(|m| m.version < 11).collect());
+    old.run(db.pool()).await.unwrap();
+    for sql in [
+        "INSERT INTO users (id, oidc_issuer, oidc_sub, created_at, last_seen_at) VALUES ('u', 'i', 's', 't', 't')",
+        "INSERT INTO workspaces (id, slug, name, owner_id, created_at) VALUES ('w', 'w', 'W', 'u', 't')",
+        "INSERT INTO projects (id, workspace_id, slug, name, path, created_at) VALUES ('p', 'w', 'p', 'P', '/p', 't')",
+        "INSERT INTO sessions (id, workspace_id, project_id, cwd, created_by, created_at, last_activity_at) VALUES ('s1', 'w', 'p', '/p', 'u', 't', 't')",
+        "INSERT INTO sessions (id, workspace_id, project_id, cwd, created_by, created_at, last_activity_at, trigger, parent_session_id)
+         VALUES ('c1', 'w', 'p', '/p', 'u', 't', 't', 'side_chat', 's1')",
+        "INSERT INTO sessions (id, workspace_id, project_id, cwd, created_by, created_at, last_activity_at, trigger, parent_session_id)
+         VALUES ('c2', 'w', 'p', '/p', 'u', 't', 't', 'side_chat', 's1')",
+    ] {
+        sqlx::query(sql).execute(db.pool()).await.unwrap();
+    }
+    db.migrate().await.unwrap();
+    db.migrate().await.unwrap();
+    assert!(db.pending_merge("s1").await.unwrap().is_none());
+
+    let new = |side: &str, text: &str| NewMerge {
+        parent_session_id: "s1".into(),
+        side_chat_id: side.into(),
+        text: text.into(),
+        created_by: "u".into(),
+    };
+    let rev = |db: Db| async move { db.get_session("s1").await.unwrap().unwrap().rev };
+    let rev0 = rev(db.clone()).await;
+    let first = db.put_pending_merge(new("c1", "one")).await.unwrap();
+    assert_eq!(
+        rev(db.clone()).await,
+        rev0 + 1,
+        "a merge raises the rev of the parent"
+    );
+    // The same side chat replaces. Another one conflicts.
+    let second = db.put_pending_merge(new("c1", "two")).await.unwrap();
+    assert_ne!(first.id, second.id);
+    assert!(db.get_merge(&first.id).await.unwrap().is_none());
+    assert_eq!(db.pending_merge("s1").await.unwrap().unwrap().text, "two");
+    assert!(matches!(
+        db.put_pending_merge(new("c2", "x")).await,
+        Err(DbError::Conflict(_))
+    ));
+    // The unique index also stops a direct second insert.
+    let direct = sqlx::query(
+        "INSERT INTO session_merges (id, parent_session_id, side_chat_id, text, created_by, created_at)
+         VALUES ('x', 's1', 'c2', 't', 'u', 't')",
+    )
+    .execute(db.pool())
+    .await;
+    assert!(direct.is_err());
+
+    // A mark needs the right parent and works once.
+    assert!(
+        db.mark_merge_delivered(&second.id, "c1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let done = db
+        .mark_merge_delivered(&second.id, "s1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(done.delivered_at.is_some());
+    assert!(
+        db.mark_merge_delivered(&second.id, "s1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(db.pending_merge("s1").await.unwrap().is_none());
+    // After a delivery the next merge is a new pending row. The delivered row stays.
+    let third = db.put_pending_merge(new("c2", "three")).await.unwrap();
+    assert!(db.get_merge(&second.id).await.unwrap().is_some());
+
+    // A cancel removes the pending row only.
+    assert!(db.cancel_pending_merge("s1").await.unwrap());
+    assert!(!db.cancel_pending_merge("s1").await.unwrap());
+    assert!(db.get_merge(&third.id).await.unwrap().is_none());
+    // `cancel_pending_merges_of` finds a merge by the parent and by the side chat.
+    db.put_pending_merge(new("c1", "four")).await.unwrap();
+    assert_eq!(
+        db.cancel_pending_merges_of("c1").await.unwrap(),
+        vec!["s1".to_owned()]
+    );
+    db.put_pending_merge(new("c1", "five")).await.unwrap();
+    assert_eq!(
+        db.cancel_pending_merges_of("s1").await.unwrap(),
+        vec!["s1".to_owned()]
+    );
+    assert!(db.cancel_pending_merges_of("s1").await.unwrap().is_empty());
+
+    // A delete of the side chat removes its merges (a cascade).
+    db.put_pending_merge(new("c1", "six")).await.unwrap();
+    db.delete_session("c1").await.unwrap();
+    assert!(db.pending_merge("s1").await.unwrap().is_none());
+    let left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM session_merges WHERE side_chat_id = 'c1'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(left, 0);
 }

@@ -28,6 +28,7 @@ mod files;
 mod hub;
 pub(crate) mod mapping;
 mod marks;
+pub(crate) mod merge_back;
 mod meta;
 mod models;
 mod pi_parity;
@@ -151,6 +152,11 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{s}/delegates", get(delegates::list))
         .route("/sessions/{s}/children", get(children::list))
         .route("/sessions/{s}/side-chats", post(children::create_side_chat))
+        .route("/sessions/{s}/merge-back", post(merge_back::merge_back))
+        .route(
+            "/sessions/{s}/pending-merge",
+            axum::routing::delete(merge_back::cancel),
+        )
         .route("/sessions/{s}/prompts", get(prompts::list))
         .route("/sessions/{s}/entries", get(sessions::entries))
         .route("/sessions/{s}/prompt", post(sessions::prompt))

@@ -295,6 +295,8 @@ struct Inner {
     unknown: Mutex<HashMap<String, (OwnedSemaphorePermit, Instant)>>,
     /// The parents of the side chats (WI-063).
     side_chats: crate::side_chat::SideChats,
+    /// The pending merge back of each session (WI-066).
+    merges: crate::merge::MergeSlots,
 }
 
 /// The delegate service of the runner.
@@ -336,6 +338,7 @@ impl Delegates {
                 slots: Mutex::default(),
                 unknown: Mutex::default(),
                 side_chats: Default::default(),
+                merges: Default::default(),
             }),
         }
     }
@@ -421,10 +424,21 @@ impl Delegates {
     pub fn forget_session(&self, id: SessionId) {
         self.drop_token(id);
         self.inner.side_chats.forget(id);
+        self.inner.merges.forget(id);
         let mut entries = self.inner.entries.lock().expect("entries lock");
         if entries.get(&id).is_some_and(|e| e.parent.is_none()) {
             entries.remove(&id);
         }
+    }
+
+    /// Keep the merge back context of a session until its prompt ends (WI-066).
+    pub fn set_merge(&self, id: SessionId, context: perry_protocol::runner::MergeBackContext) {
+        self.inner.merges.set(id, context);
+    }
+
+    /// The prompt that carried the merge failed. Drop the context of this merge.
+    pub fn clear_merge(&self, id: SessionId, merge_id: &str) {
+        self.inner.merges.clear_if(id, merge_id);
     }
 
     /// Set the fork point of a side chat after the runner has read it from the forked file.
@@ -477,6 +491,9 @@ impl Delegates {
 
     /// Look at one event of a session. It runs under the lock of the session. It must not block.
     fn observe(&self, key: &str, event: &Value) {
+        if let Ok(id) = key.parse::<SessionId>() {
+            self.inner.merges.observe(id, event);
+        }
         let kind = event
             .get("type")
             .and_then(Value::as_str)
@@ -591,6 +608,14 @@ impl Delegates {
             }
             (Method::GET, ["delegates", id, "result"]) => self.result(caller, parse_id(id)?).await,
             (Method::POST, ["delegates", id, "abort"]) => self.abort(caller, parse_id(id)?).await,
+            (Method::GET, ["context", "pending"]) => Ok(json_response(
+                StatusCode::OK,
+                &match self.inner.merges.get(caller.session_id) {
+                    Some(m) => json!({"merge": {"merge_id": m.merge_id,
+                        "side_chat_id": m.side_chat_id.to_string(), "text": m.text}}),
+                    None => json!({"merge": null}),
+                },
+            )),
             (Method::GET, ["side-chat", "context"]) => self.side_chat_context(caller).await,
             (Method::GET, ["side-chat", "parent", "entries"]) => {
                 self.side_chat_entries(caller, query.as_deref()).await

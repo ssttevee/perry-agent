@@ -235,6 +235,20 @@ pub struct Session {
     /// chat forked. `None` for other sessions, and for a side chat of an empty parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_entry_id: Option<String>,
+    /// The context that a side chat merged back into this session (WI-066). The next prompt
+    /// of this session carries it. `None` when nothing is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_merge: Option<PendingMerge>,
+}
+
+/// The text of a side chat that waits for the next prompt of its parent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingMerge {
+    pub side_chat_id: SessionId,
+    /// The title of the side chat now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub created_at: Timestamp,
 }
 
 /// The settle and seen state of one session for one user.

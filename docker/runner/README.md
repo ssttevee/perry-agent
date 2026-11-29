@@ -64,11 +64,12 @@ Arguments after the image name go to `dockerd`.
 
 ## Delegates
 
-The image holds the Perry pi extension at `/opt/perry/pi/perry/` (`index.ts`, `delegate.ts` and `side-chat.ts`; TypeScript, loaded by pi without a build step). The runner starts each pi process with `--extension /opt/perry/pi/perry/index.ts`.
+The image holds the Perry pi extension at `/opt/perry/pi/perry/` (`index.ts`, `delegate.ts`, `side-chat.ts` and `merge.ts`; TypeScript, loaded by pi without a build step). The runner starts each pi process with `--extension /opt/perry/pi/perry/index.ts`.
 
 - The runner listens on a loopback port (random, `127.0.0.1` only) for the extension. It makes a token for each pi process and gives it to pi in `PERRY_DELEGATE_TOKEN`, with `PERRY_SESSION_ID`, `PERRY_DELEGATE_URL` and `PERRY_DELEGATE_DEPTH`.
 - The extension registers the tool `delegate` only when `PERRY_DELEGATE_DEPTH` is `0`. A delegate session has depth `1`.
 - A side chat also gets `PERRY_SESSION_KIND=side_chat` and `PERRY_PARENT_SESSION_ID`. Then the extension adds a `before_agent_start` hook (the context of the main session as the custom message `perry-side-chat-context`) and the tool `read_main_session`. Both use the loopback routes `/side-chat/context` and `/side-chat/parent/entries`.
+- A main session (depth `0`, not a side chat) gets the part `merge.ts`: a `before_agent_start` hook that asks `GET /context/pending` and returns the pending merge back of a side chat as the custom message `perry-merge-back` (`details.merge_id`). It sends one message for each merge id and forgets the id at `agent_settled`.
 - To test the extension without pi: `node --test docker/runner/pi/perry/*.test.mjs` (Node 22.18 or newer).
 
 ## Entrypoint
