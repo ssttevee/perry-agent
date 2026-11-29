@@ -457,15 +457,22 @@ pub fn move_highlight(current: Option<usize>, len: usize, down: bool) -> Option<
     })
 }
 
-/// The session to open after the user settles the open one: the next row of the Active group,
-/// or else the one before it. `None` when there is no other row, or when the session is not in
-/// the Active group.
-pub fn next_after_settle(active: &[MailboxRow], settled: SessionKey) -> Option<SessionKey> {
-    let at = active.iter().position(|r| r.key == settled)?;
-    active
-        .get(at + 1)
-        .or_else(|| at.checked_sub(1).and_then(|i| active.get(i)))
-        .map(|r| r.key)
+/// The session to open after the user settles the open one. `order` is the Active list at the
+/// time of the click. `active_now` is the Active list after the write finished. The answer is
+/// the next session of `order` that is still in `active_now`, or else the nearest one before
+/// it. A session that left the list in the meantime (settled, archived or filtered out) is
+/// skipped. `None` when no row is left, or when `settled` was not in `order`.
+pub fn next_after_settle(
+    order: &[SessionKey],
+    settled: SessionKey,
+    active_now: &[SessionKey],
+) -> Option<SessionKey> {
+    let at = order.iter().position(|k| *k == settled)?;
+    order[at + 1..]
+        .iter()
+        .chain(order[..at].iter().rev())
+        .find(|k| **k != settled && active_now.contains(k))
+        .copied()
 }
 
 /// The rows that a shelf shows.
@@ -952,12 +959,39 @@ mod tests {
         ]);
         let mb = build_mailbox(&snap, key(1, 1), &[], at(NOW));
         // Rows: 1, 2, 3 (newest first).
-        assert_eq!(next_after_settle(&mb.active, skey(1, 1)), Some(skey(1, 2)));
-        assert_eq!(next_after_settle(&mb.active, skey(1, 2)), Some(skey(1, 3)));
+        let order: Vec<_> = mb.active.iter().map(|r| r.key).collect();
+        let rest = |gone: &[u64]| -> Vec<SessionKey> {
+            order
+                .iter()
+                .copied()
+                .filter(|k| !gone.iter().any(|n| *k == skey(1, *n)))
+                .collect()
+        };
+        assert_eq!(
+            next_after_settle(&order, skey(1, 1), &rest(&[1])),
+            Some(skey(1, 2))
+        );
+        assert_eq!(
+            next_after_settle(&order, skey(1, 2), &rest(&[2])),
+            Some(skey(1, 3))
+        );
         // The last row: the one before it.
-        assert_eq!(next_after_settle(&mb.active, skey(1, 3)), Some(skey(1, 2)));
-        assert_eq!(next_after_settle(&mb.active[..1], skey(1, 1)), None);
-        assert_eq!(next_after_settle(&mb.active, skey(1, 9)), None);
+        assert_eq!(
+            next_after_settle(&order, skey(1, 3), &rest(&[3])),
+            Some(skey(1, 2))
+        );
+        // The next row left the list while the write ran: skip it.
+        assert_eq!(
+            next_after_settle(&order, skey(1, 1), &rest(&[1, 2])),
+            Some(skey(1, 3))
+        );
+        assert_eq!(
+            next_after_settle(&order, skey(1, 3), &rest(&[3, 2])),
+            Some(skey(1, 1))
+        );
+        // No row is left, or the session was not in the list.
+        assert_eq!(next_after_settle(&order[..1], skey(1, 1), &[]), None);
+        assert_eq!(next_after_settle(&order, skey(1, 9), &order), None);
     }
 
     #[test]

@@ -260,15 +260,14 @@ impl PerryApp {
         self.show_dialog(dialog, window, cx);
     }
 
-    /// The settings target for the button and for `mod+,`: the workspace of the open session,
+    /// The settings target for the button and for `mod+,`: the workspace that the sidebar shows,
     /// else the first workspace, else the global config of the first server.
     fn default_settings_target(&self, cx: &gpui::App) -> Option<SettingsTarget> {
-        let snap = &self.model.read(cx).snapshot;
-        if let Some(key) = self.selected
-            && let Some(session) = snap.session(key)
-        {
-            return Some(SettingsTarget::Workspace(key.server, session.workspace_id));
+        // The workspace that the sidebar shows. It follows the open session.
+        if let Some(ws) = self.current_workspace() {
+            return Some(SettingsTarget::Workspace(ws.server, ws.workspace));
         }
+        let snap = &self.model.read(cx).snapshot;
         snap.servers.iter().find_map(|s| {
             s.workspaces
                 .first()

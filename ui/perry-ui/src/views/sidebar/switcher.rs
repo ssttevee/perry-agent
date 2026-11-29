@@ -134,6 +134,33 @@ impl PerryApp {
                             .text_color(t.secondary)
                             .child(server.name.clone()),
                     )
+                    .when(!single, |d| {
+                        let confirming = self.sidebar.confirm_remove == Some(id);
+                        d.child(
+                            button(
+                                ("switcher-server-remove", si),
+                                if confirming {
+                                    "Confirm remove"
+                                } else {
+                                    "Remove"
+                                },
+                                Kind::Danger,
+                                cx,
+                            )
+                            .py(px(1.))
+                            .text_size(px(11.))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if this.sidebar.confirm_remove == Some(id) {
+                                        this.remove_server(id, cx);
+                                    } else {
+                                        this.sidebar.confirm_remove = Some(id);
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        )
+                    })
                     .when_some(action, |d, (text, sign_in)| {
                         d.child(
                             button(

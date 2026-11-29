@@ -539,3 +539,46 @@ async fn manage_servers_opens_the_settings_of_the_server(cx: &mut TestAppContext
     let view = env.app.read_with(cx, |app, cx| app.main_view(cx));
     assert!(matches!(view, Some(MainView::Settings { .. })));
 }
+
+#[gpui::test]
+async fn the_settings_button_opens_the_workspace_that_the_sidebar_shows(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 2);
+    draw(cx);
+    let target = ws_key(&env, 1);
+    env.app.update(cx, |app, cx| app.set_workspace(target, cx));
+    env.app
+        .update_in(cx, |app, window, cx| app.open_default_settings(window, cx));
+    draw(cx);
+    let view = env.app.read_with(cx, |app, cx| app.main_view(cx));
+    assert!(matches!(
+        view,
+        Some(MainView::Settings {
+            target: crate::views::settings::SettingsTarget::Workspace(s, w),
+            ..
+        }) if s == target.server && w == target.workspace
+    ));
+}
+
+#[gpui::test]
+async fn a_server_is_removed_after_the_second_click_and_the_workspace_falls_back(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 2);
+    draw(cx);
+    let (first, second) = (ws_key(&env, 0), ws_key(&env, 1));
+    env.app.update(cx, |app, cx| app.set_workspace(second, cx));
+    env.app.update(cx, |app, cx| {
+        app.sidebar.confirm_remove = Some(second.server);
+        app.remove_server(second.server, cx);
+    });
+    let st = env.store.clone();
+    wait_for(cx, "the removal", move |_| st.servers().len() == 1);
+    draw(cx);
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.current_workspace()),
+        Some(first)
+    );
+    assert_eq!(ids(&mailbox(&env, cx).active), ["10", "11", "12"]);
+}

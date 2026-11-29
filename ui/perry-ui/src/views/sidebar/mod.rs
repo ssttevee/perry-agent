@@ -36,7 +36,7 @@ use gpui::{
     AnyElement, Context, Entity, FocusHandle, IntoElement, ScrollHandle, Subscription, Task,
     Window, div, prelude::*, px,
 };
-use perry_client_core::{MailboxGroup, SessionKey, mailbox_state};
+use perry_client_core::{MailboxGroup, ServerId, SessionKey, mailbox_state};
 use perry_protocol::ProjectId;
 use perry_protocol::rest::PutSessionMarks;
 use std::cell::Cell;
@@ -83,6 +83,8 @@ pub(crate) struct SidebarState {
     fast_tick: Cell<bool>,
     /// The last "seen" write: the session and its `activity_rev`. It stops repeated writes.
     seen_requested: Option<(SessionKey, u64)>,
+    /// The server whose "Remove" button waits for the second click.
+    pub(super) confirm_remove: Option<ServerId>,
     _tick: Task<()>,
 }
 
@@ -105,16 +107,20 @@ impl SidebarState {
             cx.observe(&project_search, |_, _, cx| cx.notify()),
         ];
         // A clock that redraws the sidebar for the "Working" time and the relative times.
+        // The loop wakes every second. It redraws every second while a session runs (the
+        // last render sets `fast_tick`), and every 30 seconds otherwise. So a session that
+        // starts to run is seen within one second.
         let tick = cx.spawn(async move |this, cx| {
+            let mut seconds = 0u32;
             loop {
-                let fast = this
-                    .update(cx, |this, _| this.sidebar.fast_tick.get())
-                    .unwrap_or(false);
-                let wait = if fast { 1 } else { 30 };
-                cx.background_executor()
-                    .timer(Duration::from_secs(wait))
-                    .await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                seconds = seconds.wrapping_add(1);
+                let result = this.update(cx, |this, cx| {
+                    if this.sidebar.fast_tick.get() || seconds % 30 == 0 {
+                        cx.notify();
+                    }
+                });
+                if result.is_err() {
                     break;
                 }
             }
@@ -135,6 +141,7 @@ impl SidebarState {
             list_scroll: ScrollHandle::new(),
             fast_tick: Cell::new(false),
             seen_requested: None,
+            confirm_remove: None,
             _tick: tick,
         };
         (state, subs)
@@ -445,17 +452,20 @@ impl PerryApp {
         &mut self,
         key: SessionKey,
         settled: bool,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let next = if settled && self.selected == Some(key) {
-            next_after_settle(&self.current_mailbox(cx).active, key)
-        } else {
-            None
-        };
-        let was_open = self.selected == Some(key);
+        // The list at the time of the click. After the write, the next row is chosen from the
+        // rows that are still active.
+        let order: Vec<SessionKey> = self
+            .current_mailbox(cx)
+            .active
+            .iter()
+            .map(|r| r.key)
+            .collect();
+        let was_open = settled && self.selected == Some(key);
         let store = self.store(cx);
-        cx.spawn_in(_window, async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let request = PutSessionMarks {
                 settled: Some(settled),
                 seen: None,
@@ -464,16 +474,42 @@ impl PerryApp {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.model.update(cx, |m, cx| m.refresh(cx));
                 match result {
-                    Ok(_) if settled && was_open && this.selected == Some(key) => match next {
-                        Some(next) => this.open_session(next, window, cx),
-                        None => this.close_session_view(cx),
-                    },
+                    Ok(_) if was_open && this.selected == Some(key) => {
+                        let now: Vec<SessionKey> = this
+                            .current_mailbox(cx)
+                            .active
+                            .iter()
+                            .map(|r| r.key)
+                            .collect();
+                        match next_after_settle(&order, key, &now) {
+                            Some(next) => this.open_session(next, window, cx),
+                            None => this.close_session_view(cx),
+                        }
+                    }
                     Ok(_) => {}
                     Err(e) => this.show_error(format!("Cannot change the session: {e}"), cx),
                 }
             });
         })
         .detach();
+    }
+
+    /// Remove a server from the app. The switcher asks for a second click first.
+    pub(super) fn remove_server(&mut self, server: ServerId, cx: &mut Context<Self>) {
+        self.sidebar.confirm_remove = None;
+        let store = self.store(cx);
+        cx.spawn(async move |this, cx| {
+            let result = store.remove_server(server).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(e) = result {
+                    this.show_error(format!("Cannot remove the server: {e}"), cx);
+                }
+                this.model.update(cx, |m, cx| m.refresh(cx));
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Tell the server that the user has seen the result of the open session. It writes only
