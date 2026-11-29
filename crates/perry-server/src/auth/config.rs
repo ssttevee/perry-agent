@@ -15,6 +15,12 @@ pub struct AuthConfig {
     /// The OIDC issuer URL, for example `https://auth.example.com`. Needed in `oidc` mode.
     #[serde(default)]
     pub issuer: Option<String>,
+    /// The issuer value that Perry stores in the user key `(issuer, sub)`. Set it when the
+    /// same provider answers with another issuer URL (for example a second host name).
+    /// The server still checks the real issuer of each ID token against `issuer`. Then it
+    /// uses this value in the user key. The default is the issuer of the ID token.
+    #[serde(default)]
+    pub identity_issuer: Option<String>,
     /// The OIDC client ID. Needed in `oidc` mode.
     #[serde(default)]
     pub client_id: Option<String>,
@@ -82,6 +88,7 @@ impl Default for AuthConfig {
         Self {
             mode: AuthMode::default(),
             issuer: None,
+            identity_issuer: None,
             client_id: None,
             client_secret: None,
             client_secret_file: None,
@@ -105,6 +112,7 @@ impl fmt::Debug for AuthConfig {
         f.debug_struct("AuthConfig")
             .field("mode", &self.mode)
             .field("issuer", &self.issuer)
+            .field("identity_issuer", &self.identity_issuer)
             .field("client_id", &self.client_id)
             .field(
                 "client_secret",

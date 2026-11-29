@@ -69,6 +69,7 @@ pub(crate) struct OidcClient {
     userinfo_endpoint: Option<Url>,
     scopes: Vec<String>,
     admin_group: Option<String>,
+    identity_issuer: Option<String>,
 }
 
 impl OidcClient {
@@ -104,6 +105,7 @@ impl OidcClient {
             userinfo_endpoint,
             scopes: cfg.scopes.clone(),
             admin_group: cfg.admin_group.clone(),
+            identity_issuer: cfg.identity_issuer.clone(),
         })
     }
 
@@ -169,7 +171,12 @@ impl OidcClient {
             .and_then(|n| n.get(None))
             .map(|n| n.as_str().to_owned())
             .or_else(|| claims.preferred_username().map(|n| n.as_str().to_owned()));
-        let issuer = claims.issuer().as_str().to_owned();
+        // The verifier has checked the issuer of the token against the discovered issuer.
+        // `identity_issuer` only changes the value in the user key.
+        let issuer = self
+            .identity_issuer
+            .clone()
+            .unwrap_or_else(|| claims.issuer().as_str().to_owned());
 
         let is_admin = match &self.admin_group {
             None => false,
