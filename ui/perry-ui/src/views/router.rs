@@ -30,3 +30,14 @@ pub enum MainView {
         section: Option<Section>,
     },
 }
+
+impl MainView {
+    /// The server that the view needs, if it needs one.
+    pub fn server(&self) -> Option<ServerId> {
+        match self {
+            MainView::Session(key) => Some(key.server),
+            MainView::Draft(project) => project.map(|(server, _)| server),
+            MainView::Settings { target, .. } => Some(target.server()),
+        }
+    }
+}

@@ -662,5 +662,27 @@ async fn the_router_moves_between_views_and_guards_unsaved_text(cx: &mut TestApp
     draw(cx);
     assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
     assert!(matches!(main_view(cx), Some(MainView::Settings { .. })));
+
+    // A session move is guarded too (the new-session dialog uses `open_session`).
+    let other = perry_client_core::SessionKey::new(
+        env.server,
+        crate::model::testutil::id(77).parse().unwrap(),
+    );
+    env.app
+        .update_in(cx, |app, window, cx| app.open_session(other, window, cx));
+    draw(cx);
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_pending_nav()),
+        Some(MainView::Session(other))
+    );
+    assert!(matches!(main_view(cx), Some(MainView::Settings { .. })));
+
+    // The server goes away while the dialog is open: the waiting move is dropped.
+    rt.block_on(env.store.remove_server(env.server)).unwrap();
+    env.app
+        .read_with(cx, |app, _| app.test_model())
+        .update(cx, |m, cx| m.refresh(cx));
+    draw(cx);
+    assert_eq!(env.app.read_with(cx, |app, _| app.test_pending_nav()), None);
     env.store.shutdown();
 }

@@ -85,6 +85,16 @@ impl PerryApp {
                     {
                         this.draft = None;
                     }
+                    // A move that waits for the answer of the guard must not open a view of a
+                    // server that is gone.
+                    let snap = &this.model.read(cx).snapshot;
+                    if this
+                        .pending_nav
+                        .and_then(|v| v.server())
+                        .is_some_and(|s| snap.server(s).is_none())
+                    {
+                        this.pending_nav = None;
+                    }
                     this.close_settings_if_gone(cx);
                 }
                 cx.notify();
@@ -108,6 +118,16 @@ impl PerryApp {
             sidebar_open: false,
             _subscriptions: vec![sub],
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_model(&self) -> Entity<StoreModel> {
+        self.model.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_pending_nav(&self) -> Option<MainView> {
+        self.pending_nav
     }
 
     #[cfg(test)]
@@ -369,7 +389,8 @@ impl PerryApp {
             }
             DialogEvent::SessionCreated(key) => {
                 self.model.update(cx, |m, cx| m.refresh(cx));
-                self.select(*key, window, cx);
+                // The guard applies: the settings can have unsaved text.
+                self.open_session(*key, window, cx);
             }
         }
         cx.notify();
