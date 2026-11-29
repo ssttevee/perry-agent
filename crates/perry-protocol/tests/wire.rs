@@ -1666,6 +1666,8 @@ fn merge_back_wire_shapes() {
             text: "text".into(),
         },
         json!({"merge_id": "m1", "side_chat_id": SESSION, "text": "text"}),
+    );
+}
 
 #[test]
 fn pi_schemas_messages() {
