@@ -327,6 +327,26 @@ async fn session_cookie_is_secure_with_an_https_base_url() {
 }
 
 #[tokio::test]
+async fn identity_issuer_sets_the_user_key_issuer() {
+    let h = harness_with(BASE, |c| {
+        c.identity_issuer = Some("https://old-name.example".into())
+    })
+    .await;
+    let res = web_login(&h).await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    let old =
+        h.db.get_user_by_oidc("https://old-name.example", "alice")
+            .await
+            .unwrap();
+    assert!(old.is_some());
+    let real =
+        h.db.get_user_by_oidc(&h.issuer.issuer(), "alice")
+            .await
+            .unwrap();
+    assert!(real.is_none());
+}
+
+#[tokio::test]
 async fn only_the_hash_of_a_session_token_is_stored() {
     let h = harness().await;
     let res = web_login(&h).await;

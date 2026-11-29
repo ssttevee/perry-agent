@@ -50,6 +50,7 @@ issuer = "https://auth.example.com"
 client_id = "perry"
 client_secret_file = "/run/secrets/perry_oidc_secret"   # or client_secret = "..."
 admin_group = "perry-admins"        # optional
+# identity_issuer = "https://old.example"   # user key issuer, when the provider has two names (deploy/lan.sh)
 # scopes = ["profile", "email", "groups"]   # "openid" is always sent
 # cookie_name = "perry_session"
 # cookie_secure = true              # default: true when base_url is https
