@@ -887,15 +887,30 @@ impl ClientStore {
             .unwrap_or_default()
     }
 
-    /// All child sessions (delegates and side chats) that the client knows on one server (any
-    /// parent), in no set order.
+    /// All delegate sessions that the client knows on one server (any parent), in no set
+    /// order. Side chats are not in it (see `server_children`).
     /// [`Store::server_sessions`] has the top-level sessions.
     pub fn server_delegates(&self, server: ServerId) -> Vec<Session> {
+        self.server_child_sessions(server, Some(SessionTrigger::Delegate))
+    }
+
+    /// All child sessions (delegates and side chats) that the client knows on one server (any
+    /// parent), in no set order.
+    pub fn server_children(&self, server: ServerId) -> Vec<Session> {
+        self.server_child_sessions(server, None)
+    }
+
+    fn server_child_sessions(
+        &self,
+        server: ServerId,
+        trigger: Option<SessionTrigger>,
+    ) -> Vec<Session> {
         self.inner
             .with(server, |s| {
                 s.sessions
                     .iter()
                     .filter(|x| x.parent_session_id.is_some())
+                    .filter(|x| trigger.is_none_or(|t| x.trigger == t))
                     .cloned()
                     .collect()
             })
@@ -1029,16 +1044,20 @@ impl ClientStore {
     /// so [`Store::delegates`] shows them. They stay out of the top-level list.
     pub async fn load_delegates(&self, parent: SessionKey) -> Result<Vec<Session>> {
         let api = self.inner.require_api(parent.server)?;
+        // A child that an event added after this point stays, also when the answer lacks it.
+        let since = self.inner.sessions_clock(parent.server);
         let items = api.delegates(parent.id).await?;
         // The answer is the full list. A delegate that it does not have is gone.
         let removed = self
             .inner
             .with(parent.server, |s| {
                 let before = s.sessions.len();
+                let touched = s.touched.clone();
                 s.sessions.retain(|x| {
                     x.parent_session_id != Some(parent.id)
                         || x.trigger != SessionTrigger::Delegate
                         || items.iter().any(|i| i.id == x.id)
+                        || touched.get(&x.id).is_some_and(|t| *t > since)
                 });
                 s.sessions.len() != before
             })
@@ -1057,6 +1076,8 @@ impl ClientStore {
     /// [`Store::children`] shows them. They stay out of the top-level list.
     pub async fn load_children(&self, parent: SessionKey, archived: bool) -> Result<Vec<Session>> {
         let api = self.inner.require_api(parent.server)?;
+        // A child that an event added after this point stays, also when the answer lacks it.
+        let since = self.inner.sessions_clock(parent.server);
         let items = api.children(parent.id, Some(archived)).await?;
         // The answer is the full list of its kind. A child of that kind that it does not have
         // is gone (deleted, or it moved to the other list).
@@ -1064,10 +1085,12 @@ impl ClientStore {
             .inner
             .with(parent.server, |s| {
                 let before = s.sessions.len();
+                let touched = s.touched.clone();
                 s.sessions.retain(|x| {
                     x.parent_session_id != Some(parent.id)
                         || x.archived_at.is_some() != archived
                         || items.iter().any(|i| i.id == x.id)
+                        || touched.get(&x.id).is_some_and(|t| *t > since)
                 });
                 s.sessions.len() != before
             })

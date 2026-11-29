@@ -109,6 +109,8 @@ pub struct Shared {
     /// When set, `GET /workspaces/{ws}/sessions` takes its snapshot, then waits for this gate.
     /// The gate of the next session list, and the connection count that the list must pass.
     list_gate: Mutex<Option<(usize, Arc<tokio::sync::Notify>)>>,
+    /// The next `GET /sessions/{s}/children` reads its answer, then waits for this gate.
+    children_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     conns: AtomicUsize,
     total_conns: AtomicUsize,
 }
@@ -165,6 +167,7 @@ impl Fake {
             fail_entries: AtomicBool::new(false),
             create_gate: Mutex::new(None),
             list_gate: Mutex::new(None),
+            children_gate: Mutex::new(None),
             conns: AtomicUsize::new(0),
             total_conns: AtomicUsize::new(0),
         });
@@ -348,6 +351,14 @@ impl Fake {
 
     /// Make the next session list of a later WebSocket connection take its snapshot and then
     /// wait. Call `notify_one` on the gate to send the answer.
+    /// Make the next children list wait after it has read its answer. Call `notify_one` on
+    /// the result to let it go.
+    pub fn gate_next_children(&self) -> Arc<tokio::sync::Notify> {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *self.shared.children_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
     pub fn gate_next_list(&self) -> Arc<tokio::sync::Notify> {
         let gate = Arc::new(tokio::sync::Notify::new());
         let after = self.total_connections();
@@ -478,6 +489,10 @@ async fn children(
         (b["created_at"].as_str(), b["id"].as_str())
             .cmp(&(a["created_at"].as_str(), a["id"].as_str()))
     });
+    let gate = sh.children_gate.lock().unwrap().take();
+    if let Some(gate) = gate {
+        gate.notified().await;
+    }
     list(items)
 }
 

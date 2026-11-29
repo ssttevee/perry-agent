@@ -1185,3 +1185,40 @@ async fn create_side_chat_adds_the_child_and_the_parent_count_follows_rev() {
     assert_eq!((now.child_count, now.rev), (1, 4));
     store.shutdown();
 }
+
+#[tokio::test]
+async fn a_child_that_an_event_added_during_a_children_load_stays() {
+    let fake = fake_with_sessions(vec![
+        session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z"),
+        child_json(11, 10, "delegate", "2026-03-02T00:00:00Z", false),
+    ])
+    .await;
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("list", || !store.server_sessions(server).is_empty()).await;
+    wait_connected(&store, server).await;
+    let parent = SessionKey::new(server, sid(10));
+
+    // The server read the list (one child) and the answer waits. A side chat is made now and
+    // its event arrives first.
+    let gate = fake.gate_next_children();
+    let store2 = store.clone();
+    let load = tokio::spawn(async move { store2.load_children(parent, false).await.unwrap() });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let late = session_of(&child_json(
+        12,
+        10,
+        "side_chat",
+        "2026-03-03T00:00:00Z",
+        false,
+    ));
+    fake.send(ServerMsg::SessionUpdated { session: late });
+    wait_until("event", || store.side_chats(parent).len() == 1).await;
+    gate.notify_one();
+    let loaded = load.await.unwrap();
+    assert_eq!(loaded.len(), 1, "the old answer has one child");
+    // The older answer does not remove the newer child.
+    assert_eq!(store.side_chats(parent).len(), 1);
+    assert_eq!(store.children(parent).len(), 2);
+    store.shutdown();
+}

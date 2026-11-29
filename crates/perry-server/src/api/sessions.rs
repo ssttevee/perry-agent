@@ -1004,8 +1004,8 @@ async fn archive_locked(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
         .get_session(&row.id)
         .await?
         .ok_or_else(|| ApiErr::not_found("session"))?;
-    let open_delegates = open_delegates(st, &row).await?;
-    if row.archived_at.is_some() && open_delegates.is_empty() && cleanup_done(st, &row).await? {
+    let open_children = open_children(st, &row).await?;
+    if row.archived_at.is_some() && open_children.is_empty() && cleanup_done(st, &row).await? {
         return Ok(row);
     }
     let marked_here = row.archived_at.is_none();
@@ -1013,7 +1013,7 @@ async fn archive_locked(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
         st.db.archive_session(&row.id).await?;
     }
     let finish = async {
-        for delegate in &open_delegates {
+        for delegate in &open_children {
             // Boxed: `archive_locked` calls itself for each child (delegates and side chats).
             let delegate = Box::pin(archive_locked(st, delegate)).await?;
             st.publish_session_updated(&delegate).await;
@@ -1025,6 +1025,11 @@ async fn archive_locked(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
         // the user can try again. The delegates that are archived stay archived.
         if marked_here && let Err(e) = st.db.unarchive_session(&row.id).await {
             tracing::error!(%e, session = %row.id, "cannot undo the archive mark");
+        }
+        // The children that are archived stay archived, so `child_count` of the parent
+        // changed. Tell the clients before the error goes out.
+        if let Ok(Some(current)) = st.db.get_session(&row.id).await {
+            st.publish_session_updated(&current).await;
         }
         return Err(err);
     }
@@ -1054,9 +1059,9 @@ async fn cleanup_done(st: &AppState, row: &db::Session) -> ApiResult<bool> {
     Ok(true)
 }
 
-/// The delegates of a session that the archive must still handle: those that are not
+/// The children (delegates and side chats) of a session that the archive must still handle: those that are not
 /// archived, and those that are archived but not cleaned up.
-async fn open_delegates(st: &AppState, row: &db::Session) -> ApiResult<Vec<db::Session>> {
+async fn open_children(st: &AppState, row: &db::Session) -> ApiResult<Vec<db::Session>> {
     if row.parent_session_id.is_some() {
         return Ok(Vec::new());
     }

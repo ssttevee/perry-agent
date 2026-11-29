@@ -1600,21 +1600,32 @@ async fn fork_start_of_an_empty_parent_starts_a_new_session() {
 async fn fork_start_rejects_a_parent_file_outside_the_session_dir() {
     let fx = Fixture::new().await;
     let (client, _rx) = fx.client().await;
-    let err = client
-        .start_session(
-            SessionId::new(),
-            StartSession {
-                cwd: fx.ws().display().to_string(),
-                fork_from: Some("/etc/passwd".into()),
-                ..StartSession::default()
-            },
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(&err, perry_runner::client::ClientError::Remote { code, .. } if code == "invalid_input"),
-        "{err:?}"
-    );
+    let sessions = fx.ws().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(fx.ws().join("secret.jsonl"), "x").unwrap();
+    std::os::unix::fs::symlink(fx.ws().join("secret.jsonl"), sessions.join("link.jsonl")).unwrap();
+    let outside = [
+        "/etc/passwd".to_owned(),
+        sessions.join("../secret.jsonl").display().to_string(),
+        sessions.join("link.jsonl").display().to_string(),
+    ];
+    for path in outside {
+        let err = client
+            .start_session(
+                SessionId::new(),
+                StartSession {
+                    cwd: fx.ws().display().to_string(),
+                    fork_from: Some(path.clone()),
+                    ..StartSession::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, perry_runner::client::ClientError::Remote { code, .. } if code == "invalid_input"),
+            "{path}: {err:?}"
+        );
+    }
     client.shutdown().await;
     fx.finish().await;
 }
