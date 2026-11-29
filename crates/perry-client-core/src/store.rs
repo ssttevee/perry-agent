@@ -1211,6 +1211,19 @@ impl ClientStore {
             .await
     }
 
+    /// The prompts of a session with the name of each sender, oldest first. The UI matches
+    /// them to the user messages of the transcript.
+    pub async fn session_prompts(
+        &self,
+        server: ServerId,
+        session: SessionId,
+    ) -> Result<Vec<perry_protocol::rest::SessionPromptItem>> {
+        self.inner
+            .require_api(server)?
+            .session_prompts(session)
+            .await
+    }
+
     /// The changed files of the session `cwd` against `HEAD`.
     pub async fn session_changes(
         &self,

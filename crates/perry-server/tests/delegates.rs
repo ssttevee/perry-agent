@@ -831,3 +831,63 @@ async fn a_delegate_without_a_model_uses_the_model_of_its_parent() {
         Some("parent-model")
     );
 }
+
+#[tokio::test]
+async fn the_prompts_endpoint_gives_the_senders_in_order_and_needs_the_view_right() {
+    use perry_server::db::PromptKind;
+    let h = H::new().await;
+    let sid = h.session(json!({"mode": "checkout"})).await;
+    let bob = user(&h.db, "bob").await;
+    let nameless =
+        h.db.upsert_user_from_oidc(OidcLogin {
+            issuer: "test".to_owned(),
+            sub: "nameless".to_owned(),
+            email: Some("n@example.test".to_owned()),
+            display_name: None,
+            is_admin: false,
+        })
+        .await
+        .unwrap()
+        .id;
+    for (who, kind, text) in [
+        (&h.owner, PromptKind::Prompt, "first"),
+        (&bob, PromptKind::Steer, "second"),
+        (&nameless, PromptKind::FollowUp, "third"),
+    ] {
+        h.db.add_session_prompt(&sid, who, kind, text)
+            .await
+            .unwrap();
+    }
+    let (st, v) = h.get(&format!("/sessions/{sid}/prompts")).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let items = v["items"].as_array().unwrap();
+    let got: Vec<(&str, &str, &str)> = items
+        .iter()
+        .map(|i| {
+            (
+                i["text"].as_str().unwrap(),
+                i["display_name"].as_str().unwrap(),
+                i["kind"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("first", "owner", "prompt"),
+            ("second", "bob", "steer"),
+            // No display name: the email.
+            ("third", "n@example.test", "follow_up"),
+        ]
+    );
+    assert_eq!(items[0]["user_id"], h.owner.as_str());
+    assert!(items[0]["sent_at"].as_str().is_some());
+    // A user who is not a member of the workspace cannot read them.
+    let (st, _) = h
+        .call(&bob, Method::GET, &format!("/sessions/{sid}/prompts"), None)
+        .await;
+    assert!(
+        st == StatusCode::FORBIDDEN || st == StatusCode::NOT_FOUND,
+        "{st}"
+    );
+}

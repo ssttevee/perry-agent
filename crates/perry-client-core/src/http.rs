@@ -7,8 +7,9 @@ use perry_protocol::rest::{
     CreateSessionRequest, CreateSessionResponse, CreateTerminalRequest, Empty, EntriesQuery,
     EntriesResponse, FileContent, FileDiff, FilePathQuery, FilesQuery, FilesResponse,
     InitialCommitResponse, List, MeResponse, PromptRequest, PutConfigFileRequest, PutSecretRequest,
-    PutSessionMarks, RunScheduleResponse, SetModelRequest, UiResponseRequest, UpdateMemberRequest,
-    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest, VersionResponse,
+    PutSessionMarks, RunScheduleResponse, SessionPromptItem, SetModelRequest, UiResponseRequest,
+    UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
+    VersionResponse,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, Schedule, ScheduleId, ScheduleRun, SecretInfo, Session,
@@ -175,6 +176,13 @@ impl Api {
     pub async fn delegates(&self, session: SessionId) -> Result<Vec<Session>> {
         let path = format!("/sessions/{session}/delegates");
         Ok(self.get::<List<Session>>(&path).await?.items)
+    }
+
+    /// The prompts of a session with the name of each sender (`GET /sessions/{s}/prompts`),
+    /// oldest first.
+    pub async fn session_prompts(&self, session: SessionId) -> Result<Vec<SessionPromptItem>> {
+        let path = format!("/sessions/{session}/prompts");
+        Ok(self.get::<List<SessionPromptItem>>(&path).await?.items)
     }
 
     pub async fn create_session(

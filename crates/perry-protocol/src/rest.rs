@@ -172,6 +172,18 @@ pub struct InitialCommitResponse {
 
 // ---- sessions ----
 
+/// One prompt of a session with its sender (`GET /sessions/{s}/prompts`), oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionPromptItem {
+    pub user_id: UserId,
+    /// The display name of the sender. The email if the user has no name. `None` if neither
+    /// is known.
+    pub display_name: Option<String>,
+    pub kind: PromptBehavior,
+    pub sent_at: Timestamp,
+    pub text: String,
+}
+
 /// Query of `GET /workspaces/{ws}/sessions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListSessionsQuery {
