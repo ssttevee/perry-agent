@@ -76,6 +76,24 @@ impl Snapshot {
         self.session(key).or_else(|| self.delegate(key))
     }
 
+    /// The model of a session for display. A session with no model of its own (it uses the
+    /// default model) shows the model of its parent, if the parent has one. Else the text is
+    /// "default model". The stored value does not change.
+    pub fn model_label(&self, key: SessionKey) -> String {
+        let mut current = self.any_session(key);
+        // A delegate has a top-level parent. The limit guards against a bad loop.
+        for _ in 0..4 {
+            let Some(session) = current else { break };
+            if let Some(model) = session.model.as_deref().filter(|m| !m.is_empty()) {
+                return model.to_owned();
+            }
+            current = session
+                .parent_session_id
+                .and_then(|p| self.any_session(SessionKey::new(key.server, p)));
+        }
+        "default model".to_owned()
+    }
+
     /// The delegates of a session, oldest first.
     pub fn delegates_of(&self, parent: SessionKey) -> Vec<&Session> {
         let Some(server) = self.server(parent.server) else {
@@ -126,5 +144,47 @@ pub fn status_label(status: &ConnectionStatus) -> String {
             format!("Offline (try {}): {error}", attempt + 1)
         }
         ConnectionStatus::AuthRequired => "Sign-in needed".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::testutil::*;
+
+    fn snap(parent_model: Option<&str>, own_model: Option<&str>, with_parent: bool) -> Snapshot {
+        let mut srv = server(1, "a");
+        let mut parent = session(10, 1, 1, "idle", "2026-01-01T00:00:00Z");
+        parent.model = parent_model.map(str::to_owned);
+        let mut child = session(20, 1, 1, "idle", "2026-01-01T00:00:00Z");
+        child.model = own_model.map(str::to_owned);
+        child.parent_session_id = Some(parent.id);
+        if with_parent {
+            srv.sessions = vec![parent];
+        }
+        srv.delegates = vec![child];
+        Snapshot { servers: vec![srv] }
+    }
+
+    fn key(n: u64) -> SessionKey {
+        SessionKey::new(ServerId(1), id(n).parse().unwrap())
+    }
+
+    #[test]
+    fn a_delegate_shows_its_model_then_the_model_of_its_parent() {
+        assert_eq!(
+            snap(Some("p-model"), Some("own"), true).model_label(key(20)),
+            "own"
+        );
+        assert_eq!(
+            snap(Some("p-model"), None, true).model_label(key(20)),
+            "p-model"
+        );
+        assert_eq!(snap(None, None, true).model_label(key(20)), "default model");
+        // The parent is not known: no panic.
+        assert_eq!(
+            snap(Some("p-model"), None, false).model_label(key(20)),
+            "default model"
+        );
     }
 }

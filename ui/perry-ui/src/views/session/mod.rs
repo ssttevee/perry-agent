@@ -512,10 +512,7 @@ impl SessionPane {
         let t = theme(cx).clone();
         let key = self.key;
         let session = self.model.read(cx).snapshot.any_session(key).cloned();
-        let model = session
-            .as_ref()
-            .and_then(|s| s.model.clone())
-            .unwrap_or_else(|| "no model".to_owned());
+        let model = self.model.read(cx).snapshot.model_label(key);
         let (dot, status) = match session.as_ref().map(|s| s.status) {
             Some(SessionStatus::Running | SessionStatus::WaitingUi) => (t.warn, "running"),
             Some(SessionStatus::Error) => (t.error, "error"),
