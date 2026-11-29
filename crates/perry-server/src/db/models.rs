@@ -208,6 +208,14 @@ pub struct Session {
     pub child_count: i64,
 }
 
+impl Session {
+    /// A delegate or a side chat: a session that has a parent. The pi process of a child
+    /// has no `delegate` tool (depth 1).
+    pub fn is_child(&self) -> bool {
+        self.parent_session_id.is_some()
+    }
+}
+
 /// The settle and seen state of one session for one user.
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct SessionMarks {

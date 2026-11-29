@@ -25,7 +25,9 @@ use super::mapping;
 use super::runner::{RunnerRequestHandler, StartSession};
 use super::sessions::send_prompt;
 use super::state::AppState;
-use crate::db::{self, Action, DelegateFilter, NewDelegateSession, SessionFilter, SessionStatus};
+use crate::db::{
+    self, Action, DelegateFilter, NewDelegateSession, SessionFilter, SessionStatus, SessionTrigger,
+};
 
 /// The most bytes of a delegate task. The runner has its own limit for the HTTP body.
 const MAX_TASK_BYTES: usize = 512 * 1024;
@@ -42,6 +44,8 @@ pub async fn list(
         .db
         .list_sessions(SessionFilter {
             delegates: DelegateFilter::Of(row.id.clone()),
+            // Side chats are children too, but this list has the delegates only.
+            trigger: Some(SessionTrigger::Delegate),
             workspace_id: Some(row.workspace_id.clone()),
             // Oldest first: the order in which the parent made them.
             ..Default::default()
@@ -110,6 +114,8 @@ pub(crate) async fn create_delegate(
         Ok(()) => {
             if let Some(row) = st.db.get_session(&row.id).await? {
                 st.publish_session_updated(&row).await;
+                // `child_count` of the parent changed.
+                st.publish_parent_updated(&row).await;
             }
             Ok(sid)
         }
@@ -170,6 +176,7 @@ async fn rollback(st: &AppState, workspace: WorkspaceId, row: &db::Session) {
         // The row stays. Show it as an error, so that it does not look alive.
         st.set_status(row, SessionStatus::Error).await;
     }
+    st.publish_parent_updated(row).await;
 }
 
 #[async_trait]

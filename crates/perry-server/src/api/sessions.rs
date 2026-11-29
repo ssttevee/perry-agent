@@ -75,7 +75,7 @@ pub async fn get(
 }
 
 /// Check a pi RPC answer. `success: false` is a refusal by the agent.
-fn check_rpc(response: Value) -> ApiResult<Value> {
+pub(super) fn check_rpc(response: Value) -> ApiResult<Value> {
     if response.get("success").and_then(Value::as_bool) == Some(false) {
         let message = response
             .get("error")
@@ -95,7 +95,7 @@ fn new_slug() -> String {
 /// One lock for each `(user, client_request_id)`. A repeated call waits until the first call
 /// has finished, so it never sees a session that the first call still rolls back, and it
 /// reads the final `prompt_error`.
-fn request_lock(key: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+pub(super) fn request_lock(key: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, OnceLock};
     static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
@@ -641,7 +641,7 @@ async fn undo_worktree(
 }
 
 /// Make sure that the pi process runs. It stops after an idle timeout (design section 9.1).
-async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
+pub(super) async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
     if !matches!(row.status, SessionStatus::Stopped | SessionStatus::Error) {
         return Ok(row.clone());
     }
@@ -656,8 +656,8 @@ async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
                 pi_session_file: row.pi_session_file.clone(),
                 model: row.model.clone(),
                 env: Default::default(),
-                delegate: row.trigger == db::SessionTrigger::Delegate,
-                fork_from: None,
+                delegate: row.is_child(),
+                fork_from: side_chat_fork_source(st, row).await?,
             },
         )
         .await?;
@@ -673,6 +673,26 @@ async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
             },
         )
         .await?)
+}
+
+/// The pi session file that a side chat forks from. `None` for all other sessions, and for a
+/// side chat that has its own session file (it resumes the file). A start that failed after the
+/// runner made the fork has no stored file; the runner then finds its file by the session id.
+pub(crate) async fn side_chat_fork_source(
+    st: &AppState,
+    row: &db::Session,
+) -> ApiResult<Option<String>> {
+    if row.trigger != db::SessionTrigger::SideChat || row.pi_session_file.is_some() {
+        return Ok(None);
+    }
+    let Some(parent_id) = &row.parent_session_id else {
+        return Ok(None);
+    };
+    Ok(st
+        .db
+        .get_session(parent_id)
+        .await?
+        .and_then(|parent| parent.pi_session_file))
 }
 
 /// Send a prompt to pi and record who sent it.
@@ -943,6 +963,8 @@ pub async fn update(
         None => {}
     }
     st.publish_session_updated(&row).await;
+    // An archive or a restore of a child changes `child_count` of its parent.
+    st.publish_parent_updated(&row).await;
     Ok(Json(UpdateSessionResponse {
         session: st.session_view(&row).await?,
         restored_from,
@@ -962,6 +984,18 @@ pub async fn update(
 /// stopped half way (a failure, or a server restart). A repeat runs all steps again. They are
 /// safe to repeat.
 async fn archive(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
+    // The lock of the parent comes first (the same order as in the cascade of the parent), so
+    // a child never changes while its parent archives or restores. The cascade does not use
+    // this function: it holds the lock of the parent already.
+    let _parent_guard = match &row.parent_session_id {
+        Some(parent_id) => Some(st.parent_lock(parent_id).lock_owned().await),
+        None => None,
+    };
+    archive_locked(st, row).await
+}
+
+/// [`archive`] for a caller that holds the lock of the parent (or has no parent).
+async fn archive_locked(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
     let lock = st.parent_lock(&row.id);
     let _guard = lock.lock().await;
     // The row can have changed while we waited for the lock.
@@ -980,8 +1014,8 @@ async fn archive(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
     }
     let finish = async {
         for delegate in &open_delegates {
-            // Boxed: `archive` calls itself for each delegate.
-            let delegate = Box::pin(archive(st, delegate)).await?;
+            // Boxed: `archive_locked` calls itself for each child (delegates and side chats).
+            let delegate = Box::pin(archive_locked(st, delegate)).await?;
             st.publish_session_updated(&delegate).await;
         }
         stop_and_remove(st, &row).await
@@ -1108,7 +1142,12 @@ async fn unarchive(
     st: &AppState,
     row: &db::Session,
 ) -> ApiResult<(db::Session, Option<p::RestoredFrom>)> {
-    // Take the lock first: an archive that runs now must finish before we look at the row.
+    // Take the locks first: an archive that runs now must finish before we look at the row.
+    // The lock of the parent comes first, as in `archive`.
+    let _parent_guard = match &row.parent_session_id {
+        Some(parent_id) => Some(st.parent_lock(parent_id).lock_owned().await),
+        None => None,
+    };
     let lock = st.parent_lock(&row.id);
     let _guard = lock.lock().await;
     // The row can have changed while we waited for the lock.
@@ -1119,6 +1158,16 @@ async fn unarchive(
         .ok_or_else(|| ApiErr::not_found("session"))?;
     if row.archived_at.is_none() {
         return Ok((row, None));
+    }
+    // A child needs a parent that is not archived: the archive of the parent removed its
+    // worktree or it may remove its directory. The parent lock makes this check final.
+    if let Some(parent_id) = &row.parent_session_id {
+        let parent = st.db.get_session(parent_id).await?;
+        if parent.is_none_or(|p| p.archived_at.is_some()) {
+            return Err(ApiErr::conflict(
+                "restore the parent session before you restore this one",
+            ));
+        }
     }
     let removed = match &row.worktree_id {
         Some(worktree_id) => st
@@ -1176,8 +1225,12 @@ pub async fn delete(
     if row.archived_at.is_none() {
         return Err(ApiErr::conflict("archive the session before you delete it"));
     }
-    // The same lock as the archive and the restore: a restore must not make a worktree for
-    // a row that goes away.
+    // The same locks as the archive and the restore (the parent first): a restore must not
+    // make a worktree for a row that goes away.
+    let _parent_guard = match &row.parent_session_id {
+        Some(parent_id) => Some(st.parent_lock(parent_id).lock_owned().await),
+        None => None,
+    };
     let lock = st.parent_lock(&row.id);
     let _guard = lock.lock().await;
     let Some(row) = st.db.get_session(&row.id).await? else {
@@ -1190,14 +1243,13 @@ pub async fn delete(
     // reachable then. A failure is not an error: the row goes away anyway.
     // (A chat does this strictly in `delete_chat_dir`.)
     let is_chat = row.project_id.is_none() && row.parent_session_id.is_none();
-    if !is_chat
-        && let (Ok(ws), Ok(sid)) = (
-            mapping::id::<WorkspaceId>(&row.workspace_id),
-            mapping::id::<SessionId>(&row.id),
-        )
-        && let Err(err) = st.runner.remove_session(ws, sid).await
-    {
-        tracing::debug!(%err, session = %row.id, "cannot remove the session in the runner");
+    if !is_chat {
+        remove_in_runner_best_effort(&st, &row).await;
+        // The rows of the children go with the parent (a cascade of the database). Their
+        // processes are gone already after the archive. Try again for each of them too.
+        for child in children_of(&st, &row).await? {
+            remove_in_runner_best_effort(&st, &child).await;
+        }
     }
     // A chat owns a directory that its delegates share. Stop the children in the runner, then
     // remove the directory, then the rows (the children go with their parent). A failure
@@ -1206,7 +1258,36 @@ pub async fn delete(
         delete_chat_dir(&st, &row).await?;
     }
     st.db.delete_session(&row.id).await?;
+    // The delete needs an archived row, and an archived child is not in `child_count`.
     Ok(Json(Empty {}))
+}
+
+/// All children of a session (delegates and side chats), archived or not.
+async fn children_of(st: &AppState, row: &db::Session) -> ApiResult<Vec<db::Session>> {
+    let mut out = Vec::new();
+    for archived in [None, Some(true)] {
+        out.extend(
+            st.db
+                .list_sessions(SessionFilter {
+                    delegates: db::DelegateFilter::Of(row.id.clone()),
+                    archived,
+                    ..Default::default()
+                })
+                .await?,
+        );
+    }
+    Ok(out)
+}
+
+/// Remove a session in the runner. A failure is only logged.
+async fn remove_in_runner_best_effort(st: &AppState, row: &db::Session) {
+    if let (Ok(ws), Ok(sid)) = (
+        mapping::id::<WorkspaceId>(&row.workspace_id),
+        mapping::id::<SessionId>(&row.id),
+    ) && let Err(err) = st.runner.remove_session(ws, sid).await
+    {
+        tracing::debug!(%err, session = %row.id, "cannot remove the session in the runner");
+    }
 }
 
 /// Remove the runner state of a chat and of its children (live and archived), then its
@@ -1215,17 +1296,7 @@ pub async fn delete(
 async fn delete_chat_dir(st: &AppState, row: &db::Session) -> ApiResult<()> {
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
     let mut ids = vec![row.id.clone()];
-    for archived in [None, Some(true)] {
-        let children = st
-            .db
-            .list_sessions(SessionFilter {
-                delegates: db::DelegateFilter::Of(row.id.clone()),
-                archived,
-                ..Default::default()
-            })
-            .await?;
-        ids.extend(children.into_iter().map(|c| c.id));
-    }
+    ids.extend(children_of(st, row).await?.into_iter().map(|c| c.id));
     for id in ids {
         let sid: SessionId = mapping::id(&id)?;
         match st.runner.remove_session(ws, sid).await {

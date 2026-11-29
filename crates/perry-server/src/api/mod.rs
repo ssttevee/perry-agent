@@ -18,6 +18,7 @@
 //! - `mapping`: `db` rows to `perry-protocol` types.
 //! - `error`, `extract`: the error body and the request extractors.
 
+mod children;
 mod config;
 mod delegates;
 mod error;
@@ -129,6 +130,8 @@ pub fn router(state: AppState) -> Router {
         .route("/workspaces/{ws}/models", get(models::list))
         .route("/sessions/{s}/marks", axum::routing::put(marks::put))
         .route("/sessions/{s}/delegates", get(delegates::list))
+        .route("/sessions/{s}/children", get(children::list))
+        .route("/sessions/{s}/side-chats", post(children::create_side_chat))
         .route("/sessions/{s}/prompts", get(prompts::list))
         .route("/sessions/{s}/entries", get(sessions::entries))
         .route("/sessions/{s}/prompt", post(sessions::prompt))
