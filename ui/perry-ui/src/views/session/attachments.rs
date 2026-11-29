@@ -9,7 +9,7 @@
 
 use super::SessionPane;
 use crate::host;
-use crate::model::attachments::{self, Attachments, MAX_IMAGE_BYTES, MAX_IMAGES};
+use crate::model::attachments::{self, Attachments, MAX_IMAGES};
 use crate::theme::theme;
 use crate::widgets::{icon, tip};
 use gpui::{
@@ -69,11 +69,11 @@ fn read_paths(paths: Vec<std::path::PathBuf>) -> (Vec<host::PickedFile>, Option<
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "image".to_owned());
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        if size > MAX_IMAGE_BYTES as u64 {
+        if size > attachments::MAX_IMAGE_BYTES as u64 {
             error.get_or_insert(format!(
                 "{name} is {}. An image can have {} at most.",
                 attachments::size_label(size as usize),
-                attachments::size_label(MAX_IMAGE_BYTES)
+                attachments::size_label(attachments::MAX_IMAGE_BYTES)
             ));
             continue;
         }
