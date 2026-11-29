@@ -56,6 +56,14 @@ impl ApiErr {
         Self::new(StatusCode::CONFLICT, "conflict", message)
     }
 
+    pub fn precondition_failed(message: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::PRECONDITION_FAILED,
+            "precondition_failed",
+            message,
+        )
+    }
+
     pub fn not_implemented(message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_IMPLEMENTED, "not_implemented", message)
     }
@@ -85,6 +93,9 @@ impl From<DbError> for ApiErr {
     fn from(err: DbError) -> Self {
         match err {
             DbError::NotFound => Self::not_found("resource"),
+            DbError::RevisionMismatch => {
+                Self::precondition_failed("changed by someone else; reload and try again")
+            }
             DbError::Conflict(message) => Self::conflict(message),
             DbError::InvalidData(message) => Self::bad_request(message),
             other => Self::internal(other),

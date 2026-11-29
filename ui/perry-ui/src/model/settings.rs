@@ -55,6 +55,9 @@ pub fn caps(workspace: &Workspace, is_admin: bool) -> Caps {
 
 // ---- words for errors and sync ----
 
+/// The text for a 412: the data changed on the server after the user loaded it.
+pub const CHANGED_BY_SOMEONE_ELSE: &str = "Changed by someone else. Reload to see the new version.";
+
 /// A text for an error of a settings call. A 400 shows the message of the server as it is.
 pub fn error_text(error: &Error) -> String {
     match error {
@@ -73,6 +76,7 @@ pub fn error_text(error: &Error) -> String {
             message,
             ..
         } => format!("Conflict: {message}"),
+        Error::Api { status: 412, .. } => CHANGED_BY_SOMEONE_ELSE.to_owned(),
         Error::Api {
             status, message, ..
         } => format!("The server answered {status}: {message}"),
@@ -435,6 +439,14 @@ pub struct Editor {
     /// A newer content on the server that the user has not taken. It is set when a reload finds
     /// that the open file changed while the user has unsaved text.
     pub server_changed: bool,
+    /// The revision of the file on the server that `original` came from. 0 means that the
+    /// server does not send revisions (an older server). A save sends it as `If-Match`.
+    pub revision: u64,
+    /// The last save got a 412: someone else changed (or created) the file.
+    pub conflict: bool,
+    /// A reload found that someone deleted the file. A save creates it again, and only if it
+    /// is still missing.
+    pub recreate: bool,
 }
 
 impl Editor {
@@ -443,6 +455,17 @@ impl Editor {
             path: path.to_owned(),
             original: Some(content.to_owned()),
             server_changed: false,
+            revision: 0,
+            conflict: false,
+            recreate: false,
+        }
+    }
+
+    /// Open a file of the server with its revision.
+    pub fn open_file(file: &perry_protocol::ConfigFile) -> Self {
+        Self {
+            revision: file.revision,
+            ..Self::open(&file.path, &file.content)
         }
     }
 
@@ -451,7 +474,59 @@ impl Editor {
             path: String::new(),
             original: None,
             server_changed: false,
+            revision: 0,
+            conflict: false,
+            recreate: false,
         }
+    }
+
+    /// The condition of a save: create a new file, replace the revision that the user saw, or
+    /// (for an older server with no revisions) replace in any case.
+    pub fn write_condition(&self) -> perry_client_core::ConfigWrite {
+        use perry_client_core::ConfigWrite;
+        if self.is_new() || self.recreate {
+            ConfigWrite::Create
+        } else if self.revision == 0 {
+            ConfigWrite::Any
+        } else {
+            ConfigWrite::Replace(self.revision)
+        }
+    }
+
+    /// A save got a 412. The text stays. The editor waits for a reload.
+    pub fn mark_conflict(&mut self) {
+        self.conflict = true;
+    }
+
+    /// A reload shows that someone deleted the open file. A save then writes it again.
+    pub fn file_gone(&mut self) {
+        if !self.is_new() {
+            self.recreate = true;
+            self.conflict = false;
+        }
+    }
+
+    /// A new file got a 412 and a reload shows that the path exists now: the editor becomes the
+    /// editor of that file. The text of the user stays, and the next save replaces the file.
+    pub fn adopt_existing(&mut self, file: &perry_protocol::ConfigFile, text_now: &str) {
+        self.path = file.path.clone();
+        self.original = Some(String::new());
+        self.take_server(file, text_now);
+    }
+
+    /// The server version after a conflict (or any reload): take its revision and its content as
+    /// the saved state. The text of the user stays in the editor field, so that the user can
+    /// save it over the new version, or revert to the new version.
+    pub fn take_server(&mut self, file: &perry_protocol::ConfigFile, text_now: &str) {
+        if self.is_new() {
+            return;
+        }
+        let differs = file.content != text_now;
+        self.recreate = false;
+        self.revision = file.revision;
+        self.original = Some(file.content.clone());
+        self.server_changed = differs;
+        self.conflict = false;
     }
 
     pub fn is_new(&self) -> bool {
@@ -474,6 +549,8 @@ impl Editor {
         self.path = saved_path.to_owned();
         self.original = Some(saved_text.to_owned());
         self.server_changed = false;
+        self.conflict = false;
+        self.recreate = false;
         text_now == saved_text
     }
 
@@ -795,5 +872,60 @@ mod tests {
         sort_files(&mut files);
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["AGENTS.md", "settings.json", "skills/a"]);
+    }
+
+    fn file(path: &str, content: &str, revision: u64) -> perry_protocol::ConfigFile {
+        serde_json::from_value(
+            json!({"scope": "workspace", "workspace_id": id(1), "path": path,
+            "content": content, "updated_by": null, "updated_at": "2026-01-01T00:00:00Z",
+            "revision": revision}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_editor_picks_the_write_condition_and_follows_the_server_revision() {
+        use perry_client_core::ConfigWrite;
+        assert_eq!(Editor::new_file().write_condition(), ConfigWrite::Create);
+        let mut editor = Editor::open_file(&file("a.md", "x", 3));
+        assert_eq!(editor.write_condition(), ConfigWrite::Replace(3));
+        // An older server sends no revision: write in any case.
+        assert_eq!(
+            Editor::open_file(&file("a.md", "x", 0)).write_condition(),
+            ConfigWrite::Any
+        );
+        // A 412 keeps the text. A reload takes the new revision and the new saved state.
+        editor.mark_conflict();
+        assert!(editor.conflict);
+        editor.take_server(&file("a.md", "theirs", 4), "mine");
+        assert!(!editor.conflict && editor.server_changed);
+        assert_eq!(editor.write_condition(), ConfigWrite::Replace(4));
+        assert!(editor.dirty("", "mine"));
+        // The same text as the server: nothing differs.
+        editor.take_server(&file("a.md", "mine", 5), "mine");
+        assert!(!editor.server_changed && !editor.dirty("", "mine"));
+        // The file was deleted: a save writes it again.
+        editor.file_gone();
+        assert_eq!(editor.write_condition(), ConfigWrite::Create);
+        // Someone made the file again: the reload takes its revision.
+        editor.take_server(&file("a.md", "back", 9), "mine");
+        assert_eq!(editor.write_condition(), ConfigWrite::Replace(9));
+        // A new file that exists now becomes the editor of that file.
+        let mut new = Editor::new_file();
+        new.mark_conflict();
+        new.adopt_existing(&file("n.md", "theirs", 7), "mine");
+        assert!(!new.is_new() && !new.conflict && new.server_changed);
+        assert_eq!(new.path, "n.md");
+        assert_eq!(new.write_condition(), ConfigWrite::Replace(7));
+    }
+
+    #[test]
+    fn a_412_has_its_own_text() {
+        let error = Error::Api {
+            status: 412,
+            code: "precondition_failed".into(),
+            message: "x".into(),
+        };
+        assert!(error_text(&error).starts_with("Changed by someone else"));
     }
 }

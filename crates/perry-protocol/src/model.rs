@@ -272,6 +272,10 @@ pub struct Schedule {
     pub next_run_at: Option<Timestamp>,
     pub created_by: Option<UserId>,
     pub created_at: Timestamp,
+    /// Counts the edits of the schedule. Send it as `If-Match` in a `PATCH`. A missing value
+    /// (an older server) is 0.
+    #[serde(default)]
+    pub revision: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,6 +298,10 @@ pub struct ConfigFile {
     pub content: String,
     pub updated_by: Option<UserId>,
     pub updated_at: Timestamp,
+    /// Counts the writes of the file. Send it as `If-Match` in a `PUT`. A missing value (an
+    /// older server) is 0.
+    #[serde(default)]
+    pub revision: u64,
 }
 
 /// Public view of a secret. It never has the value.

@@ -62,6 +62,47 @@ impl Db {
         )
     }
 
+    /// Find users by a part of the display name or the email. The match ignores case.
+    /// An empty (or blank) query gives no user. At most `limit` users, ordered by name,
+    /// email and ID.
+    pub async fn search_users(&self, query: &str, limit: u32) -> Result<Vec<User>> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        // `%`, `_` and the escape character are plain text in the query.
+        let mut pattern = String::from("%");
+        for c in query.chars() {
+            if matches!(c, '%' | '_' | '\\') {
+                pattern.push('\\');
+            }
+            pattern.push(c);
+        }
+        pattern.push('%');
+        Ok(sqlx::query_as(
+            "SELECT * FROM users
+             WHERE display_name LIKE ?1 ESCAPE '\\' OR email LIKE ?1 ESCAPE '\\'
+             ORDER BY COALESCE(display_name, email), email, id
+             LIMIT ?2",
+        )
+        .bind(pattern)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Whether the user is an owner member of a workspace that is not archived.
+    pub async fn owns_a_workspace(&self, user_id: &str) -> Result<bool> {
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM workspace_members m JOIN workspaces w ON w.id = m.workspace_id
+             WHERE m.user_id = ? AND m.role = 'owner' AND w.archived_at IS NULL LIMIT 1",
+        )
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(found.is_some())
+    }
+
     /// Set or clear the instance admin flag.
     pub async fn set_user_admin(&self, id: &str, is_admin: bool) -> Result<User> {
         sqlx::query_as("UPDATE users SET is_admin = ? WHERE id = ? RETURNING *")

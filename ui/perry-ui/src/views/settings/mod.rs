@@ -174,7 +174,7 @@ impl SettingsPane {
             _subs: vec![cx.observe_in(&model, window, |this, _, window, cx| {
                 this.retarget_if_gone(window, cx);
                 this.refresh_me_on_connect(window, cx);
-                this.push_caps(cx);
+                this.push_caps(window, cx);
                 cx.notify();
             })],
             child_subs: Vec::new(),
@@ -361,11 +361,11 @@ impl SettingsPane {
 
     fn after_me(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_section(window, cx);
-        self.push_caps(cx);
+        self.push_caps(window, cx);
         cx.notify();
     }
 
-    fn push_caps(&mut self, cx: &mut Context<Self>) {
+    fn push_caps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let caps = self.caps(cx);
         let write = caps.manage_content;
         if let Some(v) = &self.members {
@@ -385,7 +385,7 @@ impl SettingsPane {
             v.update(cx, |v, cx| v.set_can_write(admin, cx));
         }
         if let Some(v) = &self.secrets {
-            v.update(cx, |v, cx| v.set_caps(caps, cx));
+            v.update(cx, |v, cx| v.set_caps(caps, window, cx));
         }
         // The secrets page goes away when the role loses the right.
         if self.section == Section::Secrets && !caps.manage_secrets {
@@ -478,15 +478,27 @@ impl SettingsPane {
         if !self.allowed(section, cx) {
             return;
         }
+        // A secret value that the user typed does not stay when the user leaves the section.
+        if self.section == Section::Secrets
+            && section != Section::Secrets
+            && let Some(v) = &self.secrets
+        {
+            v.update(cx, |v, cx| v.clear_value(window, cx));
+        }
         self.section = section;
         self.show_list = false;
         self.ensure_section(window, cx);
-        self.push_caps(cx);
+        self.push_caps(window, cx);
         cx.notify();
     }
 
     /// In the narrow layout: go from a section back to the navigation list.
-    pub fn back_to_list(&mut self, cx: &mut Context<Self>) {
+    pub fn back_to_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.section == Section::Secrets
+            && let Some(v) = &self.secrets
+        {
+            v.update(cx, |v, cx| v.clear_value(window, cx));
+        }
         self.show_list = true;
         cx.notify();
     }
@@ -622,7 +634,7 @@ impl SettingsPane {
                         .hover(|d| d.bg(t.hover))
                         .child(crate::widgets::icon("arrow-left", t.secondary))
                         .child("Back")
-                        .on_click(cx.listener(|this, _, _, cx| this.back_to_list(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.back_to_list(window, cx))),
                 )
             })
             .child(

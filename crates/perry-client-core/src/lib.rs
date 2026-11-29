@@ -51,7 +51,7 @@ pub use error::{Error, Result};
 pub use ids::{Scoped, ServerId, SessionKey, TerminalKey};
 pub use mailbox::{MailboxGroup, MailboxState, mailbox_state};
 pub use session::{QueuedPrompts, SessionView};
-pub use settings::{ConfigTarget, SyncState, Synced};
+pub use settings::{ConfigTarget, ConfigWrite, SyncState, Synced};
 pub use store::{
     Backoff, Change, ClientStore, ConnectionStatus, MergedSession, Options, ServerInfo,
     SessionFilter,

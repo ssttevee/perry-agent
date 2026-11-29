@@ -106,6 +106,8 @@ pub struct TextInput {
     content_height: Pixels,
     /// No background and no border: a card around the input draws them.
     chromeless: bool,
+    /// Draw `*` for each byte of the text. Copy and cut do nothing. Single-line inputs only.
+    masked: bool,
 }
 
 struct Layout {
@@ -219,12 +221,35 @@ impl TextInput {
             grow_max: None,
             content_height: Pixels::ZERO,
             chromeless: false,
+            masked: false,
             is_selecting: false,
         }
     }
 
     pub fn text(&self) -> &str {
         &self.content
+    }
+
+    /// Hide the text (a secret). The input draws one `*` for each byte, so the cursor and the
+    /// selection keep their byte positions. Copy and cut are off while the text is hidden.
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        if self.masked != masked {
+            self.masked = masked;
+            cx.notify();
+        }
+    }
+
+    pub fn is_masked(&self) -> bool {
+        self.masked
+    }
+
+    /// The text as the input draws it.
+    pub fn display_text(&self) -> String {
+        if self.masked {
+            "*".repeat(self.content.len())
+        } else {
+            self.content.to_string()
+        }
     }
 
     /// Replace the text. The cursor goes to the end.
@@ -413,7 +438,7 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -421,7 +446,7 @@ impl TextInput {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -772,7 +797,12 @@ impl Element for TextElement {
                 c
             })
         } else {
-            (content.clone(), style.color)
+            let shown: SharedString = if input.masked {
+                input.display_text().into()
+            } else {
+                content.clone()
+            };
+            (shown, style.color)
         };
 
         let run = TextRun {

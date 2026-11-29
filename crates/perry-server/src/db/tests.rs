@@ -111,14 +111,14 @@ async fn migrations_0003_and_0004_keep_existing_data() {
     ] {
         sqlx::query(sql).execute(db.pool()).await.unwrap();
     }
-    // Apply all migrations: 0003 to 0007 run, in order.
+    // Apply all migrations: 0003 to 0009 run, in order.
     db.migrate().await.unwrap();
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
             .fetch_all(db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 9]);
     let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
         .fetch_one(db.pool())
         .await

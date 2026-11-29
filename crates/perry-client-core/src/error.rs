@@ -42,4 +42,10 @@ impl Error {
     pub fn is_unauthorized(&self) -> bool {
         matches!(self, Error::Unauthorized)
     }
+
+    /// `true` if a conditional write (`If-Match`) found another revision (HTTP 412). The data
+    /// was changed by someone else.
+    pub fn is_precondition_failed(&self) -> bool {
+        matches!(self, Error::Api { status: 412, .. })
+    }
 }

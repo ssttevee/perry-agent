@@ -5,13 +5,13 @@
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use perry_protocol::rest::*;
 use perry_protocol::{self as p, ProjectId, ScheduleId, WorkspaceId};
 
 use super::error::{ApiErr, ApiResult};
-use super::extract::{Auth, Body, Path};
+use super::extract::{Auth, Body, Path, if_match};
 use super::mapping;
 use super::state::AppState;
 use crate::db::{self, Action, NewSchedule, UpdateSchedule};
@@ -166,12 +166,19 @@ pub async fn update(
     State(st): State<AppState>,
     Auth(user): Auth,
     Path(id): Path<ScheduleId>,
+    headers: HeaderMap,
     Body(req): Body<UpdateScheduleRequest>,
 ) -> ApiResult<Json<p::Schedule>> {
     let id = id.to_string();
+    let expected_revision = if_match(&headers)?;
     let (cur, _) = st
         .schedule_access(&user, &id, Action::ManageSchedules, true)
         .await?;
+    // The checks below read `cur`. The update repeats the test in SQL, so no edit can come
+    // between the checks and the write.
+    if expected_revision.is_some_and(|r| r != cur.edit_revision) {
+        return Err(db::DbError::RevisionMismatch.into());
+    }
     match &req.project_id {
         Some(Some(project_id)) => check_project(&st, &cur.workspace_id, project_id).await?,
         // A schedule must keep a project (design section 12).
@@ -227,6 +234,7 @@ pub async fn update(
                 catch_up: req.catch_up.map(mapping::catch_up_to_db),
                 enabled: req.enabled,
                 next_run_at,
+                expected_revision,
             },
         )
         .await

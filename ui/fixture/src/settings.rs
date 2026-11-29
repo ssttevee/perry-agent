@@ -21,8 +21,8 @@ pub(crate) struct Settings {
     /// The sync header of config and secret writes.
     pub sync_pending: bool,
     pub members: Vec<(u64, String)>,
-    /// Files: `(scope, path, content)`. The scope is `global` or `workspace`.
-    pub files: Vec<(String, String, String)>,
+    /// Files: `(scope, path, content, revision)`. The scope is `global` or `workspace`.
+    pub files: Vec<(String, String, String, u64)>,
     pub secrets: Vec<(String, String)>,
     pub schedules: Vec<Value>,
     pub runs: Vec<Value>,
@@ -52,21 +52,25 @@ impl Settings {
                     "workspace".into(),
                     "AGENTS.md".into(),
                     "# Workspace rules\n\nBe brief.\n".into(),
+                    1,
                 ),
                 (
                     "workspace".into(),
                     "settings.json".into(),
                     "{\n  \"theme\": \"dark\"\n}\n".into(),
+                    1,
                 ),
                 (
                     "workspace".into(),
                     "skills/review/SKILL.md".into(),
                     "Review the diff.\n".into(),
+                    1,
                 ),
                 (
                     "global".into(),
                     "AGENTS.md".into(),
                     "# Global rules\n".into(),
+                    1,
                 ),
             ],
             secrets: vec![
@@ -93,6 +97,7 @@ fn user_json(n: u64) -> Value {
         900 => ("Olive", "olive@example.invalid"),
         ME => ("You", "you@example.invalid"),
         902 => ("Eli", "eli@example.invalid"),
+        904 => ("Vera Stone", "vera.stone@example.invalid"),
         _ => ("Vera", "vera@example.invalid"),
     };
     json!({"id": id(n), "email": email, "display_name": name, "is_admin": false,
@@ -104,7 +109,7 @@ fn schedule_json(n: u64, name: &str, project: u64) -> Value {
            "cron": "0 3 * * *", "timezone": "UTC", "prompt": "Run the tests and report.",
            "model": null, "worktree_mode": "checkout", "branch": null, "overlap": "skip",
            "catch_up": "skip", "enabled": true, "next_run_at": "2026-03-06T03:00:00Z",
-           "created_by": id(ME), "created_at": T0})
+           "created_by": id(ME), "created_at": T0, "revision": 1})
 }
 
 fn run_json(n: u64, schedule: u64, outcome: Option<&str>) -> Value {
@@ -121,6 +126,28 @@ fn err(status: StatusCode, code: &str, message: &str) -> Response {
         axum::Json(json!({"code": code, "message": message})),
     )
         .into_response()
+}
+
+/// The 412 answer of a conditional write.
+fn changed_by_someone_else() -> Response {
+    err(
+        StatusCode::PRECONDITION_FAILED,
+        "precondition_failed",
+        "changed by someone else; reload and try again",
+    )
+}
+
+/// The revision of an `If-Match` header. A header that is not a number gives a 400.
+fn header_revision(headers: &HeaderMap) -> Result<Option<u64>, &'static str> {
+    let Some(value) = headers.get("if-match") else {
+        return Ok(None);
+    };
+    value
+        .to_str()
+        .ok()
+        .and_then(|v| v.trim().trim_matches('"').parse().ok())
+        .map(Some)
+        .ok_or("If-Match must be a revision number")
 }
 
 fn bad(message: &str) -> Response {
@@ -190,6 +217,41 @@ pub(crate) async fn recreate(State(sh): St, h: HeaderMap, Path(_ws): Path<String
     axum::Json(st.workspaces[0].clone()).into_response()
 }
 
+// ---- user lookup ----
+
+/// `GET /users?query=`: admins and owners can look up users by name or email.
+pub(crate) async fn search_users(
+    State(sh): St,
+    h: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    auth!(h);
+    let st = sh.state.lock().unwrap();
+    if !st.settings.is_admin && st.settings.role.as_deref() != Some("owner") {
+        return forbidden();
+    }
+    let needle = q
+        .get("query")
+        .map(|q| q.trim().to_lowercase())
+        .unwrap_or_default();
+    let items: Vec<Value> = if needle.is_empty() {
+        Vec::new()
+    } else {
+        [900, ME, 902, 903, 904]
+            .into_iter()
+            .map(user_json)
+            .filter(|u| {
+                ["display_name", "email"].iter().any(|k| {
+                    u[*k]
+                        .as_str()
+                        .is_some_and(|v| v.to_lowercase().contains(&needle))
+                })
+            })
+            .collect()
+    };
+    axum::Json(json!({ "items": items })).into_response()
+}
+
 // ---- me and members ----
 
 pub(crate) async fn me(State(sh): St, h: HeaderMap) -> Response {
@@ -228,7 +290,7 @@ pub(crate) async fn add_member(
     if !allowed(&st.settings, Need::Owner) {
         return forbidden();
     }
-    let target = (900..=903).find(|n| req["user_id"] == id(*n).as_str());
+    let target = (900..=904).find(|n| req["user_id"] == id(*n).as_str());
     let Some(target) = target else {
         return err(StatusCode::NOT_FOUND, "not_found", "user not found");
     };
@@ -484,6 +546,7 @@ pub(crate) async fn create_schedule(
     s["next_run_at"] = json!("2026-03-06T03:00:00Z");
     s["created_by"] = json!(id(ME));
     s["created_at"] = json!(T0);
+    s["revision"] = json!(1);
     s["enabled"] = json!(req["enabled"].as_bool().unwrap_or(true));
     for key in ["model", "branch"] {
         if s[key].is_null() {
@@ -508,6 +571,10 @@ pub(crate) async fn update_schedule(
     if let Some(e) = check_schedule(&req, false) {
         return e;
     }
+    let if_match = match header_revision(&h) {
+        Ok(v) => v,
+        Err(m) => return bad(m),
+    };
     let Some(s) = st
         .settings
         .schedules
@@ -516,12 +583,16 @@ pub(crate) async fn update_schedule(
     else {
         return err(StatusCode::NOT_FOUND, "not_found", "schedule not found");
     };
+    if if_match.is_some_and(|r| s["revision"] != r) {
+        return changed_by_someone_else();
+    }
     // A field that is present replaces the value, also with `null`.
     if let Some(map) = req.as_object() {
         for (k, v) in map {
             s[k] = v.clone();
         }
     }
+    s["revision"] = json!(s["revision"].as_u64().unwrap_or(0) + 1);
     axum::Json(s.clone()).into_response()
 }
 
@@ -593,6 +664,11 @@ pub(crate) async fn run_now(State(sh): St, h: HeaderMap, Path(sid): Path<String>
         "planned_at": "2026-03-05T12:00:00Z", "started_at": "2026-03-05T12:00:01Z",
         "finished_at": null, "outcome": null});
     st.settings.runs.push(run.clone());
+    if let Ok(parsed) = serde_json::from_value(run.clone()) {
+        let _ = sh
+            .tx
+            .send(perry_protocol::client_ws::ServerMsg::ScheduleRun { run: parsed });
+    }
     axum::Json(json!({ "run": run })).into_response()
 }
 
@@ -614,9 +690,10 @@ fn layer_path_error(path: &str) -> Option<&'static str> {
     None
 }
 
-fn file_json(scope: &str, path: &str, content: &str) -> Value {
+fn file_json(scope: &str, path: &str, content: &str, revision: u64) -> Value {
     json!({"scope": scope, "workspace_id": if scope == "workspace" { json!(id(1)) } else { Value::Null },
-           "path": path, "content": content, "updated_by": id(ME), "updated_at": T0})
+           "path": path, "content": content, "updated_by": id(ME), "updated_at": T0,
+           "revision": revision})
 }
 
 fn layer_allowed(s: &Settings, scope: &str) -> bool {
@@ -637,13 +714,19 @@ fn list_layer(sh: &super::Shared, scope: &str) -> Response {
         .settings
         .files
         .iter()
-        .filter(|(s, _, _)| s == scope)
-        .map(|(s, p, c)| file_json(s, p, c))
+        .filter(|(s, _, _, _)| s == scope)
+        .map(|(s, p, c, r)| file_json(s, p, c, *r))
         .collect();
     axum::Json(json!({ "items": items })).into_response()
 }
 
-fn put_layer(sh: &super::Shared, scope: &str, path: &str, req: &Value) -> Response {
+fn put_layer(
+    sh: &super::Shared,
+    scope: &str,
+    path: &str,
+    req: &Value,
+    headers: &HeaderMap,
+) -> Response {
     let mut st = sh.state.lock().unwrap();
     if !layer_allowed(&st.settings, scope) {
         return forbidden();
@@ -666,14 +749,38 @@ fn put_layer(sh: &super::Shared, scope: &str, path: &str, req: &Value) -> Respon
         return bad("settings.json is not valid JSON");
     }
     let pending = st.settings.sync_pending;
+    // The rules of the real server: `If-Match` needs the current revision, and
+    // `If-None-Match: *` needs a new file.
+    let if_match = match header_revision(headers) {
+        Ok(v) => v,
+        Err(m) => return bad(m),
+    };
+    let create_only = headers
+        .get("if-none-match")
+        .is_some_and(|v| v.as_bytes() == b"*");
     let files = &mut st.settings.files;
-    match files.iter_mut().find(|(s, p, _)| s == scope && p == path) {
-        Some(f) => f.2 = content.to_owned(),
-        None => files.push((scope.to_owned(), path.to_owned(), content.to_owned())),
+    let current = files
+        .iter_mut()
+        .find(|(s, p, _, _)| s == scope && p == path);
+    if create_only && current.is_some()
+        || if_match.is_some_and(|r| current.as_ref().is_none_or(|f| f.3 != r))
+    {
+        return changed_by_someone_else();
     }
+    let revision = match current {
+        Some(f) => {
+            f.2 = content.to_owned();
+            f.3 += 1;
+            f.3
+        }
+        None => {
+            files.push((scope.to_owned(), path.to_owned(), content.to_owned(), 1));
+            1
+        }
+    };
     with_sync(
         pending,
-        axum::Json(file_json(scope, path, content)).into_response(),
+        axum::Json(file_json(scope, path, content, revision)).into_response(),
     )
 }
 
@@ -686,7 +793,7 @@ fn delete_layer(sh: &super::Shared, scope: &str, path: &str) -> Response {
     let before = st.settings.files.len();
     st.settings
         .files
-        .retain(|(s, p, _)| !(s == scope && p == path));
+        .retain(|(s, p, _, _)| !(s == scope && p == path));
     if st.settings.files.len() == before {
         return err(StatusCode::NOT_FOUND, "not_found", "config file");
     }
@@ -709,7 +816,7 @@ pub(crate) async fn put_workspace_file(
     axum::Json(req): axum::Json<Value>,
 ) -> Response {
     auth!(h);
-    put_layer(&sh, "workspace", &path, &req)
+    put_layer(&sh, "workspace", &path, &req, &h)
 }
 
 pub(crate) async fn delete_workspace_file(
@@ -733,7 +840,7 @@ pub(crate) async fn put_global_file(
     axum::Json(req): axum::Json<Value>,
 ) -> Response {
     auth!(h);
-    put_layer(&sh, "global", &path, &req)
+    put_layer(&sh, "global", &path, &req, &h)
 }
 
 pub(crate) async fn delete_global_file(

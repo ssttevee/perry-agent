@@ -1050,12 +1050,13 @@ fn schedule_entity() {
             next_run_at: Some("2026-11-29T03:00:00Z".into()),
             created_by: Some(user()),
             created_at: "2026-11-28T10:00:00Z".into(),
+            revision: 2,
         },
         json!({"id": SCHEDULE, "workspace_id": WS, "project_id": null, "name": "Nightly",
                "cron": "0 3 * * *", "timezone": "UTC", "prompt": "Run", "model": null,
                "worktree_mode": "checkout", "branch": null, "overlap": "skip", "catch_up": "skip",
                "enabled": true, "next_run_at": "2026-11-29T03:00:00Z", "created_by": USER,
-               "created_at": "2026-11-28T10:00:00Z"}),
+               "created_at": "2026-11-28T10:00:00Z", "revision": 2}),
     );
 }
 
@@ -1096,9 +1097,10 @@ fn project_member_config_entities() {
             content: "# hi".into(),
             updated_by: None,
             updated_at: "2026-11-28T10:00:00Z".into(),
+            revision: 3,
         },
         json!({"scope": "workspace", "workspace_id": WS, "path": "AGENTS.md", "content": "# hi",
-               "updated_by": null, "updated_at": "2026-11-28T10:00:00Z"}),
+               "updated_by": null, "updated_at": "2026-11-28T10:00:00Z", "revision": 3}),
     );
 }
 

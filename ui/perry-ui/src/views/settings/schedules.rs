@@ -1,19 +1,20 @@
 //! Schedules: list, create, edit, enable, delete, run now and the run history (design section 12).
 
 use super::common::{
-    Ctx, Flash, Load, SectionEvent, button_row, card, choice, load_state, muted, spawn_op, title,
+    Ctx, Flash, Load, SectionEvent, button_row, card, choice, load_state, muted, rows_stack,
+    section_card, settings_row, spawn_op, title,
 };
 use crate::model::settings::{
-    Caps, ScheduleFields, catch_up_label, error_text, overlap_label, run_is_open, run_label,
-    short_time, worktree_label,
+    CHANGED_BY_SOMEONE_ELSE, Caps, ScheduleFields, catch_up_label, error_text, overlap_label,
+    run_is_open, run_label, short_time, worktree_label,
 };
 use crate::theme::theme;
 use crate::views::dialogs::{error_line, field};
 use crate::views::store_model::StoreModel;
 use crate::widgets::{Kind, TextInput, button};
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, Subscription,
+    Window, div, prelude::*, px,
 };
 use perry_client_core::{Error, SessionKey};
 use perry_protocol::{
@@ -52,6 +53,14 @@ pub struct SchedulesView {
     confirm_delete: Option<ScheduleId>,
     busy: bool,
     error: Option<String>,
+    /// The last save or change got a 412: someone else changed the schedule. The form (if any)
+    /// keeps the text of the user until the user presses Reload.
+    conflict: bool,
+    /// The next list load comes from the Reload button of the conflict banner.
+    conflict_reload: bool,
+    /// The connection count at the last change. A new connection can miss run events, so the
+    /// history loads again.
+    seen_connections: u64,
     _subs: Vec<Subscription>,
 }
 
@@ -100,9 +109,22 @@ impl SchedulesView {
             confirm_delete: None,
             busy: false,
             error: None,
-            _subs: vec![cx.observe(&model, |_, _, cx| cx.notify())],
+            conflict: false,
+            conflict_reload: false,
+            seen_connections: 0,
+            _subs: vec![cx.observe_in(&model, window, |this, _, window, cx| {
+                // The store model also changes for each `schedule_run` event, so this view
+                // shows a new run at once (it reads the runs of the store in `render`).
+                let connections = this.connections(cx);
+                if connections > this.seen_connections && this.selected.is_some() {
+                    this.load_runs(window, cx);
+                }
+                this.seen_connections = connections;
+                cx.notify();
+            })],
             model,
         };
+        view.seen_connections = view.connections(cx);
         view.reload(window, cx);
         view
     }
@@ -115,6 +137,21 @@ impl SchedulesView {
             }
             cx.notify();
         }
+    }
+
+    fn connections(&self, cx: &gpui::App) -> u64 {
+        self.model
+            .read(cx)
+            .snapshot
+            .server(self.ctx.server)
+            .map_or(0, |s| s.connections)
+    }
+
+    /// The runs of the selected schedule. The store merges the history and the live events.
+    fn runs_now(&self) -> Vec<ScheduleRun> {
+        self.selected
+            .map(|id| self.ctx.store.live_schedule_runs(self.ctx.server, id))
+            .unwrap_or_default()
     }
 
     fn projects(&self, cx: &gpui::App) -> Vec<Project> {
@@ -155,6 +192,13 @@ impl SchedulesView {
                         }
                         if this.selected.is_some() {
                             this.load_runs(window, cx);
+                        }
+                        // The user pressed Reload after a 412: show the new version in the form.
+                        if std::mem::take(&mut this.conflict_reload) {
+                            let fresh = this.selected_schedule().cloned();
+                            if let (Some(fresh), true) = (fresh, this.form.is_some()) {
+                                this.open_form(Some(fresh), window, cx);
+                            }
                         }
                     }
                     Err(e) => this.schedules = Load::Failed(error_text(&e)),
@@ -235,6 +279,7 @@ impl SchedulesView {
             choices: fields,
         });
         self.error = None;
+        self.conflict = false;
         cx.notify();
     }
 
@@ -290,10 +335,11 @@ impl SchedulesView {
                     }
                 };
                 let id = old.id;
+                let revision = (old.revision > 0).then_some(old.revision);
                 spawn_op(
                     window,
                     cx,
-                    async move { store.update_schedule(server, id, request).await },
+                    async move { store.update_schedule(server, id, request, revision).await },
                     |this, result, window, cx| this.saved(result, window, cx),
                 );
             }
@@ -319,10 +365,19 @@ impl SchedulesView {
                 ))));
                 self.reload(window, cx);
             }
+            // Someone else changed the schedule. The form keeps the text of the user.
+            Err(e) if e.is_precondition_failed() => self.conflict = true,
             // The form stays open with the text of the user.
             Err(e) => self.error = Some(error_text(&e)),
         }
         cx.notify();
+    }
+
+    /// Load the schedules again after a conflict. The form then shows the new version.
+    fn reload_after_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.conflict = false;
+        self.conflict_reload = true;
+        self.reload(window, cx);
     }
 
     fn run_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -375,10 +430,11 @@ impl SchedulesView {
             ..Default::default()
         };
         let (store, server) = (self.ctx.store.clone(), self.ctx.server);
+        let revision = (s.revision > 0).then_some(s.revision);
         spawn_op(
             window,
             cx,
-            async move { store.update_schedule(server, s.id, request).await },
+            async move { store.update_schedule(server, s.id, request, revision).await },
             |this, result, window, cx| {
                 this.busy = false;
                 if let Err(e) = result {
@@ -422,51 +478,76 @@ impl SchedulesView {
 
     // ---- render ----
 
-    fn render_list(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn conflict_banner(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
-        let mut col = div().w(px(240.)).flex_none().flex().flex_col().gap_1();
-        if self.caps.manage_content {
-            col = col.child(
-                button("new-schedule", "New schedule", Kind::Primary, cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_form(None, window, cx))),
-            );
-        }
+        card(cx)
+            .child(div().text_color(t.warn).child(format!(
+                "{CHANGED_BY_SOMEONE_ELSE} Your text stays in the form until you reload."
+            )))
+            .child(button_row().child(
+                button("reload-conflict", "Reload", Kind::Primary, cx).on_click(
+                    cx.listener(|this, _, window, cx| this.reload_after_conflict(window, cx)),
+                ),
+            ))
+            .into_any_element()
+    }
+
+    fn render_list(&self, stack: bool, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows: Vec<AnyElement> = Vec::new();
         if let Some(state) = load_state(&self.schedules, cx) {
-            col = col.child(state);
+            rows.push(div().px_4().py_3().child(state).into_any_element());
         }
         if let Load::Ready(items) = &self.schedules {
             if items.is_empty() {
-                col = col.child(muted("No schedules yet.", cx));
+                rows.push(
+                    div()
+                        .px_4()
+                        .py_3()
+                        .child(muted("No schedules yet.", cx))
+                        .into_any_element(),
+                );
             }
             for (i, s) in items.iter().enumerate() {
                 let id = s.id;
                 let on = self.selected == Some(id) && self.form.is_none();
-                col = col.child(
-                    div()
-                        .id(("schedule", i))
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .when(on, |d| d.bg(t.active))
-                        .hover(|d| d.bg(t.hover))
-                        .child(div().child(s.name.clone()))
-                        .child(muted(
-                            format!(
-                                "{} {}{}",
-                                s.cron,
-                                s.timezone,
-                                if s.enabled { "" } else { " · off" }
+                let desc = muted(
+                    format!(
+                        "{} {}{}",
+                        s.cron,
+                        s.timezone,
+                        if s.enabled { "" } else { " · off" }
+                    ),
+                    cx,
+                )
+                .into_any_element();
+                rows.push(
+                    settings_row(
+                        s.name.clone(),
+                        Some(desc),
+                        choice(("schedule", i), if on { "Viewing" } else { "View" }, on, cx)
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.select(id, window, cx)),
                             ),
-                            cx,
-                        ))
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.select(id, window, cx)),
-                        ),
+                        stack,
+                    )
+                    .into_any_element(),
                 );
             }
         }
-        col
+        if self.caps.manage_content {
+            rows.push(
+                settings_row(
+                    "New schedule",
+                    Some(muted("Run a prompt at a set time.", cx).into_any_element()),
+                    button("new-schedule", "New schedule", Kind::Primary, cx).on_click(
+                        cx.listener(|this, _, window, cx| this.open_form(None, window, cx)),
+                    ),
+                    stack,
+                )
+                .into_any_element(),
+            );
+        }
+        section_card("Schedules", rows, cx).into_any_element()
     }
 
     fn render_form(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -585,6 +666,7 @@ impl SchedulesView {
                     cx.notify();
                 })),
             )
+            .when(self.conflict, |d| d.child(self.conflict_banner(cx)))
             .children(error_line(&self.error, cx))
             .child(
                 button_row()
@@ -610,11 +692,10 @@ impl SchedulesView {
             .into_any_element()
     }
 
-    fn render_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_detail(&self, stack: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let Some(s) = self.selected_schedule().cloned() else {
             return div()
-                .flex_1()
                 .child(muted("Select a schedule, or create one.", cx))
                 .children(error_line(&self.error, cx))
                 .into_any_element();
@@ -625,24 +706,34 @@ impl SchedulesView {
             .into_iter()
             .find(|p| Some(p.id) == s.project_id)
             .map_or_else(|| "none".to_owned(), |p| p.name);
-        let line = |label: &str, value: String, cx: &gpui::App| {
-            div()
-                .flex()
-                .flex_row()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(130.))
-                        .flex_none()
-                        .text_color(theme(cx).muted)
-                        .child(label.to_owned()),
-                )
-                .child(div().flex_1().min_w_0().child(value))
+        let info = |label: &str, value: String| {
+            settings_row(
+                label.to_owned(),
+                None,
+                div().max_w(px(520.)).child(value),
+                stack,
+            )
+            .into_any_element()
         };
-        let mut actions = button_row();
+        let mut rows: Vec<AnyElement> = vec![
+            info("Project", project),
+            info("Rule", format!("{} ({})", s.cron, s.timezone)),
+            info(
+                "Next run",
+                s.next_run_at
+                    .as_deref()
+                    .map_or_else(|| "none".to_owned(), short_time),
+            ),
+            info("Worktree", worktree_label(s.worktree_mode).to_owned()),
+            info("Overlap", overlap_label(s.overlap).to_owned()),
+            info("Catch up", catch_up_label(s.catch_up).to_owned()),
+            info("Model", s.model.clone().unwrap_or_else(|| "default".into())),
+            info("Enabled", if s.enabled { "yes" } else { "no" }.to_owned()),
+            info("Prompt", s.prompt.clone()),
+        ];
         if can {
             let confirming = self.confirm_delete == Some(s.id);
-            actions = actions
+            let actions = button_row()
                 .child(
                     button(
                         "run-now",
@@ -689,14 +780,24 @@ impl SchedulesView {
                         }
                     })),
                 );
+            rows.push(settings_row("Actions", None, actions, stack).into_any_element());
         }
-        let mut history = div().flex().flex_col().gap_1();
+        // The run history. The runs come from the store, which merges the history answer and
+        // the `schedule_run` events, so a new run shows at once.
+        let mut history: Vec<AnyElement> = Vec::new();
         if let Some(state) = load_state(&self.runs, cx) {
-            history = history.child(state);
+            history.push(div().px_4().py_3().child(state).into_any_element());
         }
-        if let Load::Ready(runs) = &self.runs {
+        if let Load::Ready(_) = &self.runs {
+            let runs = self.runs_now();
             if runs.is_empty() {
-                history = history.child(muted("No runs yet.", cx));
+                history.push(
+                    div()
+                        .px_4()
+                        .py_3()
+                        .child(muted("No runs yet.", cx))
+                        .into_any_element(),
+                );
             }
             for (i, run) in runs.iter().enumerate() {
                 let color = match run.outcome.as_deref() {
@@ -712,108 +813,72 @@ impl SchedulesView {
                     .started_at
                     .as_deref()
                     .map_or_else(|| "not started".to_owned(), short_time);
-                history = history.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(div().w(px(110.)).child(short_time(&run.planned_at)))
-                        .child(
-                            div()
-                                .w(px(70.))
-                                .text_color(color)
-                                .font_weight(if run_is_open(run) {
-                                    gpui::FontWeight::SEMIBOLD
-                                } else {
-                                    gpui::FontWeight::NORMAL
-                                })
-                                .child(run_label(run)),
+                let control = button_row()
+                    .child(
+                        div()
+                            .text_color(color)
+                            .font_weight(if run_is_open(run) {
+                                gpui::FontWeight::SEMIBOLD
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            })
+                            .child(run_label(run)),
+                    )
+                    .when_some(session, |d, key| {
+                        d.child(
+                            button(("run-session", i), "Open session", Kind::Plain, cx).on_click(
+                                cx.listener(move |_, _, _, cx| {
+                                    cx.emit(SectionEvent::OpenSession(key))
+                                }),
+                            ),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_color(t.muted)
-                                .child(format!("started {started}")),
-                        )
-                        .when_some(session, |d, key| {
-                            d.child(
-                                button(("run-session", i), "Open session", Kind::Plain, cx)
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(SectionEvent::OpenSession(key))
-                                    })),
-                            )
-                        }),
+                    });
+                history.push(
+                    settings_row(
+                        short_time(&run.planned_at),
+                        Some(muted(format!("started {started}"), cx).into_any_element()),
+                        control,
+                        stack,
+                    )
+                    .into_any_element(),
                 );
             }
         }
-        card(cx)
-            .flex_1()
-            .min_w_0()
-            .gap_2()
-            .child(title(&s.name))
-            .child(line("Project", project, cx))
-            .child(line("Rule", format!("{} ({})", s.cron, s.timezone), cx))
-            .child(line(
-                "Next run",
-                s.next_run_at
-                    .as_deref()
-                    .map_or_else(|| "none".to_owned(), short_time),
-                cx,
-            ))
-            .child(line(
-                "Worktree",
-                worktree_label(s.worktree_mode).to_owned(),
-                cx,
-            ))
-            .child(line("Overlap", overlap_label(s.overlap).to_owned(), cx))
-            .child(line("Catch up", catch_up_label(s.catch_up).to_owned(), cx))
-            .child(line(
-                "Model",
-                s.model.clone().unwrap_or_else(|| "default".into()),
-                cx,
-            ))
-            .child(line(
-                "Enabled",
-                if s.enabled { "yes" } else { "no" }.to_owned(),
-                cx,
-            ))
-            .child(line("Prompt", s.prompt.clone(), cx))
-            .child(actions)
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(section_card(&s.name, rows, cx))
             .children(error_line(&self.error, cx))
+            .when(self.conflict, |d| d.child(self.conflict_banner(cx)))
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Run history"),
-                    )
-                    .child(
+                    .flex_col()
+                    .gap_2()
+                    .child(section_card("Run history", history, cx))
+                    .child(button_row().child(
                         button("reload-runs", "Reload", Kind::Plain, cx).on_click(
                             cx.listener(|this, _, window, cx| this.load_runs(window, cx)),
                         ),
-                    ),
+                    )),
             )
-            .child(history)
             .into_any_element()
     }
 }
 
 impl Render for SchedulesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stack = rows_stack(window);
         let main = if self.form.is_some() {
             self.render_form(cx)
         } else {
-            self.render_detail(cx)
+            self.render_detail(stack, cx)
         };
         div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .child(title("Schedules"))
             .when(!self.caps.manage_content, |d| {
                 d.child(muted(
@@ -821,15 +886,8 @@ impl Render for SchedulesView {
                     cx,
                 ))
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_3()
-                    .items_start()
-                    .child(self.render_list(cx))
-                    .child(main),
-            )
+            .child(self.render_list(stack, cx))
+            .child(main)
     }
 }
 
@@ -843,10 +901,10 @@ impl SchedulesView {
     }
 
     pub(crate) fn test_runs(&self) -> Vec<String> {
-        self.runs
-            .ready()
-            .map(|r| r.iter().map(run_label).collect())
-            .unwrap_or_default()
+        match &self.runs {
+            Load::Ready(_) => self.runs_now().iter().map(run_label).collect(),
+            _ => Vec::new(),
+        }
     }
 
     pub(crate) fn test_select_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -874,6 +932,40 @@ impl SchedulesView {
             .prompt
             .update(cx, |i, cx| i.set_text("do it", window, cx));
         self.submit(window, cx);
+    }
+
+    pub(crate) fn test_busy(&self) -> bool {
+        self.busy
+    }
+
+    pub(crate) fn test_conflict(&self) -> bool {
+        self.conflict
+    }
+
+    /// Open the form of the selected schedule and change its name.
+    pub(crate) fn test_edit_name(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let s = self.selected_schedule().cloned();
+        self.open_form(s, window, cx);
+        self.inputs
+            .name
+            .update(cx, |i, cx| i.set_text(name, window, cx));
+    }
+
+    pub(crate) fn test_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(window, cx);
+    }
+
+    pub(crate) fn test_reload_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_after_conflict(window, cx);
+    }
+
+    pub(crate) fn test_form_name(&self, cx: &gpui::App) -> String {
+        self.inputs.name.read(cx).text().to_owned()
     }
 
     pub(crate) fn test_form_open(&self) -> bool {

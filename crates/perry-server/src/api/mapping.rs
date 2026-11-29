@@ -175,6 +175,7 @@ pub fn schedule(row: &d::Schedule) -> ApiResult<p::Schedule> {
         next_run_at: row.next_run_at.clone(),
         created_by: Some(id(&row.created_by)?),
         created_at: row.created_at.clone(),
+        revision: u64::try_from(row.edit_revision).unwrap_or(0),
     })
 }
 

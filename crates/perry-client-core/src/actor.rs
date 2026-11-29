@@ -778,7 +778,8 @@ impl Conn<'_> {
             } => self
                 .inner
                 .terminal_exited(self.terminal_key(terminal_id), code, reason),
-            ServerMsg::ScheduleRun { .. } | ServerMsg::Pong => {}
+            ServerMsg::ScheduleRun { run } => self.inner.upsert_schedule_run(self.server, run),
+            ServerMsg::Pong => {}
         }
         Ok(())
     }

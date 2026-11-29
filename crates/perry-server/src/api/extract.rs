@@ -65,3 +65,28 @@ impl<S: Send + Sync, T: DeserializeOwned + Send> FromRequestParts<S> for Path<T>
         }
     }
 }
+
+/// The `If-Match` header as a revision number. A missing header gives `None` (no condition).
+/// A value that is not a decimal integer (quotes are allowed) gives a 400.
+pub fn if_match(headers: &axum::http::HeaderMap) -> Result<Option<i64>, ApiErr> {
+    let Some(value) = headers.get(axum::http::header::IF_MATCH) else {
+        return Ok(None);
+    };
+    let text = value
+        .to_str()
+        .map_err(|_| ApiErr::bad_request("If-Match is not a revision"))?
+        .trim()
+        .trim_matches('"');
+    text.parse::<u32>()
+        .map(i64::from)
+        .map(Some)
+        .map_err(|_| ApiErr::bad_request("If-Match must be a revision number"))
+}
+
+/// Whether the request has `If-None-Match: *` (create only).
+pub fn if_none_match_any(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "*")
+}

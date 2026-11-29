@@ -12,10 +12,10 @@ use perry_protocol::rest::*;
 use perry_protocol::{self as p, WorkspaceId};
 
 use super::error::{ApiErr, ApiResult};
-use super::extract::{Auth, Body, Path};
+use super::extract::{Auth, Body, Path, if_match, if_none_match_any};
 use super::mapping;
 use super::state::AppState;
-use crate::db::{self, Action, ConfigScope};
+use crate::db::{self, Action, ConfigScope, Precondition};
 use crate::identity::AuthenticatedUser;
 use crate::layers::{self, rules};
 
@@ -46,6 +46,7 @@ fn view(row: &db::ConfigFile) -> ApiResult<p::ConfigFile> {
         content: row.content.clone(),
         updated_by: Some(mapping::id(&row.updated_by)?),
         updated_at: row.updated_at.clone(),
+        revision: u64::try_from(row.revision).unwrap_or(0),
     })
 }
 
@@ -122,7 +123,19 @@ async fn put(
     ws: Option<WorkspaceId>,
     path: &str,
     req: PutConfigFileRequest,
+    headers: &HeaderMap,
 ) -> ApiResult<(HeaderMap, Json<p::ConfigFile>)> {
+    // `If-Match: <revision>` replaces a known version. `If-None-Match: *` creates only.
+    let when = match (if_match(headers)?, if_none_match_any(headers)) {
+        (Some(_), true) => {
+            return Err(ApiErr::bad_request(
+                "use If-Match or If-None-Match, not both",
+            ));
+        }
+        (Some(revision), false) => Precondition::Revision(revision),
+        (None, true) => Precondition::Absent,
+        (None, false) => Precondition::None,
+    };
     let ws_id = ws.map(|w| w.to_string());
     rules::check_layer_path(path).map_err(ApiErr::bad_request)?;
     rules::check_layer_content(&req.content).map_err(ApiErr::bad_request)?;
@@ -132,7 +145,14 @@ async fn put(
         .map_err(ApiErr::bad_request)?;
     let row = st
         .db
-        .put_config_file(scope, ws_id.as_deref(), path, &req.content, &user.user_id)
+        .put_config_file_if(
+            scope,
+            ws_id.as_deref(),
+            path,
+            &req.content,
+            &user.user_id,
+            when,
+        )
         .await?;
     drop(guard);
     let headers = push(st, scope, ws).await;
@@ -181,10 +201,11 @@ pub async fn put_global(
     State(st): State<AppState>,
     Auth(user): Auth,
     Path(path): Path<String>,
+    headers: HeaderMap,
     Body(req): Body<PutConfigFileRequest>,
 ) -> ApiResult<(HeaderMap, Json<p::ConfigFile>)> {
     require_admin(&st, &user).await?;
-    put(&st, &user, ConfigScope::Global, None, &path, req).await
+    put(&st, &user, ConfigScope::Global, None, &path, req, &headers).await
 }
 
 pub async fn delete_global(
@@ -222,11 +243,21 @@ pub async fn put_workspace(
     State(st): State<AppState>,
     Auth(user): Auth,
     Path((ws, path)): Path<(WorkspaceId, String)>,
+    headers: HeaderMap,
     Body(req): Body<PutConfigFileRequest>,
 ) -> ApiResult<(HeaderMap, Json<p::ConfigFile>)> {
     st.authorize_write(&user, &ws.to_string(), Action::ManageWorkspaceConfig)
         .await?;
-    put(&st, &user, ConfigScope::Workspace, Some(ws), &path, req).await
+    put(
+        &st,
+        &user,
+        ConfigScope::Workspace,
+        Some(ws),
+        &path,
+        req,
+        &headers,
+    )
+    .await
 }
 
 pub async fn delete_workspace(

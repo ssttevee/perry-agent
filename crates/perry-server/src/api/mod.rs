@@ -37,6 +37,7 @@ mod secrets;
 pub(crate) mod sessions;
 mod state;
 pub mod terminals;
+mod users;
 mod workspaces;
 mod ws;
 
@@ -79,6 +80,7 @@ pub(crate) fn validate_ref(field: &str, value: &str) -> Result<(), Err_> {
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/version", get(meta::version))
+        .route("/users", get(users::search))
         .route(
             "/workspaces",
             get(workspaces::list).post(workspaces::create),

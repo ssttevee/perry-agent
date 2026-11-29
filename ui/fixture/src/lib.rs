@@ -344,8 +344,65 @@ impl FixtureServer {
         st.settings
             .files
             .iter()
-            .find(|(s, p, _)| s == scope && p == path)
-            .map(|(_, _, c)| c.clone())
+            .find(|(s, p, _, _)| s == scope && p == path)
+            .map(|(_, _, c, _)| c.clone())
+    }
+
+    /// Change a config file as another user would: new content, revision plus 1. A new path
+    /// creates the file.
+    pub fn change_config_file(&self, scope: &str, path: &str, content: &str) {
+        let mut st = self.shared.state.lock().unwrap();
+        let files = &mut st.settings.files;
+        match files
+            .iter_mut()
+            .find(|(s, p, _, _)| s == scope && p == path)
+        {
+            Some(f) => {
+                f.2 = content.to_owned();
+                f.3 += 1;
+            }
+            None => files.push((scope.to_owned(), path.to_owned(), content.to_owned(), 1)),
+        }
+    }
+
+    /// Change a schedule as another user would: revision plus 1 and a new name.
+    /// `n` is the number of the schedule (the fixture has schedule 1).
+    pub fn change_schedule(&self, n: u64, name: &str) {
+        let sid = id(5000 + n);
+        let mut st = self.shared.state.lock().unwrap();
+        if let Some(s) = st
+            .settings
+            .schedules
+            .iter_mut()
+            .find(|x| x["id"] == sid.as_str())
+        {
+            s["name"] = json!(name);
+            s["revision"] = json!(s["revision"].as_u64().unwrap_or(0) + 1);
+        }
+    }
+
+    /// Add or update a run of schedule `schedule` and send `schedule_run` to the clients.
+    /// A run with `outcome` set is finished.
+    pub fn push_run(&self, schedule: u64, run: u64, outcome: Option<&str>) {
+        let value = json!({"id": id(7000 + run), "schedule_id": id(5000 + schedule),
+            "session_id": null, "planned_at": format!("2026-03-1{run}T03:00:00Z"),
+            "started_at": format!("2026-03-1{run}T03:00:01Z"),
+            "finished_at": outcome.map(|_| format!("2026-03-1{run}T03:05:00Z")),
+            "outcome": outcome});
+        {
+            let mut st = self.shared.state.lock().unwrap();
+            let runs = &mut st.settings.runs;
+            match runs.iter_mut().find(|r| r["id"] == value["id"]) {
+                Some(r) => *r = value.clone(),
+                None => runs.push(value.clone()),
+            }
+        }
+        if let Ok(parsed) = serde_json::from_value(value) {
+            let _ = self
+                .shared
+                .tx
+                .send(perry_protocol::client_ws::ServerMsg::ScheduleRun { run: parsed });
+        }
     }
 
     /// The visible names of the workspace secrets. A name that starts with `perry.` is hidden.
@@ -379,6 +436,7 @@ fn settings_routes() -> Router<Arc<Shared>> {
     use settings::*;
     Router::new()
         .route("/api/v1/me", get(me))
+        .route("/api/v1/users", get(search_users))
         .route("/api/v1/workspaces/{ws}/recreate", post(recreate))
         .route(
             "/api/v1/workspaces/{ws}/members",

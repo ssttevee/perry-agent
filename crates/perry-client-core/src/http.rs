@@ -1,7 +1,7 @@
 //! REST client for one server. It uses `reqwest`. On wasm, `reqwest` uses browser `fetch`.
 
 use crate::error::{Error, Result};
-use crate::settings::{ConfigTarget, SyncState, Synced, encode_path};
+use crate::settings::{ConfigTarget, ConfigWrite, SyncState, Synced, encode_path};
 use perry_protocol::rest::{
     AddMemberRequest, ApiError, ChangesResponse, CreateChatRequest, CreateProjectRequest,
     CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse, CreateTerminalRequest,
@@ -406,6 +406,14 @@ impl Api {
         Ok(())
     }
 
+    /// `GET /users?query=`: find users by name or email (instance admins and owners).
+    pub async fn users(&self, query: &str) -> Result<Vec<User>> {
+        let rb = self
+            .request(Method::GET, "/users")
+            .query(&[("query", query)]);
+        Ok(self.send::<List<User>>(rb).await?.items)
+    }
+
     pub async fn schedules(&self, workspace: WorkspaceId) -> Result<Vec<Schedule>> {
         let path = format!("/workspaces/{workspace}/schedules");
         Ok(self.get::<List<Schedule>>(&path).await?.items)
@@ -420,14 +428,20 @@ impl Api {
             .await
     }
 
+    /// `PATCH /schedules/{id}`. With `revision`, the server answers 412 when the schedule
+    /// changed since the client read it.
     pub async fn update_schedule(
         &self,
         schedule: ScheduleId,
         request: &UpdateScheduleRequest,
+        revision: Option<u64>,
     ) -> Result<Schedule> {
-        let rb = self
+        let mut rb = self
             .request(Method::PATCH, &format!("/schedules/{schedule}"))
             .json(request);
+        if let Some(revision) = revision {
+            rb = rb.header(reqwest::header::IF_MATCH, revision.to_string());
+        }
         self.send(rb).await
     }
 
@@ -464,8 +478,9 @@ impl Api {
         target: ConfigTarget,
         file: &str,
         content: &str,
+        when: ConfigWrite,
     ) -> Result<Synced<ConfigFile>> {
-        let rb = self
+        let mut rb = self
             .request(
                 Method::PUT,
                 &format!("{}/files/{}", target.base(), encode_path(file)),
@@ -473,6 +488,13 @@ impl Api {
             .json(&PutConfigFileRequest {
                 content: content.to_owned(),
             });
+        rb = match when {
+            ConfigWrite::Any => rb,
+            ConfigWrite::Create => rb.header(reqwest::header::IF_NONE_MATCH, "*"),
+            ConfigWrite::Replace(revision) => {
+                rb.header(reqwest::header::IF_MATCH, revision.to_string())
+            }
+        };
         self.send_synced(rb).await
     }
 
