@@ -983,7 +983,7 @@ async fn a_narrow_window_shows_the_list_and_then_one_page(cx: &mut TestAppContex
     // A section is the second page. "Back" returns to the list.
     show(&pane, Section::Members, cx);
     assert!(!pane.read_with(cx, |p, _| p.test_show_list()));
-    pane.update(cx, |p, cx| p.back_to_list(cx));
+    pane.update_in(cx, |p, window, cx| p.back_to_list(window, cx));
     draw(cx);
     assert!(pane.read_with(cx, |p, _| p.test_show_list()));
     // An open call with a section starts on that page.
