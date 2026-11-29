@@ -13,6 +13,7 @@ Perry creates the runner containers itself. They are not in the compose file. Th
 | `compose.yaml` | The three services, the network, the volumes and the secrets. |
 | `Caddyfile` | The routes of the reverse proxy. |
 | `setup.sh` | Makes keys, a local CA, certificates and the config files in `deploy/.generated`. |
+| `lan.sh` | Turns LAN mode on and off, so that a phone can open the stack (section 2). |
 | `authelia/*.tmpl` | Templates for the Authelia config and the sample users. |
 | `e2e.sh` | The end-to-end test. It starts its own copy of the stack, and removes it. |
 | `e2e/` | Test-only files: the runner image with the fake pi, and the WebSocket probe. |
@@ -60,6 +61,8 @@ Containers on the stack network cannot use the loopback rule. Caddy has the netw
 
 `setup.sh` refuses to write into a directory that it did not make. It also refuses a `PERRY_GEN_DIR` inside the repository (except the default), because the Docker build context would then contain the secrets.
 
+`setup.sh` makes the names for the local domain only. Use `lan.sh` (section 2) to add a LAN name later.
+
 Settings for `setup.sh` (environment variables): `PERRY_DOMAIN`, `PERRY_HTTPS_PORT`, `PERRY_NETWORK`, `PERRY_PROJECT`, `PERRY_RUNNER_IMAGE`, `PERRY_SERVER_IMAGE`, `AUTHELIA_IMAGE`, `CADDY_IMAGE`. Read the header of the script.
 
 ### Stop and remove
@@ -78,7 +81,57 @@ docker volume ls --filter label=perry.workspace
 
 Remove the runner containers before you remove the network (`docker rm -f -v <name>`).
 
-## 2. The end-to-end test
+## 2. Test on a phone (LAN mode)
+
+By default the proxy listens on loopback only, and Authelia needs a host name for its cookies. A phone cannot use `perry.localhost`. LAN mode gives the same stack a second name that a phone can resolve, and it publishes the ports on the LAN address. It keeps the database, the users, the sessions of the runners and the CA.
+
+### How it works
+
+- The name is `perry.<ip with dashes>.sslip.io`, for example `perry.192-168-1-20.sslip.io`. The public DNS service sslip.io returns the IP address from the name. `auth.<name>` and `<port>--<slug>.apps.<name>` resolve too. The phone needs internet DNS and no router change.
+- The stack answers one name at a time. `lan.sh on` changes the server config (`base_url`, `auth.issuer`, `proxy.base_domain`), the Authelia config, the compose settings and the server certificate. Then it restarts the stack. `lan.sh off` restores the local settings. The server and Authelia support only one public origin, so both names at once would need a large server change.
+- Your user identities stay the same. The server key of a user is the pair issuer and `sub`, and the issuer URL contains the host name. In LAN mode the server setting `auth.identity_issuer` keeps the local issuer in the user key. The server still checks the real issuer of each ID token. Authelia gives the same `sub` for both names.
+- Authelia keeps both names: the script adds a second session cookie domain and a second redirect URI in a marked block (`# perry-lan-begin`). `lan.sh off` removes the block.
+- The script makes a new server certificate from the same CA. It covers the local names and the LAN names. The CA is the same, so the Mac keeps its trust. The script stops if the CA expires in less than 2 days. The CA and the certificate are valid for 30 days.
+- Caddy serves the public CA certificate on a plain HTTP port (default 9080) at `/perry-ca.crt` only. Other paths give 404. The CA key is never served.
+- mDNS (`<host>.local`) is not used. macOS announces only the host name, not subdomains such as `auth.<host>.local`, and Perry needs the `auth.` and `apps.` names.
+
+### Turn it on
+
+1. Connect the Mac and the phone to the same Wi-Fi network. Do not use a guest network: it can block traffic between devices.
+2. Run:
+
+   ```sh
+   deploy/lan.sh on
+   ```
+
+   The script finds the address of `en0` (`PERRY_LAN_IFACE=en1 deploy/lan.sh on` uses another interface). It prints the URL, the CA download URL and the SHA-256 fingerprint of the CA. Use `PERRY_LAN_DOMAIN=perry.home.example deploy/lan.sh on` for a name in your router DNS. The names `auth.<name>` and `*.apps.<name>` must point to the same address.
+3. If macOS asks whether Docker (OrbStack) can accept incoming connections, allow it.
+4. Open `http://<lan-ip>:9080/perry-ca.crt` on the phone to get the CA file. Plain HTTP does not prove who sent the file. Compare its SHA-256 fingerprint with the fingerprint that the script printed (`openssl x509 -in deploy/.generated/tls/ca.crt -noout -fingerprint -sha256`).
+5. Trust the CA on the phone:
+   - iOS: open the file in Safari and allow the profile download. Then open Settings, "Profile Downloaded", and install it. Then open Settings > General > About > Certificate Trust Settings, and turn on full trust for "Perry local test CA".
+   - Android: open Settings, search for "CA certificate" (Security > Encryption & credentials > Install a certificate > CA certificate). Pick the file and confirm the warning. Chrome then trusts it. Some Android versions need a PIN or screen lock first.
+6. Open the URL that the script printed. Sign in as `alice` or `bob` (passwords in `deploy/.generated/passwords.txt`). The first sign-in after a switch needs a new login: old browser sessions on the other name do not apply.
+7. Check the state at any time with `deploy/lan.sh status`.
+
+### Turn it off
+
+```sh
+deploy/lan.sh off
+```
+
+The ports listen on loopback only again, and `https://perry.localhost:<port>` works as before. LAN mode exposes the test stack to every device that can reach the Mac. Turn it off when you finish. If the IP address of the Mac changes, run `deploy/lan.sh on` again.
+
+### Phone browser needs
+
+The web client is `perry-ui` built for the browser with `gpui_web`. It renders with `wgpu`, which uses WebGPU and falls back to WebGL 2 (the crate has the `webgpu` and `webgl` features). The phone browser needs one of them: Safari on iOS 17 or newer, or Chrome on Android. If the page stays blank, check the browser console, or try another browser.
+
+### Problems
+
+- The name does not resolve: some routers block DNS answers with a private address (DNS rebinding protection). Allow `sslip.io` in the router, set another DNS server on the phone, or use `PERRY_LAN_DOMAIN`.
+- The phone cannot connect: check that the Mac firewall allows OrbStack, and that `deploy/lan.sh status` shows the LAN address.
+- Dev servers of a workspace work only through the `apps.<name>` host. They need the wildcard name to resolve too.
+
+## 3. The end-to-end test
 
 ```sh
 deploy/e2e.sh
@@ -107,7 +160,7 @@ Environment variables:
 
 The test needs network access (image pulls and crates). The script leaves the pulled Authelia and Caddy images in the local cache. It removes the images that it built.
 
-## 3. Real use in a home lab
+## 4. Real use in a home lab
 
 The generated files are for tests and trials. For a real lab, change these points.
 
@@ -187,7 +240,7 @@ Use the same method for the workspace data volumes (`perry-ws-<id>-data`). Stop 
 2. Run `docker compose … up -d --build`. The server starts the runners of workspaces that were running.
 3. A stopped runner container uses the new image at its next start. The server compares the image ID of the container with the image ID of `docker.runner_image`. A running runner keeps its old image until it stops. Every `docker.image_check_interval_secs` (default 300) the server checks the running runners. It creates an idle runner again with the new image. A runner with a working session or a watched terminal keeps running, and the workspace settings show "Runner image is out of date". An admin can also call `POST /api/v1/workspaces/{id}/recreate` to replace the container at once. The volumes stay.
 
-## 4. Known limits
+## 5. Known limits
 
 - The proxy does not start a stopped workspace.
 - Dev servers that check the `Host` header (for example Vite `allowedHosts`) need the public proxy host name.
