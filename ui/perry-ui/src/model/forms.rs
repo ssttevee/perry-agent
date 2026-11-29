@@ -3,7 +3,7 @@
 use super::snapshot::Snapshot;
 use perry_client_core::ServerId;
 use perry_protocol::rest::CreateSessionRequest;
-use perry_protocol::{Project, SessionMode};
+use perry_protocol::{Project, SessionMode, WorkspaceId};
 
 /// Clean a server URL: trim it, require `http://` or `https://`, and drop trailing slashes.
 pub fn normalize_server_url(input: &str) -> Result<String, &'static str> {
@@ -33,8 +33,22 @@ pub fn default_server_name(url: &str) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectChoice {
     pub server: ServerId,
+    pub workspace: WorkspaceId,
+    /// The project name. The list shows one workspace, so no server or workspace name is added.
     pub label: String,
     pub project: Project,
+}
+
+/// The projects of one workspace. Archived workspaces and projects are left out.
+pub fn workspace_project_choices(
+    snap: &Snapshot,
+    server: ServerId,
+    workspace: WorkspaceId,
+) -> Vec<ProjectChoice> {
+    project_choices(snap)
+        .into_iter()
+        .filter(|c| c.server == server && c.workspace == workspace)
+        .collect()
 }
 
 /// All projects of all servers. Archived workspaces and projects are left out.
@@ -49,7 +63,8 @@ pub fn project_choices(snap: &Snapshot) -> Vec<ProjectChoice> {
             {
                 out.push(ProjectChoice {
                     server: server.id,
-                    label: format!("{} / {} / {}", server.name, ws.name, p.name),
+                    workspace: ws.id,
+                    label: p.name.clone(),
                     project: p.clone(),
                 });
             }
@@ -119,8 +134,21 @@ mod tests {
     fn choices_cover_all_servers() {
         let c = project_choices(&two_servers());
         assert_eq!(c.len(), 4);
-        assert_eq!(c[0].label, "alpha / team / api");
+        assert_eq!(c[0].label, "api");
         assert_eq!(c[3].server, ServerId(2));
+    }
+
+    #[test]
+    fn a_workspace_list_has_only_its_projects_by_name() {
+        let snap = two_servers();
+        let all = project_choices(&snap);
+        let one = workspace_project_choices(&snap, all[0].server, all[0].workspace);
+        assert!(!one.is_empty() && one.len() < all.len());
+        assert!(
+            one.iter()
+                .all(|c| c.server == all[0].server && c.workspace == all[0].workspace)
+        );
+        assert!(one.iter().all(|c| !c.label.contains(" / ")));
     }
 
     #[test]

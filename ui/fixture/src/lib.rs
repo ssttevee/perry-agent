@@ -180,6 +180,7 @@ impl FixtureServer {
             .route("/api/v1/sessions/{s}/delegates", get(delegates::delegates))
             .route("/api/v1/sessions/{s}/entries", get(entries))
             .route("/api/v1/sessions/{s}/prompt", post(prompt))
+            .route("/api/v1/sessions/{s}/prompts", get(session_prompts))
             .route("/api/v1/sessions/{s}/ui-response", post(ui_response))
             .route("/api/v1/sessions/{s}/abort", post(abort))
             .route("/api/v1/sessions/{s}/model", post(set_model))
@@ -715,6 +716,23 @@ async fn prompt(
         Some(true) => {}
     }
     axum::Json(json!({})).into_response()
+}
+
+/// `GET /sessions/{s}/prompts`: the prompts that this session got through `POST .../prompt`,
+/// all from the fixture user.
+async fn session_prompts(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {
+    auth!(h);
+    let st = sh.state.lock().unwrap();
+    let items = st
+        .prompts
+        .iter()
+        .filter(|(sid, _)| *sid == s)
+        .map(|(_, text)| {
+            json!({"user_id": id(900), "display_name": "Fixture user", "kind": "prompt",
+                   "sent_at": "2026-01-01T00:00:00Z", "text": text})
+        })
+        .collect();
+    list(items)
 }
 
 async fn abort(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {

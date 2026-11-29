@@ -5,6 +5,7 @@
 //! blocks with a header.
 
 use super::{PaneEvent, SessionPane};
+use crate::host::utc_offset_minutes;
 use crate::model::markdown::{self, SpanStyle};
 use crate::model::transcript::{
     DelegateLink, DelegateState, DiffKind, DiffLine, Row, ToolRow, ToolState, WorkItem, WorkKind,
@@ -87,6 +88,13 @@ impl SessionPane {
             };
             highlights.push((span.range.clone(), style));
         }
+        let links = spans
+            .iter()
+            .filter_map(|s| match &s.style {
+                SpanStyle::Link(url) => Some((s.range.clone(), url.clone())),
+                _ => None,
+            })
+            .collect();
         SelectableText::new(
             self.selection.clone(),
             block_ix,
@@ -94,6 +102,7 @@ impl SessionPane {
             highlights,
             fonts,
         )
+        .with_links(links)
     }
 
     /// A small icon button that copies `text`. It shows a check mark for a moment afterward.
@@ -216,7 +225,7 @@ impl SessionPane {
                                 .font_family(CODE_FONT)
                                 .text_size(px(11.))
                                 .text_color(t.muted)
-                                .child(lang.clone().unwrap_or_default())
+                                .child(code_header_label(lang.as_deref()))
                                 .child(copy),
                         )
                         .child(
@@ -260,7 +269,7 @@ impl SessionPane {
             .invisible()
             .group_hover(group.clone(), |d| d.visible())
             .children(label.map(|l| l.to_owned()))
-            .children(time.map(|ms| format!("{} UTC", clock_label(ms))))
+            .children(time.map(|ms| clock_label(ms, utc_offset_minutes(cx, ms))))
             .child(copy)
             .into_any_element()
     }
@@ -296,9 +305,10 @@ impl SessionPane {
                 let key = format!("msg:{ix}");
                 let open = self.expanded.contains(&key);
                 let clipped = long && !open;
+                let sender = self.row_senders.get(&ix).cloned();
                 let hover = self.hover_row(
                     &group,
-                    Some("You"),
+                    sender.as_deref(),
                     time,
                     format!("copy-user-{ix}"),
                     text.clone(),
@@ -431,7 +441,7 @@ impl SessionPane {
                     .child(text)
                     .into_any_element(),
             ),
-            Row::Error { text } => outer(
+            Row::Error { text, count } => outer(
                 div()
                     .px_3()
                     .py_2()
@@ -440,7 +450,19 @@ impl SessionPane {
                     .border_color(t.error)
                     .text_size(px(12.))
                     .text_color(t.error)
-                    .child(text)
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(text))
+                    .when(count > 1, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("×{count}")),
+                        )
+                    })
                     .into_any_element(),
             ),
             Row::Bash {
@@ -624,7 +646,7 @@ impl SessionPane {
                     .cursor_pointer()
                     .text_size(px(12.))
                     .text_color(t.muted)
-                    .child(icon("clock", t.muted))
+                    .child(icon("brain", t.muted))
                     .child("Thinking")
                     .child(chevron(open, t.muted))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, ix, cx))),
@@ -778,5 +800,22 @@ fn tool_icon(name: &str) -> &'static str {
         "grep" => "search",
         "delegate" => "bot",
         _ => "settings",
+    }
+}
+
+/// The label in the header of a code block: the language, or "text" for a fence without one.
+pub(crate) fn code_header_label(lang: Option<&str>) -> String {
+    lang.filter(|l| !l.is_empty()).unwrap_or("text").to_owned()
+}
+
+#[cfg(test)]
+mod code_header_tests {
+    use super::code_header_label;
+
+    #[test]
+    fn the_header_has_the_language_or_text() {
+        assert_eq!(code_header_label(Some("rust")), "rust");
+        assert_eq!(code_header_label(None), "text");
+        assert_eq!(code_header_label(Some("")), "text");
     }
 }

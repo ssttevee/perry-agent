@@ -265,6 +265,16 @@ impl PerryApp {
         }
     }
 
+    /// Close the "+" menu (`Escape`). Returns `true` if it was open.
+    pub(crate) fn close_plus_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.panel_ui.menu_open {
+            return false;
+        }
+        self.panel_ui.menu_open = false;
+        cx.notify();
+        true
+    }
+
     fn render_tab_bar(&self, key: SessionKey, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let tabs = self.panel().session(key).cloned().unwrap_or_default();
@@ -289,6 +299,7 @@ impl PerryApp {
             let (open_tab, close_tab) = (tab.clone(), tab.clone());
             row = row.child(
                 div()
+                    .debug_selector(move || format!("panel-tab-{i}"))
                     .id(("panel-tab", i))
                     .group(group.clone())
                     .flex_none()
@@ -313,25 +324,32 @@ impl PerryApp {
                         cx.notify();
                     }))
                     .child(
-                        // The kind icon and the close "x" share one 16 px slot. The "x" shows
-                        // on hover.
+                        // The kind icon and the close "x" share one 16 px slot. The "x" lies
+                        // over the icon and shows on hover. A hover must not change `display`
+                        // (see the note in `sidebar/mailbox.rs`), so both stay in the layout.
                         div()
                             .id(("panel-tab-slot", i))
+                            .relative()
                             .size(px(16.))
                             .flex_none()
                             .child(
                                 div()
-                                    .group_hover(group.clone(), |s| s.hidden())
+                                    .group_hover(group.clone(), |s| s.invisible())
                                     .child(icon(kind_icon, t.secondary)),
                             )
                             .child(
                                 div()
+                                    .debug_selector(move || format!("panel-tab-close-{i}"))
                                     .id(("panel-tab-close", i))
-                                    .hidden()
-                                    .group_hover(group, |s| s.flex())
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size(px(16.))
+                                    .invisible()
+                                    .group_hover(group, |s| s.visible())
                                     .rounded_sm()
                                     .cursor_pointer()
-                                    .hover(|d| d.bg(t.active))
+                                    .hover(|d| d.bg(t.border))
                                     .child(icon("x", t.secondary))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
@@ -414,6 +432,7 @@ impl PerryApp {
                 .child(label)
         };
         let mut menu = div()
+            .debug_selector(|| "panel-menu".to_owned())
             .id("panel-menu")
             .absolute()
             .top(px(TAB_BAR_HEIGHT - 4.))

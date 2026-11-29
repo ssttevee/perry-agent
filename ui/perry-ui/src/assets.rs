@@ -15,6 +15,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ),
     ("arrow-up", include_bytes!("../assets/icons/arrow-up.svg")),
     ("bot", include_bytes!("../assets/icons/bot.svg")),
+    ("brain", include_bytes!("../assets/icons/brain.svg")),
     ("check", include_bytes!("../assets/icons/check.svg")),
     (
         "chevron-down",

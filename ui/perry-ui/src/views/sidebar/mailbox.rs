@@ -153,6 +153,7 @@ impl PerryApp {
     ) -> AnyElement {
         let t = theme(cx).clone();
         div()
+            .debug_selector(move || format!("shelf-{label}"))
             .id(label)
             .h(px(SHELF_HEADER_HEIGHT))
             .px_2()
@@ -193,10 +194,16 @@ impl PerryApp {
         };
         let group: SharedString = format!("{}-{}", id.0, id.1).into();
         let selected = self.selected == Some(key);
+        // The button sits over the status text. Both stay in the layout: a hover must not change
+        // `display`, because GPUI reads the hover state in prepaint and again in paint, and a
+        // child that is skipped in prepaint but drawn in paint panics.
         let settle = div()
             .id(("settle", id.1))
-            .hidden()
-            .group_hover(group.clone(), |s| s.flex())
+            .absolute()
+            .right_0()
+            .invisible()
+            .group_hover(group.clone(), |s| s.visible())
+            .flex()
             .h(px(20.))
             .px_2()
             .items_center()
@@ -302,13 +309,17 @@ impl PerryApp {
                     )
                     .child(
                         div()
+                            .relative()
                             .flex_none()
-                            .text_size(px(12.))
-                            .text_color(status_color)
-                            .group_hover(group, |s| s.hidden())
-                            .child(status_text(&status)),
-                    )
-                    .child(settle),
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(status_color)
+                                    .group_hover(group, |s| s.invisible())
+                                    .child(status_text(&status)),
+                            )
+                            .child(settle),
+                    ),
             )
             .child(
                 div()
@@ -366,32 +377,41 @@ impl PerryApp {
                     .child(row.title.clone()),
             )
             .child(
+                // The button sits over the time. See the note in `card_row`.
                 div()
+                    .relative()
                     .flex_none()
-                    .text_size(px(12.))
-                    .text_color(t.muted)
-                    .group_hover(group.clone(), |s| s.hidden())
-                    .child(time),
-            )
-            .child(
-                div()
-                    .id(("unsettle", id.1))
-                    .hidden()
-                    .group_hover(group, |s| s.flex())
-                    .h(px(20.))
-                    .px_2()
-                    .items_center()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.card)
-                    .text_size(px(11.))
-                    .hover(|d| d.bg(t.hover))
-                    .child("Unsettle")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.set_settled(key, false, window, cx);
-                    })),
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(t.muted)
+                            .group_hover(group.clone(), |s| s.invisible())
+                            .child(time),
+                    )
+                    .child(
+                        div()
+                            .id(("unsettle", id.1))
+                            .absolute()
+                            .right_0()
+                            .invisible()
+                            .group_hover(group, |s| s.visible())
+                            .flex()
+                            .h(px(20.))
+                            .px_2()
+                            .items_center()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(t.border)
+                            .bg(t.card)
+                            .text_size(px(11.))
+                            .text_color(t.secondary)
+                            .hover(|d| d.bg(t.hover))
+                            .child("Unsettle")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.set_settled(key, false, window, cx);
+                            })),
+                    ),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.open_session(key, window, cx)))
             .into_any_element()

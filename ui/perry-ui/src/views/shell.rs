@@ -13,7 +13,8 @@ use crate::views::settings::{Section, SettingsEvent, SettingsPane, SettingsTarge
 use crate::views::sidebar;
 use crate::views::store_model::{ModelEvent, StoreModel};
 use crate::views::{
-    CloseSettings, NewSession, OpenSettings, SettleSession, ShowTerminal, ToggleRightPanel,
+    CloseOverlay, CloseSettings, NewSession, OpenSettings, SettleSession, ShowTerminal,
+    ToggleRightPanel,
 };
 use crate::widgets::{Kind, button, icon};
 use gpui::{
@@ -179,6 +180,11 @@ impl PerryApp {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_modal_view(&self) -> Option<gpui::AnyView> {
+        self.modal.as_ref().map(|m| m.view.clone())
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_has_modal(&self) -> bool {
         self.modal.is_some()
     }
@@ -285,6 +291,55 @@ impl PerryApp {
         }
     }
 
+    /// Close the topmost dialog or popover (`Escape`). The order is: a dialog of the shell, the
+    /// request dialog of the agent, the terminal question, a popover of the sidebar, the "+" menu
+    /// of the panel, a list of the draft, the sidebar sheet of a narrow window, and last the
+    /// settings. Returns `false` when nothing was open.
+    pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.modal.is_some() {
+            self.modal = None;
+            self.pending_nav = None;
+            self.pending_close = false;
+            self.focus_root(window, cx);
+            cx.notify();
+            return true;
+        }
+        if self.settings.is_none()
+            && self.draft.is_none()
+            && let Some((pane, _)) = &self.pane
+            && pane.update(cx, |p, cx| p.dismiss_dialog(cx))
+        {
+            return true;
+        }
+        if self.close_terminal_question(cx) {
+            return true;
+        }
+        if self.sidebar.popover_open() {
+            self.close_popover(cx);
+            return true;
+        }
+        if self.close_plus_menu(cx) {
+            return true;
+        }
+        if self.settings.is_none()
+            && let Some((pane, _)) = &self.draft_pane
+            && self.draft.is_some()
+            && pane.update(cx, |d, cx| d.close_panel(cx))
+        {
+            return true;
+        }
+        if self.sidebar_open && self.settings.is_none() {
+            self.sidebar_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.settings.is_some() {
+            self.close_settings(window, cx);
+            return true;
+        }
+        false
+    }
+
     /// Close the settings and go back to the view that was open before (`Escape`). The
     /// unsaved-text guard applies.
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -381,6 +436,8 @@ impl PerryApp {
             let pane = pane.clone();
             if let Some(project) = project {
                 pane.update(cx, |p, cx| p.set_project(project, cx));
+            } else if let Some(ws) = self.current_workspace() {
+                pane.update(cx, |p, cx| p.set_workspace((ws.server, ws.workspace), cx));
             }
             pane.update(cx, |p, cx| p.focus(window, cx));
             cx.notify();
@@ -400,6 +457,12 @@ impl PerryApp {
         self.selected = None;
         let model = self.model.clone();
         let pane = cx.new(|cx| DraftPane::new(model, project, window, cx));
+        // Without a project, the list shows the workspace that the sidebar shows.
+        if project.is_none()
+            && let Some(ws) = self.current_workspace()
+        {
+            pane.update(cx, |p, cx| p.set_workspace((ws.server, ws.workspace), cx));
+        }
         let sub =
             cx.subscribe_in(
                 &pane,
@@ -885,6 +948,12 @@ impl Render for PerryApp {
             .on_action(
                 cx.listener(|this, _: &CloseSettings, window, cx| this.close_settings(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &CloseOverlay, window, cx| {
+                if !this.close_overlay(window, cx) {
+                    // Nothing to close: let the focused view see the key.
+                    cx.propagate();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
                 this.on_panel_drag(e, f32::from(window.viewport_size().width), cx)
             }))

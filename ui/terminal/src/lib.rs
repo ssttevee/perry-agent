@@ -10,6 +10,7 @@ pub mod boxdraw;
 mod error;
 mod input;
 mod model;
+mod palette;
 mod random;
 mod view;
 
@@ -18,6 +19,7 @@ pub use input::{key_from_name, key_input, mods_from};
 pub use libghostty_vt::key::{Key, Mods};
 pub use libghostty_vt::mouse::{Action as MouseAction, Button as MouseButton, TrackingMode};
 pub use model::*;
+pub use palette::Palette;
 pub use random::ensure as install_random_source;
 pub use view::{
     Copy, DEFAULT_FONT, DEFAULT_FONT_BYTES, DEFAULT_FONT_FACES, KEY_CONTEXT, Paste, TerminalEvent,

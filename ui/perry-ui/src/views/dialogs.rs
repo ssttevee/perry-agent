@@ -122,6 +122,18 @@ impl AddServerDialog {
         }
     }
 
+    /// Which field has the focus, for tests: "name", "url" or "other".
+    #[cfg(test)]
+    pub(crate) fn focused_field(&self, window: &Window, cx: &App) -> &'static str {
+        if self.name.read(cx).focus_handle.is_focused(window) {
+            "name"
+        } else if self.url.read(cx).focus_handle.is_focused(window) {
+            "url"
+        } else {
+            "other"
+        }
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;

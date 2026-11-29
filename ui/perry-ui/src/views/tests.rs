@@ -90,6 +90,8 @@ async fn the_app_renders_cached_sessions_and_opens_one(cx: &mut TestAppContext) 
         .build()
         .unwrap();
     let _enter = runtime.enter();
+    // An open session asks the server for the senders of its prompts (a real request).
+    cx.executor().allow_parking();
     let (store, key) = cached_store();
     cx.update(|cx| {
         cx.set_global(Theme::light());
@@ -164,6 +166,8 @@ async fn the_dialogs_render(cx: &mut TestAppContext) {
         .build()
         .unwrap();
     let _enter = runtime.enter();
+    // An open session asks the server for the senders of its prompts (a real request).
+    cx.executor().allow_parking();
     let (store, key) = cached_store();
     cx.update(|cx| {
         cx.set_global(Theme::light());
@@ -187,6 +191,8 @@ async fn a_mouse_selection_in_the_transcript_copies_with_the_copy_key(cx: &mut T
         .build()
         .unwrap();
     let _enter = runtime.enter();
+    // An open session asks the server for the senders of its prompts (a real request).
+    cx.executor().allow_parking();
     let (store, key) = cached_store();
     cx.update(|cx| {
         cx.set_global(Theme::light());
@@ -283,6 +289,8 @@ async fn the_dialogs_keep_their_buttons_inside_a_small_window(cx: &mut TestAppCo
         .build()
         .unwrap();
     let _enter = runtime.enter();
+    // An open session asks the server for the senders of its prompts (a real request).
+    cx.executor().allow_parking();
     let (store, key) = cached_store();
     cx.update(|cx| {
         cx.set_global(Theme::light());
@@ -327,6 +335,8 @@ async fn the_sidebar_panel_opens_and_closes_in_a_narrow_window(cx: &mut TestAppC
         .build()
         .unwrap();
     let _enter = runtime.enter();
+    // An open session asks the server for the senders of its prompts (a real request).
+    cx.executor().allow_parking();
     let (store, key) = cached_store();
     cx.update(|cx| {
         cx.set_global(Theme::light());
@@ -371,6 +381,8 @@ fn shell<'a>(
     &'a mut VisualTestContext,
     LocalSettings,
 ) {
+    // An open session asks the server for the senders of its prompts (a real request).
+    cx.executor().allow_parking();
     let settings = LocalSettings::in_memory();
     let s = settings.clone();
     cx.update(|cx| {
@@ -399,6 +411,8 @@ fn test_runtime() -> tokio::runtime::Runtime {
 async fn the_theme_choice_changes_the_tokens_and_is_stored(cx: &mut TestAppContext) {
     let runtime = test_runtime();
     let _enter = runtime.enter();
+    // An open session asks the server for the senders of its prompts (a real request).
+    cx.executor().allow_parking();
     let (store, _) = cached_store();
     let (app, cx, settings) = shell(cx, &store);
     draw(cx);
@@ -436,6 +450,8 @@ async fn the_panel_opens_closes_and_keeps_tabs_for_each_session(cx: &mut TestApp
     cx.executor().allow_parking();
     let runtime = test_runtime();
     let _enter = runtime.enter();
+    // An open session asks the server for the senders of its prompts (a real request).
+    cx.executor().allow_parking();
     let (store, key) = cached_store();
     let other = SessionKey::new(key.server, crate::model::testutil::id(99).parse().unwrap());
     let (app, cx, settings) = shell(cx, &store);
@@ -499,6 +515,8 @@ async fn the_panel_opens_closes_and_keeps_tabs_for_each_session(cx: &mut TestApp
 async fn the_panel_width_stays_inside_the_limits_and_is_stored(cx: &mut TestAppContext) {
     let runtime = test_runtime();
     let _enter = runtime.enter();
+    // An open session asks the server for the senders of its prompts (a real request).
+    cx.executor().allow_parking();
     let (store, key) = cached_store();
     let (app, cx, settings) = shell(cx, &store);
     cx.simulate_resize(size(px(1280.), px(800.)));
@@ -568,6 +586,8 @@ async fn the_panel_width_stays_inside_the_limits_and_is_stored(cx: &mut TestAppC
 async fn the_panel_is_a_sheet_in_a_narrow_window(cx: &mut TestAppContext) {
     let runtime = test_runtime();
     let _enter = runtime.enter();
+    // An open session asks the server for the senders of its prompts (a real request).
+    cx.executor().allow_parking();
     let (store, key) = cached_store();
     let (app, cx, _) = shell(cx, &store);
     app.update_in(cx, |app, window, cx| {
@@ -612,6 +632,8 @@ async fn the_settings_open_with_a_key_hide_the_sidebar_and_go_back_with_escape(
 ) {
     let runtime = test_runtime();
     let _enter = runtime.enter();
+    // An open session asks the server for the senders of its prompts (a real request).
+    cx.executor().allow_parking();
     let (store, key) = cached_store();
     // The settings pane loads data with real requests, so a tokio thread can wake its tasks.
     cx.executor().allow_parking();
@@ -660,6 +682,8 @@ async fn the_settings_open_with_a_key_hide_the_sidebar_and_go_back_with_escape(
 async fn back_from_the_settings_skips_a_session_that_is_gone(cx: &mut TestAppContext) {
     let runtime = test_runtime();
     let _enter = runtime.enter();
+    // An open session asks the server for the senders of its prompts (a real request).
+    cx.executor().allow_parking();
     let (store, key) = cached_store();
     cx.executor().allow_parking();
     let (app, cx, _) = shell(cx, &store);
@@ -688,6 +712,8 @@ async fn a_work_log_expands_and_a_code_block_copies(cx: &mut TestAppContext) {
         .build()
         .unwrap();
     let _enter = runtime.enter();
+    // An open session asks the server for the senders of its prompts (a real request).
+    cx.executor().allow_parking();
     let (store, key) = cached_store();
     cx.update(|cx| {
         cx.set_global(Theme::light());

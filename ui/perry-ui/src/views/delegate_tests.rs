@@ -180,6 +180,28 @@ async fn the_delegate_row_opens_a_live_read_only_tab_and_the_main_view(cx: &mut 
             app.pane().map(|p| p.read(cx).key()) == Some(child)
         })
     });
+    // In the main view, a delegate has no Archive and no settle key, and it links to its parent.
+    wait_for(cx, "the delegate header", |cx| {
+        cx.debug_bounds("open-parent").is_some()
+    });
+    assert!(cx.debug_bounds("archive").is_none());
+    cx.dispatch_action(crate::views::SettleSession);
+    wait_for(cx, "the settle key", |_| true);
+    assert!(
+        rig.store
+            .marks_of(child)
+            .is_none_or(|m| m.settled_rev.is_none())
+    );
+    click(cx, "open-parent".to_owned());
+    wait_for(cx, "the parent", |cx| {
+        app.read_with(cx, |app, cx| {
+            app.pane().map(|p| p.read(cx).key()) == Some(parent)
+        })
+    });
+    wait_for(cx, "the parent header", |cx| {
+        cx.debug_bounds("archive").is_some()
+    });
+    assert!(cx.debug_bounds("open-parent").is_none());
     rig.store.shutdown();
 }
 

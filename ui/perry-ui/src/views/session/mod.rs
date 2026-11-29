@@ -4,7 +4,7 @@ use crate::model::dialog::{self, DialogKind, UiDialog};
 use crate::model::prompt;
 use crate::model::selection::{copy_text, selection_survives};
 use crate::model::snapshot::status_label;
-use crate::model::transcript::{MarkdownCache, Transcript, diff, format_duration};
+use crate::model::transcript::{MarkdownCache, Row, Transcript, diff, format_duration};
 use crate::theme::theme;
 use crate::views::modal::modal_with_footer;
 use crate::views::model_picker::{ModelPicker, ModelPickerEvent};
@@ -76,6 +76,17 @@ pub struct SessionPane {
     /// Repaints once a second while the agent runs (the "Working for" timer).
     ticker: Option<Task<()>>,
     ui: Option<ActiveDialog>,
+    /// The prompts of the session with their senders (`GET /sessions/{s}/prompts`).
+    prompts: Vec<perry_protocol::rest::SessionPromptItem>,
+    /// The number of user messages for which the prompts were last answered. A change asks
+    /// again. A failed request leaves it as it was, so the next refresh tries again.
+    prompts_asked_for: Option<usize>,
+    /// The number of the newest request. An answer of an older request is dropped.
+    prompts_request: u64,
+    /// The user message count of the request that runs now, if any.
+    prompts_inflight: Option<usize>,
+    /// The sender name of the user rows, by row index. Only sure matches are here.
+    row_senders: std::collections::HashMap<usize, String>,
     /// A read-only pane shows the live transcript only: no header, no prompt box and no dialog.
     /// The delegate tab uses it.
     read_only: bool,
@@ -172,6 +183,11 @@ impl SessionPane {
             copied: None,
             ticker: None,
             ui: None,
+            prompts: Vec::new(),
+            prompts_asked_for: None,
+            prompts_request: 0,
+            prompts_inflight: None,
+            row_senders: Default::default(),
             read_only,
             _subscriptions: subs,
             _hold: model.read(cx).hold_session(key),
@@ -297,8 +313,85 @@ impl SessionPane {
             });
         }
         self.transcript = new;
+        self.sync_senders(cx);
         self.sync_ticker(cx);
         cx.notify();
+    }
+
+    /// Match the prompts to the user rows. Ask the server for the prompts again when the number
+    /// of user messages changed (the first load, or a new prompt).
+    fn sync_senders(&mut self, cx: &mut Context<Self>) {
+        let users: Vec<usize> = self
+            .transcript
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r, Row::User { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        let texts: Vec<&str> = users
+            .iter()
+            .filter_map(|i| match &self.transcript.rows[*i] {
+                Row::User { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let matched = crate::model::senders::match_senders(&texts, &self.prompts);
+        self.row_senders = users
+            .iter()
+            .zip(matched)
+            .filter_map(|(row, m)| {
+                let name = self.prompts.get(m?)?.display_name.clone()?;
+                Some((*row, name))
+            })
+            .collect();
+        let count = users.len();
+        if self.prompts_asked_for == Some(count)
+            || self.prompts_inflight == Some(count)
+            || count == 0
+        {
+            return;
+        }
+        self.prompts_inflight = Some(count);
+        // One request at a time for one count. A new count starts a new request, and the older
+        // answer is dropped when it comes late.
+        self.prompts_request += 1;
+        let request = self.prompts_request;
+        let store = self.model.read(cx).store.clone();
+        let key = self.key;
+        cx.spawn(async move |this, cx| {
+            match store.session_prompts(key.server, key.id).await {
+                Ok(prompts) => {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.prompts_request != request {
+                            return;
+                        }
+                        this.prompts = prompts;
+                        this.prompts_asked_for = Some(count);
+                        this.prompts_inflight = None;
+                        this.sync_senders(cx);
+                        cx.notify();
+                    });
+                }
+                Err(e) => {
+                    tracing::debug!("cannot read the prompts of the session: {e}");
+                    // The next refresh tries again.
+                    let _ = this.update(cx, |this, _| {
+                        if this.prompts_request == request {
+                            this.prompts_inflight = None;
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_row_senders(&self) -> Vec<(usize, String)> {
+        let mut v: Vec<_> = self.row_senders.clone().into_iter().collect();
+        v.sort();
+        v
     }
 
     fn sync_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -427,6 +520,15 @@ impl SessionPane {
         .detach();
     }
 
+    /// Cancel the request dialog of the agent (`Escape`). Returns `true` if one was open.
+    pub(crate) fn dismiss_dialog(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.ui.is_none() {
+            return false;
+        }
+        self.answer(dialog::cancelled(), cx);
+        true
+    }
+
     fn answer(&mut self, response: perry_protocol::rest::UiResponse, cx: &mut Context<Self>) {
         let Some(active) = self.ui.as_mut() else {
             return;
@@ -477,6 +579,11 @@ impl SessionPane {
         let t = theme(cx).clone();
         let snap = &self.model.read(cx).snapshot;
         let session = snap.any_session(self.key);
+        // A delegate has a parent. It has no Archive (the parent archives it) and shows a link
+        // to the parent.
+        let parent = session
+            .and_then(|s| s.parent_session_id)
+            .map(|p| SessionKey::new(self.key.server, p));
         let (archived, status, usage) = match session {
             Some(s) => (
                 s.archived_at.is_some(),
@@ -553,10 +660,22 @@ impl SessionPane {
                 action("rename", "Rename")
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::Rename(key)))),
             )
-            .child(
-                action("archive", if archived { "Restore" } else { "Archive" })
-                    .on_click(cx.listener(move |this, _, _, cx| this.archive(!archived, cx))),
-            )
+            .when_some(parent, |d, parent| {
+                d.child(
+                    action("open-parent", "Open parent")
+                        .debug_selector(|| "open-parent".to_owned())
+                        .on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::OpenInMain(parent))),
+                        ),
+                )
+            })
+            .when(parent.is_none(), |d| {
+                d.child(
+                    action("archive", if archived { "Restore" } else { "Archive" })
+                        .debug_selector(|| "archive".to_owned())
+                        .on_click(cx.listener(move |this, _, _, cx| this.archive(!archived, cx))),
+                )
+            })
             .into_any_element()
     }
 
@@ -566,10 +685,7 @@ impl SessionPane {
         let t = theme(cx).clone();
         let key = self.key;
         let session = self.model.read(cx).snapshot.any_session(key).cloned();
-        let model = session
-            .as_ref()
-            .and_then(|s| s.model.clone())
-            .unwrap_or_else(|| "no model".to_owned());
+        let model = self.model.read(cx).snapshot.model_label(key);
         let (dot, status) = match session.as_ref().map(|s| s.status) {
             Some(SessionStatus::Running | SessionStatus::WaitingUi) => (t.warn, "running"),
             Some(SessionStatus::Error) => (t.error, "error"),

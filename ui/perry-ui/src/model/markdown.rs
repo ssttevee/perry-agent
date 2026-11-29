@@ -70,7 +70,9 @@ pub fn parse(src: &str) -> Vec<Block> {
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix("```") {
             flush(&mut para, &mut blocks);
-            let lang = rest.trim();
+            // The info string can have more words (`rust title="x"`). The first one is the
+            // language.
+            let lang = rest.split_whitespace().next().unwrap_or("");
             let mut code: Vec<&str> = Vec::new();
             for l in lines.by_ref() {
                 if l.trim_start().starts_with("```") {
@@ -275,6 +277,13 @@ mod tests {
                 text: "print(1)\nprint(".into()
             }
         );
+    }
+
+    #[test]
+    fn the_language_is_the_first_word_of_the_info_string() {
+        let b = parse("```rust title=\"x\"\nlet a = 1;\n```\n```\nplain\n```");
+        assert!(matches!(&b[0], Block::Code { lang: Some(l), .. } if l == "rust"));
+        assert!(matches!(&b[1], Block::Code { lang: None, .. }));
     }
 
     #[test]

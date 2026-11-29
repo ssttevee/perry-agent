@@ -500,3 +500,46 @@ async fn a_model_change_from_outside_drops_the_level_of_the_old_model(cx: &mut T
     assert_eq!(picker.read_with(cx, |p, _| p.label()), "Fast One");
     rig.store.shutdown();
 }
+
+#[gpui::test]
+async fn a_user_message_shows_the_name_of_its_sender(cx: &mut TestAppContext) {
+    let rig = Rig::start(cx, |_| {});
+    let (app, cx) = rig.app(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    wait_for(cx, "the lists", |cx| {
+        app.read_with(cx, |app, cx| {
+            !app.test_model().read(cx).snapshot.servers.is_empty()
+        })
+    });
+    let server = rig.store.servers()[0].config.id;
+    wait_for(cx, "the sessions", |_| {
+        !rig.store.server_sessions(server).is_empty()
+    });
+    let key = perry_client_core::SessionKey::new(server, rig.store.server_sessions(server)[0].id);
+    app.update_in(cx, |app, window, cx| app.open_session(key, window, cx));
+    wait_for(cx, "the pane", |cx| {
+        app.read_with(cx, |app, _| app.pane().is_some())
+    });
+    // The fixture keeps the sender of each prompt that it gets. A prompt that came from the
+    // fixture history (no record) has no sender.
+    let store = rig.store.clone();
+    let task = cx.update(|_, cx| {
+        cx.spawn(async move |_| {
+            store
+                .send_prompt(
+                    key,
+                    "hello sender",
+                    perry_protocol::PromptBehavior::Prompt,
+                    vec![],
+                )
+                .await
+        })
+    });
+    wait_for(cx, "the sender", |cx| {
+        let pane = app.read_with(cx, |app, _| app.pane().cloned().unwrap());
+        let senders = pane.read_with(cx, |p, _| p.test_row_senders());
+        senders.iter().any(|(_, n)| n == "Fixture user")
+    });
+    drop(task);
+    rig.store.shutdown();
+}

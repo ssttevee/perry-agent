@@ -53,6 +53,9 @@ pub fn modal_with_footer(
                 .child(footer),
         );
     div()
+        .key_context("Modal")
+        .on_action(|_: &crate::views::FocusNext, window, cx| move_focus(true, window, cx))
+        .on_action(|_: &crate::views::FocusPrev, window, cx| move_focus(false, window, cx))
         .absolute()
         .top_0()
         .left_0()
@@ -65,4 +68,19 @@ pub fn modal_with_footer(
         .occlude()
         .child(card)
         .into_any_element()
+}
+
+/// Move the focus to the next or the previous field. The focus stays in the dialog: at the
+/// first and the last field, the key does nothing.
+fn move_focus(forward: bool, window: &mut gpui::Window, cx: &mut App) {
+    let before = window.focused(cx);
+    if forward {
+        window.focus_next(cx);
+    } else {
+        window.focus_prev(cx);
+    }
+    let inside = window.context_stack().iter().any(|c| c.contains("Modal"));
+    if !inside && let Some(handle) = before {
+        window.focus(&handle, cx);
+    }
 }
