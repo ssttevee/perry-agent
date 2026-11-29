@@ -36,7 +36,7 @@ actions!(perry_session, [CopySelection]);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneEvent {
     Rename(SessionKey),
-    /// The "Open in main view" button of a read-only pane (a delegate tab).
+    /// The "Open in main view" button of a panel pane (a delegate or side chat tab).
     OpenInMain(SessionKey),
     /// The "Open" button of a `delegate` row: show the delegate in a panel tab.
     OpenDelegate(SessionKey),
@@ -95,6 +95,9 @@ pub struct SessionPane {
     /// A read-only pane shows the live transcript only: no header, no prompt box and no dialog.
     /// The delegate tab uses it.
     read_only: bool,
+    /// The pane shows in a panel tab (a delegate or a side chat). It has no header and it has
+    /// the bottom bar with "Open in main view". A side chat tab keeps its prompt box.
+    in_panel: bool,
     _subscriptions: Vec<Subscription>,
     /// Stops the live updates of the session when the last view of it goes away. It is the
     /// last field, so the store closes the session after the pane has dropped the rest.
@@ -108,7 +111,17 @@ impl SessionPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::with_mode(key, model, false, window, cx)
+        Self::with_mode(key, model, false, false, window, cx)
+    }
+
+    /// A pane for a side chat tab: no header, the prompt box and the bottom bar.
+    pub fn new_side_chat(
+        key: SessionKey,
+        model: Entity<StoreModel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_mode(key, model, false, true, window, cx)
     }
 
     /// A pane for the delegate tab: the live transcript, with no prompt box.
@@ -118,13 +131,14 @@ impl SessionPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::with_mode(key, model, true, window, cx)
+        Self::with_mode(key, model, true, true, window, cx)
     }
 
     fn with_mode(
         key: SessionKey,
         model: Entity<StoreModel>,
         read_only: bool,
+        in_panel: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -195,6 +209,7 @@ impl SessionPane {
             prompts_inflight: None,
             row_senders: Default::default(),
             read_only,
+            in_panel,
             _subscriptions: subs,
             _hold: model.read(cx).hold_session(key),
         };
@@ -246,9 +261,30 @@ impl SessionPane {
         &self.transcript
     }
 
+    /// The text in the prompt box.
+    pub fn prompt_text(&self, cx: &App) -> String {
+        self.input.read(cx).text().to_owned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_set_text(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.input.update(cx, |i, cx| i.set_text(text, window, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.prompt_text(cx);
+        self.send(text, window, cx);
+    }
+
     #[cfg(test)]
     pub(crate) fn test_prompt_text(&self, cx: &App) -> String {
-        self.input.read(cx).text().to_owned()
+        self.prompt_text(cx)
     }
 
     #[cfg(test)]
@@ -707,7 +743,7 @@ impl SessionPane {
             .into_any_element()
     }
 
-    /// The bar under the transcript of a delegate tab: the model, the status and a button that
+    /// The bar under the transcript of a delegate or side chat tab: the model, the status and a button that
     /// opens the delegate in the main view.
     fn render_delegate_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
@@ -910,7 +946,7 @@ impl Render for SessionPane {
             .h_full()
             .flex()
             .flex_col()
-            .when(!self.read_only, |d| d.child(self.render_header(cx)))
+            .when(!self.in_panel, |d| d.child(self.render_header(cx)))
             .when_some(self.error.clone(), |d, e| {
                 d.child(
                     div()
@@ -960,7 +996,7 @@ impl Render for SessionPane {
             .when(!self.read_only, |d| {
                 d.child(self.render_prompt_box(running, cx))
             })
-            .when(self.read_only, |d| d.child(self.render_delegate_bar(cx)))
+            .when(self.in_panel, |d| d.child(self.render_delegate_bar(cx)))
             .children(self.render_ui_dialog(cx))
     }
 }
