@@ -54,6 +54,9 @@ mode = "dev"
 # session_guard_max_quiet_secs = 21600   # a running session or a watched terminal holds its
 #                                        # runner against the idle stop. The hold ends after
 #                                        # this many seconds without an event. At least 1.
+# image_check_interval_secs = 300   # check if a runner uses an old image. An idle runner is
+#                                   # created again; a busy one shows "Runner image is out
+#                                   # of date" in the settings. 0 turns the check off.
 
 [proxy]
 # The workspace port proxy (design section 8.3). It is off until you set base_domain.

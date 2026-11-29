@@ -61,6 +61,9 @@ pub struct DockerConfig {
     /// A running session or a watched terminal holds its runner against the idle stop. The
     /// hold ends after this many seconds without an event. At least 1. Default: six hours.
     pub session_guard_max_quiet_secs: u64,
+    /// How often the server checks whether a runner uses an old image, in seconds. An idle
+    /// runner with an old image is created again. `0` turns the check off. Default: 300.
+    pub image_check_interval_secs: u64,
 }
 
 impl Default for DockerConfig {
@@ -74,6 +77,7 @@ impl Default for DockerConfig {
             health_interval_ms: 500,
             idle_timeout_secs: None,
             session_guard_max_quiet_secs: DEFAULT_SESSION_GUARD_MAX_QUIET_SECS,
+            image_check_interval_secs: 300,
         }
     }
 }

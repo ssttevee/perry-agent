@@ -37,6 +37,12 @@ pub trait WorkspaceHost: Send + Sync + 'static {
         Err(HostError("recreate is not supported".to_owned()))
     }
 
+    /// `Some(true)` if the runner container of the workspace uses an older image than the
+    /// configured runner image. `None` if the host cannot tell (the default body).
+    async fn runner_image_outdated(&self, _workspace_id: &str) -> Option<bool> {
+        None
+    }
+
     /// Bring the runners in step with the database. Called once at server start.
     /// Returns the IDs of the workspaces whose runner runs afterwards.
     async fn startup(&self) -> Result<Vec<String>, HostError>;
@@ -96,6 +102,10 @@ impl WorkspaceHost for RuntimeHost {
 
     async fn recreate(&self, id: &str) -> Result<(), HostError> {
         self.runtime.recreate(id).await.map(|_| ()).map_err(err)
+    }
+
+    async fn runner_image_outdated(&self, id: &str) -> Option<bool> {
+        self.runtime.runner_image_outdated(id).await
     }
 
     async fn startup(&self) -> Result<Vec<String>, HostError> {

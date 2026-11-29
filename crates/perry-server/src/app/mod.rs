@@ -114,6 +114,8 @@ pub struct App {
     pool: Arc<RunnerPool>,
     host: Arc<dyn WorkspaceHost>,
     restore: tokio::task::JoinHandle<()>,
+    /// The periodic check of the runner images (`docker.image_check_interval_secs`).
+    image_check: Option<tokio::task::JoinHandle<()>>,
     scheduler: SchedulerHandle,
 }
 
@@ -124,6 +126,9 @@ impl App {
         // The scheduler first: it must not start a run on a closed pool.
         self.scheduler.stop(SCHEDULER_STOP_GRACE).await;
         self.restore.abort();
+        if let Some(check) = &self.image_check {
+            check.abort();
+        }
         self.pool.shutdown().await;
         self.host.shutdown().await;
     }
@@ -202,12 +207,19 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
         let _ = restored_rx.await;
     });
 
+    let image_check = (config.docker.image_check_interval_secs > 0).then(|| {
+        pool.spawn_image_check(std::time::Duration::from_secs(
+            config.docker.image_check_interval_secs,
+        ))
+    });
+
     Ok(App {
         router: router(state.clone(), auth, proxy, web),
         state,
         pool,
         host: deps.host,
         restore,
+        image_check,
         scheduler,
     })
 }

@@ -331,7 +331,8 @@ impl AppState {
                     continue;
                 }
             };
-            if let Ok(view) = mapping::workspace(row, role) {
+            if let Ok(mut view) = mapping::workspace(row, role) {
+                view.runner_image_outdated = self.runner.runner_image_outdated(view.id);
                 self.hub
                     .send_to(conn, ServerMsg::WorkspaceUpdated { workspace: view });
             }

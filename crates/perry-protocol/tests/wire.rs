@@ -68,6 +68,7 @@ fn test_workspace() -> Workspace {
         created_at: "2026-11-28T10:00:00Z".into(),
         archived_at: None,
         my_role: Some(Role::Owner),
+        runner_image_outdated: None,
     }
 }
 

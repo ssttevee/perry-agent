@@ -132,6 +132,11 @@ pub struct Workspace {
     /// The role of the calling user in this workspace. `None` for an instance admin who is not a member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub my_role: Option<Role>,
+    /// `true` when the runner container uses an older image than `docker.runner_image`. The
+    /// server replaces an idle runner by itself; a busy one shows this flag. Missing: the
+    /// server has not checked, or it cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_image_outdated: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

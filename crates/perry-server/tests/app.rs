@@ -101,6 +101,8 @@ struct FakeHost {
     guards: Arc<std::sync::atomic::AtomicUsize>,
     /// The number of guards that the host gave out, live or not.
     acquired: std::sync::atomic::AtomicUsize,
+    /// What `runner_image_outdated` answers. `recreate` sets it to `Some(false)`.
+    outdated: Mutex<Option<bool>>,
 }
 
 struct HeldGuard(Arc<std::sync::atomic::AtomicUsize>);
@@ -123,6 +125,7 @@ impl FakeHost {
             forwarders: Mutex::new(HashMap::new()),
             guards: Arc::default(),
             acquired: Default::default(),
+            outdated: Mutex::new(None),
         })
     }
 
@@ -216,6 +219,18 @@ impl WorkspaceHost for FakeHost {
         self.log.lock().unwrap().push(format!("remove {id}"));
         self.halt(id).await;
         Ok(())
+    }
+
+    async fn recreate(&self, id: &str) -> Result<(), HostError> {
+        self.log.lock().unwrap().push(format!("recreate {id}"));
+        self.halt(id).await;
+        self.start(id, "127.0.0.1:0".parse().unwrap()).await;
+        *self.outdated.lock().unwrap() = Some(false);
+        Ok(())
+    }
+
+    async fn runner_image_outdated(&self, _id: &str) -> Option<bool> {
+        *self.outdated.lock().unwrap()
     }
 
     fn set_stop_listener(&self, listener: StopListener) {
@@ -870,6 +885,90 @@ async fn the_guard_cap_comes_from_the_docker_config() {
     wait_guards(&s.host, 0).await;
     let (_, v) = s.get("alice", &format!("/sessions/{sid}")).await;
     assert_eq!(v["status"], "running");
+    s.app.shutdown().await;
+}
+
+/// Wait until the host log has `entry`.
+async fn wait_log(host: &FakeHost, entry: &str) {
+    for _ in 0..200 {
+        if host.log().iter().any(|l| l == entry) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("no `{entry}` in the host log: {:?}", host.log());
+}
+
+const IMAGE_CHECK: &str = "[docker]\nimage_check_interval_secs = 1";
+
+#[tokio::test]
+async fn an_idle_runner_with_an_old_image_is_created_again() {
+    let s = Server::with_options(IMAGE_CHECK, None).await;
+    let ws = s.workspace("alice", "team").await;
+    let project = s.project("alice", &ws, "app").await;
+    let session = s
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let sid = session["id"].as_str().unwrap().to_owned();
+    // The host cannot tell: nothing happens, and the API has no flag.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!s.host.log().iter().any(|l| l.starts_with("recreate")));
+    let (_, w) = s.get("alice", &format!("/workspaces/{ws}")).await;
+    assert!(w.get("runner_image_outdated").is_none(), "{w}");
+
+    *s.host.outdated.lock().unwrap() = Some(true);
+    wait_log(&s.host, &format!("recreate {ws}")).await;
+    // The old connection is gone and the idle session is stopped. The flag is gone too.
+    s.wait_status("alice", &sid, "stopped").await;
+    let (_, w) = s.get("alice", &format!("/workspaces/{ws}")).await;
+    assert!(w.get("runner_image_outdated").is_none(), "{w}");
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_busy_runner_with_an_old_image_stays_and_shows_the_flag() {
+    let s = Server::with_options(IMAGE_CHECK, None).await;
+    let ws = s.workspace("alice", "team").await;
+    let project = s.project("alice", &ws, "app").await;
+    let session = s
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let sid = session["id"].as_str().unwrap().to_owned();
+    let (st, _) = s
+        .post(
+            "alice",
+            &format!("/sessions/{sid}/prompt"),
+            json!({"text": "long", "behavior": "prompt"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    s.wait_status("alice", &sid, "running").await;
+    *s.host.outdated.lock().unwrap() = Some(true);
+
+    // The flag shows in the API after a check. The runner stays.
+    let mut flagged = false;
+    for _ in 0..100 {
+        let (_, w) = s.get("alice", &format!("/workspaces/{ws}")).await;
+        if w["runner_image_outdated"] == json!(true) {
+            flagged = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(flagged, "the workspace has no outdated flag");
+    let (_, list) = s.get("alice", "/workspaces").await;
+    assert_eq!(list["items"][0]["runner_image_outdated"], json!(true));
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!s.host.log().iter().any(|l| l.starts_with("recreate")));
+    let (_, v) = s.get("alice", &format!("/sessions/{sid}")).await;
+    assert_eq!(v["status"], "running");
+
+    // The run ends. The next check creates the runner again.
+    let (st, _) = s
+        .post("alice", &format!("/sessions/{sid}/abort"), json!({}))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    wait_log(&s.host, &format!("recreate {ws}")).await;
     s.app.shutdown().await;
 }
 
