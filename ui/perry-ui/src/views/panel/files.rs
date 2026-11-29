@@ -484,7 +484,7 @@ impl FilesPanel {
                     .cursor_pointer()
                     .text_color(t.secondary)
                     .hover(|d| d.bg(t.hover))
-                    .child(icon("refresh-cw"))
+                    .child(icon("refresh-cw", t.secondary))
                     .on_click(cx.listener(move |this, _, _, cx| this.refresh(key, cx))),
             );
 
@@ -766,13 +766,16 @@ impl FilesPanel {
                         .hover(|d| d.bg(t.hover))
                         .text_size(px(size::SMALL))
                         .child(div().flex_none().size(px(16.)).when(is_dir, |d| {
-                            d.child(icon(if expanded {
-                                "chevron-down"
-                            } else {
-                                "chevron-right"
-                            }))
+                            d.child(icon(
+                                if expanded {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                t.secondary,
+                            ))
                         }))
-                        .child(icon(if is_dir { "folder" } else { "file" }).text_color(t.secondary))
+                        .child(icon(if is_dir { "folder" } else { "file" }, t.secondary))
                         .child(
                             div()
                                 .min_w_0()

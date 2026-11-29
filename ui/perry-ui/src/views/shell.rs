@@ -708,7 +708,7 @@ impl PerryApp {
                         .text_size(px(12.))
                         .text_color(t.secondary)
                         .hover(|d| d.bg(t.hover))
-                        .child(icon("arrow-left"))
+                        .child(icon("arrow-left", t.secondary))
                         .child("Back")
                         .on_click(
                             cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
@@ -729,7 +729,7 @@ impl PerryApp {
                         .cursor_pointer()
                         .text_color(t.secondary)
                         .hover(|d| d.bg(t.hover))
-                        .child(icon("panel-left"))
+                        .child(icon("panel-left", t.secondary))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.sidebar_open = !this.sidebar_open;
                             cx.notify();
@@ -777,7 +777,7 @@ impl PerryApp {
                                 .gap_1()
                                 .text_size(px(12.))
                                 .text_color(t.muted)
-                                .child(icon("git-branch").size(px(12.)))
+                                .child(icon("git-branch", t.muted).size(px(12.)))
                                 .child(branch),
                         );
                     }
@@ -820,7 +820,7 @@ impl PerryApp {
                         .text_color(if open { t.text } else { t.secondary })
                         .when(open, |d| d.bg(t.active))
                         .hover(|d| d.bg(t.hover))
-                        .child(icon("panel-right"))
+                        .child(icon("panel-right", if open { t.text } else { t.secondary }))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx))),
                 )
             })

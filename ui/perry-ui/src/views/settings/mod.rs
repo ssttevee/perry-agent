@@ -620,7 +620,7 @@ impl SettingsPane {
                         .text_size(px(12.))
                         .text_color(t.secondary)
                         .hover(|d| d.bg(t.hover))
-                        .child(crate::widgets::icon("arrow-left"))
+                        .child(crate::widgets::icon("arrow-left", t.secondary))
                         .child("Back")
                         .on_click(cx.listener(|this, _, _, cx| this.back_to_list(cx))),
                 )

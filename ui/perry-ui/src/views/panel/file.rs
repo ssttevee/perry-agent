@@ -194,7 +194,7 @@ impl FilesPanel {
                 .cursor_pointer()
                 .text_color(t.secondary)
                 .hover(|d| d.bg(t.hover))
-                .child(icon(name))
+                .child(icon(name, t.secondary))
         };
         let copy_path = path.to_owned();
         let header = div()

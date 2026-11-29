@@ -23,7 +23,7 @@ use std::collections::HashSet;
 mod prompt_box;
 mod transcript;
 
-pub use prompt_box::{chip, prompt_card, send_button, stop_button};
+pub use prompt_box::{chip, menu_chip, prompt_card, send_button, stop_button};
 pub use transcript::column;
 
 /// The prompt field grows to this height, then it scrolls.
@@ -497,7 +497,7 @@ impl SessionPane {
                         .gap_2()
                         .text_size(px(12.))
                         .text_color(t.muted)
-                        .child(icon("clock").text_color(t.muted))
+                        .child(icon("clock", t.muted))
                         .child(text),
                 )
                 .into_any_element(),

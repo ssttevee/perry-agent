@@ -1,5 +1,5 @@
 //! A small markdown subset: paragraphs, headings, bullet and numbered items, fenced code,
-//! inline code, bold text and links. Text that streams in can end inside a fence. The parser
+//! inline code, bold and italic text, and links. Text that streams in can end inside a fence. The parser
 //! then shows the open fence as code.
 
 use std::ops::Range;
@@ -8,6 +8,7 @@ use std::ops::Range;
 pub enum SpanStyle {
     Code,
     Bold,
+    Italic,
     Link(String),
 }
 
@@ -152,6 +153,14 @@ pub fn parse_inline(src: &str) -> Inline {
                 i += end + 4;
                 done = true;
             }
+        } else if let Some(body) = rest.strip_prefix('*')
+            && !rest.starts_with("**")
+            && body.starts_with(|c: char| !c.is_whitespace())
+            && let Some(end) = italic_end(body)
+        {
+            push_span(&mut out, &body[..end], SpanStyle::Italic);
+            i += end + 2;
+            done = true;
         } else if let Some(body) = rest.strip_prefix('[')
             && let Some(close) = body.find("](")
             && let Some(end) = body[close + 2..].find(')')
@@ -174,6 +183,26 @@ pub fn parse_inline(src: &str) -> Inline {
     out
 }
 
+/// The end of an italic span `*text*` in `body` (the text after the first `*`): a `*` on the
+/// same line that is not part of `**` and that follows a character that is not a space.
+fn italic_end(body: &str) -> Option<usize> {
+    let line = &body[..body.find('\n').unwrap_or(body.len())];
+    let mut from = 0;
+    while let Some(pos) = line[from..].find('*') {
+        let end = from + pos;
+        let after_star = line[end + 1..].starts_with('*');
+        let before_space = line[..end].ends_with(char::is_whitespace);
+        if end > 0 && !after_star && !before_space {
+            return Some(end);
+        }
+        from = end + 1;
+        if after_star {
+            from += 1;
+        }
+    }
+    None
+}
+
 fn push_span(out: &mut Inline, text: &str, style: SpanStyle) {
     let start = out.text.len();
     out.text.push_str(text);
@@ -186,6 +215,23 @@ fn push_span(out: &mut Inline, text: &str, style: SpanStyle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn italic_text() {
+        let i = parse_inline("read: *light kept.* and *(~149 words)*");
+        assert_eq!(i.text, "read: light kept. and (~149 words)");
+        assert_eq!(i.spans.len(), 2);
+        assert!(i.spans.iter().all(|s| s.style == SpanStyle::Italic));
+        assert_eq!(&i.text[i.spans[0].range.clone()], "light kept.");
+        // A lone star and a star next to spaces stay plain text.
+        assert_eq!(parse_inline("a * b * c").text, "a * b * c");
+        assert!(parse_inline("a * b * c").spans.is_empty());
+        // Bold still works and is not italic.
+        let b = parse_inline("**bold** *it*");
+        assert_eq!(b.text, "bold it");
+        assert_eq!(b.spans[0].style, SpanStyle::Bold);
+        assert_eq!(b.spans[1].style, SpanStyle::Italic);
+    }
 
     #[test]
     fn blocks() {

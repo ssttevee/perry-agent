@@ -73,7 +73,7 @@ impl PerryApp {
                             .text_ellipsis()
                             .child(label),
                     )
-                    .child(icon("chevron-down").text_color(t.muted))
+                    .child(icon("chevron-down", t.muted))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.sidebar.popover == Some(Popover::Switcher) {
                             this.close_popover(cx);
@@ -222,7 +222,7 @@ impl PerryApp {
                                     .child(runner_text(state)),
                             )
                         })
-                        .when(current, |d| d.child(icon("check").text_color(t.secondary)))
+                        .when(current, |d| d.child(icon("check", t.secondary)))
                         .on_click(cx.listener(move |this, _, _, cx| this.set_workspace(key, cx))),
                 );
             }

@@ -15,7 +15,7 @@ use crate::host::new_request_id;
 use crate::model::forms::{DraftFields, ProjectChoice, build_session_request, project_choices};
 use crate::model::prompt::{self, THINKING_LEVELS};
 use crate::theme::theme;
-use crate::views::session::{PROMPT_MAX_HEIGHT, chip, column, prompt_card, send_button};
+use crate::views::session::{PROMPT_MAX_HEIGHT, chip, column, menu_chip, prompt_card, send_button};
 use crate::views::store_model::StoreModel;
 use crate::widgets::input::focus_input;
 use crate::widgets::{Submitted, TextInput};
@@ -380,18 +380,13 @@ impl Render for DraftPane {
             .map_or_else(|| "No project".to_owned(), |c| c.label);
         let worktree = self.mode == SessionMode::Worktree;
         let mut controls: Vec<AnyElement> = vec![
-            chip(
-                "draft-project-picker",
-                format!("{project_label} ▾"),
-                false,
-                cx,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                if !this.busy {
-                    this.toggle_panel(Panel::Projects, cx);
-                }
-            }))
-            .into_any_element(),
+            menu_chip("draft-project-picker", project_label, cx)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if !this.busy {
+                        this.toggle_panel(Panel::Projects, cx);
+                    }
+                }))
+                .into_any_element(),
             chip("draft-mode-local", "Local", !worktree, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.set_mode(SessionMode::Checkout, cx)))
                 .into_any_element(),
@@ -409,7 +404,7 @@ impl Render for DraftPane {
         }
         let model_label = self.model_id.read(cx).text().trim().to_owned();
         let model_label = format!(
-            "{}{} ▾",
+            "{}{}",
             if model_label.is_empty() {
                 "default model"
             } else {
@@ -418,7 +413,7 @@ impl Render for DraftPane {
             self.thinking.map(|l| format!(" · {l}")).unwrap_or_default()
         );
         controls.push(
-            chip("draft-model-picker", model_label, false, cx)
+            menu_chip("draft-model-picker", model_label, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Model, cx)))
                 .into_any_element(),
         );

@@ -300,7 +300,7 @@ impl PerryApp {
                             .child(
                                 div()
                                     .group_hover(group.clone(), |s| s.hidden())
-                                    .child(icon(kind_icon)),
+                                    .child(icon(kind_icon, t.secondary)),
                             )
                             .child(
                                 div()
@@ -310,7 +310,7 @@ impl PerryApp {
                                     .rounded_sm()
                                     .cursor_pointer()
                                     .hover(|d| d.bg(t.active))
-                                    .child(icon("x"))
+                                    .child(icon("x", t.secondary))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.close_tab_request(close_tab.clone(), cx);
@@ -340,7 +340,7 @@ impl PerryApp {
                 .cursor_pointer()
                 .text_color(t.secondary)
                 .hover(|d| d.bg(t.hover))
-                .child(icon(name))
+                .child(icon(name, t.secondary))
         };
         div()
             .flex_none()
@@ -387,7 +387,7 @@ impl PerryApp {
                 .cursor_pointer()
                 .text_size(px(12.))
                 .hover(|d| d.bg(t.hover))
-                .child(icon(name).text_color(t.secondary))
+                .child(icon(name, t.secondary))
                 .child(label)
         };
         let mut menu = div()

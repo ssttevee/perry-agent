@@ -69,6 +69,10 @@ impl SessionPane {
                     font_weight: Some(FontWeight::SEMIBOLD),
                     ..Default::default()
                 },
+                SpanStyle::Italic => HighlightStyle {
+                    font_style: Some(gpui::FontStyle::Italic),
+                    ..Default::default()
+                },
                 SpanStyle::Link(_) => HighlightStyle {
                     color: Some(t.primary.into()),
                     underline: Some(UnderlineStyle {
@@ -115,7 +119,13 @@ impl SessionPane {
             .cursor_pointer()
             .text_color(if done { t.ok } else { t.muted })
             .hover(|d| d.bg(t.hover))
-            .child(icon(if done { "check" } else { "copy" }).size(px(14.)))
+            .child(
+                icon(
+                    if done { "check" } else { "copy" },
+                    if done { t.ok } else { t.muted },
+                )
+                .size(px(14.)),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 this.copied = Some(key.clone());
@@ -502,7 +512,7 @@ impl SessionPane {
                     .cursor_pointer()
                     .text_size(px(12.))
                     .text_color(t.muted)
-                    .child(icon("clock").text_color(t.muted))
+                    .child(icon("clock", t.muted))
                     .child("Thinking")
                     .child(chevron(open, t.muted))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, ix, cx))),
@@ -563,7 +573,7 @@ impl SessionPane {
                     .cursor_pointer()
                     .text_size(px(12.))
                     .text_color(t.muted)
-                    .child(icon(tool_icon(&tool.name)).text_color(color))
+                    .child(icon(tool_icon(&tool.name), color))
                     .child(
                         div()
                             .flex_1()

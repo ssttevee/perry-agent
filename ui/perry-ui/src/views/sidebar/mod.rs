@@ -228,7 +228,7 @@ impl PerryApp {
                             .text_size(px(13.))
                             .text_color(t.secondary)
                             .hover(|d| d.bg(t.hover))
-                            .child(icon("settings"))
+                            .child(icon("settings", t.secondary))
                             .child("Settings")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_default_settings(window, cx)

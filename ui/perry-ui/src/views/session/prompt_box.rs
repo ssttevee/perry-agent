@@ -40,6 +40,17 @@ pub fn chip(
         .child(label.into())
 }
 
+/// A chip that opens a menu: the label and a chevron. The bundled web fonts have no "▾", so
+/// the chevron is an icon.
+pub fn menu_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let muted = theme(cx).muted;
+    chip(id, label, false, cx).child(crate::widgets::icon("chevron-down", muted).size(px(12.)))
+}
+
 /// The round send button. It is grey when `enabled` is false.
 pub fn send_button(
     id: impl Into<ElementId>,
@@ -59,7 +70,7 @@ pub fn send_button(
         .bg(if enabled { t.primary } else { t.active })
         .text_color(if enabled { t.on_primary } else { t.muted })
         .when(enabled, |d| d.cursor_pointer().hover(|d| d.opacity(0.85)))
-        .child(icon("arrow-up").size(px(16.)))
+        .child(icon("arrow-up", if enabled { t.on_primary } else { t.muted }).size(px(16.)))
         .when(enabled, |d| d.on_click(on_click))
 }
 
@@ -186,7 +197,7 @@ impl SessionPane {
             .unwrap_or_else(|| "default model".to_owned());
         let key = self.key;
         controls.push(
-            chip("model-picker", format!("{model} ▾"), false, cx)
+            menu_chip("model-picker", model, cx)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(super::PaneEvent::SetModel(key));
                 }))

@@ -23,7 +23,7 @@ impl PerryApp {
         let filter_open = self.sidebar.popover == Some(Popover::ProjectFilter);
         let filtered = badge_kind != FilterBadge::All;
         let content: AnyElement = match badge_kind {
-            FilterBadge::All => icon("folder").into_any_element(),
+            FilterBadge::All => icon("folder", t.secondary).into_any_element(),
             FilterBadge::One(c) => div()
                 .text_size(px(12.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -81,7 +81,7 @@ impl PerryApp {
             .child(filter_button)
             .child(
                 icon_button("new-session", &t)
-                    .child(icon("plus"))
+                    .child(icon("plus", t.secondary))
                     .on_click(cx.listener(|this, _, window, cx| this.new_draft(window, cx))),
             )
             .into_any_element()
@@ -121,9 +121,9 @@ impl PerryApp {
             .flex_col()
             .child(
                 row(("filter-row", 0))
-                    .child(icon("folder").text_color(t.secondary))
+                    .child(icon("folder", t.secondary))
                     .child(div().flex_1().child("All projects"))
-                    .when(all, |d| d.child(icon("check").text_color(t.secondary)))
+                    .when(all, |d| d.child(icon("check", t.secondary)))
                     .on_click(cx.listener(|this, _, _, cx| this.set_filter(Vec::new(), cx))),
             );
         for (i, project) in shown.iter().enumerate() {
@@ -145,7 +145,7 @@ impl PerryApp {
                             .text_ellipsis()
                             .child(project.name.clone()),
                     )
-                    .when(on, |d| d.child(icon("check").text_color(t.secondary)))
+                    .when(on, |d| d.child(icon("check", t.secondary)))
                     .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                         let mut filter = this.sidebar.filter.clone();
                         toggle_project(&mut filter, id, e.modifiers().shift);

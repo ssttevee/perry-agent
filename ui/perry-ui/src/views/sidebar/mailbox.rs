@@ -227,7 +227,7 @@ impl PerryApp {
                     .flex_row()
                     .items_center()
                     .gap_1()
-                    .child(icon("git-branch").size(px(12.)))
+                    .child(icon("git-branch", t.muted).size(px(12.)))
                     .child(
                         div()
                             .min_w_0()
@@ -247,12 +247,12 @@ impl PerryApp {
                     .flex_row()
                     .items_center()
                     .gap_1()
-                    .child(icon("bot").size(px(12.)))
+                    .child(icon("bot", t.muted).size(px(12.)))
                     .child(row.delegates.to_string()),
             );
         }
         if row.scheduled {
-            meta = meta.child(icon("clock").size(px(12.)));
+            meta = meta.child(icon("clock", t.muted).size(px(12.)));
         }
         if let Some(model) = &row.model {
             meta = meta.child(
