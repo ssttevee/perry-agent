@@ -152,11 +152,12 @@ async fn an_owner_sees_every_section_with_data(cx: &mut TestAppContext) {
     let (env, cx) = start(rt, cx, |_| {});
     let pane = open(&env, ws_target(&env), cx);
 
+    assert!(pane.read_with(cx, |p, cx| p.caps(cx)).manage_secrets);
+    show(&pane, Section::Members, cx);
     let members = pane.read_with(cx, |p, _| p.test_members()).unwrap();
     wait_for(cx, "members", |cx| {
         members.read_with(cx, |m, _| m.test_members().len() == 3)
     });
-    assert!(pane.read_with(cx, |p, cx| p.caps(cx)).manage_secrets);
 
     show(&pane, Section::Projects, cx);
     show(&pane, Section::Schedules, cx);
@@ -196,7 +197,10 @@ async fn an_editor_has_no_secrets_and_no_member_rights(cx: &mut TestAppContext) 
     assert!(caps.manage_content && !caps.manage_members && !caps.manage_secrets);
     show(&pane, Section::Secrets, cx);
     // The tab is not offered, and the view is not built, so the server never sees the call.
-    assert_eq!(pane.read_with(cx, |p, _| p.section()), Section::Members);
+    assert_eq!(
+        pane.read_with(cx, |p, _| p.section()),
+        Section::WorkspaceGeneral
+    );
     assert!(pane.read_with(cx, |p, _| p.test_secrets()).is_none());
     // An editor writes config files.
     show(&pane, Section::Config, cx);
@@ -282,10 +286,10 @@ async fn an_instance_admin_who_is_not_a_member_has_all_rights_and_the_global_lay
     let global = open(&env, SettingsTarget::Global(env.server), cx);
     wait_for(cx, "global files", |cx| {
         global.read_with(cx, |p, _| {
-            p.test_admin() == Some(true) && p.test_config().is_some()
+            p.test_admin() == Some(true) && p.test_global().is_some()
         })
     });
-    let config = global.read_with(cx, |p, _| p.test_config()).unwrap();
+    let config = global.read_with(cx, |p, _| p.test_global()).unwrap();
     wait_for(cx, "global list", |cx| {
         config.read_with(cx, |c, _| c.test_files() == ["AGENTS.md"])
     });
@@ -300,7 +304,7 @@ async fn a_user_who_is_not_an_admin_does_not_load_the_global_layer(cx: &mut Test
     wait_for(cx, "me", |cx| {
         pane.read_with(cx, |p, _| p.test_admin() == Some(false))
     });
-    assert!(pane.read_with(cx, |p, _| p.test_config()).is_none());
+    assert!(pane.read_with(cx, |p, _| p.test_global()).is_none());
     env.store.shutdown();
 }
 
@@ -556,6 +560,7 @@ async fn projects_and_members_show_server_errors(cx: &mut TestAppContext) {
     let rt = runtime();
     let (env, cx) = start(rt, cx, |_| {});
     let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Members, cx);
 
     let members = pane.read_with(cx, |p, _| p.test_members()).unwrap();
     wait_for(cx, "members", |cx| {
@@ -685,4 +690,312 @@ async fn the_router_moves_between_views_and_guards_unsaved_text(cx: &mut TestApp
     draw(cx);
     assert_eq!(env.app.read_with(cx, |app, _| app.test_pending_nav()), None);
     env.store.shutdown();
+}
+
+fn titles(pane: &Entity<SettingsPane>, cx: &mut VisualTestContext) -> Vec<(String, Vec<Section>)> {
+    pane.read_with(cx, |p, cx| p.nav_groups(cx))
+        .into_iter()
+        .map(|g| (g.title, g.items))
+        .collect()
+}
+
+#[gpui::test]
+async fn the_navigation_has_groups_and_the_instance_group_is_for_admins(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    wait_for(cx, "me", |cx| {
+        pane.read_with(cx, |p, _| p.test_admin() == Some(false))
+    });
+    let groups = titles(&pane, cx);
+    assert_eq!(
+        groups.len(),
+        2,
+        "no instance group for a user who is not an admin"
+    );
+    assert_eq!(
+        groups[0],
+        ("App".into(), vec![Section::AppGeneral, Section::Servers])
+    );
+    assert_eq!(groups[1].0, "T workspace");
+    assert_eq!(
+        groups[1].1,
+        [
+            Section::WorkspaceGeneral,
+            Section::Members,
+            Section::Projects,
+            Section::Schedules,
+            Section::Config,
+            Section::Secrets
+        ]
+    );
+    // The default page of a workspace is its General page, and the global page is closed.
+    assert_eq!(
+        pane.read_with(cx, |p, _| p.section()),
+        Section::WorkspaceGeneral
+    );
+    show(&pane, Section::GlobalConfig, cx);
+    assert_eq!(
+        pane.read_with(cx, |p, _| p.section()),
+        Section::WorkspaceGeneral
+    );
+    assert!(pane.read_with(cx, |p, _| p.test_global()).is_none());
+    // Navigation moves between the groups.
+    show(&pane, Section::Servers, cx);
+    assert_eq!(pane.read_with(cx, |p, _| p.section()), Section::Servers);
+    assert!(pane.read_with(cx, |p, _| p.test_servers()).is_some());
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn an_editor_has_no_secrets_page(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_role(Some("editor")));
+    let pane = open(&env, ws_target(&env), cx);
+    let groups = titles(&pane, cx);
+    assert!(!groups[1].1.contains(&Section::Secrets));
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn an_admin_has_the_instance_group(cx: &mut TestAppContext) {
+    let rt = runtime();
+    {
+        let (env, cx) = start(rt, cx, |f| {
+            f.set_role(None);
+            f.set_admin(true);
+        });
+        let pane = open(&env, ws_target(&env), cx);
+        wait_for(cx, "instance group", |cx| {
+            titles(&pane, cx).iter().any(|(t, _)| t == "Instance")
+        });
+        show(&pane, Section::GlobalConfig, cx);
+        assert_eq!(
+            pane.read_with(cx, |p, _| p.section()),
+            Section::GlobalConfig
+        );
+        assert!(pane.read_with(cx, |p, _| p.test_global()).is_some());
+        env.store.shutdown();
+    }
+}
+
+#[gpui::test]
+async fn a_user_who_is_not_an_admin_cannot_recreate_the_runner(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    wait_for(cx, "me", |cx| {
+        pane.read_with(cx, |p, _| p.test_admin() == Some(false))
+    });
+    // There is no button, and a call does nothing.
+    pane.update_in(cx, |p, window, cx| {
+        p.test_recreate(window, cx);
+        p.test_recreate(window, cx);
+    });
+    draw(cx);
+    assert_eq!(env.fixture.recreate_count(), 0);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn an_admin_recreates_the_runner_after_a_confirm(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_admin(true));
+    let pane = open(&env, ws_target(&env), cx);
+    wait_for(cx, "me", |cx| {
+        pane.read_with(cx, |p, _| p.test_admin() == Some(true))
+    });
+    // The first press asks. The second one does it.
+    pane.update_in(cx, |p, window, cx| p.test_recreate(window, cx));
+    draw(cx);
+    assert_eq!(env.fixture.recreate_count(), 0);
+    pane.update_in(cx, |p, window, cx| p.test_recreate(window, cx));
+    wait_for(cx, "recreate", |_| env.fixture.recreate_count() == 1);
+    wait_for(cx, "flash", |cx| {
+        pane.read_with(cx, |p, _| {
+            p.test_flash() == Some(Flash::Info("The runner is recreated.".into()))
+        })
+    });
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_servers_page_adds_renames_signs_out_and_removes(cx: &mut TestAppContext) {
+    use super::common::SectionEvent;
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_admin(true));
+    let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Servers, cx);
+    let servers = pane.read_with(cx, |p, _| p.test_servers()).unwrap();
+    let name = |env: &Env| env.store.servers()[0].config.name.clone();
+
+    // "Add server" asks the shell for the dialog.
+    servers.update(cx, |_, cx| cx.emit(SectionEvent::AddServer));
+    draw(cx);
+    assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
+    env.app
+        .update_in(cx, |app, window, cx| app.test_close_modal(window, cx));
+    draw(cx);
+
+    // Rename.
+    servers.update_in(cx, |s, window, cx| {
+        s.test_rename(env.server, "Home", window, cx)
+    });
+    wait_for(cx, "rename", |_| name(&env) == "Home");
+
+    // Sign out forgets the token. Sign in runs the host.
+    servers.update(cx, |s, cx| s.test_sign_out(env.server, cx));
+    wait_for(cx, "signed out", |_| {
+        env.store.connection_status(env.server)
+            == Some(perry_client_core::ConnectionStatus::AuthRequired)
+    });
+    servers.update(cx, |s, cx| s.test_sign_in(env.server, cx));
+    wait_for(cx, "signed in", |cx| {
+        pane.read_with(cx, |p, _| {
+            p.test_flash() == Some(Flash::Info("Signed in.".into()))
+        })
+    });
+
+    // "Global config" opens the global layer of the server.
+    servers.update(cx, |_, cx| {
+        cx.emit(SectionEvent::OpenSettings(
+            SettingsTarget::Global(env.server),
+            Some(Section::GlobalConfig),
+        ))
+    });
+    draw(cx);
+    assert_eq!(
+        env.app
+            .read_with(cx, |app, cx| app.settings().unwrap().read(cx).target()),
+        SettingsTarget::Global(env.server)
+    );
+    // Back to the servers page of the new pane.
+    let pane = env
+        .app
+        .read_with(cx, |app, _| app.settings().cloned())
+        .unwrap();
+    show(&pane, Section::Servers, cx);
+    let servers = pane.read_with(cx, |p, _| p.test_servers()).unwrap();
+
+    // Remove asks first. The second press removes. The pane falls back to the app settings.
+    servers.update(cx, |s, cx| s.test_remove(env.server, cx));
+    assert_eq!(
+        servers.read_with(cx, |s, _| s.test_confirming()),
+        Some(env.server)
+    );
+    assert_eq!(env.store.servers().len(), 1);
+    servers.update(cx, |s, cx| s.test_remove(env.server, cx));
+    wait_for(cx, "removed", |_| env.store.servers().is_empty());
+    wait_for(cx, "app target", |cx| {
+        pane.read_with(cx, |p, _| p.target() == SettingsTarget::App)
+    });
+    assert_eq!(pane.read_with(cx, |p, _| p.section()), Section::Servers);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_settings_open_without_a_server_and_choose_the_theme(cx: &mut TestAppContext) {
+    use crate::views::router::MainView;
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    rt.block_on(env.store.remove_server(env.server)).unwrap();
+    env.app
+        .read_with(cx, |app, _| app.test_model())
+        .update(cx, |m, cx| m.refresh(cx));
+    draw(cx);
+    env.app
+        .update_in(cx, |app, window, cx| app.open_default_settings(window, cx));
+    draw(cx);
+    assert_eq!(
+        env.app.read_with(cx, |app, cx| app.main_view(cx)),
+        Some(MainView::Settings {
+            target: SettingsTarget::App,
+            section: Some(Section::AppGeneral)
+        })
+    );
+    let pane = env
+        .app
+        .read_with(cx, |app, _| app.settings().cloned())
+        .unwrap();
+    // The app group has no server, so there are no other groups and no request for `/me`.
+    assert_eq!(titles(&pane, cx).len(), 1);
+    assert_eq!(pane.read_with(cx, |p, _| p.test_admin()), None);
+    // The theme choice is in App > General.
+    cx.update(|window, cx| {
+        crate::views::set_theme_choice(crate::theme::ThemeChoice::Dark, window, cx)
+    });
+    assert_eq!(
+        cx.update(|_, cx| crate::theme::choice(cx)),
+        crate::theme::ThemeChoice::Dark
+    );
+    show(&pane, Section::Servers, cx);
+    assert!(pane.read_with(cx, |p, _| p.test_servers()).is_some());
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn escape_goes_back_and_keeps_unsaved_text(cx: &mut TestAppContext) {
+    use crate::views::router::MainView;
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    cx.update(|_, cx| crate::views::bind_keys(cx));
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    let main_view = |cx: &mut VisualTestContext| env.app.read_with(cx, |app, cx| app.main_view(cx));
+    let session = perry_client_core::SessionKey::new(
+        env.server,
+        FixtureServer::session_id(10).parse().unwrap(),
+    );
+    env.app
+        .update_in(cx, |app, window, cx| app.open_session(session, window, cx));
+    draw(cx);
+    let pane = open(&env, ws_target(&env), cx);
+    // Escape with clean text goes back to the session.
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert_eq!(main_view(cx), Some(MainView::Session(session)));
+
+    // Escape with unsaved text asks first and keeps the settings open.
+    let pane2 = open(&env, ws_target(&env), cx);
+    let _ = pane;
+    show(&pane2, Section::Config, cx);
+    let config = pane2.read_with(cx, |p, _| p.test_config()).unwrap();
+    wait_for(cx, "files", |cx| {
+        config.read_with(cx, |c, _| !c.test_files().is_empty())
+    });
+    config.update_in(cx, |c, window, cx| c.test_select("AGENTS.md", window, cx));
+    config.update_in(cx, |c, window, cx| c.test_type("keep me", window, cx));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
+    assert!(matches!(main_view(cx), Some(MainView::Settings { .. })));
+    assert_eq!(config.read_with(cx, |c, cx| c.test_text(cx)), "keep me");
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_narrow_window_shows_the_list_and_then_one_page(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(800.)));
+    let pane = open(&env, ws_target(&env), cx);
+    // The navigation is the first page.
+    assert!(pane.read_with(cx, |p, _| p.test_show_list()));
+    // A section is the second page. "Back" returns to the list.
+    show(&pane, Section::Members, cx);
+    assert!(!pane.read_with(cx, |p, _| p.test_show_list()));
+    pane.update(cx, |p, cx| p.back_to_list(cx));
+    draw(cx);
+    assert!(pane.read_with(cx, |p, _| p.test_show_list()));
+    // An open call with a section starts on that page.
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_settings(ws_target(&env), Some(Section::Projects), window, cx)
+    });
+    draw(cx);
+    assert!(!pane.read_with(cx, |p, _| p.test_show_list()));
+    env.store.shutdown();
+}
+
+#[test]
+fn rows_have_one_column_below_512_px() {
+    assert!(super::common::ROW_STACK_WIDTH == 512.);
 }

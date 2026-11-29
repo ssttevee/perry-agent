@@ -165,6 +165,13 @@ impl PerryApp {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = None;
+        self.focus_root(window, cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_has_modal(&self) -> bool {
         self.modal.is_some()
     }
