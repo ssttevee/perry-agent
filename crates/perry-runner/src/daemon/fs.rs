@@ -4,18 +4,31 @@
 //!
 //! - The root is the canonical `cwd`.
 //! - A path must not be absolute. It must not have a `..` component or a `.git` component.
-//! - [`list`](FsOp::List) and [`read`](FsOp::Read) resolve the path with all symlinks. The
-//!   result must be under the root. A symlink in a list has the kind `symlink`.
+//! - [`list`](FsOp::List) and [`read`](FsOp::Read) walk the path one component at a time.
+//!   Each step is an `openat` on the open directory above it, with `O_NOFOLLOW`. The runner
+//!   follows a symlink by itself: it reads the link and walks its target from the same open
+//!   directories. A link must stay under the root, so a link cannot lead out, and a swap of a
+//!   directory for a symlink during the walk cannot move the walk out of the root. A symlink
+//!   in a list has the kind `symlink`. An absolute link works only if it starts with the
+//!   canonical root.
 //! - A [`diff`](FsOp::Diff) of a deleted file must work, so it does not resolve the last
-//!   component. It resolves the parent directory (or the deepest parent that exists) and
-//!   applies the same check to it. Git does not follow a symlink as the last component.
+//!   component. It walks the parent directory (or the deepest parent that exists) with the
+//!   same rules. Git does not follow a symlink as the last component.
 //! - The limits: 5000 entries of a list, 1 MiB for a file and 1 MiB for a diff.
 //!
-//! A symlink can change between the check and the use (a race). The runner trusts the
-//! agent user of the container, as the design says in section 8.4.
+//! The walk uses `rustix` (safe wrappers, so the workspace keeps `unsafe_code = "forbid"`).
+//! `git` runs for `changes` and `diff` as a separate process. The runner trusts the agent
+//! user of the container for those (design section 8.4).
 
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
+
+use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, fstat, openat, readlinkat, statat};
+use rustix::io::Errno;
 
 use perry_git::Git;
 use perry_protocol::rest::{ChangeStatus, FileChange, FileContent, FileDiff, FileEntry, FileKind};
@@ -101,73 +114,170 @@ fn outside() -> OpError {
     invalid("the path is outside of the session directory")
 }
 
-/// Resolve `rel` with all symlinks. The result must be under `root`.
-fn resolve(root: &Path, rel: &Path) -> Result<PathBuf, OpError> {
-    let full = root.join(rel).canonicalize().map_err(|e| io_error(&e))?;
-    let inside = full.strip_prefix(root).map_err(|_| outside())?;
-    // A symlink must not lead into a `.git` directory.
-    if inside.components().any(|c| c.as_os_str() == ".git") {
-        return Err(invalid("the path has a .git component"));
+/// The most symlinks that one walk follows.
+const MAX_LINKS: u32 = 40;
+
+/// What a walk found.
+enum Found {
+    Dir(OwnedFd),
+    File(OwnedFd),
+}
+
+fn errno_error(e: Errno) -> OpError {
+    io_error(&std::io::Error::from(e))
+}
+
+/// Open the root directory.
+fn open_root(root: &Path) -> Result<OwnedFd, OpError> {
+    openat(
+        CWD,
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(errno_error)
+}
+
+/// Walk `rel` below the open directory `root_fd` (the directory `root_path`).
+///
+/// Each component is opened with `openat` on the directory above it and `O_NOFOLLOW`. A
+/// symlink is read with `readlinkat`, and its components go in front of the rest of the path.
+/// `..` (only in a link target) goes back to the directory above. It cannot leave the root.
+/// The result is a directory or a file that is under the root.
+fn walk(root_fd: &OwnedFd, root_path: &Path, rel: &Path) -> Result<Found, OpError> {
+    let mut dirs = vec![root_fd.try_clone().map_err(|e| io_error(&e))?];
+    let mut queue: VecDeque<OsString> =
+        rel.components().map(|c| c.as_os_str().to_owned()).collect();
+    let mut file: Option<OwnedFd> = None;
+    let mut links = 0u32;
+    while let Some(name) = queue.pop_front() {
+        if file.is_some() {
+            return Err(OpError::new(
+                "not_a_directory",
+                "a part of the path is not a directory",
+            ));
+        }
+        if name.is_empty() || name == "." {
+            continue;
+        }
+        if name == ".." {
+            if dirs.len() == 1 {
+                return Err(outside());
+            }
+            dirs.pop();
+            continue;
+        }
+        // A symlink must not lead into a `.git` directory.
+        if name == ".git" {
+            return Err(invalid("the path has a .git component"));
+        }
+        let top = dirs.last().expect("the stack has the root");
+        let flags =
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
+        match openat(top, name.as_os_str(), flags, Mode::empty()) {
+            Ok(fd) => {
+                let st = fstat(&fd).map_err(errno_error)?;
+                if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
+                    dirs.push(fd);
+                } else {
+                    file = Some(fd);
+                }
+            }
+            // `O_NOFOLLOW` fails with `ELOOP` for a symlink.
+            Err(Errno::LOOP) => {
+                links += 1;
+                if links > MAX_LINKS {
+                    return Err(invalid("too many symbolic links"));
+                }
+                let target = readlinkat(top, name.as_os_str(), Vec::new()).map_err(errno_error)?;
+                let target = OsString::from_vec(target.into_bytes());
+                let target = Path::new(&target);
+                let rest = if target.is_absolute() {
+                    // Only a link into the root can work. Start again at the root.
+                    let rest = target.strip_prefix(root_path).map_err(|_| outside())?;
+                    dirs.truncate(1);
+                    rest
+                } else {
+                    target
+                };
+                for c in rest.components().rev() {
+                    queue.push_front(c.as_os_str().to_owned());
+                }
+            }
+            Err(Errno::NOENT) => {
+                return Err(OpError::new("not_found", "the path does not exist"));
+            }
+            Err(Errno::NOTDIR) => {
+                return Err(OpError::new(
+                    "not_a_directory",
+                    "a part of the path is not a directory",
+                ));
+            }
+            Err(e) => return Err(errno_error(e)),
+        }
     }
-    Ok(full)
+    Ok(match file {
+        Some(fd) => Found::File(fd),
+        None => Found::Dir(dirs.pop().expect("the stack has the root")),
+    })
 }
 
 /// Check the directory of `rel` (the deepest part that exists) for the diff of a file that
 /// can be missing. The last component is not resolved.
 fn check_parent(root: &Path, rel: &Path) -> Result<(), OpError> {
-    let mut dir = root.join(rel);
-    dir.pop();
+    let root_fd = open_root(root)?;
+    let mut parent = rel.parent().map(Path::to_path_buf).unwrap_or_default();
     loop {
-        match dir.canonicalize() {
-            Ok(real) => {
-                return if real.starts_with(root) {
-                    Ok(())
-                } else {
-                    Err(outside())
-                };
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if !dir.pop() {
+        match walk(&root_fd, root, &parent) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.code == "not_found" => {
+                if !parent.pop() {
                     return Err(outside());
                 }
             }
-            Err(e) => return Err(io_error(&e)),
+            Err(e) => return Err(e),
         }
     }
 }
 
 fn list(root: &Path, rel: &Path) -> Result<FsResult, OpError> {
-    let dir = resolve(root, rel)?;
-    if !std::fs::metadata(&dir).map_err(|e| io_error(&e))?.is_dir() {
-        return Err(OpError::new(
-            "not_a_directory",
-            "the path is not a directory",
-        ));
-    }
+    let root_fd = open_root(root)?;
+    let dir_fd = match walk(&root_fd, root, rel)? {
+        Found::Dir(fd) => fd,
+        Found::File(_) => {
+            return Err(OpError::new(
+                "not_a_directory",
+                "the path is not a directory",
+            ));
+        }
+    };
     let mut items = Vec::new();
     let mut truncated = false;
-    for entry in std::fs::read_dir(&dir).map_err(|e| io_error(&e))? {
-        let entry = entry.map_err(|e| io_error(&e))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name == ".git" {
+    for entry in Dir::read_from(&dir_fd).map_err(errno_error)? {
+        let entry = entry.map_err(errno_error)?;
+        let raw = entry.file_name().to_bytes();
+        if raw == b"." || raw == b".." || raw == b".git" {
             continue;
         }
         if items.len() == MAX_ENTRIES {
             truncated = true;
             break;
         }
-        let Ok(file_type) = entry.file_type() else {
+        let name = OsStr::from_bytes(raw);
+        // The entry itself, not the target of a link (like `lstat`).
+        let Ok(st) = statat(&dir_fd, name, AtFlags::SYMLINK_NOFOLLOW) else {
             continue;
         };
-        let kind = if file_type.is_symlink() {
-            FileKind::Symlink
-        } else if file_type.is_dir() {
-            FileKind::Dir
-        } else {
-            FileKind::File
+        let kind = match FileType::from_raw_mode(st.st_mode) {
+            FileType::Symlink => FileKind::Symlink,
+            FileType::Directory => FileKind::Dir,
+            _ => FileKind::File,
         };
-        let size = entry.metadata().map_or(0, |m| m.len());
-        items.push(FileEntry { name, kind, size });
+        items.push(FileEntry {
+            name: name.to_string_lossy().into_owned(),
+            kind,
+            size: u64::try_from(st.st_size).unwrap_or(0),
+        });
     }
     items.sort_by(|a, b| {
         (a.kind != FileKind::Dir, &a.name).cmp(&(b.kind != FileKind::Dir, &b.name))
@@ -176,8 +286,12 @@ fn list(root: &Path, rel: &Path) -> Result<FsResult, OpError> {
 }
 
 fn read(root: &Path, rel: &Path) -> Result<FsResult, OpError> {
-    let file = resolve(root, rel)?;
-    let meta = std::fs::metadata(&file).map_err(|e| io_error(&e))?;
+    let root_fd = open_root(root)?;
+    let file = match walk(&root_fd, root, rel)? {
+        Found::File(fd) => std::fs::File::from(fd),
+        Found::Dir(_) => return Err(OpError::new("not_a_file", "the path is not a file")),
+    };
+    let meta = file.metadata().map_err(|e| io_error(&e))?;
     if !meta.is_file() {
         return Err(OpError::new("not_a_file", "the path is not a file"));
     }
@@ -195,8 +309,8 @@ fn read(root: &Path, rel: &Path) -> Result<FsResult, OpError> {
         });
     }
     let mut data = Vec::new();
-    std::fs::File::open(&file)
-        .and_then(|f| f.take(MAX_FILE + 1).read_to_end(&mut data))
+    file.take(MAX_FILE + 1)
+        .read_to_end(&mut data)
         .map_err(|e| io_error(&e))?;
     // The file grew after the size check.
     if data.len() as u64 > MAX_FILE {
@@ -739,5 +853,133 @@ mod tests {
         let items = changes(dir).await;
         assert!(items.iter().any(|c| c.path == "a.txt"));
         assert!(items.iter().any(|c| c.path.starts_with("odd")));
+    }
+
+    fn text_of(r: FsResult) -> String {
+        match r {
+            FsResult::Read { content } => content.text.unwrap_or_default(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn links_inside_the_root_work_and_links_out_of_it_do_not() {
+        let ws = tempfile::tempdir().unwrap();
+        let outside_dir = ws.path().join("outside");
+        let root = ws.path().join("root");
+        write(&outside_dir, "secret.txt", b"SECRET");
+        write(&root, "real/inner.txt", b"inside");
+        write(&root, "real/deep/x.txt", b"deep");
+        // The root is canonical, like the runner uses it.
+        let root = root.canonicalize().unwrap();
+        symlink("real", root.join("dir-link")).unwrap();
+        symlink("real/inner.txt", root.join("file-link")).unwrap();
+        symlink("real/deep/../inner.txt", root.join("dotdot-link")).unwrap();
+        symlink(root.join("real"), root.join("abs-link")).unwrap();
+        symlink("../outside", root.join("out-link")).unwrap();
+        symlink(
+            "real/deep/../../../outside/secret.txt",
+            root.join("up-link"),
+        )
+        .unwrap();
+        symlink(outside_dir.canonicalize().unwrap(), root.join("abs-out")).unwrap();
+        symlink("loop-b", root.join("loop-a")).unwrap();
+        symlink("loop-a", root.join("loop-b")).unwrap();
+        symlink("real/.git/config", root.join("git-link")).unwrap();
+
+        assert_eq!(
+            text_of(run_op(&root, read_op("dir-link/inner.txt")).await.unwrap()),
+            "inside"
+        );
+        assert_eq!(
+            text_of(run_op(&root, read_op("file-link")).await.unwrap()),
+            "inside"
+        );
+        assert_eq!(
+            text_of(run_op(&root, read_op("dotdot-link")).await.unwrap()),
+            "inside"
+        );
+        assert_eq!(
+            text_of(run_op(&root, read_op("abs-link/inner.txt")).await.unwrap()),
+            "inside"
+        );
+        let FsResult::List { items, .. } = run_op(&root, list_op("dir-link")).await.unwrap() else {
+            panic!()
+        };
+        assert!(items.iter().any(|i| i.name == "inner.txt"));
+
+        for bad in [
+            "out-link",
+            "out-link/secret.txt",
+            "up-link",
+            "abs-out/secret.txt",
+            "loop-a",
+            "git-link",
+        ] {
+            for op in [list_op(bad), read_op(bad)] {
+                let err = run_op(&root, op.clone())
+                    .await
+                    .expect_err(&format!("{bad:?} must fail for {op:?}"));
+                assert!(
+                    matches!(
+                        err.code.as_str(),
+                        "invalid_path" | "not_found" | "not_a_directory" | "io_error"
+                    ),
+                    "{bad:?}: {err:?}"
+                );
+                assert!(!err.message.contains("SECRET"));
+            }
+        }
+    }
+
+    /// A thread swaps a link between a directory inside the root and a directory outside of
+    /// it while the main thread reads through the link. A read gives the inside text or an
+    /// error. It never gives the text of the file outside.
+    #[test]
+    fn a_link_swap_during_reads_cannot_leave_the_root() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let ws = tempfile::tempdir().unwrap();
+        let outside_dir = ws.path().join("outside");
+        let root = ws.path().join("root");
+        write(&outside_dir, "f.txt", b"SECRET");
+        write(&root, "inside/f.txt", b"inside");
+        let root = root.canonicalize().unwrap();
+        let outside_dir = outside_dir.canonicalize().unwrap();
+        symlink("inside", root.join("a")).unwrap();
+
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let swapper = {
+            let (stop, root, outside_dir) = (stop.clone(), root.clone(), outside_dir.clone());
+            std::thread::spawn(move || {
+                let mut out = false;
+                while !stop.load(Ordering::Relaxed) {
+                    let tmp = root.join("a.tmp");
+                    let _ = std::fs::remove_file(&tmp);
+                    let target: &Path = if out {
+                        &outside_dir
+                    } else {
+                        Path::new("inside")
+                    };
+                    symlink(target, &tmp).unwrap();
+                    std::fs::rename(&tmp, root.join("a")).unwrap();
+                    out = !out;
+                }
+            })
+        };
+        let rel = Path::new("a/f.txt");
+        let (mut inside, mut errors) = (0u32, 0u32);
+        for _ in 0..30_000 {
+            match read(&root, rel) {
+                Ok(r) => {
+                    let text = text_of(r);
+                    assert_eq!(text, "inside", "a read left the root");
+                    inside += 1;
+                }
+                Err(_) => errors += 1,
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        swapper.join().unwrap();
+        assert!(inside > 0, "no read worked ({errors} errors)");
     }
 }

@@ -21,6 +21,7 @@ hyper = { version = "1.13", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 nix = { version = "0.32", features = ["signal"] }
 portable-pty = "0.9"
+rustix = { version = "1.1", features = ["fs"] }
 perry-git = { path = "../perry-git" }
 perry-layers = { path = "../perry-layers" }
 perry-protocol = { path = "../perry-protocol" }

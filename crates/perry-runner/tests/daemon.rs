@@ -656,7 +656,10 @@ async fn an_unknown_or_bad_request_with_an_id_gets_unsupported_at_once() {
         other => panic!("{other:?}"),
     }
     // No id, or an id that is not a number: `bad_message` without an id.
-    for bad in [r#"{"type":"future_op"}"#, r#"{"type":"future_op","id":"x"}"#] {
+    for bad in [
+        r#"{"type":"future_op"}"#,
+        r#"{"type":"future_op","id":"x"}"#,
+    ] {
         ws.send(text(bad)).await.unwrap();
         match raw_next(&mut ws).await {
             RunnerToServer::Error { id, code, .. } => {

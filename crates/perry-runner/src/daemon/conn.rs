@@ -54,7 +54,9 @@ where
                     Err(e) => Frame::Bad(e.to_string(), request_id_of(text.as_str())),
                 };
             }
-            Some(Ok(Message::Binary(_))) => return Frame::Bad("binary frames are not used".into(), None),
+            Some(Ok(Message::Binary(_))) => {
+                return Frame::Bad("binary frames are not used".into(), None);
+            }
             // Ping and pong frames are handled by the WebSocket layer.
             Some(Ok(_)) => {}
         }
