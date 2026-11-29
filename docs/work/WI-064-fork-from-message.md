@@ -132,6 +132,7 @@ What I did:
 - Fork titles: the server gives a repeated title a number ("Fork of X (2)", "Fork of X (3)"), based on the titles of the open top-level sessions of the workspace. The fixture keeps "Fork of X".
 - Tests: GPUI (`fork_tests.rs`): pin, move and unpin at 390 and 1400 px, a tap on a fork button still forks, a viewer has no fork buttons. Server: numbered titles.
 - Review (codex gpt-6.1-terra, high): fixed three findings. (P2) Two forks of different sources could pick the same number: the title choice and the insert now run under one process-wide lock. (P2) A streamed reply cleared a pinned row: the pin is now kept when only the pinned row changes, and cleared when rows before it change or rows move it. (P3) A drag selection ended in a click that pinned the row: `tap_row` ignores a click while a selection exists.
+- Checks: `scripts/check-all.sh` passes after the merge of main (1403 tests, 0 failed); `ui/web/build-web.sh release` passes.
 - Not verified: a real touch screen. The GPUI tests use mouse clicks. The orchestrator checks at 390 px with touch emulation (DPR 3), also a tap on empty space, a tap on the copy button, and text selection by long press or drag.
 
 ## Follow-ups
