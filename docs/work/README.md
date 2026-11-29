@@ -99,7 +99,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-059](WI-059-extensions.md) | Extensions and dynamic options | 17 | 057, 058, 060 | done |
 | [WI-064](WI-064-fork-from-message.md) | Fork from a message | 17 | 060, 061 | done |
 | [WI-065](WI-065-side-chats-v2-ui.md) | Side chats v2 UI | 17 | 061, 066 | done |
-| [WI-062](WI-062-prompt-images.md) | Prompt images (UI) | 18 | 061, 065 | review |
+| [WI-062](WI-062-prompt-images.md) | Prompt images (UI) | 18 | 061, 065 | done |
 
 ## Backlog (not yet in a wave)
 

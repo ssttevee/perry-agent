@@ -135,6 +135,14 @@ What I did:
 - Checks: `scripts/check-all.sh` passes after the merge of main (1403 tests, 0 failed); `ui/web/build-web.sh release` passes.
 - Not verified: a real touch screen. The GPUI tests use mouse clicks. The orchestrator checks at 390 px with touch emulation (DPR 3), also a tap on empty space, a tap on the copy button, and text selection by long press or drag.
 
+### Orchestrator check of the touch fix (2026-11-29)
+
+Merged as 9191514 and deployed. Chrome, fresh web build.
+
+- Fork titles: two forks of the same message give "Fork of Images check" and "Fork of Images check (2)". Pass.
+- Pin: fail. At 390 px with touch emulation (DPR 3), a tap on reply text or on the blank part of a user row shows no action row. At 1440 px, a mouse click on the same places does not keep the row after the mouse moves away. Hover still works. The GPUI tests pass, so they do not model the real event path. Sent back to the child.
+- Viewer buttons: not checked yet.
+
 ### Touch pin fix (branch `ssttevee/wi-064-touch-pin-fix`)
 
 The first pin change did not work in the real web build (live check after merge 9191514).
