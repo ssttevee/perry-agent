@@ -35,4 +35,21 @@ List the pi packages and extensions of a workspace, and show their options as fo
 2. An unknown settings key reaches `pi.getSettings()`. A fixture extension (`docker/runner/pi/examples/perry-options-example`) read `perryOptionsExample` from the agent `settings.json` in a real `pi --mode rpc`, and the `perry-hello` command showed the values. The `perryExtensionFlags` key does not break pi.
 3. A flag that an extension registers works with `--perry-example-loud` and `--perry-example-name Zed`. `--nope-flag` gives `Error: Unknown option: --nope-flag`, so the check of the flag list is required.
 
+### Plan
+
+Codex (gpt-6.1-terra, design role) made a plan of 10 commits. I followed it.
+
+1. `protocol`: runner messages `extensions {cwd}` and `extensions_result`, and the REST types.
+2. `docker`: copy the introspection script into the image.
+3. `runner`: `extensions.rs` runs Node with a 20 s limit, a heap limit and a size limit on the output. `TtlCache` for 60 s, cleared by `sync_config` and `write_layers`.
+4. `layers`: `perryExtensionFlags` merges by flag name (the workspace wins, also for `false`).
+5. `runner`: at each pi start, read the merged flags and pass only flags that the discovery lists. A strict name grammar and a deny list for pi's own options. On a discovery failure, start with no flags and send a session warning.
+6. `server`: `GET /workspaces/{ws}/extensions?project=` (`View`) and `GET /extensions` (admins). 501 `runner_outdated` for an old runner.
+7. `client-core`: calls and a cache.
+8. `fixture`: both endpoints.
+9. `ui`: the Extensions pages with the `SchemaForm` widget, one Save, `If-Match`.
+10. `docs`: `docs/extensions.md` and `docs/design.md`.
+
+Risks from the review: a symbolic link in the schema path (resolve real paths), flag injection (grammar and deny list, no shell), discovery runs extension code (limits and process cleanup), a stale discovery result at start (check the generation again), no secret values in the discovery answer.
+
 ## Follow-ups
