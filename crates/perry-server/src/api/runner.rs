@@ -242,6 +242,19 @@ pub trait RunnerClient: Send + Sync + 'static {
         ))
     }
 
+    /// List the models of pi in `cwd` with the thinking levels of each model (design-v3
+    /// section 3). The runner uses a short pi process, never a live session. The default body
+    /// fails, so an adapter without this method still builds.
+    async fn models(
+        &self,
+        _workspace: WorkspaceId,
+        _cwd: String,
+    ) -> Result<Vec<perry_protocol::ModelInfo>, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot list models".to_owned(),
+        ))
+    }
+
     /// Write config layer files to the runner of the workspace. The runner builds the agent
     /// dir again (design section 10). A file with `content: None` is deleted.
     async fn write_layers(

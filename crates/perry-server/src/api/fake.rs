@@ -55,6 +55,10 @@ pub enum Call {
         cwd: String,
         op: FsOp,
     },
+    Models {
+        workspace: WorkspaceId,
+        cwd: String,
+    },
     WriteLayers {
         workspace: WorkspaceId,
         files: Vec<LayerFile>,
@@ -105,6 +109,8 @@ struct Inner {
     fail_git: Option<RunnerError>,
     fail_fs: Option<RunnerError>,
     fs_reply: Option<FsResult>,
+    fail_models: Option<RunnerError>,
+    models_reply: Option<Vec<perry_protocol::ModelInfo>>,
     initial_commit_exists: bool,
     fail_start: Option<RunnerError>,
     fail_stop: Option<RunnerError>,
@@ -204,6 +210,16 @@ impl FakeRunner {
     /// Make the next `fs` call fail.
     pub fn fail_next_fs(&self, error: RunnerError) {
         self.lock().fail_fs = Some(error);
+    }
+
+    /// Make the next `models` call fail.
+    pub fn fail_next_models(&self, error: RunnerError) {
+        self.lock().fail_models = Some(error);
+    }
+
+    /// Set the answer of the `models` calls. The default answer is a list of two providers.
+    pub fn set_models(&self, models: Vec<perry_protocol::ModelInfo>) {
+        self.lock().models_reply = Some(models);
     }
 
     /// Set the answer of the next `fs` calls. The default answer is an empty one for the op.
@@ -415,6 +431,36 @@ impl RunnerClient for FakeRunner {
                 },
             },
         })
+    }
+
+    async fn models(
+        &self,
+        workspace: WorkspaceId,
+        cwd: String,
+    ) -> Result<Vec<perry_protocol::ModelInfo>, RunnerError> {
+        self.record(Call::Models { workspace, cwd })?;
+        if let Some(err) = self.lock().fail_models.take() {
+            return Err(err);
+        }
+        if let Some(models) = self.lock().models_reply.clone() {
+            return Ok(models);
+        }
+        let model = |provider: &str, id: &str, reasoning: bool| perry_protocol::ModelInfo {
+            provider: provider.to_owned(),
+            id: id.to_owned(),
+            name: id.to_owned(),
+            reasoning,
+            thinking_levels: if reasoning {
+                ["off", "low", "high"].map(str::to_owned).to_vec()
+            } else {
+                vec!["off".to_owned()]
+            },
+        };
+        Ok(vec![
+            model("fast", "f1", false),
+            model("deep", "d1", true),
+            model("deep", "d2", true),
+        ])
     }
 
     async fn fs(
