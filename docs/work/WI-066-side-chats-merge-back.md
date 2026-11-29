@@ -91,6 +91,14 @@ Not changed: none open.
 - A prompt of a main session now always takes its own lock, also when no merge is pending (the check for a pending merge needs the lock). The lock is held until pi accepts the prompt, and during the start of a stopped process.
 - A plain prompt that the runner turns into a follow-up (the parent became busy after the check) keeps the context until the next run starts. The slot survives the `agent_end` of the older run, because the new `agent_start` has not come yet.
 
+### Orchestrator live check (2026-11-29, strata iq3_s)
+
+- The side chat picked a code name. `merge-back` gave `pending_merge`; `GET` of the parent showed it; `DELETE .../pending-merge` removed it; a second merge set it again.
+- A `steer` while pending: 409 "Send a normal prompt to apply the pending context."
+- Runner recreated, then a parent prompt: a `perry-merge-back` custom message with `merge_id` and `side_chat_id`; the parent answered with the code name; `pending_merge` was gone.
+- Runner recreated again, then a prompt: no second merge message.
+- Finding: a title cut at 48 characters keeps a space at the end ("…recently? "). Trim it (WI-065 or a small fix).
+
 ## Follow-ups
 
 - WI-065 (UI):
