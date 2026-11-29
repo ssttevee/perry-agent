@@ -706,15 +706,12 @@ impl RunnerPool {
                 return true;
             }
         }
-        self.live_sessions(&ws.to_string())
-            .await
-            .iter()
-            .any(|row| {
-                matches!(
-                    row.status,
-                    db::SessionStatus::Running | db::SessionStatus::WaitingUi
-                )
-            })
+        self.live_sessions(&ws.to_string()).await.iter().any(|row| {
+            matches!(
+                row.status,
+                db::SessionStatus::Running | db::SessionStatus::WaitingUi
+            )
+        })
     }
 
     /// Check the image of one runner. An idle runner with an old image is created again, like
