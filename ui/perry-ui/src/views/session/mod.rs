@@ -497,6 +497,11 @@ impl SessionPane {
         let t = theme(cx).clone();
         let snap = &self.model.read(cx).snapshot;
         let session = snap.any_session(self.key);
+        // A delegate has a parent. It has no Archive (the parent archives it) and shows a link
+        // to the parent.
+        let parent = session
+            .and_then(|s| s.parent_session_id)
+            .map(|p| SessionKey::new(self.key.server, p));
         let (archived, status, usage) = match session {
             Some(s) => (
                 s.archived_at.is_some(),
@@ -573,10 +578,22 @@ impl SessionPane {
                 action("rename", "Rename")
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::Rename(key)))),
             )
-            .child(
-                action("archive", if archived { "Restore" } else { "Archive" })
-                    .on_click(cx.listener(move |this, _, _, cx| this.archive(!archived, cx))),
-            )
+            .when_some(parent, |d, parent| {
+                d.child(
+                    action("open-parent", "Open parent")
+                        .debug_selector(|| "open-parent".to_owned())
+                        .on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::OpenInMain(parent))),
+                        ),
+                )
+            })
+            .when(parent.is_none(), |d| {
+                d.child(
+                    action("archive", if archived { "Restore" } else { "Archive" })
+                        .debug_selector(|| "archive".to_owned())
+                        .on_click(cx.listener(move |this, _, _, cx| this.archive(!archived, cx))),
+                )
+            })
             .into_any_element()
     }
 
