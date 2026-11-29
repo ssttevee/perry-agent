@@ -9,6 +9,7 @@
 //! relies on this when it loads the entries of a session and then replays events. Loading entries
 //! keeps every message.
 
+use crate::pi_parity::{ParityView, message_from_entry, message_from_raw};
 use pi_codes::{ContentBlock, PiEvent, PiMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -69,6 +70,28 @@ pub enum Message {
         command: String,
         output: String,
         exit_code: Option<i64>,
+        timestamp: f64,
+    },
+    /// A message of an extension (`pi.sendMessage`, role `custom`). The UI shows it as
+    /// markdown with the `custom_type` as label. `display: false` hides it.
+    Custom {
+        custom_type: String,
+        text: String,
+        display: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        details: Option<Value>,
+        timestamp: f64,
+    },
+    /// The summary that a compaction made (role `compactionSummary`).
+    CompactionSummary {
+        summary: String,
+        tokens_before: u64,
+        timestamp: f64,
+    },
+    /// The summary of an abandoned branch (role `branchSummary`).
+    BranchSummary {
+        summary: String,
+        from_id: Option<String>,
         timestamp: f64,
     },
 }
@@ -167,13 +190,53 @@ impl Message {
                     ..
                 },
             ) => a == b && ca == cb,
+            (
+                Custom {
+                    timestamp: a,
+                    custom_type: ca,
+                    text: ta,
+                    ..
+                },
+                Custom {
+                    timestamp: b,
+                    custom_type: cb,
+                    text: tb,
+                    ..
+                },
+            ) => *a != 0.0 && a == b && ca == cb && ta == tb,
+            // A compaction has no ID. The summary and the token count name it. The live
+            // event has no timestamp, so the timestamp does not count.
+            (
+                CompactionSummary {
+                    summary: a,
+                    tokens_before: ta,
+                    ..
+                },
+                CompactionSummary {
+                    summary: b,
+                    tokens_before: tb,
+                    ..
+                },
+            ) => a == b && ta == tb,
+            (
+                BranchSummary {
+                    summary: a,
+                    from_id: fa,
+                    ..
+                },
+                BranchSummary {
+                    summary: b,
+                    from_id: fb,
+                    ..
+                },
+            ) => a == b && fa == fb,
             _ => false,
         }
     }
 }
 
 /// Text of a pi `content` value: a string, or an array of blocks.
-fn content_text(content: &Value) -> String {
+pub(crate) fn content_text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(blocks) => blocks
@@ -265,6 +328,9 @@ pub struct SessionView {
     /// The prompts that pi holds in its queue (the last `queue_update` event).
     #[serde(default)]
     pub queue: QueuedPrompts,
+    /// The pi parity state: stats, compaction, retry, user bash, extension status.
+    #[serde(default)]
+    pub parity: ParityView,
 }
 
 pub use perry_protocol::QueuedPrompts;
@@ -275,6 +341,10 @@ impl SessionView {
     pub fn from_entries(entries: &[Value]) -> Self {
         let mut view = Self::default();
         for entry in entries {
+            if let Some(message) = message_from_entry(entry) {
+                view.messages.push(message);
+                continue;
+            }
             let raw = match entry.get("type").and_then(Value::as_str) {
                 Some("message") => entry.get("message"),
                 _ if entry.get("role").is_some() => Some(entry),
@@ -322,6 +392,17 @@ impl SessionView {
     /// Apply one raw pi event. `seq` is the sequence number of the event.
     pub fn apply_event(&mut self, seq: u64, raw: &Value) {
         self.last_seq = seq;
+        // `pi-codes` does not know the roles `custom`, `compactionSummary` and `branchSummary`.
+        if matches!(
+            raw.get("type").and_then(Value::as_str),
+            Some("message_start" | "message_end")
+        ) && let Some(message) = raw.get("message").and_then(message_from_raw)
+        {
+            if raw["type"] == "message_end" {
+                self.push_unique(message);
+            }
+            return;
+        }
         let event = match PiEvent::from_value(raw.clone()) {
             Ok(event) => event,
             Err(_) => {
@@ -372,6 +453,10 @@ impl SessionView {
                     }
                     if matches!(msg, Message::Assistant { .. }) {
                         self.streaming = None;
+                    }
+                    if matches!(msg, Message::Bash { .. }) {
+                        // The command ended. The message has the whole output.
+                        self.parity.bash = None;
                     }
                     self.push_unique(msg);
                 }
@@ -436,9 +521,16 @@ impl SessionView {
                 } else if kind == Some("perry_session_stopped") {
                     // The pi process and its queue are gone.
                     self.queue = QueuedPrompts::default();
+                    self.parity.process_ended();
                     self.keep_unknown(&payload);
                 } else {
-                    self.keep_unknown(&payload);
+                    let applied = self.parity.apply(seq, &payload);
+                    if let Some(message) = applied.message {
+                        self.push_unique(message);
+                    }
+                    if !applied.handled {
+                        self.keep_unknown(&payload);
+                    }
                 }
             }
         }
