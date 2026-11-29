@@ -88,6 +88,7 @@ impl PiBackend {
         }
         builder
             .extra_args(self.extra_args.iter().cloned())
+            .extra_args(config.extra_args.iter().cloned())
             .assembled_args()
     }
 }

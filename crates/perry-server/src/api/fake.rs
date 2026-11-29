@@ -67,6 +67,10 @@ pub enum Call {
         workspace: WorkspaceId,
         cwd: String,
     },
+    Extensions {
+        workspace: WorkspaceId,
+        cwd: String,
+    },
     ReadExport {
         workspace: WorkspaceId,
         session: SessionId,
@@ -144,6 +148,8 @@ struct Inner {
     models_reply: Option<Vec<perry_protocol::ModelInfo>>,
     fail_commands: Option<RunnerError>,
     commands_reply: Option<Vec<perry_protocol::SlashCommand>>,
+    fail_extensions: Option<RunnerError>,
+    extensions_reply: Option<perry_protocol::ExtensionsInfo>,
     fail_export: Option<RunnerError>,
     export_reply: Option<String>,
     fail_reload: Option<RunnerError>,
@@ -289,6 +295,16 @@ impl FakeRunner {
     /// Set the answer of the `models` calls. The default answer is a list of two providers.
     pub fn set_models(&self, models: Vec<perry_protocol::ModelInfo>) {
         self.lock().models_reply = Some(models);
+    }
+
+    /// Make the next `extensions` call fail.
+    pub fn fail_next_extensions(&self, error: RunnerError) {
+        self.lock().fail_extensions = Some(error);
+    }
+
+    /// Set the answer of the `extensions` calls. The default answer has one extension.
+    pub fn set_extensions(&self, info: perry_protocol::ExtensionsInfo) {
+        self.lock().extensions_reply = Some(info);
     }
 
     /// Make the next `commands` call fail.
@@ -598,6 +614,46 @@ impl RunnerClient for FakeRunner {
                 source: perry_protocol::CommandSource::Prompt,
             }]
         }))
+    }
+
+    async fn extensions(
+        &self,
+        workspace: WorkspaceId,
+        cwd: String,
+    ) -> Result<perry_protocol::ExtensionsInfo, RunnerError> {
+        self.record(Call::Extensions { workspace, cwd })?;
+        if let Some(err) = self.lock().fail_extensions.take() {
+            return Err(err);
+        }
+        Ok(self
+            .lock()
+            .extensions_reply
+            .clone()
+            .unwrap_or_else(|| perry_protocol::ExtensionsInfo {
+                extensions: vec![perry_protocol::ExtensionInfo {
+                    path: "/ext/index.ts".to_owned(),
+                    source: "/ext".to_owned(),
+                    scope: "user".to_owned(),
+                    bundled: false,
+                    flags: vec![perry_protocol::ExtensionFlag {
+                        name: "plan".to_owned(),
+                        kind: perry_protocol::FlagKind::Boolean,
+                        default: None,
+                        description: Some("Start in plan mode".to_owned()),
+                    }],
+                    commands: Vec::new(),
+                    tools: Vec::new(),
+                    settings: None,
+                }],
+                packages: vec![perry_protocol::PackageInfo {
+                    source: "/ext".to_owned(),
+                    scope: "user".to_owned(),
+                    installed: true,
+                    version: Some("0.1.0".to_owned()),
+                }],
+                errors: Vec::new(),
+                warnings: Vec::new(),
+            }))
     }
 
     async fn read_export(

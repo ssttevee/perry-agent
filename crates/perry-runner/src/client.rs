@@ -1010,6 +1010,24 @@ impl RunnerClient {
         }
     }
 
+    /// Describe the extensions and packages that a pi session in `cwd` loads (WI-059).
+    pub async fn extensions(
+        &self,
+        cwd: String,
+    ) -> Result<perry_protocol::ExtensionsInfo, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::Extensions { id, cwd },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::ExtensionsResult { info, .. } => Ok(info),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// Read the HTML export of a session.
     pub async fn read_export(&self, session_id: SessionId) -> Result<String, ClientError> {
         let r = self
@@ -1631,6 +1649,7 @@ impl Conn<'_> {
             | RunnerToServer::GitResult { id, .. }
             | RunnerToServer::ModelsResult { id, .. }
             | RunnerToServer::CommandsResult { id, .. }
+            | RunnerToServer::ExtensionsResult { id, .. }
             | RunnerToServer::ExportResult { id, .. }
             | RunnerToServer::PiSchemasResult { id, .. }
             | RunnerToServer::FsResult { id, .. } => {

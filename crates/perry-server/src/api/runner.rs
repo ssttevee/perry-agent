@@ -334,6 +334,18 @@ pub trait RunnerClient: Send + Sync + 'static {
         ))
     }
 
+    /// Describe the extensions and packages that a pi session in `cwd` loads (WI-059). A runner
+    /// that is too old answers `Rejected` with the code `unsupported`. The default body fails.
+    async fn extensions(
+        &self,
+        _workspace: WorkspaceId,
+        _cwd: String,
+    ) -> Result<perry_protocol::ExtensionsInfo, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot list extensions".to_owned(),
+        ))
+    }
+
     /// Read the HTML export of a session. The default body fails.
     async fn read_export(
         &self,

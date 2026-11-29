@@ -318,6 +318,18 @@ A side chat can add what it said to the next prompt of its parent (WI-066, migra
 - The server never sends `set_steering_mode`, `set_follow_up_mode`, `set_auto_compaction` or `set_auto_retry` (pi writes `settings.json` for them).
 - Client core: `Message::{Custom, CompactionSummary, BranchSummary}` (plus the existing `Bash`) and `SessionView::parity` (`ParityView`: stats, compacting, retry, live bash, extension statuses and widgets, notices, editor request, errors, session name). `ClientStore` has `commands`, `compact`, `refresh_stats`, `run_bash`, `abort_bash`, `clear_queue`, `abort_retry`, `export_session`, `download_export` and `reload_session`.
 
+### 9.6 Extensions and dynamic options (design-v4 section 6)
+
+- pi has no schema for the options of an extension. Perry uses two sources: the flags that the extensions register, and the `perry.settings` convention in the `package.json` of an extension. Authors: see `docs/extensions.md`.
+- Discovery: the runner request `extensions {cwd}` → `extensions_result {info}`. The runner runs `docker/runner/pi/introspect/introspect.mjs` with Node (`/opt/perry/pi/introspect/introspect.mjs` in the image). The script loads the pi SDK from the installed package and calls `DefaultResourceLoader.reload()` and `getExtensions()` with the same `cwd`, agent dir and layers as a session. Project trust is on, as Perry forces `defaultProjectTrust: "always"`. `PI_OFFLINE=1` is set, so discovery never installs a package: a missing package shows as not installed. Discovery runs extension code. The runner limits it: 20 s, a 384 MiB heap, 4 MiB of output, and it ends the whole process group.
+- The answer (`ExtensionsInfo`) has for each extension: path, source, scope, `bundled`, flags (name, `boolean` or `string`, default, description), commands, tools and the optional `settings {key, schema}`. It also has the configured packages (`installed`, `version`), and the load errors and warnings. The runner drops flag names that are not `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` or that are options of pi (`--model`, `--offline`, ...), and a settings key that is a key of the pi settings schema or `perryExtensionFlags`. The script reads the schema file with real paths and refuses a path that leaves the package.
+- The runner caches the answer for 60 s for each `cwd`. `write_layers` and `sync_config` clear the cache.
+- Flag values: the layer `settings.json` key `perryExtensionFlags` (`{"<flag>": true | false | "<text>"}`). The merge is the normal deep merge, so the workspace wins by flag name, and a workspace `false` wins over a global `true`. pi ignores the key.
+- Flags at a pi start: the supervisor asks an `ArgsHook` at each process start (start, idle restart, reload). With no flag value, the hook runs no discovery. Else it uses the discovery cache, and it checks that no layer write happened during the run (the cache generation). It passes only a flag that an extension registers with the same type: a boolean `true` gives `--name`, a text gives one argument `--name=value` (so `-x` and `@y` stay values), anything else gives nothing. If discovery fails, pi starts with no extension flag, and the session gets a `notify` warning event. Reason: an unknown flag makes pi exit with code 1.
+- REST: `GET /workspaces/{ws}/extensions?project=` (`View`) and `GET /extensions?workspace=` (instance admins; discovery needs a runner, so the Instance page names a workspace). A failed discovery is a 200 answer with the text in `errors`. An old runner gives 501 `runner_outdated`. The server removes `user:password@` from package sources, because a viewer can read the answer. The answer has no setting value and no flag value: clients read and write them with the config file API.
+- UI: the "Extensions" pages in the workspace group and in the Instance group. They list the packages of the layer (add, remove, installed state), then one card for each extension with flag controls and the settings form (the `SchemaForm` widget), and one Save with `If-Match`. A user who cannot change the config files sees the extensions only. Changes apply to new sessions.
+- Checked with pi 1.7.0: the SDK path works offline in about 1.5 s, an unknown settings key reaches `pi.getSettings()`, and `--unknown-flag` makes pi stop with `Unknown option`.
+
 ## 10. Config layers
 
 Pi has two layers: the agent dir and the project `.pi/` directory. Perry adds a workspace layer between them.
@@ -470,6 +482,8 @@ GET               /workspaces/{ws}/session-marks {items: [SessionMarks]} of the 
 GET               /workspaces/{ws}/models        {items: [ModelInfo], default?}; View; 502 for a pi failure
 GET               /workspaces/{ws}/commands?project=  {items: [{name, description?, source: extension|prompt|skill|builtin}]}; View.
                                                  Short pi process, cached 60 s for each cwd; `project` makes the cwd the project path.
+GET               /workspaces/{ws}/extensions?project=  {extensions, packages, errors, warnings}; View; failed discovery is 200 with `errors`; 501 for an old runner
+GET               /extensions?workspace=         the same for the runner of a workspace; instance admins
 GET               /workspaces/{ws}/pi/settings-schema  {pi_version, schema, perry: {key: {hidden, forced?, group, warning?}}}; View; 501 for an old runner
 GET               /workspaces/{ws}/pi/settings   {values: {key: {global?, workspace?, merged?}}}; config edit right; redacted
 GET               /pi/settings                   {settings: {…}} global layer; instance admins; not redacted

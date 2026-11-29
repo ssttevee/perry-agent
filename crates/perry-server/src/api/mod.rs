@@ -22,6 +22,7 @@ mod children;
 mod config;
 mod delegates;
 mod error;
+mod extensions;
 mod extract;
 pub mod fake;
 mod files;
@@ -134,6 +135,8 @@ pub fn router(state: AppState) -> Router {
         .route("/workspaces/{ws}/session-marks", get(marks::list))
         .route("/workspaces/{ws}/models", get(models::list))
         .route("/workspaces/{ws}/commands", get(pi_parity::commands))
+        .route("/workspaces/{ws}/extensions", get(extensions::list))
+        .route("/extensions", get(extensions::global_list))
         .route("/sessions/{s}/compact", post(pi_parity::compact))
         .route("/sessions/{s}/stats", get(pi_parity::stats))
         .route("/sessions/{s}/bash", post(pi_parity::bash))

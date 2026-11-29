@@ -1617,6 +1617,18 @@ impl RunnerClient for RunnerPool {
             .map_err(map_err)
     }
 
+    async fn extensions(
+        &self,
+        workspace: WorkspaceId,
+        cwd: String,
+    ) -> Result<perry_protocol::ExtensionsInfo, RunnerError> {
+        self.client(workspace)
+            .await?
+            .extensions(cwd)
+            .await
+            .map_err(map_err)
+    }
+
     async fn read_export(
         &self,
         workspace: WorkspaceId,

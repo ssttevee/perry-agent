@@ -38,7 +38,17 @@ pub struct DaemonConfig {
     pub delegate_extension: Option<PathBuf>,
     /// Settings of the delegate service.
     pub delegates: DelegateSettings,
+    /// The Node program for the extension introspection (`PERRY_NODE_BIN`).
+    pub node_bin: PathBuf,
+    /// The extension introspection script (`PERRY_INTROSPECT_SCRIPT`). `None`: the extension
+    /// discovery fails with a clear error.
+    pub introspect_script: Option<PathBuf>,
+    /// The time limit of one extension discovery run.
+    pub discovery_timeout: Duration,
 }
+
+/// Where the runner image keeps the extension introspection script.
+pub const DEFAULT_INTROSPECT_SCRIPT: &str = "/opt/perry/pi/introspect/introspect.mjs";
 
 impl fmt::Debug for DaemonConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -78,6 +88,9 @@ impl DaemonConfig {
             terminal: TerminalConfig::default(),
             delegate_extension: None,
             delegates: DelegateSettings::default(),
+            node_bin: "node".into(),
+            introspect_script: None,
+            discovery_timeout: crate::extensions::DISCOVERY_TIMEOUT,
         }
     }
 
@@ -93,6 +106,8 @@ impl DaemonConfig {
     /// | `PERRY_IDLE_TIMEOUT_SECS` | `1800` | Idle stop of a pi process. |
     /// | `PERRY_HARD_IDLE_TIMEOUT_SECS` | `7200` | Stop after no event at all. `0` turns it off. |
     /// | `PERRY_BUFFER_CAPACITY` | `10000` | Events kept for each session. |
+    /// | `PERRY_NODE_BIN` | `node` | Node program for the extension introspection. |
+    /// | `PERRY_INTROSPECT_SCRIPT` | `/opt/perry/pi/introspect/introspect.mjs` if it exists | The introspection script. An empty value turns it off. |
     /// | `PERRY_DELEGATE_EXTENSION` | `/opt/perry/pi/perry/index.ts` if it exists | The delegate extension. An empty value turns it off. |
     pub fn from_env() -> Result<Self, ConfigError> {
         let get = |name: &'static str| std::env::var(name).ok().filter(|v| !v.is_empty());
@@ -133,6 +148,17 @@ impl DaemonConfig {
             Ok(v) => Some(v.into()),
             Err(_) => {
                 let default = PathBuf::from(DEFAULT_EXTENSION);
+                default.exists().then_some(default)
+            }
+        };
+        if let Some(v) = get("PERRY_NODE_BIN") {
+            config.node_bin = v.into();
+        }
+        config.introspect_script = match std::env::var("PERRY_INTROSPECT_SCRIPT") {
+            Ok(v) if v.is_empty() => None,
+            Ok(v) => Some(v.into()),
+            Err(_) => {
+                let default = PathBuf::from(DEFAULT_INTROSPECT_SCRIPT);
                 default.exists().then_some(default)
             }
         };

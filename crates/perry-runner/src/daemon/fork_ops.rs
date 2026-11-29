@@ -73,6 +73,12 @@ pub(super) async fn fork(
         fork_from: None,
         model,
         no_session: false,
+        extra_args: Vec::new(),
+        args_hook: Some(crate::extensions::args_hook(
+            state.extensions.clone(),
+            state.discovery.clone(),
+            state.config.agent_dir().join("settings.json"),
+        )),
         env_hook: state.delegates.prepare_session_of(session_id, false, None),
     };
     let sup = &state.supervisor;

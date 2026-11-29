@@ -98,6 +98,12 @@ impl<T: Clone> TtlCache<T> {
         inner.entries.clear();
     }
 
+    /// The number of `clear` calls so far. A caller that needs an answer for the current layers
+    /// reads it before and after its query: when it changed, the answer can be old.
+    pub fn generation(&self) -> u64 {
+        self.inner.lock().expect("short pi cache lock").generation
+    }
+
     fn get(&self, cwd: &Path) -> Option<T> {
         let inner = self.inner.lock().expect("short pi cache lock");
         inner
