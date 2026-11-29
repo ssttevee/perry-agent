@@ -1,10 +1,10 @@
 # WI-046: Chats (sessions without a project)
 
-- Status: todo
+- Status: in-progress
 - Wave: 12
 - Depends on: WI-044
 - Path: `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/perry-ui`, `ui/fixture`
-- Branch:
+- Branch: ssttevee/add-unassigned-chat-sessions
 
 ## Goal
 
