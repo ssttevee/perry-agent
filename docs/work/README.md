@@ -80,7 +80,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-053](WI-053-runtime-follow-ups.md) | Runtime follow-ups | 12 | 044 | done |
 | [WI-054](WI-054-terminal-text-input.md) | Terminal text input (IME, dead keys, order) | 12 | — | done |
 | [WI-047](WI-047-side-chats-children.md) | Side chats and the children API (backend) | 13 | 044, 046 | todo |
-| [WI-050](WI-050-git-follow-ups.md) | Git follow-ups | 13 | 049 | in-progress |
+| [WI-050](WI-050-git-follow-ups.md) | Git follow-ups | 13 | 049 | done |
 | [WI-051](WI-051-side-chat-children-ui.md) | Side chat tab and children tab (UI) | 14 | 047 | todo |
 
 ## Backlog (not yet in a wave)
@@ -92,8 +92,8 @@ These come from the follow-ups of done items. The orchestrator makes them work i
 - Auth: an API to list and revoke tokens, `cli` tokens, and a timer that calls `delete_expired_api_tokens` (WI-011).
 - Storage: key rotation for `secrets_key`. More list pagination: only the session list has a limit (WI-009).
 - Proxy: end proxy sessions on logout; start a stopped workspace from a proxy request (WI-019). A removed member already loses access, because each request checks access.
-- Secrets: a global secrets API (admin only); SSH deploy keys; a retry timer or a stored "pending" flag for config sync; an admin report for a secret that cannot be decrypted; show secret names in archived workspaces (WI-018, WI-022). Plan: git credentials for pi sessions in WI-050.
-- Scheduler: `GitOp::Checkout` so that `fixed_branch` runs work (plan: WI-050); optimistic locking for schedule `PATCH` (plan: WI-049, WI-050); an async reply for "run now" with `overlap = queue` (WI-016).
+- Secrets: a global secrets API (admin only); SSH deploy keys; a retry timer or a stored "pending" flag for config sync; an admin report for a secret that cannot be decrypted; show secret names in archived workspaces (WI-018, WI-022). Git credentials for pi sessions: done in WI-050 (terminals still lack them).
+- Scheduler: `GitOp::Checkout` and `fixed_branch` runs (done in WI-050; the checkout guard is not atomic with a user prompt); an async reply for "run now" with `overlap = queue` (WI-016).
 - Pi: check the `get_entries` answer shape against a real pi 1.7.0. Only the fake pi answers it now (WI-010, WI-021).
 - API and UI: worktree status (ahead, behind, changed files) through the REST API (plan: WI-044); a model list endpoint (plan: WI-045); sender names on user messages (plan: WI-043); prompt images in the UI (the API has `images`); selectable tool output; clickable links in markdown (plan: WI-043); Escape and focus order in dialogs, now only in Settings (plan: WI-043) (WI-015).
 - Runtime: one shared lifecycle lock for `WorkspaceRuntime` and the pool; barrier tests for the delete race (WI-023). Rebuild the activity guards after a runner reconnect; make the six-hour guard cap a `[docker]` setting (plan: WI-053); a check or admin API for image drift of running runners (WI-025).
