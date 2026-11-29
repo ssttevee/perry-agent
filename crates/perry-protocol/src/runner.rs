@@ -224,17 +224,29 @@ pub enum GitOp {
         worktree_path: String,
         base_branch: String,
     },
+    /// Make an empty first commit if HEAD of the repository has no commit.
+    InitialCommit { repo_path: String },
 }
 
 /// Result of a git operation. The `op` field names the operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum GitResult {
-    Clone { default_branch: String },
+    Clone {
+        default_branch: String,
+    },
     Init,
     WorktreeAdd,
-    WorktreeRemove { branch_kept: bool },
-    Status { status: WorktreeStatus },
+    WorktreeRemove {
+        branch_kept: bool,
+    },
+    Status {
+        status: WorktreeStatus,
+    },
+    /// `created` is `false` if HEAD already had a commit.
+    InitialCommit {
+        created: bool,
+    },
 }
 
 /// Git state of a worktree (design section 11).

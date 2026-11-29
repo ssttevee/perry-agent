@@ -627,6 +627,20 @@ fn git_ops_and_results() {
         json!({"op": "status", "worktree_path": "/w", "base_branch": "main"}),
     );
     check(
+        GitOp::InitialCommit {
+            repo_path: "/r".into(),
+        },
+        json!({"op": "initial_commit", "repo_path": "/r"}),
+    );
+    check(
+        GitResult::InitialCommit { created: true },
+        json!({"op": "initial_commit", "created": true}),
+    );
+    check(
+        InitialCommitResponse { created: false },
+        json!({"created": false}),
+    );
+    check(
         GitResult::Clone {
             default_branch: "main".into(),
         },

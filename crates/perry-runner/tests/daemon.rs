@@ -647,6 +647,34 @@ async fn unknown_session_and_bad_input_give_errors() {
 }
 
 #[tokio::test]
+async fn initial_commit_repairs_an_unborn_repository() {
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    let repo = fx.ws().join("projects/old");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let op = || GitOp::InitialCommit {
+        repo_path: repo.display().to_string(),
+    };
+    assert_eq!(
+        client.git(op()).await.unwrap(),
+        GitResult::InitialCommit { created: true }
+    );
+    assert_eq!(
+        client.git(op()).await.unwrap(),
+        GitResult::InitialCommit { created: false }
+    );
+    let r = client
+        .git(GitOp::InitialCommit {
+            repo_path: "relative".into(),
+        })
+        .await;
+    assert!(matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "invalid_input"));
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
 async fn git_errors_do_not_leak_a_token() {
     let fx = Fixture::new().await;
     let (client, _rx) = fx.client().await;

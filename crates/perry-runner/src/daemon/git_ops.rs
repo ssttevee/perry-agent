@@ -139,6 +139,12 @@ pub async fn run(git: &Git, op: GitOp) -> Result<GitResult, OpError> {
                 branch_kept: outcome.branch == perry_git::BranchOutcome::KeptUnmerged,
             })
         }
+        GitOp::InitialCommit { repo_path } => {
+            let repo = absolute(&repo_path, "repo_path")?;
+            tracing::info!(path = %repo.display(), "git initial commit");
+            let created = git.make_initial_commit(&repo).await.map_err(git_error)?;
+            Ok(GitResult::InitialCommit { created })
+        }
         GitOp::Status {
             worktree_path,
             base_branch,
