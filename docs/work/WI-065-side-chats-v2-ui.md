@@ -25,4 +25,14 @@ Show merge back and the side chat context in the UI, and fix the small side chat
 
 ## Log
 
+### Plan (codex gpt-6.1-terra, high, role design)
+
+- The server is the authority for the merge rules. The UI checks what the snapshot shows (side chat idle or stopped, parent idle or stopped, no pending merge of another side chat) and shows the server text on 409.
+- "Merge back" goes in the side chat tab bar (`render_delegate_bar`) with a disabled state and a reason in a tooltip (no tooltip exists in `ui/`: add a small one). The parent comes from `parent_session_id`.
+- The chip is in `merge_chip_slot`. The "x" calls `Store::cancel_pending_merge`. The pane remembers a prompt that it sent with a pending merge. When the turn ends and the same merge is still pending, the chip adds "The context was not sent. It will go with the next prompt."
+- Steer, follow-up and Alt+Enter are blocked while a merge is pending. The draft stays and the pane shows the rule.
+- Custom rows: a `match` in `render_custom_message` for the two types. Title from the snapshot (parent title; side chat title by `details.side_chat_id`).
+- "+" menu separator, "idle" in the children tab, trim of the title in the server (with a test). `/side` already exists.
+- Tests: GPUI tests with the fixture for each item.
+
 ## Follow-ups
