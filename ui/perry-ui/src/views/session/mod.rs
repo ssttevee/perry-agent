@@ -387,7 +387,7 @@ impl SessionPane {
             .gap_1()
             .border_b_1()
             .border_color(t.border)
-            .bg(t.raised)
+            .bg(t.card)
             .child(
                 div()
                     .flex()
@@ -538,7 +538,7 @@ impl Render for SessionPane {
                         .flex_none()
                         .px_4()
                         .py_1()
-                        .bg(t.raised)
+                        .bg(t.card)
                         .text_color(t.error)
                         .text_size(px(12.))
                         .child(e),

@@ -19,9 +19,9 @@ pub fn button(
 ) -> Stateful<Div> {
     let t = theme(cx);
     let (bg, fg, hover) = match kind {
-        Kind::Primary => (t.accent, t.on_accent, t.accent),
-        Kind::Plain => (t.accent_bg, t.text, t.hover),
-        Kind::Danger => (t.raised, t.error, t.hover),
+        Kind::Primary => (t.primary, t.on_primary, t.primary),
+        Kind::Plain => (t.active, t.text, t.hover),
+        Kind::Danger => (t.card, t.error, t.hover),
     };
     let border = if kind == Kind::Danger { t.error } else { bg };
     div()

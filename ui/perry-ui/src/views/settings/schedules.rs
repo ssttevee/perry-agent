@@ -448,7 +448,7 @@ impl SchedulesView {
                         .py_1()
                         .rounded_md()
                         .cursor_pointer()
-                        .when(on, |d| d.bg(t.accent_bg))
+                        .when(on, |d| d.bg(t.active))
                         .hover(|d| d.bg(t.hover))
                         .child(div().child(s.name.clone()))
                         .child(muted(

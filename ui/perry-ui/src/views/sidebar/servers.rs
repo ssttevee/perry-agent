@@ -43,7 +43,7 @@ impl PerryApp {
                     .rounded_md()
                     .border_1()
                     .border_color(t.border)
-                    .bg(t.raised)
+                    .bg(t.card)
                     .flex()
                     .flex_col()
                     .gap_1()

@@ -55,7 +55,7 @@ impl PerryApp {
                     .py_0p5()
                     .rounded_md()
                     .cursor_pointer()
-                    .when(selected, |d| d.bg(t.accent_bg))
+                    .when(selected, |d| d.bg(t.active))
                     .when(row.depth == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .hover(|d| d.bg(t.hover))
                     .child(

@@ -7,7 +7,7 @@ use crate::theme::{CODE_FONT, theme};
 use crate::widgets::{SelectableText, chevron};
 use gpui::{
     AnyElement, App, Context, FontWeight, HighlightStyle, IntoElement, SharedString,
-    UnderlineStyle, div, prelude::*, px, rgba,
+    UnderlineStyle, div, prelude::*, px,
 };
 use std::ops::Range;
 
@@ -27,7 +27,7 @@ impl SessionPane {
                 SpanStyle::Code => {
                     fonts.push((span.range.clone(), SharedString::from(CODE_FONT)));
                     HighlightStyle {
-                        background_color: Some(rgba(0x20222c14).into()),
+                        background_color: Some(t.inline_code_bg.into()),
                         ..Default::default()
                     }
                 }
@@ -36,10 +36,10 @@ impl SessionPane {
                     ..Default::default()
                 },
                 SpanStyle::Link(_) => HighlightStyle {
-                    color: Some(t.accent.into()),
+                    color: Some(t.primary.into()),
                     underline: Some(UnderlineStyle {
                         thickness: px(1.),
-                        color: Some(t.accent.into()),
+                        color: Some(t.primary.into()),
                         wavy: false,
                     }),
                     ..Default::default()
@@ -150,7 +150,7 @@ impl SessionPane {
             Row::Assistant { blocks, live } => frame("Agent", t.bg)
                 .child(self.render_markdown(&blocks, first_block, live, cx))
                 .into_any_element(),
-            Row::Thinking { text } => frame("Thinking", t.raised)
+            Row::Thinking { text } => frame("Thinking", t.card)
                 .text_color(t.muted)
                 .child(self.text_block(first_block, &text, &[], cx))
                 .into_any_element(),
@@ -162,7 +162,7 @@ impl SessionPane {
                 command,
                 output,
                 exit_code,
-            } => frame("Shell", t.raised)
+            } => frame("Shell", t.card)
                 .child(
                     div()
                         .font_family(CODE_FONT)
@@ -203,7 +203,7 @@ impl SessionPane {
                     ToolState::Failed => ("✗", t.error),
                 };
                 let toggle_id = id.clone();
-                frame("", t.raised)
+                frame("", t.card)
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.expanded.remove(&toggle_id) {

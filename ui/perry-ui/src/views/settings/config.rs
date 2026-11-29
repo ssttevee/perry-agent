@@ -352,7 +352,7 @@ impl ConfigView {
                         .py_1()
                         .rounded_md()
                         .cursor_pointer()
-                        .when(open, |d| d.bg(t.accent_bg))
+                        .when(open, |d| d.bg(t.active))
                         .hover(|d| d.bg(t.hover))
                         .child(format!("{}{}", f.path, if dirty { " •" } else { "" }))
                         .on_click(

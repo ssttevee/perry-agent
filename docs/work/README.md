@@ -58,7 +58,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-037](WI-037-files-api.md) | Files API: runner and server | 8 | — | done |
 | [WI-039](WI-039-terminal-backend.md) | Terminal backend: runner PTY and relay | 8 | — | done |
 | [WI-040](WI-040-libghostty-terminal-view.md) | libghostty terminal view (spike and gate) | 8 | — | done |
-| [WI-042](WI-042-ui-shell-v2.md) | UI shell v2: theme, icons, layout, right panel frame | 8b | 031 | todo |
+| [WI-042](WI-042-ui-shell-v2.md) | UI shell v2: theme, icons, layout, right panel frame | 8b | 031 | done |
 | [WI-032](WI-032-sidebar-mailbox.md) | Sidebar mailbox and workspace switcher | 9 | 030, 042 | todo |
 | [WI-033](WI-033-settings-view.md) | Settings view | 9 | 042 | todo |
 | [WI-034](WI-034-transcript-prompt.md) | Transcript, prompt box and draft session | 9 | 042 | todo |

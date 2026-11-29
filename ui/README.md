@@ -6,15 +6,18 @@ This directory is a separate Cargo workspace. The root workspace does not list i
 
 - `perry-ui`: views and widgets on GPUI. It has no native-only code. The web build (WI-017) will use it.
   - `model/`: view model logic with unit tests. It does not use GPUI. It includes `panel.rs` (the tab model of the right panel) and `local_settings.rs` (the typed local settings store).
-  - `widgets/`: the text input, selectable text and buttons.
+  - `theme.rs`: the tokens of `docs/design-v2.md` 9.5 (light and dark), `ThemeChoice` (Light, Dark, System) and `theme::apply`. `System` follows the window appearance (GPUI reports it on the desktop and on the web). The choice is the local setting `theme.choice`. Use `theme(cx)` in a view and never write a color value in a view.
+  - `assets.rs`: the GPUI `AssetSource` with the Lucide icons in `assets/icons/` (ISC license, `LICENSE` next to them). The icons are in the binary, so the same source works on the desktop and on wasm. To add an icon, copy the SVG from the `lucide-static` package and add one line to `ICONS`. Use `widgets::icon("name")` in a view.
+  - `widgets/`: the text input, selectable text, buttons and the `icon` helper.
   - `views/`: the root view and the bridge to the client store (`store_model`). Each module has a doc comment with its interface:
     - `shell.rs`: `PerryApp` (layout, dialogs, notices) and the calls of the router.
     - `router.rs`: `MainView` (`Session`, `Draft`, `Settings`). Use `open_session`, `open_draft` and `open_settings(target, section)` of `PerryApp`. All three go through the unsaved-text guard.
     - `sidebar/`: one entry point, `sidebar::render`. The tree, the merged lists and the servers list are in their own files.
     - `session/`: the session view. `transcript.rs` has the rows and `prompt_box.rs` has the prompt box.
-    - `panel/`: one render entry for each right panel tab kind (`files`, `file`, `delegate`, `terminal`), and `render_tab` to pick one.
+    - `panel/`: the frame of the right panel (40 px tab bar, "+" menu, 4 px resize handle) and one render entry for each tab kind (`files`, `file`, `delegate`, `terminal`). `render_tab` picks one. The entries show a placeholder until their items (WI-036, WI-038, WI-041) fill them in. The width (360 px to 70 % of the window) and the open flag are local settings (`panel.width`, `panel.open`). Below 980 px the panel is a sheet over the main column. Below 700 px it is a full-screen sheet.
     - `settings/`: the settings pane. It has one view for each section: members, projects, schedules, config files and secrets. `model/settings.rs` has the logic without GPUI (rights, request building, the config editor state, error text).
     - `dialogs.rs`, `modal.rs`: the dialogs.
+  - Layout (`shell.rs`): sidebar 256 px, main column with a 52 px top bar (title, project, branch, panel toggle), right panel. The settings view hides the sidebar and has a "Back" button. Keys: `mod+alt+b` (panel), `mod+,` (settings), `Escape` (back from the settings; the unsaved-text guard applies).
   - Local settings: `views::local_settings(cx)` gives the typed store. A feature defines its own `SettingKey`. The host supplies the storage (`Host::local_settings`): desktop uses a table in the SQLite client cache, web uses `localStorage`. A read that fails gives the default.
 - `terminal` (`perry-terminal`): a terminal on libghostty-vt. `TerminalModel` has no transport and no GPUI (feed, resize, keys, paste, scroll, selection, `Frame`). `TerminalView` draws it in GPUI and emits `TerminalEvent` (`Input`, `Resize`, `Title`). See "Terminal" below.
 - `desktop`: the native entry point. It owns the tokio runtime, the SQLite cache and the OS keychain.

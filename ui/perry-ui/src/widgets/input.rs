@@ -10,8 +10,8 @@ use gpui::{
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
     KeyBindingContextPredicate, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Style, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, hsla, point,
-    prelude::*, px, relative, size,
+    UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
+    relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -739,7 +739,11 @@ impl Element for TextElement {
 
         let theme = crate::theme::theme(cx).clone();
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 0., 0.35))
+            (input.placeholder.clone(), {
+                let mut c: gpui::Hsla = crate::theme::theme(cx).muted.into();
+                c.a *= 0.8;
+                c
+            })
         } else {
             (content.clone(), style.color)
         };
@@ -822,7 +826,7 @@ impl Element for TextElement {
             if selected_range.is_empty() {
                 cursor_quad = Some(fill(
                     Bounds::new(origin + cursor_pos, size(px(2.), line_height)),
-                    theme.accent,
+                    theme.primary,
                 ));
             } else {
                 // One quad for each visual row that the selection touches.
@@ -843,7 +847,7 @@ impl Element for TextElement {
         } else {
             cursor_quad = Some(fill(
                 Bounds::new(origin, size(px(2.), line_height)),
-                theme.accent,
+                theme.primary,
             ));
         }
         layout.text = content;
