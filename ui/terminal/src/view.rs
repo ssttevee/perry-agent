@@ -30,7 +30,7 @@ pub const KEY_CONTEXT: &str = "PerryTerminal";
 /// view has no key binding for it there.
 pub fn bind_keys(cx: &mut App) {
     let context = Rc::new(KeyBindingContextPredicate::parse(KEY_CONTEXT).unwrap());
-    let (copy, paste) = if cfg!(target_os = "macos") {
+    let (copy, paste) = if is_mac() {
         ("cmd-c", "cmd-v")
     } else {
         ("ctrl-shift-c", "ctrl-shift-v")
@@ -46,6 +46,20 @@ pub fn bind_keys(cx: &mut App) {
         })
         .collect();
     cx.bind_keys(bindings);
+}
+
+/// True on macOS. A wasm build runs in a browser, so it asks the browser.
+fn is_mac() -> bool {
+    #[cfg(target_family = "wasm")]
+    {
+        web_sys::window()
+            .and_then(|w| w.navigator().platform().ok())
+            .is_some_and(|p| p.starts_with("Mac"))
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        cfg!(target_os = "macos")
+    }
 }
 
 /// The default monospace font of Perry (bundled in `perry-ui`).

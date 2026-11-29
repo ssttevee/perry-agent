@@ -276,3 +276,23 @@ fn recorded_text_part_has_scrollback_and_wide_characters() {
     assert!(text.contains("scrollback line 01"));
     assert!(m.scroll().total > 24);
 }
+
+#[test]
+fn feed_clears_the_selection_of_the_screen_too() {
+    let mut m = model(20, 4);
+    m.feed(b"hello");
+    m.select_start(0, 0);
+    m.select_update(3, 0);
+    assert!(m.frame().unwrap().row(0)[0].selected);
+    m.feed(b"!");
+    assert!(m.frame().unwrap().cells.iter().all(|c| !c.selected));
+}
+
+#[test]
+fn a_new_cell_size_reaches_the_terminal() {
+    let mut m = model(10, 3);
+    m.resize(10, 3, 8, 16).unwrap();
+    assert_eq!(m.pixel_size(), (80, 48));
+    m.resize(10, 3, 9, 18).unwrap();
+    assert_eq!(m.pixel_size(), (90, 54));
+}

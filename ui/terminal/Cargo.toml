@@ -25,4 +25,4 @@ anyhow = "1.0"
 futures.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-web-sys = { version = "0.3", features = ["Window", "Crypto"] }
+web-sys = { version = "0.3", features = ["Window", "Crypto", "Navigator"] }

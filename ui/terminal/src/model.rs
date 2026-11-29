@@ -210,6 +210,7 @@ pub struct TerminalModel {
     selection: Option<(ScreenPos, ScreenPos)>,
     cols: u16,
     rows: u16,
+    cell_px: (u32, u32),
 }
 
 impl TerminalModel {
@@ -235,6 +236,7 @@ impl TerminalModel {
             selection: None,
             cols,
             rows,
+            cell_px: (0, 0),
         })
     }
 
@@ -264,14 +266,14 @@ impl TerminalModel {
 
     /// Feed output bytes of the program. This clears the selection.
     pub fn feed(&mut self, data: &[u8]) {
-        self.selection = None;
+        self.select_clear();
         self.term.vt_write(data);
         self.flush_output();
     }
 
     /// Reset the terminal: the modes, the screen and the scrollback.
     pub fn reset(&mut self) {
-        self.selection = None;
+        self.select_clear();
         self.term.reset();
         self.flush_output();
     }
@@ -280,15 +282,24 @@ impl TerminalModel {
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w_px: u32, cell_h_px: u32) -> Result<()> {
         let cols = cols.max(1);
         let rows = rows.max(1);
-        if cols == self.cols && rows == self.rows {
+        if cols == self.cols && rows == self.rows && (cell_w_px, cell_h_px) == self.cell_px {
             return Ok(());
         }
-        self.selection = None;
+        self.select_clear();
         self.term.resize(cols, rows, cell_w_px, cell_h_px)?;
         self.cols = cols;
         self.rows = rows;
+        self.cell_px = (cell_w_px, cell_h_px);
         self.flush_output();
         Ok(())
+    }
+
+    /// The size in pixels, from the cell size of the last `resize`.
+    pub fn pixel_size(&self) -> (u32, u32) {
+        (
+            self.term.width_px().unwrap_or(0),
+            self.term.height_px().unwrap_or(0),
+        )
     }
 
     /// The size in cells.
