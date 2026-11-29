@@ -3,6 +3,7 @@
 pub mod dialog;
 pub mod forms;
 pub mod local_settings;
+pub mod mailbox;
 pub mod markdown;
 pub mod merged;
 pub mod panel;
