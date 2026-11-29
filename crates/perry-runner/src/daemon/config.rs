@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::supervisor::SupervisorConfig;
+use crate::terminal::TerminalConfig;
 
 /// Default listen address of the runner protocol.
 pub const DEFAULT_LISTEN: &str = "0.0.0.0:7070";
@@ -29,6 +30,8 @@ pub struct DaemonConfig {
     pub hello_timeout: Duration,
     /// The workspace ID (`PERRY_WORKSPACE_ID`). Used in logs only.
     pub workspace_id: Option<String>,
+    /// Settings of the terminals.
+    pub terminal: TerminalConfig,
 }
 
 impl fmt::Debug for DaemonConfig {
@@ -65,6 +68,7 @@ impl DaemonConfig {
             supervisor: SupervisorConfig::default(),
             hello_timeout: Duration::from_secs(10),
             workspace_id: None,
+            terminal: TerminalConfig::default(),
         }
     }
 

@@ -6,6 +6,7 @@
 //!   and the per-session [`EventBuffer`].
 //!
 //! - [`Daemon`] serves the runner protocol over WebSocket (module `daemon`).
+//! - [`terminal::Terminals`] runs shells on a PTY with a replay buffer.
 //! - Module `client` (feature `client`) has the server-side `RunnerClient`.
 //!
 //! Event payloads are raw `serde_json::Value`.
@@ -19,6 +20,7 @@ pub mod daemon;
 pub mod error;
 pub mod pi;
 pub mod supervisor;
+pub mod terminal;
 
 pub use backend::{AgentBackend, AgentSession, EventStream, SessionConfig};
 pub use buffer::{EventBuffer, SeqEvent};

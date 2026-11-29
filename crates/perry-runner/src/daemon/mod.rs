@@ -12,6 +12,7 @@ mod forward;
 pub mod git_ops;
 pub mod layer_ops;
 pub mod secret_ops;
+mod terminal_ops;
 
 use std::sync::Arc;
 
@@ -24,6 +25,7 @@ pub use config::{ConfigError, DEFAULT_LISTEN, DEFAULT_WS_ROOT, DaemonConfig};
 use crate::error::Error;
 use crate::pi::PiBackend;
 use crate::supervisor::SessionSupervisor;
+use crate::terminal::Terminals;
 
 /// An error answer for one request. It becomes a runner `error` message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +72,10 @@ pub(crate) struct State {
     pub config: DaemonConfig,
     pub supervisor: SessionSupervisor<PiBackend>,
     pub git: Git,
+    /// The shells on a PTY (design-v2 section 8.3).
+    pub terminals: Arc<Terminals>,
+    /// Names this runner process. It is sent in `hello_ack`.
+    pub boot_id: String,
     /// Serializes `write_layers`.
     pub layers_lock: Mutex<()>,
     /// Grows with each authenticated connection. An older connection closes itself.
@@ -91,6 +97,14 @@ impl State {
     }
 }
 
+/// An ID for this runner process: the start time and the process ID.
+fn new_boot_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("{nanos:x}-{:x}", std::process::id())
+}
+
 /// A git runner that reads the credential file of the workspace root.
 fn git_with_credentials(ws_root: &std::path::Path) -> Git {
     secret_ops::git_env(ws_root)
@@ -110,12 +124,15 @@ impl Daemon {
         let backend = PiBackend::new(config.pi_bin.clone());
         let supervisor = SessionSupervisor::new(backend, config.supervisor.clone());
         let git = git_with_credentials(&config.ws_root);
+        let terminals = Terminals::new(config.terminal.clone());
         let (generation, _) = watch::channel(0);
         Self {
             state: Arc::new(State {
                 supervisor,
                 config,
                 git,
+                terminals,
+                boot_id: new_boot_id(),
                 layers_lock: Mutex::new(()),
                 generation,
                 session_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -126,6 +143,11 @@ impl Daemon {
     /// The session supervisor (for tests and for the shutdown).
     pub fn supervisor(&self) -> &SessionSupervisor<PiBackend> {
         &self.state.supervisor
+    }
+
+    /// The terminals of the runner (for tests and for the shutdown).
+    pub fn terminals(&self) -> Arc<Terminals> {
+        self.state.terminals.clone()
     }
 
     /// Accept connections until the future is dropped.
@@ -139,8 +161,9 @@ impl Daemon {
         }
     }
 
-    /// Stop all pi processes.
+    /// Stop all pi processes and all terminals.
     pub async fn shutdown(&self) {
+        self.state.terminals.shutdown();
         self.state.supervisor.shutdown().await;
     }
 }

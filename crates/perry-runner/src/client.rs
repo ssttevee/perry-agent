@@ -33,7 +33,9 @@ use perry_protocol::rest::UiResponse;
 use perry_protocol::runner::{
     GitOp, GitResult, LayerFile, RunnerSecrets, RunnerToServer, ServerToRunner,
 };
-use perry_protocol::{RUNNER_PROTOCOL_VERSION, RequestId, SessionId, SessionStatus};
+use perry_protocol::{
+    RUNNER_PROTOCOL_VERSION, RequestId, SessionId, SessionStatus, TerminalExitReason, TerminalId,
+};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
@@ -124,7 +126,11 @@ pub enum ConnectionState {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientEvent {
     /// The handshake worked. The client resyncs the tracked sessions next.
-    Connected { runner_version: String },
+    Connected {
+        runner_version: String,
+        /// The ID of the runner process (see `hello_ack`). It changes after a restart.
+        boot_id: Option<String>,
+    },
     /// The connection ended. The client reconnects.
     Disconnected,
     /// One pi event. `replay` is true when it comes from a resync.
@@ -161,6 +167,27 @@ pub enum ClientEvent {
     SessionUnknown { session_id: SessionId },
     /// An error that no request caused (for example a rejected `hello`).
     Error { code: String, message: String },
+    /// Live output of a terminal. `offset` is the byte offset of the first byte. A client
+    /// that watches terminals uses the offsets to find lost output.
+    TerminalOutput {
+        terminal_id: TerminalId,
+        offset: u64,
+        data: Vec<u8>,
+    },
+    /// A terminal ended. It is the last event of this terminal.
+    TerminalExited {
+        terminal_id: TerminalId,
+        code: Option<i32>,
+        reason: TerminalExitReason,
+    },
+}
+
+/// The answer to [`RunnerClient::terminal_subscribe`]: the kept output of a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalReplay {
+    /// The byte offset of the first byte of `data`.
+    pub offset: u64,
+    pub data: Vec<u8>,
 }
 
 /// Parameters of [`RunnerClient::start_session`].
@@ -256,6 +283,9 @@ enum Cmd {
         msg: ServerToRunner,
         reply: ReplayReply,
     },
+    /// A message without a response (`terminal_input`, `terminal_resize`). It is dropped when
+    /// the connection is down.
+    Send(ServerToRunner),
     Forget(RequestId),
     Shutdown,
 }
@@ -538,6 +568,108 @@ impl RunnerClient {
         Ok(())
     }
 
+    /// Start a shell on a PTY in the runner (design-v2 section 8.3).
+    pub async fn terminal_open(
+        &self,
+        terminal_id: TerminalId,
+        session_id: SessionId,
+        cwd: String,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::TerminalOpen {
+                    id,
+                    terminal_id,
+                    session_id,
+                    cwd,
+                    cols,
+                    rows,
+                },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        expect_ack(r)
+    }
+
+    /// Write bytes to a terminal. The call does not wait for the runner. Input that the
+    /// client sends while the connection is down is lost.
+    pub fn terminal_input(&self, terminal_id: TerminalId, data: &[u8]) -> Result<(), ClientError> {
+        self.cmds
+            .send(Cmd::Send(ServerToRunner::TerminalInput {
+                terminal_id,
+                data: perry_protocol::terminal::encode(data),
+            }))
+            .map_err(|_| ClientError::Closed)
+    }
+
+    /// Set the size of a terminal. The call does not wait for the runner.
+    pub fn terminal_resize(
+        &self,
+        terminal_id: TerminalId,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), ClientError> {
+        self.cmds
+            .send(Cmd::Send(ServerToRunner::TerminalResize {
+                terminal_id,
+                cols,
+                rows,
+            }))
+            .map_err(|_| ClientError::Closed)
+    }
+
+    /// End a terminal. An unknown terminal is a success.
+    pub async fn terminal_close(&self, terminal_id: TerminalId) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::TerminalClose { id, terminal_id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        expect_ack(r)
+    }
+
+    /// Watch a terminal on this connection and get its replay. The first call also starts
+    /// the live [`ClientEvent::TerminalOutput`] events. A later call gives a new replay and
+    /// the live events go on. Skip the live bytes that are before the end of the replay.
+    /// The runner answers `unknown_terminal` for a terminal that it does not have.
+    pub async fn terminal_subscribe(
+        &self,
+        terminal_id: TerminalId,
+    ) -> Result<TerminalReplay, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::TerminalSubscribe { id, terminal_id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::TerminalReplay { offset, data, .. } => {
+                let data = perry_protocol::terminal::decode(&data)
+                    .ok_or(ClientError::UnexpectedResponse)?;
+                Ok(TerminalReplay { offset, data })
+            }
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Stop the live output of a terminal on this connection.
+    pub async fn terminal_unsubscribe(&self, terminal_id: TerminalId) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::TerminalUnsubscribe { id, terminal_id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        expect_ack(r)
+    }
+
     /// Answer an extension UI request.
     pub async fn ui_response(
         &self,
@@ -741,7 +873,9 @@ fn jitter(base: Duration) -> Duration {
     base.mul_f64(factor as f64 / 1000.0)
 }
 
-async fn connect_and_hello(config: &ClientConfig) -> Result<(Ws, String), (String, String)> {
+type Hello = (Ws, String, Option<String>);
+
+async fn connect_and_hello(config: &ClientConfig) -> Result<Hello, (String, String)> {
     let fail = |code: &str, message: String| (code.to_owned(), message);
     let attempt = async {
         let (mut ws, _) = tokio_tungstenite::connect_async(config.url.as_str())
@@ -762,9 +896,10 @@ async fn connect_and_hello(config: &ClientConfig) -> Result<(Ws, String), (Strin
                         Ok(RunnerToServer::HelloAck {
                             runner_version,
                             protocol,
+                            boot_id,
                         }) => {
                             if protocol == RUNNER_PROTOCOL_VERSION {
-                                Ok((ws, runner_version))
+                                Ok((ws, runner_version, boot_id))
                             } else {
                                 Err(fail(
                                     "protocol_mismatch",
@@ -813,19 +948,24 @@ async fn actor(
                         Some(Cmd::Replay { reply, .. }) => {
                             let _ = reply.send(Err(ClientError::NotConnected));
                         }
-                        Some(Cmd::Forget(_)) => {}
+                        Some(Cmd::Send(_)) | Some(Cmd::Forget(_)) => {}
                     },
                 }
             }
         };
         match result {
-            Ok((ws, runner_version)) => {
+            Ok((ws, runner_version, boot_id)) => {
                 backoff = config.backoff_min;
                 shared.generation.fetch_add(1, Ordering::SeqCst);
                 shared.state.send_replace(ConnectionState::Connected {
                     runner_version: runner_version.clone(),
                 });
-                let _ = events.send(ClientEvent::Connected { runner_version }).await;
+                let _ = events
+                    .send(ClientEvent::Connected {
+                        runner_version,
+                        boot_id,
+                    })
+                    .await;
                 let exit = run_connection(ws, &config, &mut cmds, &shared, &events).await;
                 shared.state.send_replace(ConnectionState::Disconnected);
                 let _ = events.send(ClientEvent::Disconnected).await;
@@ -857,7 +997,7 @@ async fn actor(
                     Some(Cmd::Replay { reply, .. }) => {
                         let _ = reply.send(Err(ClientError::NotConnected));
                     }
-                    Some(Cmd::Forget(_)) => {}
+                    Some(Cmd::Send(_)) | Some(Cmd::Forget(_)) => {}
                 },
             }
         }
@@ -873,7 +1013,8 @@ struct Conn<'a> {
     outbox: Vec<ServerToRunner>,
     /// Sessions with missing events that wait for room in the event channel.
     dirty: HashSet<SessionId>,
-    /// Control events (state, UI requests, gaps) that did not fit in the channel.
+    /// Control events (state, UI requests, gaps, terminal output) that did not fit in the
+    /// channel.
     /// They must not be lost. The client sends them when there is room, in order.
     backlog: VecDeque<ClientEvent>,
 }
@@ -1150,7 +1291,29 @@ impl Conn<'_> {
                 }
                 self.resolve(id, Err(ClientError::Remote { code, message }));
             }
+            RunnerToServer::TerminalOutput {
+                terminal_id,
+                offset,
+                data,
+            } => match perry_protocol::terminal::decode(&data) {
+                Some(data) => self.emit_control(ClientEvent::TerminalOutput {
+                    terminal_id,
+                    offset,
+                    data,
+                }),
+                None => tracing::warn!("the runner sent terminal output that is not base64"),
+            },
+            RunnerToServer::TerminalExited {
+                terminal_id,
+                code,
+                reason,
+            } => self.emit_control(ClientEvent::TerminalExited {
+                terminal_id,
+                code,
+                reason,
+            }),
             RunnerToServer::Ack { id }
+            | RunnerToServer::TerminalReplay { id, .. }
             | RunnerToServer::Pong { id }
             | RunnerToServer::SessionStarted { id, .. }
             | RunnerToServer::RpcResult { id, .. }
@@ -1253,6 +1416,11 @@ async fn run_connection(
                     break Exit::Shutdown;
                 }
                 Some(Cmd::Forget(id)) => { conn.pending.remove(&id); }
+                Some(Cmd::Send(msg)) => {
+                    if !send_msg(&mut sink, &msg).await {
+                        break Exit::Lost;
+                    }
+                }
                 Some(Cmd::Replay { id, msg, reply }) => {
                     if send_msg(&mut sink, &msg).await {
                         conn.pending.insert(id, Pending::Replay(reply, Vec::new()));

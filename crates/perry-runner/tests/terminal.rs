@@ -1,0 +1,361 @@
+//! Terminal tests with a real PTY and `/bin/sh`. No network.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use perry_protocol::{SessionId, TerminalExitReason, TerminalId};
+use perry_runner::terminal::{
+    Replay, Shell, Subscription, TerminalConfig, TerminalError, TerminalEvent, Terminals,
+};
+use tokio::sync::broadcast::error::RecvError;
+
+fn config() -> TerminalConfig {
+    TerminalConfig {
+        shell: Shell {
+            program: "/bin/sh".to_owned(),
+            args: Vec::new(),
+        },
+        replay_bytes: 4 * 1024 * 1024,
+        idle_timeout: Duration::from_secs(3600),
+    }
+}
+
+fn tid() -> TerminalId {
+    TerminalId::new()
+}
+
+fn open(terminals: &Arc<Terminals>, cols: u16, rows: u16) -> Result<TerminalId, TerminalError> {
+    let id = tid();
+    terminals.open(id, SessionId::new(), std::path::Path::new("/"), cols, rows)?;
+    Ok(id)
+}
+
+/// The bytes of a terminal, in order, with the offset check.
+struct Stream {
+    sub: Subscription,
+    bytes: Vec<u8>,
+    start: u64,
+    exit: Option<(Option<i32>, TerminalExitReason)>,
+}
+
+impl Stream {
+    fn new(replay: Replay, sub: Subscription) -> Self {
+        Self {
+            sub,
+            bytes: replay.data,
+            start: replay.offset,
+            exit: None,
+        }
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.bytes).into_owned()
+    }
+
+    /// Read events until `pred` is true for the text. Fails after 10 seconds.
+    async fn until(&mut self, pred: impl Fn(&str) -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !pred(&self.text()) {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(left, self.sub.events.recv()).await {
+                Ok(Ok(TerminalEvent::Output { offset, data })) => {
+                    assert_eq!(offset, self.start + self.bytes.len() as u64, "offset jump");
+                    self.bytes.extend_from_slice(&data);
+                }
+                Ok(Ok(TerminalEvent::Exited { code, reason })) => {
+                    self.exit = Some((code, reason));
+                    return;
+                }
+                Ok(Err(RecvError::Lagged(n))) => panic!("lagged by {n}"),
+                Ok(Err(RecvError::Closed)) => return,
+                Err(_) => panic!("timeout; output so far: {:?}", self.text()),
+            }
+        }
+    }
+
+    async fn until_exit(&mut self) -> (Option<i32>, TerminalExitReason) {
+        while self.exit.is_none() {
+            self.until(|_| false).await;
+            if self.exit.is_none() {
+                break;
+            }
+        }
+        self.exit.expect("the terminal exits")
+    }
+}
+
+fn watch(terminals: &Arc<Terminals>, id: TerminalId) -> Stream {
+    let (replay, sub) = terminals.subscribe(id).unwrap();
+    Stream::new(replay, sub)
+}
+
+#[tokio::test]
+async fn echo_and_exit_code() {
+    let terminals = Terminals::new(config());
+    let id = open(&terminals, 80, 24).unwrap();
+    let mut s = watch(&terminals, id);
+    terminals.input(id, b"echo hello-$((40+2))\n").unwrap();
+    s.until(|t| t.contains("hello-42\r\n")).await;
+    terminals.input(id, b"exit 7\n").unwrap();
+    let (code, reason) = s.until_exit().await;
+    assert_eq!(code, Some(7));
+    assert_eq!(reason, TerminalExitReason::Exited);
+    // The runner forgets an ended terminal.
+    assert_eq!(
+        terminals.input(id, b"x").unwrap_err().code,
+        "unknown_terminal"
+    );
+}
+
+#[tokio::test]
+async fn resize_and_limits() {
+    let terminals = Terminals::new(config());
+    let id = open(&terminals, 80, 24).unwrap();
+    let mut s = watch(&terminals, id);
+    terminals.input(id, b"stty size\n").unwrap();
+    s.until(|t| t.contains("24 80\r\n")).await;
+    terminals.resize(id, 100, 30).unwrap();
+    terminals.input(id, b"stty size\n").unwrap();
+    s.until(|t| t.contains("30 100\r\n")).await;
+
+    for (cols, rows) in [(1, 10), (501, 10), (80, 0), (80, 201)] {
+        assert_eq!(
+            terminals.resize(id, cols, rows).unwrap_err().code,
+            "invalid_size"
+        );
+        assert_eq!(
+            open(&terminals, cols, rows).unwrap_err().code,
+            "invalid_size"
+        );
+    }
+    terminals.resize(id, 2, 1).unwrap();
+    terminals.resize(id, 500, 200).unwrap();
+    terminals.close(id, TerminalExitReason::Closed);
+}
+
+#[tokio::test]
+async fn a_shell_starts_in_the_given_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let want = dir.path().canonicalize().unwrap();
+    let terminals = Terminals::new(config());
+    let id = tid();
+    terminals
+        .open(id, SessionId::new(), dir.path(), 80, 24)
+        .unwrap();
+    let mut s = watch(&terminals, id);
+    terminals.input(id, b"pwd -P\n").unwrap();
+    let want_line = format!("{}\r\n", want.display());
+    s.until(|t| t.contains(&want_line)).await;
+    terminals.close(id, TerminalExitReason::Closed);
+    let missing = terminals.open(
+        tid(),
+        SessionId::new(),
+        std::path::Path::new("/no/such/dir"),
+        80,
+        24,
+    );
+    assert_eq!(missing.unwrap_err().code, "spawn_failed");
+}
+
+#[tokio::test]
+async fn replay_after_the_buffer_wraps_starts_after_a_new_line() {
+    let mut c = config();
+    c.replay_bytes = 1024;
+    let terminals = Terminals::new(c);
+    let id = open(&terminals, 80, 24).unwrap();
+    let mut s = watch(&terminals, id);
+    assert_eq!(s.start, 0);
+    terminals
+        .input(
+            id,
+            b"i=0; while [ $i -lt 400 ]; do echo line-$i; i=$((i+1)); done; echo done-$((6*7))\n",
+        )
+        .unwrap();
+    s.until(|t| t.contains("done-42\r\n")).await;
+
+    let (replay, _sub) = terminals.subscribe(id).unwrap();
+    assert!(replay.offset > 0, "the buffer dropped old bytes");
+    let full = &s.bytes;
+    assert_eq!(
+        full[replay.offset as usize - 1],
+        b'\n',
+        "starts after a new line"
+    );
+    // The shell can print its prompt after the last line that the test read.
+    let seen = full.len() - replay.offset as usize;
+    assert_eq!(&full[replay.offset as usize..], &replay.data[..seen]);
+    assert!(replay.data.len() <= 1024);
+    assert!(replay.data.starts_with(b"line-"));
+}
+
+#[tokio::test]
+async fn replay_without_a_new_line_in_the_kept_bytes_is_empty_at_the_end() {
+    let mut c = config();
+    c.replay_bytes = 64;
+    let terminals = Terminals::new(c);
+    let id = open(&terminals, 500, 24).unwrap();
+    let mut s = watch(&terminals, id);
+    // One long line without a new line: 300 characters.
+    terminals
+        .input(id, b"printf 'x%.0s' $(seq 1 300); printf 'EN%s' D\n")
+        .unwrap();
+    s.until(|t| t.contains("END")).await;
+    let (replay, _sub) = terminals.subscribe(id).unwrap();
+    let end = s.start + s.bytes.len() as u64;
+    assert!(replay.offset > 0);
+    // The kept bytes hold a new line only if the shell printed one at the end.
+    if replay.data.is_empty() {
+        assert_eq!(replay.offset, end);
+    } else {
+        assert_eq!(s.bytes[replay.offset as usize - 1], b'\n');
+    }
+}
+
+#[tokio::test]
+async fn no_byte_is_lost_or_doubled_across_the_replay_handoff() {
+    let terminals = Terminals::new(config());
+    let id = open(&terminals, 80, 24).unwrap();
+    let mut reference = watch(&terminals, id);
+    terminals
+        .input(
+            id,
+            b"i=0; while [ $i -lt 3000 ]; do echo handoff-$i; i=$((i+1)); done; echo handoff-$((6*7))\n",
+        )
+        .unwrap();
+    // Take late watchers while the output runs.
+    let mut late = Vec::new();
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        late.push(watch(&terminals, id));
+    }
+    reference.until(|t| t.contains("handoff-42\r\n")).await;
+    for mut w in late {
+        w.until(|t| t.contains("handoff-42\r\n")).await;
+        let from = w.start as usize;
+        let want = &reference.bytes[from..];
+        let common = w.bytes.iter().zip(want).take_while(|(a, b)| a == b).count();
+        assert!(
+            w.bytes.len() >= want.len() && w.bytes[..want.len()] == *want,
+            "offset {from}: lengths {} and {}, first difference at {common}",
+            w.bytes.len(),
+            want.len()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_replay_for_a_watcher_does_not_break_its_live_stream() {
+    let terminals = Terminals::new(config());
+    let id = open(&terminals, 80, 24).unwrap();
+    let mut s = watch(&terminals, id);
+    terminals.input(id, b"echo first-part\n").unwrap();
+    s.until(|t| t.contains("first-part\r\n")).await;
+    let replay = terminals.replay(id).unwrap();
+    assert_eq!(replay.offset, 0);
+    assert!(replay.data.len() >= s.bytes.len());
+    terminals.input(id, b"echo second-part\n").unwrap();
+    s.until(|t| t.contains("second-part\r\n")).await;
+}
+
+#[tokio::test]
+async fn redraw_sends_sigwinch_after_a_replay() {
+    let terminals = Terminals::new(config());
+    let id = open(&terminals, 80, 24).unwrap();
+    let mut s = watch(&terminals, id);
+    terminals
+        .input(
+            id,
+            b"set +m; trap 'echo got-winch' WINCH; echo ready-$((6*7)); while :; do sleep 0.05; done\n",
+        )
+        .unwrap();
+    s.until(|t| t.contains("ready-42\r\n")).await;
+    // The size does not change. The runner still signals the shell.
+    let _ = terminals.replay(id).unwrap();
+    s.until(|t| t.contains("got-winch\r\n")).await;
+    terminals.close(id, TerminalExitReason::Closed);
+    let (_, reason) = s.until_exit().await;
+    assert_eq!(reason, TerminalExitReason::Closed);
+}
+
+#[tokio::test]
+async fn close_and_session_close_end_the_shell() {
+    let terminals = Terminals::new(config());
+    let session = SessionId::new();
+    let a = tid();
+    let b = tid();
+    let other = tid();
+    for id in [a, b] {
+        terminals
+            .open(id, session, std::path::Path::new("/"), 80, 24)
+            .unwrap();
+    }
+    terminals
+        .open(other, SessionId::new(), std::path::Path::new("/"), 80, 24)
+        .unwrap();
+    let mut sa = watch(&terminals, a);
+    let mut sb = watch(&terminals, b);
+    terminals.close_session(session);
+    assert_eq!(sa.until_exit().await.1, TerminalExitReason::SessionArchived);
+    assert_eq!(sb.until_exit().await.1, TerminalExitReason::SessionArchived);
+    assert!(
+        terminals.ids().contains(&other),
+        "other sessions are not touched"
+    );
+    // A close of an unknown terminal is not an error.
+    terminals.close(a, TerminalExitReason::Closed);
+    terminals.close(other, TerminalExitReason::Closed);
+}
+
+#[tokio::test]
+async fn a_terminal_without_a_watcher_ends_after_the_idle_time() {
+    let mut c = config();
+    c.idle_timeout = Duration::from_millis(300);
+    let terminals = Terminals::new(c);
+    // No watcher from the start.
+    let lonely = open(&terminals, 80, 24).unwrap();
+    // A watcher keeps its terminal open for longer than the timeout.
+    let kept = open(&terminals, 80, 24).unwrap();
+    let s = watch(&terminals, kept);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(
+        !terminals.ids().contains(&lonely),
+        "the idle terminal ended"
+    );
+    assert!(terminals.ids().contains(&kept));
+    assert_eq!(terminals.watchers(kept), Some(1));
+    // The end of the watch starts the timer again, with a new time.
+    drop(s.sub);
+    assert_eq!(terminals.watchers(kept), Some(0));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        terminals.ids().contains(&kept),
+        "the timer starts at the last watcher"
+    );
+    let (_replay, sub) = terminals.subscribe(kept).unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        terminals.ids().contains(&kept),
+        "a new watcher cancels the old timer"
+    );
+    drop(sub);
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(!terminals.ids().contains(&kept));
+}
+
+#[tokio::test]
+async fn a_shell_that_ignores_sighup_is_killed() {
+    let terminals = Terminals::new(config());
+    let id = open(&terminals, 80, 24).unwrap();
+    let mut s = watch(&terminals, id);
+    terminals
+        .input(
+            id,
+            b"set +m; trap '' HUP; echo ignor$((1+1)); while :; do sleep 0.05; done\n",
+        )
+        .unwrap();
+    s.until(|t| t.contains("ignor2\r\n")).await;
+    terminals.close(id, TerminalExitReason::Timeout);
+    let (code, reason) = s.until_exit().await;
+    assert_eq!(reason, TerminalExitReason::Timeout);
+    assert_eq!(code, None, "the shell died from a signal");
+}

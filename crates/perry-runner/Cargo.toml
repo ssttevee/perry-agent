@@ -15,6 +15,7 @@ client = []
 anyhow = "1.0"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 nix = { version = "0.32", features = ["signal"] }
+portable-pty = "0.9"
 perry-git = { path = "../perry-git" }
 perry-layers = { path = "../perry-layers" }
 perry-protocol = { path = "../perry-protocol" }
