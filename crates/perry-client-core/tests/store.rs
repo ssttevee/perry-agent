@@ -345,19 +345,28 @@ async fn a_restarted_runner_gives_a_new_epoch_and_the_client_reloads() {
     .await;
     // The view comes from the new entries.
     assert_eq!(store.session_view(key).unwrap().messages.len(), 1);
-    // The client asked with the old epoch, and then with the new one.
-    let resyncs: Vec<_> = fake
-        .client_msgs()
-        .into_iter()
-        .filter_map(|m| match m {
-            ClientMsg::Resync {
-                last_seq, epoch, ..
-            } => Some((last_seq, epoch)),
-            _ => None,
-        })
-        .collect();
-    assert!(resyncs.contains(&(5, Some("a".to_owned()))), "{resyncs:?}");
-    assert!(resyncs.contains(&(2, Some("b".to_owned()))), "{resyncs:?}");
+    // The client asked with the old epoch, and then with the new one. The second resync can
+    // come a little after the view is live, so wait for it.
+    let resyncs = || -> Vec<_> {
+        fake.client_msgs()
+            .into_iter()
+            .filter_map(|m| match m {
+                ClientMsg::Resync {
+                    last_seq, epoch, ..
+                } => Some((last_seq, epoch)),
+                _ => None,
+            })
+            .collect()
+    };
+    wait_until("resync with the new epoch", || {
+        resyncs().contains(&(2, Some("b".to_owned())))
+    })
+    .await;
+    assert!(
+        resyncs().contains(&(5, Some("a".to_owned()))),
+        "{:?}",
+        resyncs()
+    );
     fake.publish(sid(10), 3, message_end(103.0, "y"));
     wait_until("3", || {
         store.session_view(key).is_some_and(|v| v.last_seq == 3)

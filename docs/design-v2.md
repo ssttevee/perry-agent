@@ -91,7 +91,7 @@ The list shows the top-level sessions of the current workspace that are not arch
 
 | Group | Rule | Sort |
 |---|---|---|
-| Active (no header, at the top) | Not working and not settled. | Newest first by the "return time": the latest of `created_at`, the time the user unsettled it, and `last_activity_at`. |
+| Active (no header, at the top) | Not working and not settled. | Newest first by the "return time" of section 4.4. |
 | Working (shelf) | `status` is `running`, or it stopped running less than 2 s ago. A session in `waiting_ui` is not "working": it goes to Active, because it needs the user. | Newest first by the last prompt time. |
 | Settled (shelf) | The user settled it and there was no activity after that, or the auto-settle rule applies (no activity for 7 days). | Newest first by the settle time (or the last activity for auto-settled sessions). Show 10 rows; "Show N more" adds 25. |
 
@@ -118,7 +118,7 @@ Settle and seen are per user. A family member who settles a session does not cha
 - Table `session_marks(user_id, session_id, settled_rev NULL, settled_at NULL, unsettled_at NULL, seen_rev NULL)`, primary key `(user_id, session_id)`, cascade on delete.
 - Rules (the client calculates them; the client-core helper is the one place for them):
   - Settled: `settled_rev` is set and `settled_rev >= activity_rev`. New activity unsettles the session without a write.
-  - Auto-settled: no `settled_rev`, the session is not running and not `waiting_ui`, and the latest of `last_prompt_at`, `last_run_ended_at`, `unsettled_at` and `created_at` is more than 7 days ago.
+  - Auto-settled: the session is not settled by the rule above, the session is not running and not `waiting_ui`, and the latest of `last_prompt_at`, `last_run_ended_at`, `unsettled_at` and `created_at` is more than 7 days ago.
   - Done (unread): `activity_rev > seen_rev` (or no `seen_rev` and `activity_rev > 0`), and the session is not running.
   - Group order of precedence: Working, then Active for `waiting_ui` and `error` (always, also when settled or auto-settled), then Settled, then Active.
   - The Active "return time" is the latest of `created_at`, `unsettled_at`, `last_prompt_at` and `last_run_ended_at`.
