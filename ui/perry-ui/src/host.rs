@@ -75,6 +75,24 @@ pub fn now_ms(cx: &App) -> f64 {
         .map_or_else(system_now_ms, |h| h.0.now_ms() as f64)
 }
 
+/// Open a link with the host. Only web and mail links open (a link in a transcript is text
+/// from the agent, so it must not start another program). Returns `true` if it opened.
+pub fn open_url(cx: &App, url: &str) -> bool {
+    let allowed = ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|p| url.len() >= p.len() && url[..p.len()].eq_ignore_ascii_case(p));
+    if !allowed {
+        return false;
+    }
+    match cx.try_global::<HostGlobal>() {
+        Some(h) => {
+            h.0.open_url(url);
+            true
+        }
+        None => false,
+    }
+}
+
 /// The offset of the local time zone from UTC in minutes (see `Host::utc_offset_minutes`).
 pub fn utc_offset_minutes(cx: &App) -> i32 {
     cx.try_global::<HostGlobal>()

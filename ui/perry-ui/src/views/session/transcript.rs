@@ -88,6 +88,13 @@ impl SessionPane {
             };
             highlights.push((span.range.clone(), style));
         }
+        let links = spans
+            .iter()
+            .filter_map(|s| match &s.style {
+                SpanStyle::Link(url) => Some((s.range.clone(), url.clone())),
+                _ => None,
+            })
+            .collect();
         SelectableText::new(
             self.selection.clone(),
             block_ix,
@@ -95,6 +102,7 @@ impl SessionPane {
             highlights,
             fonts,
         )
+        .with_links(links)
     }
 
     /// A small icon button that copies `text`. It shows a check mark for a moment afterward.
