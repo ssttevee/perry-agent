@@ -60,7 +60,7 @@ Three high findings, all fixed in "server: fix the review findings of the image 
 - `git` runs for `changes` and `diff` as its own process. A swap during a `diff` is not covered by the walk. The runner still trusts the agent user there.
 - The image check only covers runners that have a pool connection. A busy runner is never replaced by it. After a replacement, idle sessions become `stopped` and start again at the next prompt.
 - Terminal watches are not rebuilt after a reconnect (the guards of watched terminals end with the connection, and the watch itself is not on the new connection until a client subscribes again).
-- Linux was not run natively here. `scripts/check-all.sh --docker` builds the runner for Linux (see the result below).
+- Linux was not run natively here. `scripts/check-all.sh --docker` (final run, with the branch cache suffix) passed: root and ui fmt, clippy, tests, wasm check, and both image builds. The runner image builds `fs.rs` on Linux.
 
 ## Follow-ups
 
