@@ -254,8 +254,7 @@ impl SessionPane {
         group: &SharedString,
         label: Option<&str>,
         time: Option<f64>,
-        copy_id: String,
-        copy_text: String,
+        (copy_id, copy_text): (String, String),
         actions: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -319,8 +318,7 @@ impl SessionPane {
                     &group,
                     sender.as_deref(),
                     time,
-                    format!("copy-user-{ix}"),
-                    text.clone(),
+                    (format!("copy-user-{ix}"), text.clone()),
                     entry_id
                         .as_deref()
                         .filter(|_| self.can_fork(cx))
@@ -377,8 +375,7 @@ impl SessionPane {
                     &group,
                     None,
                     time,
-                    format!("copy-reply-{ix}"),
-                    copy_text,
+                    (format!("copy-reply-{ix}"), copy_text),
                     None,
                     cx,
                 );
