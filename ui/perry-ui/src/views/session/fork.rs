@@ -118,10 +118,13 @@ impl SessionPane {
     /// A click on a message row pins its action row (copy, fork). A touch screen has no hover,
     /// so a tap is the only way to see the row. A mouse click pins it too: this is harmless, and
     /// it keeps one rule for touch, phone width and a pen. Hover still works.
-    pub(super) fn tap_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+    ///
+    /// `moved` is true when the pointer moved between the press and the release: a drag that
+    /// selects text ends in a click, and that is not a tap. The press of a plain click on text
+    /// sets a collapsed selection (a caret), so the selection cannot tell a tap from a drag.
+    pub(super) fn tap_row(&mut self, ix: usize, moved: bool, cx: &mut Context<Self>) {
         self.row_tapped = true;
-        // A drag that selected text ends in a click. A selection is not a tap.
-        if self.selection.read(cx).selection.is_some() {
+        if moved {
             return;
         }
         if self.active_row != Some(ix) {
@@ -132,7 +135,7 @@ impl SessionPane {
 
     /// A click that no row handled (it came to the list from empty space) unpins the row. The row
     /// handler runs first (a click goes from the inner element to the outer one).
-    pub(super) fn tap_empty_area(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn tap_empty_area(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.row_tapped) {
             return;
         }
@@ -142,7 +145,27 @@ impl SessionPane {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_has_selection(&self, cx: &App) -> bool {
+        self.selection.read(cx).selection.is_some()
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_active_row(&self) -> Option<usize> {
         self.active_row
+    }
+}
+
+/// How far the pointer can move between the press and the release of a tap.
+const TAP_SLOP: f32 = 6.;
+
+/// The click moved the pointer more than a tap does (a drag). A tap that GPUI recognized from
+/// touch comes as a synthesized press and release at one place.
+pub(super) fn click_moved(event: &gpui::ClickEvent) -> bool {
+    match event {
+        gpui::ClickEvent::Mouse(m) => {
+            let d = m.up.position - m.down.position;
+            f32::from(d.x).abs() > TAP_SLOP || f32::from(d.y).abs() > TAP_SLOP
+        }
+        _ => false,
     }
 }

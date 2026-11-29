@@ -300,7 +300,9 @@ impl SessionPane {
         let group: SharedString = format!("row-{ix}").into();
         // A tap on a message pins its action row (a touch screen has no hover).
         let tappable = matches!(row, Row::User { .. } | Row::Assistant { .. });
-        let tap = cx.listener(move |this, _, _, cx| this.tap_row(ix, cx));
+        let tap = cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+            this.tap_row(ix, super::fork::click_moved(event), cx)
+        });
         let outer = |inner: AnyElement| {
             div()
                 .debug_selector(move || format!("row-{ix}"))
