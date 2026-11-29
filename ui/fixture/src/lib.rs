@@ -222,6 +222,11 @@ impl FixtureServer {
         self.shared.state.lock().unwrap().settings.is_admin = admin;
     }
 
+    /// How many times the runner was recreated through the API.
+    pub fn recreate_count(&self) -> u32 {
+        self.shared.state.lock().unwrap().settings.recreated
+    }
+
     /// Make config and secret writes answer `x-perry-sync: pending`.
     pub fn set_sync_pending(&self, pending: bool) {
         self.shared.state.lock().unwrap().settings.sync_pending = pending;
@@ -268,6 +273,7 @@ fn settings_routes() -> Router<Arc<Shared>> {
     use settings::*;
     Router::new()
         .route("/api/v1/me", get(me))
+        .route("/api/v1/workspaces/{ws}/recreate", post(recreate))
         .route(
             "/api/v1/workspaces/{ws}/members",
             get(list_members).post(add_member),
