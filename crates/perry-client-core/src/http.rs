@@ -3,9 +3,10 @@
 use crate::error::{Error, Result};
 use crate::settings::{ConfigTarget, SyncState, Synced, encode_path};
 use perry_protocol::rest::{
-    AddMemberRequest, ApiError, CreateProjectRequest, CreateScheduleRequest, CreateSessionRequest,
-    Empty, EntriesQuery, EntriesResponse, InitialCommitResponse, List, MeResponse, PromptRequest,
-    PutConfigFileRequest, PutSecretRequest, RunScheduleResponse, SetModelRequest,
+    AddMemberRequest, ApiError, ChangesResponse, CreateProjectRequest, CreateScheduleRequest,
+    CreateSessionRequest, Empty, EntriesQuery, EntriesResponse, FileContent, FileDiff,
+    FilePathQuery, FilesQuery, FilesResponse, InitialCommitResponse, List, MeResponse,
+    PromptRequest, PutConfigFileRequest, PutSecretRequest, RunScheduleResponse, SetModelRequest,
     UiResponseRequest, UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest,
     UpdateSessionRequest, VersionResponse,
 };
@@ -166,6 +167,39 @@ impl Api {
         let rb = self
             .request(Method::GET, &format!("/sessions/{session}/entries"))
             .query(&EntriesQuery { since });
+        self.send(rb).await
+    }
+
+    /// List a directory of the session `cwd`. `None` or an empty path is the `cwd`.
+    pub async fn files(&self, session: SessionId, path: Option<String>) -> Result<FilesResponse> {
+        let rb = self
+            .request(Method::GET, &format!("/sessions/{session}/files"))
+            .query(&FilesQuery { path });
+        self.send(rb).await
+    }
+
+    /// Read a file of the session `cwd` (at most 1 MiB).
+    pub async fn file_content(&self, session: SessionId, path: &str) -> Result<FileContent> {
+        let rb = self
+            .request(Method::GET, &format!("/sessions/{session}/files/content"))
+            .query(&FilePathQuery {
+                path: path.to_owned(),
+            });
+        self.send(rb).await
+    }
+
+    /// The changed files of the session `cwd` against `HEAD`.
+    pub async fn changes(&self, session: SessionId) -> Result<ChangesResponse> {
+        self.get(&format!("/sessions/{session}/changes")).await
+    }
+
+    /// The unified diff of one file against `HEAD`.
+    pub async fn file_diff(&self, session: SessionId, path: &str) -> Result<FileDiff> {
+        let rb = self
+            .request(Method::GET, &format!("/sessions/{session}/changes/diff"))
+            .query(&FilePathQuery {
+                path: path.to_owned(),
+            });
         self.send(rb).await
     }
 

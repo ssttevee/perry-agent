@@ -15,9 +15,10 @@ use crate::session::{SessionView, SyncStatus};
 use crate::settings::{ConfigTarget, SyncState, Synced};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use perry_protocol::rest::{
-    AddMemberRequest, CreateProjectRequest, CreateScheduleRequest, CreateSessionRequest,
-    ImageInput, PromptRequest, SetModelRequest, UiResponse, UiResponseRequest, UpdateMemberRequest,
-    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
+    AddMemberRequest, ChangesResponse, CreateProjectRequest, CreateScheduleRequest,
+    CreateSessionRequest, FileContent, FileDiff, FilesResponse, ImageInput, PromptRequest,
+    SetModelRequest, UiResponse, UiResponseRequest, UpdateMemberRequest, UpdateProjectRequest,
+    UpdateScheduleRequest, UpdateSessionRequest,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, PromptBehavior, Role, Schedule, ScheduleId,
@@ -970,6 +971,51 @@ impl ClientStore {
         target: ConfigTarget,
     ) -> Result<Vec<ConfigFile>> {
         self.inner.require_api(server)?.config_files(target).await
+    }
+
+    /// List a directory of the session `cwd` (design-v2 section 8.2). `None` is the `cwd`.
+    pub async fn session_files(
+        &self,
+        server: ServerId,
+        session: SessionId,
+        path: Option<String>,
+    ) -> Result<FilesResponse> {
+        self.inner.require_api(server)?.files(session, path).await
+    }
+
+    /// Read a file of the session `cwd`.
+    pub async fn session_file_content(
+        &self,
+        server: ServerId,
+        session: SessionId,
+        path: &str,
+    ) -> Result<FileContent> {
+        self.inner
+            .require_api(server)?
+            .file_content(session, path)
+            .await
+    }
+
+    /// The changed files of the session `cwd` against `HEAD`.
+    pub async fn session_changes(
+        &self,
+        server: ServerId,
+        session: SessionId,
+    ) -> Result<ChangesResponse> {
+        self.inner.require_api(server)?.changes(session).await
+    }
+
+    /// The unified diff of one file of the session `cwd` against `HEAD`.
+    pub async fn session_file_diff(
+        &self,
+        server: ServerId,
+        session: SessionId,
+        path: &str,
+    ) -> Result<FileDiff> {
+        self.inner
+            .require_api(server)?
+            .file_diff(session, path)
+            .await
     }
 
     /// Save a config file. The result has the sync state. `Pending` means that the runner does
