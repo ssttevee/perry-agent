@@ -1,10 +1,10 @@
 # WI-050: Git follow-ups
 
-- Status: todo
+- Status: in-progress
 - Wave: 13
 - Depends on: WI-049
 - Path: `crates/perry-runner`, `crates/perry-git`, `crates/perry-server`, `crates/perry-scheduler`
-- Branch:
+- Branch: ssttevee/git-schedule-follow-ups
 
 ## Goal
 
