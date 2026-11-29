@@ -207,6 +207,20 @@ impl Api {
             .await
     }
 
+    /// Merge a side chat back into its parent (`POST /sessions/{s}/merge-back`). Returns the
+    /// parent with its `pending_merge`.
+    pub async fn merge_back(&self, side_chat: SessionId) -> Result<Session> {
+        self.post(&format!("/sessions/{side_chat}/merge-back"), &Empty {})
+            .await
+    }
+
+    /// Cancel the pending merge of a parent (`DELETE /sessions/{s}/pending-merge`). Returns the
+    /// parent.
+    pub async fn cancel_pending_merge(&self, parent: SessionId) -> Result<Session> {
+        self.send(self.request(Method::DELETE, &format!("/sessions/{parent}/pending-merge")))
+            .await
+    }
+
     /// The prompts of a session with the name of each sender (`GET /sessions/{s}/prompts`),
     /// oldest first.
     pub async fn session_prompts(&self, session: SessionId) -> Result<Vec<SessionPromptItem>> {

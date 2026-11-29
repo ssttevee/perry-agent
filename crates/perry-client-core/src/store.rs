@@ -1119,6 +1119,23 @@ impl ClientStore {
         Ok(response)
     }
 
+    /// Merge a side chat back into its parent: the text goes with the next prompt of the parent.
+    /// The parent is in the store with its `pending_merge` when this returns. Returns the parent.
+    pub async fn merge_back(&self, side_chat: SessionKey) -> Result<Session> {
+        let api = self.inner.require_api(side_chat.server)?;
+        let parent = api.merge_back(side_chat.id).await?;
+        self.inner.upsert_session(side_chat.server, parent.clone());
+        Ok(parent)
+    }
+
+    /// Cancel the pending merge of a parent. Returns the parent without `pending_merge`.
+    pub async fn cancel_pending_merge(&self, parent: SessionKey) -> Result<Session> {
+        let api = self.inner.require_api(parent.server)?;
+        let session = api.cancel_pending_merge(parent.id).await?;
+        self.inner.upsert_session(parent.server, session.clone());
+        Ok(session)
+    }
+
     /// Abort the current agent run of a session.
     pub async fn abort_session(&self, key: SessionKey) -> Result<()> {
         self.inner.require_api(key.server)?.abort(key.id).await
