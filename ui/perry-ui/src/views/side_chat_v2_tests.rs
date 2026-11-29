@@ -343,3 +343,51 @@ async fn at_390_pixels_the_merge_button_stays_in_the_window(cx: &mut TestAppCont
     let _ = parent;
     rig.store.shutdown();
 }
+
+#[gpui::test]
+async fn a_turn_with_a_custom_message_ends_in_the_pane(cx: &mut TestAppContext) {
+    let (rig, app, cx, _parent, chat) = start(cx);
+    ask_in_side_chat(&app, cx, chat);
+    wait_for(cx, "the context row", |cx| {
+        custom_row(&app, cx, chat, "perry-side-chat-context").is_some()
+    });
+    let pane = app
+        .read_with(cx, |app, _| app.panel_ui.chats.get(chat).cloned())
+        .unwrap();
+    // The turn has a custom message. The pane must not keep the "Working" state.
+    wait_for(cx, "the end of the working state", |cx| {
+        !pane.read_with(cx, |p, cx| p.test_running(cx))
+            && !pane.read_with(cx, |p, _| p.transcript().running)
+    });
+    rig.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_side_chat_pane_does_not_repeat_the_history_of_the_parent(cx: &mut TestAppContext) {
+    let (rig, app, cx, parent, chat) = start(cx);
+    // The parent has two entries. The side chat has the same two before its fork point.
+    assert!(session(&app, cx, chat).unwrap().fork_entry_id.is_some());
+    ask_in_side_chat(&app, cx, chat);
+    let pane = app
+        .read_with(cx, |app, _| app.panel_ui.chats.get(chat).cloned())
+        .unwrap();
+    wait_for(cx, "the prompt row", |cx| {
+        pane.read_with(cx, |p, _| {
+            p.transcript()
+                .rows
+                .iter()
+                .any(|r| matches!(r, Row::User { text, .. } if text == "What does this do?"))
+        })
+    });
+    let rows = pane.read_with(cx, |p, _| p.transcript().rows.clone());
+    assert!(
+        !rows.iter().any(
+            |r| matches!(r, Row::User { text, .. } if text == "The build fails. Please look.")
+        ),
+        "{rows:?}"
+    );
+    // The parent still shows its own history.
+    let main = rig.store.session_view(parent).unwrap();
+    assert!(format!("{:?}", main.messages).contains("The build fails"));
+    rig.store.shutdown();
+}

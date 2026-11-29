@@ -83,3 +83,13 @@ Not done:
 - A "focus the parent prompt box" step after a successful merge.
 - The chip title comes from the snapshot, so it follows a rename of the side chat.
 - The fixture side chat context text is fixed text, not the real block of the server.
+
+## Fixes after the Chrome check (branch `ssttevee/wi-065-fixes`)
+
+### Plan (codex gpt-6.1-terra, high, role design)
+
+- Turn state: handle `agent_start`, `agent_end` and `turn_end` by `type` before the typed parse. Test in the client core and a GPUI test with a fixture turn that has a custom message.
+- Forked history: `SessionView` keeps no entry ids, so cut the raw entries after `fork_entry_id` before `SessionView::from_entries`. If the id is missing, keep all entries (no silent cut).
+- Merge notice: keep the side chat id with the notice and clear it when the parent no longer has that pending merge.
+- Menu labels: a shrinkable label with an ellipsis.
+- Stats: find why the refresh at pane start gives zero, and refresh when the session is ready.

@@ -253,6 +253,17 @@ impl Inner {
         .flatten()
     }
 
+    /// The fork point of a side chat: the id of the last entry that came from its parent.
+    pub fn session_fork_entry_id(&self, server: ServerId, id: SessionId) -> Option<String> {
+        self.with(server, |s| {
+            s.sessions
+                .iter()
+                .find(|x| x.id == id)
+                .and_then(|x| x.fork_entry_id.clone())
+        })
+        .flatten()
+    }
+
     pub fn set_workspaces(&self, server: ServerId, items: Vec<Workspace>) {
         warn_cache("workspaces", self.cache.replace_workspaces(server, &items));
         self.with(server, |s| {
