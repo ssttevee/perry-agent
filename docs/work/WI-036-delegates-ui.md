@@ -1,10 +1,10 @@
 # WI-036: Delegates tab and transcript rows
 
-- Status: todo
+- Status: in-progress
 - Wave: 10
 - Depends on: WI-032, WI-034, WI-035
 - Path: `ui/perry-ui` (`views/session/`, `views/panel/`)
-- Branch:
+- Branch: ssttevee/implement-delegates-ui
 
 ## Goal
 
