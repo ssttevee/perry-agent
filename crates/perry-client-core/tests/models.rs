@@ -79,3 +79,41 @@ async fn models_are_cached_for_each_workspace_and_errors_are_not() {
     assert!(store.workspace_models(id, a).await.is_err());
     assert!(store.cached_models(id, a).is_none());
 }
+
+#[tokio::test]
+async fn an_older_slow_call_does_not_replace_a_newer_answer() {
+    use std::sync::atomic::AtomicU32;
+    #[derive(Clone, Default)]
+    struct Slow(Arc<AtomicU32>);
+    async fn handler(State(s): State<Slow>) -> Response {
+        let n = s.0.fetch_add(1, Ordering::SeqCst);
+        if n == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        }
+        let name = if n == 0 { "old" } else { "new" };
+        axum::Json(json!({"items": [{"provider": "p", "id": name, "name": name,
+            "reasoning": false, "thinking_levels": ["off"]}]}))
+        .into_response()
+    }
+    let app = Router::new().fallback(handler).with_state(Slow::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let cache = Arc::new(MemoryCache::new());
+    let id = cache.add_server("T", &format!("http://{addr}")).unwrap().id;
+    let store = ClientStore::new(
+        cache,
+        Arc::new(MemoryCredentials::new()),
+        Options::default(),
+    )
+    .unwrap();
+    let w: WorkspaceId = "018f6b2e-7c3c-7000-8000-000000000001".parse().unwrap();
+    let first = {
+        let store = store.clone();
+        tokio::spawn(async move { store.refresh_models(id, w).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    store.refresh_models(id, w).await.unwrap();
+    first.await.unwrap().unwrap();
+    assert_eq!(store.cached_models(id, w).unwrap().items[0].id, "new");
+}

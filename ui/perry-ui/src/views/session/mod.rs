@@ -63,6 +63,9 @@ pub struct SessionPane {
     picker: Entity<ModelPicker>,
     /// The picker panel is open above the prompt box.
     model_panel: bool,
+    /// A model call runs. A choice that comes during it waits (the last choice wins).
+    model_busy: bool,
+    model_again: bool,
     focus: FocusHandle,
     behavior: PromptBehavior,
     sending: bool,
@@ -159,6 +162,8 @@ impl SessionPane {
             input,
             picker,
             model_panel: false,
+            model_busy: false,
+            model_again: false,
             focus: cx.focus_handle(),
             behavior: PromptBehavior::Prompt,
             sending: false,
@@ -364,9 +369,14 @@ impl SessionPane {
 
     /// Send the choice of the picker to the server: the model call of the session.
     fn apply_model(&mut self, cx: &mut Context<Self>) {
+        if self.model_busy {
+            self.model_again = true;
+            return;
+        }
         let Some(choice) = self.picker.read(cx).choice() else {
             return;
         };
+        self.model_busy = true;
         self.error = None;
         let store = self.model.read(cx).store.clone();
         let key = self.key;
@@ -374,12 +384,17 @@ impl SessionPane {
             let result = store
                 .set_model(key, &choice.provider, &choice.id, choice.thinking)
                 .await;
-            if let Err(e) = result {
-                let _ = this.update(cx, |this, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.model_busy = false;
+                if let Err(e) = result {
                     this.error = Some(format!("Cannot set the model: {e}"));
                     cx.notify();
-                });
-            }
+                }
+                // The user chose again while the call ran. Send the newest choice.
+                if std::mem::take(&mut this.model_again) {
+                    this.apply_model(cx);
+                }
+            });
         })
         .detach();
     }

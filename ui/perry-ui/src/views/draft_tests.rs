@@ -478,3 +478,25 @@ async fn a_live_session_sends_the_model_call_with_the_pick(cx: &mut TestAppConte
     assert!(shown(cx, "think-off") && !shown(cx, "think-high"));
     rig.store.shutdown();
 }
+
+#[gpui::test]
+async fn a_model_change_from_outside_drops_the_level_of_the_old_model(cx: &mut TestAppContext) {
+    let rig = Rig::start(cx, |_| {});
+    let model = rig.model(cx);
+    let (draft, cx) = rig.draft(cx, model, 0);
+    let picker = draft.read_with(cx, |d, _| d.test_picker());
+    click(cx, "draft-model-picker");
+    click(cx, "model-row-deep/d2");
+    click(cx, "think-high");
+    assert_eq!(
+        picker.read_with(cx, |p, _| p.thinking().map(str::to_owned)),
+        Some("high".to_owned())
+    );
+    picker.update(cx, |p, cx| p.set_current(Some("fast/f1".to_owned()), cx));
+    assert_eq!(
+        picker.read_with(cx, |p, _| p.thinking().map(str::to_owned)),
+        None
+    );
+    assert_eq!(picker.read_with(cx, |p, _| p.label()), "Fast One");
+    rig.store.shutdown();
+}

@@ -165,6 +165,9 @@ pub(crate) struct ServerState {
 struct ModelCache {
     generation: u64,
     lists: HashMap<(ServerId, WorkspaceId), ModelsResponse>,
+    /// The newest call ticket of each workspace. An older call does not fill the cache.
+    tickets: HashMap<(ServerId, WorkspaceId), u64>,
+    next_ticket: u64,
 }
 
 pub(crate) struct Inner {
@@ -1275,13 +1278,27 @@ impl ClientStore {
         workspace: WorkspaceId,
     ) -> Result<ModelsResponse> {
         let api = self.inner.require_api(server)?;
-        let generation = self.inner.models.lock().unwrap().generation;
+        let (generation, ticket) = {
+            let mut models = self.inner.models.lock().unwrap();
+            models.next_ticket += 1;
+            let ticket = models.next_ticket;
+            models.tickets.insert((server, workspace), ticket);
+            (models.generation, ticket)
+        };
         let response = api.models(workspace).await?;
         let mut models = self.inner.models.lock().unwrap();
-        if models.generation == generation {
+        if models.generation == generation
+            && models.tickets.get(&(server, workspace)) == Some(&ticket)
+        {
             models.lists.insert((server, workspace), response.clone());
         }
         Ok(response)
+    }
+
+    /// A number that grows when the cached model lists are dropped. A view that keeps a list
+    /// compares it to find a list that is out of date.
+    pub fn models_generation(&self) -> u64 {
+        self.inner.models.lock().unwrap().generation
     }
 
     /// Drop the cached model lists of a server (the config or the keys changed).

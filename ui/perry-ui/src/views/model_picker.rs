@@ -52,6 +52,8 @@ pub struct ModelPicker {
     load: Load,
     /// Grows at each load, so an old answer does not replace a new one.
     ticket: u64,
+    /// The store generation of the list that the picker has.
+    generation: u64,
     filter: Entity<TextInput>,
     pick: Option<Pick>,
     thinking: Option<String>,
@@ -77,6 +79,7 @@ impl ModelPicker {
             target: None,
             load: Load::Idle,
             ticket: 0,
+            generation: 0,
             filter,
             pick: None,
             thinking: None,
@@ -97,6 +100,7 @@ impl ModelPicker {
         self.pick = None;
         self.thinking = None;
         self.ticket += 1;
+        self.generation = self.store.models_generation();
         self.load = match target.and_then(|(s, w)| self.store.cached_models(s, w)) {
             Some(list) => Load::Loaded(list),
             None => Load::Idle,
@@ -114,7 +118,9 @@ impl ModelPicker {
             _ => false,
         };
         if !keeps {
+            // The level belongs to the old model.
             self.pick = None;
+            self.thinking = None;
         }
         self.current = current;
         cx.notify();
@@ -175,8 +181,10 @@ impl ModelPicker {
 
     /// Load the list when it is not loaded. Call it when the panel opens.
     pub fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.load, Load::Idle) {
-            self.reload(false, cx);
+        // A change of the config or of a key makes the list out of date.
+        let stale = self.generation != self.store.models_generation();
+        if matches!(self.load, Load::Idle) || (stale && !matches!(self.load, Load::Loading)) {
+            self.reload(stale, cx);
         }
     }
 
@@ -193,6 +201,7 @@ impl ModelPicker {
         };
         self.ticket += 1;
         let ticket = self.ticket;
+        let generation = self.store.models_generation();
         self.load = Load::Loading;
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
@@ -203,6 +212,12 @@ impl ModelPicker {
             };
             let _ = this.update(cx, |this, cx| {
                 if this.ticket != ticket {
+                    return;
+                }
+                this.generation = generation;
+                if generation != this.store.models_generation() {
+                    // The config changed while the call ran. Ask again.
+                    this.reload(true, cx);
                     return;
                 }
                 this.load = match result {

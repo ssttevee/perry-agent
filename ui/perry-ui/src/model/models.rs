@@ -42,12 +42,20 @@ pub fn find<'a>(models: &'a [ModelInfo], provider: &str, id: &str) -> Option<&'a
     models.iter().find(|m| m.provider == provider && m.id == id)
 }
 
-/// Find the model that a session names. The text is the model ID, or `provider/id`.
+/// Find the model that a session names. The text is the model ID, or `provider/id`. A bare ID
+/// that two providers have is not clear, so it finds nothing.
 pub fn find_by_text<'a>(models: &'a [ModelInfo], text: &str) -> Option<&'a ModelInfo> {
-    models
+    if let Some(m) = models
         .iter()
         .find(|m| format!("{}/{}", m.provider, m.id) == text)
-        .or_else(|| models.iter().find(|m| m.id == text))
+    {
+        return Some(m);
+    }
+    let mut same = models.iter().filter(|m| m.id == text);
+    match (same.next(), same.next()) {
+        (Some(m), None) => Some(m),
+        _ => None,
+    }
 }
 
 /// The model that is in effect.
@@ -192,6 +200,13 @@ mod tests {
         assert_eq!(find_by_text(&models, "d1").unwrap().provider, "deep");
         assert_eq!(find_by_text(&models, "fast/f2").unwrap().id, "f2");
         assert!(find_by_text(&models, "nope").is_none());
+        let mut twice = list();
+        twice.push(model("other", "d1", "Other", &["off"]));
+        assert!(
+            find_by_text(&twice, "d1").is_none(),
+            "two providers have d1"
+        );
+        assert_eq!(find_by_text(&twice, "other/d1").unwrap().provider, "other");
     }
 
     #[test]
