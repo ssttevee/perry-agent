@@ -65,12 +65,14 @@ impl PiBackend {
 
     /// The arguments (without the program) for a session.
     pub fn args_for(&self, config: &SessionConfig) -> Vec<OsString> {
-        let mut builder = PiCliBuilder::new()
-            .mode(Mode::Rpc)
-            .session_dir(&config.session_dir)
-            .approve(true);
-        if let Some(file) = &config.session_file {
-            builder = builder.session(file.to_string_lossy().into_owned());
+        let mut builder = PiCliBuilder::new().mode(Mode::Rpc).approve(true);
+        if config.no_session {
+            builder = builder.no_session(true);
+        } else {
+            builder = builder.session_dir(&config.session_dir);
+            if let Some(file) = &config.session_file {
+                builder = builder.session(file.to_string_lossy().into_owned());
+            }
         }
         if let Some(model) = &config.model {
             builder = builder.model(model.clone());

@@ -36,6 +36,9 @@ pub struct SessionConfig {
     pub session_file: Option<PathBuf>,
     /// Model id for `--model`.
     pub model: Option<String>,
+    /// Start without a session file (`--no-session`). The backend ignores `session_dir` and
+    /// `session_file` then. The model query of the runner uses this.
+    pub no_session: bool,
     /// Environment that the backend asks for at each process start.
     pub env_hook: Option<EnvHook>,
 }

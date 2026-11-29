@@ -1093,6 +1093,152 @@ async fn sync_config_over_the_wire() {
     fx.finish().await;
 }
 
+/// A pi program for the model query tests. It runs the fake pi and logs each start.
+/// A file `fail` in the fixture dir makes `get_available_models` fail.
+fn model_pi(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = dir.join("model-pi.sh");
+    let body = format!(
+        "#!/bin/sh\nexport FAKE_PI_LOG='{log}'\n[ -f '{fail}' ] && export FAKE_PI_MODELS_FAIL=1\n[ -f '{exit}' ] && export FAKE_PI_MODELS_EXIT=1\nexec '{pi}' \"$@\"\n",
+        log = dir.join("models.log").display(),
+        fail = dir.join("fail").display(),
+        exit = dir.join("exit").display(),
+        pi = fake_pi().display(),
+    );
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+fn model_starts(dir: &Path) -> Vec<Value> {
+    std::fs::read_to_string(dir.join("models.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn models_with_levels_from_a_short_process() {
+    let tmp = TempDir::new().unwrap();
+    let pi = model_pi(tmp.path());
+    let fx = Fixture::with(move |c| c.pi_bin = pi).await;
+    let (client, _rx) = fx.client().await;
+    let cwd = fx.ws();
+    let models = client.models(cwd.display().to_string()).await.unwrap();
+    let ids: Vec<_> = models
+        .iter()
+        .map(|m| (m.provider.as_str(), m.id.as_str(), m.reasoning))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            ("fast", "f1", false),
+            ("deep", "d1", true),
+            ("deep", "d2", true),
+            ("deep", "broken", true)
+        ]
+    );
+    assert_eq!(models[0].name, "Name f1");
+    assert_eq!(models[0].thinking_levels, ["off"]);
+    assert_eq!(models[1].thinking_levels, ["off", "low", "high"]);
+    assert_eq!(
+        models[2].thinking_levels,
+        ["off", "low", "medium", "high", "max"]
+    );
+    // A model that pi cannot select keeps "off".
+    assert_eq!(models[3].thinking_levels, ["off"]);
+    // One short process, without a session file, in the agent dir of the runner.
+    let starts = model_starts(tmp.path());
+    assert_eq!(starts.len(), 1);
+    let args: Vec<_> = starts[0]["args"].as_array().unwrap().iter().collect();
+    assert!(args.contains(&&json!("--no-session")), "{args:?}");
+    assert!(!args.contains(&&json!("--session-dir")), "{args:?}");
+    assert_eq!(
+        starts[0]["agentDir"],
+        json!(cwd.join(".agent").display().to_string())
+    );
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn models_cache_for_each_cwd_and_drop_on_sync_config() {
+    let tmp = TempDir::new().unwrap();
+    let pi = model_pi(tmp.path());
+    let fx = Fixture::with(move |c| c.pi_bin = pi).await;
+    let (client, _rx) = fx.client().await;
+    let a = fx.ws().display().to_string();
+    let b = tmp.path().display().to_string();
+    client.models(a.clone()).await.unwrap();
+    client.models(a.clone()).await.unwrap();
+    assert_eq!(
+        model_starts(tmp.path()).len(),
+        1,
+        "the second call is cached"
+    );
+    client.models(b.clone()).await.unwrap();
+    assert_eq!(
+        model_starts(tmp.path()).len(),
+        2,
+        "another cwd, another process"
+    );
+    client
+        .sync_config(Vec::new(), Default::default())
+        .await
+        .unwrap();
+    client.models(a.clone()).await.unwrap();
+    client.models(b).await.unwrap();
+    assert_eq!(
+        model_starts(tmp.path()).len(),
+        4,
+        "sync_config drops the cache"
+    );
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn models_failure_is_an_error_and_is_not_cached() {
+    let tmp = TempDir::new().unwrap();
+    let pi = model_pi(tmp.path());
+    let fx = Fixture::with(move |c| c.pi_bin = pi).await;
+    let (client, _rx) = fx.client().await;
+    let cwd = fx.ws().display().to_string();
+    std::fs::write(tmp.path().join("fail"), "").unwrap();
+    let r = client.models(cwd.clone()).await;
+    assert!(
+        matches!(&r, Err(ClientError::Remote { code, message })
+            if code == "models_failed" && message.contains("No API key for provider")),
+        "{r:?}"
+    );
+    // The process exits during the query.
+    std::fs::remove_file(tmp.path().join("fail")).unwrap();
+    std::fs::write(tmp.path().join("exit"), "").unwrap();
+    let r = client.models(cwd.clone()).await;
+    assert!(
+        matches!(&r, Err(ClientError::Remote { code, .. }) if code == "models_failed"),
+        "{r:?}"
+    );
+    std::fs::remove_file(tmp.path().join("exit")).unwrap();
+    assert_eq!(client.models(cwd).await.unwrap().len(), 4);
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn models_with_a_missing_pi_program_is_an_error() {
+    let fx = Fixture::with(|c| c.pi_bin = "/nonexistent/pi".into()).await;
+    let (client, _rx) = fx.client().await;
+    let r = client.models(fx.ws().display().to_string()).await;
+    assert!(
+        matches!(&r, Err(ClientError::Remote { code, .. }) if code == "models_failed"),
+        "{r:?}"
+    );
+    client.shutdown().await;
+    fx.finish().await;
+}
+
 fn event_epochs(events: &[ClientEvent]) -> Vec<Option<String>> {
     events
         .iter()

@@ -81,6 +81,8 @@ pub(crate) struct State {
     pub boot_id: String,
     /// Serializes `write_layers`.
     pub layers_lock: Mutex<()>,
+    /// The model lists of the short model queries. A layer change drops it.
+    pub models: crate::models::ModelCache,
     /// Grows with each authenticated connection. An older connection closes itself.
     pub generation: watch::Sender<u64>,
     /// One lock for each session. A request of a session holds it while it runs.
@@ -146,6 +148,7 @@ impl Daemon {
                 terminals,
                 boot_id: new_boot_id(),
                 layers_lock: Mutex::new(()),
+                models: crate::models::ModelCache::default(),
                 generation,
                 session_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
             }),

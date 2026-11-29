@@ -35,7 +35,8 @@ use perry_protocol::runner::{
     RunnerToServer, ServerToRunner,
 };
 use perry_protocol::{
-    RUNNER_PROTOCOL_VERSION, RequestId, SessionId, SessionStatus, TerminalExitReason, TerminalId,
+    ModelInfo, RUNNER_PROTOCOL_VERSION, RequestId, SessionId, SessionStatus, TerminalExitReason,
+    TerminalId,
 };
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -801,6 +802,21 @@ impl RunnerClient {
         }
     }
 
+    /// List the models of pi in `cwd`, with the thinking levels of each model.
+    pub async fn models(&self, cwd: String) -> Result<Vec<ModelInfo>, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::Models { id, cwd },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::ModelsResult { models, .. } => Ok(models),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// Write layer files and build the agent dir again.
     pub async fn write_layers(&self, files: Vec<LayerFile>) -> Result<(), ClientError> {
         let r = self
@@ -1359,6 +1375,7 @@ impl Conn<'_> {
             | RunnerToServer::SessionStarted { id, .. }
             | RunnerToServer::RpcResult { id, .. }
             | RunnerToServer::GitResult { id, .. }
+            | RunnerToServer::ModelsResult { id, .. }
             | RunnerToServer::FsResult { id, .. } => {
                 // Rebuild the message for the waiting caller.
                 let msg = serde_json::from_str::<RunnerToServer>(text).expect("parsed above");

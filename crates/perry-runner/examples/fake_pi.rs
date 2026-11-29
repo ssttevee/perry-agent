@@ -10,7 +10,14 @@
 //! - `fail`: a short run that ends with the stop reason `error`.
 //! - anything else: a short run (7 events).
 //!
+//! Model commands: `get_available_models`, `set_model` and `get_available_thinking_levels`.
+//! The fake has three models: `fast/f1` (no reasoning), `deep/d1` (levels off, low, high) and
+//! `deep/d2` (levels off, low, medium, high, max). `set_model` for `deep/broken` fails.
+//!
 //! Environment:
+//!
+//! - `FAKE_PI_MODELS_FAIL=1`: `get_available_models` fails.
+//! - `FAKE_PI_MODELS_EXIT=1`: the process exits on `get_available_models`.
 //!
 //! - `FAKE_PI_LOG`: append one JSON line with the start arguments to this file.
 //! - `FAKE_PI_IGNORE_EOF=1`: keep running after stdin closes (only SIGTERM stops it).
@@ -50,7 +57,8 @@ fn main() {
     let model = arg("--model");
     let session_file = arg("--session")
         .unwrap_or_else(|| format!("{session_dir}/fake-{}.jsonl", std::process::id()));
-    if !std::path::Path::new(&session_file).exists() {
+    let no_session = args.iter().any(|a| a == "--no-session");
+    if !no_session && !std::path::Path::new(&session_file).exists() {
         std::fs::write(&session_file, "").unwrap();
     }
     let cwd = std::env::current_dir().unwrap().display().to_string();
@@ -59,6 +67,7 @@ fn main() {
             "args": args,
             "cwd": cwd,
             "mark": std::env::var("FAKE_PI_MARK").ok(),
+            "agentDir": std::env::var("PI_CODING_AGENT_DIR").ok(),
             "perry": {
                 "session": std::env::var("PERRY_SESSION_ID").ok(),
                 "url": std::env::var("PERRY_DELEGATE_URL").ok(),
@@ -94,6 +103,7 @@ fn main() {
         let _ = tx.send(Input::Eof);
     });
 
+    let mut current_model: Option<String> = None;
     let mut run: Option<Run> = None;
     let mut current = String::new();
     let mut ui_id = String::new();
@@ -148,6 +158,61 @@ fn main() {
                             "isStreaming": run.is_some(),
                         }),
                     ),
+                    "get_available_models" => {
+                        if std::env::var("FAKE_PI_MODELS_EXIT").is_ok() {
+                            std::process::exit(4);
+                        }
+                        if std::env::var("FAKE_PI_MODELS_FAIL").is_ok() {
+                            let mut r = json!({"type":"response","command":"get_available_models",
+                                "success":false,"error":"No API key for provider"});
+                            if let Some(id) = &id {
+                                r["id"] = id.clone();
+                            }
+                            emit(r);
+                            continue;
+                        }
+                        let model = |p: &str, i: &str, reasoning: bool| {
+                            json!({"id": i, "name": format!("Name {i}"), "api": "openai-completions",
+                                "provider": p, "reasoning": reasoning, "input": ["text"],
+                                "contextWindow": 1000, "maxTokens": 100})
+                        };
+                        reply(
+                            "get_available_models",
+                            true,
+                            json!({"models": [model("fast", "f1", false), model("deep", "d1", true),
+                                model("deep", "d2", true), model("deep", "broken", true)]}),
+                        );
+                    }
+                    "set_model" => {
+                        let key = format!(
+                            "{}/{}",
+                            cmd["provider"].as_str().unwrap_or_default(),
+                            cmd["modelId"].as_str().unwrap_or_default()
+                        );
+                        if key == "deep/broken" {
+                            let mut r = json!({"type":"response","command":"set_model",
+                                "success":false,"error":"No API key"});
+                            if let Some(id) = &id {
+                                r["id"] = id.clone();
+                            }
+                            emit(r);
+                        } else {
+                            current_model = Some(key);
+                            reply("set_model", true, json!({"id": cmd["modelId"]}));
+                        }
+                    }
+                    "get_available_thinking_levels" => {
+                        let levels = match current_model.as_deref() {
+                            Some("deep/d1") => json!(["off", "low", "high"]),
+                            Some("deep/d2") => json!(["off", "low", "medium", "high", "max"]),
+                            _ => json!(["off"]),
+                        };
+                        reply(
+                            "get_available_thinking_levels",
+                            true,
+                            json!({"levels": levels}),
+                        );
+                    }
                     "get_entries" => reply(
                         "get_entries",
                         true,
