@@ -4,7 +4,7 @@ use crate::model::dialog::{self, DialogKind, UiDialog};
 use crate::model::prompt;
 use crate::model::selection::{copy_text, selection_survives};
 use crate::model::snapshot::status_label;
-use crate::model::transcript::{MarkdownCache, Transcript, diff, format_duration};
+use crate::model::transcript::{MarkdownCache, Row, Transcript, diff, format_duration};
 use crate::theme::theme;
 use crate::views::modal::modal_with_footer;
 use crate::views::store_model::{ModelEvent, SessionHold, StoreModel};
@@ -69,6 +69,12 @@ pub struct SessionPane {
     /// Repaints once a second while the agent runs (the "Working for" timer).
     ticker: Option<Task<()>>,
     ui: Option<ActiveDialog>,
+    /// The prompts of the session with their senders (`GET /sessions/{s}/prompts`).
+    prompts: Vec<perry_protocol::rest::SessionPromptItem>,
+    /// The number of user messages for which the prompts were asked last. A change asks again.
+    prompts_asked_for: Option<usize>,
+    /// The sender name of the user rows, by row index. Only sure matches are here.
+    row_senders: std::collections::HashMap<usize, String>,
     /// A read-only pane shows the live transcript only: no header, no prompt box and no dialog.
     /// The delegate tab uses it.
     read_only: bool,
@@ -150,6 +156,9 @@ impl SessionPane {
             copied: None,
             ticker: None,
             ui: None,
+            prompts: Vec::new(),
+            prompts_asked_for: None,
+            row_senders: Default::default(),
             read_only,
             _subscriptions: subs,
             _hold: model.read(cx).hold_session(key),
@@ -275,8 +284,64 @@ impl SessionPane {
             });
         }
         self.transcript = new;
+        self.sync_senders(cx);
         self.sync_ticker(cx);
         cx.notify();
+    }
+
+    /// Match the prompts to the user rows. Ask the server for the prompts again when the number
+    /// of user messages changed (the first load, or a new prompt).
+    fn sync_senders(&mut self, cx: &mut Context<Self>) {
+        let users: Vec<usize> = self
+            .transcript
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r, Row::User { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        let texts: Vec<&str> = users
+            .iter()
+            .filter_map(|i| match &self.transcript.rows[*i] {
+                Row::User { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let matched = crate::model::senders::match_senders(&texts, &self.prompts);
+        self.row_senders = users
+            .iter()
+            .zip(matched)
+            .filter_map(|(row, m)| {
+                let name = self.prompts.get(m?)?.display_name.clone()?;
+                Some((*row, name))
+            })
+            .collect();
+        if self.prompts_asked_for == Some(users.len()) || users.is_empty() {
+            return;
+        }
+        self.prompts_asked_for = Some(users.len());
+        let store = self.model.read(cx).store.clone();
+        let key = self.key;
+        cx.spawn(
+            async move |this, cx| match store.session_prompts(key.server, key.id).await {
+                Ok(prompts) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.prompts = prompts;
+                        this.sync_senders(cx);
+                        cx.notify();
+                    });
+                }
+                Err(e) => tracing::debug!("cannot read the prompts of the session: {e}"),
+            },
+        )
+        .detach();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_row_senders(&self) -> Vec<(usize, String)> {
+        let mut v: Vec<_> = self.row_senders.clone().into_iter().collect();
+        v.sort();
+        v
     }
 
     fn sync_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {

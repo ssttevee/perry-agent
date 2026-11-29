@@ -30,6 +30,10 @@ impl perry_ui::Host for DesktopHost {
         Rc::new(crate::settings::CacheSettings(self.cache.clone()))
     }
 
+    fn utc_offset_minutes(&self) -> i32 {
+        chrono::Local::now().offset().local_minus_utc() / 60
+    }
+
     fn open_url(&self, url: &str) {
         if let Err(e) = SystemBrowser.open(url) {
             tracing::warn!("cannot open the browser: {e}");

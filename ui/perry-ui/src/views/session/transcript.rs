@@ -5,6 +5,7 @@
 //! blocks with a header.
 
 use super::{PaneEvent, SessionPane};
+use crate::host::utc_offset_minutes;
 use crate::model::markdown::{self, SpanStyle};
 use crate::model::transcript::{
     DelegateLink, DelegateState, DiffKind, DiffLine, Row, ToolRow, ToolState, WorkItem, WorkKind,
@@ -260,7 +261,7 @@ impl SessionPane {
             .invisible()
             .group_hover(group.clone(), |d| d.visible())
             .children(label.map(|l| l.to_owned()))
-            .children(time.map(|ms| format!("{} UTC", clock_label(ms))))
+            .children(time.map(|ms| clock_label(ms, utc_offset_minutes(cx))))
             .child(copy)
             .into_any_element()
     }
@@ -296,9 +297,10 @@ impl SessionPane {
                 let key = format!("msg:{ix}");
                 let open = self.expanded.contains(&key);
                 let clipped = long && !open;
+                let sender = self.row_senders.get(&ix).cloned();
                 let hover = self.hover_row(
                     &group,
-                    Some("You"),
+                    sender.as_deref(),
                     time,
                     format!("copy-user-{ix}"),
                     text.clone(),

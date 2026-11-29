@@ -800,10 +800,12 @@ pub fn format_duration(ms: f64) -> String {
     }
 }
 
-/// The time of day (UTC) of a message time, for example "14:05".
-pub fn clock_label(ms: f64) -> String {
-    let secs = (ms / 1000.0) as u64;
-    format!("{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60)
+/// The time of day of a message time in the zone of `utc_offset_minutes` (east is positive), for
+/// example "14:05".
+pub fn clock_label(ms: f64, utc_offset_minutes: i32) -> String {
+    let minutes = (ms / 60_000.0).floor() as i64 + i64::from(utc_offset_minutes);
+    let of_day = minutes.rem_euclid(24 * 60);
+    format!("{:02}:{:02}", of_day / 60, of_day % 60)
 }
 
 /// Read the lines of the `details.diff` text of an `edit` result. Pi writes a leading `+`, `-`
@@ -1097,7 +1099,13 @@ mod tests {
         assert_eq!(format_duration(130_000.0), "2m 10s");
         assert_eq!(format_duration(3_900_000.0), "1h 5m");
         assert_eq!(format_duration(-5.0), "0s");
-        assert_eq!(clock_label(14.0 * 3_600_000.0 + 5.0 * 60_000.0), "14:05");
+        let t = 14.0 * 3_600_000.0 + 5.0 * 60_000.0;
+        assert_eq!(clock_label(t, 0), "14:05");
+        // Local time: UTC+2 and UTC-5, with a day change on both sides.
+        assert_eq!(clock_label(t, 120), "16:05");
+        assert_eq!(clock_label(t, -300), "09:05");
+        assert_eq!(clock_label(23.0 * 3_600_000.0, 120), "01:00");
+        assert_eq!(clock_label(60_000.0, -120), "22:01");
     }
 
     #[test]

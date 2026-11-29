@@ -4005,6 +4005,7 @@ name = "perry-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "directories",
  "futures",
  "gpui",
@@ -4085,6 +4086,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "gpui_web",
+ "js-sys",
  "perry-client-core",
  "perry-terminal",
  "perry-ui",

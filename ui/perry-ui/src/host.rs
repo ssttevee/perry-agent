@@ -41,6 +41,12 @@ pub trait Host: 'static {
         }
     }
 
+    /// The offset of the local time zone from UTC in minutes (east is positive). The transcript
+    /// shows message times in local time. The default is UTC.
+    fn utc_offset_minutes(&self) -> i32 {
+        0
+    }
+
     /// The storage for the local settings (see `model::local_settings`). The app asks once, in
     /// `views::install`. The desktop keeps them in the client cache and the web app in
     /// `localStorage`. The default keeps them in memory only.
@@ -67,6 +73,12 @@ pub fn system_now_ms() -> f64 {
 pub fn now_ms(cx: &App) -> f64 {
     cx.try_global::<HostGlobal>()
         .map_or_else(system_now_ms, |h| h.0.now_ms() as f64)
+}
+
+/// The offset of the local time zone from UTC in minutes (see `Host::utc_offset_minutes`).
+pub fn utc_offset_minutes(cx: &App) -> i32 {
+    cx.try_global::<HostGlobal>()
+        .map_or(0, |h| h.0.utc_offset_minutes())
 }
 
 /// A new UUID-shaped id for an idempotent call. It has the clock of the host, a counter and

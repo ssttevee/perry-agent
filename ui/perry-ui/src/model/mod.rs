@@ -10,6 +10,7 @@ pub mod markdown;
 pub mod panel;
 pub mod prompt;
 pub mod selection;
+pub mod senders;
 pub mod settings;
 pub mod snapshot;
 pub mod transcript;

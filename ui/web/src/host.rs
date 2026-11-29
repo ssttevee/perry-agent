@@ -70,6 +70,11 @@ impl perry_ui::Host for WebHost {
         js_sys_now() as i64
     }
 
+    fn utc_offset_minutes(&self) -> i32 {
+        // `getTimezoneOffset` is UTC minus local time, so the sign is the other way.
+        -(js_sys::Date::new_0().get_timezone_offset() as i32)
+    }
+
     fn open_url(&self, url: &str) {
         if let Some(window) = web_sys::window() {
             let _ = window.open_with_url_and_target(url, "_blank");
