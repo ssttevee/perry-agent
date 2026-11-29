@@ -117,9 +117,7 @@ async fn cancel(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response 
 pub(crate) fn before_prompt(sh: &Shared, session: &str, request: &Value) -> Option<Response> {
     let delivered = {
         let mut st = sh.state.lock().unwrap();
-        let Some(parent) = st.sessions.iter_mut().find(|x| x["id"] == session) else {
-            return None;
-        };
+        let parent = st.sessions.iter_mut().find(|x| x["id"] == session)?;
         if parent["pending_merge"].is_null() {
             return None;
         }
