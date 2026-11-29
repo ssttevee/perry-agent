@@ -43,7 +43,11 @@ fn load_fonts(cx: &App) -> bool {
     let fonts = [
         Cow::Borrowed(include_bytes!("../../assets/fonts/IBMPlexSans-Regular.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../../assets/fonts/IBMPlexSans-SemiBold.ttf").as_slice()),
+        // The terminal needs all four faces (bold and italic are separate files).
         Cow::Borrowed(include_bytes!("../../assets/fonts/Lilex-Regular.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../../assets/fonts/Lilex-Bold.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../../assets/fonts/Lilex-Italic.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../../assets/fonts/Lilex-BoldItalic.ttf").as_slice()),
     ];
     match cx.text_system().add_fonts(fonts.into()) {
         Ok(()) => true,

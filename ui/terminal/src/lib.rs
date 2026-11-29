@@ -6,6 +6,7 @@
 //!
 //! libghostty-vt needs Zig 0.17 at build time (see `ui/README.md`).
 
+pub mod boxdraw;
 mod error;
 mod input;
 mod model;
@@ -18,6 +19,6 @@ pub use libghostty_vt::key::{Key, Mods};
 pub use model::*;
 pub use random::ensure as install_random_source;
 pub use view::{
-    Copy, DEFAULT_FONT, DEFAULT_FONT_BYTES, KEY_CONTEXT, Paste, TerminalEvent, TerminalView,
-    bind_keys,
+    Copy, DEFAULT_FONT, DEFAULT_FONT_BYTES, DEFAULT_FONT_FACES, KEY_CONTEXT, Paste, TerminalEvent,
+    TerminalView, bind_keys,
 };

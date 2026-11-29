@@ -4,6 +4,7 @@
 //! to the program, and tells the program about `Resize`. The host calls [`TerminalView::feed`]
 //! with the output of the program.
 
+use crate::boxdraw;
 use crate::{
     input,
     model::{CursorShape, Frame, KeyAction, Rgb, TerminalModel, UnderlineKind},
@@ -69,6 +70,16 @@ pub const DEFAULT_FONT: &str = "Lilex";
 /// when the app has not loaded it already.
 pub const DEFAULT_FONT_BYTES: &[u8] =
     include_bytes!("../../perry-ui/assets/fonts/Lilex-Regular.ttf");
+
+/// All four faces of the default font: regular, bold, italic and bold italic. Register them
+/// with `cx.text_system().add_fonts(...)`, or the view shows bold and italic text in the
+/// regular face.
+pub const DEFAULT_FONT_FACES: [&[u8]; 4] = [
+    DEFAULT_FONT_BYTES,
+    include_bytes!("../../perry-ui/assets/fonts/Lilex-Bold.ttf"),
+    include_bytes!("../../perry-ui/assets/fonts/Lilex-Italic.ttf"),
+    include_bytes!("../../perry-ui/assets/fonts/Lilex-BoldItalic.ttf"),
+];
 
 /// An event of the view.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -478,6 +489,10 @@ struct Painted {
     line_height: Pixels,
     backgrounds: Vec<PaintQuad>,
     selections: Vec<PaintQuad>,
+    /// Box-drawing and block characters as rectangles that fill their cells.
+    shapes: Vec<PaintQuad>,
+    /// Diagonal box-drawing strokes: from, to, thickness, color.
+    strokes: Vec<(Point<Pixels>, Point<Pixels>, f32, Hsla)>,
     texts: Vec<(Point<Pixels>, gpui::ShapedLine)>,
     cursor: Option<PaintQuad>,
     cursor_hollow: Option<PaintQuad>,
@@ -592,6 +607,17 @@ impl gpui::Element for TerminalElement {
             for q in painted.selections.drain(..) {
                 window.paint_quad(q);
             }
+            for q in painted.shapes.drain(..) {
+                window.paint_quad(q);
+            }
+            for (from, to, thickness, color) in painted.strokes.drain(..) {
+                let mut path = gpui::PathBuilder::stroke(px(thickness));
+                path.move_to(from);
+                path.line_to(to);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
             for (origin, line) in painted.texts.drain(..) {
                 let _ = line.paint(
                     origin,
@@ -620,9 +646,69 @@ impl Painted {
             line_height,
             backgrounds: Vec::new(),
             selections: Vec::new(),
+            shapes: Vec::new(),
+            strokes: Vec::new(),
             texts: Vec::new(),
             cursor: None,
             cursor_hollow: None,
+        }
+    }
+}
+
+/// Add the shapes of a box-drawing or block character at a cell. The edges of the cell are
+/// rounded to whole pixels in a way that gives the same value for the right edge of a cell and
+/// the left edge of the next cell. So the shapes of two cells touch.
+#[allow(clippy::too_many_arguments)]
+fn paint_box_char(
+    out: &mut Painted,
+    ch: char,
+    color: Hsla,
+    bounds: Bounds<Pixels>,
+    cell: Size<Pixels>,
+    font_size: Pixels,
+    col: usize,
+    row: usize,
+) {
+    let edge_x = |c: usize| (bounds.origin.x + cell.width * c as f32).round();
+    let edge_y = |r: usize| (bounds.origin.y + cell.height * r as f32).round();
+    let (left, right) = (edge_x(col), edge_x(col + 1));
+    let (top, bottom) = (edge_y(row), edge_y(row + 1));
+    let (w, h) = (f32::from(right - left), f32::from(bottom - top));
+    let light = boxdraw::light_thickness(f32::from(font_size));
+    let Some(pieces) = boxdraw::pieces(ch, w, h, light) else {
+        return;
+    };
+    for piece in pieces {
+        match piece {
+            boxdraw::Piece::Rect {
+                x0,
+                y0,
+                x1,
+                y1,
+                alpha,
+            } => {
+                let mut c = color;
+                c.a *= alpha;
+                out.shapes.push(fill(
+                    Bounds::new(
+                        point(left + px(x0), top + px(y0)),
+                        size(px(x1 - x0), px(y1 - y0)),
+                    ),
+                    c,
+                ));
+            }
+            boxdraw::Piece::Line {
+                x0,
+                y0,
+                x1,
+                y1,
+                thickness,
+            } => out.strokes.push((
+                point(left + px(x0), top + px(y0)),
+                point(left + px(x1), top + px(y1)),
+                thickness,
+                color,
+            )),
         }
     }
 }
@@ -700,6 +786,21 @@ fn build_painted(
         while col < cells.len() {
             let c = &cells[col];
             if c.width == 0 || c.text.is_empty() {
+                col += 1;
+                continue;
+            }
+            // Box-drawing and block characters are drawn as shapes that fill the cell, so
+            // that they join between rows and columns. The font cannot do this.
+            let mut chars = c.text.chars();
+            if let (Some(ch), None, 1) = (chars.next(), chars.next(), c.width)
+                && boxdraw::is_box_char(ch)
+            {
+                let fg = if c.faint {
+                    mix(c.fg, frame.bg, 0.5)
+                } else {
+                    c.fg
+                };
+                paint_box_char(&mut out, ch, hsla(fg), bounds, cell, font_size, col, row);
                 col += 1;
                 continue;
             }
