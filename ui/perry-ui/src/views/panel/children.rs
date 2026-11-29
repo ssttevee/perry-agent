@@ -45,7 +45,12 @@ pub(super) fn render(
     let t = theme(cx).clone();
     let now = crate::host::now_ms(cx) as i64;
     let rows = child_rows(&app.model.read(cx).snapshot, session, now);
+    let error = app.panel_ui.children_error.clone();
     if rows.is_empty() {
+        let text = match &error {
+            Some(e) => format!("Cannot load the children: {e}"),
+            None => "No delegates or side chats yet.".to_owned(),
+        };
         return div()
             .debug_selector(|| "children-empty".to_owned())
             .size_full()
@@ -56,7 +61,7 @@ pub(super) fn render(
             .text_center()
             .text_size(px(12.))
             .text_color(t.muted)
-            .child("No delegates or side chats yet.")
+            .child(text)
             .into_any_element();
     }
     let mut list = div()
@@ -68,6 +73,20 @@ pub(super) fn render(
         .flex()
         .flex_col()
         .gap_1();
+    if let Some(e) = error {
+        list = list.child(
+            div()
+                .debug_selector(|| "children-error".to_owned())
+                .flex_none()
+                .px_2()
+                .py_1()
+                .text_size(px(11.))
+                .text_color(t.error)
+                .child(format!(
+                    "The list can be old. Cannot load the children: {e}"
+                )),
+        );
+    }
     for (i, row) in rows.into_iter().enumerate() {
         list = list.child(render_row(i, row, cx));
     }

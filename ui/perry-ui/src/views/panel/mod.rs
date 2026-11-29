@@ -50,7 +50,7 @@ const TAB_BAR_HEIGHT: f32 = 40.;
 const TAB_HEIGHT: f32 = 24.;
 /// The widest tab.
 const TAB_MAX_WIDTH: f32 = 144.;
-/// The most children that the "+" menu lists.
+/// The most children that the "+" menu lists (the running ones first).
 const MENU_CHILDREN: usize = 5;
 /// The width of the drag handle on the left edge.
 const HANDLE_WIDTH: f32 = 4.;
@@ -79,6 +79,8 @@ pub(crate) struct PanelUi {
     pub(crate) chats: delegate::DelegatePanes,
     /// A "Side chat" call runs.
     pub(crate) side_chat_pending: bool,
+    /// The last children call failed (the text of the error). The children tab shows it.
+    pub(crate) children_error: Option<String>,
 }
 
 impl PanelUi {
@@ -92,6 +94,7 @@ impl PanelUi {
             delegates: delegate::DelegatePanes::default(),
             chats: delegate::DelegatePanes::default(),
             side_chat_pending: false,
+            children_error: None,
         }
     }
 
@@ -243,10 +246,15 @@ impl PerryApp {
     /// Ask the server for the children of a session. The list can miss a child that started
     /// while the client was offline. The store puts the answer into the snapshot.
     fn refresh_children(&mut self, session: SessionKey, cx: &mut Context<Self>) {
+        self.panel_ui.children_error = None;
         let store = self.store(cx);
-        cx.spawn(async move |_, _| {
-            // An error is not shown: the menu keeps the children that the client knows.
-            let _ = store.load_children(session, false).await;
+        cx.spawn(async move |this, cx| {
+            let result = store.load_children(session, false).await;
+            let _ = this.update(cx, |this, cx| {
+                // The menu keeps the children that the client knows. The tab shows the error.
+                this.panel_ui.children_error = result.err().map(|e| e.to_string());
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -519,6 +527,17 @@ impl PerryApp {
             .children_of(key)
             .into_iter()
             .filter(|c| c.archived_at.is_none())
+            .collect::<Vec<_>>();
+        // The running children come first, so finished ones do not push them out of the list.
+        let mut children = children;
+        children.sort_by_key(|c| {
+            !matches!(
+                c.status,
+                perry_protocol::SessionStatus::Running | perry_protocol::SessionStatus::WaitingUi
+            )
+        });
+        let children: Vec<_> = children
+            .into_iter()
             .take(MENU_CHILDREN)
             .map(|c| {
                 let kind = match c.trigger {
