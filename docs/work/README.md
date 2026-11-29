@@ -87,7 +87,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 
 | Item | Title | Wave | Depends on | Status |
 |---|---|---|---|---|
-| [WI-055](WI-055-mobile-web.md) | Mobile web: scale fix and phone layout | 15 | — | review |
+| [WI-055](WI-055-mobile-web.md) | Mobile web: scale fix and phone layout | 15 | — | done |
 | [WI-056](WI-056-settings-nav-workspaces.md) | Settings navigation and workspaces | 15 | — | todo |
 | [WI-057](WI-057-pi-settings-backend.md) | Pi settings backend | 15 | — | todo |
 | [WI-060](WI-060-pi-parity-backend.md) | Pi parity backend | 15 | — | todo |

@@ -1,6 +1,6 @@
 # WI-055: Mobile web: scale fix and phone layout
 
-- Status: review
+- Status: done
 - Wave: 15
 - Depends on: —
 - Path: `ui/vendor/gpui_web` (new), `ui/Cargo.toml`, `ui/web`, `ui/perry-ui`
@@ -66,9 +66,15 @@ Not done:
 - No check of the drawer close, a session card tap, a real on-screen keyboard or iOS Safari.
 - No upstream patch to Zed.
 
+### Orchestrator check (2026-11-29)
+
+- Deployed to the local stack. `node ui/web/scripts/check-mobile-scale.mjs` in the signed-in Chrome: touch and mouse taps PASS at DPR 1, 2 and 3. At DPR 3 the screenshots show the correct layout, and the tap opens the drawer.
+- At DPR 2 and 3 the script did not find the button in the screenshot ("button not found") and used its fixed fallback point, which was correct.
+- The real-phone check waits for WI-067 (LAN mode).
+
 ## Follow-ups
 
-- Run `node ui/web/scripts/check-mobile-scale.mjs` against the new deploy at DPR 1, 2 and 3 (acceptance check).
+- The script's button search does not work at DPR 2 and 3 (it must scale the screenshot search by the DPR).
 - Add a visible close button to the drawer (research note, item 5).
 - Send the `gpui_web` scale fix upstream to Zed.
 - Check the top bar at 390 px with long titles in a real browser.
