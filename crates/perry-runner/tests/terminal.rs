@@ -378,3 +378,29 @@ async fn a_shell_that_ignores_sighup_is_killed() {
     assert_eq!(reason, TerminalExitReason::Timeout);
     assert_eq!(code, None, "the shell died from a signal");
 }
+
+/// Regression (WI-054): a non-ASCII character that the user types must reach the shell as one
+/// character. A shell in a non-UTF-8 locale (bash 3.2 of macOS, or bash in a container without
+/// `LANG`) reads its bytes as meta keys and garbles the line.
+#[tokio::test]
+async fn a_non_ascii_character_reaches_the_shell_whole() {
+    let Some(bash) = ["/bin/bash", "/usr/bin/bash"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).exists())
+    else {
+        return;
+    };
+    let mut cfg = config();
+    cfg.shell = Shell {
+        program: bash.to_owned(),
+        args: vec!["--norc".to_owned(), "--noprofile".to_owned()],
+    };
+    let terminals = Terminals::new(cfg);
+    let id = open(&terminals, 80, 24).unwrap();
+    let mut s = watch(&terminals, id);
+    // The text of a user: ASCII, box-drawing, Japanese, an emoji, in one line and in pieces.
+    terminals.input(id, "echo x│y".as_bytes()).unwrap();
+    terminals.input(id, "日本".as_bytes()).unwrap();
+    terminals.input(id, "😀\n".as_bytes()).unwrap();
+    s.until(|t| t.contains("\r\nx│y日本😀\r\n")).await;
+}

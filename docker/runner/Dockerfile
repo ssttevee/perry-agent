@@ -23,7 +23,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # ---- Runtime stage ----
 FROM node:${NODE_VERSION}-bookworm AS runtime
 ARG PI_VERSION=1.7.0
-ENV DEBIAN_FRONTEND=noninteractive
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8
 
 # Tools for agents, plus tini as the init process.
 RUN apt-get update && apt-get install -y --no-install-recommends \
