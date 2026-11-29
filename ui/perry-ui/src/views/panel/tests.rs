@@ -1,0 +1,466 @@
+//! Headless tests of the Files tab and the file tabs. They run the real views on the GPUI test
+//! platform with the real client store against the fixture server on 127.0.0.1. The fixture has
+//! a small tree, one changed file (`src/main.rs`), a file over 1 MiB and a binary file.
+
+use super::files::FilesPanel;
+use crate::host::{Host, HostGlobal};
+use crate::model::file_diff::LineKind;
+use crate::model::files::{FileBody, FileMode, ListMode, TreeRow};
+use crate::model::panel::PanelTab;
+use crate::model::selection::{Pos, Selection};
+use crate::theme::Theme;
+use crate::views::shell::PerryApp;
+use crate::views::store_model::StoreModel;
+use futures::future::LocalBoxFuture;
+use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext};
+use perry_client_core::{
+    ClientStore, MemoryCache, MemoryCredentials, Options, ServerId, SessionKey,
+};
+use perry_fixture::{FixtureServer, TOKEN};
+use perry_protocol::PromptBehavior;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+struct NoHost;
+
+impl Host for NoHost {
+    fn sign_in(
+        &self,
+        _: ClientStore,
+        _: ServerId,
+    ) -> LocalBoxFuture<'static, perry_client_core::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn open_url(&self, _: &str) {}
+}
+
+struct Env {
+    fixture: FixtureServer,
+    store: ClientStore,
+    key: SessionKey,
+    app: Entity<PerryApp>,
+}
+
+/// A tokio runtime that lives to the end of the process. The thread of the test keeps it entered,
+/// because the harness still polls pending requests after the test body ends.
+fn runtime() -> &'static tokio::runtime::Runtime {
+    let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap(),
+    ));
+    std::mem::forget(rt.enter());
+    rt
+}
+
+/// Draw, and give the real network a moment. The loop ends when `cond` is true.
+fn wait_for(
+    cx: &mut VisualTestContext,
+    what: &str,
+    mut cond: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    for _ in 0..600 {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        if cond(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timeout: {what}");
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+}
+
+/// Start a fixture, connect a store, open the first session and open the Files tab in a wide
+/// window.
+fn start<'a>(
+    rt: &tokio::runtime::Runtime,
+    cx: &'a mut TestAppContext,
+) -> (Env, &'a mut VisualTestContext) {
+    // The store talks to the fixture on real sockets, so tasks wake up from other threads.
+    cx.executor().allow_parking();
+    let fixture = rt.block_on(FixtureServer::start("T", 0));
+    let store = ClientStore::new(
+        Arc::new(MemoryCache::new()),
+        Arc::new(MemoryCredentials::new()),
+        Options::default(),
+    )
+    .unwrap();
+    let server = rt
+        .block_on(store.add_server("T", &fixture.url(), Some(TOKEN)))
+        .unwrap();
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        cx.set_global(HostGlobal(Rc::new(NoHost)));
+        crate::views::bind_keys(cx);
+    });
+    let s = store.clone();
+    let (app, cx) = cx.add_window_view(move |window, cx| {
+        let model = cx.new(|cx| StoreModel::new(s, cx));
+        PerryApp::new(model, window, cx)
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+    let st = store.clone();
+    wait_for(cx, "the sessions", move |_| {
+        !st.server_sessions(server).is_empty()
+    });
+    let key = SessionKey::new(server, store.server_sessions(server)[0].id);
+    app.update_in(cx, |app, window, cx| {
+        app.open_session(key, window, cx);
+        app.set_panel_open(true, cx);
+        app.panel_open_tab_for_test(PanelTab::Files, cx);
+    });
+    draw(cx);
+    (
+        Env {
+            fixture,
+            store,
+            key,
+            app,
+        },
+        cx,
+    )
+}
+
+fn files(env: &Env, cx: &mut VisualTestContext) -> Entity<FilesPanel> {
+    env.app
+        .read_with(cx, |app, _| app.panel_ui.files.clone())
+        .expect("the Files state")
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("no element {selector}"));
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    draw(cx);
+}
+
+fn active_tab(env: &Env, cx: &mut VisualTestContext) -> Option<PanelTab> {
+    env.app.read_with(cx, |app, _| {
+        app.panel().session(env.key).and_then(|s| s.active.clone())
+    })
+}
+
+fn diff_kinds(f: &FilesPanel, env: &Env, path: &str) -> Vec<LineKind> {
+    f.sessions[&env.key].tabs[path]
+        .diff
+        .value
+        .as_ref()
+        .map(|d| d.lines.iter().map(|l| l.kind).collect())
+        .unwrap_or_default()
+}
+
+fn body(f: &FilesPanel, env: &Env, path: &str) -> Option<FileBody> {
+    f.sessions[&env.key].tabs[path].content.value.clone()
+}
+
+#[gpui::test]
+async fn the_changes_list_opens_a_diff_and_toggles_to_the_file(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    wait_for(cx, "the change row", |cx| {
+        cx.debug_bounds("change-0").is_some()
+    });
+    assert!(cx.debug_bounds("files-mode-changes").is_some());
+    let f = files(&env, cx);
+    f.read_with(cx, |f, _| {
+        let changes = f.sessions[&env.key].changes.value.as_ref().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, "src/main.rs");
+        assert_eq!(
+            (changes[0].additions, changes[0].deletions),
+            (Some(2), Some(1))
+        );
+    });
+
+    // A click on the row opens the diff in a `file:` tab.
+    click(cx, "change-0");
+    assert_eq!(
+        active_tab(&env, cx),
+        Some(PanelTab::File("src/main.rs".to_owned()))
+    );
+    wait_for(cx, "the diff", |cx| {
+        f.read_with(cx, |f, _| !diff_kinds(f, &env, "src/main.rs").is_empty())
+    });
+    f.read_with(cx, |f, _| {
+        use LineKind::*;
+        assert_eq!(
+            diff_kinds(f, &env, "src/main.rs"),
+            [
+                Header, Header, Header, Header, Hunk, Context, Delete, Add, Add, Context
+            ]
+        );
+    });
+    // The file is changed, so the toggle shows. The diff rows are drawn.
+    assert!(cx.debug_bounds("file-mode-diff").is_some());
+    assert!(cx.debug_bounds("file-tab").is_some());
+    assert!(cx.debug_bounds("line-9").is_some(), "the last diff row");
+    assert!(cx.debug_bounds("line-10").is_none());
+
+    // Toggle to the file: the content loads and shows the text with line numbers.
+    click(cx, "file-mode-file");
+    wait_for(cx, "the content", |cx| {
+        f.read_with(cx, |f, _| body(f, &env, "src/main.rs").is_some())
+    });
+    f.read_with(cx, |f, _| {
+        let Some(FileBody::Text(lines)) = body(f, &env, "src/main.rs") else {
+            panic!("a text body");
+        };
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0], "fn main() {");
+        assert_eq!(
+            f.sessions[&env.key].tabs["src/main.rs"].mode,
+            FileMode::File
+        );
+    });
+    // And back.
+    click(cx, "file-mode-diff");
+    f.read_with(cx, |f, _| {
+        assert_eq!(
+            f.sessions[&env.key].tabs["src/main.rs"].mode,
+            FileMode::Diff
+        );
+    });
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_tree_loads_folders_when_they_open_and_the_filter_narrows_it(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    wait_for(cx, "the change row", |cx| {
+        cx.debug_bounds("change-0").is_some()
+    });
+    click(cx, "files-mode-all");
+    let f = files(&env, cx);
+    assert_eq!(
+        f.read_with(cx, |f, _| f.sessions[&env.key].mode),
+        ListMode::AllFiles
+    );
+    wait_for(cx, "the root", |cx| cx.debug_bounds("tree-0").is_some());
+    let names = |f: &FilesPanel| -> Vec<String> {
+        f.sessions[&env.key]
+            .tree
+            .rows()
+            .iter()
+            .filter_map(|r| match r {
+                TreeRow::Entry { path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    // Folders first, then the files. The root has six entries.
+    f.read_with(cx, |f, _| {
+        assert_eq!(
+            names(f),
+            [
+                "src",
+                "big.log",
+                "Cargo.toml",
+                "current",
+                "logo.png",
+                "README.md"
+            ]
+        );
+        assert!(!f.sessions[&env.key].tree.is_loaded("src"));
+    });
+
+    // Open `src`: the folder loads only now.
+    click(cx, "tree-0");
+    wait_for(cx, "the folder", |cx| {
+        f.read_with(cx, |f, _| f.sessions[&env.key].tree.is_loaded("src"))
+    });
+    f.read_with(cx, |f, _| {
+        assert_eq!(names(f)[..3], ["src", "src/lib.rs", "src/main.rs"]);
+    });
+
+    // The filter keeps the matches and the folder above them.
+    let filter = f.read_with(cx, |f, _| f.sessions[&env.key].filter_for_test());
+    filter.update_in(cx, |input, window, cx| input.set_text("main", window, cx));
+    draw(cx);
+    f.read_with(cx, |f, _| assert_eq!(names(f), ["src", "src/main.rs"]));
+    filter.update_in(cx, |input, window, cx| input.set_text("", window, cx));
+    draw(cx);
+
+    // A click on a file opens it in file mode.
+    click(cx, "tree-2");
+    assert_eq!(
+        active_tab(&env, cx),
+        Some(PanelTab::File("src/main.rs".to_owned()))
+    );
+    f.read_with(cx, |f, _| {
+        assert_eq!(
+            f.sessions[&env.key].tabs["src/main.rs"].mode,
+            FileMode::File
+        );
+    });
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_large_file_and_a_binary_file_show_their_states(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    let f = files(&env, cx);
+    for (path, expected) in [
+        ("big.log", FileBody::TooLarge(2_097_152)),
+        ("logo.png", FileBody::Binary),
+    ] {
+        f.update(cx, |f, cx| f.open_file(env.key, path, FileMode::File, cx));
+        wait_for(cx, path, |cx| {
+            f.read_with(cx, |f, _| body(f, &env, path).is_some())
+        });
+        assert_eq!(f.read_with(cx, |f, _| body(f, &env, path)), Some(expected));
+        assert_eq!(active_tab(&env, cx), Some(PanelTab::File(path.to_owned())));
+        // A file that is not changed has no toggle.
+        assert!(cx.debug_bounds("file-tab").is_some());
+        assert!(cx.debug_bounds("file-mode-diff").is_none());
+    }
+    // A missing file shows the error of the server.
+    f.update(cx, |f, cx| {
+        f.open_file(env.key, "gone.txt", FileMode::File, cx)
+    });
+    wait_for(cx, "the error", |cx| {
+        f.read_with(cx, |f, _| {
+            f.sessions[&env.key].tabs["gone.txt"]
+                .content
+                .error
+                .is_some()
+        })
+    });
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_selection_over_lines_copies_the_text(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    let f = files(&env, cx);
+    f.update(cx, |f, cx| {
+        f.open_file(env.key, "README.md", FileMode::File, cx)
+    });
+    wait_for(cx, "the content", |cx| {
+        f.read_with(cx, |f, _| body(f, &env, "README.md").is_some())
+    });
+    // Nothing selected: copy gives the whole file.
+    f.update(cx, |f, cx| f.copy_to_clipboard(env.key, "README.md", cx));
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()),
+        Some("# Fixture project\n\nA small tree.".to_owned())
+    );
+    // Select from line 0 offset 2 to line 2 offset 7.
+    let selection = f.read_with(cx, |f, _| {
+        f.sessions[&env.key].tabs["README.md"]
+            .file_selection
+            .clone()
+    });
+    selection.update(cx, |m, _| {
+        m.selection = Some(Selection {
+            anchor: Pos {
+                block: 0,
+                offset: 2,
+            },
+            head: Pos {
+                block: 2,
+                offset: 7,
+            },
+        });
+    });
+    f.update(cx, |f, cx| f.copy_to_clipboard(env.key, "README.md", cx));
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()),
+        Some("Fixture project\n\nA small".to_owned())
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_finished_bash_call_loads_the_changes_again(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    wait_for(cx, "the changes", |cx| {
+        cx.debug_bounds("change-0").is_some()
+    });
+    let f = files(&env, cx);
+    let before = f.read_with(cx, |f, _| f.sessions[&env.key].changes.generation());
+    assert_eq!(before, 1);
+    // The session pane opened the session, so live events reach the store. The fixture runs a
+    // fake `bash` call for a prompt with the word `tool`.
+    rt.block_on(
+        env.store
+            .send_prompt(env.key, "run a tool", PromptBehavior::Prompt, Vec::new()),
+    )
+    .unwrap();
+    wait_for(cx, "the second load", |cx| {
+        f.read_with(cx, |f, _| {
+            f.sessions[&env.key].changes.generation() > before
+        })
+    });
+    assert!(!env.fixture.prompts().is_empty());
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn each_mode_keeps_its_own_selection_and_a_closed_tab_drops_its_state(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    wait_for(cx, "the change row", |cx| {
+        cx.debug_bounds("change-0").is_some()
+    });
+    click(cx, "change-0");
+    let f = files(&env, cx);
+    f.update(cx, |f, cx| f.load_content(env.key, "src/main.rs", cx));
+    wait_for(cx, "both loaded", |cx| {
+        f.read_with(cx, |f, _| {
+            body(f, &env, "src/main.rs").is_some() && !diff_kinds(f, &env, "src/main.rs").is_empty()
+        })
+    });
+    let (diff_sel, file_sel) = f.read_with(cx, |f, _| {
+        let t = &f.sessions[&env.key].tabs["src/main.rs"];
+        (t.diff_selection.clone(), t.file_selection.clone())
+    });
+    let sel = |block, offset| Pos { block, offset };
+    diff_sel.update(cx, |m, _| {
+        m.selection = Some(Selection {
+            anchor: sel(5, 0),
+            head: sel(5, 3),
+        })
+    });
+    // The copy follows the mode in view. The diff mode copies the diff line (the fixture diff has no space prefix on context lines).
+    let copied = f.update(cx, |f, cx| f.copy_text_of(env.key, "src/main.rs", cx));
+    assert_eq!(copied.as_deref(), Some("fn "));
+    f.update(cx, |f, cx| {
+        f.set_file_mode(env.key, "src/main.rs", FileMode::File, cx)
+    });
+    // The file mode has no selection, so the copy gives the whole file.
+    let copied = f
+        .update(cx, |f, cx| f.copy_text_of(env.key, "src/main.rs", cx))
+        .unwrap();
+    assert!(copied.starts_with("fn main() {\n"));
+    file_sel.update(cx, |m, _| m.selection = None);
+    assert!(diff_sel.read_with(cx, |m, _| m.selection.is_some()));
+
+    // Closing the tab drops the state. A late answer does not make it again.
+    // (A draw would make the state again, because the tab is still the active one.)
+    f.update(cx, |f, cx| {
+        f.forget_file(env.key, "src/main.rs", cx);
+        assert!(!f.sessions[&env.key].tabs.contains_key("src/main.rs"));
+        assert!(f.existing_tab(env.key, "src/main.rs").is_none());
+    });
+    env.store.shutdown();
+}

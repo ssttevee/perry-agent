@@ -19,6 +19,8 @@ mod delegate;
 mod file;
 mod files;
 mod terminal;
+#[cfg(test)]
+mod tests;
 
 use crate::host::local_settings;
 use crate::model::panel::{
@@ -29,9 +31,10 @@ use crate::theme::theme;
 use crate::views::router::MainView;
 use crate::views::shell::PerryApp;
 use crate::widgets::icon;
+use files::{FilesEvent, FilesPanel};
 use gpui::{
-    AnyElement, App, Context, CursorStyle, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, SharedString, div, prelude::*, px,
+    AnyElement, App, AppContext as _, Context, CursorStyle, Entity, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, SharedString, div, prelude::*, px,
 };
 use perry_client_core::SessionKey;
 
@@ -59,6 +62,8 @@ pub(crate) struct PanelUi {
     drag: Option<Drag>,
     menu_open: bool,
     next_terminal: u32,
+    /// The state of the Files and File tabs (WI-038). It is made when a tab needs it.
+    files: Option<Entity<FilesPanel>>,
 }
 
 impl PanelUi {
@@ -68,6 +73,7 @@ impl PanelUi {
             drag: None,
             menu_open: false,
             next_terminal: 1,
+            files: None,
         }
     }
 }
@@ -88,10 +94,15 @@ fn placeholder(text: &str, cx: &mut Context<PerryApp>) -> AnyElement {
 }
 
 /// Render the content of one tab. This is the one place that maps a tab kind to its view.
-pub fn render_tab(tab: &PanelTab, cx: &mut Context<PerryApp>) -> AnyElement {
+pub(crate) fn render_tab(
+    tab: &PanelTab,
+    key: SessionKey,
+    files: &Entity<FilesPanel>,
+    cx: &mut Context<PerryApp>,
+) -> AnyElement {
     match tab {
-        PanelTab::Files => files::render(cx),
-        PanelTab::File(path) => file::render(path, cx),
+        PanelTab::Files => files.update(cx, |files, cx| files.render_files(key, cx)),
+        PanelTab::File(path) => files.update(cx, |files, cx| files.render_file(key, path, cx)),
         PanelTab::Delegate(session) => delegate::render(*session, cx),
         PanelTab::Terminal(id) => terminal::render(id, cx),
     }
@@ -104,6 +115,35 @@ fn delegates_of(_session: SessionKey, _cx: &App) -> Vec<SessionKey> {
 }
 
 impl PerryApp {
+    /// The state of the Files and File tabs. The first call makes it. A `file:` tab that the
+    /// Files tab asks for opens in the tab model of the session.
+    fn files_panel(&mut self, cx: &mut Context<Self>) -> Entity<FilesPanel> {
+        if let Some(files) = &self.panel_ui.files {
+            return files.clone();
+        }
+        let model = self.model.clone();
+        let files = cx.new(|cx| FilesPanel::new(model, cx));
+        cx.observe(&files, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&files, |this, _, event: &FilesEvent, cx| match event {
+            FilesEvent::OpenFile { key, path } => {
+                this.panel_mut()
+                    .open_tab(*key, PanelTab::File(path.clone()));
+                this.panel_ui.menu_open = false;
+                cx.notify();
+            }
+        })
+        .detach();
+        self.panel_ui.files = Some(files.clone());
+        files
+    }
+
+    /// Drop the Files state of a `file:` tab that the user closed.
+    fn forget_file_state(&mut self, key: SessionKey, tab: &PanelTab, cx: &mut Context<Self>) {
+        if let (PanelTab::File(path), Some(files)) = (tab, &self.panel_ui.files) {
+            files.update(cx, |files, cx| files.forget_file(key, path, cx));
+        }
+    }
+
     /// The session whose tabs the panel shows. The panel exists only for a session view.
     pub fn panel_session(&self, cx: &App) -> Option<SessionKey> {
         match self.main_view(cx) {
@@ -267,6 +307,7 @@ impl PerryApp {
                                         cx.stop_propagation();
                                         if let Some(key) = this.panel_session(cx) {
                                             this.panel_mut().close_tab(key, &close_tab);
+                                            this.forget_file_state(key, &close_tab, cx);
                                         }
                                         cx.notify();
                                     })),
@@ -398,7 +439,7 @@ impl PerryApp {
     /// The panel column for a window of this width, or `None` when the panel is hidden. The
     /// shell puts it next to the main column (docked) or over it (sheets).
     pub(super) fn render_panel(
-        &self,
+        &mut self,
         window_width: f32,
         layout: PanelLayout,
         cx: &mut Context<Self>,
@@ -411,12 +452,13 @@ impl PerryApp {
             PanelLayout::FullScreen => px(window_width),
         };
         let active = self.panel().session(key).and_then(|s| s.active.clone());
+        let files = self.files_panel(cx);
         let content = match &active {
             Some(tab) => div()
                 .id("panel-content")
                 .flex_1()
                 .min_h_0()
-                .child(render_tab(tab, cx)),
+                .child(render_tab(tab, key, &files, cx)),
             None => div()
                 .id("panel-content")
                 .flex_1()
