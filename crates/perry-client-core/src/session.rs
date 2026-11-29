@@ -397,6 +397,34 @@ impl SessionView {
         view
     }
 
+    /// Give the user messages that came from live events the entry ids of `fresh` (a view made
+    /// from the entries of the server). The n-th user message is matched with the n-th user
+    /// message of `fresh`, and only when their texts are the same. Returns true when an id was
+    /// set. The fork of a message needs the id (WI-064).
+    pub fn adopt_entry_ids(&mut self, fresh: &SessionView) -> bool {
+        let ids = fresh.messages.iter().filter_map(|m| match m {
+            Message::User { text, entry_id, .. } => Some((text, entry_id)),
+            _ => None,
+        });
+        let mut changed = false;
+        let mine = self.messages.iter_mut().filter_map(|m| match m {
+            Message::User { text, entry_id, .. } => Some((text, entry_id)),
+            _ => None,
+        });
+        for ((text, entry_id), (fresh_text, fresh_id)) in mine.zip(ids) {
+            if text != fresh_text {
+                // The histories differ from here (an entry that is not yet stored, or a branch
+                // jump). Do not guess.
+                break;
+            }
+            if entry_id.is_none() && fresh_id.is_some() {
+                *entry_id = fresh_id.clone();
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Build a view from the values that [`SessionView::to_cache_entries`] made.
     pub fn from_cache_entries(entries: &[Value]) -> Self {
         let messages = entries
@@ -764,6 +792,42 @@ mod tests {
         let view = SessionView::from_entries(&entries);
         let back = SessionView::from_cache_entries(&view.to_cache_entries());
         assert_eq!(back.messages, view.messages);
+    }
+
+    #[test]
+    fn live_user_messages_adopt_the_entry_ids_of_the_server() {
+        let live = |text: &str| Message::User {
+            text: text.into(),
+            timestamp: 1.0,
+            entry_id: None,
+        };
+        let entry = |id: &str, parent: Option<&str>, text: &str| {
+            json!({"type": "message", "id": id, "parentId": parent,
+                   "message": {"role": "user", "content": text, "timestamp": 1.0}})
+        };
+        let fresh =
+            SessionView::from_entries(&[entry("e1", None, "one"), entry("e2", Some("e1"), "two")]);
+        let mut view = SessionView {
+            messages: vec![live("one"), live("two"), live("three")],
+            ..Default::default()
+        };
+        assert!(view.adopt_entry_ids(&fresh));
+        let ids: Vec<Option<&str>> = view
+            .messages
+            .iter()
+            .map(|m| match m {
+                Message::User { entry_id, .. } => entry_id.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, [Some("e1"), Some("e2"), None]);
+        // A second call changes nothing. A text that differs stops the match.
+        assert!(!view.adopt_entry_ids(&fresh));
+        let mut other = SessionView {
+            messages: vec![live("zero"), live("two")],
+            ..Default::default()
+        };
+        assert!(!other.adopt_entry_ids(&fresh));
     }
 
     #[test]

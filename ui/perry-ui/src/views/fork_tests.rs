@@ -102,7 +102,9 @@ async fn fork_from_here_opens_a_new_session_with_an_empty_prompt(cx: &mut TestAp
     click(cx, "fork-here-0");
     wait_for(cx, "the new session", |cx| selected(&s, cx) != Some(s.key));
     let new = selected(&s, cx).unwrap();
-    assert_eq!(session_count(&s, cx), before + 1);
+    wait_for(cx, "the new session in the list", |cx| {
+        session_count(&s, cx) == before + 1
+    });
     let snapshot = s.app.read_with(cx, |app, cx| app.test_snapshot(cx));
     let session = snapshot.session(new).unwrap();
     assert_eq!(session.forked_from, Some(s.key.id));
@@ -185,8 +187,14 @@ async fn a_worktree_fork_tells_that_uncommitted_changes_stay_behind(cx: &mut Tes
         text.contains("Uncommitted changes do not come with it"),
         "{text}"
     );
+    let new_key = selected(&s, cx).unwrap();
+    wait_for(cx, "the new session in the list", |cx| {
+        s.app.read_with(cx, |app, cx| {
+            app.test_snapshot(cx).session(new_key).is_some()
+        })
+    });
     let snapshot = s.app.read_with(cx, |app, cx| app.test_snapshot(cx));
-    let new = snapshot.session(selected(&s, cx).unwrap()).unwrap();
+    let new = snapshot.session(new_key).unwrap();
     assert!(new.worktree.is_some());
     assert_ne!(
         new.worktree.as_ref().unwrap().id,
@@ -218,6 +226,23 @@ async fn the_actions_show_only_for_messages_with_an_entry_id_at_phone_width(
             _ => true,
         }));
         p.request_fork("e1".into(), false, cx)
+    });
+}
+
+#[gpui::test]
+async fn a_message_sent_in_this_session_gets_its_entry_id_after_the_turn(cx: &mut TestAppContext) {
+    let (s, cx) = start(cx, 1400.);
+    wait_for(cx, "the first rows", |cx| rows(&s, cx).len() == 2);
+    pane(&s, cx).update_in(cx, |p, window, cx| {
+        p.test_set_text("one more question", window, cx);
+        p.test_send(window, cx);
+    });
+    // The new message comes from a live event, so it has no id at first. When the turn ends,
+    // the pane reads the entries and the message gets its id.
+    wait_for(cx, "the id of the new message", |cx| {
+        rows(&s, cx).iter().any(|r| {
+            matches!(r, Row::User { text, entry_id: Some(_), .. } if text == "one more question")
+        })
     });
 }
 

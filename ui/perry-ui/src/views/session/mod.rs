@@ -99,6 +99,8 @@ pub struct SessionPane {
     /// The number of user messages for which the prompts were last answered. A change asks
     /// again. A failed request leaves it as it was, so the next refresh tries again.
     prompts_asked_for: Option<usize>,
+    /// The number of user messages for which the pane asked for entry ids (WI-064).
+    ids_asked_for: Option<usize>,
     /// The number of the newest request. An answer of an older request is dropped.
     prompts_request: u64,
     /// The user message count of the request that runs now, if any.
@@ -228,6 +230,7 @@ impl SessionPane {
             parity: Default::default(),
             prompts: Vec::new(),
             prompts_asked_for: None,
+            ids_asked_for: None,
             prompts_request: 0,
             prompts_inflight: None,
             row_senders: Default::default(),
@@ -406,6 +409,7 @@ impl SessionPane {
         }
         self.transcript = new;
         self.sync_senders(cx);
+        self.sync_entry_ids(cx);
         self.sync_ticker(cx);
         self.sync_parity(cx);
         cx.notify();

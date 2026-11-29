@@ -3,6 +3,7 @@
 //! new session and, for "Edit and resend", puts the text in its prompt box.
 
 use super::{PaneEvent, SessionPane};
+use crate::model::transcript::Row;
 use crate::theme::theme;
 use gpui::{AnyElement, App, Context, IntoElement, SharedString, div, prelude::*, px};
 
@@ -62,6 +63,38 @@ impl SessionPane {
             .child(button("fork-here", FORK_LABEL, false, cx))
             .child(button("fork-edit", EDIT_LABEL, true, cx))
             .into_any_element()
+    }
+
+    /// A user message that came from a live event has no pi entry id, so it cannot be forked.
+    /// When the agent is idle, read the entries once for each number of user messages and give
+    /// the ids to those messages.
+    pub(super) fn sync_entry_ids(&mut self, cx: &mut Context<Self>) {
+        if !self.can_fork(cx) || self.view(cx).is_none_or(|v| v.running) {
+            return;
+        }
+        let users = self
+            .transcript
+            .rows
+            .iter()
+            .filter(|r| matches!(r, Row::User { .. }))
+            .count();
+        let missing = self
+            .transcript
+            .rows
+            .iter()
+            .any(|r| matches!(r, Row::User { entry_id: None, .. }));
+        if !missing || self.ids_asked_for == Some(users) {
+            return;
+        }
+        self.ids_asked_for = Some(users);
+        let store = self.model.read(cx).store.clone();
+        let key = self.key;
+        cx.spawn(async move |_, _| {
+            if let Err(e) = store.refresh_entry_ids(key).await {
+                tracing::debug!("cannot read the entry ids of the session: {e}");
+            }
+        })
+        .detach();
     }
 
     /// Ask the shell to fork this session at the user message with `entry_id`.

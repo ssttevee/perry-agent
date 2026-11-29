@@ -91,7 +91,7 @@ pub(super) async fn fork(
     }
     let result = run_fork(state, &key, &parent, &entry_id).await;
     if result.is_err() {
-        discard(state, session_id, &key).await;
+        discard(state, session_id, &key, &parent).await;
     }
     result
 }
@@ -151,12 +151,27 @@ fn text_of(response: &Value) -> Result<String, OpError> {
         .to_owned())
 }
 
-/// Stop the process of a failed fork and forget the session.
-async fn discard(state: &State, session_id: SessionId, key: &str) {
+/// Stop the process of a failed fork and forget the session. When pi made a new file before the
+/// failure, remove it: nobody knows its name.
+async fn discard(state: &State, session_id: SessionId, key: &str, parent: &Path) {
+    let made = state
+        .supervisor
+        .status(key)
+        .await
+        .ok()
+        .and_then(|s| s.session_file)
+        .filter(|file| file != parent);
     if let Err(e) = state.supervisor.remove_session(key).await {
         tracing::warn!(session = %key, %e, "cannot remove a failed fork session");
     }
     state.delegates.forget_session(session_id);
+    if let Some(file) = made
+        && super::conn::inside_session_dir(&state.config.session_dir(), &file).await
+        && let Err(e) = tokio::fs::remove_file(&file).await
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(session = %key, %e, "cannot remove the file of a failed fork");
+    }
 }
 
 #[cfg(test)]
