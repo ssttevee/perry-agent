@@ -349,7 +349,19 @@ impl<B: AgentBackend> SessionSupervisor<B> {
     }
 
     async fn start_live(&self, entry: &Arc<Entry<B>>, slot: &mut Option<Live<B>>) -> Result<()> {
-        let config = entry.config.lock().expect("config lock").clone();
+        let mut config = entry.config.lock().expect("config lock").clone();
+        // The hook makes the arguments that depend on the layers (the extension flags). A
+        // failure starts pi with no such arguments and shows a warning in the session.
+        let mut hook_warning = None;
+        if let Some(hook) = config.args_hook.clone() {
+            match (hook.0)(config.cwd.clone()).await {
+                Ok(args) => config.extra_args = args,
+                Err(text) => {
+                    config.extra_args.clear();
+                    hook_warning = Some(text);
+                }
+            }
+        }
         let (session, mut events) = self.inner.backend.start(&config).await?;
         let session = Arc::new(session);
         let exited = Arc::new(AtomicBool::new(false));
@@ -363,6 +375,17 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             shared.process_gen += 1;
             // A new process has an empty queue.
             shared.queue = None;
+            if let Some(text) = hook_warning {
+                // A `notify` request is not a dialog: clients show it as a toast.
+                let id = format!("perry-args-warning-{}", shared.process_gen);
+                shared.publish(json!({
+                    "type": "extension_ui_request",
+                    "id": id,
+                    "method": "notify",
+                    "message": text,
+                    "notifyType": "warning",
+                }));
+            }
         }
         let pump = {
             let shared = entry.shared.clone();

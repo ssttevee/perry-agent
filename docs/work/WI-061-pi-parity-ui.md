@@ -92,6 +92,11 @@ Test results: `scripts/check-all.sh` passes after the merge of main. `ui/web/bui
 8. If an extension at hand calls `ctx.ui.notify`, `setStatus`, `setWidget` or `pi.sendMessage`: toast, chip, text lines, and a custom row with the `customType` label. A message with `display: false` has no row.
 9. On an overloaded model (retry): the retry row with "Stop retry".
 
+### Orchestrator browser check (2026-11-29, Chrome, strata)
+
+- Pass: the "/" menu (five Perry actions, `llama` and `mcp` as built-in); `!ls -la` output; the meter ("2%") after a turn; the "More" menu (Export as HTML, Copy last answer); the 390 px strip on one line.
+- Bugs (sent back to the item for a fix): the live bash row stays "Shell command runs…" with "Stop" until a page reload; a click on the meter does not open the stats popover; the strip still shows "0 in · 0 out" while the stats have tokens.
+
 ## Follow-ups
 
 - WI-062 (images): the prompt box has two marked places in `views/session/prompt_box.rs`. `attachment_slot` is above the card (chips with preview and "x"). New footer controls (the attach button) go into `controls` in `render_prompt_box`. `send_prompt` in `views/session/mod.rs` calls `store.send_prompt(key, &text, behavior, vec![])`: pass the images there. A paste event reaches the input through `EntityInputHandler::paste`; the input needs a hook for image data. The draft pane has its own prompt box and does not use these places. The user rows in `Row::User` have only text: add an `images` field for the previews.

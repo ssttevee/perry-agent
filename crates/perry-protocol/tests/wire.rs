@@ -1801,3 +1801,87 @@ fn pi_schemas_messages() {
             "settings": {"type": "object"}, "models": {"title": "models"}}),
     );
 }
+
+#[test]
+fn extension_messages() {
+    check(
+        ServerToRunner::Extensions {
+            id: RequestId(8),
+            cwd: "/ws/projects/app".to_owned(),
+        },
+        json!({"type": "extensions", "id": 8, "cwd": "/ws/projects/app"}),
+    );
+    let info = ExtensionsInfo {
+        extensions: vec![ExtensionInfo {
+            path: "/fx/pkg/index.ts".into(),
+            source: "/fx/pkg".into(),
+            scope: "user".into(),
+            bundled: false,
+            flags: vec![
+                ExtensionFlag {
+                    name: "loud".into(),
+                    kind: FlagKind::Boolean,
+                    default: Some(json!(false)),
+                    description: Some("Loud".into()),
+                },
+                ExtensionFlag {
+                    name: "name".into(),
+                    kind: FlagKind::String,
+                    default: None,
+                    description: None,
+                },
+            ],
+            commands: vec![ExtensionItem {
+                name: "hello".into(),
+                description: None,
+            }],
+            tools: vec![],
+            settings: Some(ExtensionSettings {
+                key: "k".into(),
+                schema: json!({"type": "object"}),
+            }),
+        }],
+        packages: vec![PackageInfo {
+            source: "npm:x@1".into(),
+            scope: "user".into(),
+            installed: false,
+            version: None,
+        }],
+        errors: vec![ExtensionIssue {
+            path: "/a.ts".into(),
+            message: "bad".into(),
+        }],
+        warnings: vec![],
+    };
+    let wire = json!({
+        "extensions": [{
+            "path": "/fx/pkg/index.ts", "source": "/fx/pkg", "scope": "user", "bundled": false,
+            "flags": [
+                {"name": "loud", "type": "boolean", "default": false, "description": "Loud"},
+                {"name": "name", "type": "string"}],
+            "commands": [{"name": "hello"}], "tools": [],
+            "settings": {"key": "k", "schema": {"type": "object"}}}],
+        "packages": [{"source": "npm:x@1", "scope": "user", "installed": false}],
+        "errors": [{"path": "/a.ts", "message": "bad"}],
+        "warnings": []
+    });
+    check(info.clone(), wire.clone());
+    let mut message = wire;
+    message["type"] = json!("extensions_result");
+    message["id"] = json!(8);
+    // `info` is a nested field on the wire of the runner message.
+    check(
+        RunnerToServer::ExtensionsResult {
+            id: RequestId(8),
+            info,
+        },
+        json!({"type": "extensions_result", "id": 8, "info": {
+            "extensions": message["extensions"], "packages": message["packages"],
+            "errors": message["errors"], "warnings": message["warnings"]}}),
+    );
+    // An old or short answer still reads.
+    let short: ExtensionsInfo =
+        serde_json::from_value(json!({"extensions": [{"path": "p"}], "packages": []})).unwrap();
+    assert!(short.errors.is_empty() && !short.extensions[0].bundled);
+    assert_eq!(EXTENSION_FLAGS_KEY, "perryExtensionFlags");
+}
