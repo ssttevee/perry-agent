@@ -665,7 +665,8 @@ async fn recovery_links_an_orphan_session() {
             .unwrap();
     let session =
         h.db.create_session(perry_server::db::NewSession {
-            project_id: h.project.clone(),
+            workspace_id: h.workspace.clone(),
+            project_id: Some(h.project.clone()),
             title: None,
             cwd: "/ws/projects/app".into(),
             worktree_id: None,
