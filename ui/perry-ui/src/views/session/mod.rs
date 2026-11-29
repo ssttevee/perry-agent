@@ -7,6 +7,7 @@ use crate::model::snapshot::status_label;
 use crate::model::transcript::{MarkdownCache, Transcript, diff, format_duration};
 use crate::theme::theme;
 use crate::views::modal::modal_with_footer;
+use crate::views::model_picker::{ModelPicker, ModelPickerEvent};
 use crate::views::store_model::{ModelEvent, SessionHold, StoreModel};
 use crate::widgets::input::focus_input;
 use crate::widgets::{Kind, SelectionModel, Submitted, TextInput, button, icon};
@@ -35,7 +36,6 @@ actions!(perry_session, [CopySelection]);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneEvent {
     Rename(SessionKey),
-    SetModel(SessionKey),
     /// The "Open in main view" button of a read-only pane (a delegate tab).
     OpenInMain(SessionKey),
     /// The "Open" button of a `delegate` row: show the delegate in a panel tab.
@@ -59,6 +59,10 @@ pub struct SessionPane {
     list_state: ListState,
     selection: Entity<SelectionModel>,
     input: Entity<TextInput>,
+    /// The model and the thinking level of the live session (design-v3 section 3).
+    picker: Entity<ModelPicker>,
+    /// The picker panel is open above the prompt box.
+    model_panel: bool,
     focus: FocusHandle,
     behavior: PromptBehavior,
     sending: bool,
@@ -116,7 +120,18 @@ impl SessionPane {
             .with_growth(PROMPT_MAX_HEIGHT, true)
         });
         let selection = cx.new(|_| SelectionModel::default());
+        let target = model
+            .read(cx)
+            .snapshot
+            .any_session(key)
+            .map(|s| (key.server, s.workspace_id));
+        let store = model.read(cx).store.clone();
+        let picker = cx.new(|cx| ModelPicker::new(store, target, false, cx));
         let mut subs = vec![
+            cx.subscribe(&picker, |this, _, _: &ModelPickerEvent, cx| {
+                this.apply_model(cx)
+            }),
+            cx.observe(&picker, |_, _, cx| cx.notify()),
             cx.subscribe_in(&input, window, |this, _, event: &Submitted, window, cx| {
                 this.send(event.0.clone(), window, cx);
             }),
@@ -142,6 +157,8 @@ impl SessionPane {
             list_state,
             selection,
             input,
+            picker,
+            model_panel: false,
             focus: cx.focus_handle(),
             behavior: PromptBehavior::Prompt,
             sending: false,
@@ -343,6 +360,28 @@ impl SessionPane {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Send the choice of the picker to the server: the model call of the session.
+    fn apply_model(&mut self, cx: &mut Context<Self>) {
+        let Some(choice) = self.picker.read(cx).choice() else {
+            return;
+        };
+        self.error = None;
+        let store = self.model.read(cx).store.clone();
+        let key = self.key;
+        cx.spawn(async move |this, cx| {
+            let result = store
+                .set_model(key, &choice.provider, &choice.id, choice.thinking)
+                .await;
+            if let Err(e) = result {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(format!("Cannot set the model: {e}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn abort(&mut self, cx: &mut Context<Self>) {

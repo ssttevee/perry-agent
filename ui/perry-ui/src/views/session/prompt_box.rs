@@ -187,19 +187,27 @@ impl SessionPane {
         let behavior = prompt::normalize(self.behavior, running);
         let empty = !prompt::can_send(self.input.read(cx).text());
         let mut controls: Vec<AnyElement> = Vec::new();
-        // The model picker. The model dialog also sets the thinking level.
-        let model = self
-            .model
-            .read(cx)
-            .snapshot
-            .any_session(self.key)
-            .and_then(|s| s.model.clone())
-            .unwrap_or_else(|| "default model".to_owned());
-        let key = self.key;
+        // The model picker: a chip that opens the panel above the card.
+        let session = self.model.read(cx).snapshot.any_session(self.key).cloned();
+        let target = session.as_ref().map(|s| (self.key.server, s.workspace_id));
+        let current = session.and_then(|s| s.model);
+        self.picker.update(cx, |p, cx| {
+            p.set_target(target, cx);
+            p.set_current(current, cx);
+        });
+        let label = self.picker.read(cx).label();
         controls.push(
-            menu_chip("model-picker", model, cx)
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(super::PaneEvent::SetModel(key));
+            menu_chip("model-picker", label, cx)
+                .debug_selector(|| "model-picker".to_owned())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.model_panel = !this.model_panel;
+                    if this.model_panel {
+                        this.picker.update(cx, |p, cx| {
+                            p.ensure_loaded(cx);
+                            p.focus_filter(window, cx);
+                        });
+                    }
+                    cx.notify();
                 }))
                 .into_any_element(),
         );
@@ -250,6 +258,7 @@ impl SessionPane {
                     .flex()
                     .flex_col()
                     .children(queued)
+                    .when(self.model_panel, |d| d.child(self.picker.clone()))
                     .child(prompt_card(&self.input, controls, action, cx)),
             )
             .into_any_element()

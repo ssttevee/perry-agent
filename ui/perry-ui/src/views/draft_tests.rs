@@ -306,3 +306,175 @@ async fn an_edit_during_the_request_goes_to_the_new_session(cx: &mut TestAppCont
     assert_eq!(rig.fixture.creates()[0]["prompt"], "first");
     rig.store.shutdown();
 }
+
+/// Click the element with this debug selector.
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    wait_for(cx, selector, |cx| cx.debug_bounds(selector).is_some());
+    let bounds = cx.debug_bounds(selector).unwrap();
+    cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn shown(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.debug_bounds(selector).is_some()
+}
+
+#[gpui::test]
+async fn the_draft_sends_the_picked_model_and_thinking_level(cx: &mut TestAppContext) {
+    let rig = Rig::start(cx, |_| {});
+    let model = rig.model(cx);
+    let (draft, cx) = rig.draft(cx, model, 0);
+    let events = capture(cx, &draft);
+    let picker = draft.read_with(cx, |d, _| d.test_picker());
+    // Before any choice the chip says "default model" and the request has no model.
+    assert_eq!(picker.read_with(cx, |p, _| p.label()), "default model");
+    click(cx, "draft-model-picker");
+    click(cx, "model-row-deep/d2");
+    click(cx, "think-xhigh");
+    assert_eq!(rig.fixture.models_requests(), 1);
+    assert_eq!(picker.read_with(cx, |p, _| p.label()), "Deep Two · xhigh");
+    draft.update_in(cx, |d, window, cx| d.test_set_text("go", window, cx));
+    draft.update(cx, |d, cx| d.test_send_input(cx));
+    wait_for(cx, "the session", |_| !events.lock().unwrap().is_empty());
+    let create = rig.fixture.creates().remove(0);
+    assert_eq!(create["model"], "deep/d2");
+    assert_eq!(create["thinking"], "xhigh");
+    rig.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_thinking_level_alone_sends_the_default_model_with_it(cx: &mut TestAppContext) {
+    let rig = Rig::start(cx, |_| {});
+    let model = rig.model(cx);
+    let (draft, cx) = rig.draft(cx, model, 0);
+    let events = capture(cx, &draft);
+    click(cx, "draft-model-picker");
+    // The fixture default is deep/d1. Its levels show before a pick.
+    click(cx, "think-high");
+    draft.update_in(cx, |d, window, cx| d.test_set_text("go", window, cx));
+    draft.update(cx, |d, cx| d.test_send_input(cx));
+    wait_for(cx, "the session", |_| !events.lock().unwrap().is_empty());
+    let create = rig.fixture.creates().remove(0);
+    assert_eq!(create["model"], "deep/d1");
+    assert_eq!(create["thinking"], "high");
+    rig.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_model_without_reasoning_shows_only_off(cx: &mut TestAppContext) {
+    let rig = Rig::start(cx, |_| {});
+    let model = rig.model(cx);
+    let (draft, cx) = rig.draft(cx, model, 0);
+    let events = capture(cx, &draft);
+    click(cx, "draft-model-picker");
+    click(cx, "model-row-deep/d2");
+    click(cx, "think-medium");
+    assert!(shown(cx, "think-medium") && shown(cx, "think-default"));
+    // A model without reasoning: only "off", and the old level is dropped.
+    click(cx, "model-row-fast/f1");
+    assert!(shown(cx, "think-off"));
+    assert!(!shown(cx, "think-low") && !shown(cx, "think-default"));
+    draft.update_in(cx, |d, window, cx| d.test_set_text("go", window, cx));
+    draft.update(cx, |d, cx| d.test_send_input(cx));
+    wait_for(cx, "the session", |_| !events.lock().unwrap().is_empty());
+    let create = rig.fixture.creates().remove(0);
+    assert_eq!(create["model"], "fast/f1");
+    assert!(create.get("thinking").is_none(), "{create}");
+    rig.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_filter_narrows_the_list(cx: &mut TestAppContext) {
+    let rig = Rig::start(cx, |_| {});
+    let model = rig.model(cx);
+    let (draft, cx) = rig.draft(cx, model, 0);
+    click(cx, "draft-model-picker");
+    wait_for(cx, "the rows", |cx| {
+        cx.debug_bounds("model-row-fast/f1").is_some()
+    });
+    assert!(shown(cx, "model-row-deep/d1"));
+    let picker = draft.read_with(cx, |d, _| d.test_picker());
+    picker.update_in(cx, |p, window, cx| p.test_set_filter("TWO", window, cx));
+    wait_for(cx, "the filter", |cx| !shown(cx, "model-row-fast/f1"));
+    assert!(shown(cx, "model-row-deep/d2"));
+    assert!(!shown(cx, "model-row-deep/d1"));
+    rig.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_list_error_shows_a_retry_and_a_missing_default_is_named(cx: &mut TestAppContext) {
+    let rig = Rig::start(cx, |f| {
+        f.set_models_fail(true);
+        f.set_models_missing_default(true);
+    });
+    let model = rig.model(cx);
+    let (draft, cx) = rig.draft(cx, model, 0);
+    let picker = draft.read_with(cx, |d, _| d.test_picker());
+    click(cx, "draft-model-picker");
+    wait_for(cx, "the error", |cx| shown(cx, "models-retry"));
+    assert!(picker.read_with(cx, |p, _| p.test_failed()));
+    assert_eq!(picker.read_with(cx, |p, _| p.label()), "default model");
+    rig.fixture.set_models_fail(false);
+    click(cx, "models-retry");
+    wait_for(cx, "the list", |cx| {
+        picker.read_with(cx, |p, _| p.test_loaded())
+    });
+    assert_eq!(rig.fixture.models_requests(), 2);
+    assert_eq!(
+        picker.read_with(cx, |p, _| p.label()),
+        "default model (not found)"
+    );
+    assert!(shown(cx, "model-row-fast/f1"));
+    rig.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_live_session_sends_the_model_call_with_the_pick(cx: &mut TestAppContext) {
+    let rig = Rig::start(cx, |_| {});
+    let (app, cx) = rig.app(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    wait_for(cx, "the lists", |cx| {
+        app.read_with(cx, |app, cx| {
+            !app.test_model().read(cx).snapshot.servers.is_empty()
+        })
+    });
+    app.update_in(cx, |app, window, cx| app.open_draft(None, window, cx));
+    wait_for(cx, "the draft", |cx| {
+        app.read_with(cx, |app, _| app.draft_pane().is_some())
+    });
+    let draft = app.read_with(cx, |app, _| app.draft_pane().cloned().unwrap());
+    draft.update_in(cx, |d, window, cx| d.test_set_text("hello", window, cx));
+    draft.update(cx, |d, cx| d.test_send_input(cx));
+    wait_for(cx, "the session pane", |cx| {
+        app.read_with(cx, |app, _| app.pane().is_some())
+    });
+    click(cx, "model-picker");
+    click(cx, "model-row-deep/d1");
+    wait_for(cx, "the model call", |_| {
+        rig.fixture.model_sets().len() == 1
+    });
+    let set = rig.fixture.model_sets().remove(0);
+    assert_eq!(set["provider"], "deep");
+    assert_eq!(set["model_id"], "d1");
+    assert!(set.get("thinking").is_none(), "{set}");
+    // A thinking level of the model in effect goes with the same model.
+    click(cx, "think-high");
+    wait_for(cx, "the second call", |_| {
+        rig.fixture.model_sets().len() == 2
+    });
+    let set = rig.fixture.model_sets().remove(1);
+    assert_eq!(
+        (set["provider"].as_str(), set["model_id"].as_str()),
+        (Some("deep"), Some("d1"))
+    );
+    assert_eq!(set["thinking"], "high");
+    assert_eq!(set["session"], rig.fixture.model_sets()[0]["session"]);
+    // A model without reasoning shows only "off".
+    click(cx, "model-row-fast/f1");
+    wait_for(cx, "the third call", |_| {
+        rig.fixture.model_sets().len() == 3
+    });
+    assert!(shown(cx, "think-off") && !shown(cx, "think-high"));
+    rig.store.shutdown();
+}

@@ -3,6 +3,7 @@
 pub mod dialogs;
 pub mod draft;
 pub mod modal;
+pub mod model_picker;
 pub mod panel;
 pub mod router;
 pub mod session;
