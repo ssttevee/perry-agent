@@ -11,7 +11,7 @@
 //! - anything else: a short run (7 events).
 //!
 //! Parity commands: `get_commands`, `compact`, `get_session_stats` (only when `FAKE_PI_STATS`
-//! is set; the value `null` gives a null context percent), `bash`, `abort_bash`, `abort_retry`,
+//! is set; the value `null` gives a null context percent), `bash` (the command `hang` ends at `abort_bash`), `abort_bash`, `abort_retry`,
 //! `clear_queue` and `export_html`.
 //!
 //! Model commands: `get_available_models`, `set_model` and `get_available_thinking_levels`.
@@ -145,6 +145,8 @@ fn main() {
     let mut current = String::new();
     let mut ui_id = String::new();
     let mut tick = 0u32;
+    // The id of a `bash` command `hang`. It ends at `abort_bash`.
+    let mut hanging_bash: Option<Value> = None;
     // The pi queue: (steering, follow-up). Each change sends the complete `queue_update`.
     let mut queue: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     loop {
@@ -393,6 +395,10 @@ fn main() {
                     },
                     "bash" => {
                         let command = cmd["command"].as_str().unwrap_or_default();
+                        if command == "hang" {
+                            hanging_bash = Some(id.clone().unwrap_or(Value::Null));
+                            continue;
+                        }
                         emit(json!({"type":"bash_execution_update","id":"b1",
                             "delta": format!("ran {command}\n")}));
                         reply(
@@ -403,7 +409,14 @@ fn main() {
                                 "excludeFromContext": cmd["excludeFromContext"]}),
                         );
                     }
-                    "abort_bash" => reply("abort_bash", true, Value::Null),
+                    "abort_bash" => {
+                        reply("abort_bash", true, Value::Null);
+                        if let Some(bash_id) = hanging_bash.take() {
+                            emit(json!({"id": bash_id, "type":"response","command":"bash",
+                                "success":true,"data":{"output":"","cancelled":true,
+                                "truncated":false}}));
+                        }
+                    }
                     "abort_retry" => reply("abort_retry", true, Value::Null),
                     "clear_queue" => {
                         let (steering, follow_up) = std::mem::take(&mut queue);

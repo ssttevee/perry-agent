@@ -394,3 +394,28 @@ async fn reload_of_an_unknown_session_is_an_error() {
     client.shutdown().await;
     fx.finish().await;
 }
+
+#[tokio::test]
+async fn a_long_bash_does_not_block_abort_bash() {
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    let sid = start(&client, &fx.ws(), &[]).await;
+    let bash = {
+        let client = client.clone();
+        tokio::spawn(async move {
+            client
+                .rpc(sid, json!({"type": "bash", "command": "hang"}))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let r = client
+        .rpc(sid, json!({"type": "abort_bash"}))
+        .await
+        .unwrap();
+    assert_eq!(r["success"], true);
+    let done = bash.await.unwrap().unwrap();
+    assert_eq!(done["data"]["cancelled"], true);
+    client.shutdown().await;
+    fx.finish().await;
+}

@@ -262,6 +262,14 @@ struct StartParams {
     fork_from: Option<String>,
 }
 
+/// The pi commands that answer only when they end, and that can take a long time.
+const SLOW_RPCS: [&str; 2] = ["compact", "bash"];
+
+fn is_slow_rpc(msg: &ServerToRunner) -> bool {
+    matches!(msg, ServerToRunner::Rpc { command, .. }
+        if command.get("type").and_then(Value::as_str).is_some_and(|t| SLOW_RPCS.contains(&t)))
+}
+
 fn session_of(msg: &ServerToRunner) -> Option<SessionId> {
     match msg {
         ServerToRunner::StartSession { session_id, .. }
@@ -547,6 +555,13 @@ impl Core {
                 // Its caller sees the disconnect and decides again.
                 if *self.state.generation.borrow() != self.generation {
                     tracing::debug!("dropping a queued request of a replaced connection");
+                    continue;
+                }
+                if is_slow_rpc(&msg) {
+                    // A long command (a compaction, a user bash) must not block the worker:
+                    // `abort` and `abort_bash` of the same session come after it.
+                    let core = self.clone();
+                    tokio::spawn(async move { core.handle_session_msg(msg).await });
                     continue;
                 }
                 self.handle_session_msg(msg).await;
