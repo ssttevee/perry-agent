@@ -106,7 +106,8 @@ pub struct Shared {
     /// When set, `POST /projects/{p}/sessions` waits for this gate before it answers.
     create_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// When set, `GET /workspaces/{ws}/sessions` takes its snapshot, then waits for this gate.
-    list_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// The gate of the next session list, and the connection count that the list must pass.
+    list_gate: Mutex<Option<(usize, Arc<tokio::sync::Notify>)>>,
     conns: AtomicUsize,
     total_conns: AtomicUsize,
 }
@@ -342,11 +343,12 @@ impl Fake {
         gate
     }
 
-    /// Make the next session list take its snapshot and then wait. Call `notify_one` on the
-    /// gate to send the answer.
+    /// Make the next session list of a later WebSocket connection take its snapshot and then
+    /// wait. Call `notify_one` on the gate to send the answer.
     pub fn gate_next_list(&self) -> Arc<tokio::sync::Notify> {
         let gate = Arc::new(tokio::sync::Notify::new());
-        *self.shared.list_gate.lock().unwrap() = Some(gate.clone());
+        let after = self.total_connections();
+        *self.shared.list_gate.lock().unwrap() = Some((after, gate.clone()));
         gate
     }
 
@@ -453,7 +455,17 @@ async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Respon
         .filter(|p| p["parent_session_id"].is_null())
         .cloned()
         .collect();
-    let gate = sh.list_gate.lock().unwrap().take();
+    // Only a list of a later connection takes the gate. A list of the first load that is still
+    // running when the test sets the gate does not.
+    let gate = {
+        let mut slot = sh.list_gate.lock().unwrap();
+        match slot.as_ref() {
+            Some((after, _)) if sh.total_conns.load(Ordering::SeqCst) > *after => {
+                slot.take().map(|(_, g)| g)
+            }
+            _ => None,
+        }
+    };
     if let Some(gate) = gate {
         gate.notified().await;
     }
