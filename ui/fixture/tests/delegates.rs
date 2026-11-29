@@ -132,10 +132,25 @@ async fn a_side_chat_forks_the_transcript_and_the_children_list_has_both_kinds()
         Some(json!({"text": format!("  what changed\nin the   parent? {}", "z".repeat(60))})),
     )
     .await;
-    let renamed = http(&server, "GET", &format!("/api/v1/sessions/{side_id}"), None).await;
+    let children = http(
+        &server,
+        "GET",
+        &format!("/api/v1/sessions/{parent}/children"),
+        None,
+    )
+    .await;
+    let renamed = children["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == side_id.as_str())
+        .unwrap();
     let title = renamed["title"].as_str().unwrap();
     assert_eq!(title.chars().count(), 48);
-    assert!(title.starts_with("what changed in the parent? zzzz"), "{title}");
+    assert!(
+        title.starts_with("what changed in the parent? zzzz"),
+        "{title}"
+    );
     let copy = http(
         &server,
         "GET",

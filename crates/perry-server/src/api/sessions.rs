@@ -858,10 +858,10 @@ pub async fn entries(
     let (row, workspace) = st
         .session_access(&user, &sid.to_string(), Action::View, false)
         .await?;
-    // A read of a stopped side chat starts it again. Take the locks of the start then.
-    let needs_start = matches!(row.status, SessionStatus::Stopped | SessionStatus::Error)
-        && row.archived_at.is_none();
-    let (_side_chat_locks, row) = if needs_start {
+    // A read of a stopped side chat starts it again. The status can change while we wait for
+    // the lock, so a side chat that is not archived always takes the locks (the row is read
+    // again under them).
+    let (_side_chat_locks, row) = if row.archived_at.is_none() {
         super::side_chats::lock_side_chat(&st, &row).await?
     } else {
         (None, row)

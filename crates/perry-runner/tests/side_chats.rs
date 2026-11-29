@@ -404,3 +404,23 @@ async fn only_a_side_chat_can_use_the_side_chat_routes() {
     assert_eq!(status, 401);
     fx.finish().await;
 }
+
+#[tokio::test]
+async fn a_context_message_that_the_parent_file_holds_is_not_a_cursor() {
+    let fx = Fixture::new().await;
+    // A parent file that holds a context message (for example a copy of a side chat file).
+    let stray = json!({"type": "custom_message", "customType": "perry-side-chat-context",
+                       "content": "x", "display": false, "id": "p2",
+                       "details": {"through_entry_id": "p1"}});
+    let file = fx.parent_file(&[user("p1", "start"), stray]);
+    let parent = fx.start_parent(&file).await;
+    let side = SessionId::new();
+    let (fork, _) = fx.start_side(side, parent, &file, None, true, None).await;
+    assert_eq!(fork.as_deref(), Some("p2"));
+    let c = creds(&fx.start_line(side));
+    // The side chat has no message of its own: this is its first turn.
+    let (_, body) = get(&c, "/side-chat/context").await;
+    let text = body["text"].as_str().expect("the first block");
+    assert!(text.starts_with("You are in a side chat"), "{text}");
+    fx.finish().await;
+}

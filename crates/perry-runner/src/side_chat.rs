@@ -643,7 +643,9 @@ pub async fn context(
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    let previous = context_cursor(&own);
+    // Only the entries that the side chat made after the fork count. A copied parent entry
+    // can never be a cursor of this side chat.
+    let previous = context_cursor(entries_after(&own, link.fork_entry_id.as_deref()).0);
     let first = previous.is_none();
     let cursor: Option<String> = match previous {
         Some(cursor) => cursor,
