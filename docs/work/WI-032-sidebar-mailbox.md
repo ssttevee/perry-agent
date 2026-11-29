@@ -1,10 +1,10 @@
 # WI-032: Sidebar mailbox and workspace switcher
 
-- Status: todo
+- Status: in-progress
 - Wave: 9
 - Depends on: WI-030, WI-042
 - Path: `ui/perry-ui` (`views/sidebar/`, `model/`)
-- Branch:
+- Branch: ssttevee/implement-wi-032-sidebar-mailbox
 
 ## Goal
 
