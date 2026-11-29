@@ -379,12 +379,20 @@ pub(crate) async fn send_prompt(
     check_rpc(st.runner.rpc(ws, sid, command).await?)?;
     // Pi has the prompt. Do not fail the request if the audit row fails: a retry would send
     // the prompt twice.
-    if let Err(err) = st
+    match st
         .db
         .add_session_prompt(&row.id, user_id, mapping::prompt_kind_to_db(behavior), text)
         .await
     {
-        tracing::error!(%err, session = %row.id, "cannot record a prompt that pi accepted");
+        // The prompt changed `activity_rev`. Tell the clients.
+        Ok(_) => match st.db.get_session(&row.id).await {
+            Ok(Some(fresh)) => st.publish_session_updated(&fresh).await,
+            Ok(None) => {}
+            Err(err) => tracing::error!(%err, session = %row.id, "cannot read a session"),
+        },
+        Err(err) => {
+            tracing::error!(%err, session = %row.id, "cannot record a prompt that pi accepted");
+        }
     }
     Ok(())
 }

@@ -189,6 +189,21 @@ pub struct Session {
     pub cost_usd: f64,
     pub tokens_in: i64,
     pub tokens_out: i64,
+    /// Counter of meaningful activity (design v2 section 4.4).
+    pub activity_rev: i64,
+    pub last_prompt_at: Option<String>,
+    pub last_run_ended_at: Option<String>,
+}
+
+/// The settle and seen state of one session for one user.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct SessionMarks {
+    pub user_id: String,
+    pub session_id: String,
+    pub settled_rev: Option<i64>,
+    pub settled_at: Option<String>,
+    pub unsettled_at: Option<String>,
+    pub seen_rev: Option<i64>,
 }
 
 /// Input to create a session.

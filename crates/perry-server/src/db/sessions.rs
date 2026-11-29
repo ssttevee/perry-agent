@@ -110,16 +110,23 @@ impl Db {
     }
 
     /// Update a session. A `None` field keeps its value.
+    ///
+    /// A change of the status to `error` (from another status) adds 1 to `activity_rev` and
+    /// sets `last_run_ended_at`. No other change touches them.
     pub async fn update_session(&self, id: &str, u: UpdateSession) -> Result<Session> {
         sqlx::query_as(
             "UPDATE sessions SET
-                pi_session_id = CASE WHEN ? THEN ? ELSE pi_session_id END,
-                pi_session_file = CASE WHEN ? THEN ? ELSE pi_session_file END,
-                title = CASE WHEN ? THEN ? ELSE title END,
-                model = CASE WHEN ? THEN ? ELSE model END,
-                status = COALESCE(?, status),
-                last_activity_at = COALESCE(?, last_activity_at)
-             WHERE id = ? RETURNING *",
+                pi_session_id = CASE WHEN ?1 THEN ?2 ELSE pi_session_id END,
+                pi_session_file = CASE WHEN ?3 THEN ?4 ELSE pi_session_file END,
+                title = CASE WHEN ?5 THEN ?6 ELSE title END,
+                model = CASE WHEN ?7 THEN ?8 ELSE model END,
+                activity_rev = activity_rev
+                    + CASE WHEN ?9 = 'error' AND status <> 'error' THEN 1 ELSE 0 END,
+                last_run_ended_at = CASE WHEN ?9 = 'error' AND status <> 'error'
+                    THEN ?11 ELSE last_run_ended_at END,
+                status = COALESCE(?9, status),
+                last_activity_at = COALESCE(?10, last_activity_at)
+             WHERE id = ?12 RETURNING *",
         )
         .bind(u.pi_session_id.is_some())
         .bind(u.pi_session_id.flatten())
@@ -131,10 +138,34 @@ impl Db {
         .bind(u.model.flatten())
         .bind(u.status)
         .bind(&u.last_activity_at)
+        .bind(now())
         .bind(id)
         .fetch_optional(&self.pool)
         .await?
         .ok_or(DbError::NotFound)
+    }
+
+    /// Record the end of an agent run (`agent_end`): add 1 to `activity_rev` and set
+    /// `last_run_ended_at`. It does not change `last_activity_at`.
+    pub async fn record_run_end(&self, id: &str) -> Result<Session> {
+        sqlx::query_as(
+            "UPDATE sessions SET activity_rev = activity_rev + 1, last_run_ended_at = ?
+             WHERE id = ? RETURNING *",
+        )
+        .bind(now())
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(DbError::NotFound)
+    }
+
+    /// Record the start of an extension UI request: add 1 to `activity_rev`.
+    pub async fn record_ui_request(&self, id: &str) -> Result<Session> {
+        sqlx::query_as("UPDATE sessions SET activity_rev = activity_rev + 1 WHERE id = ? RETURNING *")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(DbError::NotFound)
     }
 
     /// Set the schedule run of a session. The run must belong to a schedule of the same
@@ -220,7 +251,7 @@ impl Db {
         Ok(())
     }
 
-    /// Record a prompt that a user sent. It also sets `last_activity_at` of the session.
+    /// Record a prompt that a user sent. It sets `last_activity_at` and `last_prompt_at`, and it adds 1 to `activity_rev`.
     pub async fn add_session_prompt(
         &self,
         session_id: &str,
@@ -242,9 +273,12 @@ impl Db {
         .bind(&now)
         .fetch_one(&mut *tx)
         .await?;
-        sqlx::query("UPDATE sessions SET last_activity_at = ? WHERE id = ?")
-            .bind(&now)
-            .bind(session_id)
+        sqlx::query(
+            "UPDATE sessions SET last_activity_at = ?1, last_prompt_at = ?1,
+                activity_rev = activity_rev + 1 WHERE id = ?2",
+        )
+        .bind(&now)
+        .bind(session_id)
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;

@@ -359,6 +359,31 @@ impl Hub {
         }
     }
 
+    /// Like [`Hub::publish`], but only for the connections of one user. The marks of a
+    /// session are private to the user (design v2 section 4.4).
+    pub fn publish_to_user(
+        &self,
+        user_id: &str,
+        workspace: WorkspaceId,
+        topics: &[Topic],
+        msg: &ServerMsg,
+    ) {
+        let mut inner = self.lock();
+        let mut dead = Vec::new();
+        for (id, conn) in inner.conns.iter_mut() {
+            if conn.user_id == user_id
+                && topics.iter().any(|t| conn.subs.get(t) == Some(&workspace))
+                && !conn.deliver(msg.clone(), self.limits)
+            {
+                dead.push(*id);
+            }
+        }
+        for id in dead {
+            tracing::warn!(conn = id, "closing a slow websocket client");
+            inner.conns.remove(&id);
+        }
+    }
+
     /// Start a resync. Live messages of the session wait until [`Hub::finish_resync`].
     /// Returns `false` when this connection already has a resync for the session, or when
     /// the connection is gone. The caller has checked the access to `workspace`.
