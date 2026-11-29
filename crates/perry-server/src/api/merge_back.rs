@@ -151,14 +151,17 @@ fn build_text(title: &str, items: &[String], cap: usize) -> Option<String> {
             0
         };
         if used + cost + reserve > cap {
-            if taken.is_empty() {
-                // The newest item alone is too long. Keep its start.
+            let nothing_yet = taken.is_empty();
+            if nothing_yet {
+                // The newest item alone is too long. Keep its end, where the result is.
                 let room = cap.saturating_sub(used + reserve + sep + 3);
-                let mut cut: String = item.chars().take(room).collect();
-                cut.push_str("...");
+                let skip = item.chars().count().saturating_sub(room);
+                let mut cut = String::from("...");
+                cut.extend(item.chars().skip(skip));
                 taken.push(cut);
             }
-            dropped = index > 0 || dropped;
+            // The items before this one are dropped. So is this one, unless it was cut above.
+            dropped = !nothing_yet || index > 0;
             break;
         }
         used += cost;
@@ -321,12 +324,19 @@ async fn read_entries(st: &AppState, row: &db::Session) -> ApiResult<Vec<Value>>
             .rpc(ws, sid, json!({"type": "get_entries"}))
             .await?,
     )?;
-    Ok(response
+    // An answer without the list is an error. An empty list would hide a delivered merge.
+    response
         .get("data")
         .and_then(|d| d.get("entries"))
         .and_then(Value::as_array)
         .cloned()
-        .unwrap_or_default())
+        .ok_or_else(|| {
+            ApiErr::new(
+                axum::http::StatusCode::BAD_GATEWAY,
+                "runner_error",
+                "pi did not return the entries of the session",
+            )
+        })
 }
 
 // ---- delivery ----
@@ -476,6 +486,24 @@ mod tests {
         assert!(text.contains("Earlier items cut."));
         assert!(text.contains("User: 9"));
         assert!(!text.contains("User: 0"));
+    }
+
+    #[test]
+    fn an_item_that_is_too_long_keeps_its_end_and_the_first_dropped_item_has_a_note() {
+        let long = format!("Assistant: {}RESULT", "x".repeat(500));
+        let text = build_text("T", &[long], 200).unwrap();
+        assert!(text.chars().count() <= 200);
+        assert!(text.ends_with("RESULT"), "{text}");
+        assert!(text.contains("..."));
+        // The newest item fits, the only older item does not: the note is there.
+        let items = vec![
+            "User: ".to_owned() + &"o".repeat(300),
+            "Assistant: new".to_owned(),
+        ];
+        let text = build_text("T", &items, 120).unwrap();
+        assert!(text.contains("Earlier items cut."), "{text}");
+        assert!(text.contains("Assistant: new"));
+        assert!(!text.contains("oooo"));
     }
 
     #[test]
