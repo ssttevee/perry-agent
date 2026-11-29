@@ -295,6 +295,16 @@ impl Terminals {
         cmd.cwd(cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        // A shell in a non-UTF-8 locale reads the bytes of a non-ASCII character as separate
+        // keys: readline treats a byte with the high bit as a meta key. The text of the user
+        // is UTF-8, so the shell must use a UTF-8 locale.
+        if let Some((var, locale)) = utf8_locale_override(
+            std::env::var("LC_ALL").ok().as_deref(),
+            std::env::var("LC_CTYPE").ok().as_deref(),
+            std::env::var("LANG").ok().as_deref(),
+        ) {
+            cmd.env(var, locale);
+        }
         let mut child = pair
             .slave
             .spawn_command(cmd)
@@ -499,6 +509,40 @@ impl Terminals {
     }
 }
 
+/// The locale variable that a terminal shell needs. The locale of a process is the first of
+/// `LC_ALL`, `LC_CTYPE` and `LANG` that is set and not empty. It returns `None` when that
+/// locale is UTF-8. Else it returns a variable and a UTF-8 locale for it: `LC_ALL` when
+/// `LC_ALL` is set (it hides all others), else `LC_CTYPE`, which changes only the character
+/// handling and keeps the language and the other categories of the user.
+pub fn utf8_locale_override(
+    lc_all: Option<&str>,
+    lc_ctype: Option<&str>,
+    lang: Option<&str>,
+) -> Option<(&'static str, &'static str)> {
+    fn set(v: Option<&str>) -> Option<&str> {
+        v.filter(|v| !v.is_empty())
+    }
+    let current = set(lc_all).or(set(lc_ctype)).or(set(lang));
+    let is_utf8 = current.is_some_and(|v| {
+        let v = v.to_ascii_lowercase();
+        v.contains("utf-8") || v.contains("utf8")
+    });
+    if is_utf8 {
+        return None;
+    }
+    let locale = if cfg!(target_os = "macos") {
+        "en_US.UTF-8"
+    } else {
+        "C.UTF-8"
+    };
+    let var = if set(lc_all).is_some() {
+        "LC_ALL"
+    } else {
+        "LC_CTYPE"
+    };
+    Some((var, locale))
+}
+
 fn pty_size(cols: u16, rows: u16) -> PtySize {
     PtySize {
         rows,
@@ -626,5 +670,37 @@ impl Terminal {
                 t.close(TerminalExitReason::Timeout);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::utf8_locale_override as f;
+
+    #[test]
+    fn a_utf8_locale_stays() {
+        assert_eq!(f(None, None, Some("en_US.UTF-8")), None);
+        assert_eq!(f(None, Some("C.utf8"), Some("C")), None);
+        assert_eq!(f(Some("de_DE.UTF-8"), None, None), None);
+    }
+
+    #[test]
+    fn a_missing_or_non_utf8_locale_gets_utf8() {
+        // Without LC_ALL, only LC_CTYPE changes: the other categories stay.
+        assert_eq!(f(None, None, None).map(|v| v.0), Some("LC_CTYPE"));
+        assert_eq!(f(None, None, Some("C")).map(|v| v.0), Some("LC_CTYPE"));
+        assert_eq!(
+            f(Some(""), None, Some("POSIX")).map(|v| v.0),
+            Some("LC_CTYPE")
+        );
+        assert_eq!(
+            f(None, Some("C"), Some("fr_FR.UTF-8")).map(|v| v.0),
+            Some("LC_CTYPE")
+        );
+        // LC_ALL wins over all others, so it must change.
+        assert_eq!(
+            f(Some("C"), None, Some("en_US.UTF-8")).map(|v| v.0),
+            Some("LC_ALL")
+        );
     }
 }

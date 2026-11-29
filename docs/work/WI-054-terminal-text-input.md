@@ -1,10 +1,10 @@
 # WI-054: Terminal text input
 
-- Status: review
+- Status: done
 - Wave: 12
 - Depends on: —
 - Path: `ui/terminal`, `ui/perry-ui` (`views/panel/terminal.rs`)
-- Branch: ssttevee/fix-terminal-text-input
+- Branch: ssttevee/fix-terminal-text-input, ssttevee/fix-terminal-text-input-2
 
 ## Goal
 
@@ -68,8 +68,26 @@ Review (codex/gpt-6.1-terra, high): 5 findings, all fixed.
 
 Checks: `ui/` fmt, clippy, tests and the wasm check pass; root fmt and clippy pass; `ui/web/build-web.sh release` works; the browser IME check passes again with the final build. `scripts/check-all.sh` passed once. In a later run the root test `perry-client-core` `rev::a_list_that_was_made_before_an_event_does_not_remove_the_new_session` timed out at "reconnect" (5 s wait) while the machine load was about 60 (parallel agents). I did not change that crate. Treat it as load-sensitive.
 
+Second round (orchestrator check on the full stack): `echo x│y` gave `x yecho`, and the long command of this item scrambled. Branch `ssttevee/fix-terminal-text-input-2`.
+
+Cause: not in the UI. The runner started the shell without a UTF-8 locale (the runner container sets no `LANG`; the bash 3.2 of macOS has the same problem). Readline then reads each byte of a UTF-8 character with the high bit as a meta key. The first byte of `│` (0xE2) is `backward-word`, so the cursor jumped and the line changed order. I reproduced it with a PTY script: `/bin/bash` with no `LANG` gives `echo x\b\a\ayx...`, with `en_US.UTF-8` it works. ASCII text, and the earlier demo bytes, were fine because the bytes were right all along. This also explains the scramble of the long command (box-drawing characters).
+
+Fix (small, so no plan delegate):
+
+- `crates/perry-runner/src/terminal.rs`: `utf8_locale_override` gives a UTF-8 locale when the effective locale (`LC_ALL`, then `LC_CTYPE`, then `LANG`) is not UTF-8. It sets `LC_CTYPE` (only the character handling changes), or `LC_ALL` when `LC_ALL` is set. The fallback is `C.UTF-8` (`en_US.UTF-8` on macOS).
+- `docker/runner/Dockerfile`: `ENV LANG=C.UTF-8`.
+- Tests: `a_non_ascii_character_reaches_the_shell_whole` (real PTY and bash, `echo x│y日本😀`; it fails without the fix when the host has no UTF-8 locale, which I checked with `env -u LANG -u LC_ALL -u LC_CTYPE`), and `locale_tests` for the rule. On a host with a UTF-8 locale the PTY test passes without the fix, so the rule tests carry the regression there.
+
+Review (codex/gpt-6.1-terra, high): 3 findings.
+
+- Medium: `LC_ALL` changed all categories. Fixed: `LC_CTYPE` is the default variable.
+- Medium: the PTY test follows the host locale. Not changed (the runner cannot take an env from a test without a new option). I documented it in the test and added the rule tests.
+- Medium: a UTF-8 name that is not installed (`missing.UTF-8`) is not detected. Not fixed: it needs a `locale -a` check. It is a rare setup error of the user.
+- Note: `portable-pty` does not set `IUTF8`. On Linux, canonical-mode erase can remove one byte of a multibyte character. Readline does its own editing, so it does not matter for bash.
+
 ## Follow-ups
 
 - WI-029 / upstream: IME first-key bug in `gpui_web` (key code 229). A Zed patch or a newer pin is needed.
 - Find the cause of the scramble in the full stack (see "Not found" above) if the orchestrator check still shows it.
+- `IUTF8` on the PTY of the runner (only matters for programs that use the line discipline erase).
 - A real-IME check on macOS (Chrome and Safari) of the preedit and of the commit with Enter.
