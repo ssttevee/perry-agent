@@ -184,4 +184,6 @@ mod parity_tests;
 #[cfg(test)]
 mod side_chat_tests;
 #[cfg(test)]
+mod side_chat_v2_tests;
+#[cfg(test)]
 mod tests;

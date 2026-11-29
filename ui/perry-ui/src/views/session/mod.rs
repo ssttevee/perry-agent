@@ -24,6 +24,7 @@ use std::collections::HashSet;
 mod parity;
 mod parity_view;
 mod prompt_box;
+mod side_chat;
 mod transcript;
 
 pub use prompt_box::{chip, menu_chip, prompt_card, send_button, stop_button};
@@ -104,6 +105,8 @@ pub struct SessionPane {
     /// The pane shows in a panel tab (a delegate or a side chat). It has no header and it has
     /// the bottom bar with "Open in main view". A side chat tab keeps its prompt box.
     in_panel: bool,
+    /// The state of "Merge back" and of the merge chip (WI-065).
+    merge: side_chat::MergeUi,
     _subscriptions: Vec<Subscription>,
     /// Stops the live updates of the session when the last view of it goes away. It is the
     /// last field, so the store closes the session after the pane has dropped the rest.
@@ -226,6 +229,7 @@ impl SessionPane {
             row_senders: Default::default(),
             read_only,
             in_panel,
+            merge: Default::default(),
             _subscriptions: subs,
             _hold: model.read(cx).hold_session(key),
         };
@@ -530,6 +534,16 @@ impl SessionPane {
             Some(b) if running => b,
             _ => prompt::normalize(self.behavior, running),
         };
+        // A pending merge goes only with a normal prompt. Keep the draft and show the rule.
+        if let Some(rule) = self.merge_blocks(behavior, cx) {
+            self.sending = false;
+            self.error = Some(rule.to_owned());
+            cx.notify();
+            return;
+        }
+        let attempt = (behavior == PromptBehavior::Prompt)
+            .then(|| self.merge_attempt(cx))
+            .flatten();
         let store = self.model.read(cx).store.clone();
         let key = self.key;
         cx.spawn_in(window, async move |this, cx| {
@@ -538,6 +552,7 @@ impl SessionPane {
                 this.sending = false;
                 match result {
                     Ok(()) => {
+                        this.set_merge_attempt(attempt);
                         let input = this.input.clone();
                         // Keep a new draft that the user typed while the request ran.
                         if input.read(cx).text() == text {
@@ -811,6 +826,8 @@ impl SessionPane {
             Some(SessionStatus::Stopped) => (t.muted, "stopped"),
             None => (t.muted, "unknown"),
         };
+        let merge_button = self.render_merge_button(cx);
+        let has_merge_button = merge_button.is_some();
         div()
             .debug_selector(|| "delegate-bar".to_owned())
             .flex_none()
@@ -842,11 +859,12 @@ impl SessionPane {
                     .child(div().size(px(8.)).rounded_full().bg(dot))
                     .child(status),
             )
+            .children(merge_button.map(|b| div().ml_auto().child(b)))
             .child(
                 div()
                     .debug_selector(|| "delegate-open-main".to_owned())
                     .id("delegate-open-main")
-                    .ml_auto()
+                    .when(!has_merge_button, |d| d.ml_auto())
                     .flex_none()
                     .px_2()
                     .h(px(24.))

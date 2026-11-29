@@ -504,14 +504,17 @@ impl SessionPane {
 
     /// A message of an extension. This is the one place that maps a `customType` to a look.
     ///
-    /// WI-065 adds `perry-side-chat-context` and `perry-merge-back` here: a `match` on
-    /// `custom_type` before the default. `details` is the raw `details` of the message, and
+    /// `perry-side-chat-context` and `perry-merge-back` go to `render_side_chat_row` (WI-065). `details` is the raw `details` of the message, and
     /// `id` is the key of the open state (use it with `self.expanded` and `self.toggle`).
     pub(super) fn render_custom_message(
         &mut self,
         message: &CustomMessage<'_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // The rows of the side chat types (WI-065).
+        if let Some(row) = self.render_side_chat_row(message, cx) {
+            return row;
+        }
         self.render_custom_default(message, cx)
     }
 

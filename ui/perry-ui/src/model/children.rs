@@ -46,6 +46,18 @@ pub struct ChildRow {
 }
 
 impl ChildRow {
+    /// The word for the status. A side chat that waits for its next prompt is "idle". A
+    /// delegate that is done is "finished".
+    pub fn status_text(&self) -> &'static str {
+        match self.status {
+            SessionStatus::Running | SessionStatus::WaitingUi => "running",
+            SessionStatus::Error => "error",
+            SessionStatus::Idle if self.kind == ChildKind::SideChat => "idle",
+            SessionStatus::Idle => "finished",
+            SessionStatus::Stopped => "stopped",
+        }
+    }
+
     /// The child is running or waits for the user.
     pub fn running(&self) -> bool {
         matches!(
@@ -125,5 +137,8 @@ mod tests {
         assert_eq!(rows[1].kind, ChildKind::Delegate);
         assert!(rows[1].running() && !rows[0].running());
         assert_eq!(rows[1].age, "3h");
+        // An idle side chat is "idle". A running delegate is "running".
+        assert_eq!(rows[0].status_text(), "idle");
+        assert_eq!(rows[1].status_text(), "running");
     }
 }
