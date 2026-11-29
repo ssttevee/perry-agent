@@ -1002,6 +1002,7 @@ mod tests {
     fn live_user_messages_adopt_the_entry_ids_of_the_server() {
         let live = |text: &str| Message::User {
             text: text.into(),
+            images: vec![],
             timestamp: 1.0,
             entry_id: None,
         };
