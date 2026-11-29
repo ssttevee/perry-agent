@@ -1,10 +1,10 @@
 # WI-058: Pi settings form (UI)
 
-- Status: todo
+- Status: in-progress
 - Wave: 16
 - Depends on: WI-056, WI-057
 - Path: `ui/perry-ui`, `ui/fixture`
-- Branch: —
+- Branch: `ssttevee/pi-settings-schema-form`
 
 ## Goal
 
