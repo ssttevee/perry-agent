@@ -25,3 +25,12 @@ Split the large view files into modules and define the interfaces of the new UI,
 - `ui/` passes fmt, clippy and tests, and the wasm check.
 
 ## Log
+
+### Plan (codex/gpt-6.1-terra, high)
+
+- Layout: `views/shell.rs` (PerryApp, layout, router, guard, dialogs, notices), `views/sidebar/{mod,tree,merged,servers}.rs` (one entry `render`), `views/session/{mod,transcript,prompt}.rs`, `views/panel/{mod,files,file,delegate,terminal}.rs`.
+- Router: `MainView { Session(key), Draft(Option<(ServerId, ProjectId)>), Settings { target, section } }` and the calls `open_session`, `open_draft`, `open_settings`. All pass the unsaved-text guard. The existing `select` and `open_settings(target)` stay as thin wrappers for the current tests and callers.
+- Panel model: `PanelTab { Files, File(String), Delegate(SessionKey), Terminal(String) }`, `SessionTabs { tabs, active, open }`, `PanelModel` with `open_tab`, `activate`, `close_tab`, `set_open`. In memory only.
+- Local settings: `LocalSettingsBackend` (raw get and set), `SettingKey` with a serde value and a default, `LocalSettings` wrapper that falls back to the default on every error. The `Host` trait supplies the backend. Desktop: a `local_settings` table in `SqliteCache` with inherent methods (no change to the `Cache` trait). Web: `localStorage` through web-sys.
+- Commit order: sidebar split, session split, router, panel model, client-core table, typed settings, desktop wiring, web storage, docs.
+- Risks: GPUI listener ownership in the moves, the unsaved-text guard, session subscriptions on a route change.
