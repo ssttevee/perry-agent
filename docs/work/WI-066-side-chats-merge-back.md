@@ -31,4 +31,16 @@ Let a side chat merge its results back into the main session's next prompt. See 
 
 ## Log
 
+### Plan (codex gpt-6.1-terra, high, role design)
+
+- Storage: migration `0011` makes `session_merges` with a partial unique index for one undelivered row for each parent. `Session.pending_merge {side_chat_id, title, created_at}`. The runner `Rpc` request gets an optional `merge_back {merge_id, side_chat_id, text}`.
+- Endpoints: new `api/merge_back.rs` and `db/merges.rs`. `POST merge-back` takes the parent lock, then the side chat lock, reads both rows again and checks the rules. It fails closed when the state of pi is not known. The server builds the text from the side chat entries after `fork_entry_id` (cap 64000 characters, newest kept).
+- Prompt: a parent prompt takes the parent lock before it looks at the pending row, and holds it until pi accepts the prompt (not until the turn ends). Steer and follow-up get 409 while a merge is pending.
+- Runner: new `merge.rs` with a slot for each session. The slot is installed before the pi command and cleared on RPC failure, on process exit and on the final `agent_end` (not when `willRetry`). Clearing is conditional on the merge id. New loopback route `GET /context/pending` (does not clear).
+- Extension: new `merge.ts`. The hook returns the custom message `perry-merge-back` with `details.merge_id`, once for each merge id.
+- Delivery mark: from the session events (`message_end` with the custom type and the merge id, live and replayed). Recovery before each parent send and after a restart: look for the merge id in the parent transcript. If the transcript cannot be read, keep the merge pending and do not send.
+- Tests: fake pi (slot life, retry, repeated hook, failed RPC, exit); server (rules, replace, cancel, delivered mark, recovery, failed delivery, 409 for steer, races, migration, unicode cap, delayed event after replacement).
+- Risk: the queue check needs the real `get_state` fields (`isStreaming`, `pendingMessageCount`). Check them with a real pi.
+
+
 ## Follow-ups
