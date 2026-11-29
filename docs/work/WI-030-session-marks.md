@@ -1,10 +1,10 @@
 # WI-030: Session marks (settle and seen)
 
-- Status: todo
+- Status: in-progress
 - Wave: 8
 - Depends on: —
 - Path: `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/fixture`
-- Branch:
+- Branch: ssttevee/implement-session-marks
 
 ## Goal
 
