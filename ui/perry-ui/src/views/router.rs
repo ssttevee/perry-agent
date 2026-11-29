@@ -37,7 +37,7 @@ impl MainView {
         match self {
             MainView::Session(key) => Some(key.server),
             MainView::Draft(project) => project.map(|(server, _)| server),
-            MainView::Settings { target, .. } => Some(target.server()),
+            MainView::Settings { target, .. } => target.server(),
         }
     }
 }

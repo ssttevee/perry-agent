@@ -108,7 +108,6 @@ impl PerryApp {
                     {
                         this.pending_nav = None;
                     }
-                    this.close_settings_if_gone(cx);
                 }
                 cx.notify();
             },
@@ -173,25 +172,6 @@ impl PerryApp {
     /// The settings pane, if it is open.
     pub fn settings(&self) -> Option<&Entity<SettingsPane>> {
         self.settings.as_ref().map(|(p, _)| p)
-    }
-
-    /// Close the settings pane when its server or workspace is gone from the lists.
-    fn close_settings_if_gone(&mut self, cx: &mut Context<Self>) {
-        let Some((pane, _)) = &self.settings else {
-            return;
-        };
-        let target = pane.read(cx).target();
-        let snap = &self.model.read(cx).snapshot;
-        let gone = match target {
-            SettingsTarget::Global(server) => snap.server(server).is_none(),
-            SettingsTarget::Workspace(server, ws) => snap
-                .server(server)
-                .is_none_or(|s| !s.workspaces.iter().any(|w| w.id == ws)),
-        };
-        if gone {
-            self.settings = None;
-            cx.notify();
-        }
     }
 
     /// The session pane, if a session is open.
@@ -261,7 +241,7 @@ impl PerryApp {
     }
 
     /// The settings target for the button and for `mod+,`: the workspace of the open session,
-    /// else the first workspace, else the global config of the first server.
+    /// else the first workspace, else the app settings (they work without a server).
     fn default_settings_target(&self, cx: &gpui::App) -> Option<SettingsTarget> {
         let snap = &self.model.read(cx).snapshot;
         if let Some(key) = self.selected
@@ -269,12 +249,17 @@ impl PerryApp {
         {
             return Some(SettingsTarget::Workspace(key.server, session.workspace_id));
         }
-        snap.servers.iter().find_map(|s| {
-            s.workspaces
-                .first()
-                .map(|w| SettingsTarget::Workspace(s.id, w.id))
-                .or(Some(SettingsTarget::Global(s.id)))
-        })
+        Some(
+            snap.servers
+                .iter()
+                .find_map(|s| {
+                    s.workspaces
+                        .first()
+                        .map(|w| SettingsTarget::Workspace(s.id, w.id))
+                })
+                // No workspace, or no server: the app settings need no target.
+                .unwrap_or(SettingsTarget::App),
+        )
     }
 
     /// Open the settings with the default target (the button and `mod+,`).
@@ -410,6 +395,10 @@ impl PerryApp {
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::OpenSession(key) => this.open_session(*key, window, cx),
+                SettingsEvent::AddServer => this.open_add_server(window, cx),
+                SettingsEvent::Open(target, section) => {
+                    this.open_settings(*target, *section, window, cx)
+                }
             },
         );
         self.settings = Some((pane, sub));
@@ -630,29 +619,25 @@ impl PerryApp {
                 "Select a session, or start a new one."
             })
             .when(none, |d| {
-                // Without a server the settings view has no target. The theme is a local
-                // setting, so the user can still choose it here.
-                let current = crate::theme::choice(cx);
-                let mut themes = div().flex().flex_row().items_center().gap_1();
-                for (i, option) in crate::theme::ThemeChoice::ALL.into_iter().enumerate() {
-                    themes = themes.child(
-                        crate::views::settings::common::choice(
-                            ("empty-theme", i),
-                            option.label(),
-                            current == option,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |_, _, window, cx| {
-                            crate::views::set_theme_choice(option, window, cx);
-                        })),
-                    );
-                }
+                // The settings work without a server (App > General has the theme).
                 d.child(
-                    button("empty-add", "Add server", Kind::Primary, cx).on_click(
-                        cx.listener(|this, _, window, cx| this.open_add_server(window, cx)),
-                    ),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(
+                            button("empty-add", "Add server", Kind::Primary, cx).on_click(
+                                cx.listener(|this, _, window, cx| this.open_add_server(window, cx)),
+                            ),
+                        )
+                        .child(
+                            button("empty-settings", "Settings", Kind::Plain, cx).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_default_settings(window, cx)
+                                }),
+                            ),
+                        ),
                 )
-                .child(themes)
             })
             .into_any_element()
     }
