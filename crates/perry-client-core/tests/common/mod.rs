@@ -332,8 +332,6 @@ async fn projects(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Respon
         .projects
         .iter()
         .filter(|p| p["workspace_id"] == ws.as_str())
-        // Like the server: delegate sessions are not in the list of the workspace.
-        .filter(|p| p["parent_session_id"].is_null())
         .cloned()
         .collect();
     list(items)
@@ -362,6 +360,8 @@ async fn sessions(State(sh): St, h: HeaderMap, Path(ws): Path<String>) -> Respon
         .sessions
         .iter()
         .filter(|p| p["workspace_id"] == ws.as_str())
+        // Like the server: delegate sessions are not in the list of the workspace.
+        .filter(|p| p["parent_session_id"].is_null())
         .cloned()
         .collect();
     list(items)
