@@ -1130,6 +1130,22 @@ async fn a_running_container_with_an_old_image_is_not_replaced() {
 }
 
 #[tokio::test]
+async fn the_image_check_says_true_false_or_unknown() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    // No container: unknown.
+    assert_eq!(e.rt.runner_image_outdated(&id).await, None);
+    e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(e.rt.runner_image_outdated(&id).await, Some(false));
+    // A new build of the tag.
+    e.docker.set_image("perry-runner:dev", "id:new");
+    assert_eq!(e.rt.runner_image_outdated(&id).await, Some(true));
+    // The image is gone: unknown, never "current".
+    e.docker.remove_image("perry-runner:dev");
+    assert_eq!(e.rt.runner_image_outdated(&id).await, None);
+}
+
+#[tokio::test]
 async fn a_missing_image_keeps_the_container() {
     let e = env().await;
     let id = e.workspace("a").await;
