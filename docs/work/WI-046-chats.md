@@ -1,8 +1,8 @@
 # WI-046: Chats (sessions without a project)
 
 - Status: todo
-- Wave: 11
-- Depends on: —
+- Wave: 12
+- Depends on: WI-044
 - Path: `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-server`, `crates/perry-client-core`, `ui/perry-ui`, `ui/fixture`
 - Branch:
 
@@ -12,10 +12,10 @@ Let a user start a session that has no project. See `docs/design-v3.md` section 
 
 ## Scope
 
-- Migration `0007`: `sessions.project_id` nullable (keep the data; follow the WI-035 note about SQLite migrations in a transaction).
+- Migration `0007`: `sessions.project_id` nullable with the `writable_schema` method of `0004`; a test with prompts, marks, schedule runs and delegates in the old schema, then `PRAGMA foreign_key_check` and `integrity_check`.
 - Protocol: `Session.project_id: Option<ProjectId>`; the create body for chats.
 - Runner: the chat directory `/ws/chats/<slug>/` (make, keep on archive, remove on delete).
-- Server: `POST /workspaces/{ws}/sessions` with the same idempotency and `prompt_error` rules as the project create; all code that reads `project_id` handles none (rights, lists, files API, terminals, scheduler, delegates of a chat).
+- Server: `POST /workspaces/{ws}/sessions` with the same idempotency and `prompt_error` rules as the project create (this item owns the create endpoints); all code that reads `project_id` handles none (rights from `sessions.workspace_id`, lists, files API, terminals, scheduler, delegates of a chat). Delete of a chat deletes its children first, then the directory.
 - Client core and the UI fixture.
 - UI: "No project (chat)" in the draft project picker, the chat card in the sidebar, the "Chats" row of the project filter, the Files tab without "Changes" for a chat.
 - Docs: `docs/design.md` sections 5, 11 and 14, and the protocol README.

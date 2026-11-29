@@ -15,7 +15,7 @@ Do the settings row of `docs/design-v3.md` section 7.
 - Rebuild the rows of Members, Projects, Schedules, Config files and Secrets with the settings row and card layout of WI-033.
 - `GET /users?query=` (instance admins, and owners of a workspace for "Add member"): a search by name or email. The "Add member" form uses it.
 - Masked secret input (show and hide).
-- Conditional writes: config files and schedules get a `revision`; `PUT`/`PATCH` with `If-Match: <revision>` answers 412 on a mismatch; the UI shows "changed by someone else" and offers a reload. Migration `0009`.
+- Conditional writes: config files and schedules get a `revision`; `PUT`/`PATCH` with `If-Match: <revision>` answers 412 on a mismatch; the UI shows "changed by someone else" and offers a reload. Migration `0009`. This item owns the schedule revisions and the schedule `PATCH` check (WI-050 does not change them).
 - The client store applies the `schedule_run` WebSocket event, and the schedules section shows new runs at once.
 
 ## Acceptance criteria
