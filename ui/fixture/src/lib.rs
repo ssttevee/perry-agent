@@ -53,6 +53,8 @@ struct State_ {
     /// IDs of projects without a first commit. A worktree session there gets `409`.
     unborn: HashSet<String>,
     settings: settings::Settings,
+    /// The session marks of the fixture user, by session ID.
+    marks: marks::Marks,
 }
 
 struct Shared {
@@ -164,6 +166,7 @@ impl FixtureServer {
             .route("/api/v1/auth/login", get(login))
             .route("/api/v1/auth/token", post(token))
             .merge(settings_routes())
+            .merge(marks::routes())
             .route("/api/v1/ws", get(ws_handler))
             .with_state(shared.clone());
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
@@ -324,6 +327,7 @@ macro_rules! auth {
     };
 }
 
+mod marks;
 mod settings;
 
 fn not_found() -> Response {
@@ -429,6 +433,7 @@ fn is_aborted(sh: &Shared, sid: &str) -> bool {
 /// The scripted agent turn.
 async fn run_turn(sh: Arc<Shared>, sid: String, text: String) {
     sh.state.lock().unwrap().aborted.remove(&sid);
+    marks::bump(&sh, &sid, marks::Activity::Prompt);
     set_status(&sh, &sid, "running");
     emit(&sh, &sid, json!({"type": "agent_start"}));
     emit(
@@ -486,6 +491,7 @@ async fn run_turn(sh: Arc<Shared>, sid: String, text: String) {
         let (tx, rx) = oneshot::channel();
         let req_id = format!("req-{}", clock() as u64);
         sh.state.lock().unwrap().pending.insert(sid.clone(), tx);
+        marks::bump(&sh, &sid, marks::Activity::UiRequest);
         set_status(&sh, &sid, "waiting_ui");
         if let Ok(session_id) = sid.parse() {
             let _ = sh.tx.send(ServerMsg::UiRequest {
@@ -534,6 +540,7 @@ async fn run_turn(sh: Arc<Shared>, sid: String, text: String) {
         );
     }
     emit(&sh, &sid, json!({"type": "agent_end", "messages": []}));
+    marks::bump(&sh, &sid, marks::Activity::RunEnd);
     // Keep the transcript for a later open.
     {
         let mut st = sh.state.lock().unwrap();
