@@ -36,6 +36,7 @@ pub mod runner;
 mod schedules;
 mod secrets;
 pub(crate) mod sessions;
+pub(crate) mod side_chats;
 mod state;
 pub mod terminals;
 mod users;

@@ -227,11 +227,14 @@ impl Db {
             "INSERT INTO sessions (id, workspace_id, project_id, title, cwd, worktree_id, model,
                                    trigger, created_by, created_at, last_activity_at,
                                    parent_session_id, client_request_id)
-             VALUES (?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+             VALUES (?, ?, ?, 'Side chat ' || ((SELECT COUNT(*) FROM sessions
+                         WHERE parent_session_id = ? AND trigger = 'side_chat') + 1),
+                     ?, NULL, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
         )
         .bind(new_id())
         .bind(&parent.workspace_id)
         .bind(&parent.project_id)
+        .bind(&parent.id)
         .bind(&parent.cwd)
         .bind(&parent.model)
         .bind(SessionTrigger::SideChat)

@@ -118,7 +118,7 @@ async fn migrations_0003_and_0004_keep_existing_data() {
             .fetch_all(db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
         .fetch_one(db.pool())
         .await
@@ -1865,7 +1865,7 @@ async fn migration_0008_applies_after_0009() {
             .fetch_all(db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     let counts: Vec<(String, i64)> =
         sqlx::query_as("SELECT id, child_count FROM sessions ORDER BY id")
             .fetch_all(db.pool())
@@ -2035,4 +2035,60 @@ async fn child_count_follows_the_children_and_raises_the_parent_rev() {
         .await
         .unwrap();
     assert!(fk.is_empty());
+}
+
+/// Migration 0010 adds `fork_entry_id`. The rows from before get NULL, and every pooled
+/// connection can write the column.
+#[tokio::test]
+async fn migration_0010_adds_the_fork_point_and_keeps_the_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("perry.db"), key()).await.unwrap();
+    let mut old = sqlx::migrate!("./migrations");
+    let all = old.migrations.to_vec();
+    old.migrations = std::borrow::Cow::Owned(all.into_iter().filter(|m| m.version < 10).collect());
+    old.run(db.pool()).await.unwrap();
+    for sql in [
+        "INSERT INTO users (id, oidc_issuer, oidc_sub, created_at, last_seen_at) VALUES ('u', 'i', 's', 't', 't')",
+        "INSERT INTO workspaces (id, slug, name, owner_id, created_at) VALUES ('w', 'w', 'W', 'u', 't')",
+        "INSERT INTO projects (id, workspace_id, slug, name, path, created_at) VALUES ('p', 'w', 'p', 'P', '/p', 't')",
+        "INSERT INTO sessions (id, workspace_id, project_id, cwd, created_by, created_at, last_activity_at) VALUES ('s1', 'w', 'p', '/p', 'u', 't', 't')",
+        "INSERT INTO sessions (id, workspace_id, project_id, cwd, created_by, created_at, last_activity_at, trigger, parent_session_id)
+         VALUES ('c1', 'w', 'p', '/p', 'u', 't', 't', 'side_chat', 's1')",
+    ] {
+        sqlx::query(sql).execute(db.pool()).await.unwrap();
+    }
+    db.migrate().await.unwrap();
+    db.migrate().await.unwrap();
+    let side = db.get_session("c1").await.unwrap().unwrap();
+    assert_eq!(side.fork_entry_id, None);
+    assert_eq!(side.child_count, 0);
+    assert_eq!(db.get_session("s1").await.unwrap().unwrap().child_count, 1);
+    // Set, keep and clear the value. Do it from many tasks, so that each pooled connection
+    // runs the statement.
+    let set = |value: Option<Option<String>>| UpdateSession {
+        fork_entry_id: value,
+        ..Default::default()
+    };
+    let mut tasks = Vec::new();
+    for i in 0..8 {
+        let db = db.clone();
+        tasks.push(tokio::spawn(async move {
+            db.update_session(
+                "c1",
+                UpdateSession {
+                    fork_entry_id: Some(Some(format!("e{i}"))),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+        }));
+    }
+    for t in tasks {
+        assert!(t.await.unwrap().fork_entry_id.is_some());
+    }
+    let kept = db.update_session("c1", set(None)).await.unwrap();
+    assert!(kept.fork_entry_id.is_some(), "None keeps the value");
+    let cleared = db.update_session("c1", set(Some(None))).await.unwrap();
+    assert_eq!(cleared.fork_entry_id, None);
 }

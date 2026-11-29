@@ -660,9 +660,15 @@ pub(super) async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResul
                 env: Default::default(),
                 delegate: row.is_child(),
                 fork_from: side_chat_fork_source(st, row).await?,
+                side_chat_of: super::side_chats::side_chat_of(st, row).await?,
             },
         )
         .await?;
+    // The runner reports the fork point only when it knows no stored one.
+    let fork_entry_id = match (&row.fork_entry_id, started.fork_entry_id) {
+        (None, Some(id)) => Some(Some(id)),
+        _ => None,
+    };
     Ok(st
         .db
         .update_session(
@@ -671,6 +677,7 @@ pub(super) async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResul
                 pi_session_id: Some(started.pi_session_id),
                 pi_session_file: Some(started.pi_session_file),
                 status: Some(SessionStatus::Idle),
+                fork_entry_id,
                 ..Default::default()
             },
         )
@@ -732,6 +739,10 @@ pub(crate) async fn send_prompt(
     {
         tracing::error!(%err, session = %row.id, "cannot record a prompt that pi accepted");
     }
+    // A side chat is named after its first prompt (design-v4 section 5.4).
+    if let Err(err) = super::side_chats::title_from_first_prompt(st, &row, text).await {
+        tracing::warn!(%err.message, session = %row.id, "cannot set the title of a side chat");
+    }
     Ok(())
 }
 
@@ -750,6 +761,8 @@ pub async fn prompt(
     if req.text.trim().is_empty() && req.images.is_empty() {
         return Err(ApiErr::bad_request("text must not be empty"));
     }
+    // A side chat: the parent lock, then the side chat lock (design-v4 section 5.0).
+    let (_side_chat_locks, row) = super::side_chats::lock_side_chat(&st, &row).await?;
     send_prompt(
         &st,
         &user.user_id,
@@ -800,6 +813,7 @@ pub async fn set_model(
         return Err(ApiErr::bad_request("provider and model_id are required"));
     }
     let ws: WorkspaceId = mapping::id(&workspace.id)?;
+    let (_side_chat_locks, row) = super::side_chats::lock_side_chat(&st, &row).await?;
     let row = ensure_started(&st, &row).await?;
     check_rpc(
         st.runner
@@ -844,6 +858,14 @@ pub async fn entries(
     let (row, workspace) = st
         .session_access(&user, &sid.to_string(), Action::View, false)
         .await?;
+    // A read of a stopped side chat starts it again. Take the locks of the start then.
+    let needs_start = matches!(row.status, SessionStatus::Stopped | SessionStatus::Error)
+        && row.archived_at.is_none();
+    let (_side_chat_locks, row) = if needs_start {
+        super::side_chats::lock_side_chat(&st, &row).await?
+    } else {
+        (None, row)
+    };
     let row = ensure_started(&st, &row).await?;
     let mut command = json!({"type": "get_entries"});
     if let Some(since) = q.since {
