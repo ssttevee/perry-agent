@@ -1,10 +1,10 @@
 # WI-041: Terminal tab
 
-- Status: todo
+- Status: in-progress
 - Wave: 9
 - Depends on: WI-039, WI-040, WI-042
 - Path: `ui/perry-ui` (`views/panel/terminal.rs`), `ui/perry-ui/Cargo.toml`
-- Branch:
+- Branch: ssttevee/implement-terminal-tab
 
 ## Goal
 
