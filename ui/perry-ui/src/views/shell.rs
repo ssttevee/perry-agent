@@ -2,6 +2,7 @@
 
 use crate::host::host;
 use crate::model::forms::project_choices;
+use crate::model::panel::PanelModel;
 use crate::model::tree::NodeId;
 use crate::theme::theme;
 use crate::views::dialogs::{
@@ -52,6 +53,8 @@ pub struct PerryApp {
     pending_nav: Option<MainView>,
     /// The draft view is open. The inner value is the project that it starts with.
     draft: Option<Option<(ServerId, ProjectId)>>,
+    /// The tabs of the right panel for each session. The shell does not render them yet.
+    panel: PanelModel,
     modal: Option<ModalState>,
     notice: Option<Notice>,
     pub(super) signing_in: HashSet<ServerId>,
@@ -97,6 +100,7 @@ impl PerryApp {
             settings: None,
             pending_nav: None,
             draft: None,
+            panel: PanelModel::default(),
             modal: None,
             notice: None,
             signing_in: HashSet::new(),
@@ -142,6 +146,16 @@ impl PerryApp {
 
     pub(super) fn store(&self, cx: &gpui::App) -> perry_client_core::ClientStore {
         self.model.read(cx).store.clone()
+    }
+
+    /// The tab model of the right panel.
+    pub fn panel(&self) -> &PanelModel {
+        &self.panel
+    }
+
+    /// The tab model of the right panel, for changes.
+    pub fn panel_mut(&mut self) -> &mut PanelModel {
+        &mut self.panel
     }
 
     /// The main view that is open now, or `None` for the empty state.

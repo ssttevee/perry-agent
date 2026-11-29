@@ -4,6 +4,7 @@ pub mod dialog;
 pub mod forms;
 pub mod markdown;
 pub mod merged;
+pub mod panel;
 pub mod prompt;
 pub mod selection;
 pub mod settings;
