@@ -17,6 +17,7 @@
 #   PERRY_DATA_DIR     Data directory of the app. Default: ~/Library/Application Support/Perry Dev.
 #   PERRY_CREDENTIALS  "memory" keeps tokens in memory. Default: memory.
 #   SSL_CERT_FILE      Extra CA file (a private CA). Default: deploy/.generated/tls/ca.crt if it exists.
+#                      The script copies it into the bundle.
 #
 # Open it:  open -a "Perry Dev"   (or by name in a computer-use tool)
 # Log:      <data dir>/desktop.log
@@ -67,6 +68,12 @@ fi
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$DATA_DIR"
 touch "$APP/Contents/Resources/perry-dev-app"
 cp "$UI_DIR/target/$PROFILE/perry-desktop" "$APP/Contents/MacOS/perry-desktop"
+# Copy the CA into the bundle. An app that Launch Services opens must not read
+# from a protected folder such as ~/Documents: macOS then asks for access, and
+# the open() call blocks the start until someone answers (again after each build).
+if [ -n "$CA_FILE" ]; then
+    cp "$CA_FILE" "$APP/Contents/Resources/ca.crt"
+fi
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -90,7 +97,7 @@ q() { printf '%q' "$1"; }
     echo "# Made by ui/scripts/macos-dev-app.sh. Run the script again to change it."
     echo "export PERRY_DATA_DIR=$(q "$DATA_DIR")"
     [ "$CREDENTIALS" = "memory" ] && echo "export PERRY_CREDENTIALS=memory"
-    [ -n "$CA_FILE" ] && echo "export SSL_CERT_FILE=$(q "$CA_FILE")"
+    [ -n "$CA_FILE" ] && echo "export SSL_CERT_FILE=\"\$(dirname \"\$0\")/../Resources/ca.crt\""
     echo "export RUST_LOG=\${RUST_LOG:-info}"
     echo "exec \"\$(dirname \"\$0\")/perry-desktop\" >>$(q "$DATA_DIR/desktop.log") 2>&1"
 } > "$APP/Contents/MacOS/launch"
@@ -101,5 +108,5 @@ LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchSe
 
 echo "macos-dev-app: made $APP ($APP_ID)"
 echo "macos-dev-app: data dir $DATA_DIR"
-[ -n "$CA_FILE" ] && echo "macos-dev-app: extra CA $CA_FILE"
+[ -n "$CA_FILE" ] && echo "macos-dev-app: extra CA $CA_FILE (copied into the bundle)"
 echo "macos-dev-app: open it with: open -a \"$APP_NAME\""
