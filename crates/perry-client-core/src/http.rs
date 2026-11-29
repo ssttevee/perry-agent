@@ -21,6 +21,8 @@ use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+mod parity;
+
 /// The response header that tells if the runner has a config change (design section 10).
 const SYNC_HEADER: &str = "x-perry-sync";
 

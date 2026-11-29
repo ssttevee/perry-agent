@@ -10,6 +10,10 @@
 //! - `fail`: a short run that ends with the stop reason `error`.
 //! - anything else: a short run (7 events).
 //!
+//! Parity commands: `get_commands`, `compact`, `get_session_stats` (only when `FAKE_PI_STATS`
+//! is set; the value `null` gives a null context percent), `bash` (the command `hang` ends at `abort_bash`), `abort_bash`, `abort_retry`,
+//! `clear_queue` and `export_html`.
+//!
 //! Model commands: `get_available_models`, `set_model` and `get_available_thinking_levels`.
 //! The fake has three models: `fast/f1` (no reasoning), `deep/d1` (levels off, low, high) and
 //! `deep/d2` (levels off, low, medium, high, max). `set_model` for `deep/broken` fails.
@@ -146,6 +150,8 @@ fn main() {
     let mut current = String::new();
     let mut ui_id = String::new();
     let mut tick = 0u32;
+    // The id of a `bash` command `hang`. It ends at `abort_bash`.
+    let mut hanging_bash: Option<Value> = None;
     // The pi queue: (steering, follow-up). Each change sends the complete `queue_update`.
     let mut queue: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     loop {
@@ -358,6 +364,112 @@ fn main() {
                             };
                             emit(delta(&text));
                             finish(&mut run, "done", &current, &mut queue);
+                        }
+                    }
+                    "get_commands" => reply(
+                        "get_commands",
+                        true,
+                        json!({"commands": [
+                            {"name": "review", "description": "Review the diff", "source": "prompt",
+                             "sourceInfo": {"path": "/ws/.agent/prompts/review.md", "source": "local",
+                                "scope": "user", "origin": "top-level"}},
+                            {"name": "skill:docs", "source": "skill",
+                             "sourceInfo": {"path": "/ws/.agent/skills/docs/SKILL.md", "source": "local",
+                                "scope": "user", "origin": "top-level"}},
+                            {"name": "mcp", "description": "MCP servers", "source": "extension",
+                             "sourceInfo": {"path": "builtin:mcp", "source": "builtin",
+                                "scope": "user", "origin": "top-level"}}
+                        ]}),
+                    ),
+                    "compact" => {
+                        emit(json!({"type":"compaction_start","reason":"manual"}));
+                        let summary = format!(
+                            "summary:{}",
+                            cmd["customInstructions"].as_str().unwrap_or_default()
+                        );
+                        reply(
+                            "compact",
+                            true,
+                            json!({"summary": summary, "firstKeptEntryId": "e1",
+                                "tokensBefore": 100, "estimatedTokensAfter": 10}),
+                        );
+                        emit(
+                            json!({"type":"compaction_end","reason":"manual","aborted":false,
+                            "willRetry":false}),
+                        );
+                    }
+                    "get_session_stats" => match std::env::var("FAKE_PI_STATS").as_deref() {
+                        Ok("null") => reply(
+                            "get_session_stats",
+                            true,
+                            json!({"userMessages": 1, "assistantMessages": 1, "toolCalls": 0,
+                                "toolResults": 0, "totalMessages": 2,
+                                "tokens": {"input": 3, "output": 2, "cacheRead": 0,
+                                    "cacheWrite": 0, "total": 5},
+                                "cost": 0.5,
+                                "contextUsage": {"tokens": null, "contextWindow": 1000,
+                                    "percent": null}}),
+                        ),
+                        Ok(_) => reply(
+                            "get_session_stats",
+                            true,
+                            json!({"userMessages": 1, "assistantMessages": 1, "toolCalls": 0,
+                                "toolResults": 0, "totalMessages": 2,
+                                "tokens": {"input": 3, "output": 2, "cacheRead": 0,
+                                    "cacheWrite": 0, "total": 5},
+                                "cost": 0.5,
+                                "contextUsage": {"tokens": 5, "contextWindow": 1000,
+                                    "percent": 0.5}}),
+                        ),
+                        Err(_) => reply("get_session_stats", false, json!({"error": "off"})),
+                    },
+                    "bash" => {
+                        let command = cmd["command"].as_str().unwrap_or_default();
+                        if command == "hang" {
+                            hanging_bash = Some(id.clone().unwrap_or(Value::Null));
+                            continue;
+                        }
+                        emit(json!({"type":"bash_execution_update","id":"b1",
+                            "delta": format!("ran {command}\n")}));
+                        reply(
+                            "bash",
+                            true,
+                            json!({"output": format!("ran {command}\n"), "exitCode": 0,
+                                "cancelled": false, "truncated": false,
+                                "excludeFromContext": cmd["excludeFromContext"]}),
+                        );
+                    }
+                    "abort_bash" => {
+                        reply("abort_bash", true, Value::Null);
+                        if let Some(bash_id) = hanging_bash.take() {
+                            emit(json!({"id": bash_id, "type":"response","command":"bash",
+                                "success":true,"data":{"output":"","cancelled":true,
+                                "truncated":false}}));
+                        }
+                    }
+                    "abort_retry" => reply("abort_retry", true, Value::Null),
+                    "clear_queue" => {
+                        let (steering, follow_up) = std::mem::take(&mut queue);
+                        reply(
+                            "clear_queue",
+                            true,
+                            json!({"steering": steering, "followUp": follow_up}),
+                        );
+                        emit_queue(&queue);
+                    }
+                    "export_html" => {
+                        let path = cmd["outputPath"].as_str().unwrap_or("export.html");
+                        // Like pi: `writeFileSync` does not make the directory.
+                        match std::fs::write(path, "<html>export</html>") {
+                            Ok(()) => reply("export_html", true, json!({"path": path})),
+                            Err(e) => {
+                                let mut r = json!({"type":"response","command":"export_html",
+                                    "success":false,"error":e.to_string()});
+                                if let Some(id) = &id {
+                                    r["id"] = id.clone();
+                                }
+                                emit(r);
+                            }
                         }
                     }
                     other => reply(other, false, json!({"error": "unknown command"})),

@@ -528,6 +528,11 @@ impl Conn<'_> {
                 }
             }
         }
+        // The parity state (stats, extension status) does not come from the entries. The events
+        // after the baseline update it.
+        if let Some(old) = self.inner.update_view(key, |v| v.parity.clone()) {
+            view.parity = old;
+        }
         view.running = running;
         view.last_seq = sync.buf.last_seq;
         view.sync = SyncStatus::Syncing;

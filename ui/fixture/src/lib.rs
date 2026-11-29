@@ -74,6 +74,7 @@ struct State_ {
     /// The session marks of the fixture user, by session ID.
     marks: marks::Marks,
     models: models::Models,
+    parity: parity::Parity,
     pi_settings: pi_settings::PiSettings,
     terminals: terminal::Terminals,
     /// The `restored_from` value that a restore (`archived: false`) answers with.
@@ -212,6 +213,7 @@ impl FixtureServer {
             .merge(files_routes())
             .merge(marks::routes())
             .merge(models::routes())
+            .merge(parity::routes())
             .merge(pi_settings::routes())
             .merge(terminal::routes())
             .route("/api/v1/ws", get(ws_handler))
@@ -284,6 +286,17 @@ impl FixtureServer {
     /// Name a default model that is not in the list.
     pub fn set_models_missing_default(&self, missing: bool) {
         self.shared.state.lock().unwrap().models.missing_default = missing;
+    }
+
+    /// The pi parity calls that reached the fixture: `(call, body)`, for example
+    /// `("POST compact", {"instructions": "x"})`.
+    pub fn parity_calls(&self) -> Vec<(String, Value)> {
+        self.shared.state.lock().unwrap().parity.calls.clone()
+    }
+
+    /// Make `POST /sessions/{s}/reload` answer `409 busy` (or work again).
+    pub fn set_reload_busy(&self, busy: bool) {
+        self.shared.state.lock().unwrap().parity.reload_busy = busy;
     }
 
     /// The IDs of the sessions that got an abort call.
@@ -543,6 +556,7 @@ mod delegates;
 mod files;
 mod marks;
 mod models;
+mod parity;
 mod pi_settings;
 mod settings;
 mod terminal;
@@ -778,6 +792,7 @@ async fn run_turn(sh: Arc<Shared>, sid: String, text: String) {
             log.push(assistant_entry(&reply));
         }
     }
+    parity::after_turn(&sh, &sid, &text);
     set_status(&sh, &sid, "idle");
 }
 

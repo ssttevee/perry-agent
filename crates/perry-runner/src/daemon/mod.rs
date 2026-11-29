@@ -9,6 +9,7 @@
 mod chat_dir;
 mod config;
 mod conn;
+mod export_ops;
 mod forward;
 pub mod fs;
 pub mod git_ops;
@@ -59,6 +60,7 @@ pub(crate) fn code_of(e: &Error) -> &'static str {
         Error::Timeout(_) => "timeout",
         Error::NotRunning(_) => "not_running",
         Error::UnknownSession(_) => "unknown_session",
+        Error::Busy(_) => "busy",
         Error::SessionExists(_) => "session_exists",
         Error::UiRequestNotPending(_) => "ui_request_not_pending",
         Error::Gap(_) => "gap",
@@ -85,6 +87,8 @@ pub(crate) struct State {
     pub layers_lock: Mutex<()>,
     /// The model lists of the short model queries. A layer change drops it.
     pub models: crate::models::ModelCache,
+    /// The slash command lists of the short command queries. A layer change drops it.
+    pub commands: crate::slash_commands::CommandCache,
     /// Grows with each authenticated connection. An older connection closes itself.
     pub generation: watch::Sender<u64>,
     /// One lock for each session. A request of a session holds it while it runs.
@@ -151,6 +155,7 @@ impl Daemon {
                 boot_id: new_boot_id(),
                 layers_lock: Mutex::new(()),
                 models: crate::models::ModelCache::default(),
+                commands: Default::default(),
                 generation,
                 session_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
             }),

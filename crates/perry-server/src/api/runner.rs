@@ -286,6 +286,42 @@ pub trait RunnerClient: Send + Sync + 'static {
         ))
     }
 
+    /// List the slash commands of pi in `cwd` (design-v4 section 7.1). The runner uses a short
+    /// pi process and caches the answer. The default body fails, so an adapter without this
+    /// method still builds.
+    async fn commands(
+        &self,
+        _workspace: WorkspaceId,
+        _cwd: String,
+    ) -> Result<Vec<perry_protocol::SlashCommand>, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot list commands".to_owned(),
+        ))
+    }
+
+    /// Read the HTML export of a session. The default body fails.
+    async fn read_export(
+        &self,
+        _workspace: WorkspaceId,
+        _session: SessionId,
+    ) -> Result<String, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot read exports".to_owned(),
+        ))
+    }
+
+    /// Restart the idle pi process of a session on the same session file. The runner answers
+    /// with the code `busy` while the agent runs. The default body fails.
+    async fn reload_session(
+        &self,
+        _workspace: WorkspaceId,
+        _session: SessionId,
+    ) -> Result<(), RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot reload sessions".to_owned(),
+        ))
+    }
+
     /// Read the JSON Schema files of the pi package in the runner (WI-057). The runner reads
     /// files only. A runner that is too old answers `Rejected` with the code `unsupported`.
     /// The default body fails, so an adapter without this method still builds.

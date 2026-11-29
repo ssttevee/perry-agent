@@ -17,6 +17,10 @@ use crate::buffer::{EventBuffer, SeqEvent};
 use crate::error::{Error, Result};
 use perry_protocol::QueuedPrompts;
 
+/// The response of a command that [`SessionSupervisor::send_deferred`] started.
+pub type ResponseFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + 'static>>;
+
 /// Sees each event of each session, in order, before the event goes into the buffer. It runs
 /// under the lock of the session, so it must not block and must not call the supervisor.
 /// The delegate service uses it for the first-run state machine.
@@ -25,6 +29,10 @@ pub type Observer = Arc<dyn Fn(&str, &Value) + Send + Sync>;
 /// Type of the synthetic event that the supervisor adds when a process stops.
 /// It has a `reason` field: `idle`, `requested` or `exited`.
 pub const SESSION_STOPPED_EVENT: &str = "perry_session_stopped";
+
+/// Type of the synthetic event that the supervisor adds after `reload`: a new process runs on
+/// the same session file.
+pub const SESSION_RELOADED_EVENT: &str = "perry_session_reloaded";
 
 /// Why a process stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -133,6 +141,9 @@ struct Shared {
     pi_session_id: Option<String>,
     /// The last process stop had the reason `exited`.
     crashed: bool,
+    /// Grows when a process starts and when it ends. A stats answer of an old process does not
+    /// publish after that.
+    process_gen: u64,
     /// The complete pi queue of the last `queue_update` event. `None` means empty. It is
     /// set under the same lock as the buffer, so a snapshot and a `seq` always match.
     queue: Option<QueuedPrompts>,
@@ -308,6 +319,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             session_file: config.session_file.clone(),
             pi_session_id: None,
             crashed: false,
+            process_gen: 0,
             queue: None,
         }));
         let entry = Arc::new(Entry {
@@ -348,6 +360,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             shared.last_activity = Instant::now();
             shared.last_event = Instant::now();
             shared.crashed = false;
+            shared.process_gen += 1;
             // A new process has an empty queue.
             shared.queue = None;
         }
@@ -355,9 +368,19 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             let shared = entry.shared.clone();
             let exited = exited.clone();
             let stop_reason = stop_reason.clone();
+            let session = session.clone();
             tokio::spawn(async move {
                 while let Some(event) = events.recv().await {
-                    shared.lock().expect("shared lock").publish(event);
+                    let settled =
+                        event.get("type").and_then(Value::as_str) == Some("agent_settled");
+                    let generation = {
+                        let mut shared = shared.lock().expect("shared lock");
+                        shared.publish(event);
+                        shared.process_gen
+                    };
+                    if settled {
+                        spawn_stats(session.clone(), shared.clone(), generation);
+                    }
                 }
                 let reason = stop_reason
                     .lock()
@@ -366,6 +389,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
                     .unwrap_or(StopReason::Exited);
                 let mut shared = shared.lock().expect("shared lock");
                 shared.busy = false;
+                shared.process_gen += 1;
                 shared.pending_ui.clear();
                 // The process and its queue are gone.
                 shared.queue = None;
@@ -425,13 +449,21 @@ impl<B: AgentBackend> SessionSupervisor<B> {
     /// A stopped process restarts first (with the same session file), except
     /// for `abort`-type commands, which return [`Error::NotRunning`].
     pub async fn send(&self, id: &str, command: Value) -> Result<Value> {
+        self.send_deferred(id, command).await?.await
+    }
+
+    /// Like [`send`](Self::send), but in two steps. The first step (this call) makes sure that
+    /// a process runs and counts the command as in flight, so `reload` and the idle stop see
+    /// it. The returned future sends the command and waits for the response. The caller can run
+    /// it later, for example in another task, and the command stays counted until it ends.
+    pub async fn send_deferred(&self, id: &str, command: Value) -> Result<ResponseFuture> {
         let entry = self.entry(id)?;
         let kind = command
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let (session, _guard) = {
+        let (session, guard) = {
             let mut slot = entry.live.lock().await;
             self.ensure_running(&entry, &mut slot, !NEEDS_RUNNING.contains(&kind.as_str()))
                 .await?;
@@ -443,17 +475,56 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             }
             (session, InflightGuard(entry.shared.clone()))
         };
-        let response = session.send(command).await?;
-        let ok = response.get("success").and_then(Value::as_bool) == Some(true);
-        if ok && kind == "get_state" {
-            record_session_file(&entry.shared, &entry.config, &response);
-        } else if ok
-            && CHANGES_SESSION.contains(&kind.as_str())
-            && let Ok(state) = session.send(crate::commands::get_state()).await
+        Ok(Box::pin(async move {
+            let _guard = guard;
+            let response = session.send(command).await?;
+            let ok = response.get("success").and_then(Value::as_bool) == Some(true);
+            if ok && kind == "get_state" {
+                record_session_file(&entry.shared, &entry.config, &response);
+            } else if ok
+                && CHANGES_SESSION.contains(&kind.as_str())
+                && let Ok(state) = session.send(crate::commands::get_state()).await
+            {
+                record_session_file(&entry.shared, &entry.config, &state);
+            }
+            Ok(response)
+        }))
+    }
+
+    /// Restart the idle process of a session on the same session file, so that pi reads the
+    /// layers, the packages and the extensions again.
+    ///
+    /// The check and the restart happen under the lock of the process, so no command can start
+    /// between them. A session whose process is not running has nothing to reload: the next
+    /// command starts a fresh process. The answer is [`Error::Busy`] while the agent runs, while
+    /// a command is in flight (for example a compaction) or while a dialog waits for an answer.
+    pub async fn reload(&self, id: &str) -> Result<()> {
+        let entry = self.entry(id)?;
+        let mut slot = entry.live.lock().await;
+        if slot
+            .as_ref()
+            .is_none_or(|live| live.exited.load(Ordering::Acquire))
         {
-            record_session_file(&entry.shared, &entry.config, &state);
+            return Ok(());
         }
-        Ok(response)
+        {
+            let shared = entry.shared.lock().expect("shared lock");
+            if shared.busy || shared.inflight > 0 || shared.waiting_ui() {
+                return Err(Error::Busy(entry.id.clone()));
+            }
+        }
+        self.stop_locked(&mut slot, StopReason::Requested).await;
+        if entry.removed.load(Ordering::Acquire) {
+            return Err(Error::UnknownSession(entry.id.clone()));
+        }
+        tracing::info!(session = %entry.id, "reloading the agent process");
+        self.start_live(&entry, &mut slot).await?;
+        entry
+            .shared
+            .lock()
+            .expect("shared lock")
+            .publish(json!({"type": SESSION_RELOADED_EVENT}));
+        Ok(())
     }
 
     /// Send the answer to a dialog request. The first answer wins. Later
@@ -692,6 +763,30 @@ async fn idle_monitor<B: AgentBackend>(inner: Weak<Inner<B>>, interval: Duration
         let Some(inner) = inner.upgrade() else { break };
         SessionSupervisor { inner }.idle_sweep().await;
     }
+}
+
+/// Ask pi for the stats after a settled turn and publish them as a `stats` event. A failure is
+/// not an error: the client keeps the old stats.
+fn spawn_stats<S: AgentSession>(session: Arc<S>, shared: Arc<Mutex<Shared>>, generation: u64) {
+    tokio::spawn(async move {
+        let response = match session.send(json!({"type": "get_session_stats"})).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::debug!(error = %e, "get_session_stats failed");
+                return;
+            }
+        };
+        if response.get("success").and_then(Value::as_bool) != Some(true) {
+            return;
+        }
+        if let Some(event) = response.get("data").and_then(crate::stats::stats_event) {
+            let mut shared = shared.lock().expect("shared lock");
+            // The process ended or restarted while pi answered. The numbers are old.
+            if shared.process_gen == generation {
+                shared.publish(event);
+            }
+        }
+    });
 }
 
 fn record_session_file(shared: &Mutex<Shared>, config: &Mutex<SessionConfig>, response: &Value) {

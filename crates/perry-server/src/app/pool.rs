@@ -1605,6 +1605,42 @@ impl RunnerClient for RunnerPool {
             .map_err(map_err)
     }
 
+    async fn commands(
+        &self,
+        workspace: WorkspaceId,
+        cwd: String,
+    ) -> Result<Vec<perry_protocol::SlashCommand>, RunnerError> {
+        self.client(workspace)
+            .await?
+            .commands(cwd)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn read_export(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+    ) -> Result<String, RunnerError> {
+        self.client(workspace)
+            .await?
+            .read_export(session)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn reload_session(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+    ) -> Result<(), RunnerError> {
+        self.client(workspace)
+            .await?
+            .reload_session(session)
+            .await
+            .map_err(map_err)
+    }
+
     async fn models(
         &self,
         workspace: WorkspaceId,

@@ -1786,6 +1786,7 @@ impl ClientStore {
     }
 }
 
+mod parity;
 mod terminals;
 
 #[cfg(test)]

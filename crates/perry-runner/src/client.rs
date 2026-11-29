@@ -563,6 +563,16 @@ impl RunnerClient {
         session_id: SessionId,
         command: Value,
     ) -> Result<(Value, Watermark), ClientError> {
+        // A compaction and a user bash command answer only when they end.
+        let slow = matches!(
+            command.get("type").and_then(Value::as_str),
+            Some("compact" | "bash")
+        );
+        let timeout = if slow {
+            SLOW_REQUEST_TIMEOUT.max(self.config.request_timeout)
+        } else {
+            self.config.request_timeout
+        };
         let r = self
             .request(
                 |id| ServerToRunner::Rpc {
@@ -570,7 +580,7 @@ impl RunnerClient {
                     session_id,
                     command,
                 },
-                self.config.request_timeout,
+                timeout,
                 None,
             )
             .await?;
@@ -903,6 +913,54 @@ impl RunnerClient {
         }
     }
 
+    /// List the slash commands of pi in `cwd`.
+    pub async fn commands(
+        &self,
+        cwd: String,
+    ) -> Result<Vec<perry_protocol::SlashCommand>, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::Commands { id, cwd },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::CommandsResult { commands, .. } => Ok(commands),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Read the HTML export of a session.
+    pub async fn read_export(&self, session_id: SessionId) -> Result<String, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::ReadExport { id, session_id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::ExportResult { html, .. } => Ok(html),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Restart the idle pi process of a session on the same session file.
+    pub async fn reload_session(&self, session_id: SessionId) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::ReloadSession { id, session_id },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::Ack { .. } => Ok(()),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// Read the JSON Schema files of the pi package in the runner (WI-057).
     ///
     /// Returns the pi version, the settings schema and the models schema (when it exists).
@@ -1182,6 +1240,9 @@ struct Conn<'a> {
 }
 
 /// The most control events that the client keeps for a slow reader.
+/// How long the client waits for a compaction or a user bash command.
+const SLOW_REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 const BACKLOG_LIMIT: usize = 4096;
 
 impl Conn<'_> {
@@ -1489,6 +1550,8 @@ impl Conn<'_> {
             | RunnerToServer::RpcResult { id, .. }
             | RunnerToServer::GitResult { id, .. }
             | RunnerToServer::ModelsResult { id, .. }
+            | RunnerToServer::CommandsResult { id, .. }
+            | RunnerToServer::ExportResult { id, .. }
             | RunnerToServer::PiSchemasResult { id, .. }
             | RunnerToServer::FsResult { id, .. } => {
                 // Rebuild the message for the waiting caller.

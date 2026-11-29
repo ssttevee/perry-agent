@@ -92,6 +92,8 @@ pub struct StateInner {
     pub ws_root: String,
     /// One lock for each parent session. `create_delegate` and the archive take it.
     parent_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The last stats of each session (design-v4 section 7.1).
+    pub(crate) parity: super::pi_parity::ParityState,
 }
 
 /// The state that all handlers share. Cloning is cheap.
@@ -128,6 +130,7 @@ impl AppState {
             ws_root: config.ws_root.trim_end_matches('/').to_owned(),
             terminals: Default::default(),
             parent_locks: Default::default(),
+            parity: Default::default(),
             hub: Hub::new(HubLimits {
                 queue: config.ws_queue.max(1),
                 resync_buffer: config.ws_resync_buffer.max(1),
@@ -368,6 +371,7 @@ impl AppState {
                 event,
             } => {
                 let run_ended = event.get("type").and_then(|v| v.as_str()) == Some("agent_end");
+                self.parity.observe(session_id, &event);
                 self.hub.publish(
                     workspace_id,
                     &[Topic::Session(session_id)],

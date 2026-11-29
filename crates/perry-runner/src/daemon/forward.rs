@@ -19,7 +19,7 @@ use tokio::sync::{broadcast, mpsc};
 use super::State;
 use crate::buffer::SeqEvent;
 use crate::error::Error;
-use crate::supervisor::SESSION_STOPPED_EVENT;
+use crate::supervisor::{SESSION_RELOADED_EVENT, SESSION_STOPPED_EVENT};
 
 /// A control message for a forwarder.
 #[derive(Debug)]
@@ -232,7 +232,7 @@ impl Forwarder {
                 self.busy = false;
                 self.refresh_state(Some(seq)).await
             }
-            "agent_start" | "agent_settled" | "extension_ui_request" => {
+            "agent_start" | "agent_settled" | "extension_ui_request" | SESSION_RELOADED_EVENT => {
                 self.alive = true;
                 self.exited = false;
                 match kind.as_str() {

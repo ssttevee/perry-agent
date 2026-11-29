@@ -12,6 +12,7 @@
 pub mod client_ws;
 pub mod ids;
 pub mod model;
+pub mod parity;
 pub mod patch;
 pub mod rest;
 pub mod runner;
@@ -19,6 +20,7 @@ pub mod terminal;
 
 pub use ids::*;
 pub use model::*;
+pub use parity::*;
 
 /// Version of the REST API and the client WebSocket protocol.
 pub const PROTOCOL_VERSION: u32 = 3;

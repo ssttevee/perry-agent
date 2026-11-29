@@ -263,6 +263,16 @@ struct StartParams {
     side_chat_of: Option<perry_protocol::runner::SideChatOf>,
 }
 
+/// The pi commands that answer only when they end, and that can take a long time.
+const SLOW_RPCS: [&str; 2] = ["compact", "bash"];
+
+fn is_slow_rpc(command: &Value) -> bool {
+    command
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| SLOW_RPCS.contains(&t))
+}
+
 fn session_of(msg: &ServerToRunner) -> Option<SessionId> {
     match msg {
         ServerToRunner::StartSession { session_id, .. }
@@ -270,6 +280,7 @@ fn session_of(msg: &ServerToRunner) -> Option<SessionId> {
         | ServerToRunner::Rpc { session_id, .. }
         | ServerToRunner::UiResponse { session_id, .. }
         | ServerToRunner::RemoveSession { session_id, .. }
+        | ServerToRunner::ReloadSession { session_id, .. }
         | ServerToRunner::Resync { session_id, .. } => Some(*session_id),
         _ => None,
     }
@@ -341,6 +352,7 @@ impl Core {
                             .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())))
                             .map(|()| RunnerToServer::Ack { id });
                     core.state.models.clear();
+                    core.state.commands.clear();
                     core.reply(id, result).await;
                 });
             }
@@ -360,6 +372,7 @@ impl Core {
                     .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())))
                     .map(|()| RunnerToServer::Ack { id });
                     core.state.models.clear();
+                    core.state.commands.clear();
                     core.reply(id, result).await;
                 });
             }
@@ -390,6 +403,31 @@ impl Core {
                         .await
                         .map(|models| RunnerToServer::ModelsResult { id, models })
                         .map_err(|e| OpError::new("models_failed", e.to_string()));
+                    core.reply(id, result).await;
+                });
+            }
+            ServerToRunner::Commands { id, cwd } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let config = &core.state.config;
+                    let result = crate::slash_commands::cached(
+                        &core.state.commands,
+                        &config.pi_bin,
+                        &config.agent_dir(),
+                        std::path::Path::new(&cwd),
+                    )
+                    .await
+                    .map(|commands| RunnerToServer::CommandsResult { id, commands })
+                    .map_err(|e| OpError::new("commands_failed", e.to_string()));
+                    core.reply(id, result).await;
+                });
+            }
+            ServerToRunner::ReadExport { id, session_id } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let result = super::export_ops::read(&core.state.config.ws_root, session_id)
+                        .await
+                        .map(|html| RunnerToServer::ExportResult { id, html });
                     core.reply(id, result).await;
                 });
             }
@@ -533,10 +571,69 @@ impl Core {
                     tracing::debug!("dropping a queued request of a replaced connection");
                     continue;
                 }
+                if matches!(&msg, ServerToRunner::Rpc { command, .. } if is_slow_rpc(command)) {
+                    let ServerToRunner::Rpc {
+                        id,
+                        session_id,
+                        command,
+                    } = msg
+                    else {
+                        continue;
+                    };
+                    // A long command (a compaction, a user bash) must not block the worker:
+                    // `abort` and `abort_bash` of the same session come after it. The command
+                    // is counted as in flight and sent before the next request runs.
+                    self.start_slow_rpc(id, session_id, command).await;
+                    continue;
+                }
                 self.handle_session_msg(msg).await;
             }
         });
         tx
+    }
+
+    /// Start a slow pi command and answer in a task. The supervisor counts the command as in
+    /// flight before this returns, so a later `reload` or idle stop sees it. The command goes
+    /// to pi in the task, so a later request of the same session can pass it only after the
+    /// task has the process.
+    async fn start_slow_rpc(
+        self: &Arc<Self>,
+        id: RequestId,
+        session_id: SessionId,
+        command: Value,
+    ) {
+        let key = session_id.to_string();
+        let mark = self.state.supervisor.watermark_with_queue(&key).ok();
+        let pending = self.state.supervisor.send_deferred(&key, command).await;
+        let response = match pending {
+            Ok(response) => response,
+            Err(e) => {
+                self.reply(id, Err(OpError::from(e))).await;
+                return;
+            }
+        };
+        // Poll once here: the first poll writes the command to pi. So the command reaches pi
+        // before the next request of this session, an `abort_bash` for example.
+        let mut response = response;
+        let first =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(response.as_mut().poll(cx))).await;
+        let core = self.clone();
+        tokio::spawn(async move {
+            let r = match first {
+                std::task::Poll::Ready(r) => r,
+                std::task::Poll::Pending => response.await,
+            }
+            .map(|response| RunnerToServer::RpcResult {
+                id,
+                session_id,
+                response,
+                epoch: mark.as_ref().map(|(e, _, _)| e.clone()),
+                last_seq: mark.as_ref().map(|(_, s, _)| *s),
+                queue: None,
+            })
+            .map_err(OpError::from);
+            core.reply(id, r).await;
+        });
     }
 
     /// Start a forwarder for a session unless a live one exists.
@@ -588,6 +685,16 @@ impl Core {
                     .state
                     .supervisor
                     .stop_session(&session_id.to_string())
+                    .await
+                    .map(|()| RunnerToServer::Ack { id })
+                    .map_err(OpError::from);
+                self.reply(id, r).await;
+            }
+            ServerToRunner::ReloadSession { id, session_id } => {
+                let r = self
+                    .state
+                    .supervisor
+                    .reload(&session_id.to_string())
                     .await
                     .map(|()| RunnerToServer::Ack { id })
                     .map_err(OpError::from);
@@ -713,6 +820,7 @@ impl Core {
         } = params;
         let key = session_id.to_string();
         let config = &self.state.config;
+        super::export_ops::ensure_dir(&config.ws_root).await;
         let session_env = build_session_env(config, env);
         let session_dir = config.session_dir();
         let mut session_file = pi_session_file.map(PathBuf::from);

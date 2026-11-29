@@ -63,6 +63,18 @@ pub enum Call {
         workspace: WorkspaceId,
         cwd: String,
     },
+    Commands {
+        workspace: WorkspaceId,
+        cwd: String,
+    },
+    ReadExport {
+        workspace: WorkspaceId,
+        session: SessionId,
+    },
+    ReloadSession {
+        workspace: WorkspaceId,
+        session: SessionId,
+    },
     PiSchemas {
         workspace: WorkspaceId,
     },
@@ -126,6 +138,11 @@ struct Inner {
     pi_schemas_reply: Option<perry_protocol::runner::PiSchemas>,
     fail_chat_dir: Option<RunnerError>,
     models_reply: Option<Vec<perry_protocol::ModelInfo>>,
+    fail_commands: Option<RunnerError>,
+    commands_reply: Option<Vec<perry_protocol::SlashCommand>>,
+    fail_export: Option<RunnerError>,
+    export_reply: Option<String>,
+    fail_reload: Option<RunnerError>,
     initial_commit_exists: bool,
     fail_start: Option<RunnerError>,
     fork_entry_id: Option<String>,
@@ -266,6 +283,31 @@ impl FakeRunner {
     /// Set the answer of the `models` calls. The default answer is a list of two providers.
     pub fn set_models(&self, models: Vec<perry_protocol::ModelInfo>) {
         self.lock().models_reply = Some(models);
+    }
+
+    /// Make the next `commands` call fail.
+    pub fn fail_next_commands(&self, error: RunnerError) {
+        self.lock().fail_commands = Some(error);
+    }
+
+    /// Set the answer of the `commands` calls. The default answer is one prompt command.
+    pub fn set_commands(&self, commands: Vec<perry_protocol::SlashCommand>) {
+        self.lock().commands_reply = Some(commands);
+    }
+
+    /// Make the next `read_export` call fail.
+    pub fn fail_next_export(&self, error: RunnerError) {
+        self.lock().fail_export = Some(error);
+    }
+
+    /// Set the HTML that `read_export` returns. The default answer is a rejected `not_found`.
+    pub fn set_export(&self, html: &str) {
+        self.lock().export_reply = Some(html.to_owned());
+    }
+
+    /// Make the next `reload_session` call fail.
+    pub fn fail_next_reload(&self, error: RunnerError) {
+        self.lock().fail_reload = Some(error);
     }
 
     /// Set the answer of the next `fs` calls. The default answer is an empty one for the op.
@@ -516,6 +558,54 @@ impl RunnerClient for FakeRunner {
     ) -> Result<(), RunnerError> {
         self.record(Call::ChatDir { workspace, op })?;
         match self.lock().fail_chat_dir.take() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    async fn commands(
+        &self,
+        workspace: WorkspaceId,
+        cwd: String,
+    ) -> Result<Vec<perry_protocol::SlashCommand>, RunnerError> {
+        self.record(Call::Commands { workspace, cwd })?;
+        if let Some(err) = self.lock().fail_commands.take() {
+            return Err(err);
+        }
+        Ok(self.lock().commands_reply.clone().unwrap_or_else(|| {
+            vec![perry_protocol::SlashCommand {
+                name: "review".to_owned(),
+                description: Some("Review the diff".to_owned()),
+                source: perry_protocol::CommandSource::Prompt,
+            }]
+        }))
+    }
+
+    async fn read_export(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+    ) -> Result<String, RunnerError> {
+        self.record(Call::ReadExport { workspace, session })?;
+        if let Some(err) = self.lock().fail_export.take() {
+            return Err(err);
+        }
+        self.lock()
+            .export_reply
+            .clone()
+            .ok_or_else(|| RunnerError::Rejected {
+                code: "not_found".to_owned(),
+                message: "the session has no export".to_owned(),
+            })
+    }
+
+    async fn reload_session(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::ReloadSession { workspace, session })?;
+        match self.lock().fail_reload.take() {
             Some(err) => Err(err),
             None => Ok(()),
         }
