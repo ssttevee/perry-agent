@@ -29,4 +29,13 @@ Let a phone on the home LAN open the local stack and sign in, so that the user c
 
 ## Log
 
+### Plan
+
+Codex advised a documented switch, not two origins at once. The server has one `base_url`, one `auth.issuer` and one `proxy.base_domain`, and Authelia derives the issuer from the request host. The plan:
+
+- Add `auth.identity_issuer` to the server. The server still verifies the real issuer. It then stores the configured value in the user key `(issuer, sub)`. Users keep their ID in both modes.
+- Add `deploy/lan.sh on|off|status`. It keeps the CA and the secrets, makes a new leaf with both name sets, adds a marked block to the Authelia config (cookie domain, redirect URI), rewrites `perry-server.toml` and `compose.env` from `.local` backups, and recreates the stack. It rolls back if the start fails.
+- Add a plain HTTP Caddy site that serves only `/perry-ca.crt`.
+- Test with a separate generated directory and project.
+
 ## Follow-ups
