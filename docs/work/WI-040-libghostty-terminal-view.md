@@ -1,6 +1,6 @@
 # WI-040: libghostty terminal view (spike and gate)
 
-- Status: in-progress
+- Status: done
 - Wave: 8
 - Depends on: —
 - Path: `ui/terminal` (new crate `perry-terminal`), `ui/Cargo.toml`, `ui/web`, `docker/server`, `scripts/check-all.sh`
@@ -56,7 +56,7 @@ Prove that libghostty-vt works in GPUI on the desktop and in the wasm build, and
 - Feed speed in Chrome 158 (Apple M1 Pro, macOS 26, release build, WebGPU): 1 MiB of colored output (about 10,000 lines with SGR colors and wide characters, 16 KiB chunks) feeds in 14.2 to 15.0 ms, about 70 MiB/s. The test counts the feed only (VT parse and state), not the paint. The final screen is correct (`BENCH-END` on the last row). Run it with `index.html#terminal-demo-bench`; the result is in the `data-terminal-bench` attribute of `<html>`.
 - Chrome checks (visible Chrome with `puppeteer-core`, screenshots read by the agent): `#terminal-demo` shows the recorded `vim` session at 80x24 with syntax colors, inverse status line and cursor. `#terminal-demo-text` shows 16, 256 and true colors, underline, curly underline, strikethrough, inverse, CJK and emoji at two cells, and the scrollback. The mouse wheel scrolls the scrollback. A mouse drag selects (cells highlighted).
 - Unit tests (native): `cargo test -p perry-terminal` has 18 tests: text and colors, inverse, wide characters, resize and pixel size, reset, replies (`WRITE_PTY`) to a handler and to a queue, key encoding (cursor keys mode, Ctrl, Alt, Shift, Unicode), bracketed paste, selection text, selection cleared by output, scrollback and selection in a scrolled viewport, alternate screen and title, key mapping, and the recorded capture (a real `vim` screen and the text part).
-- Checks: `scripts/check-all.sh` passes (root and `ui/`: fmt, clippy, tests, wasm check). `scripts/check-all.sh --docker`: see the end of this log.
+- Checks: `scripts/check-all.sh` passes (root and `ui/`: fmt, clippy, tests, wasm check). `scripts/check-all.sh --docker`: the server image builds (the web stage installs Zig 0.17.0 for arm64 with a good checksum, builds the wasm and puts it in `/usr/share/perry/web`). The runner image step failed in the first run with compile errors in `perry-runner` about `delegate` and `RunnerToServer::Request`. These errors are not from this item: both Dockerfiles share the cache mount `/src/target` with the builds of parallel agents, and cargo reused a `perry-protocol` artifact of another branch. A build of `docker/runner/Dockerfile` with own cache ids (a copy of the file with `id=` on the three cache mounts) passes. The cache mounts need an `id` that includes the branch or the checkout when many agents build in parallel on one Docker host.
 
 ### What was done
 
