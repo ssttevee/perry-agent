@@ -35,6 +35,8 @@ struct Fixture {
     made: Arc<Mutex<HashMap<String, SessionId>>>,
     /// How many `create_delegate` requests the fake server saw.
     seen: Arc<Mutex<u32>>,
+    /// The time that the fake server waits before it handles a request.
+    delay: Arc<Mutex<Duration>>,
 }
 
 impl Fixture {
@@ -67,6 +69,7 @@ impl Fixture {
         let (client, mut events) = RunnerClient::connect(c).await.unwrap();
         let made = Arc::new(Mutex::new(HashMap::new()));
         let seen = Arc::new(Mutex::new(0));
+        let delay = Arc::new(Mutex::new(Duration::ZERO));
         let fixture = Self {
             dir,
             daemon,
@@ -74,6 +77,7 @@ impl Fixture {
             serve,
             made: made.clone(),
             seen: seen.clone(),
+            delay: delay.clone(),
         };
         let cwd = fixture.dir.path().to_path_buf();
         let log = fixture.log();
@@ -90,7 +94,9 @@ impl Fixture {
                 }
                 let (client, made, cwd, log) =
                     (client.clone(), made.clone(), cwd.clone(), log.clone());
+                let delay = *delay.lock().unwrap();
                 tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
                     let RunnerRequest::CreateDelegate {
                         delegate_key, task, ..
                     } = body;
@@ -598,5 +604,88 @@ async fn pi_starts_without_the_extension_when_it_is_off() {
             .iter()
             .any(|a| a == "--extension")
     );
+    fx.finish().await;
+}
+
+/// The extension sends a create request and leaves (an abort cancels its HTTP call). The
+/// server still makes the delegate. The runner binds it to the parent, and the slot stays held.
+#[tokio::test]
+async fn a_client_that_leaves_during_the_create_does_not_lose_the_delegate() {
+    let fx = Fixture::with(|c| c.delegates.max_open = 1, true).await;
+    *fx.delay.lock().unwrap() = Duration::from_millis(300);
+    let parent = fx.parent().await;
+    let body = json!({"parent_session_id": parent.sid, "tool_call_id": "gone", "task": "long"})
+        .to_string();
+    let mut stream = tokio::net::TcpStream::connect(parent.url.trim_start_matches("http://"))
+        .await
+        .unwrap();
+    let head = format!(
+        "POST /delegates HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        parent.token,
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    wait_for(|| *fx.seen.lock().unwrap() == 1).await;
+    drop(stream);
+    let made = fx.made.clone();
+    wait_for(|| made.lock().unwrap().len() == 1).await;
+    let id = made.lock().unwrap().values().next().unwrap().to_string();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // The parent owns the delegate and can abort it.
+    let (status, body) = parent.result(&id).await;
+    assert_eq!(
+        (status, body["status"].as_str()),
+        (200, Some("running")),
+        "{body}"
+    );
+    // The slot is held: with one slot, the next call waits.
+    *fx.delay.lock().unwrap() = Duration::ZERO;
+    let (status, body) = parent.create("next", "quick").await;
+    assert_eq!(
+        (status, body["status"].as_str()),
+        (202, Some("queued")),
+        "{body}"
+    );
+    assert_eq!(parent.abort(&id).await.1["status"], "aborted");
+    let (status, _) = parent.create("next", "quick").await;
+    assert_eq!(status, 200);
+    fx.finish().await;
+}
+
+/// A create call that gets no answer keeps its slot, because the server can still make the
+/// delegate. The same call takes the slot back. Other calls cannot use it.
+#[tokio::test]
+async fn a_lost_answer_does_not_free_the_slot() {
+    let fx = Fixture::with(
+        |c| {
+            c.delegates.max_open = 1;
+            c.delegates.request_timeout = Duration::from_millis(200);
+        },
+        false,
+    )
+    .await;
+    let parent = fx.parent().await;
+    let (status, body) = parent.create("first", "quick").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (503, Some("timeout")),
+        "{body}"
+    );
+    // Another call finds no slot.
+    let (status, body) = parent.create("second", "quick").await;
+    assert_eq!(
+        (status, body["status"].as_str()),
+        (202, Some("queued")),
+        "{body}"
+    );
+    // The first call asks again and uses its own slot (it reaches the server again).
+    let (status, body) = parent.create("first", "quick").await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (503, Some("timeout")),
+        "{body}"
+    );
+    assert_eq!(*fx.seen.lock().unwrap(), 2);
     fx.finish().await;
 }

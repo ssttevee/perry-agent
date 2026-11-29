@@ -514,7 +514,11 @@ impl Core {
                 sup.send(&key, commands::get_state()).await?;
                 self.ensure_forwarder(session_id, Start::Attach);
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                // The start failed. A delegate entry and a token for it would stay for ever.
+                self.state.delegates.forget_session(session_id);
+                return Err(e.into());
+            }
         }
         let status = sup.status(&key).await?;
         Ok(RunnerToServer::SessionStarted {

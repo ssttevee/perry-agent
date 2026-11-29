@@ -745,3 +745,88 @@ async fn migration_0004_keeps_the_data_and_every_connection_takes_the_new_trigge
     .unwrap();
     db.migrate().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_repeated_archive_cleans_up_a_delegate_that_was_only_marked() {
+    // A server stop after the mark and before the stop: the delegate is archived, and its
+    // process may run. The repeat of the archive of the parent must stop it.
+    let h = H::new().await;
+    let parent = h.session(json!({"mode": "worktree"})).await;
+    let child = h.delegate_id(&parent, "a").await;
+    h.db.archive_session(&parent).await.unwrap();
+    h.db.archive_session(&child).await.unwrap();
+    let before = h.runner.calls().len();
+    let (st, v) = h
+        .call(
+            &h.owner,
+            Method::PATCH,
+            &format!("/sessions/{parent}"),
+            Some(json!({"archived": true})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let calls = h.runner.calls()[before..].to_vec();
+    for id in [&child, &parent] {
+        assert!(
+            calls.iter().any(
+                |c| matches!(c, Call::RemoveSession { session, .. } if session.to_string() == *id)
+            ),
+            "{id} must be stopped: {calls:?}"
+        );
+    }
+    assert!(
+        calls.iter().any(|c| matches!(c, Call::Git { .. })),
+        "the worktree goes"
+    );
+    for id in [&child, &parent] {
+        let row = h.db.get_session(id).await.unwrap().unwrap();
+        assert_eq!(row.status, perry_server::db::SessionStatus::Stopped);
+    }
+    // Now nothing is left. A third archive does not call the runner.
+    let before = h.runner.calls().len();
+    let (st, _) = h
+        .call(
+            &h.owner,
+            Method::PATCH,
+            &format!("/sessions/{parent}"),
+            Some(json!({"archived": true})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(h.runner.calls().len(), before);
+}
+
+#[tokio::test]
+async fn a_delegate_without_a_model_uses_the_model_of_its_parent() {
+    let h = H::new().await;
+    let parent = h
+        .session(json!({"mode": "checkout", "model": "parent-model"}))
+        .await;
+    let resp = h
+        .state
+        .request_handler()
+        .handle(
+            h.wid(),
+            RunnerRequest::CreateDelegate {
+                delegate_key: format!("{parent}/m"),
+                parent_session_id: parent.parse().unwrap(),
+                task: "t".into(),
+                title: None,
+                model: None,
+            },
+        )
+        .await;
+    let RunnerResponse::DelegateCreated { session_id } = resp else {
+        panic!("{resp:?}");
+    };
+    let row =
+        h.db.get_session(&session_id.to_string())
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(row.model.as_deref(), Some("parent-model"));
+    assert_eq!(
+        start_calls(&h.runner).last().unwrap().model.as_deref(),
+        Some("parent-model")
+    );
+}

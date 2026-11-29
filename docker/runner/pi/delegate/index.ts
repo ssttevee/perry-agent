@@ -108,23 +108,45 @@ function failure(message: string, sessionId?: string) {
   };
 }
 
-/** Run one delegate call. Exported for the test. */
-export async function runDelegate(
+interface CreateOutcome {
+  created?: Delegate;
+  error: string;
+}
+
+/** Resolves when the signal fires. */
+function abortion(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) resolve();
+    else signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+}
+
+async function abortSession(config: Config, sessionId: string): Promise<void> {
+  try {
+    await call(config, "POST", `/delegates/${sessionId}/abort`, {});
+  } catch {
+    // The runner cannot abort a delegate that has ended. This is fine.
+  }
+}
+
+/**
+ * Ask the runner for the delegate. A retry uses the same key, so the server makes one session.
+ * The runner answers `queued` when the parent has too many open delegates. The call then asks
+ * again with the same key, and it does not count as an error. The loop stops when the signal
+ * has fired. An answer that is already on its way is still returned.
+ */
+async function createDelegate(
   config: Config,
   toolCallId: string,
   params: { task: string; title?: string; model?: string },
   signal: AbortSignal | undefined,
   onUpdate: ((partial: any) => void) | undefined,
-  retryDelayMs = 500,
-) {
-  // 1. Create the delegate. A retry uses the same key, so the server makes one session.
-  // The runner answers `queued` when the parent has too many open delegates. The call then
-  // asks again with the same key, and it does not count as an error.
-  let created: Delegate | undefined;
+  retryDelayMs: number,
+): Promise<CreateOutcome> {
   let lastError = "";
   let queued = false;
-  for (let attempt = 0; attempt < CREATE_RETRY_LIMIT && !created; attempt++) {
-    if (signal?.aborted) return failure("the delegate call was aborted before it started");
+  for (let attempt = 0; attempt < CREATE_RETRY_LIMIT; attempt++) {
+    if (signal?.aborted) return { error: "the delegate call was aborted before it started" };
     try {
       const answer = await call(config, "POST", "/delegates", {
         parent_session_id: config.sessionId,
@@ -132,7 +154,7 @@ export async function runDelegate(
         task: params.task,
         title: params.title,
         model: params.model,
-      }, signal);
+      });
       if (answer?.status === "queued") {
         if (!queued) {
           queued = true;
@@ -144,7 +166,7 @@ export async function runDelegate(
         attempt -= 1;
         continue;
       }
-      created = answer;
+      return { created: answer, error: "" };
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
       // A 4xx answer is final. A network error or a 5xx answer can be retried.
@@ -152,7 +174,38 @@ export async function runDelegate(
       await sleep(retryDelayMs * (attempt + 1), signal);
     }
   }
-  if (!created) return failure(`cannot start the delegate: ${lastError}`);
+  return { error: `cannot start the delegate: ${lastError}` };
+}
+
+/** Run one delegate call. Exported for the test. */
+export async function runDelegate(
+  config: Config,
+  toolCallId: string,
+  params: { task: string; title?: string; model?: string },
+  signal: AbortSignal | undefined,
+  onUpdate: ((partial: any) => void) | undefined,
+  retryDelayMs = 500,
+) {
+  // 1. Create the delegate. The POST does not use the abort signal: the server can make the
+  // delegate while we stop to wait, and we must then abort it (see below).
+  const creating = createDelegate(config, toolCallId, params, signal, onUpdate, retryDelayMs);
+  let outcome: CreateOutcome | "aborted";
+  if (signal) {
+    outcome = await Promise.race([creating, abortion(signal).then(() => "aborted" as const)]);
+  } else {
+    outcome = await creating;
+  }
+  if (outcome === "aborted") {
+    // The POST may still make a delegate. When its answer comes, abort that delegate.
+    void creating.then((late) => (late.created ? abortSession(config, late.created.session_id) : undefined));
+    return {
+      content: [{ type: "text", text: "the delegate call was aborted" }],
+      details: { status: "aborted" },
+      isError: true,
+    };
+  }
+  if (!outcome.created) return failure(outcome.error);
+  const created = outcome.created;
   const sessionId = created.session_id;
   onUpdate?.({
     content: [{ type: "text", text: `delegate ${sessionId} runs` }],
@@ -164,11 +217,7 @@ export async function runDelegate(
   const sendAbort = async () => {
     if (abortSent) return;
     abortSent = true;
-    try {
-      await call(config, "POST", `/delegates/${sessionId}/abort`, {});
-    } catch {
-      // The runner cannot abort a delegate that has ended. This is fine.
-    }
+    await abortSession(config, sessionId);
   };
   const onAbort = () => void sendAbort();
   signal?.addEventListener("abort", onAbort, { once: true });

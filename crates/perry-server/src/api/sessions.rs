@@ -635,9 +635,12 @@ pub async fn update(
 /// that `create_delegate` fails from now on; then archive and stop its delegates; then
 /// remove the session in the runner (stop the process and drop its events), remove the
 /// worktree and set the state to `stopped`. One lock for each parent serializes this with
-/// `create_delegate`. Runner failures are logged. A failed worktree removal leaves the
-/// worktree row open. A failed archive can be repeated: it finishes the delegates that
-/// are still open.
+/// `create_delegate`. Runner failures are logged.
+///
+/// The state `stopped` is the last step. So an archived session that is not `stopped`, that
+/// has an open worktree, or that has delegates that are not finished, is an archive that
+/// stopped half way (a failure, or a server restart). A repeat runs all steps again. They are
+/// safe to repeat.
 async fn archive(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
     let lock = st.parent_lock(&row.id);
     let _guard = lock.lock().await;
@@ -648,9 +651,7 @@ async fn archive(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
         .await?
         .ok_or_else(|| ApiErr::not_found("session"))?;
     let open_delegates = open_delegates(st, &row).await?;
-    // A parent that is archived and still has open delegates is an archive that stopped half
-    // way (for example a server restart). Run all steps again. They are safe to repeat.
-    if row.archived_at.is_some() && open_delegates.is_empty() {
+    if row.archived_at.is_some() && open_delegates.is_empty() && cleanup_done(st, &row).await? {
         return Ok(row);
     }
     let marked_here = row.archived_at.is_none();
@@ -685,19 +686,43 @@ async fn archive(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
     Ok(st.db.archive_session(&row.id).await?)
 }
 
-/// The delegates of a session that are not archived.
+/// True when an archived session has nothing left to clean up.
+async fn cleanup_done(st: &AppState, row: &db::Session) -> ApiResult<bool> {
+    if row.status != SessionStatus::Stopped {
+        return Ok(false);
+    }
+    if let Some(worktree_id) = &row.worktree_id
+        && let Some(wt) = st.db.get_worktree(worktree_id).await?
+        && wt.removed_at.is_none()
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// The delegates of a session that the archive must still handle: those that are not
+/// archived, and those that are archived but not cleaned up.
 async fn open_delegates(st: &AppState, row: &db::Session) -> ApiResult<Vec<db::Session>> {
     if row.parent_session_id.is_some() {
         return Ok(Vec::new());
     }
-    Ok(st
-        .db
-        .list_sessions(SessionFilter {
-            delegates: db::DelegateFilter::Of(row.id.clone()),
-            archived: Some(false),
-            ..Default::default()
-        })
-        .await?)
+    let mut out = Vec::new();
+    for archived in [false, true] {
+        let rows = st
+            .db
+            .list_sessions(SessionFilter {
+                delegates: db::DelegateFilter::Of(row.id.clone()),
+                archived: Some(archived),
+                ..Default::default()
+            })
+            .await?;
+        for delegate in rows {
+            if !archived || delegate.status != SessionStatus::Stopped {
+                out.push(delegate);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Remove the session in the runner and its worktree.

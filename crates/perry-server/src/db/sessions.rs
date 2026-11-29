@@ -111,7 +111,8 @@ impl Db {
         .bind(&parent.project_id)
         .bind(&new.title)
         .bind(&parent.cwd)
-        .bind(&new.model)
+        // No model in the request: the delegate uses the model of its parent.
+        .bind(new.model.as_ref().or(parent.model.as_ref()))
         .bind(SessionTrigger::Delegate)
         .bind(&parent.created_by)
         .bind(&now)

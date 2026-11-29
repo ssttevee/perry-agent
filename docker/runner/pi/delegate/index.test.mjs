@@ -132,3 +132,38 @@ test("a queued answer makes the call ask again with the same key", async () => {
   assert.equal(updates[0].details.status, "queued");
   assert.equal(updates[1].details.status, "running");
 });
+
+test("an abort while the create call is open aborts the delegate when it appears", async () => {
+  const ctl = new AbortController();
+  const { s, calls, url } = await server((c) => {
+    if (c.method === "POST" && c.url === "/delegates") return [200, { session_id: "late-1" }];
+    return [200, { status: "done", text: "x" }];
+  });
+  // The server answers the create call late.
+  const slow = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      calls.push({ method: req.method, url: req.url });
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(req.url === "/delegates" ? { session_id: "late-1" } : { status: "aborted" }));
+      }, req.url === "/delegates" ? 150 : 0);
+    });
+  });
+  await new Promise((resolve) => slow.listen(0, "127.0.0.1", resolve));
+  const slowUrl = `http://127.0.0.1:${slow.address().port}`;
+  setTimeout(() => ctl.abort(), 30);
+  const started = Date.now();
+  const r = await runDelegate(cfg(slowUrl), "k", { task: "t" }, ctl.signal, undefined, 1);
+  assert.ok(Date.now() - started < 140, "the call ends at the abort, not after the answer");
+  assert.equal(r.details.status, "aborted");
+  assert.equal(r.isError, true);
+  // The answer comes later. The extension then aborts that delegate.
+  for (let i = 0; i < 40 && !calls.some((c) => c.url === "/delegates/late-1/abort"); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(calls.some((c) => c.method === "POST" && c.url === "/delegates/late-1/abort"));
+  slow.close();
+  s.close();
+});

@@ -289,6 +289,10 @@ struct Inner {
     tokens: Mutex<Tokens>,
     entries: Mutex<HashMap<SessionId, Entry>>,
     slots: Mutex<HashMap<SessionId, Arc<Semaphore>>>,
+    /// Slots of creations whose outcome is not known (a timeout or a disconnect). The server
+    /// can still make the delegate. The slot stays held until the same call asks again, or
+    /// until `request_timeout * 2` has passed.
+    unknown: Mutex<HashMap<String, (OwnedSemaphorePermit, Instant)>>,
 }
 
 /// The delegate service of the runner.
@@ -328,6 +332,7 @@ impl Delegates {
                 tokens: Mutex::default(),
                 entries: Mutex::default(),
                 slots: Mutex::default(),
+                unknown: Mutex::default(),
             }),
         }
     }
@@ -388,9 +393,14 @@ impl Delegates {
         })))
     }
 
-    /// The runner forgets a session. Its token stops to work.
+    /// The runner forgets a session, or its start failed. Its token stops to work. A delegate
+    /// entry that no parent has taken yet goes away too: nobody can ask for its result.
     pub fn forget_session(&self, id: SessionId) {
         self.drop_token(id);
+        let mut entries = self.inner.entries.lock().expect("entries lock");
+        if entries.get(&id).is_some_and(|e| e.parent.is_none()) {
+            entries.remove(&id);
+        }
     }
 
     /// Make a token for a session, as the process start does. For tests of a server with a real
@@ -589,35 +599,75 @@ impl Delegates {
             ));
         }
         let parent = caller.session_id;
-        // Wait for a free slot. A long wait ends with 202. The extension then asks again with
-        // the same key, so no HTTP request waits for longer than a long poll.
-        let slot = self.slot(parent);
-        let permit =
-            match tokio::time::timeout(self.inner.settings.poll_wait, slot.acquire_owned()).await {
-                Ok(Ok(permit)) => permit,
-                Ok(Err(_)) | Err(_) => {
-                    return Ok(json_response(
-                        StatusCode::ACCEPTED,
-                        &json!({"status": "queued"}),
-                    ));
+        let key = format!("{parent}/{}", body.tool_call_id);
+        // A call that asks again after a lost answer takes back the slot of its first try.
+        let held = self.take_unknown(&key);
+        let permit = match held {
+            Some(permit) => permit,
+            None => {
+                // Wait for a free slot. A long wait ends with 202. The extension then asks
+                // again with the same key, so no HTTP request waits longer than a long poll.
+                let slot = self.slot(parent);
+                match tokio::time::timeout(self.inner.settings.poll_wait, slot.acquire_owned())
+                    .await
+                {
+                    Ok(Ok(permit)) => permit,
+                    Ok(Err(_)) | Err(_) => {
+                        return Ok(json_response(
+                            StatusCode::ACCEPTED,
+                            &json!({"status": "queued"}),
+                        ));
+                    }
                 }
-            };
+            }
+        };
         let request = RunnerRequest::CreateDelegate {
-            delegate_key: format!("{parent}/{}", body.tool_call_id),
+            delegate_key: key.clone(),
             parent_session_id: parent,
             task: body.task,
             title: body.title,
             model: body.model,
         };
-        match self.inner.requests.request(request).await {
-            Err(e) => Err(HttpError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                match e {
-                    RequestError::Disconnected => "disconnected",
-                    RequestError::Timeout => "timeout",
-                },
-                format!("the server did not answer: {e}"),
+        // The creation runs in its own task. When the extension stops waiting (it aborts, or
+        // the connection drops), the task still ends and binds the delegate to its parent.
+        // Then the slot and the abort path work as for any other delegate.
+        let this = self.clone();
+        let task =
+            tokio::spawn(async move { this.create_task(parent, key, request, permit).await });
+        match task.await {
+            Ok(result) => result,
+            Err(_) => Err(HttpError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "the creation task failed".into(),
             )),
+        }
+    }
+
+    async fn create_task(
+        &self,
+        parent: SessionId,
+        key: String,
+        request: RunnerRequest,
+        permit: OwnedSemaphorePermit,
+    ) -> HttpResult {
+        match self.inner.requests.request(request).await {
+            Err(e) => {
+                // The server can have made the delegate. Keep the slot for the next try.
+                self.inner
+                    .unknown
+                    .lock()
+                    .expect("unknown lock")
+                    .insert(key, (permit, Instant::now()));
+                Err(HttpError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    match e {
+                        RequestError::Disconnected => "disconnected",
+                        RequestError::Timeout => "timeout",
+                    },
+                    format!("the server did not answer: {e}"),
+                ))
+            }
             Ok(RunnerResponse::Error { code, message }) => {
                 let status = match code.as_str() {
                     "not_found" => StatusCode::NOT_FOUND,
@@ -640,6 +690,14 @@ impl Delegates {
                 ))
             }
         }
+    }
+
+    /// Take back the slot of an earlier try of the same call. Old ones go away.
+    fn take_unknown(&self, key: &str) -> Option<OwnedSemaphorePermit> {
+        let mut unknown = self.inner.unknown.lock().expect("unknown lock");
+        let keep = self.inner.settings.request_timeout * 2;
+        unknown.retain(|_, (_, at)| at.elapsed() < keep);
+        unknown.remove(key).map(|(permit, _)| permit)
     }
 
     /// Check that the caller owns the delegate. Returns the watch of its state.
