@@ -72,3 +72,13 @@ Stack the new session selectors and open them as centered dialogs. See `docs/des
 ## Follow-ups
 
 - `views::panel::tests::a_one_mebibyte_single_line_draws_in_wrap_mode` is timing dependent and failed once in a full run (576 ms). It passed on a rerun.
+
+### Orchestrator check (2026-11-30)
+
+`scripts/check-all.sh` passes on `main` after the merge of WI-082 to WI-085. Chrome, LAN stack, desktop 1280 px and 390 px with touch: pass.
+
+- The project button, Local / Worktree and the branch button are in one column in the middle of the view.
+- Both dialogs center over the whole window (the dialog center is at x = 640 of 1280 with the sidebar open). The search input shows its placeholder and no caret on open.
+- Branch dialog: Down, Down, Enter picks `main`, and the button shows `main`.
+- At 390 px, the branch dialog fits the window, and the hidden text input has `inputmode="none"` while the dialog is open, so no keyboard opens.
+- Follow-up: when the dialog closes, the prompt box gets the focus again (`inputmode="text"`). On a phone this can open the keyboard after a pick.
