@@ -475,6 +475,28 @@ mod draft {
         wait_for(cx, "the rows", |cx| has(cx, "branch-row-0"));
         click(cx, "branch-default");
         assert_eq!(draft.read_with(cx, |d, _| d.test_base_text()), "");
+        // The keys reach the default row: Down then Enter.
+        click(cx, "draft-branch-picker");
+        wait_for(cx, "the rows", |cx| has(cx, "branch-row-0"));
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        let first = draft.read_with(cx, |d, _| d.test_branch_rows()[0].clone());
+        assert_eq!(draft.read_with(cx, |d, _| d.test_base_text()), first);
+        click(cx, "draft-branch-picker");
+        wait_for(cx, "the rows", |cx| has(cx, "branch-row-0"));
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(draft.read_with(cx, |d, _| d.test_base_text()), "");
+        // A new text drops the chosen row: Enter takes the typed name.
+        click(cx, "draft-branch-picker");
+        wait_for(cx, "the rows", |cx| has(cx, "branch-row-0"));
+        cx.simulate_keystrokes("down");
+        draft.update_in(cx, |d, window, cx| {
+            d.test_set_branch_search("zzz", window, cx)
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(draft.read_with(cx, |d, _| d.test_base_text()), "zzz");
         rig.store.shutdown();
     }
 

@@ -755,6 +755,9 @@ impl DraftPane {
         };
         self.branches.ticket += 1;
         let ticket = self.branches.ticket;
+        // The old rows stay on the screen until the answer, but no row is chosen: Enter must
+        // not pick a branch for an older text.
+        self.branches.selected = None;
         let query = self.branch_search.read(cx).text().trim().to_owned();
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
@@ -771,8 +774,11 @@ impl DraftPane {
                     }
                 }
                 this.branches.answered = Some(query);
-                this.branches.selected =
-                    pick_list::clamp(this.branches.selected, this.branches.items.len());
+                this.branches.selected = pick_list::clamp(
+                    this.branches.selected,
+                    this.branches.items.len()
+                        + usize::from(this.branches.answered.as_deref() == Some("")),
+                );
                 cx.notify();
             });
         })
@@ -788,19 +794,23 @@ impl DraftPane {
             NavKey::Up | NavKey::Down => {
                 if self.dialog == Some(Dialog::Branches) {
                     let delta = if key == NavKey::Up { -1 } else { 1 };
-                    let len = self.branches.items.len();
+                    let len = self.branch_rows(cx);
                     self.branches.selected = pick_list::step(self.branches.selected, delta, len);
                     cx.notify();
                 }
             }
             NavKey::Enter if self.dialog == Some(Dialog::Branches) => {
-                let len = self.branches.items.len();
+                let len = self.branch_rows(cx);
                 let typed = self.branch_search.read(cx).text().trim().to_owned();
-                match pick_list::clamp(self.branches.selected, len)
-                    .and_then(|i| self.branches.items.get(i))
-                    .map(|b| b.name.clone())
-                {
-                    Some(name) => self.pick_branch(&name, window, cx),
+                // With no text, the first row is "Default branch".
+                let offset = usize::from(typed.is_empty());
+                let row = pick_list::clamp(self.branches.selected, len);
+                match row {
+                    Some(i) if i < offset => self.pick_branch("", window, cx),
+                    Some(i) => match self.branches.items.get(i - offset).map(|b| b.name.clone()) {
+                        Some(name) => self.pick_branch(&name, window, cx),
+                        None => self.close_panel_focus(window, cx),
+                    },
                     // No row is chosen: the typed name is the base, also when it is not in
                     // the list. An empty text keeps the base.
                     None if !typed.is_empty() => self.pick_branch(&typed, window, cx),
@@ -809,6 +819,12 @@ impl DraftPane {
             }
             _ => {}
         }
+    }
+
+    /// The number of rows of the branch dialog: the default row (no text) and the matches.
+    fn branch_rows(&self, cx: &gpui::App) -> usize {
+        let typed = self.branch_search.read(cx).text().trim().is_empty();
+        self.branches.items.len() + usize::from(typed)
     }
 
     /// Take `name` as the base branch and close the dialog. An empty name is the default.
@@ -927,9 +943,15 @@ impl DraftPane {
         // The default base is the first entry. It clears the choice.
         if typed.is_empty() {
             list = list.child(
-                branch_row("branch-default", "Default branch", false, false, &t)
-                    .debug_selector(|| "branch-default".to_owned())
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_branch("", window, cx))),
+                branch_row(
+                    "branch-default",
+                    "Default branch",
+                    false,
+                    self.branches.selected == Some(0),
+                    &t,
+                )
+                .debug_selector(|| "branch-default".to_owned())
+                .on_click(cx.listener(|this, _, window, cx| this.pick_branch("", window, cx))),
             );
         }
         let answered = self.branches.answered.is_some();
@@ -950,7 +972,7 @@ impl DraftPane {
                     ("branch-row", i),
                     &item.name,
                     item.remote,
-                    self.branches.selected == Some(i),
+                    self.branches.selected == Some(i + usize::from(typed.is_empty())),
                     &t,
                 )
                 .debug_selector(move || format!("branch-row-{i}"))

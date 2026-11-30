@@ -1,6 +1,6 @@
 # WI-084: New session view selectors as dialogs
 
-- Status: in-progress
+- Status: review
 - Wave: 22
 - Depends on: —
 - Path: `ui/perry-ui/src/views/draft.rs`, the project and branch pickers
@@ -40,6 +40,13 @@ Stack the new session selectors and open them as centered dialogs. See `docs/des
 - The base resets when the project changes, because a branch of the old project may not exist in the new one.
 - Tests: `new_session_tests.rs` (order, centered dialogs, no search focus, project pick), `prompt_popover_tests.rs` (branch dialog: list, keys, typed name, default row, Escape, layer click).
 
+### Review (codex gpt-6.1-terra, high, role review)
+
+- P1 fixed: a changed search kept the chosen row, so Enter could pick an old branch. A new query now clears the chosen row. A test covers it.
+- P2 fixed: Up and Down skipped the "Default branch" row. The row is now part of the keyboard list. A test covers it.
+- P2 not fixed: the project dialog has no keyboard selection (Up, Down, Enter). Follow-up.
+- P2 not fixed: the dialog centers over the draft pane, not the window. It needs a shell overlay (`shell.rs`, out of scope). Follow-up.
+
 ### What I did not do
 
 - The dialog is centered over the draft pane, not over the whole window (the rename dialog is a shell overlay). A change in `shell.rs` was out of scope.
@@ -48,3 +55,9 @@ Stack the new session selectors and open them as centered dialogs. See `docs/des
 ### How I checked it
 
 - `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` in `ui/perry-ui`.
+
+## Follow-ups
+
+- Keyboard selection (Up, Down, Enter) in the project dialog.
+- Center the selector dialogs over the whole window (a shell overlay, like the rename dialog). Needs a `shell.rs` change.
+- `views::panel::tests::a_one_mebibyte_single_line_draws_in_wrap_mode` is timing dependent and failed once in a full run (576 ms). It passed on a rerun.
