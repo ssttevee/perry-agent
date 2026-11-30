@@ -39,7 +39,7 @@ const VIEW_INSET_X: f32 = 17.;
 /// The height of the panel above the view (the tab bar) and the padding of the view, in pixels.
 const PANEL_CHROME_Y: f32 = 60.;
 /// The height of the key bar below the view, in pixels. The bar shows on a touch device.
-const KEY_BAR_Y: f32 = 96.;
+const KEY_BAR_Y: f32 = 80.;
 
 /// The size in cells that a new terminal gets when its shell starts. A shell that starts with
 /// another size than the view draws gets a resize at once. Bash then redraws its prompt, and a

@@ -600,7 +600,7 @@ async fn an_offline_runner_gives_a_clear_error_and_no_tab(cx: &mut TestAppContex
 fn a_new_terminal_starts_with_the_size_of_the_view() {
     let cell = gpui::size(px(7.8), px(17.));
     // A phone, 412 px wide, with the key bar: the view is 412 - 17 = 395 px wide.
-    assert_eq!(start_grid(412., 844., true, cell), (50, 40));
+    assert_eq!(start_grid(412., 844., true, cell), (50, 41));
     // The same phone without the key bar has more rows and the same columns.
     assert_eq!(start_grid(412., 844., false, cell), (50, 46));
     // A narrower phone.
