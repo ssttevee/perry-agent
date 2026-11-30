@@ -1,10 +1,10 @@
 # WI-099: Touch press feedback
 
-- Status: todo
+- Status: done
 - Wave: 27
 - Depends on: —
 - Path: `ui/perry-ui/src/views/sidebar/`, the shared row and menu styles in `ui/perry-ui`, the web host touch code
-- Branch:
+- Branch: ssttevee/touch-press-feedback
 
 ## Goal
 
