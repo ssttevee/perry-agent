@@ -76,3 +76,18 @@ impl PerryApp {
         cx.notify();
     }
 }
+
+#[cfg(test)]
+impl PerryApp {
+    /// The icon of each item of the open context menu.
+    pub(crate) fn test_context_menu_icons(&self) -> Vec<Option<&'static str>> {
+        self.context_menu
+            .iter()
+            .flat_map(|m| &m.entries)
+            .filter_map(|e| match e {
+                MenuEntry::Item(i) => Some(i.icon),
+                MenuEntry::Separator => None,
+            })
+            .collect()
+    }
+}

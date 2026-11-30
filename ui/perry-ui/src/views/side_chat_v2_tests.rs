@@ -267,19 +267,15 @@ async fn the_side_chat_shows_its_context_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn the_plus_menu_has_a_separator_before_the_children_and_a_narrow_window_fits_the_bar(
-    cx: &mut TestAppContext,
-) {
+async fn the_plus_menu_has_only_the_actions(cx: &mut TestAppContext) {
     let (rig, app, cx, _parent, chat) = start(cx);
     ask_in_side_chat(&app, cx, chat);
     click(cx, "panel-add");
-    wait_for(cx, "the menu", |cx| {
-        cx.debug_bounds("panel-menu-separator").is_some()
-    });
-    let sep = cx.debug_bounds("panel-menu-separator").unwrap();
-    let children = cx.debug_bounds("panel-menu-child-0").unwrap();
-    let action = cx.debug_bounds("panel-menu-side-chat").unwrap();
-    assert!(action.bottom() <= sep.top() && sep.bottom() <= children.top());
+    wait_for(cx, "the menu", |cx| cx.debug_bounds("panel-menu").is_some());
+    assert!(cx.debug_bounds("panel-menu-side-chat").is_some());
+    // The side chat child is not in the menu, and so there is no separator.
+    assert!(cx.debug_bounds("panel-menu-child-0").is_none());
+    assert!(cx.debug_bounds("panel-menu-separator").is_none());
     rig.store.shutdown();
 }
 

@@ -301,6 +301,7 @@ impl PerryApp {
         };
         let section = |name: &'static str| {
             div()
+                .debug_selector(move || format!("details-section-{}", name.to_lowercase()))
                 .flex_none()
                 .pt_2()
                 .text_size(px(11.))

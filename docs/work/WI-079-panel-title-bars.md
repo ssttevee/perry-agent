@@ -27,4 +27,6 @@ The right panel and title bar changes. See `docs/design-v5.md` section 13.2.
 
 ## Log
 
+Plan (codex child, design): drop the children list from the panel "+" menu; reuse the action handlers for large buttons in the empty panel; set the tab bar height to `TOP_BAR_HEIGHT`; render `panel-toggle` only while the panel is closed; remove the icons from the four tab menu items; remove the "Project" section heading; after an add, focus the first input of the new item or entry. Test each item with debug bounds and focus handles.
+
 ## Follow-ups

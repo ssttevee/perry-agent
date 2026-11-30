@@ -1400,6 +1400,14 @@ impl Render for SchemaForm {
 
 #[cfg(test)]
 impl SchemaForm {
+    /// The key of the input that has the focus.
+    pub(crate) fn test_focused_slot(&self, window: &Window, cx: &App) -> Option<String> {
+        self.slots
+            .iter()
+            .find(|(_, s)| s.input.read(cx).focus_handle.is_focused(window))
+            .map(|(k, _)| k.clone())
+    }
+
     pub(crate) fn test_keys(&self, cx: &App) -> Vec<String> {
         let query = self.search.read(cx).text().to_owned();
         let order: Vec<&str> = self.config.group_order.iter().map(String::as_str).collect();

@@ -435,6 +435,7 @@ impl PerryApp {
                 .child(icon(name, t.secondary))
         };
         div()
+            .debug_selector(|| "panel-tab-bar".to_owned())
             .flex_none()
             .h(px(TAB_BAR_HEIGHT))
             .px_2()
@@ -593,19 +594,18 @@ impl PerryApp {
                 .child(icon(name, t.secondary))
                 .child(label)
         };
-        let mut col = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .p_4()
-            .child(
-                button("panel-empty-files", "folder", "Files").on_click(
+        let mut col =
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .p_4()
+                .child(button("panel-empty-files", "folder", "Files").on_click(
                     cx.listener(|this, _, _, cx| this.open_panel_tab(PanelTab::Files, cx)),
-                ),
-            );
+                ));
         if self.can_edit_terminal(key, cx) {
             col = col.child(
                 button("panel-empty-terminal", "terminal", "Terminal")
@@ -614,9 +614,8 @@ impl PerryApp {
         }
         if self.can_start_side_chat(key, cx) {
             col = col.child(
-                button("panel-empty-side-chat", "messages-square", "Side chat").on_click(
-                    cx.listener(move |this, _, _, cx| this.start_side_chat(key, cx)),
-                ),
+                button("panel-empty-side-chat", "messages-square", "Side chat")
+                    .on_click(cx.listener(move |this, _, _, cx| this.start_side_chat(key, cx))),
             );
         }
         col.into_any_element()

@@ -1061,6 +1061,7 @@ impl PerryApp {
             .when(toggle && !open, |d| {
                 d.child(
                     div()
+                        .debug_selector(|| "panel-toggle".to_owned())
                         .id("panel-toggle")
                         .flex_none()
                         .size(px(28.))
