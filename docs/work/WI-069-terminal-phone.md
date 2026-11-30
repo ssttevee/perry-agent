@@ -1,10 +1,10 @@
 # WI-069: Terminal on phones: backspace, focus, extra keys
 
-- Status: todo
+- Status: in-progress
 - Wave: 19
 - Depends on: —
 - Path: `ui/perry-ui/src/views/panel/terminal*`, `ui/web` (text input host code), `ui/vendor/gpui_web` (only if needed), `ui/terminal`
-- Branch: —
+- Branch: ssttevee/terminal-phone-keys
 
 ## Goal
 
