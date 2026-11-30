@@ -532,6 +532,11 @@ impl PerryApp {
         {
             return true;
         }
+        if let Some((pane, _)) = &self.settings
+            && pane.update(cx, |p, cx| p.dismiss(window, cx))
+        {
+            return true;
+        }
         if self.settings.is_some() {
             self.close_settings(window, cx);
             return true;

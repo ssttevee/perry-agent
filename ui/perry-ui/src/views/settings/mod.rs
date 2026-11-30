@@ -638,6 +638,57 @@ impl SettingsPane {
         cx.notify();
     }
 
+    /// Close the open form or confirm of the page that shows, the innermost first (`Escape`).
+    /// Returns `true` if something closed. The text guard of unsaved edits stays in force:
+    /// a dirty editor is not closed here.
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let closed = match self.section {
+            Section::Servers => self
+                .servers
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::Members => self
+                .members
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::Projects => self
+                .projects
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::Schedules => self
+                .schedules
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::Secrets => self
+                .secrets
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::Config => self
+                .config
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::GlobalConfig => self
+                .global
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::GlobalRunners => self
+                .runners
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(window, cx))),
+            _ => false,
+        };
+        if closed {
+            return true;
+        }
+        let mut closed = self.renaming.take().is_some();
+        closed |= std::mem::take(&mut self.confirm_archive);
+        closed |= std::mem::take(&mut self.confirm_recreate);
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
     /// Close the switcher popover. Returns `true` if it was open (`Escape`).
     pub fn close_switcher(&mut self, cx: &mut Context<Self>) -> bool {
         let was_open = std::mem::take(&mut self.switcher_open);

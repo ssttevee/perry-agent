@@ -79,6 +79,22 @@ const OVERLAPS: [OverlapPolicy; 3] = [
 const CATCH_UPS: [CatchUpPolicy; 2] = [CatchUpPolicy::Skip, CatchUpPolicy::RunOnce];
 
 impl SchedulesView {
+    /// Close the open confirm or form (`Escape`). Returns `true` if something closed.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = if self.confirm_delete.take().is_some() {
+            true
+        } else if self.form.take().is_some() {
+            self.error = None;
+            true
+        } else {
+            false
+        };
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
     pub fn new(
         ctx: Ctx,
         model: Entity<StoreModel>,
@@ -965,6 +981,10 @@ impl SchedulesView {
 
     pub(crate) fn test_form_name(&self, cx: &gpui::App) -> String {
         self.inputs.name.read(cx).text().to_owned()
+    }
+
+    pub(crate) fn test_open_new_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_form(None, window, cx);
     }
 
     pub(crate) fn test_form_open(&self) -> bool {

@@ -187,6 +187,33 @@ impl Db {
         row.ok_or(DbError::NotFound)
     }
 
+    /// Delete a revoked executor for ever. Its checkout rows go too: a revoked executor can
+    /// never confirm a removal. Enrollment rows stay (no foreign key). A live executor gives
+    /// `Conflict`. An unknown id gives `NotFound`.
+    pub async fn delete_revoked_executor(&self, id: &str) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let revoked: Option<Option<String>> =
+            sqlx::query_scalar("SELECT revoked_at FROM executors WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        match revoked {
+            None => return Err(DbError::NotFound),
+            Some(None) => return Err(DbError::Conflict("the runner is not revoked".to_owned())),
+            Some(Some(_)) => {}
+        }
+        sqlx::query("DELETE FROM executor_checkouts WHERE executor_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM executors WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Store the data of a connection that passed the handshake.
     pub async fn record_executor_connect(
         &self,
@@ -384,6 +411,36 @@ mod tests {
             .unwrap();
         assert_eq!(ex.name, "mac");
         assert_eq!(db.list_executors().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn delete_needs_a_revoked_executor_and_removes_its_checkouts() {
+        let db = db().await;
+        assert!(matches!(
+            db.delete_revoked_executor("nope").await,
+            Err(DbError::NotFound)
+        ));
+        sqlx::query(
+            "INSERT INTO executors (id, name, public_key, created_at) VALUES ('x', 'n', 'k', 't')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO executor_checkouts (session_id, executor_id, workspace_id, created_at) VALUES ('s', 'x', 'w', 't')")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            db.delete_revoked_executor("x").await,
+            Err(DbError::Conflict(_))
+        ));
+        db.revoke_executor("x").await.unwrap();
+        db.delete_revoked_executor("x").await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM executor_checkouts")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[tokio::test]

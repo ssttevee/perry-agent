@@ -50,4 +50,14 @@ impl Api {
         let _: Empty = self.send(rb).await?;
         Ok(())
     }
+
+    /// Delete a revoked executor for ever (`POST /executors/{id}/delete`, answer 204). The
+    /// server answers 409 when the executor is not revoked.
+    pub async fn delete_executor(&self, executor: ExecutorId) -> Result<()> {
+        let rb = self
+            .request(Method::POST, &format!("/executors/{executor}/delete"))
+            .json(&Empty {});
+        self.send_raw(rb).await?;
+        Ok(())
+    }
 }

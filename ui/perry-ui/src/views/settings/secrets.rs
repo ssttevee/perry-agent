@@ -39,6 +39,15 @@ pub struct SecretsView {
 impl EventEmitter<SectionEvent> for SecretsView {}
 
 impl SecretsView {
+    /// Close the open confirm or form (`Escape`). Returns `true` if something closed.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = self.confirm_delete.take().is_some();
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
     pub fn new(
         ctx: Ctx,
         workspace: WorkspaceId,

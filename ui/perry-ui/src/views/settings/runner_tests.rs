@@ -235,3 +235,102 @@ async fn an_enrollment_that_answers_after_cancel_does_not_come_back(cx: &mut Tes
     assert!(page.read_with(cx, |p, _| p.test_add_state()).is_none());
     env.store.shutdown();
 }
+
+/// Press Escape in the shell. Returns `true` if the shell used the key.
+fn escape(env: &Env, cx: &mut VisualTestContext) -> bool {
+    let used = env
+        .app
+        .update_in(cx, |app, window, cx| app.close_overlay(window, cx));
+    draw(cx);
+    used
+}
+
+fn settings_open(env: &Env, cx: &mut VisualTestContext) -> bool {
+    env.app.read_with(cx, |app, _| app.settings().is_some())
+}
+
+#[gpui::test]
+async fn escape_closes_the_add_form_before_the_settings(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_admin(true));
+    let (_pane, page) = page_of(&env, cx);
+    page.update_in(cx, |p, window, cx| {
+        p.test_open_add(window, cx);
+        p.test_set_add_name("late-box", window, cx);
+        p.test_create(window, cx);
+    });
+    draw(cx);
+    // The first Escape closes the form. A late answer of the server does not open it again.
+    assert!(escape(&env, cx));
+    assert!(settings_open(&env, cx));
+    wait_for(cx, "the answer", |cx| {
+        page.read_with(cx, |p, _| !p.test_busy())
+    });
+    draw(cx);
+    assert!(page.read_with(cx, |p, _| p.test_add_state()).is_none());
+    // The next Escape closes the settings.
+    assert!(escape(&env, cx));
+    assert!(!settings_open(&env, cx));
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn escape_closes_the_edit_form_and_its_confirm_one_step_at_a_time(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_admin(true));
+    let (_pane, page) = page_of(&env, cx);
+    page.update_in(cx, |p, window, cx| p.test_open_edit("mac-mini", window, cx));
+    page.update_in(cx, |p, window, cx| p.test_revoke(window, cx));
+    draw(cx);
+    // The first Escape drops the revoke confirm. The form stays.
+    assert!(escape(&env, cx));
+    assert!(page.read_with(cx, |p, _| p.test_editing()));
+    assert!(
+        env.fixture
+            .executors()
+            .iter()
+            .all(|e| e["revoked_at"].is_null())
+    );
+    // The second one closes the form, the third one closes the settings.
+    assert!(escape(&env, cx));
+    assert!(!page.read_with(cx, |p, _| p.test_editing()));
+    assert!(settings_open(&env, cx));
+    assert!(escape(&env, cx));
+    assert!(!settings_open(&env, cx));
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_revoked_runner_can_be_deleted_after_a_confirm(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_admin(true));
+    let (_pane, page) = page_of(&env, cx);
+    // A runner that is not revoked has no delete: the call does nothing.
+    page.update_in(cx, |p, window, cx| p.test_delete("linux-box", window, cx));
+    assert!(!page.read_with(cx, |p, _| p.test_confirming_delete()));
+    page.update_in(cx, |p, window, cx| {
+        p.test_open_edit("linux-box", window, cx)
+    });
+    page.update_in(cx, |p, window, cx| p.test_revoke(window, cx));
+    page.update_in(cx, |p, window, cx| p.test_revoke(window, cx));
+    wait_for(cx, "the revoke", |cx| {
+        page.read_with(cx, |p, _| !p.test_editing())
+    });
+    draw(cx);
+    // The first click asks. Escape drops the question and keeps the runner.
+    page.update_in(cx, |p, window, cx| p.test_delete("linux-box", window, cx));
+    assert!(page.read_with(cx, |p, _| p.test_confirming_delete()));
+    assert!(escape(&env, cx));
+    assert!(!page.read_with(cx, |p, _| p.test_confirming_delete()));
+    assert!(settings_open(&env, cx));
+    assert_eq!(names(&page, cx), ["linux-box", "mac-mini"]);
+    // Two clicks delete it, and the row goes away.
+    page.update_in(cx, |p, window, cx| p.test_delete("linux-box", window, cx));
+    page.update_in(cx, |p, window, cx| p.test_delete("linux-box", window, cx));
+    wait_for(cx, "the delete", |cx| {
+        page.read_with(cx, |p, _| p.test_names() == ["mac-mini"])
+    });
+    assert_eq!(env.fixture.executors().len(), 1);
+    draw(cx);
+    env.store.shutdown();
+}
