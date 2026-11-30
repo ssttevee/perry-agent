@@ -1,6 +1,6 @@
 # WI-069: Terminal on phones: backspace, focus, extra keys
 
-- Status: review
+- Status: done
 - Wave: 19
 - Depends on: —
 - Path: `ui/perry-ui/src/views/panel/terminal*`, `ui/web` (text input host code), `ui/vendor/gpui_web` (only if needed), `ui/terminal`
