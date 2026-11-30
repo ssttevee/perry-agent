@@ -8,13 +8,19 @@
 //!   the "Diff" toggle when it is changed. Preview is the default (WI-077). The preview draws
 //!   the parsed document (`model::markdown_doc`, `widgets::markdown`) in a variable height list.
 //! - A file over 1 MiB shows "File too large". A binary file shows "Binary file".
-//! - Each line is one row of a `uniform_list` and one block of the selection, so a long file
-//!   draws only the lines in view. The selection can cross rows. It does not scroll the list
-//!   by itself while the pointer is outside.
+//! - Each line is one row and one block of the selection, so a long file draws only the lines
+//!   in view. The selection can cross rows. It does not scroll the list by itself while the
+//!   pointer is outside.
+//! - The "Wrap" toggle (local setting `file.wrap`, on by default, WI-081) chooses the row kind.
+//!   With wrap, the rows are items of a variable height `list`. GPUI measures only the rows near
+//!   the view and keeps the heights until the width changes. A wrapped line has one line number
+//!   (on its first row) and one block of the selection, so a copy has no added line breaks.
+//!   Without wrap, the rows are fixed height rows of a `uniform_list` that scrolls sideways.
 
 use super::files::{FilesPanel, ParsedDiff};
 use crate::model::file_diff::{LineKind, copy_lines};
 use crate::model::files::{FileBody, FileMode, format_size, split_path};
+use crate::model::local_settings::SettingKey;
 use crate::model::markdown_doc::{self, LinkTarget};
 use crate::model::selection::copy_text;
 use crate::theme::{CODE_FONT, size, theme};
@@ -33,6 +39,21 @@ use std::rc::Rc;
 const LINE_HEIGHT: f32 = 20.;
 /// The width of one digit in the line number gutter (the code font at 12 px).
 const DIGIT_WIDTH: f32 = 7.5;
+
+/// The local setting for the "Wrap" toggle of the file tab. Wrap is on by default.
+pub struct FileWrapSetting;
+
+impl SettingKey for FileWrapSetting {
+    type Value = bool;
+    const KEY: &'static str = "file.wrap";
+    fn default_value() -> bool {
+        true
+    }
+}
+
+fn wrap_enabled(cx: &App) -> bool {
+    crate::host::local_settings(cx).get::<FileWrapSetting>()
+}
 
 fn gutter_width(digits: usize) -> f32 {
     digits.max(2) as f32 * DIGIT_WIDTH + 12.
@@ -118,6 +139,12 @@ impl FilesPanel {
         if let Some(tab) = self.tab(key, path, cx) {
             tab.mode = mode;
         }
+        cx.notify();
+    }
+
+    /// Turn wrap on or off for all file tabs on this device.
+    pub(crate) fn set_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
+        crate::host::local_settings(cx).set::<FileWrapSetting>(&wrap);
         cx.notify();
     }
 
@@ -236,6 +263,7 @@ impl FilesPanel {
                 .child(icon(name, t.secondary))
         };
         let copy_path = path.to_owned();
+        let wrap = wrap_enabled(cx);
         let header = div()
             .flex_none()
             .h(px(40.))
@@ -281,6 +309,25 @@ impl FilesPanel {
             .when(changed && !markdown, |d| {
                 d.child(segment("file-mode-diff", "Diff", FileMode::Diff))
                     .child(segment("file-mode-file", "File", FileMode::File))
+            })
+            .when(mode != FileMode::Preview, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "file-wrap".to_owned())
+                        .id("file-wrap")
+                        .h(px(24.))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_size(px(size::SMALL))
+                        .text_color(if wrap { t.text } else { t.secondary })
+                        .when(wrap, |d| d.bg(t.active))
+                        .hover(|d| d.bg(t.hover))
+                        .child("Wrap")
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_wrap(!wrap, cx))),
+                )
             })
             .child(icon_button("file-copy", "copy").on_click(
                 cx.listener(move |this, _, _, cx| this.copy_to_clipboard(key, &copy_path, cx)),
@@ -360,6 +407,8 @@ impl FilesPanel {
         };
         let error = tab.content.error.clone();
         let scroll = tab.scroll.clone();
+        let state = tab.file_list.clone();
+        let wrap = wrap_enabled(cx);
         match &tab.content.value {
             None => match error {
                 Some(e) => Self::state_text(&e, None, true, cx),
@@ -383,15 +432,26 @@ impl FilesPanel {
                 let digits = n.to_string().len();
                 let longest = longest_line(lines);
                 let path = path.to_owned();
-                Self::text_list(
-                    "file-text",
-                    n,
-                    longest,
-                    &scroll,
-                    cx.processor(move |this, range, _, cx| {
-                        this.text_rows(key, &path, digits, range, cx)
-                    }),
-                )
+                if wrap {
+                    Self::wrapped_list(
+                        &state,
+                        cx.processor(move |this, ix, _, cx| {
+                            this.text_rows(key, &path, digits, ix..ix + 1, true, cx)
+                                .pop()
+                                .unwrap_or_else(|| div().into_any_element())
+                        }),
+                    )
+                } else {
+                    Self::text_list(
+                        "file-text",
+                        n,
+                        longest,
+                        &scroll,
+                        cx.processor(move |this, range, _, cx| {
+                            this.text_rows(key, &path, digits, range, false, cx)
+                        }),
+                    )
+                }
             }
         }
     }
@@ -517,6 +577,8 @@ impl FilesPanel {
         };
         let error = tab.diff.error.clone();
         let scroll = tab.scroll.clone();
+        let state = tab.diff_list.clone();
+        let wrap = wrap_enabled(cx);
         match &tab.diff.value {
             None => match error {
                 Some(e) => Self::state_text(&e, None, true, cx),
@@ -536,13 +598,26 @@ impl FilesPanel {
                         .child("The diff is cut. It is larger than 1 MiB.")
                 });
                 let path = path.to_owned();
-                let list = Self::text_list(
-                    "file-diff",
-                    n,
-                    longest,
-                    &scroll,
-                    cx.processor(move |this, range, _, cx| this.diff_rows(key, &path, range, cx)),
-                );
+                let list = if wrap {
+                    Self::wrapped_list(
+                        &state,
+                        cx.processor(move |this, ix, _, cx| {
+                            this.diff_rows(key, &path, ix..ix + 1, true, cx)
+                                .pop()
+                                .unwrap_or_else(|| div().into_any_element())
+                        }),
+                    )
+                } else {
+                    Self::text_list(
+                        "file-diff",
+                        n,
+                        longest,
+                        &scroll,
+                        cx.processor(move |this, range, _, cx| {
+                            this.diff_rows(key, &path, range, false, cx)
+                        }),
+                    )
+                };
                 div()
                     .size_full()
                     .flex()
@@ -573,6 +648,19 @@ impl FilesPanel {
             .into_any_element()
     }
 
+    /// The list for wrap mode: one item for each line, with a height that follows the wrapped
+    /// text. GPUI measures the items near the view and keeps their heights for the width.
+    fn wrapped_list(
+        state: &gpui::ListState,
+        render: impl Fn(usize, &mut gpui::Window, &mut App) -> AnyElement + 'static,
+    ) -> AnyElement {
+        list(state.clone(), render)
+            .size_full()
+            .font_family(CODE_FONT)
+            .text_size(px(12.))
+            .into_any_element()
+    }
+
     /// One row: the gutters (not selectable) and the text of a line.
     #[allow(clippy::too_many_arguments)]
     fn line_row(
@@ -582,19 +670,26 @@ impl FilesPanel {
         bg: Option<Rgba>,
         color: Rgba,
         selection: Entity<SelectionModel>,
+        wrap: bool,
         cx: &App,
     ) -> AnyElement {
         let t = theme(cx);
         let mut row = div()
             .id(("line", ix))
             .debug_selector(move || format!("line-{ix}"))
-            .h(px(LINE_HEIGHT))
-            .min_w_full()
             .flex()
             .flex_row()
-            .items_center()
             .text_color(color)
-            .when_some(bg, |d, bg| d.bg(bg));
+            .when_some(bg, |d, bg| d.bg(bg))
+            .map(|d| {
+                if wrap {
+                    d.w_full()
+                        .min_h(px(LINE_HEIGHT))
+                        .line_height(px(LINE_HEIGHT))
+                } else {
+                    d.h(px(LINE_HEIGHT)).min_w_full().items_center()
+                }
+            });
         for (number, digits) in gutters {
             row = row.child(
                 div()
@@ -608,8 +703,13 @@ impl FilesPanel {
         }
         row.child(
             div()
-                .flex_none()
-                .whitespace_nowrap()
+                .map(|d| {
+                    if wrap {
+                        d.flex_1().min_w_0()
+                    } else {
+                        d.flex_none().whitespace_nowrap()
+                    }
+                })
                 .pr_4()
                 .child(SelectableText::new(
                     selection,
@@ -628,6 +728,7 @@ impl FilesPanel {
         path: &str,
         digits: usize,
         range: Range<usize>,
+        wrap: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let color = theme(cx).text;
@@ -648,6 +749,7 @@ impl FilesPanel {
                     None,
                     color,
                     selection.clone(),
+                    wrap,
                     cx,
                 ))
             })
@@ -659,6 +761,7 @@ impl FilesPanel {
         key: SessionKey,
         path: &str,
         range: Range<usize>,
+        wrap: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let t = theme(cx).clone();
@@ -686,6 +789,7 @@ impl FilesPanel {
                     bg,
                     color,
                     selection.clone(),
+                    wrap,
                     cx,
                 ))
             })
