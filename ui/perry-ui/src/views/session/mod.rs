@@ -129,6 +129,8 @@ pub struct SessionPane {
     prompts_inflight: Option<usize>,
     /// The sender name of the user rows, by row index. Only sure matches are here.
     row_senders: std::collections::HashMap<usize, String>,
+    /// The files of the user rows, by row index (from the prompts, WI-071). Only sure matches.
+    row_files: std::collections::HashMap<usize, Vec<perry_protocol::rest::AttachmentInfo>>,
     /// A read-only pane shows the live transcript only: no header, no prompt box and no dialog.
     /// The delegate tab uses it.
     read_only: bool,
@@ -269,6 +271,7 @@ impl SessionPane {
             prompts_request: 0,
             prompts_inflight: None,
             row_senders: Default::default(),
+            row_files: Default::default(),
             read_only,
             in_panel,
             attach: Default::default(),
@@ -494,6 +497,15 @@ impl SessionPane {
                 Some((*row, name))
             })
             .collect();
+        self.row_files = users
+            .iter()
+            .zip(crate::model::senders::match_senders(&texts, &self.prompts))
+            .filter_map(|(row, m)| {
+                let files = &self.prompts.get(m?)?.attachments;
+                (!files.is_empty()).then(|| (*row, files.clone()))
+            })
+            .collect();
+        self.refresh_find(false, cx);
         let count = users.len();
         if self.prompts_asked_for == Some(count)
             || self.prompts_inflight == Some(count)

@@ -9,6 +9,7 @@
 
 use super::SessionPane;
 use crate::model::find::{Match, Target, counter, find_matches, step};
+use crate::model::senders::without_files_block;
 use crate::model::transcript::Row;
 use crate::theme::theme;
 use crate::widgets::input::focus_input;
@@ -134,7 +135,12 @@ impl SessionPane {
             .current
             .and_then(|c| self.find.matches.get(c))
             .cloned();
-        self.find.matches = find_matches(&self.transcript, &self.expanded, &query);
+        self.find.matches = find_matches(
+            &self.transcript,
+            &self.expanded,
+            &self.visible_user_lengths(),
+            &query,
+        );
         self.find.current = old
             .and_then(|m| self.find.matches.iter().position(|n| *n == m))
             .or(if self.find.matches.is_empty() {
@@ -146,6 +152,17 @@ impl SessionPane {
             self.reveal_current_match(cx);
         }
         cx.notify();
+    }
+
+    /// The length of the shown text of each user row that has files (the view cuts the block).
+    fn visible_user_lengths(&self) -> std::collections::HashMap<usize, usize> {
+        self.row_files
+            .keys()
+            .filter_map(|ix| match self.transcript.rows.get(*ix)? {
+                Row::User { text, .. } => Some((*ix, without_files_block(text).len())),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Go to the next (or previous) match and scroll to it.

@@ -1,6 +1,6 @@
 # WI-076: Transcript: spacing, icons, find bar, link rows
 
-- Status: review
+- Status: done
 - Wave: 20
 - Depends on: WI-071, WI-072
 - Path: `ui/perry-ui/src/views/session/transcript.rs`, `session/fork.rs`, new `session/find.rs`, `model/transcript.rs`, `ui/perry-ui/src/assets.rs` (icons), one mount point in `session/mod.rs`
@@ -45,6 +45,7 @@ Small transcript changes, the find bar, and the rows for thread links and file a
 - Rule for collapsed rows (decided): matches in a collapsed work log, tool row, thinking row or side chat row are not counted. The search runs again when the user opens or closes a row. It never opens a row by itself.
 - Web: no change to `gpui_web`. Its `register_key_down` calls `preventDefault` when an action handles the key, so the browser find bar stays closed while a Perry pane holds the focus. `PERRY.md` is not changed. If no pane holds the focus (for example the focus is in the sidebar) the browser find bar still opens.
 - Link rows: `perry-thread-links` shows as "Linked threads" and a chip for each link (icon by kind, live title if the client knows the thread, dim when archived). A click sends `PaneEvent::OpenThread(key, kind)`. `PerryApp::open_thread` opens a top-level thread in the main view, a side chat in a chat tab and a delegate in a delegate tab. The panel panes forward the event. A message with no valid links keeps the old collapsed row.
+- File chips (WI-071 merged into `main` before the end, so I did them): `Row::User` is matched to its prompt by text (the same sure match as the sender). The prompt `attachments` show as chips (icon, name, size) above the bubble. The block "Attached files:" is cut from the shown text, the copy text and the search (`without_files_block`; only for a message with files). A message with no sure match shows no chips and keeps its text.
 - Tests: model (case, many matches, byte ranges, collapsed and open tool, thinking and diff rows, step and counter, link parsing) and GPUI (Ctrl-F opens, Enter and Shift-Enter move and wrap, Escape closes, no match, the gap value, chip click to the main view, chip of a side chat asks for a tab).
 
 ### Review (codex child, role review)
@@ -54,7 +55,6 @@ Small transcript changes, the find bar, and the rows for thread links and file a
 
 ### What I did not do
 
-- File chips in user messages. WI-071 is not in `main` yet. The data is known: the prompt records (`GET /sessions/{s}/prompts`) have `attachments: [{id,name,size,mime,path}]`, and the shown text must lose the block that starts at the last `\n\nAttached files:\n` (`perry_protocol::rest::ATTACHED_FILES_HEADING`). See the follow-ups.
 - No Chrome check (the orchestrator does it, also that Ctrl-F does not open the browser find bar).
 - Find in the summary rows (compaction, branch summary) and in the live bash row.
 
@@ -64,6 +64,5 @@ Small transcript changes, the find bar, and the rows for thread links and file a
 
 ## Follow-ups
 
-- File chips for user messages after the merge of WI-071: add `attachments` to `Row::User`, match the prompt record by text (like the sender), cut the "Attached files:" block from the shown text and the copy text, and draw chips (icon, name, size) beside the images.
 - Find: scroll to a match inside a tall message and inside a tool output that scrolls.
 - Find: take Ctrl-F also when no pane holds the focus (a shell-level binding that opens the find bar of the open thread).

@@ -9,6 +9,22 @@
 use perry_protocol::rest::SessionPromptItem;
 use std::collections::HashMap;
 
+/// The text of a user message without the block that the server adds for the files of the
+/// prompt ("Attached files:" and one line for each file). The block follows the text after an
+/// empty line, or it is the whole message. Call it only for a message that has files: a user can
+/// type the same words in a message with no files.
+pub fn without_files_block(text: &str) -> &str {
+    let heading = perry_protocol::rest::ATTACHED_FILES_HEADING;
+    let marker = format!("\n\n{heading}\n");
+    if let Some(at) = text.rfind(&marker) {
+        return &text[..at];
+    }
+    match text.strip_prefix(heading) {
+        Some(rest) if rest.is_empty() || rest.starts_with('\n') => "",
+        _ => text,
+    }
+}
+
 /// For each user message (in order) the index of its prompt, or `None` if there is no sure match.
 pub fn match_senders(messages: &[&str], prompts: &[SessionPromptItem]) -> Vec<Option<usize>> {
     let norm = |s: &str| s.trim().to_owned();
@@ -52,6 +68,25 @@ mod tests {
             text: text.into(),
             attachments: vec![],
         }
+    }
+
+    #[test]
+    fn the_files_block_is_cut_from_the_text() {
+        let block = "Attached files:\n- /ws/a.txt (name: a.txt, 3 bytes, text/plain)";
+        assert_eq!(
+            without_files_block(&format!("Read this.\n\n{block}")),
+            "Read this."
+        );
+        assert_eq!(without_files_block(block), "");
+        // A text with no block stays as it is.
+        assert_eq!(without_files_block("Hello"), "Hello");
+        assert_eq!(
+            without_files_block("Attached files: none"),
+            "Attached files: none"
+        );
+        // The last block counts, so text that has the heading in it stays.
+        let both = format!("Say\n\nAttached files:\nfoo\n\n{block}");
+        assert_eq!(without_files_block(&both), "Say\n\nAttached files:\nfoo");
     }
 
     #[test]

@@ -9,6 +9,7 @@ use super::{PaneEvent, SessionPane};
 use crate::host::utc_offset_minutes;
 use crate::model::find::Target;
 use crate::model::markdown::{self, SpanStyle};
+use crate::model::senders::without_files_block;
 use crate::model::stats::tokens_label;
 use crate::model::transcript::{
     DelegateLink, DelegateState, DiffKind, DiffLine, Row, ToolRow, ToolState, WorkItem, WorkKind,
@@ -330,6 +331,14 @@ impl SessionPane {
                 time,
                 entry_id,
             } => {
+                // The files of the prompt show as chips. The block that lists them in the text
+                // that pi got does not show.
+                let files = self.row_files.get(&ix).cloned().unwrap_or_default();
+                let text = if files.is_empty() {
+                    text
+                } else {
+                    without_files_block(&text).to_owned()
+                };
                 let long = is_long(&text);
                 let key = format!("msg:{ix}");
                 let open = self.expanded.contains(&key);
@@ -348,6 +357,7 @@ impl SessionPane {
                 );
                 let toggle_key = key.clone();
                 let pictures = self.user_images(&images, ix, cx);
+                let file_chips = user_file_chips(&files, ix, cx);
                 let has_text = !text.trim().is_empty();
                 outer(
                     div()
@@ -356,6 +366,7 @@ impl SessionPane {
                         .flex_col()
                         .items_end()
                         .children(pictures)
+                        .children(file_chips)
                         .when(has_text, |d| {
                             d.child(
                                 div()
@@ -887,6 +898,66 @@ impl SessionPane {
         }
         body.into_any_element()
     }
+}
+
+/// The chips of the files of a user message: an icon, the name and the size. They sit above the
+/// bubble at the right, like the image previews.
+fn user_file_chips(
+    files: &[perry_protocol::rest::AttachmentInfo],
+    ix: usize,
+    cx: &App,
+) -> Option<AnyElement> {
+    if files.is_empty() {
+        return None;
+    }
+    let t = theme(cx);
+    let chips: Vec<AnyElement> = files
+        .iter()
+        .enumerate()
+        .map(|(n, f)| {
+            div()
+                .debug_selector(move || format!("file-chip-{ix}-{n}"))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .max_w(px(260.))
+                .h(px(26.))
+                .px_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(t.border)
+                .bg(t.card)
+                .text_size(px(12.))
+                .child(icon("file", t.muted).size(px(13.)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(f.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(t.muted)
+                        .child(crate::model::files::format_size(f.size)),
+                )
+                .into_any_element()
+        })
+        .collect();
+    Some(
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .justify_end()
+            .gap_2()
+            .mb_1()
+            .children(chips)
+            .into_any_element(),
+    )
 }
 
 /// The icon of a tool row, by the pi tool name.

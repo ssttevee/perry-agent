@@ -7,7 +7,7 @@
 //! what the user can see. The search never opens a row by itself.
 
 use super::transcript::{Row, ToolRow, Transcript, WorkItem};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 /// The text that holds a match.
@@ -76,9 +76,14 @@ fn fold(text: &str) -> String {
 
 /// All matches of `query`, in transcript order. `expanded` is the set of open rows
 /// (`SessionPane::expanded`).
+///
+/// `user_len` maps a user row to the length (in bytes) of the part of its text that the view
+/// shows. A user message with files has a block at its end that the view cuts. Other rows show
+/// all text.
 pub fn find_matches(
     transcript: &Transcript,
     expanded: &HashSet<String>,
+    user_len: &HashMap<usize, usize>,
     query: &str,
 ) -> Vec<Match> {
     let mut out = Vec::new();
@@ -102,7 +107,13 @@ pub fn find_matches(
             }
         };
         match row {
-            Row::User { .. } | Row::Assistant { .. } => blocks(row.text_blocks().len(), &mut out),
+            Row::User { .. } => {
+                blocks(1, &mut out);
+                if let Some(len) = user_len.get(&ix) {
+                    out.retain(|m| m.row != ix || m.range.end <= *len);
+                }
+            }
+            Row::Assistant { .. } => blocks(row.text_blocks().len(), &mut out),
             Row::Custom {
                 id, custom_type, ..
             } => {
@@ -250,10 +261,20 @@ mod tests {
             find_matches(
                 &Transcript::from_rows(vec![user("abc")]),
                 &HashSet::new(),
+                &HashMap::new(),
                 ""
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn text_that_the_view_cuts_is_not_searched() {
+        let t = Transcript::from_rows(vec![user("see ab\n\nAttached files:\n- ab.txt")]);
+        let all = find_matches(&t, &HashSet::new(), &HashMap::new(), "ab");
+        assert_eq!(all.len(), 2);
+        let shown = HashMap::from([(0, 6)]);
+        assert_eq!(find_matches(&t, &HashSet::new(), &shown, "ab").len(), 1);
     }
 
     #[test]
@@ -281,7 +302,7 @@ mod tests {
     #[test]
     fn one_message_can_have_many_matches() {
         let t = Transcript::from_rows(vec![user("ab ab ab"), user("none"), user("AB")]);
-        let m = find_matches(&t, &HashSet::new(), "ab");
+        let m = find_matches(&t, &HashSet::new(), &HashMap::new(), "ab");
         assert_eq!(m.len(), 4);
         assert_eq!(
             m.iter().map(|m| m.row).collect::<Vec<_>>(),
@@ -301,16 +322,16 @@ mod tests {
             ))],
         )]);
         let mut open = HashSet::new();
-        assert!(find_matches(&t, &open, "needle").is_empty());
+        assert!(find_matches(&t, &open, &HashMap::new(), "needle").is_empty());
         // The work log is open, the tool row is not.
         open.insert("turn:1".to_owned());
-        assert!(find_matches(&t, &open, "needle").is_empty());
+        assert!(find_matches(&t, &open, &HashMap::new(), "needle").is_empty());
         open.insert("t1".to_owned());
-        let m = find_matches(&t, &open, "needle");
+        let m = find_matches(&t, &open, &HashMap::new(), "needle");
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].target, Target::ToolOutput("t1".to_owned()));
         assert_eq!(
-            find_matches(&t, &open, "cmd")[0].target,
+            find_matches(&t, &open, &HashMap::new(), "cmd")[0].target,
             Target::ToolArgs("t1".to_owned())
         );
     }
@@ -331,7 +352,7 @@ mod tests {
         ]);
         let t = Transcript::from_rows(vec![work("turn:1", vec![WorkItem::Tool(edit)])]);
         let open: HashSet<String> = ["turn:1".to_owned(), "t1".to_owned()].into();
-        let m = find_matches(&t, &open, "let");
+        let m = find_matches(&t, &open, &HashMap::new(), "let");
         assert_eq!(m.len(), 2);
         assert_eq!(m[1].target, Target::ToolDiff("t1".to_owned(), 1));
     }
@@ -346,9 +367,9 @@ mod tests {
             }],
         )]);
         let mut open: HashSet<String> = ["turn:1".to_owned()].into();
-        assert!(find_matches(&t, &open, "thought").is_empty());
+        assert!(find_matches(&t, &open, &HashMap::new(), "thought").is_empty());
         open.insert("th1".to_owned());
-        assert_eq!(find_matches(&t, &open, "thought").len(), 1);
+        assert_eq!(find_matches(&t, &open, &HashMap::new(), "thought").len(), 1);
     }
 
     #[test]
@@ -359,7 +380,7 @@ mod tests {
             blocks: crate::model::markdown::parse("The user linked these threads."),
             details: None,
         }]);
-        assert!(find_matches(&t, &HashSet::new(), "linked").is_empty());
+        assert!(find_matches(&t, &HashSet::new(), &HashMap::new(), "linked").is_empty());
     }
 
     #[test]

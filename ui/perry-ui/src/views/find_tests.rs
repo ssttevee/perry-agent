@@ -91,3 +91,63 @@ async fn a_query_with_no_match_shows_zero_of_zero(cx: &mut TestAppContext) {
 async fn the_gap_under_a_user_bubble_is_six_pixels(_cx: &mut TestAppContext) {
     assert_eq!(super::session::USER_ACTIONS_GAP, 6.);
 }
+
+#[gpui::test]
+async fn a_message_with_files_shows_chips_and_not_the_files_block(cx: &mut TestAppContext) {
+    let (rig, app, cx) = start(cx);
+    let key = pane(&app, cx).read_with(cx, |p, _| p.test_key());
+    let workspace = app.read_with(cx, |app, cx| {
+        app.test_model()
+            .read(cx)
+            .snapshot
+            .session(key)
+            .unwrap()
+            .workspace_id
+    });
+    let store = rig.store.clone();
+    let file = super::draft_tests::runtime()
+        .block_on(store.upload_attachment(
+            key.server,
+            workspace,
+            "notes.txt",
+            "text/plain",
+            b"hello".to_vec(),
+        ))
+        .unwrap();
+    super::draft_tests::runtime()
+        .block_on(store.send_prompt_with_files(
+            key,
+            "Read the notes.",
+            perry_protocol::PromptBehavior::Prompt,
+            Vec::new(),
+            vec![file.id.clone()],
+        ))
+        .unwrap();
+    // The chip shows when the user row and its prompt are both known.
+    wait_for(cx, "the file chip", |cx| {
+        let users = pane(&app, cx).read_with(cx, |p, _| {
+            p.transcript()
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| matches!(r, crate::model::transcript::Row::User { .. }))
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        });
+        users.last().is_some_and(|ix| {
+            let selector: &'static str = Box::leak(format!("file-chip-{ix}-0").into_boxed_str());
+            cx.debug_bounds(selector).is_some()
+        })
+    });
+    // The block "Attached files:" is not in the shown text, so the search does not find it.
+    pane(&app, cx).update_in(cx, |p, window, cx| {
+        p.test_focus_input(window, cx);
+    });
+    cx.simulate_keystrokes("secondary-f");
+    pane(&app, cx).update_in(cx, |p, window, cx| {
+        p.test_find_query("Attached", window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(find_state(&app, cx).1, 0);
+    rig.store.shutdown();
+}
