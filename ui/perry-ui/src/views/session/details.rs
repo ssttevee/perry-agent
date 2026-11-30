@@ -178,7 +178,14 @@ impl PerryApp {
         cx.spawn(async move |this, cx| {
             let admin = store.me(server).await.map(|u| u.is_admin).unwrap_or(false);
             let _ = this.update(cx, |this, cx| {
-                this.details.admin.insert(server, admin);
+                let changed = this.details.admin.insert(server, admin) != Some(admin);
+                // The rights can change the entries of an open More menu.
+                if changed
+                    && this.more_menu_open
+                    && let Some(anchor) = this.context_menu.as_ref().map(|m| m.anchor)
+                {
+                    this.build_more_menu(anchor, cx);
+                }
                 cx.notify();
             });
         })
@@ -271,6 +278,11 @@ impl PerryApp {
         if self.more_menu_open && self.close_context_menu(cx) {
             return;
         }
+        self.build_more_menu(position, cx);
+    }
+
+    /// Build the More menu from the current rights and open it at `position`.
+    fn build_more_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(key) = self.panel_session(cx) else {
             return;
         };
@@ -345,8 +357,9 @@ impl PerryApp {
         }
         self.details.open = false;
         self.details.confirm = None;
-        self.more_menu_open = true;
         self.open_context_menu(ContextMenu::new(position, entries), cx);
+        // `open_context_menu` clears the flag, so it is set after the call.
+        self.more_menu_open = true;
     }
 
     /// The labels of the open menu (tests).

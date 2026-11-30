@@ -274,11 +274,23 @@ async fn the_more_menu_and_the_popover_close_each_other_and_a_session_change_clo
             .map(|s| SessionKey::new(snap.servers[0].id, s.id))
             .nth(1)
     });
-    if let Some(other) = other {
-        app.update_in(cx, |app, window, cx| app.select(other, window, cx));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("details-confirm").is_none());
-    }
+    let other = other.expect("the fixture has a second session");
+    app.update_in(cx, |app, window, cx| app.select(other, window, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("details-confirm").is_none());
+    // An open menu closes when the session changes.
+    wait_for(cx, "the button", |cx| {
+        cx.debug_bounds("more-button").is_some()
+    });
+    open_more(cx);
+    assert!(cx.debug_bounds("context-menu").is_some());
+    let first = app.read_with(cx, |app, cx| {
+        let snap = &app.test_model().read(cx).snapshot;
+        SessionKey::new(snap.servers[0].id, snap.servers[0].sessions[0].id)
+    });
+    app.update_in(cx, |app, window, cx| app.select(first, window, cx));
+    cx.run_until_parked();
+    assert!(app.read_with(cx, |app, _| app.test_menu_labels().is_empty()));
     rig.store.shutdown();
 }
 
