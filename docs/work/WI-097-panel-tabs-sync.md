@@ -60,6 +60,15 @@ For the orchestrator, check in Chrome (two tabs, one user is enough; two users i
 7. With a second user who has the viewer role: the viewer sees the tabs and can open a file tab (it shows for the owner).
 8. Archive a side chat that has a tab: the tab goes in both clients.
 
+### Orchestrator check (2026-11-30)
+
+- Chrome, desktop, two browser tabs (A and B) of the same user on the session "WI-092 executors live check", after the redeploy of `main`:
+  - Files opened in A shows in B (`rev` 1). A terminal opened in A shows in B as a tab, and the active tab of B stays on Files (`rev` 2).
+  - Ctrl-D in A closes the terminal tab in A and B. The revision goes up by one (`rev` 3): the server removed the tab once.
+  - A terminal opened in B shows in A (`rev` 4). After a reload, B shows Files and the terminal again at once.
+  - "x" and "Close terminal" in B closes the tab in A too (`rev` 5), and the terminal list API no longer has it.
+- Not checked: two different users, the viewer role, and the archive of a side chat. The stack has only the user `alice` in the browser.
+
 ## Follow-ups
 
 - Remove the tab of a removed file for all users. It needs a typed "not found" from the file read in the tab.
