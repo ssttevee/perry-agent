@@ -135,7 +135,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-095](WI-095-settings-escape-delete-runner.md) | Settings: Escape closes forms; delete revoked runners | 27 | — | done |
 | [WI-096](WI-096-terminal-tab-lifecycle.md) | Terminal tabs: close kills, exit closes, "+" menu groups | 27 | — | done |
 | [WI-097](WI-097-panel-tabs-sync.md) | Panel tabs shared by all users of a session | 28 | 096 | todo |
-| [WI-098](WI-098-phone-terminal.md) | Phone terminal: width, extra prompt, keyboard focus | 27 | — | in-progress |
+| [WI-098](WI-098-phone-terminal.md) | Phone terminal: width, extra prompt, keyboard focus | 27 | — | done |
 | [WI-099](WI-099-touch-press-feedback.md) | Touch press feedback | 27 | — | done |
 
 ## Backlog (not yet in a wave)

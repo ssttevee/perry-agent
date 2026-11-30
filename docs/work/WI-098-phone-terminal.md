@@ -1,6 +1,6 @@
 # WI-098: Phone terminal: width, extra prompt, keyboard focus
 
-- Status: in-progress
+- Status: done
 - Wave: 27
 - Depends on: —
 - Path: `ui/perry-ui/src/views/panel/terminal.rs`, `ui/perry-ui/src/views/panel/terminal/`, the web host (`ui/perry-web`, `index.html`), `perry-ui` host code
@@ -38,7 +38,9 @@ See `docs/design-v6.md` section 11.4. The user's screenshot (Pixel, Chrome): fou
 - `ui/perry-ui/src/views/panel/terminal.rs`: `start_size` and `start_grid` give the size that the view will measure (panel width minus 17 px, the window height minus the tab bar and the key bar on a touch device). `create_terminal` sends it, on the home runner and on executors. At 412 px the size is 50x41 and the view measures 50x41. At 360 px it is 43x41, equal to the view. The columns are exact. The rows can be off by one in an unusual layout, and a shell takes this without harm.
 - Tests: `grid_for` (whole cells, limits), `keyboard_covers`, `start_grid` (phone, desktop, limits), and a model test for the exact-width prompt.
 - Chrome checks (headless Chrome, touch emulation, 412x844 and 360x844, Hello project): the old stack showed `p` and `wd` on two lines. After my change `pwd` is on one line, there is one prompt after a close and an open of the panel, and the first resize equals the create size in columns.
-- Redeploys of `perry-server` from this branch (needed to test the web UI, which is part of the image): one at 11:53 (image built with `CACHE_SUFFIX=wi098`), and the stack went back to `main` at the end (see below).
+- Redeploys of `perry-server` (the web UI is part of the image): one from this branch at 11:53 (image built with `CACHE_SUFFIX=wi098`, commit `456fca1`), and one from `main` at the end, so that the stack runs `main` again. The Chrome checks ran on the first. The later commits (key bar height 80, zoom check, forget the keyboard state) have unit tests but no Chrome check.
+- Review (codex): two findings, both fixed. (1) A pinch zoom shrinks the visible viewport, so a zoom out looked like a keyboard hide: `keyboard_covers` now needs the full width. (2) The keyboard state stayed old while the terminal was not on the screen: `forget_keyboards` clears it when no terminal shows (small change in `panel/mod.rs`, the closed-panel path of `render_panel`).
+- Checks: `scripts/check-all.sh` passes. The first run failed on the known flaky test `manage_servers_keeps_the_workspace_and_instance_groups` and passed on the second run.
 
 ### What I did not do
 
