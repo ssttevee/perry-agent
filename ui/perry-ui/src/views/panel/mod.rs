@@ -265,7 +265,10 @@ impl PerryApp {
             let result = store.load_children(session, false).await;
             let _ = this.update(cx, |this, cx| {
                 // The menu keeps the children that the client knows. The tab shows the error.
-                this.panel_ui.children_error = result.err().map(|e| e.to_string());
+                // The user can open another session while the call runs.
+                if this.panel_session(cx) == Some(session) {
+                    this.panel_ui.children_error = result.err().map(|e| e.to_string());
+                }
                 cx.notify();
             });
         })

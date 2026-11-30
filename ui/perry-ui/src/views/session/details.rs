@@ -200,11 +200,16 @@ impl PerryApp {
                 this.details.confirm = None;
                 match result {
                     Ok(()) => {
-                        this.details.open = false;
-                        this.close_session_view(cx);
+                        // The user can open another session while the call runs.
+                        if this.selected == Some(key) {
+                            this.details.open = false;
+                            this.close_session_view(cx);
+                        }
                     }
                     Err(e) => {
-                        this.details.open = false;
+                        if this.selected == Some(key) {
+                            this.details.open = false;
+                        }
                         this.show_error(format!("Cannot delete the session: {e}"), cx);
                     }
                 }

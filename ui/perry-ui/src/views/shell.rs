@@ -375,7 +375,11 @@ impl PerryApp {
         if self.close_context_menu(cx) {
             return true;
         }
-        if self.modal.is_none() && self.close_details(cx) {
+        if self.modal.is_none()
+            && self.settings.is_none()
+            && self.draft.is_none()
+            && self.close_details(cx)
+        {
             return true;
         }
         if self.modal.is_some() {
