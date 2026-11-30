@@ -1,10 +1,10 @@
 # WI-077: Markdown preview for files
 
-- Status: todo
+- Status: in-progress
 - Wave: 20
 - Depends on: —
 - Path: `ui/perry-ui/src/views/panel/file.rs`, `ui/perry-ui/src/views/panel/files.rs` (state only), `ui/perry-ui/src/model/markdown.rs`, new `ui/perry-ui/src/widgets/markdown.rs`, `ui/fixture` (a sample `.md` file)
-- Branch: —
+- Branch: `ssttevee/markdown-file-preview`
 
 ## Goal
 
