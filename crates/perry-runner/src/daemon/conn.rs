@@ -395,6 +395,18 @@ impl Core {
                     core.reply(id, result).await;
                 });
             }
+            ServerToRunner::Attachment { id, op } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let root = core.state.config.ws_root.clone();
+                    let result =
+                        tokio::task::spawn_blocking(move || super::attachment_ops::run(&root, op))
+                            .await
+                            .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())))
+                            .map(|()| RunnerToServer::Ack { id });
+                    core.reply(id, result).await;
+                });
+            }
             ServerToRunner::Models { id, cwd } => {
                 let core = self.clone();
                 tokio::spawn(async move {

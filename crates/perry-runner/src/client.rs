@@ -977,6 +977,24 @@ impl RunnerClient {
         }
     }
 
+    /// Store a chunk of an uploaded file, or remove an uploaded file (WI-071).
+    pub async fn attachment(
+        &self,
+        op: perry_protocol::runner::AttachmentOp,
+    ) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::Attachment { id, op },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::Ack { .. } => Ok(()),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// List the models of pi in `cwd`, with the thinking levels of each model.
     pub async fn models(&self, cwd: String) -> Result<Vec<ModelInfo>, ClientError> {
         let r = self

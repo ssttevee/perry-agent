@@ -59,6 +59,10 @@ pub enum Call {
         workspace: WorkspaceId,
         op: perry_protocol::runner::ChatDirOp,
     },
+    Attachment {
+        workspace: WorkspaceId,
+        op: perry_protocol::runner::AttachmentOp,
+    },
     Models {
         workspace: WorkspaceId,
         cwd: String,
@@ -147,6 +151,7 @@ struct Inner {
     fail_pi_schemas: Option<RunnerError>,
     pi_schemas_reply: Option<perry_protocol::runner::PiSchemas>,
     fail_chat_dir: Option<RunnerError>,
+    fail_attachment: Option<RunnerError>,
     models_reply: Option<Vec<perry_protocol::ModelInfo>>,
     fail_commands: Option<RunnerError>,
     commands_reply: Option<Vec<perry_protocol::SlashCommand>>,
@@ -267,6 +272,11 @@ impl FakeRunner {
     /// Set the branch names that the fake lists (a name that starts with `origin/` counts as remote).
     pub fn set_branches(&self, names: &[&str]) {
         self.lock().branches = names.iter().map(|n| (*n).to_owned()).collect();
+    }
+
+    /// Make the next attachment call fail.
+    pub fn fail_next_attachment(&self, error: RunnerError) {
+        self.lock().fail_attachment = Some(error);
     }
 
     /// Make the next git call fail.
@@ -618,6 +628,18 @@ impl RunnerClient for FakeRunner {
     ) -> Result<(), RunnerError> {
         self.record(Call::ChatDir { workspace, op })?;
         match self.lock().fail_chat_dir.take() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    async fn attachment(
+        &self,
+        workspace: WorkspaceId,
+        op: perry_protocol::runner::AttachmentOp,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::Attachment { workspace, op })?;
+        match self.lock().fail_attachment.take() {
             Some(err) => Err(err),
             None => Ok(()),
         }
