@@ -230,6 +230,24 @@ impl Api {
         .await
     }
 
+    /// The shared panel tabs of a session.
+    pub async fn panel_tabs(&self, session: SessionId) -> Result<perry_protocol::PanelTabs> {
+        self.get(&format!("/sessions/{session}/panel-tabs")).await
+    }
+
+    /// Write the shared panel tabs. A changed revision gives `Error::Api` with status 409.
+    pub async fn put_panel_tabs(
+        &self,
+        session: SessionId,
+        request: &perry_protocol::rest::PutPanelTabs,
+    ) -> Result<perry_protocol::PanelTabs> {
+        self.send(
+            self.request(Method::PUT, &format!("/sessions/{session}/panel-tabs"))
+                .json(request),
+        )
+        .await
+    }
+
     /// The delegate sessions of a session (`GET /sessions/{s}/delegates`), oldest first.
     pub async fn delegates(&self, session: SessionId) -> Result<Vec<Session>> {
         let path = format!("/sessions/{session}/delegates");

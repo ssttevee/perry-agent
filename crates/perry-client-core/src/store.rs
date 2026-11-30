@@ -106,6 +106,8 @@ pub enum Change {
     Sessions(ServerId),
     /// The session marks (settle and seen) of the user changed.
     SessionMarks(ServerId),
+    /// The shared panel tabs of a session changed (WI-097).
+    PanelTabs(SessionKey),
     /// The runs of a schedule changed (a `schedule_run` event or a history answer).
     ScheduleRuns(ServerId, ScheduleId),
     /// The view of an open session changed.
@@ -160,6 +162,8 @@ pub(crate) struct ServerState {
     pub projects: Vec<Project>,
     pub sessions: Vec<Session>,
     pub session_marks: HashMap<SessionId, SessionMarks>,
+    /// The shared panel tabs of the sessions (WI-097).
+    pub panel_tabs: HashMap<SessionId, perry_protocol::PanelTabs>,
     /// Counts the accepted session upserts. `touched` has the count of the last upsert of each
     /// session. A list that was asked for at count `n` must not drop a session that was
     /// touched after `n` (an event added it while the list was in transit).
@@ -688,6 +692,7 @@ impl Inner {
             open: BTreeSet::new(),
             ui_requests: HashMap::new(),
             schedule_runs: HashMap::new(),
+            panel_tabs: HashMap::new(),
             cmd,
             config: config.clone(),
         };
@@ -1934,6 +1939,8 @@ impl ClientStore {
 mod executors;
 mod extensions;
 mod fork;
+mod panel_tabs;
+pub use panel_tabs::PanelTabsPut;
 mod parity;
 mod terminals;
 

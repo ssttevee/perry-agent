@@ -56,7 +56,7 @@ pub use mailbox::{MailboxGroup, MailboxState, mailbox_state};
 pub use session::{QueuedPrompts, SessionView};
 pub use settings::{ConfigTarget, ConfigWrite, SyncState, Synced};
 pub use store::{
-    Backoff, Change, ClientStore, ConnectionStatus, MergedSession, Options, ServerInfo,
-    SessionFilter,
+    Backoff, Change, ClientStore, ConnectionStatus, MergedSession, Options, PanelTabsPut,
+    ServerInfo, SessionFilter,
 };
 pub use terminal::TerminalEvent;

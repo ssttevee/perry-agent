@@ -380,6 +380,10 @@ impl Conn<'_> {
         for id in self.inner.open_sessions(self.server) {
             self.begin_session(id).await?;
         }
+        // The `panel_tabs` events of the last connection may be lost: ask for the lists again.
+        for id in self.inner.panel_tab_sessions(self.server) {
+            let _ = self.inner.load_panel_tabs(self.key(id)).await;
+        }
         // The status events of the last connection may be lost: load the executor lists again.
         self.inner.spawn_reload_executors(self.server);
         // Terminals: the subscriptions are per connection, and output can be lost. Ask for
@@ -735,6 +739,17 @@ impl Conn<'_> {
             }
             ServerMsg::SessionMarks { marks } => {
                 self.inner.upsert_session_marks(self.server, marks)
+            }
+            ServerMsg::PanelTabs {
+                session_id,
+                tabs,
+                rev,
+            } => {
+                self.inner.upsert_panel_tabs(
+                    self.server,
+                    session_id,
+                    perry_protocol::PanelTabs { tabs, rev },
+                );
             }
             ServerMsg::WorkspaceUpdated { workspace } => {
                 let id = workspace.id;

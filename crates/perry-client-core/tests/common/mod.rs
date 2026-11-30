@@ -99,6 +99,9 @@ struct FakeState {
     /// The marks of the user, by session ID.
     marks: HashMap<String, Value>,
     marks_puts: Vec<(String, perry_protocol::rest::PutSessionMarks)>,
+    /// The shared panel tabs by session ID, and the writes that the server took.
+    panel_tabs: HashMap<String, perry_protocol::PanelTabs>,
+    panel_tab_puts: Vec<(String, perry_protocol::rest::PutPanelTabs)>,
 }
 
 pub struct Shared {
@@ -189,6 +192,10 @@ impl Fake {
             )
             .route("/api/v1/workspaces/{ws}/session-marks", get(session_marks))
             .route("/api/v1/sessions/{s}/marks", axum::routing::put(put_marks))
+            .route(
+                "/api/v1/sessions/{s}/panel-tabs",
+                get(get_panel_tabs).put(put_panel_tabs),
+            )
             .route("/api/v1/sessions/{s}/delegates", get(delegates))
             .route("/api/v1/sessions/{s}/children", get(children))
             .route("/api/v1/sessions/{s}/side-chats", post(create_side_chat))
@@ -261,6 +268,22 @@ impl Fake {
         self.with(|s| {
             s.marks.remove(session);
         });
+    }
+
+    /// Set the shared panel tabs that the server has for a session.
+    pub fn set_panel_tabs(&self, session: &str, list: perry_protocol::PanelTabs) {
+        self.with(|s| {
+            s.panel_tabs.insert(session.to_owned(), list);
+        });
+    }
+
+    pub fn panel_tabs_of(&self, session: &str) -> perry_protocol::PanelTabs {
+        self.with(|s| s.panel_tabs.get(session).cloned().unwrap_or_default())
+    }
+
+    /// The writes of the panel tabs that the server took (a conflict is not in this list).
+    pub fn panel_tab_puts(&self) -> Vec<(String, perry_protocol::rest::PutPanelTabs)> {
+        self.with(|s| s.panel_tab_puts.clone())
     }
 
     pub fn marks_puts(&self) -> Vec<(String, perry_protocol::rest::PutSessionMarks)> {
@@ -695,6 +718,33 @@ async fn put_marks(
     let out = marks.clone();
     st.marks_puts.push((s, req));
     axum::Json(out).into_response()
+}
+
+async fn get_panel_tabs(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {
+    auth!(sh, h);
+    let st = sh.state.lock().unwrap();
+    axum::Json(st.panel_tabs.get(&s).cloned().unwrap_or_default()).into_response()
+}
+
+async fn put_panel_tabs(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    axum::Json(req): axum::Json<perry_protocol::rest::PutPanelTabs>,
+) -> Response {
+    auth!(sh, h);
+    let mut st = sh.state.lock().unwrap();
+    let current = st.panel_tabs.get(&s).cloned().unwrap_or_default();
+    if current.rev != req.rev {
+        return (StatusCode::CONFLICT, axum::Json(current)).into_response();
+    }
+    let list = perry_protocol::PanelTabs {
+        tabs: req.tabs.clone(),
+        rev: req.rev + 1,
+    };
+    st.panel_tabs.insert(s.clone(), list.clone());
+    st.panel_tab_puts.push((s, req));
+    axum::Json(list).into_response()
 }
 
 async fn create_session(
