@@ -92,6 +92,14 @@ pub enum ServerMsg {
     SessionMarks {
         marks: SessionMarks,
     },
+    /// The shared tab list of the right panel of a session changed. The server sends it to all
+    /// connections that can see the session. A client ignores a `rev` that is not higher than
+    /// the one that it has.
+    PanelTabs {
+        session_id: SessionId,
+        tabs: Vec<PanelTab>,
+        rev: u64,
+    },
     /// Answer to `resync`. `last_seq` is the newest `seq` that the server knows.
     ResyncResult {
         session_id: SessionId,

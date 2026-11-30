@@ -45,6 +45,11 @@ impl Terminals {
         self.items.clear();
     }
 
+    /// `true` if a terminal with this ID is open.
+    pub(crate) fn is_open(&self, id: &str) -> bool {
+        self.items.iter().any(|t| t.id == id)
+    }
+
     /// `(id, cols, rows)` of each open terminal.
     pub(crate) fn sizes(&self) -> Vec<(String, u16, u16)> {
         self.items
@@ -221,8 +226,12 @@ async fn close(State(sh): St, h: HeaderMap, Path(t): Path<String>) -> Response {
         return missing();
     };
     let term = st.terminals.items.remove(i);
+    let tabs = st.panel_tabs.remove_terminal(&term.session, &term.id);
     drop(st);
     let _ = sh.tx.send(exited(&term, None, TerminalExitReason::Closed));
+    if let Some(event) = tabs {
+        let _ = sh.tx.send(event);
+    }
     axum::Json(term.json(true)).into_response()
 }
 
@@ -292,9 +301,13 @@ pub(crate) fn input(sh: &super::Shared, terminal: TerminalId, bytes: &[u8]) {
     }
     if exit {
         let term = st.terminals.items.remove(i);
+        let tabs = st.panel_tabs.remove_terminal(&term.session, &term.id);
         let _ = sh
             .tx
             .send(exited(&term, Some(0), TerminalExitReason::Exited));
+        if let Some(event) = tabs {
+            let _ = sh.tx.send(event);
+        }
     }
 }
 

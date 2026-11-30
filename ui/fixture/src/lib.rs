@@ -79,6 +79,8 @@ struct State_ {
     settings: settings::Settings,
     /// The session marks of the fixture user, by session ID.
     marks: marks::Marks,
+    /// The shared panel tabs of the sessions.
+    panel_tabs: panel_tabs::PanelTabsState,
     models: models::Models,
     parity: parity::Parity,
     pi_settings: pi_settings::PiSettings,
@@ -253,6 +255,7 @@ impl FixtureServer {
             .merge(settings_routes())
             .merge(files_routes())
             .merge(marks::routes())
+            .merge(panel_tabs::routes())
             .merge(models::routes())
             .merge(parity::routes())
             .merge(pi_settings::routes())
@@ -322,6 +325,42 @@ impl FixtureServer {
     /// Remove all terminals without an exit event (a client that is away misses the end).
     pub fn forget_terminals(&self) {
         self.shared.state.lock().unwrap().terminals.clear();
+    }
+
+    /// The shared panel tabs of a session, as the fixture has them.
+    pub fn panel_tabs(&self, session: &str) -> perry_protocol::PanelTabs {
+        self.shared.state.lock().unwrap().panel_tabs.get(session)
+    }
+
+    /// Replace the shared panel tabs of a session, like another user did, and send the event.
+    pub fn set_panel_tabs(&self, session: &str, tabs: Vec<perry_protocol::PanelTab>) {
+        let event = self
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .panel_tabs
+            .set(session, tabs);
+        if let Some(event) = event {
+            let _ = self.shared.tx.send(event);
+        }
+    }
+
+    /// Like [`FixtureServer::set_panel_tabs`], but no event goes out. A client that does not
+    /// know the new revision gets a conflict at its next write.
+    pub fn set_panel_tabs_quiet(&self, session: &str, tabs: Vec<perry_protocol::PanelTab>) {
+        let _ = self
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .panel_tabs
+            .set(session, tabs);
+    }
+
+    /// The writes of the panel tabs that the fixture took: the session ID and the body.
+    pub fn panel_tab_puts(&self) -> Vec<(String, perry_protocol::rest::PutPanelTabs)> {
+        self.shared.state.lock().unwrap().panel_tabs.puts.clone()
     }
 
     /// The bodies of the create calls that reached the fixture, in order.
@@ -672,6 +711,7 @@ mod fork;
 mod links;
 mod marks;
 mod models;
+mod panel_tabs;
 mod parity;
 mod pi_settings;
 mod settings;

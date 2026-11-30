@@ -274,6 +274,15 @@ pub struct PutSessionMarks {
     pub seen: Option<bool>,
 }
 
+/// Body of `PUT /sessions/{s}/panel-tabs`. The server stores `tabs` when `rev` is the current
+/// revision. Otherwise it answers 409 with the current [`PanelTabs`] as the body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutPanelTabs {
+    pub tabs: Vec<PanelTab>,
+    /// The revision that the client knows. 0 for a session with no stored list.
+    pub rev: u64,
+}
+
 /// Body of `POST /projects/{p}/sessions`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateSessionRequest {

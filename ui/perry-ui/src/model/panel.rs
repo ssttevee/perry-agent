@@ -1,8 +1,21 @@
 //! The tab model of the right panel. It does not use GPUI.
 //!
 //! The tabs belong to the open session. [`PanelModel`] keeps the [`SessionTabs`] of each session
-//! in memory (not on disk). A switch to another session shows the tabs of that session. The
-//! width of the panel and the "panel is open" flag are local settings, not part of this model.
+//! in memory. A switch to another session shows the tabs of that session. The width of the
+//! panel and the "panel is open" flag are local settings, not part of this model.
+//!
+//! # Shared tabs (WI-097)
+//!
+//! The server keeps one tab list for each session, and all users of the session share it. The
+//! list and the order of the tabs come from the server. The local setting `panel.tabs` is only
+//! a cache for the first draw: the app never sends it to the server. The active tab stays local.
+//!
+//! A local change (open, close) changes the shown list at once and is also kept as an
+//! operation ([`TabOp`]) in a queue. The app sends the queue with the revision that it knows
+//! ([`PanelModel::next_put`]). A list from the server ([`PanelModel::apply_remote`]) is a new
+//! base: the model plays the operations that the server has not taken yet again on this base.
+//! So a conflict never loses a tab that another user opened or closed. An operation that has
+//! no effect (an open of an open tab, a close of a closed tab) is dropped.
 //!
 //! The views of the panel are in `views/panel/`. Each [`PanelTab`] kind has one render entry in
 //! its own file there.
@@ -57,6 +70,78 @@ impl SettingKey for PanelTabsSetting {
     const KEY: &'static str = "panel.tabs";
     fn default_value() -> Vec<StoredSession> {
         Vec::new()
+    }
+}
+
+/// One local change of the tab list that the server has not taken yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabOp {
+    /// Add a tab at the end. It does nothing if the tab is in the list.
+    Add(PanelTab),
+    /// Remove a tab. It does nothing if the tab is not in the list.
+    Remove(PanelTab),
+}
+
+fn replay(base: &[PanelTab], ops: &[TabOp]) -> Vec<PanelTab> {
+    let mut tabs = base.to_vec();
+    for op in ops {
+        match op {
+            TabOp::Add(tab) => {
+                if !tabs.contains(tab) {
+                    tabs.push(tab.clone());
+                }
+            }
+            TabOp::Remove(tab) => tabs.retain(|t| t != tab),
+        }
+    }
+    tabs
+}
+
+/// The sync state of one session.
+#[derive(Debug, Default)]
+struct Sync {
+    /// The newest list that the server gave, and its revision. `None` before the first answer.
+    base: Option<(Vec<PanelTab>, u64)>,
+    /// The changes that the server has not taken.
+    pending: Vec<TabOp>,
+    /// The number of operations that a write in flight carries.
+    in_flight: Option<usize>,
+}
+
+/// A write of the tab list that the app must send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PutPlan {
+    pub tabs: Vec<perry_protocol::PanelTab>,
+    /// The revision that the app knows.
+    pub rev: u64,
+    /// The number of operations that the write carries. Give it to [`PanelModel::put_done`].
+    pub ops: usize,
+}
+
+impl PanelTab {
+    /// The tab for a tab of the server list of the session on `server`.
+    pub fn from_wire(server: perry_client_core::ServerId, tab: &perry_protocol::PanelTab) -> Self {
+        use perry_protocol::PanelTab as W;
+        match tab {
+            W::Files => Self::Files,
+            W::File(path) => Self::File(path.clone()),
+            W::Delegate(id) => Self::Delegate(SessionKey::new(server, *id)),
+            W::Chat(id) => Self::Chat(SessionKey::new(server, *id)),
+            W::Terminal(id) => Self::Terminal(id.to_string()),
+        }
+    }
+
+    /// The tab for the server list. `None` for a tab of another server or a bad terminal id.
+    pub fn to_wire(&self, server: perry_client_core::ServerId) -> Option<perry_protocol::PanelTab> {
+        use perry_protocol::PanelTab as W;
+        Some(match self {
+            Self::Files => W::Files,
+            Self::File(path) => W::File(path.clone()),
+            Self::Delegate(k) if k.server == server => W::Delegate(k.id),
+            Self::Chat(k) if k.server == server => W::Chat(k.id),
+            Self::Terminal(id) => W::Terminal(id.parse().ok()?),
+            Self::Delegate(_) | Self::Chat(_) => return None,
+        })
     }
 }
 
@@ -250,6 +335,10 @@ pub struct PanelModel {
     /// The sessions with kept tabs, the newest last. At most [`MAX_KEPT_SESSIONS`].
     order: Vec<SessionKey>,
     settings: Option<LocalSettings>,
+    /// The sync state of each session (WI-097).
+    sync: HashMap<SessionKey, Sync>,
+    /// Gets the key of a session when a local change waits for a write.
+    notifier: Option<futures::channel::mpsc::UnboundedSender<SessionKey>>,
 }
 
 impl PanelModel {
@@ -341,9 +430,30 @@ impl PanelModel {
         self.sessions.get(&key)
     }
 
+    /// Send the key of a session to `notifier` each time that a local change waits for a write.
+    pub fn set_notifier(&mut self, notifier: futures::channel::mpsc::UnboundedSender<SessionKey>) {
+        self.notifier = Some(notifier);
+    }
+
+    fn record(&mut self, key: SessionKey, ops: impl IntoIterator<Item = TabOp>) {
+        let before = self.sync.entry(key).or_default().pending.len();
+        let sync = self.sync.entry(key).or_default();
+        sync.pending.extend(ops);
+        if sync.pending.len() > before
+            && let Some(notifier) = &self.notifier
+        {
+            let _ = notifier.unbounded_send(key);
+        }
+    }
+
     /// Open a tab of a session and make it active.
     pub fn open_tab(&mut self, key: SessionKey, tab: PanelTab) {
-        self.sessions.entry(key).or_default().open(tab);
+        let tabs = self.sessions.entry(key).or_default();
+        let added = !tabs.tabs.contains(&tab);
+        tabs.open(tab.clone());
+        if added {
+            self.record(key, [TabOp::Add(tab)]);
+        }
         self.save(key);
     }
 
@@ -361,10 +471,15 @@ impl PanelModel {
 
     /// Close a tab of a session.
     pub fn close_tab(&mut self, key: SessionKey, tab: &PanelTab) {
-        if let Some(tabs) = self.sessions.get_mut(&key) {
-            tabs.close(tab);
-            self.save(key);
+        let Some(tabs) = self.sessions.get_mut(&key) else {
+            return;
+        };
+        let present = tabs.tabs.contains(tab);
+        tabs.close(tab);
+        if present {
+            self.record(key, [TabOp::Remove(tab.clone())]);
         }
+        self.save(key);
     }
 
     /// Close the tabs that `scope` selects for `tab`. It returns the tabs that it removed.
@@ -387,6 +502,7 @@ impl PanelModel {
             CloseScope::ToTheRight => tabs.close_to_the_right(tab),
             CloseScope::All => *tabs = SessionTabs::default(),
         }
+        self.record(key, closed.iter().cloned().map(TabOp::Remove));
         self.save(key);
         closed
     }
@@ -394,8 +510,144 @@ impl PanelModel {
     /// Forget the tabs of a session (for example when the session is gone).
     pub fn forget(&mut self, key: SessionKey) {
         self.sessions.remove(&key);
+        self.sync.remove(&key);
         self.order.retain(|k| *k != key);
         self.write();
+    }
+
+    /// `true` after the first list of the server for this session.
+    pub fn is_synced(&self, key: SessionKey) -> bool {
+        self.sync.get(&key).is_some_and(|s| s.base.is_some())
+    }
+
+    /// The sessions with a change that waits for a write.
+    pub fn sessions_with_changes(&self) -> Vec<SessionKey> {
+        self.sync
+            .iter()
+            .filter(|(_, s)| !s.pending.is_empty())
+            .map(|(k, _)| *k)
+            .collect()
+    }
+
+    /// Show the base list with the pending changes played on it. The active tab stays local.
+    /// If it is gone, the tab that took its place becomes active. With no active tab, the
+    /// first tab is active.
+    fn recompute(&mut self, key: SessionKey) {
+        let Some(sync) = self.sync.get(&key) else {
+            return;
+        };
+        let Some((base, _)) = &sync.base else {
+            return;
+        };
+        let shown = replay(base, &sync.pending);
+        let tabs = self.sessions.entry(key).or_default();
+        let old = std::mem::replace(&mut tabs.tabs, shown);
+        let active_gone = tabs.active.as_ref().is_some_and(|a| !tabs.tabs.contains(a));
+        if active_gone {
+            let ix = tabs
+                .active
+                .as_ref()
+                .and_then(|a| old.iter().position(|t| t == a))
+                .unwrap_or(0);
+            tabs.active = tabs.tabs.get(ix).or_else(|| tabs.tabs.last()).cloned();
+        } else if tabs.active.is_none() {
+            tabs.active = tabs.tabs.first().cloned();
+        }
+    }
+
+    /// A list of the server (an answer or an event) for the session `key`. The list becomes
+    /// the base, and the changes that the server has not taken are played on it again. A list
+    /// that is not newer than the base is ignored. Returns `true` when the model took the list.
+    pub fn apply_remote(&mut self, key: SessionKey, list: &perry_protocol::PanelTabs) -> bool {
+        let sync = self.sync.entry(key).or_default();
+        if sync.base.as_ref().is_some_and(|(_, rev)| *rev >= list.rev) {
+            return false;
+        }
+        sync.base = Some((
+            list.tabs
+                .iter()
+                .map(|t| PanelTab::from_wire(key.server, t))
+                .collect(),
+            list.rev,
+        ));
+        self.recompute(key);
+        self.save(key);
+        true
+    }
+
+    /// The write that the app must send for `key` now, or `None` when there is nothing to send,
+    /// when the model has no base yet, or when a write is in flight. The model counts the write
+    /// as in flight until [`PanelModel::put_done`] or [`PanelModel::put_failed`].
+    pub fn next_put(&mut self, key: SessionKey) -> Option<PutPlan> {
+        let sync = self.sync.get_mut(&key)?;
+        if sync.in_flight.is_some() || sync.pending.is_empty() {
+            return None;
+        }
+        let (base, rev) = sync.base.as_ref()?;
+        let wanted = replay(base, &sync.pending);
+        if &wanted == base {
+            // The changes cancel each other, or the server has them already.
+            sync.pending.clear();
+            return None;
+        }
+        let tabs = wanted
+            .iter()
+            .filter_map(|t| t.to_wire(key.server))
+            .collect();
+        let plan = PutPlan {
+            tabs,
+            rev: *rev,
+            ops: sync.pending.len(),
+        };
+        sync.in_flight = Some(plan.ops);
+        Some(plan)
+    }
+
+    /// The server answered a write. `saved` tells if it took the write: the model then drops
+    /// the changes that the write carried. `list` is the list in the answer.
+    pub fn put_done(
+        &mut self,
+        key: SessionKey,
+        ops: usize,
+        saved: bool,
+        list: &perry_protocol::PanelTabs,
+    ) {
+        if let Some(sync) = self.sync.get_mut(&key) {
+            sync.in_flight = None;
+            if saved {
+                let n = ops.min(sync.pending.len());
+                sync.pending.drain(..n);
+            }
+        }
+        if !self.apply_remote(key, list) {
+            // An event with this revision came first. The model has the list, but it played
+            // the changes that the answer now confirms. Show the list again.
+            self.recompute(key);
+            self.save(key);
+        }
+    }
+
+    /// A write did not reach the server. The changes stay in the queue.
+    pub fn put_failed(&mut self, key: SessionKey) {
+        if let Some(sync) = self.sync.get_mut(&key) {
+            sync.in_flight = None;
+        }
+    }
+
+    /// The terminal tabs of a session.
+    pub fn terminal_tabs(&self, key: SessionKey) -> Vec<String> {
+        self.sessions
+            .get(&key)
+            .map(|s| {
+                s.tabs
+                    .iter()
+                    .filter_map(|t| match t {
+                        PanelTab::Terminal(id) => Some(id.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -686,5 +938,159 @@ mod tests {
         let m2 = PanelModel::with_settings(store);
         assert_eq!(m2.session(a).unwrap().active, Some(file("x")));
         assert!(m2.session(key_n(1, 2)).is_none());
+    }
+
+    // ---- shared tabs (WI-097) ----
+
+    use perry_protocol::{PanelTab as W, PanelTabs as WList};
+
+    fn wfile(p: &str) -> W {
+        W::File(p.to_owned())
+    }
+
+    fn remote(tabs: Vec<W>, rev: u64) -> WList {
+        WList { tabs, rev }
+    }
+
+    #[test]
+    fn the_list_of_the_server_replaces_the_cache_and_keeps_the_active_tab() {
+        let (store, k) = (settings(), key(1));
+        // The cache of an earlier run: it is not a local change, so the app never sends it.
+        let mut old = PanelModel::with_settings(store.clone());
+        old.open_tab(k, file("cached"));
+        old.open_tab(k, file("b"));
+        let mut m = PanelModel::with_settings(store);
+        assert_eq!(m.session(k).unwrap().tabs.len(), 2);
+        assert!(!m.is_synced(k));
+        assert!(m.sessions_with_changes().is_empty());
+        assert!(m.apply_remote(k, &remote(vec![W::Files, wfile("b"), wfile("c")], 3)));
+        assert!(m.is_synced(k));
+        let s = m.session(k).unwrap();
+        // The local tab "cached" is not in the list of the server. It is gone, and "b" stays.
+        assert_eq!(s.tabs, vec![PanelTab::Files, file("b"), file("c")]);
+        assert_eq!(s.active, Some(file("b")));
+        // The server removes the active tab: the tab that takes its place is active.
+        m.apply_remote(k, &remote(vec![W::Files, wfile("c")], 4));
+        assert_eq!(m.session(k).unwrap().active, Some(file("c")));
+        // An older or an equal revision is ignored.
+        assert!(!m.apply_remote(k, &remote(vec![], 4)));
+        assert!(!m.apply_remote(k, &remote(vec![], 1)));
+        assert_eq!(m.session(k).unwrap().tabs.len(), 2);
+    }
+
+    #[test]
+    fn a_session_with_no_active_tab_gets_the_first_tab() {
+        let (mut m, k) = (PanelModel::default(), key(1));
+        m.apply_remote(k, &remote(vec![wfile("a"), wfile("b")], 1));
+        assert_eq!(m.session(k).unwrap().active, Some(file("a")));
+    }
+
+    #[test]
+    fn a_local_change_is_one_write_with_the_known_revision() {
+        let (mut m, k) = (PanelModel::default(), key(1));
+        m.apply_remote(k, &remote(vec![W::Files], 5));
+        assert_eq!(m.next_put(k), None);
+        m.open_tab(k, file("a"));
+        // An open of an open tab changes nothing.
+        m.open_tab(k, file("a"));
+        let plan = m.next_put(k).unwrap();
+        assert_eq!((plan.rev, plan.ops), (5, 1));
+        assert_eq!(plan.tabs, vec![W::Files, wfile("a")]);
+        // No second write while one is in flight.
+        m.open_tab(k, file("b"));
+        assert_eq!(m.next_put(k), None);
+        // The server took the first write. The second change stays.
+        m.put_done(k, 1, true, &remote(vec![W::Files, wfile("a")], 6));
+        let plan = m.next_put(k).unwrap();
+        assert_eq!((plan.rev, plan.ops), (6, 1));
+        assert_eq!(plan.tabs, vec![W::Files, wfile("a"), wfile("b")]);
+        m.put_done(k, 1, true, &remote(plan.tabs, 7));
+        assert_eq!(m.next_put(k), None);
+        assert!(m.sessions_with_changes().is_empty());
+    }
+
+    #[test]
+    fn a_conflict_plays_the_local_changes_again_on_the_new_list() {
+        let (mut m, k) = (PanelModel::default(), key(1));
+        m.apply_remote(k, &remote(vec![wfile("a"), wfile("b")], 1));
+        m.open_tab(k, file("mine"));
+        m.close_tab(k, &file("a"));
+        let plan = m.next_put(k).unwrap();
+        assert_eq!(plan.ops, 2);
+        // Another user added "theirs" and closed "b". The write conflicts.
+        m.put_done(k, 2, false, &remote(vec![wfile("a"), wfile("theirs")], 2));
+        let s = m.session(k).unwrap();
+        // Their change stays, and mine is applied: "a" closed, "mine" added.
+        assert_eq!(s.tabs, vec![file("theirs"), file("mine")]);
+        let plan = m.next_put(k).unwrap();
+        assert_eq!(plan.rev, 2);
+        assert_eq!(plan.tabs, vec![wfile("theirs"), wfile("mine")]);
+    }
+
+    #[test]
+    fn a_close_that_the_server_did_it_already_sends_nothing() {
+        let (mut m, k) = (PanelModel::default(), key(1));
+        m.apply_remote(k, &remote(vec![W::Files, wfile("a")], 1));
+        // This client closes a tab, and the server list without that tab arrives first.
+        m.close_tab(k, &file("a"));
+        m.apply_remote(k, &remote(vec![W::Files], 2));
+        assert_eq!(m.next_put(k), None);
+        assert!(m.sessions_with_changes().is_empty());
+        assert_eq!(m.session(k).unwrap().tabs, vec![PanelTab::Files]);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_changes() {
+        let (mut m, k) = (PanelModel::default(), key(1));
+        m.apply_remote(k, &remote(vec![], 1));
+        m.open_tab(k, file("a"));
+        assert!(m.next_put(k).is_some());
+        m.put_failed(k);
+        assert_eq!(m.sessions_with_changes(), vec![k]);
+        assert!(m.next_put(k).is_some());
+    }
+
+    #[test]
+    fn changes_before_the_first_list_wait_and_play_on_it() {
+        let (mut m, k) = (PanelModel::default(), key(1));
+        m.open_tab(k, file("a"));
+        // No base: no write.
+        assert_eq!(m.next_put(k), None);
+        m.apply_remote(k, &remote(vec![wfile("x")], 1));
+        assert_eq!(m.session(k).unwrap().tabs, vec![file("x"), file("a")]);
+        assert_eq!(m.next_put(k).unwrap().tabs, vec![wfile("x"), wfile("a")]);
+    }
+
+    #[test]
+    fn tabs_of_the_session_map_to_the_wire_and_back() {
+        let (a, b) = (key_n(1, 1), key_n(1, 2));
+        let t: perry_protocol::TerminalId = id(7).parse().unwrap();
+        for tab in [
+            PanelTab::Files,
+            file("x"),
+            PanelTab::Delegate(b),
+            PanelTab::Chat(b),
+            PanelTab::Terminal(t.to_string()),
+        ] {
+            let wire = tab.to_wire(a.server).unwrap();
+            assert_eq!(PanelTab::from_wire(a.server, &wire), tab);
+        }
+        // A tab of another server and a bad terminal id are not sent.
+        assert_eq!(PanelTab::Chat(key_n(2, 2)).to_wire(a.server), None);
+        assert_eq!(PanelTab::Terminal("nope".into()).to_wire(a.server), None);
+    }
+
+    #[test]
+    fn an_answer_after_its_event_shows_the_list_without_the_confirmed_changes() {
+        let (mut m, k) = (PanelModel::default(), key(1));
+        m.apply_remote(k, &remote(vec![], 1));
+        m.open_tab(k, PanelTab::Terminal(id(7)));
+        let plan = m.next_put(k).unwrap();
+        // The event comes first. The server dropped the tab (the terminal ended).
+        m.apply_remote(k, &remote(vec![], 2));
+        // The model still plays the change, until the answer confirms it.
+        assert_eq!(m.session(k).unwrap().tabs.len(), 1);
+        m.put_done(k, plan.ops, true, &remote(vec![], 2));
+        assert!(m.session(k).unwrap().tabs.is_empty());
     }
 }

@@ -226,6 +226,8 @@ struct Inner {
     attempts: u64,
     /// Counts the losses of the connection of each executor (see [`Registry::executor_gone`]).
     executor_epochs: HashMap<perry_protocol::ExecutorId, u64>,
+    /// Gets the session and the id of each terminal that ended by an exit or a close.
+    exit_sink: Option<tokio::sync::mpsc::UnboundedSender<(SessionId, TerminalId)>>,
 }
 
 /// A terminal that has lost its last watcher. The caller tells the runner.
@@ -603,6 +605,11 @@ impl Registry {
         Vec::new()
     }
 
+    /// Set the sink for the terminals that end by an exit or a close (see `Inner::finish`).
+    pub fn set_exit_sink(&self, sink: tokio::sync::mpsc::UnboundedSender<(SessionId, TerminalId)>) {
+        self.lock().exit_sink = Some(sink);
+    }
+
     /// The terminal ended. Tell the watchers and forget the terminal. Returns the terminal
     /// with `exited` set, or `None` when the registry did not have it (it ended before).
     pub fn exited(
@@ -615,7 +622,7 @@ impl Registry {
         let mut inner = self.lock();
         inner.ended.add(id);
         let entry = inner.entries.remove(&id)?;
-        Some(finish(hub, entry, code, reason))
+        Some(inner.finish(hub, entry, code, reason))
     }
 
     /// Like [`Registry::exited`], for an event of the runner of `workspace`.
@@ -636,7 +643,7 @@ impl Registry {
             .is_some_and(|e| e.workspace == workspace)
             && let Some(entry) = inner.entries.remove(&id)
         {
-            finish(hub, entry, code, reason);
+            inner.finish(hub, entry, code, reason);
         }
     }
 
@@ -652,7 +659,7 @@ impl Registry {
         for id in ids {
             inner.ended.add(id);
             if let Some(entry) = inner.entries.remove(&id) {
-                finish(hub, entry, None, TerminalExitReason::SessionArchived);
+                inner.finish(hub, entry, None, TerminalExitReason::SessionArchived);
             }
         }
     }
@@ -670,7 +677,7 @@ impl Registry {
         for id in ids {
             inner.ended.add(id);
             if let Some(entry) = inner.entries.remove(&id) {
-                finish(hub, entry, None, TerminalExitReason::ExecutorLost);
+                inner.finish(hub, entry, None, TerminalExitReason::ExecutorLost);
             }
         }
     }
@@ -709,7 +716,7 @@ impl Registry {
             Some(_) => {
                 inner.ended.add(id);
                 if let Some(entry) = inner.entries.remove(&id) {
-                    finish(hub, entry, code, reason);
+                    inner.finish(hub, entry, code, reason);
                 }
             }
             None => inner.ended.add(id),
@@ -729,7 +736,7 @@ impl Registry {
             if restarted {
                 inner.ended.add(id);
                 if let Some(entry) = inner.entries.remove(&id) {
-                    finish(hub, entry, None, TerminalExitReason::RunnerRestarted);
+                    inner.finish(hub, entry, None, TerminalExitReason::RunnerRestarted);
                 }
             } else if let Some(entry) = inner.entries.get_mut(&id) {
                 // The runner lost the watches of the old connection. The clients subscribe
@@ -788,21 +795,40 @@ fn gap_all_of(hub: &Hub, id: TerminalId, entry: &mut Entry) {
     }
 }
 
-fn finish(hub: &Hub, mut entry: Entry, code: Option<i32>, reason: TerminalExitReason) -> Terminal {
-    let id = entry.terminal.id;
-    for conn in entry.watchers.keys() {
-        let _ = hub.send_terminal(
-            *conn,
-            id,
-            ServerMsg::TerminalExited {
-                terminal_id: id,
-                code,
-                reason,
-            },
-        );
+impl Inner {
+    /// Tell the watchers that the terminal ended. An end with the reason `Exited` or `Closed`
+    /// also goes to the exit sink once, so that the server removes the tab from the shared
+    /// panel tabs of the session (WI-097). Each end passes here only once, because the entry
+    /// leaves the registry before this call.
+    fn finish(
+        &self,
+        hub: &Hub,
+        mut entry: Entry,
+        code: Option<i32>,
+        reason: TerminalExitReason,
+    ) -> Terminal {
+        let id = entry.terminal.id;
+        for conn in entry.watchers.keys() {
+            let _ = hub.send_terminal(
+                *conn,
+                id,
+                ServerMsg::TerminalExited {
+                    terminal_id: id,
+                    code,
+                    reason,
+                },
+            );
+        }
+        entry.terminal.exited = true;
+        if matches!(
+            reason,
+            TerminalExitReason::Exited | TerminalExitReason::Closed
+        ) && let Some(sink) = &self.exit_sink
+        {
+            let _ = sink.send((entry.terminal.session_id, id));
+        }
+        entry.terminal
     }
-    entry.terminal.exited = true;
-    entry.terminal
 }
 
 // ---- helpers on the app state ----

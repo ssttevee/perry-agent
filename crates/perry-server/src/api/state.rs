@@ -132,6 +132,11 @@ impl Deref for AppState {
 }
 
 impl AppState {
+    /// Wrap the shared state of a task that holds it weakly.
+    pub(super) fn from_inner(inner: Arc<StateInner>) -> Self {
+        Self(inner)
+    }
+
     /// Make the state and start the task that reads the live runner events.
     /// Call it inside a tokio runtime.
     pub fn new(db: Db, runner: Arc<dyn RunnerClient>, config: &ApiConfig) -> Self {
@@ -166,6 +171,12 @@ impl AppState {
             }),
         });
         tokio::spawn(pump(Arc::downgrade(&inner), events));
+        let (exit_tx, exit_rx) = tokio::sync::mpsc::unbounded_channel();
+        inner.terminals.set_exit_sink(exit_tx);
+        tokio::spawn(super::panel_tabs::pump_terminal_exits(
+            Arc::downgrade(&inner),
+            exit_rx,
+        ));
         Self(inner)
     }
 
