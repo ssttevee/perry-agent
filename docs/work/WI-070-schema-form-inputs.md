@@ -1,10 +1,10 @@
 # WI-070: Schema form inputs and clearable search
 
-- Status: todo
+- Status: in-progress
 - Wave: 19
 - Depends on: —
 - Path: `ui/perry-ui/src/widgets/schema_form.rs`, `ui/perry-ui/src/model/schema_form.rs`, `ui/perry-ui/src/widgets/input.rs`, the search fields that use the input widget
-- Branch: —
+- Branch: `ssttevee/schema-form-clearable-search`
 
 ## Goal
 
