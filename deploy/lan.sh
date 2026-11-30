@@ -41,6 +41,7 @@ compose() {
     env -u PERRY_PROJECT -u PERRY_NETWORK -u PERRY_HOST -u PERRY_AUTH_HOST -u PERRY_APPS_DOMAIN \
         -u PERRY_HTTPS_PORT -u PERRY_SERVER_IMAGE -u AUTHELIA_IMAGE -u CADDY_IMAGE \
         -u PERRY_GEN_DIR -u PERRY_BIND_ADDR -u PERRY_CA_HOST_PORT -u PERRY_CA_PORT \
+        -u PERRY_EXECUTOR_CA_URL \
         docker compose -f "$HERE/compose.yaml" --env-file "$ENVF" "$@"
 }
 env_get() { sed -n "s/^$2=//p" "$1" | head -n 1; }
@@ -230,9 +231,11 @@ identity_issuer = \"$local_auth_url\"|" \
         -e "s|^PERRY_HOST=.*|PERRY_HOST=$domain|" \
         -e "s|^PERRY_AUTH_HOST=.*|PERRY_AUTH_HOST=auth.$domain|" \
         -e "s|^PERRY_APPS_DOMAIN=.*|PERRY_APPS_DOMAIN=apps.$domain|" \
-        -e "/^PERRY_BIND_ADDR=/d" -e "/^PERRY_CA_HOST_PORT=/d" \
+        -e "/^PERRY_BIND_ADDR=/d" -e "/^PERRY_CA_HOST_PORT=/d" -e "/^PERRY_EXECUTOR_CA_URL=/d" \
         "$ENVF.local" > "$ENVF.tmp"
-    printf 'PERRY_BIND_ADDR=%s\nPERRY_CA_HOST_PORT=%s\n' "$bind" "$ca_port" >> "$ENVF.tmp"
+    # Executors download the CA from the plain HTTP port. The enrollment commands use this URL.
+    printf 'PERRY_BIND_ADDR=%s\nPERRY_CA_HOST_PORT=%s\nPERRY_EXECUTOR_CA_URL=http://%s:%s/perry-ca.crt\n' \
+        "$bind" "$ca_port" "$ip" "$ca_port" >> "$ENVF.tmp"
     cat "$ENVF.tmp" > "$ENVF"
     rm -f "$ENVF.tmp"
     printf 'mode=on\nip=%s\ndomain=%s\nbind=%s\nca_port=%s\nport=%s\n' \
