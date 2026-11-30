@@ -2652,3 +2652,41 @@ fn executor_rest_and_events() {
                "last_seen_at": "2026-11-30T11:00:00Z"}),
     );
 }
+
+#[test]
+fn panel_tabs_wire_format() {
+    let terminal: TerminalId = "018f6b2e-7c41-7000-8000-000000000007".parse().unwrap();
+    let tabs = vec![
+        PanelTab::Files,
+        PanelTab::File("src/a.rs".into()),
+        PanelTab::Delegate(session()),
+        PanelTab::Chat(session()),
+        PanelTab::Terminal(terminal),
+    ];
+    let tabs_json = json!([
+        {"kind": "files"},
+        {"kind": "file", "id": "src/a.rs"},
+        {"kind": "delegate", "id": SESSION},
+        {"kind": "chat", "id": SESSION},
+        {"kind": "terminal", "id": "018f6b2e-7c41-7000-8000-000000000007"}
+    ]);
+    check(
+        ServerMsg::PanelTabs {
+            session_id: session(),
+            tabs: tabs.clone(),
+            rev: 3,
+        },
+        json!({"type": "panel_tabs", "session_id": SESSION, "tabs": tabs_json, "rev": 3}),
+    );
+    check(
+        PutPanelTabs {
+            tabs: tabs.clone(),
+            rev: 2,
+        },
+        json!({"tabs": tabs_json, "rev": 2}),
+    );
+    check(
+        PanelTabs { tabs, rev: 3 },
+        json!({"tabs": tabs_json, "rev": 3}),
+    );
+}

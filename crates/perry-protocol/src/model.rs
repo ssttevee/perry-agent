@@ -283,6 +283,32 @@ fn is_zero(v: &u64) -> bool {
     *v == 0
 }
 
+/// One tab of the right panel of a session. All users of the session share the tab list
+/// (design v6 section 11.3).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+pub enum PanelTab {
+    /// The file browser.
+    Files,
+    /// One open file, by path relative to the session `cwd`.
+    File(String),
+    /// The transcript of a delegate session.
+    Delegate(SessionId),
+    /// A side chat.
+    Chat(SessionId),
+    /// A terminal of the session.
+    Terminal(TerminalId),
+}
+
+/// The shared tab list of one session and its revision.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelTabs {
+    /// The tabs in the order of the tab bar. No tab is twice in the list.
+    pub tabs: Vec<PanelTab>,
+    /// Counter that the server raises at each change of the list. 0 means "never stored".
+    pub rev: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
     pub id: ScheduleId,
