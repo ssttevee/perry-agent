@@ -1,10 +1,10 @@
 # WI-098: Phone terminal: width, extra prompt, keyboard focus
 
-- Status: todo
+- Status: in-progress
 - Wave: 27
 - Depends on: —
 - Path: `ui/perry-ui/src/views/panel/terminal.rs`, `ui/perry-ui/src/views/panel/terminal/`, the web host (`ui/perry-web`, `index.html`), `perry-ui` host code
-- Branch:
+- Branch: ssttevee/fix-phone-terminal-input
 
 ## Goal
 
