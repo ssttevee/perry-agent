@@ -268,6 +268,49 @@ impl PerryApp {
         block.into_any_element()
     }
 
+    /// Ask the server for the children that the client does not have yet, for each thread of
+    /// the current workspace (once for each thread). A search in the tree needs them to find
+    /// a child that no one has expanded.
+    pub(super) fn load_missing_children(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self.sidebar.current else {
+            return;
+        };
+        let snap = &self.model.read(cx).snapshot;
+        let Some(server) = snap.server(ws.server) else {
+            return;
+        };
+        let all: Vec<&perry_protocol::Session> = server
+            .sessions
+            .iter()
+            .chain(&server.children)
+            .filter(|s| s.workspace_id == ws.workspace && s.archived_at.is_none())
+            .collect();
+        let missing: Vec<SessionKey> = all
+            .iter()
+            .filter(|s| s.child_count > 0)
+            .filter(|s| {
+                let known = all
+                    .iter()
+                    .filter(|c| c.parent_session_id == Some(s.id))
+                    .count();
+                u64::try_from(known).unwrap_or(u64::MAX) < s.child_count
+            })
+            .map(|s| SessionKey::new(ws.server, s.id))
+            .filter(|k| !self.sidebar.children_requested.contains(k))
+            .collect();
+        for key in missing {
+            self.sidebar.children_requested.insert(key);
+            let store = self.store(cx);
+            cx.spawn(async move |this, cx| {
+                let _ = store.load_children(key, false).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.model.update(cx, |m, cx| m.refresh(cx));
+                });
+            })
+            .detach();
+        }
+    }
+
     /// Expand or collapse a thread. An expand loads the children that the client does not have.
     pub(super) fn toggle_tree_thread(&mut self, key: SessionKey, cx: &mut Context<Self>) {
         if self.sidebar.tree_open.remove(&key) {

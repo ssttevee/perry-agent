@@ -433,10 +433,28 @@ impl Inner {
                 .iter()
                 .find(|x| x.id == key.id)
                 .map(|x| x.workspace_id);
-            s.sessions
-                .retain(|x| x.id != key.id && x.parent_session_id != Some(key.id));
-            s.session_marks.remove(&key.id);
-            s.views.remove(&key.id);
+            // The session and all its descendants go, with their marks and views.
+            let mut gone: std::collections::HashSet<SessionId> = [key.id].into();
+            loop {
+                let more: Vec<SessionId> = s
+                    .sessions
+                    .iter()
+                    .filter(|x| {
+                        !gone.contains(&x.id)
+                            && x.parent_session_id.is_some_and(|p| gone.contains(&p))
+                    })
+                    .map(|x| x.id)
+                    .collect();
+                if more.is_empty() {
+                    break;
+                }
+                gone.extend(more);
+            }
+            s.sessions.retain(|x| !gone.contains(&x.id));
+            for id in &gone {
+                s.session_marks.remove(id);
+                s.views.remove(id);
+            }
             if let Some(ws) = workspace {
                 let top: Vec<Session> = s
                     .sessions

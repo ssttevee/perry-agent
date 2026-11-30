@@ -494,6 +494,8 @@ impl PerryApp {
 
     /// Close the open session and the draft, and show the empty state. The settings stay.
     pub(super) fn clear_main_view(&mut self, cx: &mut Context<Self>) {
+        // The view to go back to (from the settings) belongs to the old workspace.
+        self.back = None;
         if self.settings.is_none() {
             self.pane = None;
             self.selected = None;

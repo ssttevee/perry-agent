@@ -94,6 +94,8 @@ pub(crate) struct SidebarState {
     tree_open: HashSet<SessionKey>,
     /// The project nodes that are closed in the tree (the filter ID of the node).
     tree_closed: HashSet<ProjectId>,
+    /// The threads whose children the sidebar asked for (the search needs them in the tree).
+    children_requested: HashSet<SessionKey>,
     /// Archive or Delete that waits for the confirm.
     pending_action: Option<ThreadAction>,
     /// The server whose "Remove" button waits for the second click.
@@ -164,6 +166,7 @@ impl SidebarState {
             tree_open: HashSet::new(),
             tree_closed: HashSet::new(),
             pending_action: None,
+            children_requested: HashSet::new(),
             confirm_remove: None,
             _tick: tick,
         };
@@ -411,6 +414,9 @@ impl PerryApp {
     pub(super) fn set_tree_view(&mut self, tree: bool, cx: &mut Context<Self>) {
         self.sidebar.tree_view = tree;
         local_settings(cx).set::<TreeViewSetting>(&tree);
+        if tree && !self.sidebar.search.read(cx).text().trim().is_empty() {
+            self.load_missing_children(cx);
+        }
         self.sidebar.highlight = None;
         cx.notify();
     }
@@ -616,6 +622,9 @@ impl PerryApp {
         let empty = self.sidebar.search.read(cx).text().trim().is_empty();
         self.sidebar.highlight = (!empty).then_some(0);
         self.sidebar.settled_more = 0;
+        if !empty {
+            self.load_missing_children(cx);
+        }
         cx.notify();
     }
 

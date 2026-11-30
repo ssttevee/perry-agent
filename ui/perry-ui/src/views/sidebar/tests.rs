@@ -1162,3 +1162,26 @@ async fn manage_projects_opens_the_project_settings(cx: &mut TestAppContext) {
     );
     assert_eq!(env.app.read_with(cx, |app, _| app.test_popover()), None);
 }
+
+#[gpui::test]
+async fn a_switch_from_the_settings_drops_the_view_to_go_back_to(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 2);
+    draw(cx);
+    let k = key(&env, 0, 10);
+    env.app
+        .update_in(cx, |app, window, cx| app.open_session(k, window, cx));
+    draw(cx);
+    env.app
+        .update_in(cx, |app, window, cx| app.open_default_settings(window, cx));
+    draw(cx);
+    let target = ws_key(&env, 1);
+    env.app
+        .update_in(cx, |app, window, cx| app.pick_workspace(target, window, cx));
+    draw(cx);
+    env.app
+        .update_in(cx, |app, window, cx| app.close_settings(window, cx));
+    draw(cx);
+    // The old thread does not come back in the new workspace.
+    assert_eq!(env.app.read_with(cx, |app, _| app.selected), None);
+}
