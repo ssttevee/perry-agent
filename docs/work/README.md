@@ -129,7 +129,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-089](WI-089-perry-executor.md) | perry-executor: enroll, connect, sync, exec, terminals | 24 | 087 | done |
 | [WI-090](WI-090-home-runner-run-on.md) | Home runner: snapshots, run_on, list_runners, sync back | 24 | 087 | done |
 | [WI-091](WI-091-ui-runners.md) | UI: Runners settings, run_on rows, executor terminals | 24 | 087 | done |
-| [WI-092](WI-092-executor-stack-live.md) | Stack, Linux executor image, docs and live checks | 25 | 088, 089, 090, 091 | todo |
+| [WI-092](WI-092-executor-stack-live.md) | Stack, Linux executor image, docs and live checks | 25 | 088, 089, 090, 091 | done |
 
 ## Backlog (not yet in a wave)
 
