@@ -417,3 +417,20 @@ fn alternate_scroll_needs_the_alternate_screen_and_mode_1007() {
     m.feed(b"\x1b[?1000h");
     assert!(!m.alternate_scroll());
 }
+
+#[test]
+fn a_prompt_that_fills_the_width_wraps_once_for_the_typed_text() {
+    // Bash writes the prompt, then a space and a carriage return, to force the wrap.
+    let mut m = model(50, 6);
+    let prompt = format!("{}  \r", "r".repeat(49));
+    m.feed(prompt.as_bytes());
+    m.feed(b"pwd");
+    let f = m.frame().unwrap();
+    println!(
+        "{:?} {:?} {:?}",
+        f.row_text(0),
+        f.row_text(1),
+        f.row_text(2)
+    );
+    assert_eq!(f.row_text(1), "pwd");
+}

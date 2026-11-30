@@ -28,9 +28,37 @@ use perry_protocol::{Terminal, TerminalExitReason};
 use perry_terminal::{TerminalEvent, TerminalView};
 use std::collections::{HashMap, HashSet};
 
-/// The size of a new terminal. The view sends the real size after its first paint.
+/// The size of the model of a new view, before its first paint. The size that the shell gets at
+/// its start is `start_size`.
 const START_COLS: u16 = 80;
 const START_ROWS: u16 = 24;
+
+/// The width that the terminal view loses in the panel: the border of the panel (1 px) and the
+/// padding of the view (8 px on each side).
+const VIEW_INSET_X: f32 = 17.;
+/// The height of the panel above the view (the tab bar) and the padding of the view, in pixels.
+const PANEL_CHROME_Y: f32 = 60.;
+/// The height of the key bar below the view, in pixels. The bar shows on a touch device.
+const KEY_BAR_Y: f32 = 80.;
+
+/// The size in cells that a new terminal gets when its shell starts. A shell that starts with
+/// another size than the view draws gets a resize at once. Bash then redraws its prompt, and a
+/// prompt that fills the line exactly puts the next typed text on the wrong lines. So the size
+/// must be the one that the view will measure. The columns are exact when the layout constants
+/// are right. The rows may be off by one, which a shell takes without harm.
+fn start_grid(
+    panel_width: f32,
+    window_height: f32,
+    key_bar: bool,
+    cell: gpui::Size<gpui::Pixels>,
+) -> (u16, u16) {
+    let area = gpui::size(
+        px((panel_width - VIEW_INSET_X).max(0.)),
+        px((window_height - PANEL_CHROME_Y - if key_bar { KEY_BAR_Y } else { 0. }).max(0.)),
+    );
+    let (cols, rows) = perry_terminal::grid_for(area, cell);
+    (cols.min(MAX_COLS), rows.min(MAX_ROWS))
+}
 
 /// A question or an error that covers the panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,6 +320,9 @@ pub(super) fn render_overlay(app: &PerryApp, cx: &mut Context<PerryApp>) -> Opti
 /// A defer from `render_panel`: tell the controller which terminal tab shows (or none).
 pub(super) fn after_render(app: &PerryApp, active: Option<&str>, cx: &mut Context<PerryApp>) {
     let key = active.and_then(|id| app.panel_ui.terminals.find(id));
+    if key.is_none() {
+        forget_keyboards(app, cx);
+    }
     if app.panel_ui.terminals.visible == key
         && key.is_none_or(|k| !app.panel_ui.terminals.needs_size(k, cx))
     {
@@ -301,6 +332,14 @@ pub(super) fn after_render(app: &PerryApp, active: Option<&str>, cx: &mut Contex
     cx.defer(move |cx| {
         let _ = weak.update(cx, |this, cx| this.set_visible_terminal(key, cx));
     });
+}
+
+/// No terminal shows (another tab, or a closed panel). A view keeps no old idea of a soft
+/// keyboard that it saw before it left the screen.
+pub(super) fn forget_keyboards(app: &PerryApp, cx: &mut App) {
+    for entry in app.panel_ui.terminals.entries.values() {
+        entry.view.update(cx, |v, _| v.forget_keyboard());
+    }
 }
 
 impl Terminals {
@@ -480,7 +519,11 @@ impl PerryApp {
         let view = cx.new(|cx| {
             let mut view =
                 TerminalView::new(START_COLS, START_ROWS, cx).expect("the probe model was made");
-            view.set_font(perry_terminal::DEFAULT_FONT, px(13.), cx);
+            view.set_font(
+                perry_terminal::DEFAULT_FONT,
+                px(perry_terminal::FONT_SIZE),
+                cx,
+            );
             view
         });
         let sub = cx.subscribe(&view, move |this, _, event: &TerminalEvent, cx| {
@@ -571,13 +614,14 @@ impl PerryApp {
         }
         self.panel_ui.terminals.creating = true;
         self.panel_ui.close_menu();
+        let (cols, rows) = self.start_size(window, cx);
         let store = self.store(cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = match &executor {
-                None => store.create_terminal(session, START_COLS, START_ROWS).await,
+                None => store.create_terminal(session, cols, rows).await,
                 Some(e) => {
                     store
-                        .create_executor_terminal(session, START_COLS, START_ROWS, e.id)
+                        .create_executor_terminal(session, cols, rows, e.id)
                         .await
                 }
             };
@@ -615,6 +659,29 @@ impl PerryApp {
             });
         })
         .detach();
+    }
+
+    /// The size that the view of a new terminal will have (see `start_grid`).
+    fn start_size(&self, window: &Window, cx: &App) -> (u16, u16) {
+        let area = window.viewport_size();
+        let width = f32::from(area.width);
+        let panel = match crate::model::panel::PanelLayout::for_window(width) {
+            crate::model::panel::PanelLayout::Docked => self.panel_width(width),
+            crate::model::panel::PanelLayout::Overlay => self.panel_width(width).min(width),
+            crate::model::panel::PanelLayout::FullScreen => width,
+        };
+        let touch = crate::views::shell::is_narrow(width) || crate::host::touch_device(cx);
+        let cell = perry_terminal::cell_size(
+            window,
+            perry_terminal::DEFAULT_FONT.into(),
+            px(perry_terminal::FONT_SIZE),
+        );
+        let (cols, rows) = start_grid(panel, f32::from(area.height), touch, cell);
+        if size_is_valid(cols, rows) {
+            (cols, rows)
+        } else {
+            (START_COLS, START_ROWS)
+        }
     }
 
     /// Load the runners that the workspace of the session can use. The menu shows the online
