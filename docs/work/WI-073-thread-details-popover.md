@@ -46,6 +46,14 @@ Not done: "Linked threads" (WI-072 is not in `main`); an in-place rename (the po
 
 How I checked: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` in `ui/perry-ui`, then `scripts/check-all.sh`. I did not check in Chrome (the orchestrator does this at desktop width and 390 px). `views::settings::tests::manage_servers_keeps_the_workspace_and_instance_groups` and `parity_tests::alt_enter_steers_and_clear_brings_the_queue_back` failed once each in a full run and passed alone (timing, not related to this item).
 
+### Orchestrator check (2026-11-29)
+
+Chrome, local stack, 1280x800, dark theme:
+
+- The info button opens the popover with title, status, model, project, worktree, branch, base, git status, the side chat child and the actions. The title bar shows no worktree or git text.
+- Bug: the popover is see-through. The transcript text draws over the popover rows. Sent back to the child for a fix.
+- Problem: the panel "+" menu lists the existing side chat as "Side chat", not with its title ("Session 52e413"). Added to the follow-ups.
+
 ## Follow-ups
 
 - Show "Linked threads" in the popover when WI-072 is in `main` (a `Session` link list or `GET /sessions/{s}/links`).
@@ -53,3 +61,4 @@ How I checked: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` 
 - Rename in place in the popover (now it opens the rename dialog).
 - Merge WI-071: its removal of "Restore" in `session/mod.rs` and `parity_view.rs` conflicts with this item. Keep this item's version.
 - Close the popover when the panel sheet opens on a phone (a click on a child already closes it).
+- The panel "+" menu lists children with the kind label ("Side chat"), not with the thread title (found in the orchestrator check).

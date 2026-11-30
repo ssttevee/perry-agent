@@ -64,6 +64,10 @@ Show a rendered preview of markdown files in the file tab. See `docs/design-v5.m
 - Image loading: not done. A relative image has no way to load because the content route has no bytes for binary files. An `https` image needs an HTTP client in GPUI, which the app does not set. Now an image shows a box with the alt text. A click on the box opens the target (the browser or a file tab). Status is `review` for this reason.
 - The transcript still uses the old renderer.
 
+### Orchestrator check (2026-11-29)
+
+Chrome, local stack, 1280x800, dark theme: a changed `hamlet_gen_z.md` opens in Diff (it is in the changes list). "Preview" shows the headings, the rule, bold text and paragraphs. Pass. Images were not checked (known gap).
+
 ## Follow-ups
 
 - Server: a raw file route (`GET /sessions/{s}/files/raw?path=`, same path rules, size limit, image content type), the client call and a fixture route. Then decode the image with `gpui::Image` and show it, with the alt box on a failure.

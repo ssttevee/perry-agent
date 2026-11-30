@@ -61,8 +61,17 @@ Fix the sidebar bugs, add the tree view and the thread right-click menu. See `do
 - The tree does not load children for a thread that the user has not expanded and that no search needs.
 - The Settle button in the tree row shows on hover only (the mailbox rows too); touch devices show it always.
 
+### Orchestrator check (2026-11-29)
+
+Chrome, local stack, 1280x800, dark theme:
+
+- The tree toggle shows projects, threads, children, dots and ages. A chevron expands a thread to its side chat. Pass.
+- A right-click on a thread opens Rename, Filter, Settle, Archive and Delete. The "Settle" button shows at the age place on the selected row. Pass.
+- Problem: the "Hello" project count changed from 13 to 14 when a thread was expanded. The count seems to include the visible child rows. Added to the follow-ups.
+
 ## Follow-ups
 
 - If WI-071 removes `archive_session(key, false)` or the restore calls, nothing here needs a change. Check `delete_session` still archives first after the WI-071 merge.
 - A smooth pulse for the running dot (GPUI animation) when the web build allows it.
 - A keyboard navigation of the tree rows (arrow keys, left and right to collapse and expand).
+- The project count in the tree changes when a thread expands (13 to 14). Count only top-level threads, or say what the number counts (found in the orchestrator check).
