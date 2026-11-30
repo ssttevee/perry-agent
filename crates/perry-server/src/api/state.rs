@@ -33,6 +33,13 @@ pub struct ApiConfig {
     /// The public URL of the server. The enrollment commands of executors use it. The app
     /// sets it from `base_url`.
     pub public_url: String,
+    /// A URL where executors download the CA certificate of the server. The environment
+    /// variable `PERRY_EXECUTOR_CA_URL` replaces it. An empty value means no URL.
+    pub executor_ca_url: Option<String>,
+    /// The path of the CA file on the server host. The enrollment answer tells the
+    /// administrator to copy it. Used only when no CA URL is set. The environment variable
+    /// `PERRY_EXECUTOR_CA_FILE` replaces it.
+    pub executor_ca_file: Option<String>,
 }
 
 impl Default for ApiConfig {
@@ -44,6 +51,8 @@ impl Default for ApiConfig {
             ws_root: "/ws".to_owned(),
             max_attachment_bytes: 25 * 1024 * 1024,
             public_url: String::new(),
+            executor_ca_url: None,
+            executor_ca_file: None,
         }
     }
 }
@@ -103,6 +112,8 @@ pub struct StateInner {
     pub executors: Arc<super::executor_hub::ExecutorHub>,
     /// The public URL of the server, for the enrollment commands.
     pub public_url: String,
+    /// How an executor gets the private CA of the server, for the enrollment commands.
+    pub executor_ca: super::executors::ExecutorCa,
     /// One lock for each parent session. `create_delegate` and the archive take it.
     parent_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The last stats of each session (design-v4 section 7.1).
@@ -145,6 +156,7 @@ impl AppState {
             max_attachment_bytes: config.max_attachment_bytes,
             executors,
             public_url: config.public_url.clone(),
+            executor_ca: super::executors::ExecutorCa::from_config(config),
             terminals: Default::default(),
             parent_locks: Default::default(),
             parity: Default::default(),

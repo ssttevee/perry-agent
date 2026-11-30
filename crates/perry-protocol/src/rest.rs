@@ -711,6 +711,10 @@ pub struct Enrollment {
     pub token: String,
     pub expires_at: Timestamp,
     pub commands: EnrollmentCommands,
+    /// A step that the administrator must do by hand before the commands work, for example
+    /// to copy the CA file of the server to the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Body of `POST /executors/enroll`. It needs no session: the token is the credential.

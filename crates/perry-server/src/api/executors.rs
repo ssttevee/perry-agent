@@ -380,20 +380,120 @@ pub async fn create_enrollment(
             ENROLLMENT_TTL,
         )
         .await?;
-    let url = st.public_url.trim_end_matches('/');
-    let enroll = |exe: &str| format!("{exe} enroll {url} --token {token}");
+    let (commands, note) = enrollment_commands(&st.public_url, &token, &st.executor_ca);
     Ok(Json(Enrollment {
-        commands: EnrollmentCommands {
-            macos: format!("{} && perry-executor run", enroll("perry-executor")),
-            linux: format!("{} && perry-executor run", enroll("perry-executor")),
-            windows: format!(
-                "{}; if ($?) {{ perry-executor.exe run }}",
-                enroll("perry-executor.exe")
-            ),
-        },
+        commands,
+        note,
         token,
         expires_at,
     }))
+}
+
+/// How an executor gets the CA certificate of a server with a private CA.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ExecutorCa {
+    /// The server certificate comes from a public CA.
+    #[default]
+    None,
+    /// The commands download the CA from this URL.
+    Url(String),
+    /// The administrator copies this file of the server host to the machine.
+    File(String),
+}
+
+impl ExecutorCa {
+    /// The URL has precedence over the file. An empty value counts as not set.
+    pub fn from_config(config: &super::ApiConfig) -> Self {
+        fn set(v: &Option<String>) -> Option<&str> {
+            v.as_deref().map(str::trim).filter(|v| !v.is_empty())
+        }
+        match (set(&config.executor_ca_url), set(&config.executor_ca_file)) {
+            (Some(url), _) => Self::Url(url.to_owned()),
+            (None, Some(file)) => Self::File(file.to_owned()),
+            (None, None) => Self::None,
+        }
+    }
+}
+
+/// Quote a text as one argument for a POSIX shell.
+fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// Quote a text as one argument for PowerShell.
+fn ps_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// Where the executor keeps the CA file. `enroll` stores this path in its config, so the file
+/// must stay there.
+const CA_PATH_UNIX: &str = "$HOME/.perry-executor/ca.crt";
+
+/// The enrollment commands for each OS, and a note for the administrator.
+fn enrollment_commands(
+    public_url: &str,
+    token: &str,
+    ca: &ExecutorCa,
+) -> (EnrollmentCommands, Option<String>) {
+    let url = public_url.trim_end_matches('/');
+    let unix_ca = format!("\"{CA_PATH_UNIX}\"");
+    let (unix, windows) = match ca {
+        ExecutorCa::None => (
+            format!(
+                "perry-executor enroll {} --token {} && perry-executor run",
+                sh_quote(url),
+                sh_quote(token)
+            ),
+            format!(
+                "perry-executor.exe enroll {} --token {}; if ($LASTEXITCODE -eq 0) {{ perry-executor.exe run }}",
+                ps_quote(url),
+                ps_quote(token)
+            ),
+        ),
+        ExecutorCa::Url(_) | ExecutorCa::File(_) => {
+            let download_unix = match ca {
+                ExecutorCa::Url(ca_url) => {
+                    format!("curl -fsSLo {unix_ca} {} && ", sh_quote(ca_url))
+                }
+                _ => String::new(),
+            };
+            let download_windows = match ca {
+                ExecutorCa::Url(ca_url) => format!(
+                    "Invoke-WebRequest -Uri {} -OutFile $ca -ErrorAction Stop; ",
+                    ps_quote(ca_url)
+                ),
+                _ => String::new(),
+            };
+            (
+                format!(
+                    "mkdir -p \"$HOME/.perry-executor\" && {download_unix}perry-executor enroll {} --token {} --ca-cert {unix_ca} && perry-executor run",
+                    sh_quote(url),
+                    sh_quote(token)
+                ),
+                format!(
+                    "$ErrorActionPreference = 'Stop'; $dir = Join-Path $env:USERPROFILE '.perry-executor'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $ca = Join-Path $dir 'ca.crt'; {download_windows}$ErrorActionPreference = 'Continue'; perry-executor.exe enroll {} --token {} --ca-cert $ca; if ($LASTEXITCODE -eq 0) {{ perry-executor.exe run }}",
+                    ps_quote(url),
+                    ps_quote(token)
+                ),
+            )
+        }
+    };
+    let note = match ca {
+        ExecutorCa::File(path) => Some(format!(
+            "The server uses a private CA. Copy the file {path} from the server host to \
+             ~/.perry-executor/ca.crt (Windows: %USERPROFILE%\\.perry-executor\\ca.crt) on the \
+             machine. Then run the command."
+        )),
+        _ => None,
+    };
+    (
+        EnrollmentCommands {
+            macos: unix.clone(),
+            linux: unix,
+            windows,
+        },
+        note,
+    )
 }
 
 /// `POST /executors/enroll` (no session: the token is the credential)
@@ -1030,5 +1130,93 @@ impl AppState {
             };
             self.remove_checkout(executor, workspace, session).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    #[test]
+    fn without_a_private_ca_the_commands_have_no_ca_step() {
+        let (c, note) = enrollment_commands("https://perry.example/", "tok", &ExecutorCa::None);
+        assert_eq!(
+            c.macos,
+            "perry-executor enroll 'https://perry.example' --token 'tok' && perry-executor run"
+        );
+        assert_eq!(c.linux, c.macos);
+        assert!(
+            c.windows
+                .starts_with("perry-executor.exe enroll 'https://perry.example'")
+        );
+        assert!(!c.windows.contains("ca-cert"));
+        assert_eq!(note, None);
+    }
+
+    #[test]
+    fn a_ca_url_adds_a_download_and_the_ca_cert_option() {
+        let ca = ExecutorCa::Url("http://10.0.0.2:9080/perry-ca.crt".into());
+        let (c, note) = enrollment_commands("https://perry.example", "tok", &ca);
+        assert_eq!(note, None);
+        // The download comes before the enroll, and a failed download stops the chain.
+        let curl = c.macos.find("curl -fsSLo").unwrap();
+        let enroll = c.macos.find("perry-executor enroll").unwrap();
+        assert!(curl < enroll);
+        assert!(
+            c.macos
+                .contains("'http://10.0.0.2:9080/perry-ca.crt' && perry-executor enroll")
+        );
+        assert!(
+            c.macos
+                .contains("--ca-cert \"$HOME/.perry-executor/ca.crt\"")
+        );
+        assert!(c.macos.ends_with("&& perry-executor run"));
+        assert_eq!(c.linux, c.macos);
+        let iwr = c
+            .windows
+            .find("Invoke-WebRequest -Uri 'http://10.0.0.2:9080/perry-ca.crt'")
+            .unwrap();
+        let enroll = c.windows.find("perry-executor.exe enroll").unwrap();
+        assert!(iwr < enroll);
+        assert!(c.windows.contains("-ErrorAction Stop"));
+        assert!(c.windows.contains("--ca-cert $ca"));
+    }
+
+    #[test]
+    fn a_ca_file_without_a_url_gives_a_note_and_no_download() {
+        let ca = ExecutorCa::File("/etc/perry/ca.crt".into());
+        let (c, note) = enrollment_commands("https://perry.example", "tok", &ca);
+        assert!(!c.macos.contains("curl"));
+        assert!(!c.windows.contains("Invoke-WebRequest"));
+        assert!(c.macos.contains("--ca-cert"));
+        let note = note.unwrap();
+        assert!(note.contains("/etc/perry/ca.crt"), "{note}");
+    }
+
+    #[test]
+    fn quotes_in_a_value_cannot_end_the_argument() {
+        assert_eq!(sh_quote("a'b c"), r#"'a'\''b c'"#);
+        assert_eq!(ps_quote("a'b c"), "'a''b c'");
+        let ca = ExecutorCa::Url("http://h/x'y".into());
+        let (c, _) = enrollment_commands("https://p", "t", &ca);
+        assert!(c.macos.contains(r#"'http://h/x'\''y'"#));
+        assert!(c.windows.contains("'http://h/x''y'"));
+    }
+
+    #[test]
+    fn the_url_has_precedence_and_empty_values_count_as_unset() {
+        let mut config = crate::api::ApiConfig::default();
+        assert_eq!(ExecutorCa::from_config(&config), ExecutorCa::None);
+        config.executor_ca_url = Some("  ".into());
+        config.executor_ca_file = Some("/ca".into());
+        assert_eq!(
+            ExecutorCa::from_config(&config),
+            ExecutorCa::File("/ca".into())
+        );
+        config.executor_ca_url = Some("http://h/ca".into());
+        assert_eq!(
+            ExecutorCa::from_config(&config),
+            ExecutorCa::Url("http://h/ca".into())
+        );
     }
 }

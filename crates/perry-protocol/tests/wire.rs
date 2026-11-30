@@ -2595,6 +2595,7 @@ fn executor_rest_and_events() {
                 linux: "perry-executor enroll https://p --token tok".into(),
                 windows: "perry-executor.exe enroll https://p --token tok".into(),
             },
+            note: None,
         },
         json!({"token": "tok", "expires_at": "2026-11-30T11:00:00Z", "commands": {
             "macos": "perry-executor enroll https://p --token tok",
