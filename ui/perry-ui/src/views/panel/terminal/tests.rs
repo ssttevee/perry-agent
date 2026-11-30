@@ -461,3 +461,46 @@ async fn keys_and_text_commits_reach_the_terminal_in_order(cx: &mut TestAppConte
         screen(&v, cx).contains("echo: ab日本c┌─\"'dé日本語ん!")
     });
 }
+
+/// A tap on a key of the bar sends the bytes of the key, a sticky modifier applies to the
+/// next typed key, and the terminal keeps the focus.
+#[gpui::test]
+async fn a_bar_key_sends_its_bytes_and_keeps_the_focus(cx: &mut TestAppContext) {
+    use perry_terminal::keybar::BarKey;
+    let (env, cx) = start(cx, |_| {});
+    let key = open_terminal(&env, cx);
+    let v = view(&env, key, cx);
+    let sent = Rc::new(std::cell::RefCell::new(Vec::<u8>::new()));
+    let _sub = cx.update(|_, cx| {
+        let sent = sent.clone();
+        cx.subscribe(&v, move |_, event: &TerminalEvent, _| {
+            if let TerminalEvent::Input(bytes) = event {
+                sent.borrow_mut().extend_from_slice(bytes);
+            }
+        })
+    });
+    v.update_in(cx, |v, window, cx| {
+        let handle = v.focus_handle(cx);
+        window.focus(&handle, cx);
+        v.set_key_bar(false, true, cx);
+    });
+    let tap =
+        |cx: &mut VisualTestContext, key: BarKey| v.update(cx, |v, cx| v.tap_bar_key(key, cx));
+    tap(cx, BarKey::Tab);
+    tap(cx, BarKey::Up);
+    tap(cx, BarKey::Ctrl);
+    cx.simulate_keystrokes("c");
+    tap(cx, BarKey::Esc);
+    assert_eq!(sent.borrow().as_slice(), b"\t\x1b[A\x03\x1b");
+    // A modifier that text with no key cannot use is cleared, so it does not leak.
+    sent.borrow_mut().clear();
+    tap(cx, BarKey::Ctrl);
+    v.update_in(cx, |v, window, cx| {
+        use gpui::EntityInputHandler;
+        v.replace_text_in_range(None, "日本", window, cx)
+    });
+    cx.simulate_keystrokes("c");
+    assert_eq!(sent.borrow().as_slice(), "日本c".as_bytes());
+    let focused = v.update_in(cx, |v, window, cx| v.focus_handle(cx).is_focused(window));
+    assert!(focused, "a tap on the bar keeps the focus");
+}

@@ -510,9 +510,41 @@ impl WebWindowInner {
         // racing its word segmentation. But a dismissed keyboard would
         // otherwise never return for taps that stay within editable content:
         // detect that through the visual viewport and restart input.
-        if !was_enabled || !self.ime_mirror.is_focused() || self.keyboard_likely_dismissed() {
+        if !was_enabled
+            || !self.ime_mirror.is_focused()
+            || self.keyboard_likely_dismissed()
+            || self.keyboard_may_be_closed()
+        {
             self.focus_ime_mirror();
         }
+    }
+
+    /// Perry: true when the page gives no proof that the keyboard is open. A
+    /// keyboard that the user closed (the back gesture, the hide key) keeps the focus on
+    /// the mirror, and `keyboard_likely_dismissed` cannot always see it (for example
+    /// with `overlays-content`, or when the page is zoomed). The refocus restarts the
+    /// input connection. That is cheap when the mirror has no text (a terminal), so
+    /// only that case refocuses without proof. A mirror with text keeps the old rule.
+    fn keyboard_may_be_closed(&self) -> bool {
+        if !self.mirror_has_no_text() {
+            return false;
+        }
+        !self
+            .viewport
+            .borrow()
+            .keyboard_height(&self.browser_window)
+            .is_some_and(|height| height >= 1.)
+    }
+
+    /// Perry: the hidden mirror holds no text (the app has no text around the caret).
+    fn mirror_has_no_text(&self) -> bool {
+        self.ime_mirror.value().is_empty()
+    }
+
+    /// Perry: an edit key that the mirror cannot handle goes through the key path. With no
+    /// mirror text the browser has nothing to delete and sends no `input` event.
+    fn edit_key_needs_key_path(&self, key: &str) -> bool {
+        matches!(key, "backspace" | "delete") && self.mirror_has_no_text()
     }
 
     /// Restarts DOM input without synchronously re-entering GPUI activation.
@@ -785,7 +817,9 @@ impl WebWindowInner {
                 && !modifiers.platform
                 && !modifiers.control
                 && !modifiers.alt
-                && (key_char.is_some() || matches!(key.as_str(), "backspace" | "delete" | "enter"))
+                && (key_char.is_some()
+                    || (matches!(key.as_str(), "backspace" | "delete" | "enter")
+                        && !this.edit_key_needs_key_path(key.as_str())))
             {
                 return;
             }
@@ -1082,6 +1116,18 @@ impl WebWindowInner {
                 "insertLineBreak" | "insertParagraph" => {
                     event.prevent_default();
                     this.dispatch_synthetic_keystroke("enter", Modifiers::default());
+                    this.schedule_ime_mirror_sync();
+                }
+                // Perry: a delete with no mirror text has nothing to delete in the
+                // element, so no `input` event follows. The app must get the intent
+                // (a terminal sends DEL for it). See `deletion_keystroke`.
+                input_type
+                    if this.mirror_has_no_text()
+                        && deletion_keystroke(input_type).is_some() =>
+                {
+                    let (key, modifiers) = deletion_keystroke(input_type).unwrap_or_default();
+                    event.prevent_default();
+                    this.dispatch_synthetic_keystroke(key, modifiers);
                     this.schedule_ime_mirror_sync();
                 }
                 // Everything else (insertText, deleteContent*, autocorrect's
@@ -1555,5 +1601,49 @@ mod tests {
             keystroke_modifiers("!", control_shift),
             Modifiers::control()
         );
+    }
+}
+
+/// Perry: the keystroke for a software keyboard delete intent (`beforeinput`
+/// `inputType`) on a mirror with no text, or `None` for other types.
+pub(crate) fn deletion_keystroke(input_type: &str) -> Option<(&'static str, Modifiers)> {
+    let control = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    match input_type {
+        "deleteContentBackward" => Some(("backspace", Modifiers::default())),
+        // The same byte as readline "unix-line-discard" (Ctrl-U).
+        "deleteSoftLineBackward" | "deleteHardLineBackward" => Some(("u", control)),
+        // The same byte as readline "unix-word-rubout" (Ctrl-W).
+        "deleteWordBackward" => Some(("w", control)),
+        "deleteContentForward" => Some(("delete", Modifiers::default())),
+        // Alt-D is "kill-word" in readline.
+        "deleteWordForward" => Some((
+            "d",
+            Modifiers {
+                alt: true,
+                ..Modifiers::default()
+            },
+        )),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod perry_tests {
+    use super::*;
+
+    #[test]
+    fn delete_input_types_map_to_keys() {
+        assert_eq!(deletion_keystroke("deleteContentBackward").unwrap().0, "backspace");
+        let (key, mods) = deletion_keystroke("deleteWordBackward").unwrap();
+        assert_eq!(key, "w");
+        assert!(mods.control);
+        assert_eq!(deletion_keystroke("deleteContentForward").unwrap().0, "delete");
+        assert_eq!(deletion_keystroke("deleteSoftLineBackward").unwrap().0, "u");
+        let (key, mods) = deletion_keystroke("deleteWordForward").unwrap();
+        assert!((key, mods.alt) == ("d", true));
+        assert!(deletion_keystroke("insertText").is_none());
     }
 }
