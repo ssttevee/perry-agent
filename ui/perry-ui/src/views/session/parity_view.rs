@@ -254,7 +254,7 @@ impl SessionPane {
 
     /// A layer under an open popover. A click on it closes the popover.
     pub(super) fn render_popover_backdrop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.parity.stats_open {
+        if !self.parity.stats_open && !self.prompt_popover_open() {
             return None;
         }
         Some(
@@ -267,7 +267,8 @@ impl SessionPane {
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, _, window, cx| {
+                        this.close_prompt_popovers(true, window, cx);
                         this.close_popovers(cx);
                     }),
                 )

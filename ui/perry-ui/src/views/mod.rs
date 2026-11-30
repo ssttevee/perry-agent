@@ -12,6 +12,7 @@ pub mod settings;
 pub mod shell;
 pub mod sidebar;
 pub mod store_model;
+pub mod thread_picker;
 pub mod workspace_switcher;
 pub mod worktree_status;
 
@@ -190,6 +191,8 @@ mod images_tests;
 mod parity_tests;
 #[cfg(test)]
 mod phone_tests;
+#[cfg(test)]
+mod prompt_popover_tests;
 #[cfg(test)]
 mod side_chat_tests;
 #[cfg(test)]

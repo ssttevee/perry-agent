@@ -88,6 +88,8 @@ pub struct SessionPane {
     picker: Entity<ModelPicker>,
     /// The picker panel is open above the prompt box.
     model_panel: bool,
+    /// The thread link popover and the focus handle of the popovers (WI-075).
+    popovers: prompt_box::Popovers,
     /// A model call runs. A choice that comes during it waits (the last choice wins).
     model_busy: bool,
     model_again: bool,
@@ -193,9 +195,16 @@ impl SessionPane {
         let store = model.read(cx).store.clone();
         let picker = cx.new(|cx| ModelPicker::new(store, target, false, cx));
         let mut subs = vec![
-            cx.subscribe(&picker, |this, _, _: &ModelPickerEvent, cx| {
-                this.apply_model(cx)
-            }),
+            cx.subscribe_in(
+                &picker,
+                window,
+                |this, _, event: &ModelPickerEvent, window, cx| match event {
+                    ModelPickerEvent::Changed => this.apply_model(cx),
+                    ModelPickerEvent::Closed => {
+                        this.close_prompt_popovers(true, window, cx);
+                    }
+                },
+            ),
             cx.observe(&picker, |_, _, cx| cx.notify()),
             cx.subscribe_in(&input, window, |this, _, event: &Submitted, window, cx| {
                 this.send(event.0.clone(), window, cx);
@@ -228,6 +237,8 @@ impl SessionPane {
             ),
         ];
         subs.push(cx.observe(&selection, |_, _, cx| cx.notify()));
+        let (popovers, popover_subs) = prompt_box::Popovers::new(&model, window, cx);
+        subs.extend(popover_subs);
         let mut pane = Self {
             key,
             model: model.clone(),
@@ -238,6 +249,7 @@ impl SessionPane {
             input,
             picker,
             model_panel: false,
+            popovers,
             model_busy: false,
             model_again: false,
             focus: cx.focus_handle(),
@@ -342,6 +354,20 @@ impl SessionPane {
     pub(crate) fn test_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.prompt_text(cx);
         self.send(text, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_popover_focus(&self, window: &Window, cx: &App) -> bool {
+        self.popovers.focus.contains_focused(window, cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_link_picker(
+        &self,
+        cx: &App,
+    ) -> Entity<crate::views::thread_picker::ThreadPicker> {
+        let _ = cx;
+        self.popovers.links.clone()
     }
 
     #[cfg(test)]
@@ -938,7 +964,7 @@ impl SessionPane {
 }
 
 impl Render for SessionPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
         let running = self.running(cx);
         let root = div()
@@ -1005,7 +1031,7 @@ impl Render for SessionPane {
         )
         .children(self.render_working(cx))
         .when(!self.read_only, |d| {
-            d.child(self.render_prompt_box(running, cx))
+            d.child(self.render_prompt_box(running, window, cx))
         })
         .when(self.in_panel, |d| d.child(self.render_delegate_bar(cx)))
         .children(self.render_popover_backdrop(cx))

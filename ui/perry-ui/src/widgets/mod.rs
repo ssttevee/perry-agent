@@ -6,6 +6,7 @@ pub mod context_menu;
 pub mod icon;
 pub mod input;
 pub mod markdown;
+pub mod popover;
 pub mod schema_form;
 pub mod text;
 pub mod tooltip;
