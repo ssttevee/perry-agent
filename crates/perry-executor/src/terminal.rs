@@ -15,7 +15,7 @@ use std::time::Duration;
 use perry_protocol::executor::ExecutorToServer;
 use perry_protocol::terminal::{MAX_INPUT_BYTES, encode, size_is_valid};
 use perry_protocol::{RequestId, SessionId, TerminalExitReason, TerminalId, WorkspaceId};
-use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::conn::Tx;
 use crate::exec::ShellSpec;
@@ -111,40 +111,20 @@ impl Terminals {
         if lock(&self.map).contains_key(&id) {
             return Err(TerminalError::new("exists", "the terminal exists"));
         }
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| TerminalError::new("spawn_failed", format!("openpty: {e}")))?;
-        let (program, args) = shell.terminal_command();
-        let mut cmd = CommandBuilder::new(program);
-        cmd.args(args);
-        cmd.cwd(checkout);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        let mut child = pair.slave.spawn_command(cmd).map_err(|e| {
-            TerminalError::new("spawn_failed", format!("cannot start the shell: {e}"))
-        })?;
-        drop(pair.slave);
+        let SpawnedPty {
+            master,
+            mut child,
+            mut reader,
+            mut writer,
+        } = spawn_pty(shell, checkout, cols, rows)?;
         let killer = child.clone_killer();
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| TerminalError::new("spawn_failed", format!("pty reader: {e}")))?;
-        let mut writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| TerminalError::new("spawn_failed", format!("pty writer: {e}")))?;
         let (input_tx, input_rx) = std_mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE);
         let term = Arc::new(Terminal {
             workspace_id,
             session_id,
             buffer: Mutex::new(Buffer::default()),
             input: input_tx,
-            master: Mutex::new(pair.master),
+            master: Mutex::new(master),
             killer: Mutex::new(killer),
             end: AtomicU8::new(END_EXITED),
             tx,
@@ -154,11 +134,9 @@ impl Terminals {
         // Input thread: it ends when the terminal is dropped (the channel closes).
         std::thread::spawn(move || {
             while let Ok(bytes) = input_rx.recv() {
-                if writer
-                    .write_all(&bytes)
-                    .and_then(|()| writer.flush())
-                    .is_err()
-                {
+                tracing::debug!(terminal = %id, bytes = bytes.len(), "terminal input write");
+                if let Err(e) = writer.write_all(&bytes).and_then(|()| writer.flush()) {
+                    tracing::debug!(terminal = %id, "terminal input write failed: {e}");
                     break;
                 }
             }
@@ -167,14 +145,28 @@ impl Terminals {
         // Output thread.
         let (done_tx, done_rx) = std_mpsc::channel::<()>();
         let out_term = Arc::clone(&term);
+        let reply_tx = term.input.clone();
         std::thread::spawn(move || {
-            let mut buf = vec![0u8; 8192];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => out_term.push_output(id, &buf[..n]),
-                }
-            }
+            let mut first = true;
+            read_output(
+                &mut reader,
+                |bytes| {
+                    if first {
+                        first = false;
+                        tracing::debug!(terminal = %id, bytes = bytes.len(), "terminal first output");
+                    }
+                    out_term.push_output(id, bytes);
+                },
+                |reply| {
+                    tracing::debug!(terminal = %id, "answer the cursor query of the terminal");
+                    // A blocking send on a short thread: a full queue must not drop the reply.
+                    let tx = reply_tx.clone();
+                    let reply = reply.to_vec();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(reply);
+                    });
+                },
+            );
             let _ = done_tx.send(());
         });
 
@@ -183,6 +175,7 @@ impl Terminals {
         let wait_term = term;
         std::thread::spawn(move || {
             let status = child.wait();
+            tracing::debug!(terminal = %id, "terminal shell exited: {status:?}");
             let _ = done_rx.recv_timeout(DRAIN_GRACE);
             lock(&map).remove(&id);
             let reason = match wait_term.end.load(Ordering::SeqCst) {
@@ -314,6 +307,212 @@ impl Terminal {
                 offset,
                 data: encode(bytes),
             });
+        }
+    }
+}
+
+/// What [`spawn_pty`] returns.
+pub struct SpawnedPty {
+    pub master: Box<dyn MasterPty + Send>,
+    pub child: Box<dyn Child + Send + Sync>,
+    pub reader: Box<dyn Read + Send>,
+    pub writer: Box<dyn Write + Send>,
+}
+
+/// Start the terminal shell of `shell` on a new PTY in `cwd`. `Terminals::open` and
+/// `perry-executor pty-check` both use this function.
+pub fn spawn_pty(
+    shell: &ShellSpec,
+    cwd: &Path,
+    cols: u16,
+    rows: u16,
+) -> Result<SpawnedPty, TerminalError> {
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| TerminalError::new("spawn_failed", format!("openpty: {e}")))?;
+    let (program, args) = shell.terminal_command();
+    tracing::debug!(
+        %program, ?args, cwd = %cwd.display(), cols, rows,
+        "open a terminal"
+    );
+    let mut cmd = CommandBuilder::new(&program);
+    cmd.args(&args);
+    cmd.cwd(cwd);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    // Get the reader and the writer before the shell starts. Then no output of the shell can
+    // be lost, and a ConPTY start query can be answered at once.
+    let reader = pair
+        .master
+        .try_clone_reader()
+        .map_err(|e| TerminalError::new("spawn_failed", format!("pty reader: {e}")))?;
+    let writer = pair
+        .master
+        .take_writer()
+        .map_err(|e| TerminalError::new("spawn_failed", format!("pty writer: {e}")))?;
+    let child = pair
+        .slave
+        .spawn_command(cmd)
+        .map_err(|e| TerminalError::new("spawn_failed", format!("cannot start the shell: {e}")))?;
+    drop(pair.slave);
+    Ok(SpawnedPty {
+        master: pair.master,
+        child,
+        reader,
+        writer,
+    })
+}
+
+/// The cursor position query that ConPTY sends at start (DSR, `ESC [ 6 n`).
+const CURSOR_QUERY: &[u8] = b"\x1b[6n";
+/// The answer: the cursor is at row 1, column 1.
+const CURSOR_REPLY: &[u8] = b"\x1b[1;1R";
+
+/// Find the first cursor query in a stream of chunks, also when a chunk splits it. It removes
+/// the query from the stream: the terminal of the browser must not answer it a second time.
+#[derive(Default)]
+pub struct CursorQueryFilter {
+    /// The end of the last chunk, if it can be the start of the query.
+    held: Vec<u8>,
+    done: bool,
+}
+
+impl CursorQueryFilter {
+    /// Returns the bytes to pass on, and `true` once when the query was found. After the query
+    /// the filter passes all bytes on unchanged. Call [`Self::finish`] at the end of the stream.
+    pub fn feed(&mut self, chunk: &[u8]) -> (Vec<u8>, bool) {
+        if self.done {
+            return (chunk.to_vec(), false);
+        }
+        let mut data = std::mem::take(&mut self.held);
+        data.extend_from_slice(chunk);
+        if let Some(pos) = data
+            .windows(CURSOR_QUERY.len())
+            .position(|w| w == CURSOR_QUERY)
+        {
+            self.done = true;
+            data.drain(pos..pos + CURSOR_QUERY.len());
+            return (data, true);
+        }
+        // Hold back the longest end that can still become the query.
+        let keep = (1..CURSOR_QUERY.len())
+            .rev()
+            .find(|&n| data.len() >= n && data.ends_with(&CURSOR_QUERY[..n]))
+            .unwrap_or(0);
+        self.held = data.split_off(data.len() - keep);
+        (data, false)
+    }
+
+    /// The bytes that the filter still holds at the end of the stream.
+    pub fn finish(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.held)
+    }
+}
+
+/// Read the PTY until it ends. `sink` gets each chunk. `reply` gets the bytes to write to the
+/// PTY when a program asks for the cursor position. Only Windows ConPTY asks at start, and it
+/// waits for the answer. On other systems the reply is off: the terminal of the browser
+/// answers there.
+pub fn read_output(
+    reader: &mut dyn Read,
+    mut sink: impl FnMut(&[u8]),
+    mut reply: impl FnMut(&[u8]),
+) {
+    read_output_with(reader, cfg!(windows), &mut sink, &mut reply);
+}
+
+/// [`read_output`] with an explicit switch for the cursor reply.
+pub fn read_output_with(
+    reader: &mut dyn Read,
+    answer_cursor_query: bool,
+    sink: &mut dyn FnMut(&[u8]),
+    reply: &mut dyn FnMut(&[u8]),
+) {
+    let mut filter = CursorQueryFilter::default();
+    let mut buf = vec![0u8; 8192];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => {
+                tracing::debug!("terminal output ended");
+                break;
+            }
+            Err(e) => {
+                tracing::debug!("terminal output read failed: {e}");
+                break;
+            }
+            Ok(n) => {
+                if answer_cursor_query {
+                    let (out, found) = filter.feed(&buf[..n]);
+                    if found {
+                        reply(CURSOR_REPLY);
+                    }
+                    if !out.is_empty() {
+                        sink(&out);
+                    }
+                } else {
+                    sink(&buf[..n]);
+                }
+            }
+        }
+    }
+    let rest = filter.finish();
+    if !rest.is_empty() {
+        sink(&rest);
+    }
+}
+
+#[cfg(test)]
+mod scanner_tests {
+    use super::*;
+
+    #[test]
+    fn removes_a_whole_query() {
+        let mut f = CursorQueryFilter::default();
+        assert_eq!(f.feed(b"abc\x1b[6ndef"), (b"abcdef".to_vec(), true));
+        assert_eq!(f.feed(b"\x1b[6n"), (b"\x1b[6n".to_vec(), false));
+    }
+
+    #[test]
+    fn removes_a_split_query() {
+        let mut f = CursorQueryFilter::default();
+        assert_eq!(f.feed(b"x\x1b["), (b"x".to_vec(), false));
+        assert_eq!(f.feed(b"6ny"), (b"y".to_vec(), true));
+    }
+
+    #[test]
+    fn keeps_other_sequences_and_flushes_the_end() {
+        let mut f = CursorQueryFilter::default();
+        assert_eq!(
+            f.feed(b"\x1b[5n\x1b[6m"),
+            (b"\x1b[5n\x1b[6m".to_vec(), false)
+        );
+        assert_eq!(f.feed(b"ok\x1b"), (b"ok".to_vec(), false));
+        assert_eq!(f.finish(), b"\x1b".to_vec());
+    }
+
+    #[test]
+    fn reply_is_sent_once_when_on_and_never_when_off() {
+        let data = b"\x1b[6n\x1b[6n";
+        for (on, want) in [(true, 1), (false, 0)] {
+            let mut replies = 0;
+            let mut got = Vec::new();
+            read_output_with(
+                &mut &data[..],
+                on,
+                &mut |b| got.extend_from_slice(b),
+                &mut |r| {
+                    assert_eq!(r, b"\x1b[1;1R");
+                    replies += 1;
+                },
+            );
+            assert_eq!(replies, want);
+            let want_out: &[u8] = if on { b"\x1b[6n" } else { data };
+            assert_eq!(got, want_out);
         }
     }
 }

@@ -1,10 +1,10 @@
 # WI-094: Windows executor terminal shows no output
 
-- Status: todo
+- Status: review
 - Wave: 26
 - Depends on: 092
 - Path: `crates/perry-executor`, `docs/executors.md`
-- Branch:
+- Branch: ssttevee/fix-windows-terminal-output
 
 ## Goal
 
@@ -33,4 +33,68 @@ The orchestrator cannot run code on the Windows machine. The user can build and 
 
 ## Log
 
+### Diagnosis
+
+I could not run code on Windows. The diagnosis comes from the source of portable-pty 0.9 and from a codex design review. The cause is not proven yet.
+
+- Most likely cause: portable-pty creates the ConPTY with `PSUEDOCONSOLE_INHERIT_CURSOR` (`win/psuedocon.rs:83`). With this flag ConPTY sends a cursor position query (`ESC [ 6 n`) at start and waits for an answer. Nothing answered it. The shell banner then never appears. This is a known ConPTY behaviour that terminal programs (for example wezterm) must handle.
+- In the browser case, the browser terminal could answer the query, but only after it got output. ConPTY holds the output until the answer comes. So a deadlock is possible.
+- Other causes that I checked and found unlikely: the order of spawn, reader and writer, and dropping the slave. In portable-pty the master and the slave share one handle, so dropping the slave does not close the ConPTY.
+
+### What I changed
+
+- `terminal.rs`: new `spawn_pty` (shared by `Terminals::open` and `pty-check`) and `read_output` (shared read loop). `spawn_pty` takes the reader and the writer before the shell starts.
+- On Windows only, the read loop finds the first `ESC [ 6 n` in the output (also when two reads split it), removes it from the stream, and writes the answer `ESC [ 1 ; 1 R` to the PTY. Unix is not changed: `cfg!(windows)` switches it off.
+- Debug logs: open (program, args, cwd, size), first output, end of output or read error, each input write, shell exit.
+- New hidden command `perry-executor pty-check [--seconds N]` in `pty_check.rs`.
+- `docs/executors.md`: new section 8 "Troubleshooting".
+- Tests: the filter (whole, split, other sequences), the reply switch, the marker check, and a Unix test that runs `pty-check` on `/bin/sh`.
+- A codex review found three problems. I fixed all: a full input queue could drop the reply, the browser could answer the query a second time, and `pty-check` could count the echo of its own input.
+
+### What I did not do
+
+- I did not compile or run for Windows. No Windows target is installed (installed: `aarch64-apple-darwin`, Linux aarch64/armv7 targets, wasm32). The Windows-only code is small (`cfg!(windows)` is a normal `if`, so it compiles on every platform and the unit tests cover it).
+- I did not change the portable-pty backend, and did not touch the live stack or the test executor.
+
+### `pty-check` on macOS
+
+`RUST_LOG=perry_executor=debug cargo run -p perry-executor -- pty-check` (shortened):
+
+```
+pty-check: /bin/zsh ["-l"] in <repo>
+DEBUG perry_executor::terminal: open a terminal program=/bin/zsh args=["-l"] cwd=<repo> cols=80 rows=24
+[ 1027 ms] write echo perry-pty-ok\r
+[ 1027 ms] read 19 byte(s): echo perry-pty-ok\r\n
+[ 1161 ms] read 118 byte(s): perry-pty-ok\r\n\x1b[1m\x1b[7m%\x1b[27m ...
+DEBUG perry_executor::terminal: terminal output ended
+result: 439 byte(s) read, perry-pty-ok found: yes, shell still running (killed by the check)
+```
+
+### Commands for the user on Windows (PowerShell)
+
+Run them in the repository, on the branch `ssttevee/fix-windows-terminal-output`. Stop a running executor first.
+
+```powershell
+git fetch; git switch ssttevee/fix-windows-terminal-output
+cargo build --release -p perry-executor
+
+# 1. Test the terminal without a server. Run it in a folder, for example the checkout root.
+.\target\release\perry-executor.exe pty-check --seconds 8
+
+# 2. Run the executor with debug logs.
+$env:RUST_LOG = "perry_executor=debug"
+.\target\release\perry-executor.exe run 2>&1 | Tee-Object -FilePath perry-executor.log
+```
+
+Then open a terminal in the browser. Send the output of step 1 and the lines of `perry-executor.log` with `terminal` in them if the terminal is still empty.
+
+How to read the result of step 1:
+
+- `answered a cursor query` and `perry-pty-ok found: yes`: the fix works.
+- `0 byte(s) read` and no `answered a cursor query`: the cause is something else (see the follow-ups).
+- `perry-pty-ok found: no` with bytes: the shell starts but it does not read the input.
+
 ## Follow-ups
+
+- Run the Windows test above. If `pty-check` still shows no output, the next steps are: try `PSEUDOCONSOLE_INHERIT_CURSOR` off with a patch of portable-pty (a local `[patch]` needs a root `Cargo.toml` change), and compare a clean environment without `TERM` and `COLORTERM`.
+- Add a CI-like Windows build check when a Windows target or runner is available.
