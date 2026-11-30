@@ -319,6 +319,11 @@ impl FixtureServer {
         self.shared.state.lock().unwrap().terminals.sizes()
     }
 
+    /// Remove all terminals without an exit event (a client that is away misses the end).
+    pub fn forget_terminals(&self) {
+        self.shared.state.lock().unwrap().terminals.clear();
+    }
+
     /// The bodies of the create calls that reached the fixture, in order.
     pub fn creates(&self) -> Vec<Value> {
         self.shared.state.lock().unwrap().creates.clone()

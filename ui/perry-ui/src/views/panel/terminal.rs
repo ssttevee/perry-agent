@@ -83,25 +83,6 @@ impl std::fmt::Debug for Terminals {
 }
 
 impl Terminals {
-    /// The listed terminals of a session that have no tab.
-    pub(crate) fn reopenable(
-        &self,
-        session: SessionKey,
-        open: &[crate::model::panel::PanelTab],
-    ) -> Vec<Terminal> {
-        use crate::model::panel::PanelTab;
-        self.listed
-            .get(&session)
-            .map(|list| {
-                list.iter()
-                    .filter(|t| !t.exited)
-                    .filter(|t| !open.contains(&PanelTab::Terminal(t.id.to_string())))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     pub(crate) fn find(&self, id: &str) -> Option<TerminalKey> {
         self.entries
             .keys()
@@ -397,15 +378,21 @@ impl PerryApp {
             };
             let _ = this.update(cx, |this, cx| {
                 let alive: HashSet<_> = list.iter().map(|t| t.id).collect();
+                this.panel_ui.terminals.listed.insert(session, list);
+                // A terminal that ended while the client was away closes its tab.
                 for key in known {
+                    // An exit event can come first: it sets the reason, so keep that tab.
                     if !alive.contains(&key.id)
-                        && let Some(entry) = this.panel_ui.terminals.entries.get_mut(&key)
-                        && entry.ended.is_none()
+                        && this
+                            .panel_ui
+                            .terminals
+                            .entries
+                            .get(&key)
+                            .is_some_and(|e| e.ended.is_none())
                     {
-                        entry.ended = Some("The terminal ended while you were away.".to_owned());
+                        this.drop_terminal_tab(key, cx);
                     }
                 }
-                this.panel_ui.terminals.listed.insert(session, list);
                 cx.notify();
             });
         })
@@ -804,7 +791,7 @@ impl PerryApp {
         cx.notify();
     }
 
-    /// Remove the tab and the local state of a terminal. The server keeps the terminal.
+    /// Remove the tab and the local state of a terminal. It does not end the shell.
     pub(crate) fn drop_terminal_tab(&mut self, key: TerminalKey, cx: &mut Context<Self>) {
         if let Some(entry) = self.panel_ui.terminals.entries.remove(&key) {
             self.store(cx).unwatch_terminal(key);
@@ -819,10 +806,17 @@ impl PerryApp {
         cx.notify();
     }
 
-    /// The user confirmed to close a running terminal: ask the server to end it.
+    /// The user confirmed to close a running terminal: end it on the server.
     fn close_terminal_now(&mut self, key: TerminalKey, cx: &mut Context<Self>) {
         self.panel_ui.terminals.overlay = None;
-        // The state can have changed while the question was open.
+        self.close_terminal_tab(key, cx);
+    }
+
+    /// Close the tab of a terminal and end its shell. A terminal that has ended, and a user
+    /// who cannot edit, close the tab on this client only. When the call fails, the tab stays
+    /// and an error shows.
+    pub(crate) fn close_terminal_tab(&mut self, key: TerminalKey, cx: &mut Context<Self>) {
+        // The state can have changed while a question was open.
         match self.panel_ui.terminals.entries.get(&key) {
             None => {
                 cx.notify();
@@ -839,13 +833,7 @@ impl PerryApp {
             let result = store.close_terminal(key).await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(_) => {
-                        let session = this.panel_ui.terminals.entries.get(&key).map(|e| e.session);
-                        this.drop_terminal_tab(key, cx);
-                        if let Some(session) = session {
-                            this.refresh_terminals(session, cx);
-                        }
-                    }
+                    Ok(_) => this.drop_terminal_tab(key, cx),
                     Err(e) => {
                         this.panel_ui.terminals.overlay =
                             Some(Overlay::Error(format!("Cannot close the terminal: {e}")));
@@ -864,6 +852,7 @@ impl PerryApp {
         let Some(entry) = self.panel_ui.terminals.entries.get_mut(&key) else {
             return;
         };
+        let mut close_tab = false;
         for event in events {
             match event {
                 StoreEvent::Replay { data } => {
@@ -874,6 +863,12 @@ impl PerryApp {
                 StoreEvent::Output { data } => entry.view.update(cx, |v, cx| v.feed(&data, cx)),
                 StoreEvent::Exited { code, reason } => {
                     entry.ended = Some(exit_text(code, reason));
+                    // The shell ended (Ctrl-D, `exit`, or a close on another client): the
+                    // tab closes. The other reasons keep the tab to show why.
+                    close_tab = matches!(
+                        reason,
+                        TerminalExitReason::Exited | TerminalExitReason::Closed
+                    );
                     let session = entry.session;
                     if let Some(list) = self.panel_ui.terminals.listed.get_mut(&session) {
                         list.retain(|t| t.id != key.id);
@@ -881,6 +876,9 @@ impl PerryApp {
                     break;
                 }
             }
+        }
+        if close_tab {
+            self.drop_terminal_tab(key, cx);
         }
         cx.notify();
     }
