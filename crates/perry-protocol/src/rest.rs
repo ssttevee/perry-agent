@@ -289,6 +289,9 @@ pub struct CreateSessionRequest {
     /// First prompt. The server sends it when the session starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// Threads that the first prompt links (WI-072).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<SessionId>,
     /// Thinking level for the session. The server sets it before it sends the first prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
@@ -313,6 +316,9 @@ pub struct CreateChatRequest {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// Threads that the first prompt links (WI-072).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -431,6 +437,10 @@ pub struct PromptRequest {
     /// server adds a block that lists them to the text that pi gets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// Threads of the same workspace that this prompt links (WI-072). Only for a normal
+    /// prompt (`behavior: prompt`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<SessionId>,
 }
 
 /// Body of `POST /sessions/{s}/model`.

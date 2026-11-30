@@ -27,8 +27,8 @@ mod config;
 mod crypto;
 mod enums;
 mod error;
+mod links;
 mod marks;
-mod merges;
 mod models;
 mod projects;
 mod schedules;
@@ -47,7 +47,7 @@ pub use access::{Action, role_allows};
 pub use crypto::SecretsKey;
 pub use enums::*;
 pub use error::{DbError, Result};
-pub use merges::{NewMerge, SessionMerge};
+pub use links::SessionLinkRow;
 pub use models::*;
 
 /// Handle to the database. Cloning is cheap. All clones share one pool.

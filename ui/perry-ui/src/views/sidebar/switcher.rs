@@ -62,7 +62,7 @@ impl PerryApp {
         cx: &mut Context<Self>,
     ) {
         match action {
-            SwitcherAction::Pick(key) => self.set_workspace(key, cx),
+            SwitcherAction::Pick(key) => self.pick_workspace(key, window, cx),
             SwitcherAction::NewWorkspace(server) => {
                 self.close_popover(cx);
                 self.open_new_workspace(server, window, cx);

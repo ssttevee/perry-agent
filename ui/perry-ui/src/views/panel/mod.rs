@@ -7,7 +7,7 @@
 //! - `terminal.rs`: `PanelTab::Terminal(id)` (WI-041)
 //! - `chat.rs`: `PanelTab::Chat(session)` (WI-051). A side chat with a prompt box. It also has
 //!   the "Side chat" action.
-//! - `children.rs`: `PanelTab::Children` (WI-051). The list of delegates and side chats.
+//! - `children.rs`: the helpers that open a child in a tab (the list is in the details popover).
 //!
 //! The entries show a placeholder text now. This file is the frame (WI-042): the tab bar, the
 //! "+" menu, the resize handle and the sheets. It calls `render_tab` for the active tab. The
@@ -80,7 +80,7 @@ pub(crate) struct PanelUi {
     pub(crate) chats: delegate::DelegatePanes,
     /// A "Side chat" call runs.
     pub(crate) side_chat_pending: bool,
-    /// The last children call failed (the text of the error). The children tab shows it.
+    /// The last children call failed (the text of the error). The details popover shows it.
     pub(crate) children_error: Option<String>,
 }
 
@@ -133,7 +133,6 @@ pub(crate) fn render_tab(
         PanelTab::Delegate(session) => delegate::render(*session, app, cx),
         PanelTab::Terminal(id) => terminal::render(id, cx),
         PanelTab::Chat(session) => chat::render(*session, app, cx),
-        PanelTab::Children => children::render(key, app, cx),
     }
 }
 
@@ -259,14 +258,17 @@ impl PerryApp {
 
     /// Ask the server for the children of a session. The list can miss a child that started
     /// while the client was offline. The store puts the answer into the snapshot.
-    fn refresh_children(&mut self, session: SessionKey, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_children(&mut self, session: SessionKey, cx: &mut Context<Self>) {
         self.panel_ui.children_error = None;
         let store = self.store(cx);
         cx.spawn(async move |this, cx| {
             let result = store.load_children(session, false).await;
             let _ = this.update(cx, |this, cx| {
                 // The menu keeps the children that the client knows. The tab shows the error.
-                this.panel_ui.children_error = result.err().map(|e| e.to_string());
+                // The user can open another session while the call runs.
+                if this.panel_session(cx) == Some(session) {
+                    this.panel_ui.children_error = result.err().map(|e| e.to_string());
+                }
                 cx.notify();
             });
         })
@@ -298,7 +300,6 @@ impl PerryApp {
                 })
                 .unwrap_or_else(|| "Side chat".to_owned())
                 .into(),
-            PanelTab::Children => "Children".into(),
         }
     }
 
@@ -337,7 +338,6 @@ impl PerryApp {
                 PanelTab::Delegate(_) => "bot",
                 PanelTab::Terminal(_) => "terminal",
                 PanelTab::Chat(_) => "messages-square",
-                PanelTab::Children => "git-fork",
             };
             let group: SharedString = format!("panel-tab-{i}").into();
             let (open_tab, close_tab) = (tab.clone(), tab.clone());
@@ -554,11 +554,6 @@ impl PerryApp {
                 })),
             );
         }
-        menu = menu.child(
-            item(("panel-menu-item", 3), "git-fork", "Children".into())
-                .debug_selector(|| "panel-menu-children".to_owned())
-                .on_click(cx.listener(|this, _, _, cx| this.open_children_tab(cx))),
-        );
         // The short list of the newest children that are not archived.
         let snapshot = &self.model.read(cx).snapshot;
         let children: Vec<_> = snapshot

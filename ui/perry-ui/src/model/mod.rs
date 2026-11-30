@@ -11,6 +11,7 @@ pub mod forms;
 pub mod local_settings;
 pub mod mailbox;
 pub mod markdown;
+pub mod markdown_doc;
 pub mod merge;
 pub mod models;
 pub mod panel;
@@ -22,6 +23,7 @@ pub mod settings;
 pub mod snapshot;
 pub mod stats;
 pub mod transcript;
+pub mod tree;
 pub mod worktree_status;
 
 #[cfg(test)]

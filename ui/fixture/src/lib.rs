@@ -242,13 +242,15 @@ impl FixtureServer {
             .route("/api/v1/sessions/{s}/ui-response", post(ui_response))
             .route("/api/v1/sessions/{s}/abort", post(abort))
             .route("/api/v1/sessions/{s}/model", post(set_model))
-            .route("/api/v1/sessions/{s}", patch(update_session))
+            .route(
+                "/api/v1/sessions/{s}",
+                patch(update_session).delete(delete_session),
+            )
             .route("/api/v1/auth/login", get(login))
             .route("/api/v1/auth/token", post(token))
             .merge(settings_routes())
             .merge(files_routes())
             .merge(marks::routes())
-            .merge(merge::routes())
             .merge(models::routes())
             .merge(parity::routes())
             .merge(pi_settings::routes())
@@ -658,8 +660,8 @@ mod delegates;
 mod extensions;
 mod files;
 mod fork;
+mod links;
 mod marks;
-mod merge;
 mod models;
 mod parity;
 mod pi_settings;
@@ -791,7 +793,7 @@ async fn run_turn_with(sh: Arc<Shared>, sid: String, text: String, images: Vec<V
         "message": {"role": "user", "content": user_content(&text, &images), "timestamp": clock()}}),
     );
     // Real pi lists the custom messages of the run in `agent_end`.
-    let customs = merge::after_user_message(&sh, &sid);
+    let customs = links::after_user_message(&sh, &sid);
     let wants_tool = text.contains("tool");
     let wants_ask = text.contains("ask");
     let wants_delegate = text.contains("delegate");
@@ -951,7 +953,7 @@ async fn prompt(
 ) -> Response {
     auth!(h);
     let mut text = req["text"].as_str().unwrap_or("").to_owned();
-    if let Some(refused) = merge::before_prompt(&sh, &s, &req) {
+    if let Some(refused) = links::before_prompt(&sh, &s, &req) {
         return refused;
     }
     // The files of the prompt: the text gets the block of the server.
@@ -1105,6 +1107,26 @@ async fn set_model(
         }
         None => not_found(),
     }
+}
+
+/// `DELETE /sessions/{s}`: remove an archived session and its children. A session that is not
+/// archived answers 409, as the server does.
+async fn delete_session(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {
+    auth!(h);
+    let mut st = sh.state.lock().unwrap();
+    let Some(row) = st.sessions.iter().find(|x| x["id"] == s.as_str()) else {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({"error": "not_found"})),
+        )
+            .into_response();
+    };
+    if row["archived_at"].is_null() {
+        return children::conflict("archive the session before you delete it");
+    }
+    st.sessions
+        .retain(|x| x["id"] != s.as_str() && x["parent_session_id"] != s.as_str());
+    axum::Json(json!({})).into_response()
 }
 
 async fn update_session(

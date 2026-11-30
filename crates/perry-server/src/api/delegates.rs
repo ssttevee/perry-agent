@@ -206,6 +206,31 @@ impl RunnerRequestHandler for AppState {
                     },
                 }
             }
+            RunnerRequest::ReadableThreads { session_id } => {
+                // The session must belong to the workspace of the runner that asks.
+                let row = match self.db.get_session(&session_id.to_string()).await {
+                    Ok(Some(row)) if row.workspace_id == workspace.to_string() => row,
+                    Ok(_) => {
+                        return RunnerResponse::Error {
+                            code: "not_found".into(),
+                            message: "no such session".into(),
+                        };
+                    }
+                    Err(err) => {
+                        return RunnerResponse::Error {
+                            code: "internal".into(),
+                            message: err.to_string(),
+                        };
+                    }
+                };
+                match super::links::readable_threads(self, &row).await {
+                    Ok(threads) => RunnerResponse::ReadableThreads { threads },
+                    Err(err) => RunnerResponse::Error {
+                        code: err.code.to_owned(),
+                        message: err.message,
+                    },
+                }
+            }
         }
     }
 }

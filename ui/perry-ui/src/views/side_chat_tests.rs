@@ -1,4 +1,4 @@
-//! Headless tests of the side chat tab, the children tab and the child count of the card. They
+//! Headless tests of the side chat tab, the children list of the details popover and the child count of the card. They
 //! run the real views with the real client store against the fixture server. The fixture makes
 //! a side chat that copies the transcript of its parent.
 
@@ -17,6 +17,21 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
         .unwrap_or_else(|| panic!("no element {selector}"));
     cx.simulate_click(bounds.center(), Modifiers::none());
     cx.run_until_parked();
+}
+
+/// Make a side chat of the open session with the "+" menu of the panel. The title bar has no
+/// "Side chat" button now (WI-073).
+pub(super) fn make_side_chat(app: &Entity<PerryApp>, cx: &mut VisualTestContext) {
+    app.update(cx, |app, cx| app.set_panel_open(true, cx));
+    cx.run_until_parked();
+    wait_for(cx, "the plus button", |cx| {
+        cx.debug_bounds("panel-add").is_some()
+    });
+    click(cx, "panel-add");
+    wait_for(cx, "the menu", |cx| {
+        cx.debug_bounds("panel-menu-side-chat").is_some()
+    });
+    click(cx, "panel-menu-side-chat");
 }
 
 /// Start the fixture and open the first session in a wide window.
@@ -69,11 +84,8 @@ async fn the_side_chat_button_opens_a_tab_that_takes_prompts_and_moves_to_the_ma
 ) {
     let (rig, app, cx, parent) = start(cx);
 
-    // The button makes a side chat and shows it in a `chat:` tab of the panel.
-    wait_for(cx, "the side chat button", |cx| {
-        cx.debug_bounds("side-chat-button").is_some()
-    });
-    click(cx, "side-chat-button");
+    // The "+" menu makes a side chat and shows it in a `chat:` tab of the panel.
+    make_side_chat(&app, cx);
     wait_for(cx, "the chat tab", |cx| {
         cx.debug_bounds("chat-pane").is_some()
     });
@@ -136,27 +148,28 @@ async fn the_side_chat_button_opens_a_tab_that_takes_prompts_and_moves_to_the_ma
         let main = app.pane().unwrap().read(cx);
         assert_eq!(main.test_prompt_text(cx), "draft text");
     });
-    // A side chat has no Archive in the main view, and it links to its parent. It has no
-    // "Side chat" button (a child has no children).
-    wait_for(cx, "the header", |cx| {
-        cx.debug_bounds("open-parent").is_some()
+    // A side chat has no Archive in the main view, and it links to its parent.
+    click(cx, "details-button");
+    wait_for(cx, "the details", |cx| {
+        cx.debug_bounds("details-parent").is_some()
     });
-    assert!(cx.debug_bounds("archive").is_none());
-    assert!(cx.debug_bounds("side-chat-button").is_none());
-    click(cx, "open-parent");
+    assert!(cx.debug_bounds("details-archive").is_none());
+    click(cx, "details-parent");
     wait_for(cx, "the parent", |cx| {
         app.read_with(cx, |app, cx| {
             app.pane().map(|p| p.read(cx).key()) == Some(parent)
         })
     });
-    wait_for(cx, "the parent header", |cx| {
-        cx.debug_bounds("archive").is_some()
+    click(cx, "details-button");
+    wait_for(cx, "the parent details", |cx| {
+        cx.debug_bounds("details-archive").is_some()
     });
+    assert!(cx.debug_bounds("details-parent").is_none());
     rig.store.shutdown();
 }
 
 #[gpui::test]
-async fn the_children_tab_lists_both_kinds_and_the_card_counts_them(cx: &mut TestAppContext) {
+async fn the_details_popover_lists_both_kinds_and_the_card_counts_them(cx: &mut TestAppContext) {
     let (rig, app, cx, parent) = start(cx);
     // A delegate (a prompt with the word `delegate`) and a side chat.
     runtime()
@@ -176,10 +189,7 @@ async fn the_children_tab_lists_both_kinds_and_the_card_counts_them(cx: &mut Tes
                 .is_empty()
         })
     });
-    wait_for(cx, "the side chat button", |cx| {
-        cx.debug_bounds("side-chat-button").is_some()
-    });
-    click(cx, "side-chat-button");
+    make_side_chat(&app, cx);
     wait_for(cx, "the chat tab", |cx| {
         cx.debug_bounds("chat-pane").is_some()
     });
@@ -219,43 +229,21 @@ async fn the_children_tab_lists_both_kinds_and_the_card_counts_them(cx: &mut Tes
     assert!(rows.iter().all(|r| r.key != chat && r.key != delegate));
     assert_eq!(rows.iter().find(|r| r.key == parent).unwrap().children, 2);
 
-    // The "+" menu opens the children tab. It has one row for each kind, newest first: the
-    // side chat, then the delegate.
+    // The details popover lists both kinds, newest first: the side chat, then the delegate.
+    // The panel has no Children tab and its "+" menu has no Children item.
     click(cx, "panel-add");
     wait_for(cx, "the menu", |cx| {
-        cx.debug_bounds("panel-menu-children").is_some()
+        cx.debug_bounds("panel-menu-side-chat").is_some()
     });
-    click(cx, "panel-menu-children");
+    assert!(cx.debug_bounds("panel-menu-children").is_none());
+    app.update(cx, |app, cx| app.close_plus_menu(cx));
+    click(cx, "details-button");
     wait_for(cx, "the children list", |cx| {
         cx.debug_bounds("child-row-1").is_some()
     });
-    app.read_with(cx, |app, _| {
-        assert_eq!(
-            app.panel().session(parent).unwrap().active,
-            Some(PanelTab::Children)
-        );
-    });
     assert!(cx.debug_bounds("child-row-2").is_none());
 
-    // A click on a row opens the child in the tab of its kind.
-    click(cx, "child-row-1");
-    wait_for(cx, "the delegate tab", |cx| {
-        cx.debug_bounds("delegate-pane").is_some()
-    });
-    app.read_with(cx, |app, _| {
-        let tabs = app.panel().session(parent).unwrap();
-        assert_eq!(tabs.active, Some(PanelTab::Delegate(delegate)));
-        assert!(tabs.tabs.contains(&PanelTab::Children));
-    });
-    // The menu can open the children tab again (it is open already: it becomes active).
-    click(cx, "panel-add");
-    wait_for(cx, "the menu", |cx| {
-        cx.debug_bounds("panel-menu-children").is_some()
-    });
-    click(cx, "panel-menu-children");
-    wait_for(cx, "the children list", |cx| {
-        cx.debug_bounds("child-row-0").is_some()
-    });
+    // A click on a row opens the child in the tab of its kind. The popover closes.
     click(cx, "child-row-0");
     wait_for(cx, "the chat tab", |cx| {
         cx.debug_bounds("chat-pane").is_some()
@@ -265,6 +253,19 @@ async fn the_children_tab_lists_both_kinds_and_the_card_counts_them(cx: &mut Tes
             app.panel().session(parent).unwrap().active,
             Some(PanelTab::Chat(chat))
         );
+        assert!(!app.details_is_open());
+    });
+    click(cx, "details-button");
+    wait_for(cx, "the children list", |cx| {
+        cx.debug_bounds("child-row-1").is_some()
+    });
+    click(cx, "child-row-1");
+    wait_for(cx, "the delegate tab", |cx| {
+        cx.debug_bounds("delegate-pane").is_some()
+    });
+    app.read_with(cx, |app, _| {
+        let tabs = app.panel().session(parent).unwrap();
+        assert_eq!(tabs.active, Some(PanelTab::Delegate(delegate)));
     });
     rig.store.shutdown();
 }

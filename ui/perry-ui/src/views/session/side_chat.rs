@@ -1,35 +1,19 @@
-//! The side chat parts of the session pane (WI-065, design-v4 section 5.5): "Merge back" in the
-//! tab bar of a side chat, the chip "Context from <side chat>" in the prompt box of the parent,
-//! and the rows for the custom types `perry-side-chat-context` and `perry-merge-back`.
-//! The rules are in `model/merge.rs`. The server stays the authority: its 409 text shows in
-//! the pane.
+//! The side chat parts of the session pane (WI-065, design-v4 section 5.5; WI-072, design-v5
+//! section 7.3): "Merge back" in the tab bar of a side chat, and the rows for the custom types
+//! `perry-side-chat-context`, `perry-thread-links` and the old `perry-merge-back`.
+//!
+//! "Merge back" adds a link to the side chat for the next prompt of the parent and opens the
+//! parent. The link is client state until the prompt (`ClientStore::add_pending_link`). The
+//! chip for it comes with the prompt box of WI-075.
 
-use super::SessionPane;
 use super::parity_view::CustomMessage;
-use crate::model::merge::{
-    NOT_SENT, PENDING_RULE, chip_label, delivery_failed, merge_back_reason, pending_title,
-    row_title,
-};
+use super::{PaneEvent, SessionPane};
+use crate::model::merge::{merge_back_reason, row_title};
 use crate::model::snapshot::session_title;
 use crate::theme::theme;
-use crate::widgets::{chevron, icon, tip};
+use crate::widgets::{chevron, tip};
 use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px};
 use perry_client_core::SessionKey;
-use perry_protocol::{PendingMerge, PromptBehavior};
-
-/// The notice after a merge back.
-const MERGE_NOTICE: &str = "The context goes with the next prompt of the main session.";
-
-/// The state of the merge parts of a pane.
-#[derive(Default)]
-pub(super) struct MergeUi {
-    /// A merge or a cancel call runs.
-    busy: bool,
-    /// The notice "The context goes with the next prompt" is on. It ends with the pending
-    /// merge of this side chat. The number is the `rev` of the parent in the answer of the
-    /// merge call: a snapshot of the parent with this `rev` or a newer one is not old.
-    notice_rev: Option<u64>,
-}
 
 impl SessionPane {
     /// The key of the parent when this pane shows a side chat.
@@ -40,99 +24,20 @@ impl SessionPane {
             .then(|| SessionKey::new(self.key.server, parent))
     }
 
-    /// The merge that waits for the next prompt of this session.
-    pub(super) fn pending_merge(&self, cx: &gpui::App) -> Option<PendingMerge> {
-        self.model
-            .read(cx)
-            .snapshot
-            .any_session(self.key)?
-            .pending_merge
-            .clone()
-    }
-
-    /// The pending merge that a prompt of this behavior must not meet. `Some(text)` blocks the
-    /// send: a steer or a follow-up cannot carry the context.
-    pub(super) fn merge_blocks(
-        &self,
-        behavior: PromptBehavior,
-        cx: &gpui::App,
-    ) -> Option<&'static str> {
-        (behavior != PromptBehavior::Prompt && self.pending_merge(cx).is_some())
-            .then_some(PENDING_RULE)
-    }
-
-    /// Clear the merge notice when the parent does not hold the merge of this side chat any
-    /// more (it was delivered, cancelled or replaced). Call it after each model change.
-    pub(super) fn sync_merge_notice(&mut self, cx: &gpui::App) {
-        let Some(rev) = self.merge.notice_rev else {
-            return;
-        };
-        let snap = &self.model.read(cx).snapshot;
-        let Some(parent) = self.parent_key(cx).and_then(|k| snap.any_session(k)) else {
-            return;
-        };
-        let held = parent
-            .pending_merge
-            .as_ref()
-            .is_some_and(|m| m.side_chat_id == self.key.id);
-        // A snapshot older than the merge call can miss the merge. Wait for a newer one.
-        if !held && parent.rev >= rev {
-            self.merge.notice_rev = None;
-            // Do not clear a newer notice of another action.
-            if self.notice.as_deref() == Some(MERGE_NOTICE) {
-                self.notice = None;
-            }
-        }
-    }
-
-    /// "Merge back": add what the side chat did to the next prompt of the parent.
+    /// "Merge back": add a link to this side chat to the next prompt of the parent, and open the
+    /// parent so that the user can add text and send. Nothing goes to the server now.
     fn merge_back(&mut self, cx: &mut Context<Self>) {
-        if self.merge.busy {
+        let Some(parent) = self.parent_key(cx) else {
             return;
-        }
-        self.merge.busy = true;
-        self.error = None;
-        self.notice = None;
+        };
         let store = self.model.read(cx).store.clone();
-        let key = self.key;
-        cx.spawn(async move |this, cx| {
-            let result = store.merge_back(key).await;
-            let _ = this.update(cx, |this, cx| {
-                this.merge.busy = false;
-                match result {
-                    Ok(parent) => {
-                        this.merge.notice_rev = Some(parent.rev);
-                        this.notice = Some(MERGE_NOTICE.to_owned());
-                    }
-                    Err(e) => this.error = Some(format!("Cannot merge back: {e}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// The "x" of the chip: remove the pending merge.
-    fn cancel_merge(&mut self, cx: &mut Context<Self>) {
-        if self.merge.busy {
-            return;
-        }
-        self.merge.busy = true;
+        store.add_pending_link(parent, self.key.id);
         self.error = None;
-        let store = self.model.read(cx).store.clone();
-        let key = self.key;
-        cx.spawn(async move |this, cx| {
-            let result = store.cancel_pending_merge(key).await;
-            let _ = this.update(cx, |this, cx| {
-                this.merge.busy = false;
-                if let Err(e) = result {
-                    this.error = Some(format!("Cannot remove the context: {e}"));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.notice = Some(
+            "This side chat is linked in the prompt of the main session. Add text and send."
+                .to_owned(),
+        );
+        cx.emit(PaneEvent::OpenInMain(parent));
         cx.notify();
     }
 
@@ -143,14 +48,9 @@ impl SessionPane {
         let snap = &self.model.read(cx).snapshot;
         let side = snap.any_session(self.key)?;
         let reason = merge_back_reason(side, snap.any_session(parent_key));
-        let reason = if self.merge.busy {
-            Some("Merging back…".to_owned())
-        } else {
-            reason
-        };
         let enabled = reason.is_none();
         let help = reason.unwrap_or_else(|| {
-            "Add this side chat to the next prompt of the main session.".to_owned()
+            "Add a link to this side chat to the next prompt of the main session.".to_owned()
         });
         let button = div()
             .debug_selector(|| "merge-back".to_owned())
@@ -171,83 +71,6 @@ impl SessionPane {
             })
             .when(!enabled, |d| d.opacity(0.6));
         Some(button.into_any_element())
-    }
-
-    /// The chip of a pending merge above the prompt card of the parent.
-    pub(super) fn render_merge_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let pending = self.pending_merge(cx)?;
-        let t = theme(cx).clone();
-        let snap = &self.model.read(cx).snapshot;
-        let failed = snap.any_session(self.key).is_some_and(delivery_failed);
-        // The title now, from the snapshot, else the title that the server sent.
-        let title = snap
-            .any_session(SessionKey::new(self.key.server, pending.side_chat_id))
-            .map(session_title)
-            .unwrap_or_else(|| pending_title(pending.title.as_deref()));
-        let busy = self.merge.busy;
-        Some(
-            div()
-                .debug_selector(|| "merge-chip".to_owned())
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .pb_2()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .py_1()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(t.border)
-                        .bg(t.card)
-                        .text_size(px(12.))
-                        .child(icon("messages-square", t.secondary).size(px(14.)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_color(t.text)
-                                .child(chip_label(&title)),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(|| "merge-chip-cancel".to_owned())
-                                .id("merge-chip-cancel")
-                                .flex_none()
-                                .size(px(20.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_md()
-                                .tooltip(tip("Remove this context."))
-                                .when(!busy, |d| {
-                                    d.cursor_pointer().hover(|d| d.bg(t.hover)).on_click(
-                                        cx.listener(|this, _, _, cx| this.cancel_merge(cx)),
-                                    )
-                                })
-                                .child(icon("x", t.secondary).size(px(14.))),
-                        ),
-                )
-                .when(failed, |d| {
-                    d.child(
-                        div()
-                            .debug_selector(|| "merge-chip-note".to_owned())
-                            .px_3()
-                            .text_size(px(11.))
-                            .text_color(t.warn)
-                            .child(NOT_SENT),
-                    )
-                })
-                .into_any_element(),
-        )
     }
 
     /// A row for a custom message of the two side chat types. `None` for other types.
@@ -317,12 +140,5 @@ impl SessionPane {
                 }))
                 .into_any_element(),
         )
-    }
-}
-
-#[cfg(test)]
-impl SessionPane {
-    pub(crate) fn test_merge_blocks(&self, behavior: PromptBehavior, cx: &gpui::App) -> bool {
-        self.merge_blocks(behavior, cx).is_some()
     }
 }

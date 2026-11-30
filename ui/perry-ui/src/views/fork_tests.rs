@@ -173,6 +173,7 @@ async fn a_worktree_fork_tells_that_uncommitted_changes_stay_behind(cx: &mut Tes
                 title: Some("Work".into()),
                 model: None,
                 prompt: Some("change the file".into()),
+                links: vec![],
                 thinking: None,
                 client_request_id: None,
                 attachments: vec![],

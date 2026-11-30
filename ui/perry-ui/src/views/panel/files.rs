@@ -17,17 +17,20 @@ use crate::model::file_diff::{DiffLine, parse_diff};
 use crate::model::files::{
     FileBody, FileMode, FileTree, ListMode, Loadable, ToolWatch, TreeRow, split_path, status_letter,
 };
+use crate::model::markdown_doc::{self, Document};
 use crate::theme::{size, theme};
 use crate::views::store_model::{ModelEvent, StoreModel};
 use crate::widgets::{Changed, SelectionModel, TextInput, icon};
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, IntoElement, Rgba, SharedString,
-    Subscription, UniformListScrollHandle, div, prelude::*, px, uniform_list,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, IntoElement, ListAlignment,
+    ListState, Rgba, SharedString, Subscription, UniformListScrollHandle, div, prelude::*, px,
+    uniform_list,
 };
 use perry_client_core::session::ToolStatus;
 use perry_client_core::{ClientStore, SessionKey};
 use perry_protocol::rest::{ChangeStatus, FileChange, FileKind};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The height of one row of a list.
 const ROW_HEIGHT: f32 = 28.;
@@ -68,6 +71,23 @@ impl ParsedDiff {
     }
 }
 
+/// The parsed markdown of a file, with the scroll state of its preview. The text is parsed
+/// once for each load, not at each draw.
+pub(super) struct Preview {
+    pub(super) doc: Arc<Document>,
+    pub(super) list: ListState,
+}
+
+impl Preview {
+    fn new(doc: Document) -> Self {
+        let list = ListState::new(doc.blocks.len(), ListAlignment::Top, px(800.));
+        Self {
+            doc: Arc::new(doc),
+            list,
+        }
+    }
+}
+
 /// The state of one `file:` tab.
 pub(super) struct FileTab {
     pub(super) mode: FileMode,
@@ -76,8 +96,14 @@ pub(super) struct FileTab {
     /// One selection for each mode: the line indexes of the two modes do not match.
     pub(super) file_selection: Entity<SelectionModel>,
     pub(super) diff_selection: Entity<SelectionModel>,
+    /// The selection of the markdown preview.
+    pub(super) preview_selection: Entity<SelectionModel>,
+    /// The preview of a markdown file, after its content loaded.
+    pub(super) preview: Option<Preview>,
+    /// A heading to scroll to when the preview is there (from a link with an anchor).
+    pub(super) pending_anchor: Option<String>,
     pub(super) scroll: UniformListScrollHandle,
-    _observe: [Subscription; 2],
+    _observe: [Subscription; 3],
 }
 
 /// The Files state of one session.
@@ -290,15 +316,27 @@ impl FilesPanel {
                 .await
                 .map(|c| crate::model::files::file_body(&c))
                 .map_err(|e| e.to_string());
+            let doc = match &result {
+                Ok(FileBody::Text(lines)) if markdown_doc::is_markdown_path(&path) => {
+                    Some(markdown_doc::parse(&lines.join("\n")))
+                }
+                _ => None,
+            };
+            let ok = result.is_ok();
             let _ = this.update(cx, |this, cx| {
                 if let Some(tab) = this.existing_tab(key, &path) {
                     let changed = match (&tab.content.value, &result) {
                         (Some(old), Ok(new)) => old != new,
                         _ => true,
                     };
-                    let selection = tab.file_selection.clone();
+                    let selections = [tab.file_selection.clone(), tab.preview_selection.clone()];
                     if tab.content.finish(generation, result) && changed {
-                        selection.update(cx, |m, _| m.selection = None);
+                        for selection in selections {
+                            selection.update(cx, |m, _| m.selection = None);
+                        }
+                        if ok {
+                            tab.preview = doc.map(Preview::new);
+                        }
                     }
                 }
                 cx.notify();
@@ -362,18 +400,27 @@ impl FilesPanel {
         if !self.session(key, cx).tabs.contains_key(path) {
             let file_selection = cx.new(|_| SelectionModel::default());
             let diff_selection = cx.new(|_| SelectionModel::default());
+            let preview_selection = cx.new(|_| SelectionModel::default());
             let observe = [
                 cx.observe(&file_selection, |_, _, cx| cx.notify()),
                 cx.observe(&diff_selection, |_, _, cx| cx.notify()),
+                cx.observe(&preview_selection, |_, _, cx| cx.notify()),
             ];
             self.session(key, cx).tabs.insert(
                 path.to_owned(),
                 FileTab {
-                    mode: FileMode::File,
+                    mode: if markdown_doc::is_markdown_path(path) {
+                        FileMode::Preview
+                    } else {
+                        FileMode::File
+                    },
                     content: Loadable::default(),
                     diff: Loadable::default(),
                     file_selection,
                     diff_selection,
+                    preview_selection,
+                    preview: None,
+                    pending_anchor: None,
                     scroll: UniformListScrollHandle::new(),
                     _observe: observe,
                 },
@@ -390,6 +437,11 @@ impl FilesPanel {
         mode: FileMode,
         cx: &mut Context<Self>,
     ) {
+        // A markdown file opens as a preview. The "Source" toggle shows the text.
+        let mode = match mode {
+            FileMode::File if markdown_doc::is_markdown_path(path) => FileMode::Preview,
+            m => m,
+        };
         if let Some(tab) = self.tab(key, path, cx) {
             tab.mode = mode;
         }

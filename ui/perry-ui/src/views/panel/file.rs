@@ -4,6 +4,9 @@
 //!
 //! - A changed file has a "Diff" and a "File" toggle. A file that is not in the changes list
 //!   shows the file only.
+//! - A markdown file (`.md`, `.markdown`, `.mdx`) has a "Preview" and a "Source" toggle, and
+//!   the "Diff" toggle when it is changed. Preview is the default (WI-077). The preview draws
+//!   the parsed document (`model::markdown_doc`, `widgets::markdown`) in a variable height list.
 //! - A file over 1 MiB shows "File too large". A binary file shows "Binary file".
 //! - Each line is one row of a `uniform_list` and one block of the selection, so a long file
 //!   draws only the lines in view. The selection can cross rows. It does not scroll the list
@@ -12,15 +15,19 @@
 use super::files::{FilesPanel, ParsedDiff};
 use crate::model::file_diff::{LineKind, copy_lines};
 use crate::model::files::{FileBody, FileMode, format_size, split_path};
+use crate::model::markdown_doc::{self, LinkTarget};
+use crate::model::selection::copy_text;
 use crate::theme::{CODE_FONT, size, theme};
+use crate::widgets::markdown as md;
 use crate::widgets::{SelectableText, SelectionModel, icon};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, IntoElement, KeyDownEvent,
-    ListHorizontalSizingBehavior, MouseButton, Rgba, SharedString, div, prelude::*, px,
-    uniform_list,
+    ListHorizontalSizingBehavior, ListOffset, MouseButton, Rgba, SharedString, div, list,
+    prelude::*, px, uniform_list,
 };
 use perry_client_core::SessionKey;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// The height of one text row.
 const LINE_HEIGHT: f32 = 20.;
@@ -45,11 +52,29 @@ impl FilesPanel {
             .value
             .as_ref()
             .map(|items| items.iter().any(|c| c.path == path));
+        let markdown = markdown_doc::is_markdown_path(path);
         let mode = s.tabs.get(path).map_or(FileMode::File, |t| t.mode);
-        match changed {
-            Some(false) => FileMode::File,
+        // The default view of a file with no diff: the preview of markdown, else the text.
+        let plain = if markdown {
+            FileMode::Preview
+        } else {
+            FileMode::File
+        };
+        match (changed, mode) {
+            (Some(false), FileMode::Diff) => plain,
+            (_, FileMode::Preview) if !markdown => FileMode::File,
             _ => mode,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn effective_mode_for_test(
+        &mut self,
+        key: SessionKey,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) -> FileMode {
+        self.effective_mode(key, path, cx)
     }
 
     /// The error of a reload that failed while the tab still shows the older data.
@@ -63,7 +88,9 @@ impl FilesPanel {
         let tab = self.tab(key, path, cx)?;
         match mode {
             FileMode::Diff => tab.diff.value.as_ref().and(tab.diff.error.clone()),
-            FileMode::File => tab.content.value.as_ref().and(tab.content.error.clone()),
+            FileMode::File | FileMode::Preview => {
+                tab.content.value.as_ref().and(tab.content.error.clone())
+            }
         }
     }
 
@@ -105,15 +132,24 @@ impl FilesPanel {
         let tab = self.tab(key, path, cx)?;
         let texts: &[String] = match mode {
             FileMode::Diff => &tab.diff.value.as_ref()?.texts,
-            FileMode::File => match tab.content.value.as_ref()? {
+            FileMode::File | FileMode::Preview => match tab.content.value.as_ref()? {
                 FileBody::Text(lines) => lines,
                 _ => return None,
             },
         };
+        if mode == FileMode::Preview
+            && let Some(preview) = &tab.preview
+            && let Some(s) = tab.preview_selection.read(cx).selection
+            && !s.is_empty()
+        {
+            return Some(copy_text(&s, &preview.doc.texts));
+        }
         let selection = match mode {
             FileMode::Diff => tab.diff_selection.read(cx).selection,
-            FileMode::File => tab.file_selection.read(cx).selection,
+            FileMode::File | FileMode::Preview => tab.file_selection.read(cx).selection,
         };
+        // The preview copies the source text when nothing is selected in it.
+        let selection = selection.filter(|_| mode != FileMode::Preview);
         match selection {
             Some(s) if !s.is_empty() => Some(copy_lines(&s, texts)),
             _ => Some(texts.join("\n")),
@@ -143,7 +179,9 @@ impl FilesPanel {
         };
         match mode {
             FileMode::Diff if tab.diff.is_idle() => self.load_diff(key, path, cx),
-            FileMode::File if tab.content.is_idle() => self.load_content(key, path, cx),
+            FileMode::File | FileMode::Preview if tab.content.is_idle() => {
+                self.load_content(key, path, cx)
+            }
             _ => {}
         }
     }
@@ -162,6 +200,7 @@ impl FilesPanel {
         let t = theme(cx).clone();
         let (dir, name) = split_path(path);
 
+        let markdown = markdown_doc::is_markdown_path(path);
         let segment = |id: &'static str, label: &'static str, target: FileMode| {
             let path = path.to_owned();
             div()
@@ -232,7 +271,14 @@ impl FilesPanel {
                             .child(dir.to_owned()),
                     ),
             )
-            .when(changed, |d| {
+            .when(markdown, |d| {
+                d.child(segment("file-mode-preview", "Preview", FileMode::Preview))
+                    .child(segment("file-mode-file", "Source", FileMode::File))
+                    .when(changed, |d| {
+                        d.child(segment("file-mode-diff", "Diff", FileMode::Diff))
+                    })
+            })
+            .when(changed && !markdown, |d| {
                 d.child(segment("file-mode-diff", "Diff", FileMode::Diff))
                     .child(segment("file-mode-file", "File", FileMode::File))
             })
@@ -247,6 +293,7 @@ impl FilesPanel {
         let body = match mode {
             FileMode::Diff => self.render_diff_body(key, path, cx),
             FileMode::File => self.render_text_body(key, path, cx),
+            FileMode::Preview => self.render_preview_body(key, path, cx),
         };
         let key_path = path.to_owned();
         let stale = self.stale_error(key, path, mode, cx).map(|e| {
@@ -347,6 +394,115 @@ impl FilesPanel {
                 )
             }
         }
+    }
+
+    /// What a click on a link of the preview does. The path is the markdown file.
+    pub(crate) fn follow_link(
+        &mut self,
+        key: SessionKey,
+        path: &str,
+        href: &str,
+        cx: &mut Context<Self>,
+    ) {
+        match markdown_doc::resolve_link(path, href) {
+            LinkTarget::External(url) => {
+                crate::host::open_url(cx, &url);
+            }
+            LinkTarget::Anchor(slug) => self.scroll_to_anchor(key, path, &slug, cx),
+            LinkTarget::File {
+                path: target,
+                anchor,
+            } => {
+                if target == path {
+                    if let Some(slug) = anchor {
+                        self.scroll_to_anchor(key, path, &slug, cx);
+                    }
+                    return;
+                }
+                if let Some(slug) = anchor
+                    && markdown_doc::is_markdown_path(&target)
+                    && let Some(tab) = self.tab(key, &target, cx)
+                {
+                    tab.pending_anchor = Some(slug);
+                }
+                self.open_file(key, &target, FileMode::File, cx);
+            }
+            LinkTarget::Invalid => {}
+        }
+    }
+
+    /// Scroll the preview to the heading with this slug. A slug that is not in the document
+    /// changes nothing.
+    pub(crate) fn scroll_to_anchor(
+        &mut self,
+        key: SessionKey,
+        path: &str,
+        slug: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tab(key, path, cx) else {
+            return;
+        };
+        let Some(preview) = &tab.preview else {
+            return;
+        };
+        if let Some(item_ix) = preview.doc.anchor(slug) {
+            preview.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
+    }
+
+    fn render_preview_body(
+        &mut self,
+        key: SessionKey,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(tab) = self.tab(key, path, cx) else {
+            return div().into_any_element();
+        };
+        let selection = tab.preview_selection.clone();
+        let Some(preview) = &tab.preview else {
+            // No preview: the text is not there yet, or it is binary or too large. A pending
+            // anchor stays until the preview is there.
+            return self.render_text_body(key, path, cx);
+        };
+        let (doc, state) = (preview.doc.clone(), preview.list.clone());
+        let pending = tab.pending_anchor.take();
+        if doc.blocks.is_empty() {
+            return Self::state_text("The file is empty.", None, false, cx);
+        }
+        if let Some(slug) = pending {
+            self.scroll_to_anchor(key, path, &slug, cx);
+        }
+        let this = cx.entity().downgrade();
+        let md_path = path.to_owned();
+        let ctx = md::Ctx {
+            selection,
+            on_link: Rc::new(move |href, _, cx| {
+                let _ = this.update(cx, |this, cx| this.follow_link(key, &md_path, href, cx));
+            }),
+        };
+        let rows = doc.clone();
+        list(state, move |ix, _, cx| {
+            let Some(b) = rows.blocks.get(ix) else {
+                return div().into_any_element();
+            };
+            div()
+                .w_full()
+                .max_w(px(820.))
+                .mx_auto()
+                .px_4()
+                .pt(px(if ix == 0 { 8. } else { 0. }))
+                .pb_3()
+                .child(md::block(b, &format!("md-{ix}"), &ctx, cx))
+                .into_any_element()
+        })
+        .size_full()
+        .into_any_element()
     }
 
     fn render_diff_body(

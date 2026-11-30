@@ -613,6 +613,7 @@ async fn commands_reach_the_server() {
                 title: Some("new".into()),
                 model: None,
                 prompt: None,
+                links: vec![],
                 thinking: None,
                 client_request_id: None,
                 attachments: vec![],
@@ -1176,44 +1177,45 @@ async fn children_of_both_kinds_stay_out_of_the_lists_and_load_by_kind() {
 }
 
 #[tokio::test]
-async fn merge_back_and_cancel_update_the_parent_with_its_pending_merge() {
-    let mut parent_json = session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z");
-    parent_json["rev"] = json!(3);
-    let fake = fake_with_sessions(vec![parent_json]).await;
+async fn pending_links_are_client_state_and_go_with_the_next_normal_prompt() {
+    let fake = fake_with_sessions(vec![
+        session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z"),
+        session_json(11, 1, 2, "idle", "2026-03-01T00:00:00Z"),
+    ])
+    .await;
     let (store, _, _) = new_store();
     let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
-    wait_until("list", || !store.server_sessions(server).is_empty()).await;
-    wait_connected(&store, server).await;
+    wait_until("list", || store.server_sessions(server).len() == 2).await;
     let parent = SessionKey::new(server, sid(10));
-    let side = store
-        .create_side_chat(
-            parent,
-            perry_protocol::rest::CreateSideChatRequest {
-                prompt: None,
-                client_request_id: None,
-            },
-        )
-        .await
-        .unwrap()
-        .session;
+    // The links are client state: adding one sends nothing. No duplicates, no self link.
+    assert!(store.add_pending_link(parent, sid(11)));
+    assert!(!store.add_pending_link(parent, sid(11)));
+    assert!(!store.add_pending_link(parent, sid(10)));
+    assert!(store.add_pending_link(parent, sid(12)));
+    assert_eq!(store.pending_links(parent), vec![sid(11), sid(12)]);
+    assert!(store.remove_pending_link(parent, sid(12)));
+    assert!(!store.remove_pending_link(parent, sid(12)));
+    assert!(fake.prompts().is_empty());
 
-    let merged = store
-        .merge_back(SessionKey::new(server, side.id))
+    // A steer carries no link and keeps the list.
+    store
+        .send_prompt_with_pending_links(parent, "s", PromptBehavior::Steer, vec![])
         .await
         .unwrap();
-    assert_eq!(merged.id, sid(10));
-    let pending = merged.pending_merge.expect("a pending merge");
-    assert_eq!(pending.side_chat_id, side.id);
-    assert_eq!(pending.title.as_deref(), Some("Side chat 1"));
-    let in_store = &store.server_sessions(server)[0];
-    assert_eq!(in_store.pending_merge, Some(pending));
-    assert_eq!(in_store.rev, 4);
-
-    let cancelled = store.cancel_pending_merge(parent).await.unwrap();
-    assert!(cancelled.pending_merge.is_none());
-    assert!(store.server_sessions(server)[0].pending_merge.is_none());
-    // A second cancel is an API error (404).
-    assert!(store.cancel_pending_merge(parent).await.is_err());
+    assert!(fake.prompts()[0].1.links.is_empty());
+    assert_eq!(store.pending_links(parent), vec![sid(11)]);
+    // A normal prompt carries the links and clears them.
+    store
+        .send_prompt_with_pending_links(parent, "go", PromptBehavior::Prompt, vec![])
+        .await
+        .unwrap();
+    assert_eq!(fake.prompts()[1].1.links, vec![sid(11)]);
+    assert!(store.pending_links(parent).is_empty());
+    // A link that the user adds while the request runs stays: only the sent ones go.
+    store.add_pending_link(parent, sid(11));
+    store.add_pending_link(parent, sid(13));
+    store.clear_sent_links(parent, &[sid(11)]);
+    assert_eq!(store.pending_links(parent), vec![sid(13)]);
     store.shutdown();
 }
 

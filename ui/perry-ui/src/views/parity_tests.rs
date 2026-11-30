@@ -39,7 +39,6 @@ struct Setup {
     rig: Rig,
     pane: Entity<SessionPane>,
     host: Rc<SaveHost>,
-    key: SessionKey,
 }
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
@@ -80,16 +79,7 @@ fn start(cx: &mut TestAppContext, width: f32) -> (Setup, Entity<PerryApp>, &mut 
         .read_with(cx, |app, _| app.pane().cloned())
         .expect("the pane");
     pane.update_in(cx, |p, window, cx| p.test_focus_input(window, cx));
-    (
-        Setup {
-            rig,
-            pane,
-            host,
-            key,
-        },
-        app,
-        cx,
-    )
+    (Setup { rig, pane, host }, app, cx)
 }
 
 fn set_text(s: &Setup, cx: &mut VisualTestContext, text: &str) {
@@ -346,66 +336,56 @@ async fn set_editor_text_fills_the_prompt_box(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn the_meter_shows_after_a_turn_and_opens_a_popover(cx: &mut TestAppContext) {
+async fn the_stats_command_opens_a_popover_that_escape_closes(cx: &mut TestAppContext) {
     let (s, _app, cx) = start(cx, 1400.);
-    assert!(cx.debug_bounds("context-meter").is_none(), "no stats yet");
+    assert!(
+        cx.debug_bounds("context-meter").is_none(),
+        "no meter in the pane"
+    );
     send(&s, cx, "hello");
-    wait_for(cx, "the meter", |cx| {
-        cx.debug_bounds("context-meter").is_some()
+    wait_for(cx, "a reply", |cx| {
+        rows(&s, cx)
+            .iter()
+            .any(|r| matches!(r, Row::Assistant { live: false, .. }))
     });
-    click(cx, "context-meter");
-    assert!(s.pane.read_with(cx, |p, _| p.test_stats_open()));
+    send(&s, cx, "/stats");
+    wait_for(cx, "the popover", |cx| {
+        s.pane.read_with(cx, |p, _| p.test_stats_open())
+    });
     assert!(cx.debug_bounds("stats-popover").is_some());
     // Escape closes the popover.
     s.pane.update(cx, |p, cx| {
         assert!(p.dismiss_dialog(cx));
     });
     assert!(!s.pane.read_with(cx, |p, _| p.test_stats_open()));
-    // A click outside the popover closes it.
-    click(cx, "context-meter");
-    assert!(cx.debug_bounds("popover-backdrop").is_some());
-    let backdrop = cx.debug_bounds("popover-backdrop").unwrap();
-    cx.simulate_click(
-        gpui::point(
-            backdrop.left() + gpui::px(20.),
-            backdrop.bottom() - gpui::px(20.),
-        ),
-        Modifiers::none(),
+}
+
+#[gpui::test]
+async fn a_phone_width_has_no_strip_and_the_details_sheet_fills_the_width(cx: &mut TestAppContext) {
+    let (s, _app, cx) = start(cx, 390.);
+    send(&s, cx, "hello");
+    wait_for(cx, "a reply", |cx| {
+        rows(&s, cx)
+            .iter()
+            .any(|r| matches!(r, Row::Assistant { live: false, .. }))
+    });
+    // The bar under the title is gone.
+    assert!(cx.debug_bounds("session-menu").is_none());
+    assert!(cx.debug_bounds("archive").is_none());
+    assert!(cx.debug_bounds("worktree-status").is_none());
+    let button = cx.debug_bounds("details-button").unwrap();
+    assert!(
+        button.right() <= gpui::px(390.),
+        "the button is in the window"
     );
-    cx.run_until_parked();
-    assert!(!s.pane.read_with(cx, |p, _| p.test_stats_open()));
-    // A stats event without a percent keeps the meter and shows "unknown".
-    send(&s, cx, "nopercent");
-    wait_for(cx, "stats without a percent", |_| {
-        s.rig
-            .store
-            .session_view(s.key)
-            .and_then(|v| v.parity.stats)
-            .is_some_and(|st| st.context_percent.is_none())
-    });
-    wait_for(cx, "the meter", |cx| {
-        cx.debug_bounds("context-meter").is_some()
-    });
+    click(cx, "details-button");
+    let sheet = cx.debug_bounds("details-popover").expect("the sheet");
+    assert_eq!(sheet.left(), gpui::px(0.));
+    assert_eq!(sheet.right(), gpui::px(390.));
 }
 
 #[gpui::test]
-async fn a_retry_row_has_stop_retry(cx: &mut TestAppContext) {
-    let (s, _app, cx) = start(cx, 1400.);
-    send(&s, cx, "retrystay");
-    wait_for(cx, "the retry row", |cx| {
-        rows(&s, cx).iter().any(|r| {
-            matches!(r, Row::Retry { attempt: 1, max_attempts: 3, error } if error == "overloaded")
-        }) && cx.debug_bounds("stop-retry").is_some()
-    });
-    click(cx, "stop-retry");
-    wait_for(cx, "the end of the retry", |cx| {
-        !rows(&s, cx).iter().any(|r| matches!(r, Row::Retry { .. }))
-    });
-    assert!(has_call(&s, "POST retry/abort"));
-}
-
-#[gpui::test]
-async fn the_session_menu_exports_and_copies_the_last_answer(cx: &mut TestAppContext) {
+async fn the_details_popover_exports_and_has_no_copy_last_answer(cx: &mut TestAppContext) {
     let (s, _app, cx) = start(cx, 1400.);
     send(&s, cx, "hello");
     wait_for(cx, "a reply", |cx| {
@@ -413,16 +393,9 @@ async fn the_session_menu_exports_and_copies_the_last_answer(cx: &mut TestAppCon
             .iter()
             .any(|r| matches!(r, Row::Assistant { live: false, .. }))
     });
-    click(cx, "session-menu");
-    click(cx, "copy-last-answer");
-    let copied = cx
-        .read_from_clipboard()
-        .and_then(|c| c.text())
-        .unwrap_or_default();
-    assert!(copied.contains("Here is a short plan."), "copied: {copied}");
-
-    click(cx, "session-menu");
-    click(cx, "export-html");
+    click(cx, "details-button");
+    assert!(cx.debug_bounds("copy-last-answer").is_none());
+    click(cx, "details-export");
     wait_for(cx, "the saved file", |_| !s.host.saved.borrow().is_empty());
     assert!(has_call(&s, "POST export") && has_call(&s, "GET export.html"));
     let (name, size) = s.host.saved.borrow()[0].clone();
@@ -430,37 +403,15 @@ async fn the_session_menu_exports_and_copies_the_last_answer(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-async fn a_phone_width_keeps_the_strip_in_one_line(cx: &mut TestAppContext) {
-    let (s, _app, cx) = start(cx, 390.);
-    send(&s, cx, "hello");
-    wait_for(cx, "the meter", |cx| {
-        cx.debug_bounds("context-meter").is_some()
-    });
-    let meter = cx.debug_bounds("context-meter").unwrap();
-    let menu = cx.debug_bounds("session-menu").unwrap();
-    assert!(
-        menu.right() <= gpui::px(390.),
-        "the menu button is in the window"
-    );
-    assert!(
-        meter.right() <= menu.left(),
-        "the meter is before the menu button"
-    );
-    // Rename and Archive moved into the menu.
-    assert!(cx.debug_bounds("archive").is_none());
-    click(cx, "session-menu");
-    assert!(cx.debug_bounds("menu-archive").is_some());
-    assert!(cx.debug_bounds("session-menu-popover").is_some());
-}
-
-#[gpui::test]
 async fn the_stats_popover_stays_open_after_the_stats_answer(cx: &mut TestAppContext) {
     let (s, app, cx) = start(cx, 1400.);
     send(&s, cx, "hello");
-    wait_for(cx, "the meter", |cx| {
-        cx.debug_bounds("context-meter").is_some()
+    wait_for(cx, "a reply", |cx| {
+        rows(&s, cx)
+            .iter()
+            .any(|r| matches!(r, Row::Assistant { live: false, .. }))
     });
-    click(cx, "context-meter");
+    send(&s, cx, "/stats");
     wait_for(cx, "the stats call", |_| has_call(&s, "GET stats"));
     // Let the answer of the stats call reach the view and the pane.
     for _ in 0..20 {
@@ -474,24 +425,6 @@ async fn the_stats_popover_stays_open_after_the_stats_answer(cx: &mut TestAppCon
     assert_eq!(now, Some(s.pane.entity_id()));
     assert!(s.pane.read_with(cx, |p, _| p.test_stats_open()));
     assert!(cx.debug_bounds("stats-popover").is_some());
-}
-
-#[gpui::test]
-async fn a_slow_press_on_the_meter_opens_the_popover(cx: &mut TestAppContext) {
-    let (s, _app, cx) = start(cx, 1400.);
-    send(&s, cx, "hello");
-    wait_for(cx, "the meter", |cx| {
-        cx.debug_bounds("context-meter").is_some()
-    });
-    let at = cx.debug_bounds("context-meter").unwrap().center();
-    // A browser sends a move, a press, some frames, and a release.
-    cx.simulate_mouse_move(at, None, Modifiers::none());
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
-    assert!(s.pane.read_with(cx, |p, _| p.test_stats_open()));
 }
 
 #[gpui::test]

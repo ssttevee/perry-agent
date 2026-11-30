@@ -118,7 +118,7 @@ fn test_session() -> Session {
         child_count: 2,
         fork_entry_id: None,
         forked_from: None,
-        pending_merge: None,
+        links: vec![],
     }
 }
 
@@ -851,6 +851,7 @@ fn rest_requests() {
             title: None,
             model: None,
             prompt: Some("Fix it".into()),
+            links: vec![],
             thinking: Some("high".into()),
             client_request_id: Some("018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8a".into()),
             attachments: vec![],
@@ -879,6 +880,7 @@ fn rest_requests() {
             text: "go".into(),
             behavior: PromptBehavior::Steer,
             images: vec![],
+            links: vec![],
             attachments: vec![],
         },
         json!({"text": "go", "behavior": "steer"}),
@@ -891,6 +893,7 @@ fn rest_requests() {
                 mime_type: "image/png".into(),
                 data: "AAAA".into(),
             }],
+            links: vec![],
             attachments: vec![],
         },
         json!({"text": "see", "behavior": "prompt", "images": [{"mime_type": "image/png", "data": "AAAA"}]}),
@@ -900,6 +903,7 @@ fn rest_requests() {
             text: "read".into(),
             behavior: PromptBehavior::Prompt,
             images: vec![],
+            links: vec![],
             attachments: vec!["a1".into()],
         },
         json!({"text": "read", "behavior": "prompt", "attachments": ["a1"]}),
@@ -1656,41 +1660,80 @@ fn chat_dir_messages() {
     );
 }
 
-/// Merge back (WI-066): `pending_merge` is sent when set and not sent when missing. The context
-/// of a prompt has a fixed key and fixed field names.
+/// Thread links (WI-072): `links` on the session, the prompt and the create request are not sent
+/// when empty. The links of a prompt have a fixed key and fixed field names. The old
+/// `pending_merge` field of a server of an older version is ignored.
 #[test]
-fn merge_back_wire_shapes() {
-    let mut with_merge = test_session_json();
-    with_merge["pending_merge"] = json!({"side_chat_id": SESSION, "title": "Side chat 1", "created_at": "2026-11-29T10:00:00Z"});
-    let parsed: Session = serde_json::from_value(with_merge.clone()).unwrap();
-    let pending = parsed.pending_merge.clone().unwrap();
-    assert_eq!(pending.side_chat_id.to_string(), SESSION);
-    assert_eq!(pending.title.as_deref(), Some("Side chat 1"));
-    assert_eq!(serde_json::to_value(&parsed).unwrap(), with_merge);
+fn thread_links_wire_shapes() {
+    let mut with_links = test_session_json();
+    with_links["links"] = json!([
+        {"id": SESSION, "title": "Thread A", "kind": "side_chat", "archived": true},
+        {"id": SESSION, "kind": "manual"}
+    ]);
+    let parsed: Session = serde_json::from_value(with_links).unwrap();
+    assert_eq!(parsed.links.len(), 2);
+    assert_eq!(parsed.links[0].title.as_deref(), Some("Thread A"));
+    assert_eq!(parsed.links[0].kind, SessionTrigger::SideChat);
+    assert!(parsed.links[0].archived);
+    assert!(!parsed.links[1].archived, "archived defaults to false");
+    assert_eq!(parsed.links[1].title, None);
     let none: Session = serde_json::from_value(test_session_json()).unwrap();
-    assert!(none.pending_merge.is_none());
-    assert!(
-        serde_json::to_value(&none)
-            .unwrap()
-            .get("pending_merge")
-            .is_none()
-    );
-    // A title can be missing.
-    let no_title: PendingMerge = serde_json::from_value(
-        json!({"side_chat_id": SESSION, "created_at": "2026-11-29T10:00:00Z"}),
-    )
-    .unwrap();
-    assert_eq!(no_title.title, None);
+    assert!(none.links.is_empty());
+    assert!(serde_json::to_value(&none).unwrap().get("links").is_none());
+    let mut old = test_session_json();
+    old["pending_merge"] = json!({"side_chat_id": SESSION, "created_at": "2026-11-29T10:00:00Z"});
+    assert!(serde_json::from_value::<Session>(old).is_ok());
 
-    assert_eq!(MERGE_BACK_COMMAND_KEY, "perry_merge_back");
-    assert_eq!(MERGE_BACK_CUSTOM_TYPE, "perry-merge-back");
     check(
-        MergeBackContext {
-            merge_id: "m1".into(),
-            side_chat_id: SESSION.parse().unwrap(),
-            text: "text".into(),
+        PromptRequest {
+            text: "see".into(),
+            behavior: PromptBehavior::Prompt,
+            images: vec![],
+            links: vec![SESSION.parse().unwrap()],
+            attachments: vec![],
         },
-        json!({"merge_id": "m1", "side_chat_id": SESSION, "text": "text"}),
+        json!({"text": "see", "behavior": "prompt", "links": [SESSION]}),
+    );
+
+    assert_eq!(THREAD_LINKS_COMMAND_KEY, "perry_thread_links");
+    assert_eq!(THREAD_LINKS_CUSTOM_TYPE, "perry-thread-links");
+    check(
+        ThreadLinksContext {
+            delivery_id: "d1".into(),
+            links: vec![ThreadInfo {
+                id: SESSION.parse().unwrap(),
+                title: Some("T".into()),
+                kind: "main".into(),
+                status: "idle".into(),
+                archived: false,
+                relation: String::new(),
+                session_file: None,
+            }],
+        },
+        json!({"delivery_id": "d1", "links": [
+            {"id": SESSION, "title": "T", "kind": "main", "status": "idle", "archived": false}]}),
+    );
+    check(
+        RunnerRequest::ReadableThreads {
+            session_id: SESSION.parse().unwrap(),
+        },
+        json!({"type": "readable_threads", "session_id": SESSION}),
+    );
+    check(
+        RunnerResponse::ReadableThreads {
+            threads: vec![ThreadInfo {
+                id: SESSION.parse().unwrap(),
+                title: None,
+                kind: "side_chat".into(),
+                status: "stopped".into(),
+                archived: true,
+                relation: "linked".into(),
+                session_file: Some("/ws/sessions/a.jsonl".into()),
+            }],
+        },
+        json!({"type": "readable_threads", "threads": [{"id": SESSION, "kind": "side_chat",
+            "status": "stopped", "archived": true, "relation": "linked",
+            "session_file": "/ws/sessions/a.jsonl"}]}),
     );
 }
 
