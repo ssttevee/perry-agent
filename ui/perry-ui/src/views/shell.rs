@@ -106,7 +106,8 @@ pub struct PerryApp {
     pub(super) signing_in: HashSet<ServerId>,
     /// A fork call runs (WI-064). Only one runs at a time.
     pub(super) fork_pending: bool,
-    /// The sidebar panel is open. It matters only in the narrow layout.
+    /// The thread list is the view that shows (a full-screen view in the narrow layout, as the
+    /// right panel is). It is `true` after a load. The wide layout ignores it.
     pub(super) sidebar_open: bool,
     /// The thread details popover (WI-073).
     pub(crate) details: crate::views::session::details::DetailsUi,
@@ -193,12 +194,93 @@ impl PerryApp {
             fork_pending: false,
             context_menu: None,
             more_menu_open: false,
-            sidebar_open: false,
+            sidebar_open: true,
             details: Default::default(),
             _subscriptions: subscriptions,
         };
         app.sync_sidebar(cx);
+        app.listen_for_nav_pops(window, cx);
         app
+    }
+
+    /// Follow the back steps of the host (the browser history on the web, WI-085).
+    fn listen_for_nav_pops(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use futures::StreamExt as _;
+        let Some(mut pops) = crate::host::nav_pops(cx) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(depth) = pops.next().await {
+                if this
+                    .update_in(cx, |this, window, cx| this.on_nav_pop(depth, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// How deep the narrow layout is: `0` the thread list, `1` a thread, a draft or Settings
+    /// that the list opened, `2` the right panel or Settings that a thread opened. The wide
+    /// layout is always `0`.
+    pub(crate) fn nav_depth(&self) -> usize {
+        if !is_narrow(self.viewport_width) || (self.sidebar_open && self.settings.is_none()) {
+            return 0;
+        }
+        if self.settings.is_some() {
+            return if self.back.is_some() { 2 } else { 1 };
+        }
+        if self.panel_sheet_visible() { 2 } else { 1 }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn panel_sheet_visible_for_test(&self) -> bool {
+        self.panel_sheet_visible()
+    }
+
+    /// The right panel shows as a full-screen sheet.
+    fn panel_sheet_visible(&self) -> bool {
+        self.panel().is_open()
+            && PanelLayout::for_window(self.viewport_width) == PanelLayout::FullScreen
+    }
+
+    /// Go one level up in the narrow layout. The top-left Back button and the back step of the
+    /// host use it. It closes an overlay first.
+    pub(crate) fn nav_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_overlay(window, cx) {
+            return;
+        }
+        if self.panel_sheet_visible() {
+            self.close_panel_sheet(cx);
+            return;
+        }
+        self.show_list(window, cx);
+    }
+
+    /// Show the thread list (the narrow layout).
+    pub(crate) fn show_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_open = true;
+        self.focus_root(window, cx);
+        cx.notify();
+    }
+
+    /// The host went back in its history to this depth. Go up until the app is as deep.
+    fn on_nav_pop(&mut self, depth: usize, window: &mut Window, cx: &mut Context<Self>) {
+        loop {
+            let before = self.nav_depth();
+            if before <= depth {
+                break;
+            }
+            self.nav_up(window, cx);
+            if self.nav_depth() >= before {
+                break;
+            }
+        }
+        // A step that did not finish (a confirm dialog) leaves the host one level up. The
+        // render sets the host to the real depth again.
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -430,11 +512,6 @@ impl PerryApp {
         {
             return true;
         }
-        if self.sidebar_open && self.settings.is_none() {
-            self.sidebar_open = false;
-            cx.notify();
-            return true;
-        }
         if self.settings.is_some() {
             self.close_settings(window, cx);
             return true;
@@ -470,6 +547,8 @@ impl PerryApp {
         } else {
             self.settings = None;
             self.back = None;
+            // Nothing opened the settings but the thread list.
+            self.sidebar_open = true;
             cx.notify();
         }
     }
@@ -520,6 +599,7 @@ impl PerryApp {
             self.pane = None;
             self.selected = None;
             self.clear_draft();
+            self.sidebar_open = true;
             cx.notify();
         }
     }
@@ -649,7 +729,12 @@ impl PerryApp {
             return;
         }
         if self.settings.is_none() {
-            self.back = self.main_view(cx);
+            // The thread list opened the settings when it shows: Back returns to the list.
+            self.back = if self.sidebar_open && is_narrow(self.viewport_width) {
+                None
+            } else {
+                self.main_view(cx)
+            };
         }
         // The sidebar follows the workspace of the settings, so that "Back" and the
         // sidebar switcher show the same workspace.
@@ -705,12 +790,6 @@ impl PerryApp {
     #[cfg(test)]
     pub(crate) fn test_sidebar_open(&self) -> bool {
         self.sidebar_open
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_open = !self.sidebar_open;
-        cx.notify();
     }
 
     /// Open a session in the main area. This call has no guard. Use `open_session` in a handler.
@@ -822,6 +901,7 @@ impl PerryApp {
                     self.pending_close = false;
                     self.settings = None;
                     self.back = None;
+                    self.sidebar_open = true;
                 }
             }
             DialogEvent::ServerAdded(id) => {
@@ -924,6 +1004,7 @@ impl PerryApp {
         if self.settings.is_none() && self.draft.is_none() {
             self.pane = None;
             self.selected = None;
+            self.sidebar_open = true;
             cx.notify();
         }
     }
@@ -1012,7 +1093,7 @@ impl PerryApp {
             if narrow {
                 left = left.child(
                     div()
-                        .id("sidebar-toggle")
+                        .id("nav-back")
                         .flex_none()
                         .size(px(TOP_BAR_BUTTON))
                         .flex()
@@ -1022,11 +1103,8 @@ impl PerryApp {
                         .cursor_pointer()
                         .text_color(t.secondary)
                         .hover(|d| d.bg(t.hover))
-                        .child(icon("panel-left", t.secondary))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.sidebar_open = !this.sidebar_open;
-                            cx.notify();
-                        })),
+                        .child(icon("arrow-left", t.secondary))
+                        .on_click(cx.listener(|this, _, window, cx| this.nav_up(window, cx))),
                 );
             }
             match view {
@@ -1103,7 +1181,7 @@ impl Render for PerryApp {
         self.viewport_width = window_width;
         let narrow = is_narrow(window_width);
         let in_settings = self.settings.is_some();
-        let sidebar_width = px(SIDEBAR_WIDTH).min(viewport);
+        let list_view = narrow && self.sidebar_open && !in_settings;
         let layout = PanelLayout::for_window(window_width);
         let notice = self.notice.as_ref().map(|n| match n {
             Notice::Info(s) => (s.clone(), t.muted),
@@ -1119,10 +1197,13 @@ impl Render for PerryApp {
             (None, None, None) => self.render_empty(cx),
         };
         let panel = self.render_panel(window_width, layout, window, cx);
+        // The thread list is a full-screen view of its own. The sheet of the panel waits.
+        let panel = panel.filter(|_| !list_view);
         let (docked, sheet) = match layout {
             PanelLayout::Docked => (panel, None),
             _ => (None, panel),
         };
+        crate::host::set_nav_depth(cx, self.nav_depth());
         let area = visible_area(window);
         let content = div()
             .absolute()
@@ -1258,26 +1339,17 @@ impl Render for PerryApp {
                         .child(panel),
                 )
             })
-            .when(narrow && self.sidebar_open && !in_settings, |d| {
+            .when(list_view, |d| {
                 d.child(
                     div()
-                        .id("sidebar-drawer")
+                        .id("thread-list-view")
                         .absolute()
                         .inset_0()
-                        // The drawer takes every mouse, touch and scroll event. Without this, a
-                        // drag on the scrim scrolls the transcript below it.
+                        // The list takes every mouse, touch and scroll event. Without this, a
+                        // drag on the list scrolls the transcript below it.
                         .occlude()
-                        .flex()
-                        .flex_row()
-                        .child(sidebar::render(self, sidebar_width, false, cx))
-                        .child(
-                            div()
-                                .id("sidebar-scrim")
-                                .flex_1()
-                                .h_full()
-                                .bg(t.scrim)
-                                .on_click(cx.listener(|this, _, _, cx| this.close_sidebar(cx))),
-                        ),
+                        .bg(t.bg)
+                        .child(sidebar::render(self, viewport, false, cx)),
                 )
             })
             // While the user drags the handle, a layer over the window gets the mouse events.

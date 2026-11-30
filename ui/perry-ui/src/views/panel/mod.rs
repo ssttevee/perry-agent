@@ -315,6 +315,7 @@ impl PerryApp {
         &self,
         key: SessionKey,
         touchish: bool,
+        full_screen: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx).clone();
@@ -446,6 +447,14 @@ impl PerryApp {
             .gap_2()
             .border_b_1()
             .border_color(t.border)
+            // A full-screen panel (a phone) has a Back button in the top left. It does the
+            // same as the back step of the host: it goes to the thread view (WI-085).
+            .when(full_screen, |d| {
+                d.child(
+                    icon_button("panel-back", "arrow-left")
+                        .on_click(cx.listener(|this, _, window, cx| this.nav_up(window, cx))),
+                )
+            })
             .child(row)
             .child(
                 icon_button("panel-add", "plus").on_click(cx.listener(|this, _, _, cx| {
@@ -688,6 +697,7 @@ impl PerryApp {
                     key,
                     window.last_input_was_touch()
                         || window_width < crate::views::shell::NARROW_WIDTH,
+                    layout == PanelLayout::FullScreen,
                     cx,
                 ))
                 .child(content)

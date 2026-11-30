@@ -394,3 +394,40 @@ async fn the_popover_shows_the_project_and_the_worktree(cx: &mut TestAppContext)
     assert!(cx.debug_bounds("details-section-actions").is_none());
     rig.store.shutdown();
 }
+
+#[gpui::test]
+async fn a_full_screen_panel_has_a_back_button_that_goes_to_the_thread(cx: &mut TestAppContext) {
+    // A wide window has no Back button in the panel.
+    let (rig, app, cx, key) = start(cx, 1400., |_| {});
+    app.update(cx, |app, cx| app.set_panel_open(true, cx));
+    cx.run_until_parked();
+    wait_for(cx, "the panel", |cx| {
+        cx.debug_bounds("panel-close").is_some()
+    });
+    assert!(cx.debug_bounds("panel-back").is_none());
+    rig.store.shutdown();
+
+    // A phone window shows the panel full screen. Back shows the thread again.
+    let (rig, app2, cx, key2) = start(cx, 390., |_| {});
+    let _ = (app, key);
+    app2.update(cx, |app, cx| app.set_panel_open(true, cx));
+    cx.run_until_parked();
+    wait_for(cx, "the panel", |cx| {
+        cx.debug_bounds("panel-back").is_some()
+    });
+    let back = cx.debug_bounds("panel-back").unwrap();
+    // The Back button is the first control, at the left of the tab bar.
+    let bar = cx.debug_bounds("panel-tab-bar").unwrap();
+    assert!(back.left() - bar.left() <= gpui::px(8.) + gpui::px(0.5));
+    assert_eq!(
+        back.size.width,
+        cx.debug_bounds("panel-add").unwrap().size.width
+    );
+    click(cx, "panel-back");
+    assert!(cx.debug_bounds("right-panel").is_none());
+    app2.read_with(cx, |app, cx| {
+        assert_eq!(app.pane().map(|p| p.read(cx).key()), Some(key2));
+        assert!(!app.panel_sheet_visible_for_test());
+    });
+    rig.store.shutdown();
+}

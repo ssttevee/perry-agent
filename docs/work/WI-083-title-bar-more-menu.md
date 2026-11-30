@@ -36,6 +36,8 @@ What I did:
 
 Review (codex child), two findings, both fixed: (1) `more_menu_open` was reset by `open_context_menu`, so a session change did not close the menu and the old menu could archive the new session: the flag is set after the call, and a test covers it. (2) An instance admin saw only Export on the first open, because the admin lookup is async: the menu is rebuilt when the lookup ends.
 
+Added after the WI-085 merge (orchestrator request): in the full-screen panel (a phone window) the tab bar has a Back button (`panel-back`, left arrow) in the top left. It calls `nav_up`, the path of the top-left Back button and of the browser back step: the sheet closes and the thread view shows. A wide window has no such button. Test: `a_full_screen_panel_has_a_back_button_that_goes_to_the_thread`. Merged `main` (one conflict in `PerryApp::new`: kept both `more_menu_open` and the new `sidebar_open: true`).
+
 Not done: icons in the menu items (no matching icon files; the tab menu has none); a danger color for Delete (the menu widget has no style for it); the menu opens at the click position, not under the button.
 
 How I checked: `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` in `ui/perry-ui`, then `scripts/check-all.sh`. No Chrome check (the orchestrator does it).
