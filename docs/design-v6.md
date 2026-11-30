@@ -253,3 +253,33 @@ On touch screens, a press on a row (sidebar sessions and folders, menu items, li
 
 Owners in wave 27: WI-095 owns `ui/perry-ui/src/views/settings/` and the executor parts of `crates/perry-server`. WI-096 owns `ui/perry-ui/src/views/panel/` (but not `panel/terminal/` input and size code) and `ui/perry-ui/src/model/panel.rs`. WI-098 owns the terminal view (`ui/perry-ui/src/views/panel/terminal.rs`, `panel/terminal/`) and the web host. WI-099 owns the sidebar and menu row styles. When an item must change a file that another item owns, it makes the smallest change and writes it in its log.
 
+
+## 12. Round 5: shared terminal size (2026-11-30)
+
+The user tested round 4 on the Pixel, and all phone checks pass. Then the user opened the same terminal on the desktop. The desktop showed broken lines, for example `lsot@295033ad90e8:...#` (the typed `ls` on top of `root`).
+
+### 12.1 Cause
+
+- The runner keeps the raw output bytes of a terminal and sends them as the replay. Bash wrote these bytes for the phone width (47 columns). At that width the prompt fills the line, so bash sends `space CR` for the forced wrap.
+- The desktop fed the replay into a grid at its own width (more than 100 columns). There `space CR` goes back to the start of the same line, so `ls` writes on top of `ro`.
+- After that the desktop sent its own size. The last size wins (design-v2 section 8.3), so the phone then got output for the desktop width. Two clients with different sizes always break one of them.
+
+The output stream is correct only at the size of the PTY when the shell wrote it. So all clients must show the terminal at the size of the PTY, and a replay must apply the size changes at the same points as the live stream.
+
+### 12.2 Behavior (WI-100)
+
+- **One size for each terminal:** the PTY size is the smallest columns and the smallest rows of all clients that show the terminal now. A client shows a terminal when it has the `Edit` right, it is subscribed, the terminal tab is the active tab, the panel is open, and the page is visible. This is like the tmux `smallest` window size. The person with the phone and the helper on the desktop then both see all of the screen.
+- A client that hides the tab, closes the panel, hides the page, unsubscribes or disconnects stops counting. The server then calculates the size again and resizes the PTY. When no client counts, the PTY keeps its last size.
+- A client with only the `View` right does not count. It shows the grid at the PTY size.
+- **The grid follows the PTY:** the client model (libghostty) always has the PTY size, not the size of the view. When the view is larger, the grid shows at the top left and the free area stays empty, with a thin line at the edge of the grid. When the view is smaller (a viewer, or for a short time), the client clips the grid and keeps the cursor row visible.
+- **Sizes in the stream:** the runner and the executor record each PTY resize at its output offset. The replay starts with the size at the start of the replay, and it has the resizes inside the replay with their offsets. A live resize goes to the watchers in the same ordered stream as the output. The client resets its model, sets the start size, feeds the bytes, and applies each resize at its offset. Then the client shows the same screen as a client that watched from the start.
+- **Old executors:** an executor that sends no sizes still works. The server uses the size that it knows, as today.
+- The start size of a new terminal (WI-098) does not change: the first client is the only client.
+
+### 12.3 Work items
+
+| Item | Title | Wave | Depends on |
+|---|---|---|---|
+| WI-100 | Shared terminal size and sizes in the replay | 29 | — |
+
+WI-100 changes `crates/perry-protocol` (terminal messages), `crates/perry-runner` (terminals), `crates/perry-executor` (terminals), `crates/perry-server` (terminal relay and the size policy) and the terminal view in `ui/`. No other item runs in wave 29.
