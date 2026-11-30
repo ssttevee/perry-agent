@@ -310,7 +310,9 @@ pub(super) fn after_render(app: &PerryApp, active: Option<&str>, cx: &mut Contex
         forget_keyboards(app, cx);
     }
     if app.panel_ui.terminals.visible == key
-        && key.is_none_or(|k| !app.panel_ui.terminals.needs_size(k, cx))
+        && key.is_none_or(|k| {
+            !app.panel_ui.terminals.needs_size(k, cx) && !app.fit_without_right(k, cx)
+        })
     {
         return;
     }
@@ -347,6 +349,15 @@ fn chunked(data: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 impl PerryApp {
+    /// The view has a counted fit size, but the user lost the `Edit` right.
+    fn fit_without_right(&self, key: TerminalKey, cx: &App) -> bool {
+        self.panel_ui
+            .terminals
+            .entries
+            .get(&key)
+            .is_some_and(|e| e.sent.is_some() && !self.can_edit_terminal(e.session, cx))
+    }
+
     /// The user has the `Edit` right in the workspace of the session.
     pub(crate) fn can_edit_terminal(&self, session: SessionKey, cx: &App) -> bool {
         let model = self.model.read(cx);
@@ -1053,8 +1064,18 @@ impl PerryApp {
             .visible
             .filter(|_| !self.panel_ui.terminals.hidden_page);
         let store = self.store(cx);
+        let editable: HashSet<TerminalKey> = self
+            .panel_ui
+            .terminals
+            .entries
+            .iter()
+            .filter(|(_, e)| self.can_edit_terminal(e.session, cx))
+            .map(|(k, _)| *k)
+            .collect();
         for (key, entry) in self.panel_ui.terminals.entries.iter_mut() {
-            if Some(*key) != showing && entry.sent.take().is_some() {
+            // A client that lost the `Edit` right does not count at the server. Forget the
+            // size, so that it is sent again when the right returns.
+            if (Some(*key) != showing || !editable.contains(key)) && entry.sent.take().is_some() {
                 let _ = store.terminal_hidden(*key);
             }
         }

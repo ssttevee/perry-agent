@@ -549,11 +549,15 @@ impl Registry {
         };
         if reported {
             entry.sizes_reported = true;
-            let last = resizes.last().map(|r| TerminalSize {
-                cols: r.cols,
-                rows: r.rows,
-            });
-            entry.size = last.or(start_size);
+            // A live resize can come after the snapshot and before this call. It has
+            // set the size already, so the replay only gives a size that the server lacks.
+            if entry.size.is_none() {
+                let last = resizes.last().map(|r| TerminalSize {
+                    cols: r.cols,
+                    rows: r.rows,
+                });
+                entry.size = last.or(start_size);
+            }
         }
         let sent = hub.send_terminal(
             conn,
