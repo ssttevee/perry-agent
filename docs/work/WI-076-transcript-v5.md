@@ -62,7 +62,16 @@ Small transcript changes, the find bar, and the rows for thread links and file a
 
 - `cargo test` in `ui/perry-ui` for the new tests, and `scripts/check-all.sh` (see the last commit).
 
+### Orchestrator check (2026-11-30)
+
+Chrome on macOS, local stack, 1280x800, `main` e3e8430:
+
+- Cmd-F with the focus in the prompt box opens the find bar. "nunnery" shows "1 of 2", both matches are highlighted, and the current match is brighter. Pass.
+- Ctrl-F on macOS does nothing (the text goes into the prompt box). The user asked for "ctrl-f". Added to the follow-ups.
+- A click on transcript text does not give the pane the focus, so Cmd-F after such a click does not open the bar.
+
 ## Follow-ups
 
 - Find: scroll to a match inside a tall message and inside a tool output that scrolls.
 - Find: take Ctrl-F also when no pane holds the focus (a shell-level binding that opens the find bar of the open thread).
+- Bind Ctrl-F as well as Cmd-F on macOS, and let a click in the transcript give the pane the focus, so the find key works after it (found in the orchestrator check).

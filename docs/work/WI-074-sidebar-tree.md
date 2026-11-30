@@ -69,6 +69,10 @@ Chrome, local stack, 1280x800, dark theme:
 - A right-click on a thread opens Rename, Filter, Settle, Archive and Delete. The "Settle" button shows at the age place on the selected row. Pass.
 - Problem: the "Hello" project count changed from 13 to 14 when a thread was expanded. The count seems to include the visible child rows. Added to the follow-ups.
 
+### Orchestrator check at phone width (2026-11-30)
+
+At 390 px with touch, each tree row shows "Settle" or "Unsettle" in place of the age all the time, so no row shows its age. This follows design-v5 section 5.1, but the list looks crowded. The long-press menu also has Settle. Asked the user.
+
 ## Follow-ups
 
 - If WI-071 removes `archive_session(key, false)` or the restore calls, nothing here needs a change. Check `delete_session` still archives first after the WI-071 merge.
