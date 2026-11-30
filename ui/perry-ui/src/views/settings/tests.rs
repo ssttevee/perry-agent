@@ -1666,3 +1666,28 @@ async fn escape_closes_the_switcher_before_the_settings(cx: &mut TestAppContext)
     assert!(env.app.read_with(cx, |app, _| app.settings().is_none()));
     env.store.shutdown();
 }
+
+#[gpui::test]
+async fn escape_closes_the_schedule_form_before_the_settings(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    show(&pane, Section::Schedules, cx);
+    let schedules = pane.read_with(cx, |p, _| p.test_schedules()).unwrap();
+    wait_for(cx, "schedules", |cx| {
+        schedules.read_with(cx, |s, _| s.test_names() == ["Nightly tests"])
+    });
+    schedules.update_in(cx, |s, window, cx| s.test_open_new_form(window, cx));
+    draw(cx);
+    assert!(schedules.read_with(cx, |s, _| s.test_form_open()));
+    env.app
+        .update_in(cx, |app, window, cx| assert!(app.close_overlay(window, cx)));
+    draw(cx);
+    assert!(!schedules.read_with(cx, |s, _| s.test_form_open()));
+    assert!(env.app.read_with(cx, |app, _| app.settings().is_some()));
+    env.app
+        .update_in(cx, |app, window, cx| assert!(app.close_overlay(window, cx)));
+    draw(cx);
+    assert!(env.app.read_with(cx, |app, _| app.settings().is_none()));
+    env.store.shutdown();
+}

@@ -230,6 +230,7 @@ pub fn router(state: AppState) -> Router {
             "/executors/{id}",
             axum::routing::patch(executors::update).delete(executors::revoke),
         )
+        .route("/executors/{id}/delete", post(executors::purge))
         .route(
             "/workspaces/{ws}/executors",
             get(executors::list_for_workspace),

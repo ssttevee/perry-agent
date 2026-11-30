@@ -50,6 +50,19 @@ pub struct ConfigView {
 impl EventEmitter<SectionEvent> for ConfigView {}
 
 impl ConfigView {
+    /// Close the open confirm or form (`Escape`). Returns `true` if something closed.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = if std::mem::take(&mut self.confirm_delete) {
+            true
+        } else {
+            self.pending.take().is_some()
+        };
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
     pub fn new(
         ctx: Ctx,
         target: ConfigTarget,

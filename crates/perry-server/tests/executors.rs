@@ -628,6 +628,38 @@ async fn enrollment_and_the_registry_rights() {
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn a_revoked_runner_can_be_deleted_for_ever() {
+    let w = world().await;
+    let h = &w.h;
+    let (id, _key) = h.enroll(&w.admin, "mac", 1).await;
+    let path = format!("/executors/{id}");
+    let del = format!("/executors/{id}/delete");
+
+    // Not revoked: 409, and the runner stays.
+    let (st, _) = h.post(&w.admin, &del, json!({})).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    // Not an admin: 403.
+    h.delete(&w.admin, &path).await;
+    let (st, _) = h.post(&w.member, &del, json!({})).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    // Unknown id: 404.
+    let unknown = "/executors/0190c7e0-0000-7000-8000-000000000001/delete";
+    let (st, _) = h.post(&w.admin, unknown, json!({})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Revoked: 204, the row is gone, a second call gives 404, the name is free again.
+    let (_, v) = h.get(&w.admin, "/executors").await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+    let (st, _) = h.post(&w.admin, &del, json!({})).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, v) = h.get(&w.admin, "/executors").await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 0);
+    let (st, _) = h.post(&w.admin, &del, json!({})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    h.enroll(&w.admin, "mac", 2).await;
+}
+
 // ---- the connection ----
 
 #[tokio::test]

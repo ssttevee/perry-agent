@@ -107,6 +107,7 @@ pub(crate) fn routes() -> Router<Arc<Shared>> {
         .route("/api/v1/executors", get(list))
         .route("/api/v1/executors/enrollments", post(enroll))
         .route("/api/v1/executors/{e}", patch(update).delete(revoke))
+        .route("/api/v1/executors/{e}/delete", post(purge))
         .route("/api/v1/workspaces/{ws}/executors", get(workspace_list))
 }
 
@@ -296,6 +297,22 @@ async fn revoke(State(sh): St, h: HeaderMap, Path(e): Path<String>) -> Response 
     item["revoked_at"] = json!("2026-03-05T12:30:00Z");
     item["status"] = json!("offline");
     axum::Json(json!({})).into_response()
+}
+
+/// `POST /executors/{e}/delete`: 204 for a revoked runner, 409 for a live one.
+async fn purge(State(sh): St, h: HeaderMap, Path(e): Path<String>) -> Response {
+    if let Some(r) = admin_only(&sh, &h) {
+        return r;
+    }
+    let mut st = sh.state.lock().unwrap();
+    let Some(at) = st.executors.items.iter().position(|x| x["id"] == e) else {
+        return error(StatusCode::NOT_FOUND, "not_found", "no such runner");
+    };
+    if st.executors.items[at]["revoked_at"].is_null() {
+        return error(StatusCode::CONFLICT, "conflict", "revoke the runner first");
+    }
+    st.executors.items.remove(at);
+    StatusCode::NO_CONTENT.into_response()
 }
 
 impl FixtureServer {

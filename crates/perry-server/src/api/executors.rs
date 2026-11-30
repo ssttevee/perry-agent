@@ -640,6 +640,25 @@ pub async fn revoke(
     Ok(Json(st.executor_info(&row, View::Admin)?))
 }
 
+/// `POST /executors/{id}/delete` (instance admins): delete a revoked executor for ever.
+/// A runner that is not revoked gives 409. Old rows keep the stored runner name.
+pub async fn purge(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(id): Path<ExecutorId>,
+) -> ApiResult<StatusCode> {
+    require_admin(&user)?;
+    st.db
+        .delete_revoked_executor(&id.to_string())
+        .await
+        .map_err(|e| match e {
+            DbError::NotFound => ApiErr::not_found("runner"),
+            DbError::Conflict(_) => ApiErr::conflict("revoke the runner before you delete it"),
+            other => other.into(),
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // ---- the requests of the home runner ----
 
 fn error(code: &str, message: impl Into<String>) -> RunnerResponse {

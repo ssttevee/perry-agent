@@ -48,6 +48,19 @@ fn status_color(status: &ConnectionStatus, cx: &gpui::App) -> gpui::Rgba {
 }
 
 impl ServersView {
+    /// Close the open confirm or form (`Escape`). Returns `true` if something closed.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = if self.confirm_remove.take().is_some() {
+            true
+        } else {
+            self.renaming.take().is_some()
+        };
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
     pub fn new(model: Entity<StoreModel>, cx: &mut Context<Self>) -> Self {
         Self {
             _sub: cx.observe(&model, |this, _, cx| {
