@@ -109,7 +109,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-069](WI-069-terminal-phone.md) | Terminal on phones: backspace, focus, extra keys | 19 | — | done |
 | [WI-070](WI-070-schema-form-inputs.md) | Schema form inputs and clearable search | 19 | — | done |
 | [WI-071](WI-071-final-archive-branches-files.md) | Backend: final archive, branch list, file attachments | 19 | — | todo |
-| [WI-072](WI-072-thread-links-read-thread.md) | Backend: thread links, read_thread, merge back as a link | 19 | — | todo |
+| [WI-072](WI-072-thread-links-read-thread.md) | Backend: thread links, read_thread, merge back as a link | 19 | — | done |
 | [WI-073](WI-073-thread-details-popover.md) | Thread details popover | 20 | 068, 071 | todo |
 | [WI-074](WI-074-sidebar-tree.md) | Sidebar: fixes, tree view, thread menu | 20 | 068, 071 | todo |
 | [WI-075](WI-075-prompt-box-v5.md) | Prompt box: popovers, links, files, branches | 20 | 070, 071, 072 | todo |
