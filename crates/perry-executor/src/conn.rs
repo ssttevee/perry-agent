@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, format_error_chain};
 use crate::job::{BundleChunk, JobCtx, StartReq, run_job};
 use crate::runtime::Runtime;
 use crate::terminal::Terminals;
@@ -81,7 +81,7 @@ where
             .map_err(|_| Error::Connection("timeout in the handshake".into()))?;
         match item {
             None => return Err(Error::Connection("the connection closed".into())),
-            Some(Err(e)) => return Err(Error::Connection(e.to_string())),
+            Some(Err(e)) => return Err(Error::Connection(format_error_chain(&e))),
             Some(Ok(msg)) => {
                 if let Some(text) = text_of(msg) {
                     return text;
@@ -121,7 +121,7 @@ where
     let text = serde_json::to_string(&hello).map_err(|e| Error::Connection(e.to_string()))?;
     ws.send(Message::text(text))
         .await
-        .map_err(|e| Error::Connection(e.to_string()))?;
+        .map_err(|e| Error::Connection(format_error_chain(&e)))?;
     match parse(&next_text(ws).await?)? {
         ServerToExecutor::HelloAck { name, .. } => {
             tracing::info!("connected to the server as {name}");
@@ -188,7 +188,7 @@ where
             item = tokio::time::timeout(IDLE_LIMIT, stream.next()) => match item {
                 Err(_) => break Err(Error::Connection("no message from the server".into())),
                 Ok(None) => break Ok(()),
-                Ok(Some(Err(e))) => break Err(Error::Connection(e.to_string())),
+                Ok(Some(Err(e))) => break Err(Error::Connection(format_error_chain(&e))),
                 Ok(Some(Ok(Message::Ping(p)))) => tx.raw(Message::Pong(p)),
                 Ok(Some(Ok(Message::Close(_)))) => break Ok(()),
                 Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str(text.as_str()) {
