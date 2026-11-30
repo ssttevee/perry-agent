@@ -1,0 +1,139 @@
+# Executors (runners on other machines)
+
+An *executor* is a machine that runs commands for Perry sessions. The UI calls it a *Runner*. Use it when a command needs another operating system (for example `xcodebuild` on a Mac) or when you want to move heavy work off the Perry host.
+
+The agent (pi) always stays in the workspace container, the *home runner*. An executor only runs commands. It needs the `perry-executor` program and git. It needs no Node, no pi and no model key.
+
+## 1. How it works
+
+- The executor connects out to the Perry server with a WebSocket. The server needs no SSH key and no route into the machine.
+- Before a remote command, the home runner makes a snapshot commit of the worktree (with uncommitted and new files) and sends it as a git bundle. The executor keeps one checkout for each session. Build output (`target/`, `node_modules/`) stays there between commands.
+- Files that git ignores (`.env`) stay home. A call to `run_on` can force them with `include`. They go on a side channel and the executor writes them with mode `0600`.
+- With `sync_back`, changed, deleted and new files (not ignored by git) come back and merge into the worktree. A file that changed on both sides is a conflict. It stays as it is, and the result lists it.
+- The agent has two tools: `list_runners` and `run_on`. The design is in [design-v6.md](design-v6.md).
+
+## 2. Enroll an executor
+
+1. In Perry, open Settings > Instance > Runners (you must be an instance admin) and click "Add runner". Give a name. The dialog shows a one-time token (valid for 1 hour) and the commands.
+2. On the machine, run `perry-executor enroll <server url> --token <token> --name <name>`. The executor makes an ed25519 key pair, keeps the private key in its config directory (mode `0600`) and sends the public key with the token.
+3. Run `perry-executor run`. It connects and stays connected. It connects again after a loss, with a back-off.
+
+The config directory is `$PERRY_EXECUTOR_HOME`, else `~/.config/perry-executor` (Linux, macOS) or `%APPDATA%\perry-executor` (Windows). It holds `config.toml` and `key`. The checkouts are in `<root>/checkouts`. The root is the config directory unless you give `--root`.
+
+A server with a local CA needs `--ca-cert <ca.crt>` at `enroll`. The executor saves the path in `config.toml` and uses it in later runs.
+
+You can also make a token on the command line: `PERRY_SESSION=<perry_session cookie of an admin> deploy/executor.sh token <name>`.
+
+## 3. macOS
+
+Install Rust and git (Xcode command line tools). From the repository root:
+
+```sh
+cargo build -p perry-executor --release
+target/release/perry-executor enroll https://perry.example --token <token> --name mac
+target/release/perry-executor run
+```
+
+To run it at login, copy the binary to a fixed place (for example `~/.local/bin/perry-executor`) and make `~/Library/LaunchAgents/gg.perry.executor.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>gg.perry.executor</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/YOU/.local/bin/perry-executor</string>
+    <string>run</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/perry-executor.log</string>
+  <key>StandardOutPath</key><string>/Users/YOU/Library/Logs/perry-executor.log</string>
+</dict>
+</plist>
+```
+
+Then run `launchctl load ~/Library/LaunchAgents/gg.perry.executor.plist`. Commands run with your login shell (`$SHELL -lc`), so your normal `PATH` applies.
+
+## 4. Linux
+
+### Docker
+
+The image is `docker/executor/Dockerfile` (see `docker/executor/README.md`). The stack has a compose profile `executors` with the service `executor-linux`:
+
+```sh
+deploy/executor.sh linux            # uses PERRY_EXECUTOR_TOKEN, or PERRY_SESSION to make a token
+```
+
+The service enrolls on its first start through the public URL, then connects through the private listener (`http://perry-server:7443`) on the stack network. The key and the checkouts are in the volume `executor-linux-data`. Keep the volume, or the executor enrolls again as a second runner.
+
+On another host, run the image with `docker run -v executor-data:/data -e PERRY_EXECUTOR_URL=... -e PERRY_EXECUTOR_TOKEN=... perry-executor:dev`.
+
+### Native
+
+Install Rust, git and a C toolchain. Then build and run as on macOS. For a service, use a systemd unit:
+
+```ini
+[Unit]
+Description=Perry executor
+After=network-online.target
+
+[Service]
+User=perry
+ExecStart=/usr/local/bin/perry-executor run
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Run `perry-executor enroll` as the same user first.
+
+## 5. Windows
+
+Install [Git for Windows](https://gitforwindows.org/) and Rust (MSVC toolchain). In PowerShell:
+
+```powershell
+cargo build -p perry-executor --release
+.\target\release\perry-executor.exe enroll https://perry.example --token <token> --name win --shell "pwsh -NoProfile -Command"
+.\target\release\perry-executor.exe run
+```
+
+Commands run with `cmd /C` unless you give `--shell` at `enroll` (the value goes to `config.toml`). `git` must be on the `PATH` of the user that runs the executor. To run it at logon, make a scheduled task:
+
+```powershell
+$a = New-ScheduledTaskAction -Execute "C:\perry\perry-executor.exe" -Argument "run"
+$t = New-ScheduledTaskTrigger -AtLogOn
+$s = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+Register-ScheduledTask -TaskName "Perry executor" -Action $a -Trigger $t -Settings $s
+```
+
+A Windows service (for example with NSSM) also works. The service user needs the same `PATH` and the same config directory. The Windows code has no live test yet: the first install is a test. Report problems as work items.
+
+## 6. The private listener
+
+The public URL works for an executor, because Caddy sends `/executor/connect` and `POST /api/v1/executors/enroll` to the server and the stack has no forward-auth gate. The executor proves its identity with its key. The server checks the signature itself.
+
+For a LAN or a Tailscale network you can use a second, plain listener. It serves only `/executor/connect`.
+
+- Set `PERRY_EXECUTOR_LISTEN` (or `[executor] listen` in `perry-server.toml`), for example `0.0.0.0:7443`. The compose file sets it in the server container and publishes the port on `${PERRY_EXECUTOR_BIND_ADDR:-127.0.0.1}:${PERRY_EXECUTOR_PORT:-7443}`.
+- Set `PERRY_EXECUTOR_BIND_ADDR` to a LAN or Tailscale address of the host to let other machines connect. Never publish it on an untrusted network.
+- On the executor, enroll through the public URL, then set `server_url = "http://<host address>:7443"` in `config.toml`. TLS on this listener is optional. Tailscale encrypts the traffic already. On a LAN, the traffic is not encrypted, but the key signature still proves who connects.
+- The workspace containers can reach the listener too (`http://perry-server:7443`).
+
+## 7. Trust and security
+
+- An executor runs the commands of agents with the rights of its user. Use a user account with only the files that a build needs. Do not give an executor your main account on a machine with secrets that agents must not read.
+- Only an instance admin makes enrollment tokens. A token works once and expires after 1 hour.
+- The private key is in the config directory with mode `0600`. Anyone with the key can connect as the executor. Revoke the executor in Settings > Instance > Runners if the key leaks or the machine goes away. The server then closes the connection.
+- A workspace can use all executors, or only those that an admin allows (the "Workspaces" setting of the runner).
+- The listener has no TLS. Keep it on a trusted network. An agent in a workspace container can reach it, but it needs a valid key to connect.
+- Forced files (`include`) leave the home runner. Use them only for files that the command needs.
+- `perry-executor prune` removes old checkouts. Stop `run` first.
