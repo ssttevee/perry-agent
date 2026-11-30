@@ -245,6 +245,13 @@ The user checked the iteration 5 build and asked for these changes (2026-11-30).
 - A file drop must not type the file name into the prompt text (WI-075 follow-up).
 - A new session can start with files and no text (WI-075 follow-up). The server create request needs a prompt: send a short default text, or let the server take an empty prompt with attachments. The item decides.
 
+### 13.3a File view word wrap (WI-081)
+
+- The file tab's Source view and Diff view wrap long lines at the panel width. A wrapped line keeps one line number (on its first row), and in the diff the line colors cover all its rows.
+- A "Wrap" toggle in the file tab header turns wrap off, for code where the user wants one row for each line. The app keeps the choice (local settings). Wrap is on by default.
+- Selection, copy and the line numbers stay correct with wrap. Copy gives the original lines (no added line breaks).
+- Long files must stay fast: the rows have different heights now, so the list must measure them without a layout of the whole file in each frame.
+
 ### 13.4 Work items
 
 | Item | Title | Wave | Depends on |
@@ -252,5 +259,6 @@ The user checked the iteration 5 build and asked for these changes (2026-11-30).
 | WI-078 | Sidebar: toggle place, expand all, resize, multi-select | 21 | — |
 | WI-079 | Right panel and title bars | 21 | — |
 | WI-080 | New session view and message actions | 21 | — |
+| WI-081 | File view word wrap | 21 | — |
 
-Owners: WI-078 owns `views/sidebar/` and the sidebar width code in `views/shell.rs`. WI-079 owns `views/panel/`, the title bar in `views/shell.rs`, `views/session/details.rs` and `widgets/schema_form.rs`. WI-080 owns `views/draft.rs`, `session/prompt_box.rs`, `session/fork.rs`, `session/find.rs`, `session/attachments.rs` and the server create request. In `views/shell.rs`, WI-078 and WI-079 add new functions and change only their own parts.
+Owners: WI-078 owns `views/sidebar/` and the sidebar width code in `views/shell.rs`. WI-079 owns `views/panel/`, the title bar in `views/shell.rs`, `views/session/details.rs` and `widgets/schema_form.rs`. WI-080 owns `views/draft.rs`, `session/prompt_box.rs`, `session/fork.rs`, `session/find.rs`, `session/attachments.rs` and the server create request. WI-081 owns `views/panel/file.rs` and the file state in `views/panel/files.rs` (WI-079 does not change them). In `views/shell.rs`, WI-078 and WI-079 add new functions and change only their own parts.
