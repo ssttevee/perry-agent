@@ -221,12 +221,12 @@ The user tested iteration 6 on the desktop, on a Windows executor and on a Pixel
 - **"+" menu:** Files, then the terminal group ("Terminal", then "Terminal on <runner>" for each online runner), then Side chat. The menu does not list terminals that have no tab.
 - Terminals that run without a tab (made before this change) end when the runner is recreated or the session is archived. No migration is necessary.
 
-### 11.3 Synced panel tabs (WI-097, after WI-096)
+### 11.3 Shared panel tabs (WI-097, after WI-096)
 
-- The tab list of the right panel for each session (the tabs and their order) is stored on the server for each user, and syncs to all clients of that user. Other users do not see a change in their tabs.
-- The active tab, the panel width and the "panel is open" flag stay local to each client.
-- The server keeps one row for each user and session, with a revision. A client sends the full list with the revision that it knows. On a conflict the server answers 409 with the current list, and the client applies its change to that list again.
-- A WebSocket event `panel_tabs {session_id, tabs, rev}` goes to the clients of that user.
+- The tab list of the right panel for each session (the tabs and their order) is stored on the server for the session. It is the same for all users and all clients that can see the session. The user decided this on 2026-11-30, so that a helper sees the same tabs as the person they help.
+- The active tab, the panel width and the "panel is open" flag stay local to each client, so that a tab does not change under a user while they read it.
+- The server keeps one row for each session, with a revision. A client sends the full list with the revision that it knows. On a conflict the server answers 409 with the current list, and the client applies its change to that list again.
+- A WebSocket event `panel_tabs {session_id, tabs, rev}` goes to all clients that can see the session.
 - A tab that points to a thing that is gone (a closed terminal, a removed file, an archived side chat) is removed from the list.
 
 ### 11.4 Phone terminal (WI-098)
@@ -247,7 +247,7 @@ On touch screens, a press on a row (sidebar sessions and folders, menu items, li
 |---|---|---|---|
 | WI-095 | Settings: Escape closes forms; delete revoked runners | 27 | — |
 | WI-096 | Terminal tabs: close kills, exit closes, "+" menu groups | 27 | — |
-| WI-097 | Panel tabs synced for each user | 28 | 096 |
+| WI-097 | Panel tabs shared by all users of a session | 28 | 096 |
 | WI-098 | Phone terminal: width, extra prompt, keyboard focus | 27 | — |
 | WI-099 | Touch press feedback | 27 | — |
 

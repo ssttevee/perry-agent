@@ -99,12 +99,25 @@ async fn harness() -> H {
     }
 }
 
-async fn eventually(what: &str, mut ok: impl FnMut() -> bool) {
-    for _ in 0..300 {
+/// The wait limit for the steps of the real executor.
+const REAL_EXECUTOR_LIMIT: Duration = Duration::from_secs(30);
+
+async fn eventually(what: &str, ok: impl FnMut() -> bool) {
+    eventually_within(what, Duration::from_secs(3), ok).await;
+}
+
+/// Like [`eventually`], with a longer limit. The tests with the real executor run git and a
+/// shell, which can take more than 3 s on a machine under high load.
+async fn eventually_within(what: &str, limit: Duration, mut ok: impl FnMut() -> bool) {
+    let end = tokio::time::Instant::now() + limit;
+    while tokio::time::Instant::now() < end {
         if ok() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    if ok() {
+        return;
     }
     panic!("timeout: {what}");
 }
@@ -626,6 +639,38 @@ async fn enrollment_and_the_registry_rights() {
     assert_eq!(v["items"].as_array().unwrap().len(), 1);
     let (st, _) = h.patch(&w.admin, &path, json!({"name": "again"})).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_revoked_runner_can_be_deleted_for_ever() {
+    let w = world().await;
+    let h = &w.h;
+    let (id, _key) = h.enroll(&w.admin, "mac", 1).await;
+    let path = format!("/executors/{id}");
+    let del = format!("/executors/{id}/delete");
+
+    // Not revoked: 409, and the runner stays.
+    let (st, _) = h.post(&w.admin, &del, json!({})).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    // Not an admin: 403.
+    h.delete(&w.admin, &path).await;
+    let (st, _) = h.post(&w.member, &del, json!({})).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    // Unknown id: 404.
+    let unknown = "/executors/0190c7e0-0000-7000-8000-000000000001/delete";
+    let (st, _) = h.post(&w.admin, unknown, json!({})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Revoked: 204, the row is gone, a second call gives 404, the name is free again.
+    let (_, v) = h.get(&w.admin, "/executors").await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+    let (st, _) = h.post(&w.admin, &del, json!({})).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, v) = h.get(&w.admin, "/executors").await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 0);
+    let (st, _) = h.post(&w.admin, &del, json!({})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    h.enroll(&w.admin, "mac", 2).await;
 }
 
 // ---- the connection ----
@@ -1690,7 +1735,10 @@ async fn the_real_executor_enrolls_connects_and_runs_a_command() {
         })
     };
     let eid = cfg.executor_id;
-    eventually("online", || h.state.executors.is_online(eid)).await;
+    eventually_within("online", REAL_EXECUTOR_LIMIT, || {
+        h.state.executors.is_online(eid)
+    })
+    .await;
     let (_, v) = h.get(&w.admin, "/executors").await;
     assert_eq!(v["items"][0]["status"], "online");
     assert!(v["items"][0]["labels"]["os"].is_string());
@@ -1750,7 +1798,7 @@ async fn the_real_executor_enrolls_connects_and_runs_a_command() {
     let r = h.handler.handle(ws, body).await;
     assert!(matches!(r, RunnerResponse::ExecAccepted { .. }), "{r:?}");
     h.handler.exec_responded(ws, "real-1");
-    eventually("exec exit", || {
+    eventually_within("exec exit", REAL_EXECUTOR_LIMIT, || {
         h.runner
             .exec_messages()
             .iter()

@@ -40,6 +40,11 @@ pub(crate) struct Terminals {
 }
 
 impl Terminals {
+    /// Remove all terminals. No client gets an event.
+    pub(crate) fn clear(&mut self) {
+        self.items.clear();
+    }
+
     /// `(id, cols, rows)` of each open terminal.
     pub(crate) fn sizes(&self) -> Vec<(String, u16, u16)> {
         self.items

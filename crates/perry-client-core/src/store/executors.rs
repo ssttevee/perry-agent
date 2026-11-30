@@ -242,6 +242,16 @@ impl ClientStore {
         Ok(())
     }
 
+    /// Delete a revoked executor for ever, then load the admin list again.
+    pub async fn delete_executor(&self, server: ServerId, executor: ExecutorId) -> Result<()> {
+        self.inner
+            .require_api(server)?
+            .delete_executor(executor)
+            .await?;
+        self.inner.load_admin_executors(server).await?;
+        Ok(())
+    }
+
     /// Make a terminal on an executor. The server answers 409 `executor_offline` when the
     /// executor is offline. Needs the `Edit` right.
     pub async fn create_executor_terminal(
