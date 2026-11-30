@@ -6,6 +6,88 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Serialize};
+
+/// The size of a terminal grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalSize {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// A PTY resize at a position of the output (design-v6 section 12.2). The new size applies
+/// before the output byte at `offset`: bytes before `offset` belong to the old size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalResizeAt {
+    pub offset: u64,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// The sizes of a terminal next to its output ring. A runner and an executor each keep one.
+///
+/// It holds the size at the start of the kept output and the resizes after that point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SizeLog {
+    start: TerminalSize,
+    entries: Vec<TerminalResizeAt>,
+}
+
+impl SizeLog {
+    pub fn new(cols: u16, rows: u16) -> Self {
+        Self {
+            start: TerminalSize { cols, rows },
+            entries: Vec::new(),
+        }
+    }
+
+    /// The size now.
+    pub fn current(&self) -> TerminalSize {
+        self.entries.last().map_or(self.start, |e| TerminalSize {
+            cols: e.cols,
+            rows: e.rows,
+        })
+    }
+
+    /// Record a resize at `offset` (the end of the output now). Returns `false` and records
+    /// nothing when the size does not change.
+    pub fn record(&mut self, offset: u64, cols: u16, rows: u16) -> bool {
+        if self.current() == (TerminalSize { cols, rows }) {
+            return false;
+        }
+        self.entries.push(TerminalResizeAt { offset, cols, rows });
+        true
+    }
+
+    /// The ring dropped all bytes before `ring_start`. Fold the resizes at or before that
+    /// offset into the start size.
+    pub fn trim(&mut self, ring_start: u64) {
+        let n = self.entries.partition_point(|e| e.offset <= ring_start);
+        if n > 0 {
+            let last = self.entries[n - 1];
+            self.start = TerminalSize {
+                cols: last.cols,
+                rows: last.rows,
+            };
+            self.entries.drain(..n);
+        }
+    }
+
+    /// The size at the start of a replay at `offset`, and the resizes after it. `offset` is
+    /// not before the ring start. A resize at `offset` is part of the start size.
+    pub fn at(&self, offset: u64) -> (TerminalSize, Vec<TerminalResizeAt>) {
+        let n = self.entries.partition_point(|e| e.offset <= offset);
+        let start = if n == 0 {
+            self.start
+        } else {
+            TerminalSize {
+                cols: self.entries[n - 1].cols,
+                rows: self.entries[n - 1].rows,
+            }
+        };
+        (start, self.entries[n..].to_vec())
+    }
+}
 
 /// Fewest columns of a terminal.
 pub const MIN_COLS: u16 = 2;
@@ -49,6 +131,45 @@ mod tests {
         let bytes = [0u8, 255, 10, 27, b'['];
         assert_eq!(decode(&encode(&bytes)).as_deref(), Some(&bytes[..]));
         assert!(decode("not base64!").is_none());
+    }
+
+    #[test]
+    fn size_log_records_trims_and_slices() {
+        let mut log = SizeLog::new(47, 20);
+        assert!(!log.record(0, 47, 20));
+        assert!(log.record(10, 120, 30));
+        assert!(log.record(10, 100, 30));
+        assert!(log.record(50, 47, 20));
+        assert_eq!(log.current(), TerminalSize { cols: 47, rows: 20 });
+        let (start, list) = log.at(0);
+        assert_eq!(start, TerminalSize { cols: 47, rows: 20 });
+        assert_eq!(list.len(), 3);
+        let (start, list) = log.at(10);
+        assert_eq!(
+            start,
+            TerminalSize {
+                cols: 100,
+                rows: 30
+            }
+        );
+        assert_eq!(list.len(), 1);
+        log.trim(10);
+        let (start, list) = log.at(10);
+        assert_eq!(
+            start,
+            TerminalSize {
+                cols: 100,
+                rows: 30
+            }
+        );
+        assert_eq!(
+            list,
+            vec![TerminalResizeAt {
+                offset: 50,
+                cols: 47,
+                rows: 20
+            }]
+        );
     }
 
     #[test]

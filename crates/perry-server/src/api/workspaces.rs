@@ -292,6 +292,8 @@ pub async fn update_member(
             other => other.into(),
         })?;
     st.publish_workspace_updated(&workspace).await;
+    // A member who lost the `Edit` right stops to count for the size of a terminal.
+    st.recheck_terminal_fits(ws).await;
     Ok(Json(member_view(&st, &row).await?))
 }
 
@@ -323,6 +325,8 @@ pub async fn remove_member(
         // The member watches no terminal any more. Let the runner stop what nobody watches.
         let idle = st.terminals.prune(&st.hub);
         st.release_terminals(idle);
+    } else {
+        st.recheck_terminal_fits(ws).await;
     }
     Ok(Json(Empty {}))
 }

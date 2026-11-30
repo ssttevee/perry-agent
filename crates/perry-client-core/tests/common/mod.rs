@@ -996,7 +996,9 @@ async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
                         for t in t { topics.remove(&t.to_string()); }
                     }
                     ClientMsg::Ping => out.push(ServerMsg::Pong),
-                    ClientMsg::TerminalInput { .. } | ClientMsg::TerminalResize { .. } => {}
+                    ClientMsg::TerminalInput { .. }
+                    | ClientMsg::TerminalResize { .. }
+                    | ClientMsg::TerminalHidden { .. } => {}
                     ClientMsg::Resync { session_id, last_seq, epoch } => {
                         let st = sh.state.lock().unwrap();
                         let log = st.events.get(&session_id).cloned().unwrap_or_default();

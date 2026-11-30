@@ -5,6 +5,7 @@ use perry_protocol::client_ws::*;
 use perry_protocol::executor;
 use perry_protocol::rest::*;
 use perry_protocol::runner::*;
+use perry_protocol::terminal::{TerminalResizeAt, TerminalSize};
 use perry_protocol::*;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -1321,8 +1322,42 @@ fn terminal_topic_and_client_messages() {
             terminal_id: terminal(),
             seq: 10,
             data: "aGk=".into(),
+            start_size: None,
+            resizes: Vec::new(),
         },
         json!({"type": "terminal_replay", "terminal_id": TERMINAL, "seq": 10, "data": "aGk="}),
+    );
+    check(
+        ServerMsg::TerminalReplay {
+            terminal_id: terminal(),
+            seq: 10,
+            data: "aGk=".into(),
+            start_size: Some(TerminalSize { cols: 47, rows: 20 }),
+            resizes: vec![TerminalResizeAt {
+                offset: 11,
+                cols: 30,
+                rows: 10,
+            }],
+        },
+        json!({"type": "terminal_replay", "terminal_id": TERMINAL, "seq": 10, "data": "aGk=",
+               "start_size": {"cols": 47, "rows": 20},
+               "resizes": [{"offset": 11, "cols": 30, "rows": 10}]}),
+    );
+    check(
+        ServerMsg::TerminalResized {
+            terminal_id: terminal(),
+            seq: 12,
+            cols: 47,
+            rows: 20,
+        },
+        json!({"type": "terminal_resized", "terminal_id": TERMINAL, "seq": 12, "cols": 47,
+               "rows": 20}),
+    );
+    check(
+        ClientMsg::TerminalHidden {
+            terminal_id: terminal(),
+        },
+        json!({"type": "terminal_hidden", "terminal_id": TERMINAL}),
     );
     check(
         ServerMsg::TerminalOutput {
@@ -1446,9 +1481,21 @@ fn terminal_runner_messages_and_rest_types() {
             terminal_id: terminal(),
             offset: 7,
             data: "aGk=".into(),
+            start_size: None,
+            resizes: Vec::new(),
         },
         json!({"type": "terminal_replay", "id": 3, "terminal_id": TERMINAL, "offset": 7,
                "data": "aGk="}),
+    );
+    check(
+        RunnerToServer::TerminalResized {
+            terminal_id: terminal(),
+            offset: 9,
+            cols: 47,
+            rows: 20,
+        },
+        json!({"type": "terminal_resized", "terminal_id": TERMINAL, "offset": 9, "cols": 47,
+               "rows": 20}),
     );
     check(
         RunnerToServer::TerminalOutput {
@@ -2338,8 +2385,37 @@ fn executor_to_server_messages() {
             terminal_id: terminal(),
             offset: 0,
             data: "".into(),
+            start_size: None,
+            resizes: Vec::new(),
         },
         json!({"type": "terminal_replay", "id": 6, "terminal_id": TERMINAL, "offset": 0, "data": ""}),
+    );
+    check(
+        E::TerminalReplay {
+            id: RequestId(6),
+            terminal_id: terminal(),
+            offset: 0,
+            data: "".into(),
+            start_size: Some(TerminalSize { cols: 47, rows: 20 }),
+            resizes: vec![TerminalResizeAt {
+                offset: 3,
+                cols: 30,
+                rows: 10,
+            }],
+        },
+        json!({"type": "terminal_replay", "id": 6, "terminal_id": TERMINAL, "offset": 0, "data": "",
+               "start_size": {"cols": 47, "rows": 20},
+               "resizes": [{"offset": 3, "cols": 30, "rows": 10}]}),
+    );
+    check(
+        E::TerminalResized {
+            terminal_id: terminal(),
+            offset: 3,
+            cols: 30,
+            rows: 10,
+        },
+        json!({"type": "terminal_resized", "terminal_id": TERMINAL, "offset": 3, "cols": 30,
+               "rows": 10}),
     );
     check(
         E::TerminalListResult {

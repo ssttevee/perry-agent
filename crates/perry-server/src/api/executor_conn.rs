@@ -321,6 +321,12 @@ async fn on_message(st: &AppState, id: ExecutorId, generation: Generation, msg: 
             offset,
             data,
         } => st.executor_terminal_output(id, terminal_id, offset, &data),
+        ExecutorToServer::TerminalResized {
+            terminal_id,
+            offset,
+            cols,
+            rows,
+        } => st.executor_terminal_resized(id, terminal_id, offset, cols, rows),
         ExecutorToServer::TerminalExited {
             terminal_id,
             code,

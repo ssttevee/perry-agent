@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use perry_protocol::executor::ExecutorToServer;
-use perry_protocol::terminal::{MAX_INPUT_BYTES, encode, size_is_valid};
+use perry_protocol::terminal::{MAX_INPUT_BYTES, SizeLog, TerminalSize, encode, size_is_valid};
 use perry_protocol::{RequestId, SessionId, TerminalExitReason, TerminalId, WorkspaceId};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
@@ -52,15 +52,25 @@ const END_CLOSED: u8 = 1;
 const END_ARCHIVED: u8 = 2;
 const END_SILENT: u8 = 3;
 
-#[derive(Default)]
 struct Buffer {
     bytes: VecDeque<u8>,
     /// The offset of the first kept byte.
     start: u64,
     subscribed: bool,
+    /// The PTY sizes: the size at `start` and the resizes after it.
+    sizes: SizeLog,
 }
 
 impl Buffer {
+    fn new(cols: u16, rows: u16) -> Self {
+        Self {
+            bytes: VecDeque::new(),
+            start: 0,
+            subscribed: false,
+            sizes: SizeLog::new(cols, rows),
+        }
+    }
+
     fn end(&self) -> u64 {
         self.start + self.bytes.len() as u64
     }
@@ -122,7 +132,7 @@ impl Terminals {
         let term = Arc::new(Terminal {
             workspace_id,
             session_id,
-            buffer: Mutex::new(Buffer::default()),
+            buffer: Mutex::new(Buffer::new(cols, rows)),
             input: input_tx,
             master: Mutex::new(master),
             killer: Mutex::new(killer),
@@ -218,12 +228,30 @@ impl Terminals {
         if !size_is_valid(cols, rows) {
             return;
         }
-        if let Ok(term) = self.get(id) {
-            let _ = lock(&term.master).resize(PtySize {
-                rows,
+        let Ok(term) = self.get(id) else { return };
+        // The buffer lock covers the PTY resize, the log entry and the message. So the message
+        // is in order with the output messages.
+        let mut buffer = lock(&term.buffer);
+        if buffer.sizes.current() == (TerminalSize { cols, rows }) {
+            return;
+        }
+        let resized = lock(&term.master).resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+        if resized.is_err() {
+            return;
+        }
+        let offset = buffer.end();
+        buffer.sizes.record(offset, cols, rows);
+        if buffer.subscribed {
+            term.tx.send(ExecutorToServer::TerminalResized {
+                terminal_id: id,
+                offset,
                 cols,
-                pixel_width: 0,
-                pixel_height: 0,
+                rows,
             });
         }
     }
@@ -243,11 +271,14 @@ impl Terminals {
         let mut buffer = lock(&term.buffer);
         buffer.subscribed = true;
         let data: Vec<u8> = buffer.bytes.iter().copied().collect();
+        let (start_size, resizes) = buffer.sizes.at(buffer.start);
         term.tx.send(ExecutorToServer::TerminalReplay {
             id: req,
             terminal_id: id,
             offset: buffer.start,
             data: encode(&data),
+            start_size: Some(start_size),
+            resizes,
         });
         Ok(())
     }
@@ -300,6 +331,8 @@ impl Terminal {
             let drop_n = buffer.bytes.len() - REPLAY_BYTES;
             buffer.bytes.drain(..drop_n);
             buffer.start += drop_n as u64;
+            let start = buffer.start;
+            buffer.sizes.trim(start);
         }
         if buffer.subscribed {
             self.tx.send(ExecutorToServer::TerminalOutput {

@@ -21,7 +21,9 @@ use std::time::Duration;
 
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
-use perry_protocol::terminal::{MAX_INPUT_BYTES, size_is_valid};
+use perry_protocol::terminal::{
+    MAX_INPUT_BYTES, SizeLog, TerminalResizeAt, TerminalSize, size_is_valid,
+};
 use perry_protocol::{SessionId, TerminalExitReason, TerminalId, UserId};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use tokio::runtime::Handle;
@@ -112,6 +114,8 @@ impl Default for TerminalConfig {
 pub enum TerminalEvent {
     /// Output. `offset` is the byte offset of the first byte of `data`.
     Output { offset: u64, data: Arc<[u8]> },
+    /// The PTY size changed. The new size applies before the output byte at `offset`.
+    Resize { offset: u64, cols: u16, rows: u16 },
     /// The terminal ended. It is the last event.
     Exited {
         code: Option<i32>,
@@ -134,6 +138,11 @@ pub struct Replay {
     /// The offset of the first byte of `data`.
     pub offset: u64,
     pub data: Vec<u8>,
+    /// The PTY size at `offset`.
+    pub start_size: TerminalSize,
+    /// The resizes after `offset`, in order. The new size applies before the byte at the
+    /// offset of the entry. An entry at the end of `data` is possible.
+    pub resizes: Vec<TerminalResizeAt>,
 }
 
 struct Core {
@@ -141,8 +150,8 @@ struct Core {
     ring: VecDeque<u8>,
     /// The offset after the last byte of the output.
     end: u64,
-    cols: u16,
-    rows: u16,
+    /// The PTY sizes: the size at the start of the ring and the resizes after it.
+    sizes: SizeLog,
     watchers: usize,
     /// Grows each time a timer starts or a watcher arrives. A timer only acts when its
     /// number is still the current one.
@@ -330,8 +339,7 @@ impl Terminals {
             core: Mutex::new(Core {
                 ring: VecDeque::new(),
                 end: 0,
-                cols,
-                rows,
+                sizes: SizeLog::new(cols, rows),
                 watchers: 0,
                 idle_gen: 0,
                 close_reason: None,
@@ -431,12 +439,18 @@ impl Terminals {
             ));
         }
         let t = self.get(id)?;
+        // The lock covers the PTY resize, the log entry and the event. So the event is in
+        // order with the output events.
         let mut core = lock(&t.core);
+        if core.finished || core.sizes.current() == (TerminalSize { cols, rows }) {
+            return Ok(());
+        }
         lock(&t.master)
             .resize(pty_size(cols, rows))
             .map_err(|e| TerminalError::new("resize_failed", e.to_string()))?;
-        core.cols = cols;
-        core.rows = rows;
+        let offset = core.end;
+        core.sizes.record(offset, cols, rows);
+        let _ = t.events.send(TerminalEvent::Resize { offset, cols, rows });
         Ok(())
     }
 
@@ -568,9 +582,13 @@ fn snapshot(core: &Core) -> Replay {
         }
     };
     let data: Vec<u8> = a.iter().chain(b.iter()).skip(skip).copied().collect();
+    let offset = start + skip as u64;
+    let (start_size, resizes) = core.sizes.at(offset);
     Replay {
-        offset: start + skip as u64,
+        offset,
         data,
+        start_size,
+        resizes,
     }
 }
 
@@ -587,6 +605,8 @@ impl Terminal {
         let over = core.ring.len().saturating_sub(self.replay_bytes);
         if over > 0 {
             core.ring.drain(..over);
+            let ring_start = core.end - core.ring.len() as u64;
+            core.sizes.trim(ring_start);
         }
         // No receiver is a normal case.
         let _ = self.events.send(TerminalEvent::Output {

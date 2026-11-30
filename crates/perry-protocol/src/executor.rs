@@ -498,6 +498,12 @@ pub enum ExecutorToServer {
         terminal_id: TerminalId,
         offset: u64,
         data: String,
+        /// The size at the start of `data`. An older sender omits it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_size: Option<crate::terminal::TerminalSize>,
+        /// The resizes inside `data`, in order. An older sender omits them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        resizes: Vec<crate::terminal::TerminalResizeAt>,
     },
     /// The answer to `terminal_list`.
     TerminalListResult {
@@ -509,6 +515,14 @@ pub enum ExecutorToServer {
         terminal_id: TerminalId,
         offset: u64,
         data: String,
+    },
+    /// The PTY size changed. The new size applies before the output byte at
+    /// `offset`. It comes in order with `terminal_output`. An older executor never sends it.
+    TerminalResized {
+        terminal_id: TerminalId,
+        offset: u64,
+        cols: u16,
+        rows: u16,
     },
     /// The terminal ended. The last message about this terminal.
     TerminalExited {

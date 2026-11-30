@@ -1417,6 +1417,8 @@ async fn a_terminal_on_an_executor_syncs_opens_relays_and_ends_with_the_connecti
         terminal_id,
         offset: 0,
         data: encode(b"$ "),
+        start_size: None,
+        resizes: Vec::new(),
     })
     .await;
     match client.next().await {
@@ -1467,6 +1469,28 @@ async fn a_terminal_on_an_executor_syncs_opens_relays_and_ends_with_the_connecti
             rows: 30
         }
     );
+    // This executor sends no sizes, so the server makes the resize message itself, at the end
+    // of the output that it knows.
+    match client.next().await {
+        ServerMsg::TerminalResized {
+            seq, cols, rows, ..
+        } => assert_eq!((seq, cols, rows), (6, 100, 30)),
+        other => panic!("unexpected message: {other:?}"),
+    }
+    // An executor that sends sizes: the server forwards them with their offsets.
+    ex.send(ExecutorToServer::TerminalResized {
+        terminal_id,
+        offset: 6,
+        cols: 90,
+        rows: 20,
+    })
+    .await;
+    match client.next().await {
+        ServerMsg::TerminalResized {
+            seq, cols, rows, ..
+        } => assert_eq!((seq, cols, rows), (6, 90, 20)),
+        other => panic!("unexpected message: {other:?}"),
+    }
     assert!(
         !h.runner
             .calls()

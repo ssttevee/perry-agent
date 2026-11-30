@@ -33,12 +33,19 @@ pub enum ClientMsg {
         terminal_id: TerminalId,
         data: String,
     },
-    /// Set the size of a terminal. Needs the `Edit` right. The limits are in
-    /// [`crate::terminal`].
+    /// The fit size of this client for a terminal (design-v6 section 12.2). The client sends
+    /// it while it shows the terminal, and sends it again when it changes. Needs the `Edit`
+    /// right. The server sets the PTY to the smallest fit size of all clients. The limits are
+    /// in [`crate::terminal`].
     TerminalResize {
         terminal_id: TerminalId,
         cols: u16,
         rows: u16,
+    },
+    /// This client does not show the terminal now (hidden tab, closed panel, hidden page).
+    /// The server stops to count its fit size. The client stays subscribed.
+    TerminalHidden {
+        terminal_id: TerminalId,
     },
 }
 
@@ -122,6 +129,13 @@ pub enum ServerMsg {
         terminal_id: TerminalId,
         seq: u64,
         data: String,
+        /// The PTY size at `seq`. The client sets its grid to this size before it feeds
+        /// `data`. Absent for a server that does not send sizes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_size: Option<crate::terminal::TerminalSize>,
+        /// The resizes inside `data`. The new size applies before the byte at `offset`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        resizes: Vec<crate::terminal::TerminalResizeAt>,
     },
     /// Live output of a terminal. `seq` is the byte offset of the first byte of `data`. A
     /// client that sees another `seq` than the one it expects subscribes again.
@@ -129,6 +143,14 @@ pub enum ServerMsg {
         terminal_id: TerminalId,
         seq: u64,
         data: String,
+    },
+    /// The PTY size of a terminal changed. It comes in order with `terminal_output`. The new
+    /// size applies before the byte at `seq`.
+    TerminalResized {
+        terminal_id: TerminalId,
+        seq: u64,
+        cols: u16,
+        rows: u16,
     },
     /// The server dropped output of a terminal for this connection. The client sends
     /// `unsubscribe` and `subscribe` to get a new replay. The server sends no more output of

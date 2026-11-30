@@ -23,6 +23,12 @@
 //!   ([`Registry::recover`]). The runner keeps the title, the creator and the time.
 //! - A session has at most [`MAX_TERMINALS_PER_SESSION`] terminals. A create reserves a slot
 //!   before it calls the runner, so that parallel creates cannot pass the limit.
+//! - One size for each terminal (design-v6 section 12.2). Each client that shows a terminal
+//!   sends its fit size (`terminal_resize`, `Edit` right). The PTY gets the smallest columns and
+//!   the smallest rows of these. A client that hides the terminal, unsubscribes, disconnects or
+//!   loses the `Edit` right stops to count. A change of the result resizes the PTY. The
+//!   replay and the live stream carry the PTY sizes with their offsets, also to clients that
+//!   do not count (`View` right).
 //! - The input of a terminal has a token bucket (1 MiB/s, burst 1 MiB). A client that goes over
 //!   it gets an `error` message with the code `rate_limited` and the bytes are dropped.
 
@@ -36,6 +42,7 @@ use perry_protocol::client_ws::ServerMsg;
 use perry_protocol::rest::{CreateTerminalRequest, List};
 use perry_protocol::terminal::{
     self, INPUT_BURST_BYTES, INPUT_BYTES_PER_SECOND, MAX_INPUT_BYTES, MAX_TERMINALS_PER_SESSION,
+    TerminalSize,
 };
 use perry_protocol::{
     SessionId, Terminal, TerminalExitReason, TerminalId, Topic, UserId, WorkspaceId,
@@ -58,7 +65,7 @@ enum Watcher {
     Pending {
         /// The number of this subscribe. Only the replay of this attempt completes the watch.
         attempt: u64,
-        chunks: VecDeque<(u64, Vec<u8>)>,
+        chunks: VecDeque<Queued>,
         bytes: usize,
     },
     Live,
@@ -66,7 +73,29 @@ enum Watcher {
     Gapped,
 }
 
+/// An event of the live stream that waits for the replay of a pending watcher.
+enum Queued {
+    Data(u64, Vec<u8>),
+    Resize { offset: u64, size: TerminalSize },
+}
+
+/// The fit size of one client connection for one terminal.
+struct Fit {
+    size: TerminalSize,
+    /// The user of the connection, to check the `Edit` right again.
+    user_id: String,
+}
+
 struct Entry {
+    /// The PTY size that the server knows. `None` before the first replay or resize.
+    size: Option<TerminalSize>,
+    /// The runner (or executor) sends sizes in its replay and its live stream. Else the server
+    /// makes the live resize messages itself, as an older sender cannot.
+    sizes_reported: bool,
+    /// The fit size of each client that shows the terminal now.
+    fits: HashMap<ConnId, Fit>,
+    /// The set of fit sizes changed. [`AppState::flush_fits`] resizes the PTY.
+    dirty: bool,
     terminal: Terminal,
     workspace: WorkspaceId,
     /// The offset that the next live chunk must have. `None` before the first chunk.
@@ -237,6 +266,15 @@ pub type Idle = (WorkspaceId, TerminalId);
 #[derive(Default)]
 pub struct Registry {
     inner: Mutex<Inner>,
+}
+
+fn resized_msg(terminal_id: TerminalId, offset: u64, size: TerminalSize) -> ServerMsg {
+    ServerMsg::TerminalResized {
+        terminal_id,
+        seq: offset,
+        cols: size.cols,
+        rows: size.rows,
+    }
 }
 
 fn data_msg(terminal_id: TerminalId, offset: u64, bytes: &[u8]) -> ServerMsg {
@@ -422,7 +460,7 @@ impl Registry {
         let entry = inner.entries.get_mut(&id)?;
         match entry.watchers.get(&conn) {
             Some(Watcher::Pending { attempt: a, .. }) if *a == attempt => {
-                entry.watchers.remove(&conn);
+                forget_conn(entry, conn);
                 idle_of(entry)
             }
             _ => None,
@@ -435,11 +473,16 @@ impl Registry {
         let mut inner = self.lock();
         let mut idle = Vec::new();
         for (id, entry) in inner.entries.iter_mut() {
-            let before = entry.watchers.len();
-            entry
+            let gone: Vec<ConnId> = entry
                 .watchers
-                .retain(|conn, _| hub.is_subscribed(*conn, &Topic::Terminal(*id)));
-            if entry.watchers.len() != before {
+                .keys()
+                .filter(|conn| !hub.is_subscribed(**conn, &Topic::Terminal(*id)))
+                .copied()
+                .collect();
+            if !gone.is_empty() {
+                for conn in gone {
+                    forget_conn(entry, conn);
+                }
                 idle.extend(idle_of(entry));
             }
         }
@@ -450,7 +493,9 @@ impl Registry {
     pub fn remove_watcher(&self, conn: ConnId, id: TerminalId) -> Option<Idle> {
         let mut inner = self.lock();
         let entry = inner.entries.get_mut(&id)?;
-        entry.watchers.remove(&conn)?;
+        if !forget_conn(entry, conn) {
+            return None;
+        }
         idle_of(entry)
     }
 
@@ -460,7 +505,7 @@ impl Registry {
         let mut inner = self.lock();
         let mut idle = Vec::new();
         for entry in inner.entries.values_mut() {
-            if entry.watchers.remove(&conn).is_some() {
+            if forget_conn(entry, conn) {
                 idle.extend(idle_of(entry));
             }
         }
@@ -495,6 +540,21 @@ impl Registry {
         }
         let chunks = std::mem::take(chunks);
         let end = replay.offset + replay.data.len() as u64;
+        // A sender without sizes: use the size that the server knows, with no resizes.
+        let reported = replay.start_size.is_some();
+        let (start_size, resizes) = if reported {
+            (replay.start_size, replay.resizes)
+        } else {
+            (entry.size, Vec::new())
+        };
+        if reported {
+            entry.sizes_reported = true;
+            let last = resizes.last().map(|r| TerminalSize {
+                cols: r.cols,
+                rows: r.rows,
+            });
+            entry.size = last.or(start_size);
+        }
         let sent = hub.send_terminal(
             conn,
             id,
@@ -502,15 +562,45 @@ impl Registry {
                 terminal_id: id,
                 seq: replay.offset,
                 data: terminal::encode(&replay.data),
+                start_size,
+                resizes,
             },
         );
         if sent != TerminalSend::Sent {
-            entry.watchers.remove(&conn);
+            forget_conn(entry, conn);
             return idle_of(entry);
         }
         let mut position = end;
         let mut state = Watcher::Live;
-        for (offset, data) in chunks {
+        for queued in chunks {
+            let (offset, data) = match queued {
+                Queued::Resize { offset, size } => {
+                    // A resize before the position is in the replay already. One at the
+                    // position can repeat a resize of the replay. It is harmless: the sizes
+                    // come in order, and no byte is between them.
+                    if offset < position {
+                        continue;
+                    }
+                    if offset > position {
+                        let _ =
+                            hub.send_terminal(conn, id, ServerMsg::TerminalGap { terminal_id: id });
+                        state = Watcher::Gapped;
+                        break;
+                    }
+                    match hub.send_terminal(conn, id, resized_msg(id, position, size)) {
+                        TerminalSend::Sent => continue,
+                        TerminalSend::Gapped => {
+                            state = Watcher::Gapped;
+                            break;
+                        }
+                        TerminalSend::Gone => {
+                            forget_conn(entry, conn);
+                            return idle_of(entry);
+                        }
+                    }
+                }
+                Queued::Data(offset, data) => (offset, data),
+            };
             let chunk_end = offset + data.len() as u64;
             if chunk_end <= position {
                 continue; // The replay (or an earlier chunk) holds these bytes.
@@ -529,7 +619,7 @@ impl Registry {
                     break;
                 }
                 TerminalSend::Gone => {
-                    entry.watchers.remove(&conn);
+                    forget_conn(entry, conn);
                     return idle_of(entry);
                 }
             }
@@ -585,7 +675,7 @@ impl Registry {
                         );
                         *watcher = Watcher::Gapped;
                     } else {
-                        chunks.push_back((offset, data.to_vec()));
+                        chunks.push_back(Queued::Data(offset, data.to_vec()));
                     }
                 }
                 Watcher::Live => match hub.send_terminal(*conn, id, data_msg(id, offset, data)) {
@@ -596,13 +686,135 @@ impl Registry {
             }
         }
         for conn in gone {
-            entry.watchers.remove(&conn);
+            forget_conn(entry, conn);
         }
         if entry.watchers.is_empty() {
             entry.next = None;
             return vec![(entry.workspace, id)];
         }
         Vec::new()
+    }
+
+    /// The PTY size changed (a live event of the runner or the executor). Send it to the
+    /// watchers in order with the output. A pending watcher gets it after its replay.
+    pub fn resized(
+        &self,
+        hub: &Hub,
+        workspace: WorkspaceId,
+        id: TerminalId,
+        offset: u64,
+        size: TerminalSize,
+    ) {
+        let mut inner = self.lock();
+        let Some(entry) = inner.entries.get_mut(&id) else {
+            return;
+        };
+        if entry.workspace != workspace {
+            return;
+        }
+        entry.sizes_reported = true;
+        entry.size = Some(size);
+        broadcast_resize(hub, id, entry, offset, size);
+    }
+
+    /// The server knows the PTY size from the create call.
+    pub fn set_known_size(&self, id: TerminalId, size: TerminalSize) {
+        if let Some(entry) = self.lock().entries.get_mut(&id)
+            && entry.size.is_none()
+        {
+            entry.size = Some(size);
+        }
+    }
+
+    /// A client shows the terminal with this fit size. Returns `false` when the connection
+    /// does not watch the terminal (it does not count then).
+    pub fn set_fit(&self, conn: ConnId, id: TerminalId, user_id: &str, size: TerminalSize) -> bool {
+        let mut inner = self.lock();
+        let Some(entry) = inner.entries.get_mut(&id) else {
+            return false;
+        };
+        if !entry.watchers.contains_key(&conn) {
+            return false;
+        }
+        let fit = Fit {
+            size,
+            user_id: user_id.to_owned(),
+        };
+        if entry.fits.get(&conn).is_none_or(|old| old.size != size) {
+            entry.dirty = true;
+        }
+        entry.fits.insert(conn, fit);
+        true
+    }
+
+    /// A client does not show the terminal now.
+    pub fn clear_fit(&self, conn: ConnId, id: TerminalId) {
+        if let Some(entry) = self.lock().entries.get_mut(&id)
+            && entry.fits.remove(&conn).is_some()
+        {
+            entry.dirty = true;
+        }
+    }
+
+    /// The fit sizes of a workspace with their connections and users, to check the `Edit`
+    /// right again.
+    pub fn fit_users(&self, workspace: WorkspaceId) -> Vec<(TerminalId, ConnId, String)> {
+        let inner = self.lock();
+        inner
+            .entries
+            .iter()
+            .filter(|(_, e)| e.workspace == workspace)
+            .flat_map(|(id, e)| {
+                e.fits
+                    .iter()
+                    .map(|(conn, fit)| (*id, *conn, fit.user_id.clone()))
+            })
+            .collect()
+    }
+
+    /// The terminals whose fit sizes changed since the last call.
+    pub fn take_dirty(&self) -> Vec<TerminalId> {
+        let mut inner = self.lock();
+        inner
+            .entries
+            .iter_mut()
+            .filter_map(|(id, e)| std::mem::take(&mut e.dirty).then_some(*id))
+            .collect()
+    }
+
+    /// The PTY size that the fit sizes ask for, when it is not the size that the PTY has.
+    /// Returns the workspace, the executor and the size. `None` when no client counts (the
+    /// PTY keeps its size) or when nothing changes.
+    fn size_to_apply(
+        &self,
+        id: TerminalId,
+    ) -> Option<(
+        WorkspaceId,
+        Option<perry_protocol::ExecutorId>,
+        TerminalSize,
+    )> {
+        let inner = self.lock();
+        let entry = inner.entries.get(&id)?;
+        let target = smallest(entry.fits.values().map(|f| f.size))?;
+        (entry.size != Some(target)).then_some((
+            entry.workspace,
+            entry.terminal.executor_id,
+            target,
+        ))
+    }
+
+    /// The runner took a resize. A sender that does not report sizes cannot send the live
+    /// event, so the server makes it at the end of the output that it knows.
+    fn size_applied(&self, hub: &Hub, id: TerminalId, size: TerminalSize) {
+        let mut inner = self.lock();
+        let Some(entry) = inner.entries.get_mut(&id) else {
+            return;
+        };
+        entry.size = Some(size);
+        if !entry.sizes_reported {
+            let offset = entry.next.unwrap_or(0);
+            broadcast_resize(hub, id, entry, offset, size);
+        }
     }
 
     /// Set the sink for the terminals that end by an exit or a close (see `Inner::finish`).
@@ -759,6 +971,10 @@ impl Registry {
 
 fn new_entry(workspace: WorkspaceId, terminal: Terminal) -> Entry {
     Entry {
+        size: None,
+        sizes_reported: false,
+        fits: HashMap::new(),
+        dirty: false,
         terminal,
         workspace,
         next: None,
@@ -791,7 +1007,47 @@ fn gap_all_of(hub: &Hub, id: TerminalId, entry: &mut Entry) {
         }
     }
     for conn in gone {
-        entry.watchers.remove(&conn);
+        forget_conn(entry, conn);
+    }
+}
+
+/// The smallest columns and the smallest rows of some sizes.
+fn smallest(sizes: impl Iterator<Item = TerminalSize>) -> Option<TerminalSize> {
+    sizes.fold(None, |acc: Option<TerminalSize>, s| {
+        Some(match acc {
+            None => s,
+            Some(a) => TerminalSize {
+                cols: a.cols.min(s.cols),
+                rows: a.rows.min(s.rows),
+            },
+        })
+    })
+}
+
+/// Remove a watcher and its fit size. `true` when the watcher existed.
+fn forget_conn(entry: &mut Entry, conn: ConnId) -> bool {
+    if entry.fits.remove(&conn).is_some() {
+        entry.dirty = true;
+    }
+    entry.watchers.remove(&conn).is_some()
+}
+
+/// Send a resize to the watchers in order with the output.
+fn broadcast_resize(hub: &Hub, id: TerminalId, entry: &mut Entry, offset: u64, size: TerminalSize) {
+    let mut gone = Vec::new();
+    for (conn, watcher) in entry.watchers.iter_mut() {
+        match watcher {
+            Watcher::Gapped => {}
+            Watcher::Pending { chunks, .. } => chunks.push_back(Queued::Resize { offset, size }),
+            Watcher::Live => match hub.send_terminal(*conn, id, resized_msg(id, offset, size)) {
+                TerminalSend::Sent => {}
+                TerminalSend::Gapped => *watcher = Watcher::Gapped,
+                TerminalSend::Gone => gone.push(*conn),
+            },
+        }
+    }
+    for conn in gone {
+        forget_conn(entry, conn);
     }
 }
 
@@ -858,6 +1114,30 @@ impl AppState {
         self.release_terminals(idle);
     }
 
+    /// The PTY of a terminal on an executor changed its size.
+    pub(crate) fn executor_terminal_resized(
+        &self,
+        executor: perry_protocol::ExecutorId,
+        id: TerminalId,
+        offset: u64,
+        cols: u16,
+        rows: u16,
+    ) {
+        let Some((terminal, workspace)) = self.terminals.get(id) else {
+            return;
+        };
+        if terminal.executor_id != Some(executor) {
+            return;
+        }
+        self.terminals.resized(
+            &self.hub,
+            workspace,
+            id,
+            offset,
+            TerminalSize { cols, rows },
+        );
+    }
+
     /// An executor says that a terminal ended.
     pub(crate) fn executor_terminal_exited(
         &self,
@@ -875,6 +1155,7 @@ impl AppState {
     /// Tell the runner that terminals have no watcher any more. The runner then stops the
     /// live output and no longer holds itself for them.
     pub fn release_terminals(&self, idle: Vec<Idle>) {
+        self.flush_fits();
         for (workspace, id) in idle {
             let Some(ops) = self.terminals.ops_lock(id) else {
                 continue; // The terminal ended. The runner dropped its watch with it.
@@ -896,6 +1177,65 @@ impl AppState {
                 }
             });
         }
+    }
+}
+
+impl AppState {
+    /// Resize the PTY of each terminal whose fit sizes changed (design-v6 section 12.2).
+    pub fn flush_fits(&self) {
+        for id in self.terminals.take_dirty() {
+            let st = self.clone();
+            tokio::spawn(async move { st.apply_fit(id).await });
+        }
+    }
+
+    /// Set the PTY to the smallest fit size, when that is not its size now. The ops lock
+    /// orders the calls of one terminal to the runner, and the size is read after the lock.
+    async fn apply_fit(&self, id: TerminalId) {
+        let Some(ops) = self.terminals.ops_lock(id) else {
+            return;
+        };
+        let _ordered = ops.lock().await;
+        let Some((workspace, executor, size)) = self.terminals.size_to_apply(id) else {
+            return;
+        };
+        let result = match executor {
+            Some(executor) => self.executor_terminal_resize(executor, id, size.cols, size.rows),
+            None => {
+                self.runner
+                    .terminal_resize(workspace, id, size.cols, size.rows)
+                    .await
+            }
+        };
+        match result {
+            Ok(()) => self.terminals.size_applied(&self.hub, id, size),
+            Err(err) => tracing::debug!(%err, terminal = %id, "cannot resize a terminal"),
+        }
+    }
+
+    /// Check the `Edit` right of each client that shows a terminal of `workspace`. A client
+    /// without it stops to count (a changed role).
+    pub async fn recheck_terminal_fits(&self, workspace: WorkspaceId) {
+        let ws_id = workspace.to_string();
+        let mut allowed: HashMap<String, bool> = HashMap::new();
+        for (id, conn, user_id) in self.terminals.fit_users(workspace) {
+            let ok = match allowed.get(&user_id) {
+                Some(ok) => *ok,
+                None => {
+                    let ok = self
+                        .db
+                        .can(&user_id, Action::UseSessions, Some(&ws_id))
+                        .await
+                        .unwrap_or(true);
+                    allowed.insert(user_id.clone(), ok);
+                    ok
+                }
+            };
+            if !ok {
+                self.terminals.clear_fit(conn, id);
+            }
+        }
+        self.flush_fits();
     }
 }
 
@@ -1047,7 +1387,7 @@ pub async fn create(
                 &created_at,
             )
             .await?;
-        return Ok(Json(reservation.commit_on_executor(
+        let terminal = reservation.commit_on_executor(
             ws,
             Terminal {
                 id,
@@ -1060,7 +1400,15 @@ pub async fn create(
                 executor_name: Some(name),
             },
             epoch,
-        )));
+        );
+        st.terminals.set_known_size(
+            id,
+            TerminalSize {
+                cols: req.cols,
+                rows: req.rows,
+            },
+        );
+        return Ok(Json(terminal));
     }
     // The reservation frees its slot when this call fails or is cancelled (it drops).
     st.runner
@@ -1078,7 +1426,7 @@ pub async fn create(
             },
         )
         .await?;
-    Ok(Json(reservation.commit(
+    let terminal = reservation.commit(
         ws,
         Terminal {
             id,
@@ -1090,7 +1438,15 @@ pub async fn create(
             executor_id: None,
             executor_name: None,
         },
-    )))
+    );
+    st.terminals.set_known_size(
+        id,
+        TerminalSize {
+            cols: req.cols,
+            rows: req.rows,
+        },
+    );
+    Ok(Json(terminal))
 }
 
 /// `GET /sessions/{s}/terminals`
@@ -1232,7 +1588,8 @@ pub async fn input(
     }
 }
 
-/// `terminal_resize` from a client (the `Edit` right). The runner applies the last size.
+/// `terminal_resize` from a client (the `Edit` right): the fit size of this connection. The
+/// PTY gets the smallest fit size of all clients that show the terminal.
 pub async fn resize(
     st: &AppState,
     user: &AuthenticatedUser,
@@ -1243,17 +1600,23 @@ pub async fn resize(
 ) {
     let result = async {
         check_size(cols, rows)?;
-        let (terminal, workspace) = authorize_edit(st, user, id).await?;
-        match terminal.executor_id {
-            Some(executor) => st.executor_terminal_resize(executor, id, cols, rows)?,
-            None => st.runner.terminal_resize(workspace, id, cols, rows).await?,
-        }
+        authorize_edit(st, user, id).await?;
+        // A connection that does not watch the terminal does not count.
+        st.terminals
+            .set_fit(conn, id, &user.user_id, TerminalSize { cols, rows });
         Ok::<(), ApiErr>(())
     }
     .await;
-    if let Err(err) = result {
-        send_error(st, conn, &err);
+    match result {
+        Ok(()) => st.flush_fits(),
+        Err(err) => send_error(st, conn, &err),
     }
+}
+
+/// `terminal_hidden` from a client: it does not show the terminal now.
+pub fn hidden(st: &AppState, conn: ConnId, id: TerminalId) {
+    st.terminals.clear_fit(conn, id);
+    st.flush_fits();
 }
 
 #[cfg(test)]
@@ -1329,6 +1692,8 @@ mod tests {
             TerminalReplay {
                 offset: 0,
                 data: replay.to_vec(),
+                start_size: None,
+                resizes: Vec::new(),
             },
         );
         (handle.id, handle)
@@ -1513,6 +1878,8 @@ mod tests {
             TerminalReplay {
                 offset: 0,
                 data: b"xxxxxxy".to_vec(),
+                start_size: None,
+                resizes: Vec::new(),
             },
         );
         reg.output(&hub, ws, id, 7, b"z");
@@ -1524,6 +1891,104 @@ mod tests {
                 ServerMsg::TerminalOutput { seq: 7, .. }
             ]
         ));
+    }
+
+    #[test]
+    fn a_resize_waits_for_the_replay_and_keeps_its_place_between_output() {
+        let (ws, session, id) = ids();
+        let (hub, reg) = (hub(100), Registry::default());
+        open(&reg, ws, session, id);
+        let handle = hub.register("u".to_owned());
+        hub.subscribe(handle.id, Topic::Terminal(id), ws);
+        let attempt = reg.add_watcher(handle.id, id).unwrap();
+        let mut handle = handle;
+        let size = |cols, rows| TerminalSize { cols, rows };
+        // Live events before the replay: output, a resize inside the replay, more output.
+        reg.output(&hub, ws, id, 0, b"ab");
+        reg.resized(&hub, ws, id, 2, size(47, 20));
+        reg.output(&hub, ws, id, 2, b"cd");
+        reg.resized(&hub, ws, id, 4, size(100, 30));
+        reg.output(&hub, ws, id, 4, b"ef");
+        reg.complete_watch(
+            &hub,
+            handle.id,
+            id,
+            attempt,
+            TerminalReplay {
+                offset: 0,
+                data: b"abcd".to_vec(),
+                start_size: Some(size(80, 24)),
+                resizes: vec![perry_protocol::terminal::TerminalResizeAt {
+                    offset: 2,
+                    cols: 47,
+                    rows: 20,
+                }],
+            },
+        );
+        let got = drain(&mut handle);
+        match got.as_slice() {
+            [
+                ServerMsg::TerminalReplay {
+                    start_size: Some(start),
+                    resizes,
+                    ..
+                },
+                ServerMsg::TerminalResized {
+                    seq: 4,
+                    cols: 100,
+                    rows: 30,
+                    ..
+                },
+                ServerMsg::TerminalOutput { seq: 4, .. },
+            ] => {
+                assert_eq!(*start, size(80, 24));
+                assert_eq!(resizes.len(), 1);
+            }
+            other => panic!("{other:?}"),
+        }
+        // Live: the resize comes in order with the output.
+        reg.resized(&hub, ws, id, 6, size(60, 10));
+        reg.output(&hub, ws, id, 6, b"g");
+        assert!(matches!(
+            drain(&mut handle).as_slice(),
+            [
+                ServerMsg::TerminalResized {
+                    seq: 6,
+                    cols: 60,
+                    ..
+                },
+                ServerMsg::TerminalOutput { seq: 6, .. }
+            ]
+        ));
+    }
+
+    #[test]
+    fn the_smallest_fit_decides_and_an_unchanged_result_asks_for_nothing() {
+        let (ws, session, id) = ids();
+        let (hub, reg) = (hub(100), Registry::default());
+        open(&reg, ws, session, id);
+        let size = |cols, rows| TerminalSize { cols, rows };
+        let (a, _ha) = watcher(&hub, &reg, ws, id, b"");
+        let (b, _hb) = watcher(&hub, &reg, ws, id, b"");
+        assert!(reg.size_to_apply(id).is_none(), "no client counts");
+        assert!(!reg.set_fit(9999, id, "u", size(10, 10)), "not a watcher");
+        reg.set_known_size(id, size(80, 24));
+        assert!(reg.set_fit(a, id, "u", size(80, 24)));
+        assert!(reg.size_to_apply(id).is_none(), "the PTY has this size");
+        assert!(reg.set_fit(b, id, "u", size(47, 40)));
+        assert_eq!(reg.size_to_apply(id).unwrap().2, size(47, 24));
+        reg.size_applied(&hub, id, size(47, 24));
+        assert!(reg.size_to_apply(id).is_none());
+        reg.clear_fit(b, id);
+        assert_eq!(reg.size_to_apply(id).unwrap().2, size(80, 24));
+        assert_eq!(reg.take_dirty(), vec![id]);
+        assert!(reg.take_dirty().is_empty());
+        // A watcher that goes stops to count.
+        reg.set_fit(b, id, "u", size(20, 5));
+        reg.remove_watcher(b, id);
+        assert_eq!(reg.size_to_apply(id).unwrap().2, size(80, 24));
+        reg.disconnect(a);
+        assert!(reg.size_to_apply(id).is_none(), "the PTY keeps its size");
     }
 
     #[test]
@@ -1649,6 +2114,8 @@ mod tests {
         let replay = |data: &[u8]| TerminalReplay {
             offset: 0,
             data: data.to_vec(),
+            start_size: None,
+            resizes: Vec::new(),
         };
         // Output between the two snapshots waits for the second replay.
         reg.output(&hub, ws, id, 5, b"fgh");
@@ -1687,6 +2154,8 @@ mod tests {
         let replay = TerminalReplay {
             offset: 0,
             data: Vec::new(),
+            start_size: None,
+            resizes: Vec::new(),
         };
         assert_eq!(
             reg.complete_watch(&hub, gone.id, id, attempt, replay),

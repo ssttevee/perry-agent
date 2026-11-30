@@ -926,14 +926,25 @@ impl AppState {
             })
             .await?;
         match answer {
-            ExecutorToServer::TerminalReplay { offset, data, .. } => {
+            ExecutorToServer::TerminalReplay {
+                offset,
+                data,
+                start_size,
+                resizes,
+                ..
+            } => {
                 let data = perry_protocol::terminal::decode(&data).ok_or_else(|| {
                     RunnerError::Rejected {
                         code: "invalid_replay".to_owned(),
                         message: "the replay is not base64".to_owned(),
                     }
                 })?;
-                Ok(TerminalReplay { offset, data })
+                Ok(TerminalReplay {
+                    offset,
+                    data,
+                    start_size,
+                    resizes,
+                })
             }
             _ => Err(RunnerError::Rejected {
                 code: "unexpected_answer".to_owned(),
