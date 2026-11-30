@@ -766,7 +766,7 @@ impl DraftPane {
                     }
                 }
             }
-            NavKey::AltEnter => {}
+            NavKey::AltEnter | NavKey::ShiftEnter => {}
         }
         cx.notify();
     }

@@ -115,7 +115,7 @@ impl ThreadPicker {
                     cx.emit(ThreadPickerEvent::Picked(o.id));
                 }
             }
-            NavKey::AltEnter => {}
+            NavKey::AltEnter | NavKey::ShiftEnter => {}
         }
         cx.notify();
     }
