@@ -220,6 +220,47 @@ impl Db {
         Ok(at)
     }
 
+    /// Can the user see an executor with this access list (`None` is all workspaces)? Instance
+    /// admins see every executor. A member sees an executor when a workspace of the list (or any
+    /// workspace for `None`) has the user as a member.
+    pub async fn can_see_executor(
+        &self,
+        user_id: &str,
+        workspaces: Option<&[String]>,
+    ) -> Result<bool> {
+        let is_admin: Option<bool> = sqlx::query_scalar("SELECT is_admin FROM users WHERE id = ?")
+            .bind(user_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(is_admin) = is_admin else {
+            return Ok(false);
+        };
+        if is_admin {
+            return Ok(true);
+        }
+        match workspaces {
+            None => {
+                let n: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM workspace_members m
+                     JOIN workspaces w ON w.id = m.workspace_id
+                     WHERE m.user_id = ? AND w.archived_at IS NULL",
+                )
+                .bind(user_id)
+                .fetch_one(&self.pool)
+                .await?;
+                Ok(n > 0)
+            }
+            Some(list) => {
+                for workspace in list {
+                    if self.member_role(user_id, workspace).await?.is_some() {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        }
+    }
+
     // ---- checkouts ----
 
     /// Note that an executor holds a checkout of a session. A pair that waits for its removal

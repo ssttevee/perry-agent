@@ -23,6 +23,9 @@ mod children;
 mod config;
 mod delegates;
 mod error;
+mod executor_conn;
+pub mod executor_hub;
+mod executors;
 mod extensions;
 mod extract;
 pub mod fake;
@@ -54,6 +57,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 
 pub use error::{ApiErr, ApiResult};
+pub use executor_conn::router as executor_router;
 pub use hub::HubLimits;
 pub use runner::{RunnerClient, RunnerError, RunnerEvent, RunnerRequestHandler, UnavailableRunner};
 pub use state::{ApiConfig, AppState, NoopHooks, WorkspaceHooks};
@@ -218,6 +222,17 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/workspaces/{ws}/secrets/{name}",
             get(secrets::get).put(secrets::put).delete(secrets::delete),
+        )
+        .route("/executors", get(executors::list))
+        .route("/executors/enrollments", post(executors::create_enrollment))
+        .route("/executors/enroll", post(executors::enroll))
+        .route(
+            "/executors/{id}",
+            axum::routing::patch(executors::update).delete(executors::revoke),
+        )
+        .route(
+            "/workspaces/{ws}/executors",
+            get(executors::list_for_workspace),
         )
         .route("/ws", get(ws::handler));
     Router::new().nest("/api/v1", api).with_state(state)

@@ -30,6 +30,9 @@ pub struct ApiConfig {
     pub ws_root: String,
     /// The largest file of an upload, in bytes (WI-071). The default is 25 MiB.
     pub max_attachment_bytes: u64,
+    /// The public URL of the server. The enrollment commands of executors use it. The app
+    /// sets it from `base_url`.
+    pub public_url: String,
 }
 
 impl Default for ApiConfig {
@@ -40,6 +43,7 @@ impl Default for ApiConfig {
             ws_resync_buffer: limits.resync_buffer,
             ws_root: "/ws".to_owned(),
             max_attachment_bytes: 25 * 1024 * 1024,
+            public_url: String::new(),
         }
     }
 }
@@ -95,6 +99,10 @@ pub struct StateInner {
     pub ws_root: String,
     /// The largest upload in bytes.
     pub max_attachment_bytes: u64,
+    /// The live executor connections and the exec relay (WI-088).
+    pub executors: Arc<super::executor_hub::ExecutorHub>,
+    /// The public URL of the server, for the enrollment commands.
+    pub public_url: String,
     /// One lock for each parent session. `create_delegate` and the archive take it.
     parent_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The last stats of each session (design-v4 section 7.1).
@@ -127,6 +135,7 @@ impl AppState {
         config: &ApiConfig,
     ) -> Self {
         let events = runner.events();
+        let executors = super::executor_hub::ExecutorHub::new(runner.clone());
         let inner = Arc::new(StateInner {
             db,
             runner,
@@ -134,6 +143,8 @@ impl AppState {
             pi_schemas: Default::default(),
             ws_root: config.ws_root.trim_end_matches('/').to_owned(),
             max_attachment_bytes: config.max_attachment_bytes,
+            executors,
+            public_url: config.public_url.clone(),
             terminals: Default::default(),
             parent_locks: Default::default(),
             parity: Default::default(),
@@ -561,6 +572,40 @@ impl super::runner::RunnerRequestHandler for WeakHandler {
                 code: "unavailable".to_owned(),
                 message: "the server stops".to_owned(),
             },
+        }
+    }
+
+    fn request_begin(&self, workspace: WorkspaceId, body: &perry_protocol::runner::RunnerRequest) {
+        if let perry_protocol::runner::RunnerRequest::ExecStart { exec_id, .. } = body
+            && let Some(inner) = self.0.upgrade()
+        {
+            inner.executors.begin(workspace, exec_id);
+        }
+    }
+
+    fn exec_responded(&self, workspace: WorkspaceId, exec_id: &str) {
+        if let Some(inner) = self.0.upgrade() {
+            inner.executors.responded(workspace, exec_id);
+        }
+    }
+
+    fn exec_chunk(&self, workspace: WorkspaceId, exec_id: String, index: u32, data: String) {
+        if let Some(inner) = self.0.upgrade() {
+            inner
+                .executors
+                .runner_chunk(workspace, exec_id, index, data);
+        }
+    }
+
+    fn exec_cancel(&self, workspace: WorkspaceId, exec_id: String) {
+        if let Some(inner) = self.0.upgrade() {
+            inner.executors.runner_cancel(workspace, exec_id);
+        }
+    }
+
+    fn runner_disconnected(&self, workspace: WorkspaceId) {
+        if let Some(inner) = self.0.upgrade() {
+            inner.executors.runner_disconnected(workspace);
         }
     }
 }

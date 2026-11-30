@@ -231,13 +231,11 @@ impl RunnerRequestHandler for AppState {
                     },
                 }
             }
-            // TODO(WI-088): the executor registry and relay.
-            RunnerRequest::ListExecutors { .. }
+            body @ (RunnerRequest::ListExecutors { .. }
             | RunnerRequest::ResolveExecutor { .. }
-            | RunnerRequest::ExecStart { .. } => RunnerResponse::Error {
-                code: "unsupported".into(),
-                message: "this server does not support executors yet".into(),
-            },
+            | RunnerRequest::ExecStart { .. }) => {
+                self.handle_executor_request(workspace, body).await
+            }
         }
     }
 }
