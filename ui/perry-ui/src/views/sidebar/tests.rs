@@ -831,6 +831,22 @@ fn right_click_thread(cx: &mut VisualTestContext, title: &str) {
     draw(cx);
 }
 
+/// The labels of the open context menu.
+fn menu_labels(env: &Env, cx: &mut VisualTestContext) -> Vec<String> {
+    env.app.read_with(cx, |app, _| {
+        app.context_menu
+            .as_ref()
+            .expect("an open menu")
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                crate::widgets::MenuEntry::Item(i) => Some(i.label.to_string()),
+                crate::widgets::MenuEntry::Separator => None,
+            })
+            .collect()
+    })
+}
+
 fn confirm(env: &Env, cx: &mut VisualTestContext) {
     let view = env
         .app
@@ -1052,33 +1068,24 @@ async fn the_thread_menu_renames_filters_and_settles(cx: &mut TestAppContext) {
     env.app
         .update_in(cx, |app, window, cx| app.test_close_modal(window, cx));
     draw(cx);
-    // Filter sets the project filter to the project of the thread.
-    let project = env.app.read_with(cx, |app, cx| {
-        app.test_snapshot(cx)
-            .session(k)
-            .unwrap()
-            .project_id
-            .unwrap()
-    });
+    // The tree view has no Filter item.
     right_click_thread(cx, &title);
-    click(cx, "context-menu-item-1");
-    draw(cx);
     assert_eq!(
-        env.app.read_with(cx, |app, _| app.test_filter()),
-        vec![project]
+        menu_labels(&env, cx),
+        ["Rename", "Settle", "Select", "Archive", "Delete"]
     );
-    env.app.update(cx, |app, cx| app.set_filter(Vec::new(), cx));
+    cx.simulate_keystrokes("escape");
     draw(cx);
     // Settle writes the mark, and the menu then offers Unsettle.
     right_click_thread(cx, &title);
-    click(cx, "context-menu-item-2");
+    click(cx, "context-menu-item-1");
     let st = env.store.clone();
     wait_for(cx, "the settle", move |_| {
         st.marks_of(k).is_some_and(|m| m.settled_rev.is_some())
     });
     draw(cx);
     right_click_thread(cx, &title);
-    click(cx, "context-menu-item-2");
+    click(cx, "context-menu-item-1");
     let st = env.store.clone();
     wait_for(cx, "the unsettle", move |_| {
         st.marks_of(k).is_some_and(|m| m.settled_rev.is_none())
@@ -1099,7 +1106,7 @@ async fn the_thread_menu_archives_and_deletes_after_a_confirm(cx: &mut TestAppCo
     // Archive asks first. A close of the dialog keeps the thread.
     let title = title_of(&env, cx, k_archive);
     right_click_thread(cx, &title);
-    click(cx, "context-menu-item-5");
+    click(cx, "context-menu-item-4");
     draw(cx);
     assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
     env.app
@@ -1113,7 +1120,7 @@ async fn the_thread_menu_archives_and_deletes_after_a_confirm(cx: &mut TestAppCo
     );
     // The confirm archives the thread. The open view closes and the row leaves the tree.
     right_click_thread(cx, &title);
-    click(cx, "context-menu-item-5");
+    click(cx, "context-menu-item-4");
     draw(cx);
     confirm(&env, cx);
     let st = env.store.clone();
@@ -1129,7 +1136,7 @@ async fn the_thread_menu_archives_and_deletes_after_a_confirm(cx: &mut TestAppCo
     let fixture_before = env._fixtures[0].session_count();
     let title = title_of(&env, cx, k_delete);
     right_click_thread(cx, &title);
-    click(cx, "context-menu-item-6");
+    click(cx, "context-menu-item-5");
     draw(cx);
     confirm(&env, cx);
     let st = env.store.clone();
@@ -1398,9 +1405,9 @@ async fn the_thread_menu_starts_select_mode_and_click_and_shift_click_choose_row
     let order = titles(&env, cx);
     assert!(order.len() >= 3);
     assert!(cx.debug_bounds("select-bar").is_none());
-    // "Select" is the item after Settle.
+    // "Select" is the item after Settle (the tree menu has no Filter).
     right_click_thread(cx, &order[0]);
-    click(cx, "context-menu-item-3");
+    click(cx, "context-menu-item-2");
     draw(cx);
     assert!(cx.debug_bounds("select-bar").is_some());
     let selected = |env: &Env, cx: &mut VisualTestContext| {
@@ -1415,9 +1422,9 @@ async fn the_thread_menu_starts_select_mode_and_click_and_shift_click_choose_row
     click(cx, row_selector(&order[1]));
     assert_eq!(selected(&env, cx), 1);
     // Shift-click selects the range from the anchor (the last plain click).
-    click_with(cx, row_selector(&order[0]), gpui::Modifiers::none());
-    click_with(cx, row_selector(&order[0]), gpui::Modifiers::none());
-    assert_eq!(selected(&env, cx), 1);
+    // (The last row must not leave: that ends the mode.)
+    click_with(cx, row_selector(&order[1]), gpui::Modifiers::none());
+    assert_eq!(selected(&env, cx), 2);
     click_with(cx, row_selector(&order[2]), gpui::Modifiers::shift());
     assert_eq!(selected(&env, cx), 3);
     // Cancel ends the mode.
@@ -1426,7 +1433,7 @@ async fn the_thread_menu_starts_select_mode_and_click_and_shift_click_choose_row
     assert_eq!(selected(&env, cx), 0);
     // Escape ends it too, and a click opens a thread again.
     right_click_thread(cx, &order[0]);
-    click(cx, "context-menu-item-3");
+    click(cx, "context-menu-item-2");
     draw(cx);
     assert!(cx.debug_bounds("select-bar").is_some());
     cx.simulate_keystrokes("escape");
@@ -1556,4 +1563,106 @@ async fn each_bulk_action_calls_the_store_and_archive_and_delete_ask_once(cx: &m
         st.server_sessions(k2.server).iter().all(|s| s.id != k2.id)
     });
     assert_eq!(env._fixtures[0].session_count(), before - 1);
+}
+
+#[gpui::test]
+async fn the_mailbox_menu_keeps_filter_and_it_sets_the_project_filter(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let k = key(&env, 0, 11);
+    env.app.update(cx, |app, cx| {
+        app.open_thread_menu(k, gpui::point(gpui::px(50.), gpui::px(50.)), cx)
+    });
+    draw(cx);
+    assert_eq!(
+        menu_labels(&env, cx),
+        ["Rename", "Filter", "Settle", "Select", "Archive", "Delete"]
+    );
+    let project = env.app.read_with(cx, |app, cx| {
+        app.test_snapshot(cx)
+            .session(k)
+            .unwrap()
+            .project_id
+            .unwrap()
+    });
+    click(cx, "context-menu-item-1");
+    draw(cx);
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_filter()),
+        vec![project]
+    );
+}
+
+#[gpui::test]
+async fn a_child_thread_menu_has_go_to_parent_and_it_opens_the_parent(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let parent = key(&env, 0, 10);
+    let child = rt
+        .block_on(env.store.create_side_chat(
+            parent,
+            perry_protocol::rest::CreateSideChatRequest::default(),
+        ))
+        .unwrap()
+        .session
+        .id;
+    let child_key = SessionKey::new(parent.server, child);
+    wait_for(cx, "the child", |cx| {
+        env.app.read_with(cx, |app, cx| {
+            app.test_snapshot(cx).any_session(child_key).is_some()
+        })
+    });
+    // A thread without a parent has no such item.
+    env.app.update(cx, |app, cx| {
+        app.open_thread_menu(parent, gpui::point(gpui::px(50.), gpui::px(50.)), cx)
+    });
+    draw(cx);
+    assert!(!menu_labels(&env, cx).contains(&"Go to parent".to_owned()));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    env.app.update(cx, |app, cx| {
+        app.open_thread_menu(child_key, gpui::point(gpui::px(50.), gpui::px(50.)), cx)
+    });
+    draw(cx);
+    assert_eq!(
+        menu_labels(&env, cx),
+        [
+            "Rename",
+            "Go to parent",
+            "Filter",
+            "Settle",
+            "Select",
+            "Archive",
+            "Delete"
+        ]
+    );
+    click(cx, "context-menu-item-1");
+    draw(cx);
+    assert_eq!(env.app.read_with(cx, |app, _| app.selected), Some(parent));
+}
+
+#[gpui::test]
+async fn select_mode_ends_when_the_last_row_is_deselected(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    open_tree(&env, cx);
+    let order = titles(&env, cx);
+    right_click_thread(cx, &order[0]);
+    click(cx, "context-menu-item-2");
+    draw(cx);
+    click(cx, row_selector(&order[1]));
+    assert!(cx.debug_bounds("select-bar").is_some());
+    // One row stays selected: the mode stays.
+    click(cx, row_selector(&order[1]));
+    assert!(cx.debug_bounds("select-bar").is_some());
+    // The last row leaves: the mode ends, and a click opens the thread again.
+    click(cx, row_selector(&order[0]));
+    draw(cx);
+    assert!(cx.debug_bounds("select-bar").is_none());
+    assert!(!env.app.read_with(cx, |app, _| app.in_select_mode()));
+    click(cx, row_selector(&order[0]));
+    assert!(env.app.read_with(cx, |app, _| app.selected.is_some()));
 }

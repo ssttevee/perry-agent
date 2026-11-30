@@ -138,7 +138,10 @@ impl PerryApp {
         for key in &gone {
             self.sidebar.select.selected.remove(key);
         }
-        if self.sidebar.select.selected.len() != before {
+        if self.sidebar.select.selected.is_empty() && !self.sidebar.select.busy {
+            self.sidebar.select.clear();
+            cx.notify();
+        } else if self.sidebar.select.selected.len() != before {
             cx.notify();
         }
     }
@@ -232,6 +235,10 @@ impl PerryApp {
                 }
                 select.anchor = Some(key);
             }
+        }
+        // The mode ends when the user deselects the last row.
+        if select.selected.is_empty() {
+            select.clear();
         }
         cx.notify();
     }
