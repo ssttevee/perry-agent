@@ -1741,6 +1741,47 @@ async fn the_tree_search_obeys_show_settled(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_tree_search_keeps_a_settled_parent_of_an_unsettled_match(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let parent = key(&env, 0, 10);
+    let child = rt
+        .block_on(env.store.create_side_chat(
+            parent,
+            perry_protocol::rest::CreateSideChatRequest::default(),
+        ))
+        .unwrap()
+        .session
+        .id;
+    wait_for(cx, "the child count", |cx| {
+        env.app.read_with(cx, |app, cx| {
+            app.test_snapshot(cx)
+                .session(parent)
+                .is_some_and(|s| s.child_count == 1)
+        })
+    });
+    env.app.update_in(cx, |app, window, cx| {
+        app.set_settled(parent, true, window, cx)
+    });
+    let st = env.store.clone();
+    wait_for(cx, "the settle", move |_| {
+        st.marks_of(parent).is_some_and(|m| m.settled_rev.is_some())
+    });
+    open_tree(&env, cx);
+    let parent_title = title_of(&env, cx, parent);
+    let child_title = title_of(&env, cx, SessionKey::new(parent.server, child));
+    let input = env.app.read_with(cx, |app, _| app.test_search_input());
+    input.update_in(cx, |i, window, cx| i.set_text(&child_title, window, cx));
+    draw(cx);
+    // The toggle is off: the settled parent stays, so the unsettled match has its place.
+    assert!(!env.app.read_with(cx, |app, _| app.test_show_settled()));
+    let shown = titles(&env, cx);
+    assert!(shown.contains(&parent_title), "{shown:?}");
+    assert!(shown.contains(&child_title), "{shown:?}");
+}
+
+#[gpui::test]
 async fn the_narrow_layout_shows_the_age_and_no_settle_button_and_the_menu_settles(
     cx: &mut TestAppContext,
 ) {
