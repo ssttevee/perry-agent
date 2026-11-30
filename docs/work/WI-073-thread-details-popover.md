@@ -54,6 +54,8 @@ Chrome, local stack, 1280x800, dark theme:
 - Bug: the popover is see-through. The transcript text draws over the popover rows. Sent back to the child for a fix.
 - Problem: the panel "+" menu lists the existing side chat as "Side chat", not with its title ("Session 52e413"). Added to the follow-ups.
 
+Fix after the Chrome check (branch `ssttevee/details-popover-fix`): the popover was a child of the main column before the transcript, so the transcript painted over it. `PerryApp::render` now adds the popover after the main view and wraps it in `deferred(..).with_priority(1)`. It paints last and, with `occlude`, takes the mouse and scroll events. A GPUI test cannot read pixels, so there is no paint-order test. The existing tests check the layer and the click paths. Check by eye: open the popover on a long thread at 1280 px and at 390 px, and scroll the wheel over the popover (the transcript must not move).
+
 ## Follow-ups
 
 - Show "Linked threads" in the popover when WI-072 is in `main` (a `Session` link list or `GET /sessions/{s}/links`).
