@@ -48,6 +48,17 @@ Put executors into the stack, write the docs, and check the whole flow live with
 - Not done: Windows (target missing, user installs by hand). No launchd plist test (the doc has an untested plist). The `executor.sh token` path with a real admin cookie was only tried with a bad cookie (403); I made the live tokens in the Chrome page. The local server restart because of `PERRY_EXECUTOR_BIND_ADDR`: a later `compose up` without this variable publishes the listener on loopback only (the Linux executor is not affected, it uses the stack network).
 - Checks: `main` merged (already up to date). `scripts/check-all.sh` passed after the review fixes.
 
+### Orchestrator check (2026-11-30)
+
+- The macOS executor process stopped when the child thread ended. I started it again from `target/release/perry-executor run` with `PERRY_EXECUTOR_HOME` set to the test root. It connected as `mac` with the same id.
+- Chrome, desktop 1280 px:
+  - Settings > Instance > Runners shows `linux` and `mac` online, and the revoked `mac` with a red dot and "revoked". The Add runner form and the Edit form (name, labels, workspaces, Revoke) show correctly.
+  - In the session "WI-092 executors live check", the `run_on` rows show the runner icon, the name, the command, the exit code and the time. An expanded row shows the arguments and the result text.
+  - The panel "+" menu has "Terminal on linux" and "Terminal on mac". `uname -sm; pwd` gave `Darwin arm64` and `Linux aarch64` in the runner checkouts.
+  - WI-086: a search for "588ec8" (a settled session) shows "No session matches" while "Show settled" is off. It shows the session when the toggle is on.
+- Chrome, phone 390 px with touch: the Runners page, the Add runner form and the `run_on` rows show correctly. The Edit buttons go below the runner details.
+- Found: Escape in the Add runner form closes the whole Settings page, not only the form.
+
 ## Follow-ups
 
 - Add `PERRY_EXECUTOR_BIND_ADDR` to `deploy/lan.sh` (so that LAN mode publishes the private listener on the LAN address).
@@ -55,3 +66,4 @@ Put executors into the stack, write the docs, and check the whole flow live with
 - Compile and test on Windows (`cargo check --target x86_64-pc-windows-msvc`, then a live install).
 - The UI could hide revoked executors, or show them in a separate list.
 - A `sync_back` option to skip new files (or an ignore list for binaries) if agents bring back too many build outputs.
+- Escape in the Add runner and Edit runner forms should close the form, not the Settings page.
