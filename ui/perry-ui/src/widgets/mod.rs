@@ -2,6 +2,7 @@
 
 pub mod button;
 pub mod chevron;
+pub mod context_menu;
 pub mod icon;
 pub mod input;
 pub mod schema_form;
@@ -10,6 +11,7 @@ pub mod tooltip;
 
 pub use button::{Kind, button};
 pub use chevron::chevron;
+pub use context_menu::{ContextMenu, MenuEntry, MenuItem};
 pub use icon::icon;
 pub use input::{Changed, Nav, NavKey, PastedImages, Submitted, TextInput};
 pub use text::{SelectableText, SelectionModel};

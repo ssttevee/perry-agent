@@ -100,7 +100,7 @@ impl Terminals {
             .unwrap_or_default()
     }
 
-    fn find(&self, id: &str) -> Option<TerminalKey> {
+    pub(crate) fn find(&self, id: &str) -> Option<TerminalKey> {
         self.entries
             .keys()
             .find(|k| k.id.to_string() == id)
@@ -707,7 +707,7 @@ impl PerryApp {
     }
 
     /// Remove the tab and the local state of a terminal. The server keeps the terminal.
-    fn drop_terminal_tab(&mut self, key: TerminalKey, cx: &mut Context<Self>) {
+    pub(crate) fn drop_terminal_tab(&mut self, key: TerminalKey, cx: &mut Context<Self>) {
         if let Some(entry) = self.panel_ui.terminals.entries.remove(&key) {
             self.store(cx).unwatch_terminal(key);
             self.panel_mut().close_tab(

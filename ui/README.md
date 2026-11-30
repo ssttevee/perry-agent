@@ -10,7 +10,7 @@ This directory is a separate Cargo workspace. The root workspace does not list i
 
   GPUI note: a hover or group-hover style must not change `display` (`hidden()` and `flex()`). GPUI reads the hover state in prepaint and again in paint. A child that is skipped in prepaint but drawn in paint panics ("must call prepaint before paint"). On the web this looks like a hang. Show and hide with `invisible()` and `group_hover(.., |s| s.visible())`, and put the two parts on top of each other with `absolute()`.
   - `assets.rs`: the GPUI `AssetSource` with the Lucide icons in `assets/icons/` (ISC license, `LICENSE` next to them). The icons are in the binary, so the same source works on the desktop and on wasm. To add an icon, copy the SVG from the `lucide-static` package and add one line to `ICONS`. Use `widgets::icon("name")` in a view.
-  - `widgets/`: the text input, selectable text, buttons and the `icon` helper.
+  - `widgets/`: the text input, selectable text, buttons and the `icon` helper. `widgets/context_menu.rs` is the context menu (right-click, long press): `open_on` on an element gives the position, the view keeps an `Option<ContextMenu>` (`PerryApp::open_context_menu`) and `Escape` closes it. `place` keeps it inside the window.
   - `views/`: the root view and the bridge to the client store (`store_model`). Each module has a doc comment with its interface:
     - `shell.rs`: `PerryApp` (layout, dialogs, notices) and the calls of the router.
     - `router.rs`: `MainView` (`Session`, `Draft`, `Settings`). Use `open_session`, `open_draft` and `open_settings(target, section)` of `PerryApp`. All three go through the unsaved-text guard.
@@ -71,6 +71,14 @@ ratio that is not the ratio of the screen. This caused the bug that the script f
 The script prints `PASS` or `FAIL` for each ratio and input type. It exits with 1 if one check
 fails. Set `DPRS=1,3`, `BUTTON=x,y` (a fixed point in CSS px; the default is the visible button) or `SHOTS=<dir>` to change the run or to keep the
 screenshots. The script compares screenshots, so run it with a session list that has some content.
+
+## Run the web build against a fixture
+
+The web build needs a server that signs it in. `web/scripts/serve-fixture.mjs` serves `web/dist` and forwards `/api/` to a fixture server with the fixture token:
+
+1. `ui/web/build-web.sh release` (the debug build has an `env` import that Chrome does not resolve).
+2. `cargo run -p perry-fixture -- 7701`.
+3. `node web/scripts/serve-fixture.mjs 7800 http://127.0.0.1:7701`, then open `http://127.0.0.1:7800/`.
 
 ## Run the app against fixture servers
 
