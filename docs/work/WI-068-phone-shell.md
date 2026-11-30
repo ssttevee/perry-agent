@@ -1,10 +1,10 @@
 # WI-068: Phone shell: keyboard, drawer drag, tabs, context menu
 
-- Status: todo
+- Status: in-progress
 - Wave: 19
 - Depends on: —
 - Path: `ui/vendor/gpui_web`, `ui/web`, `ui/perry-ui` (shell, panel tab strip, new `widgets/context_menu.rs`, local settings)
-- Branch: —
+- Branch: ssttevee/phone-shell-touch-tabs
 
 ## Goal
 
