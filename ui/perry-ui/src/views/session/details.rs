@@ -1,8 +1,9 @@
 //! The thread details popover (design-v5 section 4, WI-073). The "Thread details" button in the
 //! top bar opens it. It replaces the bar under the title, the "Side chat" button and the
 //! panel "Children" tab. It shows the title, the status, the model, the project, the worktree,
-//! the git status, the parent, the children (a list that scrolls) and the actions of the
-//! thread. A viewer sees no write action.
+//! the git status, the parent and the children (a list that scrolls). It has no action.
+//! The actions of the thread are in the "More" menu of the top bar (WI-083). A viewer sees no
+//! write action there.
 //!
 //! The state is in `PerryApp` (`DetailsUi`), because the button is in the top bar. The pane
 //! gives the numbers of the session (`SessionPane::details_info`) and runs the actions.
@@ -15,10 +16,11 @@ use crate::model::stats::{MeterLevel, meter_level, percent_label};
 use crate::theme::theme;
 use crate::views::shell::{PerryApp, TOP_BAR_HEIGHT};
 use crate::widgets::button::{Kind, button};
+use crate::widgets::context_menu::{ContextMenu, MenuEntry, MenuItem};
 use crate::widgets::icon;
 use gpui::{
-    AnyElement, App, Context, FontWeight, IntoElement, MouseButton, SharedString, Window, div,
-    prelude::*, px, relative,
+    AnyElement, App, Context, FontWeight, IntoElement, MouseButton, Pixels, Point, SharedString,
+    Window, div, prelude::*, px, relative,
 };
 use perry_client_core::session::SyncStatus;
 use perry_client_core::{ServerId, SessionKey};
@@ -145,6 +147,7 @@ impl PerryApp {
         let Some(key) = self.panel_session(cx) else {
             return;
         };
+        self.context_menu = None;
         self.details.open = true;
         self.details.confirm = None;
         self.refresh_children(key, cx);
@@ -152,10 +155,10 @@ impl PerryApp {
         cx.notify();
     }
 
-    /// Close the popover (`Escape`, the button, a click outside). Returns `true` if it was
-    /// open.
+    /// Close the popover or the confirm (`Escape`, the button, a click outside). Returns `true`
+    /// if one was open.
     pub(crate) fn close_details(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.details.open {
+        if !self.details.open && self.details.confirm.is_none() {
             return false;
         }
         self.details.open = false;
@@ -227,7 +230,7 @@ impl PerryApp {
             .debug_selector(|| "details-button".to_owned())
             .id("details-button")
             .flex_none()
-            .size(px(28.))
+            .size(px(crate::views::shell::TOP_BAR_BUTTON))
             .flex()
             .items_center()
             .justify_center()
@@ -238,6 +241,243 @@ impl PerryApp {
             .child(icon("info", if open { t.text } else { t.secondary }))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx)))
             .into_any_element()
+    }
+
+    /// The "More" button of the top bar. It opens the menu with the actions of the thread.
+    pub(crate) fn render_more_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx).clone();
+        let open = self.context_menu.is_some() && self.more_menu_open;
+        div()
+            .debug_selector(|| "more-button".to_owned())
+            .id("more-button")
+            .flex_none()
+            .size(px(crate::views::shell::TOP_BAR_BUTTON))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .cursor_pointer()
+            .when(open, |d| d.bg(t.active))
+            .hover(|d| d.bg(t.hover))
+            .child(icon("ellipsis", if open { t.text } else { t.secondary }))
+            .on_click(cx.listener(|this, e: &gpui::ClickEvent, _, cx| {
+                this.open_more_menu(e.position(), cx)
+            }))
+            .into_any_element()
+    }
+
+    /// Open the More menu at `position` (window coordinates). A second click closes it.
+    pub(crate) fn open_more_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.more_menu_open && self.close_context_menu(cx) {
+            return;
+        }
+        let Some(key) = self.panel_session(cx) else {
+            return;
+        };
+        let Some(session) = self
+            .model
+            .read(cx)
+            .snapshot
+            .any_session(key)
+            .map(|s| (s.archived_at.is_some(), s.parent_session_id))
+        else {
+            return;
+        };
+        let (archived, parent) = session;
+        let write = self.details_caps(key, cx).manage_content;
+        self.ensure_admin_flag(key.server, cx);
+        let app = cx.entity();
+        let item =
+            |label: &'static str,
+             run: fn(&mut PerryApp, SessionKey, &mut Window, &mut Context<PerryApp>)| {
+                let app = app.clone();
+                MenuItem::new(label, move |window, cx| {
+                    app.update(cx, |this, cx| run(this, key, window, cx));
+                })
+            };
+        let mut entries = Vec::new();
+        if let Some(parent) = parent {
+            let app = app.clone();
+            let parent = SessionKey::new(key.server, parent);
+            entries.push(MenuEntry::Item(
+                MenuItem::new("Go to parent", move |window, cx| {
+                    app.update(cx, |this, cx| this.open_session(parent, window, cx));
+                })
+                .icon("git-fork"),
+            ));
+        }
+        if write {
+            entries.push(MenuEntry::Item(item("Rename", |this, key, window, cx| {
+                this.open_rename(key, window, cx)
+            })));
+        }
+        entries.push(MenuEntry::Item(item("Export as HTML", |this, _, _, cx| {
+            if let Some(pane) = this.pane().cloned() {
+                pane.update(cx, |p, cx| p.export_html(cx));
+            }
+        })));
+        if write && !archived {
+            entries.push(MenuEntry::Item(item("Compact now", |this, _, _, cx| {
+                if let Some(pane) = this.pane().cloned() {
+                    pane.update(cx, |p, cx| p.compact_now(cx));
+                }
+            })));
+            entries.push(MenuEntry::Item(item("Reload pi", |this, _, _, cx| {
+                if let Some(pane) = this.pane().cloned() {
+                    pane.update(cx, |p, cx| p.reload_now(cx));
+                }
+            })));
+            // A child has no Archive: the parent archives it.
+            if parent.is_none() {
+                entries.push(MenuEntry::Separator);
+                entries.push(MenuEntry::Item(item("Archive", |this, _, _, cx| {
+                    this.details.confirm = Some(Confirm::Archive);
+                    cx.notify();
+                })));
+            }
+        }
+        if write && archived {
+            entries.push(MenuEntry::Separator);
+            entries.push(MenuEntry::Item(item("Delete", |this, _, _, cx| {
+                this.details.confirm = Some(Confirm::Delete);
+                cx.notify();
+            })));
+        }
+        self.details.open = false;
+        self.details.confirm = None;
+        self.more_menu_open = true;
+        self.open_context_menu(ContextMenu::new(position, entries), cx);
+    }
+
+    /// The labels of the open menu (tests).
+    #[cfg(test)]
+    pub(crate) fn test_menu_labels(&self) -> Vec<String> {
+        self.context_menu
+            .as_ref()
+            .map(|m| {
+                m.entries
+                    .iter()
+                    .filter_map(|e| match e {
+                        MenuEntry::Item(i) => Some(i.label.to_string()),
+                        MenuEntry::Separator => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The index of the menu row with this label (tests).
+    #[cfg(test)]
+    pub(crate) fn test_menu_index(&self, label: &str) -> Option<usize> {
+        self.context_menu
+            .as_ref()?
+            .entries
+            .iter()
+            .position(|e| matches!(e, MenuEntry::Item(i) if i.label.as_ref() == label))
+    }
+
+    /// The question of Archive and Delete. It sits under the top bar, like the popover.
+    pub(crate) fn render_details_confirm(
+        &self,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let confirm = self.details.confirm?;
+        let key = self.panel_session(cx)?;
+        if !self.details_caps(key, cx).manage_content {
+            return None;
+        }
+        let t = theme(cx).clone();
+        let (text, ok, kind) = match confirm {
+            Confirm::Archive => (
+                "Archive this thread? An archive is final: you cannot restore the thread. \
+                 Its children are archived too. You can still read it.",
+                "Archive",
+                Kind::Primary,
+            ),
+            Confirm::Delete => (
+                "Delete this thread for all users? This cannot be undone. Its children \
+                 are deleted too.",
+                "Delete",
+                Kind::Danger,
+            ),
+        };
+        let busy = self.details.busy;
+        let card = div()
+            .debug_selector(|| "details-confirm".to_owned())
+            .id("details-confirm")
+            .absolute()
+            .top(px(TOP_BAR_HEIGHT))
+            .when(narrow, |d| d.left_0().right_0().border_b_1().rounded_b_lg())
+            .when(!narrow, |d| {
+                d.right(px(12.))
+                    .mt_1()
+                    .w(px(POPOVER_WIDTH))
+                    .max_w_full()
+                    .border_1()
+                    .rounded_lg()
+            })
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .border_color(t.border)
+            .bg(t.bg)
+            .shadow_lg()
+            .occlude()
+            .child(div().text_size(px(12.)).child(text))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        button("details-confirm-cancel", "Cancel", Kind::Plain, cx)
+                            .debug_selector(|| "details-confirm-cancel".to_owned())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.details.confirm = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        button("details-confirm-ok", ok, kind, cx)
+                            .debug_selector(|| "details-confirm-ok".to_owned())
+                            .opacity(if busy { 0.5 } else { 1.0 })
+                            .on_click(cx.listener(move |this, _, _, cx| match confirm {
+                                Confirm::Archive => {
+                                    this.details.confirm = None;
+                                    this.close_details(cx);
+                                    if let Some(pane) = this.pane().cloned() {
+                                        pane.update(cx, |p, cx| p.archive(cx));
+                                    }
+                                }
+                                Confirm::Delete => this.delete_open_session(key, cx),
+                            })),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .top(px(TOP_BAR_HEIGHT))
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.close_details(cx);
+                            }),
+                        ),
+                )
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     /// The popover and the layer under it. It is a child of the main column. A phone-width
@@ -255,10 +495,8 @@ impl PerryApp {
         let pane = self.pane()?.clone();
         let t = theme(cx).clone();
         let info = pane.read(cx).details_info(cx);
-        let rights = self.details_caps(key, cx);
         let snap = self.model.read(cx).snapshot.clone();
         let session = snap.any_session(key).cloned()?;
-        let archived = session.archived_at.is_some();
         let parent = session
             .parent_session_id
             .map(|p| SessionKey::new(key.server, p));
@@ -271,7 +509,6 @@ impl PerryApp {
         let rows = child_rows(&snap, key, now);
         let title = session_title(&session);
         let model = snap.model_label(key);
-        let write = rights.manage_content;
 
         let label = |text: &'static str| {
             div()
@@ -309,72 +546,46 @@ impl PerryApp {
                 .text_color(t.muted)
                 .child(name)
         };
-        let action = |id: &'static str, text: &'static str, danger: bool| {
-            div()
-                .debug_selector(move || id.to_owned())
-                .id(id)
-                .flex_none()
-                .px_2()
-                .h(px(28.))
-                .flex()
-                .items_center()
-                .rounded_md()
-                .cursor_pointer()
-                .text_size(px(13.))
-                .text_color(if danger { t.error } else { t.text })
-                .hover(|d| d.bg(t.hover))
-                .child(text)
-        };
-
         let dot = match info.status {
             Some(SessionStatus::Running | SessionStatus::WaitingUi) => t.warn,
             Some(SessionStatus::Error) => t.error,
             Some(SessionStatus::Idle) => t.ok,
             _ => t.muted,
         };
-        let mut body =
-            div()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .flex_row()
-                        .items_start()
-                        .gap_2()
-                        .child(
-                            div()
-                                .debug_selector(|| "details-title".to_owned())
-                                .flex_1()
-                                .min_w_0()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(title),
-                        )
-                        .when(write, |d| {
-                            d.child(action("details-rename", "Rename", false).on_click(
-                                cx.listener(move |this, _, window, cx| {
-                                    this.close_details(cx);
-                                    this.open_rename(key, window, cx);
-                                }),
-                            ))
-                        }),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "details-status".to_owned())
-                        .flex_none()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .text_size(px(12.))
-                        .text_color(t.muted)
-                        .child(div().size(px(8.)).rounded_full().bg(dot))
-                        .child(format!("status: {} · {}", status_text(info.status), model)),
-                );
+        let mut body = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div()
+                            .debug_selector(|| "details-title".to_owned())
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    ),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "details-status".to_owned())
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(div().size(px(8.)).rounded_full().bg(dot))
+                    .child(format!("status: {} · {}", status_text(info.status), model)),
+            );
         // The context meter and the usage.
         if info.has_stats {
             let percent = info.context_percent;
@@ -475,129 +686,6 @@ impl PerryApp {
         // The children. The list scrolls when it is long.
         body = body.child(section("Children"));
         body = body.child(self.render_details_children(rows, cx));
-
-        // The actions.
-        body =
-            body.child(section("Actions")).child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        action("details-export", "Export as HTML", false).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.close_details(cx);
-                                if let Some(pane) = this.pane().cloned() {
-                                    pane.update(cx, |p, cx| p.export_html(cx));
-                                }
-                            },
-                        )),
-                    )
-                    .when(write && !archived, |d| {
-                        d.child(action("details-compact", "Compact now", false).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.close_details(cx);
-                                if let Some(pane) = this.pane().cloned() {
-                                    pane.update(cx, |p, cx| p.compact_now(cx));
-                                }
-                            }),
-                        ))
-                        .child(
-                            action("details-reload", "Reload pi", false).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.close_details(cx);
-                                    if let Some(pane) = this.pane().cloned() {
-                                        pane.update(cx, |p, cx| p.reload_now(cx));
-                                    }
-                                },
-                            )),
-                        )
-                    })
-                    // A child has no Archive: the parent archives it.
-                    .when(
-                        write && !archived && session.parent_session_id.is_none(),
-                        |d| {
-                            d.child(action("details-archive", "Archive", false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.details.confirm = Some(Confirm::Archive);
-                                    cx.notify();
-                                }),
-                            ))
-                        },
-                    )
-                    .when(write && archived, |d| {
-                        d.child(
-                            action("details-delete", "Delete", true).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.details.confirm = Some(Confirm::Delete);
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    }),
-            );
-        if let Some(confirm) = self.details.confirm.filter(|_| write) {
-            let (text, ok, kind) = match confirm {
-                Confirm::Archive => (
-                    "Archive this thread? An archive is final: you cannot restore the thread. \
-                     Its children are archived too. You can still read it.",
-                    "Archive",
-                    Kind::Primary,
-                ),
-                Confirm::Delete => (
-                    "Delete this thread for all users? This cannot be undone. Its children \
-                     are deleted too.",
-                    "Delete",
-                    Kind::Danger,
-                ),
-            };
-            let busy = self.details.busy;
-            body = body.child(
-                div()
-                    .debug_selector(|| "details-confirm".to_owned())
-                    .flex_none()
-                    .mt_1()
-                    .p_2()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.card)
-                    .child(div().text_size(px(12.)).child(text))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                button("details-confirm-cancel", "Cancel", Kind::Plain, cx)
-                                    .debug_selector(|| "details-confirm-cancel".to_owned())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.details.confirm = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                button("details-confirm-ok", ok, kind, cx)
-                                    .debug_selector(|| "details-confirm-ok".to_owned())
-                                    .opacity(if busy { 0.5 } else { 1.0 })
-                                    .on_click(cx.listener(move |this, _, _, cx| match confirm {
-                                        Confirm::Archive => {
-                                            this.details.confirm = None;
-                                            this.close_details(cx);
-                                            if let Some(pane) = this.pane().cloned() {
-                                                pane.update(cx, |p, cx| p.archive(cx));
-                                            }
-                                        }
-                                        Confirm::Delete => this.delete_open_session(key, cx),
-                                    })),
-                            ),
-                    ),
-            );
-        }
 
         let max_height =
             (f32::from(window.viewport_size().height) - TOP_BAR_HEIGHT - 12.).max(120.);
