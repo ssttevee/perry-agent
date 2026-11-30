@@ -54,6 +54,10 @@ Codex review (gpt-6.1-terra, high), three findings, all fixed: (1) the focus too
 - No focus test for a map entry: the only map in the fixture schema has a select value, which has no text input. The code focuses a text input of the new entry when it has one.
 - No Chrome check (the orchestrator does it).
 
+### Orchestrator check (2026-11-30)
+
+Chrome, local stack, 1280x800, `main` cacacd8: the panel button is hidden while the panel is open; the title bar and the tab bar have one bottom line; the tab menu items have no icons; "Close all" leaves an empty panel with large Files, Terminal and Side chat buttons in the middle; the "+" menu has only those three items (no closed terminals existed). Pass.
+
 ## Follow-ups
 
 - A map entry with a select value has no input to focus. Decide if the select must take the focus.

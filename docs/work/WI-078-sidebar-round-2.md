@@ -55,7 +55,12 @@ The second round of sidebar changes. See `docs/design-v5.md` section 13.1.
 - No Chrome check (the orchestrator does it). No test for the long press into "Select" (it uses the same menu code as the right-click). No test for the parent and child dedupe.
 - Settle and Unsettle apply to all selected rows, also those already in that state.
 
+### Orchestrator check (2026-11-30)
+
+Chrome, local stack, 1280x800, `main` cacacd8: the view toggle is at the bottom right on the Settings line; the tree view shows the expand/collapse button; "Hello" counts 13 with a thread expanded. "Select" in the thread menu checks the row; a click and a Shift-click range gave "4 selected" with Settle, Unsettle, Archive, Delete and Cancel; Cancel ends the mode. A drag of the right edge from x=254 to x=380 made the sidebar wider. Pass. Note: the handle is 4 px wide, so it is hard to hit.
+
 ## Follow-ups
 
 - A keyboard way to select (for example Space on a row) and "Select all".
 - The tree does not load grandchildren before "Expand all" loads their parents.
+- The sidebar drag handle is 4 px wide and hard to hit; make the hit area wider (the visible line can stay thin). Found in the orchestrator check.

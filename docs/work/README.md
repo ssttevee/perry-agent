@@ -124,6 +124,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 
 These come from the follow-ups of done items. The orchestrator makes them work items when needed. WI-052 checked each entry against the code on 2026-11-29. The entries that the code already did are in the Log of WI-052. "Plan" means that `docs/design-v3.md` section 7 plans the entry.
 
+- Flaky UI tests under load (2026-11-30): `views::settings::tests::manage_servers_keeps_the_workspace_and_instance_groups` and `parity_tests::alt_enter_steers_and_clear_brings_the_queue_back` fail now and then in a full run and pass alone. The server test of the terminal rate limit failed once too.
 - Protocol: a pending `remove_session` when an archive happens while the runner is down (WI-021, WI-024).
 - Auth: PKCE between the desktop app and the server for the loopback code (`code_challenge`, `code_verifier`). The server to OIDC provider step uses PKCE already (WI-011).
 - Auth: an API to list and revoke tokens, `cli` tokens, and a timer that calls `delete_expired_api_tokens` (WI-011).

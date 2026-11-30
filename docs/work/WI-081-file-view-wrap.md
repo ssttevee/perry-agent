@@ -56,6 +56,10 @@ Wrap long lines in the file Source and Diff views. See `docs/design-v5.md` secti
 - No Chrome check (the orchestrator does it).
 - No wrap of the Preview (out of scope).
 
+### Orchestrator check (2026-11-30)
+
+Chrome, local stack, 1280x800: Source and Diff wrap long lines with one line number each, and the diff color covers the wrapped rows. The toggle turns wrap off. Bug: with wrap on, the text uses the UI font, not the code font. Sent back to the child.
+
 ## Follow-ups
 
 - Redraw other windows when the Wrap setting changes.

@@ -55,6 +55,12 @@ The new session view and message action changes. See `docs/design-v5.md` section
 
 - New GPUI tests, and `scripts/check-all.sh`.
 
+### Orchestrator check (2026-11-30)
+
+Chrome, local stack, 1280x800: the new session view has the project, Local / Worktree and base branch row in the middle, and the prompt box has attach, link, model and send. The message actions are icons only (copy, fork, pencil). A synthetic file drop adds a chip and no text. Cmd-F after a click on transcript text opens the find bar. Pass.
+
+Ctrl-F did not work in the web build on macOS: the binding had `#[cfg(target_os = "macos")]`, and a wasm build is never `macos`. The orchestrator removed the `cfg` (commit e2aee84).
+
 ## Follow-ups
 
 - Limit the draft popovers by the space above the row on short windows.
