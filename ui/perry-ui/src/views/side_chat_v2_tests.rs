@@ -59,10 +59,7 @@ fn start(
     wait_for(cx, "the pane", |cx| {
         app.read_with(cx, |app, _| app.pane().is_some())
     });
-    wait_for(cx, "the side chat button", |cx| {
-        cx.debug_bounds("side-chat-button").is_some()
-    });
-    click(cx, "side-chat-button");
+    super::side_chat_tests::make_side_chat(&app, cx);
     wait_for(cx, "the chat tab", |cx| {
         cx.debug_bounds("chat-pane").is_some()
     });
@@ -328,7 +325,7 @@ async fn the_plus_menu_has_a_separator_before_the_children_and_a_narrow_window_f
     });
     let sep = cx.debug_bounds("panel-menu-separator").unwrap();
     let children = cx.debug_bounds("panel-menu-child-0").unwrap();
-    let action = cx.debug_bounds("panel-menu-children").unwrap();
+    let action = cx.debug_bounds("panel-menu-side-chat").unwrap();
     assert!(action.bottom() <= sep.top() && sep.bottom() <= children.top());
     rig.store.shutdown();
 }

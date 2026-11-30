@@ -3,7 +3,6 @@
 use crate::model::dialog::{self, DialogKind, UiDialog};
 use crate::model::prompt;
 use crate::model::selection::{copy_text, selection_survives};
-use crate::model::snapshot::status_label;
 use crate::model::transcript::{MarkdownCache, Row, Transcript, diff, format_duration};
 use crate::theme::theme;
 use crate::views::modal::modal_with_footer;
@@ -18,12 +17,12 @@ use gpui::{
     IntoElement, ListAlignment, ListState, Render, SharedString, Subscription, Task, Window,
     actions, div, list, prelude::*, px,
 };
-use perry_client_core::session::SyncStatus;
 use perry_client_core::{SessionKey, SessionView};
 use perry_protocol::{PromptBehavior, SessionStatus};
 use std::collections::HashSet;
 
 mod attachments;
+pub(crate) mod details;
 mod fork;
 mod parity;
 mod parity_view;
@@ -40,7 +39,7 @@ pub const PROMPT_MAX_HEIGHT: f32 = 208.;
 actions!(perry_session, [CopySelection]);
 
 /// The usage text of the session strip: "$0.0123 · 1.8k in · 550 out".
-fn usage_label(tokens_in: u64, tokens_out: u64, cost: f64) -> String {
+pub(crate) fn usage_label(tokens_in: u64, tokens_out: u64, cost: f64) -> String {
     use crate::model::stats::{cost_label, tokens_label};
     format!(
         "{} · {} in · {} out",
@@ -69,9 +68,6 @@ pub enum PaneEvent {
 }
 
 impl EventEmitter<PaneEvent> for SessionPane {}
-
-/// The note after a restore that made the branch at the tip of the base branch.
-const RESTORED_FROM_BASE_TIP: &str = "The worktree was made again from the current base branch, because Perry did not store the commit that this session started from. The files can differ from the old state.";
 
 struct ActiveDialog {
     dialog: UiDialog,
@@ -367,11 +363,6 @@ impl SessionPane {
     #[cfg(test)]
     pub(crate) fn test_error(&self) -> Option<&str> {
         self.error.as_deref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_archive(&mut self, archived: bool, cx: &mut Context<Self>) {
-        self.archive(archived, cx);
     }
 
     #[cfg(test)]
@@ -693,25 +684,16 @@ impl SessionPane {
         .detach();
     }
 
-    fn archive(&mut self, archived: bool, cx: &mut Context<Self>) {
+    /// Archive the session. An archive is final (WI-071), so there is no restore.
+    pub(crate) fn archive(&mut self, cx: &mut Context<Self>) {
         let store = self.model.read(cx).store.clone();
         let key = self.key;
         cx.spawn(async move |this, cx| {
-            let result = if archived {
-                store.archive_session(key, true).await.map(|_| None)
-            } else {
-                store.restore_session(key).await.map(|(_, from)| from)
-            };
+            let result = store.archive_session(key, true).await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(from) => {
-                        this.error = None;
-                        this.notice = (from == Some(perry_protocol::RestoredFrom::BaseTip))
-                            .then(|| RESTORED_FROM_BASE_TIP.to_owned());
-                    }
-                    Err(e) => {
-                        this.error = Some(format!("Cannot change the archive state: {e}"));
-                    }
+                    Ok(_) => this.error = None,
+                    Err(e) => this.error = Some(format!("Cannot archive the session: {e}")),
                 }
                 cx.notify();
             });
@@ -771,123 +753,6 @@ impl SessionPane {
     }
 
     // ---- rendering ----
-
-    /// The strip above the transcript. The shell top bar shows the title, the project and the
-    /// branch, so this strip has only the state, the usage and the actions of the session.
-    ///
-    /// In a `compact` (phone width) window the strip has one line: the usage, the sync state and
-    /// the server state do not show.
-    fn render_header(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx).clone();
-        let snap = &self.model.read(cx).snapshot;
-        let session = snap.any_session(self.key);
-        // A delegate has a parent. It has no Archive (the parent archives it) and shows a link
-        // to the parent.
-        let parent = session
-            .and_then(|s| s.parent_session_id)
-            .map(|p| SessionKey::new(self.key.server, p));
-        let (archived, status, usage) = match session {
-            Some(s) => (
-                s.archived_at.is_some(),
-                Some(s.status),
-                // The stats of pi are newer than the totals of the session list (they can be 0).
-                match self.view(cx).and_then(|v| v.parity.stats) {
-                    Some(st) => usage_label(st.tokens.input, st.tokens.output, st.cost),
-                    None => usage_label(s.tokens_in, s.tokens_out, s.cost_usd),
-                },
-            ),
-            None => (false, None, String::new()),
-        };
-        let sync = self.view(cx).map(|v| v.sync);
-        let sync_text = match sync {
-            Some(SyncStatus::Cached) => "Offline copy",
-            Some(SyncStatus::Syncing) => "Syncing…",
-            Some(SyncStatus::Live) => "Live",
-            Some(SyncStatus::NeedsSync) => "Needs sync",
-            None => "",
-        };
-        let server_status = snap
-            .server(self.key.server)
-            .map(|s| status_label(&s.status))
-            .unwrap_or_default();
-        let key = self.key;
-        let action = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .px_2()
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .rounded_md()
-                .cursor_pointer()
-                .text_size(px(12.))
-                .text_color(t.muted)
-                .hover(|d| d.bg(t.hover))
-                .child(label)
-        };
-        div()
-            .flex_none()
-            .px_4()
-            .py_1()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .border_b_1()
-            .border_color(t.border)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_row()
-                    .when(!compact, |d| d.flex_wrap())
-                    .when(compact, |d| d.overflow_hidden().whitespace_nowrap())
-                    .gap_3()
-                    .text_size(px(12.))
-                    .text_color(t.muted)
-                    .child(format!(
-                        "status: {}",
-                        status.map_or("unknown", |s| match s {
-                            SessionStatus::Idle => "idle",
-                            SessionStatus::Running => "running",
-                            SessionStatus::WaitingUi => "waiting for you",
-                            SessionStatus::Error => "error",
-                            SessionStatus::Stopped => "stopped",
-                        })
-                    ))
-                    .when(!compact, |d| {
-                        d.child(usage).child(sync_text).child(server_status)
-                    }),
-            )
-            .children(self.render_meter(cx))
-            .when(!compact, |d| {
-                d.child(
-                    action("rename", "Rename")
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::Rename(key)))),
-                )
-                .when_some(parent, |d, parent| {
-                    d.child(
-                        action("open-parent", "Open parent")
-                            .debug_selector(|| "open-parent".to_owned())
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(PaneEvent::OpenInMain(parent))
-                            })),
-                    )
-                })
-                .when(parent.is_none(), |d| {
-                    d.child(
-                        action("archive", if archived { "Restore" } else { "Archive" })
-                            .debug_selector(|| "archive".to_owned())
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.archive(!archived, cx)),
-                            ),
-                    )
-                })
-            })
-            .child(self.render_menu_button(cx))
-            .into_any_element()
-    }
 
     /// The bar under the transcript of a delegate or side chat tab: the model, the status and a button that
     /// opens the delegate in the main view.
@@ -1085,10 +950,9 @@ impl SessionPane {
 }
 
 impl Render for SessionPane {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
         let running = self.running(cx);
-        let compact = crate::views::shell::is_narrow(f32::from(window.viewport_size().width));
         let root = div()
             .relative()
             .flex_1()
@@ -1104,67 +968,63 @@ impl Render for SessionPane {
                 this.add_paths(paths.paths().to_vec(), cx);
             }
         }));
-        root.when(!self.in_panel, |d| d.child(self.render_header(compact, cx)))
-            .when_some(self.error.clone(), |d, e| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .px_4()
-                        .py_1()
-                        .bg(t.card)
-                        .text_color(t.error)
-                        .text_size(px(12.))
-                        .child(e),
-                )
-            })
-            .when_some(self.notice.clone(), |d, n| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .px_4()
-                        .py_1()
-                        .bg(t.card)
-                        .text_color(t.muted)
-                        .text_size(px(12.))
-                        .child(n),
-                )
-            })
-            .child(
-                // The transcript takes the focus on a mouse down, so the copy key reaches
-                // this action. The prompt input is outside this element and keeps its own
-                // focus and its own copy binding.
+        root.when_some(self.error.clone(), |d, e| {
+            d.child(
                 div()
-                    .key_context("SessionPane")
-                    .track_focus(&self.focus)
-                    .on_action(cx.listener(Self::copy_selection))
-                    .flex_1()
-                    .w_full()
-                    .min_h_0()
-                    .id("transcript-area")
-                    .debug_selector(|| "transcript-area".to_owned())
-                    // A tap outside the rows unpins the action row.
-                    .on_click(cx.listener(|this, _, _, cx| this.tap_empty_area(cx)))
-                    .child(
-                        list(
-                            self.list_state.clone(),
-                            cx.processor(|this: &mut Self, ix, _window, cx| {
-                                this.render_row(ix, cx)
-                            }),
-                        )
-                        .size_full(),
-                    ),
+                    .flex_none()
+                    .px_4()
+                    .py_1()
+                    .bg(t.card)
+                    .text_color(t.error)
+                    .text_size(px(12.))
+                    .child(e),
             )
-            .children(self.render_working(cx))
-            .when(!self.read_only, |d| {
-                d.child(self.render_prompt_box(running, cx))
-            })
-            .when(self.in_panel, |d| d.child(self.render_delegate_bar(cx)))
-            .children(self.render_popover_backdrop(cx))
-            .children(self.render_stats_popover(cx))
-            .children(self.render_session_menu(compact, cx))
-            .children(self.render_toasts(cx))
-            .children(self.render_ui_dialog(cx))
-            .children(self.render_zoom(cx))
+        })
+        .when_some(self.notice.clone(), |d, n| {
+            d.child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_1()
+                    .bg(t.card)
+                    .text_color(t.muted)
+                    .text_size(px(12.))
+                    .child(n),
+            )
+        })
+        .child(
+            // The transcript takes the focus on a mouse down, so the copy key reaches
+            // this action. The prompt input is outside this element and keeps its own
+            // focus and its own copy binding.
+            div()
+                .key_context("SessionPane")
+                .track_focus(&self.focus)
+                .on_action(cx.listener(Self::copy_selection))
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .id("transcript-area")
+                .debug_selector(|| "transcript-area".to_owned())
+                // A tap outside the rows unpins the action row.
+                .on_click(cx.listener(|this, _, _, cx| this.tap_empty_area(cx)))
+                .child(
+                    list(
+                        self.list_state.clone(),
+                        cx.processor(|this: &mut Self, ix, _window, cx| this.render_row(ix, cx)),
+                    )
+                    .size_full(),
+                ),
+        )
+        .children(self.render_working(cx))
+        .when(!self.read_only, |d| {
+            d.child(self.render_prompt_box(running, cx))
+        })
+        .when(self.in_panel, |d| d.child(self.render_delegate_bar(cx)))
+        .children(self.render_popover_backdrop(cx))
+        .children(self.render_stats_popover(cx))
+        .children(self.render_toasts(cx))
+        .children(self.render_ui_dialog(cx))
+        .children(self.render_zoom(cx))
     }
 }
 

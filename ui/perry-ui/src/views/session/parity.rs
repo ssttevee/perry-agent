@@ -38,7 +38,6 @@ pub struct ParityUi {
     /// applies it when it has a window.
     pub pending_editor: Option<String>,
     pub stats_open: bool,
-    pub session_menu: bool,
     /// A user shell command is on its way to the server.
     pub bash_busy: bool,
     /// A compaction request is on its way to the server.
@@ -337,7 +336,7 @@ impl SessionPane {
         cx.notify();
     }
 
-    fn compact(&mut self, instructions: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn compact(&mut self, instructions: Option<String>, cx: &mut Context<Self>) {
         if self.parity.compact_busy {
             return;
         }
@@ -399,7 +398,7 @@ impl SessionPane {
         .detach();
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         let store = self.model.read(cx).store.clone();
         let key = self.key;
         cx.spawn(async move |this, cx| {
@@ -428,7 +427,6 @@ impl SessionPane {
     /// Open the popover with the stats. It asks the server for the newest numbers.
     fn show_stats(&mut self, cx: &mut Context<Self>) {
         self.parity.stats_open = true;
-        self.parity.session_menu = false;
         let store = self.model.read(cx).store.clone();
         let key = self.key;
         cx.spawn(async move |_, _| {
@@ -438,61 +436,14 @@ impl SessionPane {
         cx.notify();
     }
 
-    pub(super) fn toggle_stats(&mut self, cx: &mut Context<Self>) {
-        if self.parity.stats_open {
-            self.parity.stats_open = false;
-            cx.notify();
-        } else {
-            self.show_stats(cx);
-        }
-    }
-
-    pub(super) fn toggle_session_menu(&mut self, cx: &mut Context<Self>) {
-        self.parity.session_menu = !self.parity.session_menu;
-        self.parity.stats_open = false;
-        cx.notify();
-    }
-
     /// Close the popovers of the strip (`Escape`). Returns `true` if one was open.
     pub(super) fn close_popovers(&mut self, cx: &mut Context<Self>) -> bool {
-        let open = self.parity.stats_open || self.parity.session_menu;
+        let open = self.parity.stats_open;
         if open {
             self.parity.stats_open = false;
-            self.parity.session_menu = false;
             cx.notify();
         }
         open
-    }
-
-    /// The text of the last reply of the agent: all text blocks of the last assistant message
-    /// that has text.
-    pub(super) fn last_answer(&self) -> Option<String> {
-        self.transcript.rows.iter().rev().find_map(|r| match r {
-            crate::model::transcript::Row::Assistant {
-                blocks,
-                live: false,
-                ..
-            } => Some(
-                blocks
-                    .iter()
-                    .map(|b| b.plain())
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-            ),
-            _ => None,
-        })
-    }
-
-    pub(super) fn copy_last_answer(&mut self, cx: &mut Context<Self>) {
-        self.parity.session_menu = false;
-        match self.last_answer() {
-            Some(text) => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                self.notice = Some("The last answer is in the clipboard.".to_owned());
-            }
-            None => self.notice = Some("The session has no answer to copy.".to_owned()),
-        }
-        cx.notify();
     }
 
     #[cfg(test)]
