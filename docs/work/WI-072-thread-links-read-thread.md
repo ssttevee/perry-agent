@@ -90,6 +90,10 @@ Not changed: none open.
 - A fork (`POST /sessions/{s}/fork`) does not copy the links.
 - The delivery mark does not clear rows when a session is stopped: an unconfirmed row stays with `delivered_at` NULL. It is only information.
 
+### Orchestrator live check (2026-11-30)
+
+Local stack (LAN URL), from `main` (7a9dadc), model `strata`/`iq3_s`: a prompt in chat "WI-063 check" with `links: [Gen Z Hamlet]`. The transcript has the `perry-thread-links` custom message, then pi called `read_thread {thread: <id>}`, got the saved transcript of "Gen Z Hamlet", and answered "It rewrote Shakespeare's Hamlet as a Gen Z–speak version". `Session.links` lists the link. Pass.
+
 ## Follow-ups
 
 - WI-075: the link chip in the prompt box, "Add thread link", and a view of `ClientStore::pending_links` (the store notifies with `Change::SessionView`). Show `Session.links` in the thread details. Remove a pending link with `remove_pending_link`.

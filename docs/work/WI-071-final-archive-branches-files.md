@@ -86,6 +86,15 @@ Make an archive final, add a branch list API and add file attachments for any fi
 - Migration test lists end with 13, 14. `session/mod.rs` and `parity_view.rs` are the versions of `main` (WI-073). The store keeps the `delete_session` of `main`; `restore_session` is gone.
 - The UI test `alt_enter_steers_and_clear_brings_the_queue_back` timed out once in a full run and passes alone (two runs): a load flake, not a change of this item.
 
+### Orchestrator live check (2026-11-30)
+
+Local stack (LAN URL), runner image and server from `main` (7a9dadc), Demo runner recreated, model `strata`/`iq3_s`:
+
+- Upload of `note.txt` (47 bytes) answered 201 with `path` `/ws/.perry/attachments/<id>/note.txt`.
+- A prompt with `attachments: [id]` in a chat: pi called `read` on the path, got "The secret word is PELICAN-4417", and answered with the word. `GET /sessions/{s}/prompts` lists the file in `attachments`. Pass.
+- `GET /projects/{p}/branches?q=ma` answered `main`. Pass.
+- Archive of a test chat, then `PATCH {"archived":false}`: 409 `archived_final`. Pass.
+
 ## Follow-ups
 
 - A cleanup timer for attachments that no prompt uses (and for the files of a workspace that goes away).
