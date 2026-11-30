@@ -90,6 +90,15 @@ impl Terminals {
             .copied()
     }
 
+    /// The terminals of a session that have a view here.
+    pub(crate) fn of_session(&self, session: SessionKey) -> Vec<TerminalKey> {
+        self.entries
+            .iter()
+            .filter(|(_, e)| e.session == session)
+            .map(|(k, _)| *k)
+            .collect()
+    }
+
     /// The panel is hidden or closed. The next time that a tab shows, it sends its size again.
     pub(crate) fn hide(&mut self) {
         self.visible = None;
@@ -378,6 +387,22 @@ impl PerryApp {
             };
             let _ = this.update(cx, |this, cx| {
                 let alive: HashSet<_> = list.iter().map(|t| t.id).collect();
+                // A terminal tab that came from the shared list gets its view. A tab whose
+                // terminal the server does not have closes (for all users, WI-097).
+                let wanted: Vec<String> = this.panel().terminal_tabs(session);
+                for id in wanted {
+                    if this.panel_ui.terminals.find(&id).is_some() {
+                        continue;
+                    }
+                    match list.iter().find(|t| t.id.to_string() == id) {
+                        Some(terminal) => {
+                            let _ = this.attach_terminal(session, terminal, cx);
+                        }
+                        None => this
+                            .panel_mut()
+                            .close_tab(session, &crate::model::panel::PanelTab::Terminal(id)),
+                    }
+                }
                 this.panel_ui.terminals.listed.insert(session, list);
                 // A terminal that ended while the client was away closes its tab.
                 for key in known {

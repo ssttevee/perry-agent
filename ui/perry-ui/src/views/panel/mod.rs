@@ -23,6 +23,7 @@ mod children;
 mod delegate;
 mod file;
 mod files;
+mod sync;
 mod tab_menu;
 mod terminal;
 #[cfg(test)]

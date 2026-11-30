@@ -148,9 +148,13 @@ impl PerryApp {
                     this.sync_sidebar(cx);
                     this.mark_open_seen(cx);
                     this.on_terminal_lists(cx);
+                    this.flush_all_panel_tabs(cx);
                 }
                 if let ModelEvent::Terminal(key) = event {
                     this.on_terminal_change(*key, cx);
+                }
+                if let ModelEvent::PanelTabs(key) = event {
+                    this.on_panel_tabs_event(*key, cx);
                 }
                 cx.notify();
             },
@@ -164,6 +168,21 @@ impl PerryApp {
         });
         let mut panel = PanelModel::with_settings(crate::views::local_settings(cx));
         panel.set_open(crate::views::local_settings(cx).get::<PanelOpenSetting>());
+        // The model tells the app about each local change that waits for a write (WI-097).
+        let (panel_tx, mut panel_rx) = futures::channel::mpsc::unbounded();
+        panel.set_notifier(panel_tx);
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some(key) = panel_rx.next().await {
+                if this
+                    .update(cx, |this, cx| this.flush_panel_tabs(key, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let panel_ui = PanelUi::from_settings(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -860,6 +879,10 @@ impl PerryApp {
             })
             .detach();
         }
+        // The shared tab list of the session (WI-097). A test build skips the call for the same
+        // reason as above. The tests that need the list call `load_panel_tabs`.
+        #[cfg(not(test))]
+        self.load_panel_tabs(key, cx);
         self.follow_session(key, cx);
         self.mark_open_seen(cx);
         cx.notify();

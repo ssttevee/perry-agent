@@ -23,6 +23,8 @@ pub enum ModelEvent {
     Session(SessionKey),
     /// The pending extension UI requests of a session changed.
     UiRequests(SessionKey),
+    /// The shared panel tabs of a session changed (WI-097). Read the store.
+    PanelTabs(SessionKey),
     /// Events of a watched terminal are ready (WI-041).
     Terminal(TerminalKey),
     /// An executor list or an executor status changed (WI-091). Read the store.
@@ -113,6 +115,7 @@ impl StoreModel {
                 Change::SessionView(k) => events.push(ModelEvent::Session(k)),
                 Change::UiRequests(k) => events.push(ModelEvent::UiRequests(k)),
                 Change::Terminal(k) => events.push(ModelEvent::Terminal(k)),
+                Change::PanelTabs(k) => events.push(ModelEvent::PanelTabs(k)),
                 Change::Executors(s) => events.push(ModelEvent::Executors(s)),
                 _ => lists = true,
             }
