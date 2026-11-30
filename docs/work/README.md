@@ -131,7 +131,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-091](WI-091-ui-runners.md) | UI: Runners settings, run_on rows, executor terminals | 24 | 087 | done |
 | [WI-092](WI-092-executor-stack-live.md) | Stack, Linux executor image, docs and live checks | 25 | 088, 089, 090, 091 | done |
 | [WI-093](WI-093-executor-private-ca.md) | Executor enroll with a private CA: error cause and CA step | 26 | 092 | todo |
-| [WI-094](WI-094-windows-terminal-output.md) | Windows executor terminal shows no output | 26 | 092 | in-progress |
+| [WI-094](WI-094-windows-terminal-output.md) | Windows executor terminal shows no output | 26 | 092 | review |
 
 ## Backlog (not yet in a wave)
 
