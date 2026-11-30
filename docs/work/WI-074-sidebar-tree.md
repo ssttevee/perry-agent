@@ -1,10 +1,10 @@
 # WI-074: Sidebar: fixes, tree view, thread menu
 
-- Status: todo
+- Status: in-progress
 - Wave: 20
 - Depends on: WI-068, WI-071
 - Path: `ui/perry-ui/src/views/sidebar/`, `ui/perry-ui/src/model/mailbox.rs`, new tree model and view, `crates/perry-client-core` (only for the workspace project bug, if the cause is there)
-- Branch: —
+- Branch: ssttevee/sidebar-tree-thread-menu
 
 ## Goal
 
