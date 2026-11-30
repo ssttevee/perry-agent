@@ -73,6 +73,14 @@ Codex review (gpt-6.1-terra, high). Three findings, all fixed:
 - The kept `Delegate` and `Chat` tabs are not checked against the session list. A tab of a deleted session stays until the user closes it.
 - The CDP driver is not in the repo.
 
+### Orchestrator check (2026-11-29)
+
+Chrome, local stack (LAN URL), 390 px, DPR 3, touch emulation:
+
+- The active panel tab shows its close button.
+- A 750 ms press on the tab opens the tab menu. "Close others" and "Close to the right" are off with one tab. "Close" on a running terminal asks first, and then closes the tab.
+- Not checked here: the real software keyboard (the user checks on the Pixel 9a). The title bar text overlap stays until WI-073.
+
 ## Follow-ups
 
 - Swipe-to-close for the drawer, if the user wants it.
