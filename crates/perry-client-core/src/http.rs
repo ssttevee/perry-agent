@@ -22,6 +22,7 @@ use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+mod executors;
 mod extensions;
 mod fork;
 mod parity;

@@ -380,6 +380,8 @@ impl Conn<'_> {
         for id in self.inner.open_sessions(self.server) {
             self.begin_session(id).await?;
         }
+        // The status events of the last connection may be lost: load the executor lists again.
+        self.inner.spawn_reload_executors(self.server);
         // Terminals: the subscriptions are per connection, and output can be lost. Ask for
         // a new replay of each watched terminal.
         for id in self.inner.watched_terminals(self.server) {
@@ -803,8 +805,18 @@ impl Conn<'_> {
                 .inner
                 .terminal_exited(self.terminal_key(terminal_id), code, reason),
             ServerMsg::ScheduleRun { run } => self.inner.upsert_schedule_run(self.server, run),
-            // TODO(WI-091): store the status of executors.
-            ServerMsg::ExecutorStatus { .. } => {}
+            ServerMsg::ExecutorStatus {
+                id,
+                status,
+                last_seen_at,
+            } => {
+                if !self
+                    .inner
+                    .executor_status(self.server, id, status, last_seen_at)
+                {
+                    self.inner.spawn_reload_executors(self.server);
+                }
+            }
             ServerMsg::Pong => {}
         }
         Ok(())

@@ -24,3 +24,5 @@ The UI of iteration 6. See `docs/design-v6.md` section 7.
 - `ui/` passes fmt, clippy and tests. A Chrome check by the orchestrator at desktop and 390 px.
 
 ## Log
+
+- Plan (codex design child): client-core first (REST calls, two caches: the admin list and one list for each workspace, `Change::Executors`, status updates, refresh after PATCH, DELETE and for unknown ids). Then the Runners page, the panel menu entries, the `run_on` row with a defensive parser and a fallback, the fixture, and tests. Risk: the enrollment answer has no executor id, so the UI matches the new runner by its unique name. I took the plan.
