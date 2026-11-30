@@ -1,6 +1,6 @@
 # WI-096: Terminal tabs: close kills, exit closes, "+" menu groups
 
-- Status: in-progress
+- Status: done
 - Wave: 27
 - Depends on: —
 - Path: `ui/perry-ui/src/views/panel/`, `ui/perry-ui/src/model/panel.rs`, `crates/perry-server/src/api/terminals.rs` if needed
@@ -43,6 +43,12 @@ What I did not do:
 - No server, runner or executor change, and no new process-death test (the existing tests cover it).
 - No live check in Chrome.
 
+Checks: root `cargo fmt`, `clippy` and `cargo test --no-fail-fast` pass, and `ui/` `fmt`, `clippy` and `cargo test` pass. A full `scripts/check-all.sh` run stopped at `the_real_executor_enrolls_connects_and_runs_a_command` (a 3 s timeout) twice, because the machine load was above 100. The test passes alone. I ran the later steps by hand. I did not run the wasm check of `perry-web` (the change does not touch it).
+
+A review (codex) found two items. I fixed one: a refresh no longer drops a tab whose exit event already came (the reason text stays). The other is open: a shell that exits between the terminal list and the watch call gives a watch error, not an exit event, so the tab stays until the next refresh. See Follow-ups.
+
+The side chat tests now wait for the runner entry, because the runner entries load after the menu opens and move "Side chat" down.
+
 For the orchestrator, check in Chrome on the local stack:
 
 1. Open a terminal tab, press Ctrl-D: the tab closes at once. Do the same on a "Terminal on <runner>" tab.
@@ -54,3 +60,4 @@ For the orchestrator, check in Chrome on the local stack:
 ## Follow-ups
 
 - WI-097 (panel tab sync) can drop its "terminal tabs are not stored" rule only after it checks that a stored terminal tab for an ended terminal is removed.
+- A `watch` of a terminal that no longer exists should close the tab (it gives an error now, with no exit event). Close the small race between the list and the watch call.
