@@ -324,7 +324,9 @@ impl RunnersView {
                 this.busy = false;
                 match result {
                     Ok(()) => {
-                        this.edit = None;
+                        if this.edit.as_ref().is_some_and(|e| e.id == id) {
+                            this.edit = None;
+                        }
                         cx.emit(SectionEvent::Flash(Flash::Info("Runner saved.".to_owned())));
                     }
                     Err(e) => this.error = Some(error_text(&e)),
@@ -357,7 +359,9 @@ impl RunnersView {
                 this.busy = false;
                 match result {
                     Ok(()) => {
-                        this.edit = None;
+                        if this.edit.as_ref().is_some_and(|e| e.id == id) {
+                            this.edit = None;
+                        }
                         cx.emit(SectionEvent::Flash(Flash::Info(format!(
                             "Runner {title} revoked."
                         ))));
