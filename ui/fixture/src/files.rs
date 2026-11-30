@@ -20,7 +20,7 @@ const TREE: &[(&str, &[Entry])] = &[
         &[
             ("src", "dir", 96),
             ("Cargo.toml", "file", 42),
-            ("README.md", "file", 34),
+            ("README.md", "file", README.len() as u64),
             ("big.log", "file", 2_097_152),
             ("logo.png", "file", 12),
             ("current", "symlink", 8),
@@ -28,6 +28,9 @@ const TREE: &[(&str, &[Entry])] = &[
     ),
     ("src", &[("lib.rs", "file", 24), ("main.rs", "file", 55)]),
 ];
+
+/// A markdown file with all block kinds (WI-077).
+const README: &str = include_str!("fixture_readme.md");
 
 const MAIN_RS: &str =
     "fn main() {\n    println!(\"hello, perry\");\n    println!(\"changed\");\n}\n";
@@ -141,12 +144,7 @@ pub(crate) async fn content(
             false,
             Some("pub fn answer() -> u32 {\n    42\n}\n"),
         ),
-        "README.md" => body(
-            34,
-            false,
-            false,
-            Some("# Fixture project\n\nA small tree.\n"),
-        ),
+        "README.md" => body(README.len() as u64, false, false, Some(README)),
         "Cargo.toml" => body(
             42,
             false,

@@ -19,12 +19,14 @@ pub enum ListMode {
     AllFiles,
 }
 
-/// What a `file:` tab of a changed file shows.
+/// What a `file:` tab shows. `File` is the source text. `Preview` is the rendered markdown of
+/// a markdown file (WI-077).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FileMode {
     #[default]
     Diff,
     File,
+    Preview,
 }
 
 /// A value from a request. A new request (`begin`) makes the answers of older requests stale,

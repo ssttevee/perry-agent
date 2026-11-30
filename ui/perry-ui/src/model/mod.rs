@@ -11,6 +11,7 @@ pub mod forms;
 pub mod local_settings;
 pub mod mailbox;
 pub mod markdown;
+pub mod markdown_doc;
 pub mod merge;
 pub mod models;
 pub mod panel;
