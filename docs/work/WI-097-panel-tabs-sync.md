@@ -1,6 +1,6 @@
 # WI-097: Panel tabs shared by all users of a session
 
-- Status: review
+- Status: done
 - Wave: 28
 - Depends on: 096
 - Path: `crates/perry-server`, `crates/perry-protocol` (event), `crates/perry-client-core`, `ui/perry-ui/src/model/panel.rs`, `ui/perry-ui/src/views/panel/`
@@ -39,7 +39,7 @@ What I did:
 - Fixture (`ui/fixture`): the same endpoints and rules, the event, and `set_panel_tabs`, `set_panel_tabs_quiet` and `panel_tab_puts` for tests.
 - Review (codex): four findings. I fixed three: a write answer that comes after its event now shows the list again; an old terminal list cannot close a tab that came while it was in flight; the exit removal on the server tries again. The fourth is open (see below).
 
-Tests: protocol wire test; 6 server tests (`tests/panel_tabs.rs`: get, put, conflict, no access, event to members only, exit and close remove once, other reasons keep the tab, dead terminal not added, delete with the session) and a DB test; 2 client-core tests; 8 model tests; 6 GPUI tests (`views/panel/sync_tests.rs`: event changes tabs, one write with the revision, conflict plays again, terminal exit removes the tab once, terminal tab of another user, archived chat). `scripts/check-all.sh` passed (exit 0) before the last fixes and the merge of `main`. See the final run below.
+Tests: protocol wire test; 6 server tests (`tests/panel_tabs.rs`: get, put, conflict, no access, event to members only, exit and close remove once, other reasons keep the tab, dead terminal not added, delete with the session) and a DB test; 2 client-core tests; 8 model tests; 6 GPUI tests (`views/panel/sync_tests.rs`: event changes tabs, one write with the revision, conflict plays again, terminal exit removes the tab once, terminal tab of another user, archived chat). `scripts/check-all.sh` passed (exit 0) before the last fixes and the merge of `main`. The final run after the merge of `main` also passed (exit 0).
 
 Changes in files of other items (all small): `panel/terminal.rs` (WI-098 and WI-096 file: `Terminals::of_session`, the adopt and close step in `refresh_terminals`, the test module is `pub(in crate::views::panel)`), `panel/terminal/tests.rs` (helpers are `pub(in crate::views::panel)`), `shell.rs` (event, notifier channel, load on open), `store_model.rs` (`ModelEvent::PanelTabs`). I did not touch the settings, executor, touch or web host code. The migration number is 0016. `main` had no new migration when I merged.
 
