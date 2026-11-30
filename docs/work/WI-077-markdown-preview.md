@@ -30,4 +30,13 @@ Show a rendered preview of markdown files in the file tab. See `docs/design-v5.m
 
 ## Log
 
+### Plan (codex, gpt-6.1-terra)
+
+- Add `pulldown-cmark` 0.13 and a new parser beside the transcript subset (`model/markdown_doc.rs`). The transcript API does not change.
+- The parser gives a block tree. Each text has a number in document order, so one selection model can cross blocks. Headings have unique GitHub slugs and the index of their top-level block.
+- `FileMode::Preview` is new. `File` is the source. A markdown file opens as a preview. The tab parses the text once for each accepted load and keeps the document and a variable height `ListState`.
+- `widgets/markdown.rs` draws one block. The file tab draws the top-level blocks in a GPUI `list`. A link goes to `follow_link`, which opens the browser, scrolls to a heading or opens a file tab.
+- Images: the REST content route returns no bytes for binary files, so a relative image needs a new raw-file route (backend, not in this item). GPUI has no HTTP client in this build. The first version shows an alt text box.
+- Commit order: parser and tests, tab state and toggle, widget, links, fixture, checks.
+
 ## Follow-ups
