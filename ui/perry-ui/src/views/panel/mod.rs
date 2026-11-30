@@ -464,6 +464,7 @@ impl PerryApp {
                     {
                         this.refresh_terminals(key, cx);
                         this.refresh_children(key, cx);
+                        this.refresh_runners(key, cx);
                     }
                     cx.notify();
                 })),
@@ -531,6 +532,20 @@ impl PerryApp {
                     .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
             );
         }
+        if self.can_edit_terminal(key, cx) {
+            for (i, runner) in self.online_runners(key, cx).into_iter().enumerate() {
+                let label: SharedString = format!("Terminal on {}", runner.name).into();
+                let os =
+                    crate::model::runners::os_icon(crate::model::runners::executor_os(&runner));
+                menu = menu.child(
+                    item(("panel-menu-runner", i), os, label)
+                        .debug_selector(move || format!("panel-menu-runner-{i}"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.new_terminal_on(runner.clone(), window, cx)
+                        })),
+                );
+            }
+        }
         let open = self
             .panel()
             .session(key)
@@ -543,7 +558,8 @@ impl PerryApp {
             .into_iter()
             .enumerate()
         {
-            let label: SharedString = term.title.clone().into();
+            let label: SharedString =
+                terminal::display_title(&term.title, term.executor_name.as_deref()).into();
             menu = menu.child(
                 item(("panel-menu-terminal", i), "terminal", label).on_click(cx.listener(
                     move |this, _, window, cx| this.reopen_terminal(term.clone(), window, cx),

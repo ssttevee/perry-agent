@@ -44,6 +44,8 @@ enum Overlay {
 struct Entry {
     session: SessionKey,
     title: String,
+    /// The name of the runner (executor) that holds the terminal. `None` on the home runner.
+    runner: Option<String>,
     view: Entity<TerminalView>,
     /// A text for an ended terminal.
     ended: Option<String>,
@@ -116,10 +118,18 @@ impl Terminals {
     pub(crate) fn label(&self, id: &str) -> SharedString {
         self.find(id)
             .and_then(|k| self.entries.get(&k))
-            .map(|e| e.title.clone())
-            .filter(|t| !t.is_empty())
+            .map(|e| display_title(&e.title, e.runner.as_deref()))
             .unwrap_or_else(|| "Terminal".to_owned())
             .into()
+    }
+}
+
+/// The title of a terminal tab. A terminal on a runner starts with the runner name.
+pub(crate) fn display_title(title: &str, runner: Option<&str>) -> String {
+    let title = if title.is_empty() { "Terminal" } else { title };
+    match runner {
+        Some(runner) => format!("{runner} · {title}"),
+        None => title.to_owned(),
     }
 }
 
@@ -492,6 +502,7 @@ impl PerryApp {
         let mut entry = Entry {
             session,
             title: terminal.title.clone(),
+            runner: terminal.executor_name.clone(),
             view,
             ended: None,
             sent: None,
@@ -544,8 +555,27 @@ impl PerryApp {
         cx.notify();
     }
 
-    /// "Terminal" in the "+" menu: make a terminal and open its tab.
+    /// "Terminal" in the "+" menu: make a terminal on the home runner and open its tab.
     pub(crate) fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_terminal(None, window, cx);
+    }
+
+    /// "Terminal on <runner>" in the "+" menu: make a terminal on an executor.
+    pub(crate) fn new_terminal_on(
+        &mut self,
+        executor: perry_protocol::executor::ExecutorInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.create_terminal(Some(executor), window, cx);
+    }
+
+    fn create_terminal(
+        &mut self,
+        executor: Option<perry_protocol::executor::ExecutorInfo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = self.panel_session(cx) else {
             return;
         };
@@ -556,7 +586,14 @@ impl PerryApp {
         self.panel_ui.close_menu();
         let store = self.store(cx);
         cx.spawn_in(window, async move |this, cx| {
-            let result = store.create_terminal(session, START_COLS, START_ROWS).await;
+            let result = match &executor {
+                None => store.create_terminal(session, START_COLS, START_ROWS).await,
+                Some(e) => {
+                    store
+                        .create_executor_terminal(session, START_COLS, START_ROWS, e.id)
+                        .await
+                }
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.panel_ui.terminals.creating = false;
                 match result {
@@ -568,14 +605,74 @@ impl PerryApp {
                         this.refresh_terminals(session, cx);
                     }
                     Err(e) => {
-                        this.panel_ui.terminals.overlay =
-                            Some(Overlay::Error(format!("Cannot make a terminal: {e}")));
+                        let text = match (&e, &executor) {
+                            (
+                                perry_client_core::Error::Api {
+                                    status: 409, code, ..
+                                },
+                                Some(runner),
+                            ) if code == "executor_offline" => {
+                                // The list was old. Load it again so that the entry goes.
+                                this.refresh_runners(session, cx);
+                                crate::model::runners::offline_text(&runner.name)
+                            }
+                            (_, Some(runner)) => {
+                                format!("Cannot make a terminal on {}: {e}", runner.name)
+                            }
+                            _ => format!("Cannot make a terminal: {e}"),
+                        };
+                        this.panel_ui.terminals.overlay = Some(Overlay::Error(text));
                         cx.notify();
                     }
                 }
             });
         })
         .detach();
+    }
+
+    /// Load the runners that the workspace of the session can use. The menu shows the online
+    /// ones. The `executor_status` event keeps them current after that.
+    pub(crate) fn refresh_runners(&mut self, session: SessionKey, cx: &mut Context<Self>) {
+        if !matches!(
+            self.store(cx).connection_status(session.server),
+            Some(ConnectionStatus::Connected)
+        ) {
+            return;
+        }
+        let Some(workspace) = self
+            .model
+            .read(cx)
+            .snapshot
+            .locate(session)
+            .map(|(w, _)| w.id)
+        else {
+            return;
+        };
+        let store = self.store(cx);
+        cx.spawn(async move |_, _| {
+            // A failure (an old server has no such call) leaves the list as it is.
+            let _ = store
+                .load_workspace_executors(session.server, workspace)
+                .await;
+        })
+        .detach();
+    }
+
+    /// The online runners of the workspace of the session, sorted by name.
+    pub(crate) fn online_runners(
+        &self,
+        session: SessionKey,
+        cx: &App,
+    ) -> Vec<perry_protocol::executor::ExecutorInfo> {
+        let Some((workspace, _)) = self.model.read(cx).snapshot.locate(session) else {
+            return Vec::new();
+        };
+        let all = self
+            .model
+            .read(cx)
+            .store
+            .workspace_executors(session.server, workspace.id);
+        crate::model::runners::online_sorted(&all)
     }
 
     /// `mod+j`: show the terminal tab. Use the open terminal tab, else the first listed
