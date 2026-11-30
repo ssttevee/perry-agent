@@ -430,7 +430,7 @@ impl FilesPanel {
             Some(FileBody::Text(lines)) => {
                 let n = lines.len();
                 let digits = n.to_string().len();
-                let longest = longest_line(lines);
+                let longest = if wrap { 0 } else { longest_line(lines) };
                 let path = path.to_owned();
                 if wrap {
                     Self::wrapped_list(
@@ -587,7 +587,7 @@ impl FilesPanel {
             Some(d) if d.lines.is_empty() => Self::state_text("No changes.", None, false, cx),
             Some(d) => {
                 let n = d.lines.len();
-                let longest = longest_line(&d.texts);
+                let longest = if wrap { 0 } else { longest_line(&d.texts) };
                 let banner = d.truncated.then(|| {
                     div()
                         .flex_none()

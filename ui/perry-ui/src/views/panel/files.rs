@@ -368,7 +368,7 @@ impl FilesPanel {
                 .await
                 .map(|d| ParsedDiff::new(&d.diff, d.truncated))
                 .map_err(|e| e.to_string());
-            let line_count = result.as_ref().map_or(0, |d| d.lines.len());
+            let line_count = result.as_ref().ok().map(|d| d.lines.len());
             let _ = this.update(cx, |this, cx| {
                 if let Some(tab) = this.existing_tab(key, &path) {
                     let changed = match (&tab.diff.value, &result) {
@@ -378,7 +378,9 @@ impl FilesPanel {
                     let selection = tab.diff_selection.clone();
                     if tab.diff.finish(generation, result) && changed {
                         selection.update(cx, |m, _| m.selection = None);
-                        tab.diff_list.reset(line_count);
+                        if let Some(count) = line_count {
+                            tab.diff_list.reset(count);
+                        }
                     }
                 }
                 cx.notify();
