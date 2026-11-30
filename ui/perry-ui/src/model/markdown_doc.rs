@@ -293,6 +293,7 @@ impl Builder {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
             Event::Text(s) => self.push_text(&s),
+            Event::Code(s) if self.image.is_some() => self.push_text(&s),
             Event::Code(s) => {
                 self.flush_pending_image();
                 let start = self.cur.text.len();
@@ -786,6 +787,18 @@ mod tests {
         );
         let p = para(&doc, 1);
         assert_eq!(p.text, "text small end");
+    }
+
+    #[test]
+    fn image_alt_keeps_inline_code() {
+        let doc = parse("![the `logo`](a.png)\n");
+        assert_eq!(
+            doc.blocks[0],
+            Block::Image {
+                src: "a.png".into(),
+                alt: "the logo".into()
+            }
+        );
     }
 
     #[test]

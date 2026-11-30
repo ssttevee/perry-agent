@@ -696,3 +696,24 @@ async fn a_selection_over_preview_blocks_copies_the_text(cx: &mut TestAppContext
     );
     env.store.shutdown();
 }
+
+#[gpui::test]
+async fn a_link_with_an_anchor_scrolls_when_the_file_has_loaded(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    let f = files(&env, cx);
+    // The file is not open yet. The anchor waits for the preview.
+    f.update(cx, |f, cx| {
+        f.follow_link(env.key, "docs/x.md", "../README.md#a-table", cx)
+    });
+    wait_for(cx, "the scroll", |cx| {
+        f.read_with(cx, |f, _| {
+            f.sessions[&env.key]
+                .tabs
+                .get("README.md")
+                .and_then(|t| t.preview.as_ref())
+                .is_some_and(|p| p.list.logical_scroll_top().item_ix > 0)
+        })
+    });
+    env.store.shutdown();
+}

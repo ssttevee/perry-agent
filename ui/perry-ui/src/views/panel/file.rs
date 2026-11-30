@@ -464,13 +464,14 @@ impl FilesPanel {
         let Some(tab) = self.tab(key, path, cx) else {
             return div().into_any_element();
         };
-        let pending = tab.pending_anchor.take();
         let selection = tab.preview_selection.clone();
         let Some(preview) = &tab.preview else {
-            // No preview: the text is not there yet, or it is binary or too large.
+            // No preview: the text is not there yet, or it is binary or too large. A pending
+            // anchor stays until the preview is there.
             return self.render_text_body(key, path, cx);
         };
         let (doc, state) = (preview.doc.clone(), preview.list.clone());
+        let pending = tab.pending_anchor.take();
         if doc.blocks.is_empty() {
             return Self::state_text("The file is empty.", None, false, cx);
         }
