@@ -26,4 +26,31 @@ See `docs/design-v6.md` section 11.2.
 
 ## Log
 
+What I did:
+
+- A close of one running terminal tab still asks first. After the user confirms, the client sends `DELETE /terminals/{id}`. The tab closes when the call succeeds. When it fails, the tab stays and an error shows.
+- A close of several tabs ("Close others", "Close to the right", "Close all") now ends the shell of each terminal tab, with one `DELETE` each and no question. Before, these closes only dropped the tab and left the shell alive (`close_terminal_tab` in `panel/terminal.rs`).
+- A terminal that has ended, and a viewer who cannot edit, close the tab on this client only.
+- The tab closes when the client gets `TerminalExited` with reason `Exited` (Ctrl-D, `exit`) or `Closed` (a close on another client). The other reasons (timeout, runner restart, executor lost, session archived) keep the tab and show the reason.
+- `refresh_terminals` closes the tab of a terminal that the server list no longer has (an exit that the client missed while it was away).
+- The "+" menu order is now: Files, Terminal, "Terminal on <runner>" for each online runner, Side chat. The list of terminals without a tab is gone (`Terminals::reopenable` is removed). `reopen_terminal` stays for `mod+j`.
+- The server relay needed no change: `finish` in `crates/perry-server/src/api/terminals.rs` sends `TerminalExited` to each watcher, for home and executor terminals. Each open tab watches its terminal. Tests for the shell kill exist: `close_and_session_close_end_the_shell` (runner) and `terminal_open_input_replay_and_close` (executor). The runner sends `Exited` only after it reaps the shell, so the event proves that the process ended.
+- Tests (GPUI): exit closes the tab; a close on another client closes the tab; a missed exit closes the tab after a refresh; "Close all" ends all shells without a question; the menu order and the removed list. I added `forget_terminals` to the UI fixture.
+- Change in a file that WI-098 owns: only `panel/terminal.rs` (close, exit and refresh code) and `panel/terminal/tests.rs`.
+
+What I did not do:
+
+- No server, runner or executor change, and no new process-death test (the existing tests cover it).
+- No live check in Chrome.
+
+For the orchestrator, check in Chrome on the local stack:
+
+1. Open a terminal tab, press Ctrl-D: the tab closes at once. Do the same on a "Terminal on <runner>" tab.
+2. Open a terminal tab, close it with "x" and confirm: the tab closes, and `GET /api/v1/sessions/{s}/terminals` no longer lists it.
+3. Open two terminal tabs, use "Close all" from the tab menu: both tabs close, and the list is empty.
+4. Open the "+" menu: Files, Terminal, Terminal on <runner>, Side chat. No "Terminal N" entries.
+5. With two clients on one session, press Ctrl-D in one: the tab closes in both.
+
 ## Follow-ups
+
+- WI-097 (panel tab sync) can drop its "terminal tabs are not stored" rule only after it checks that a stored terminal tab for an ended terminal is removed.
