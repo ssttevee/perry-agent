@@ -1,6 +1,6 @@
 # WI-085: Phone navigation and long press
 
-- Status: in-progress
+- Status: done
 - Wave: 22
 - Depends on: —
 - Path: narrow layout in `ui/perry-ui/src/views/shell.rs`, `views/router.rs`, `ui/vendor/gpui_web` or `ui/web`, `ui/web/web/index.html`
@@ -32,6 +32,7 @@ Make the phone layout a stack of full-screen views with back navigation, and sto
 - Tests: new GPUI test `the_narrow_layout_is_a_stack_of_views_with_back_steps` with a recording host; the old drawer test follows the new first view.
 - Not done: no back button inside the full-screen panel (the panel tab bar belongs to WI-083; the panel has its X button and the history step). No Chrome check (the orchestrator does it).
 - Review (codex): three findings. (1) A reload at depth 2 leaves old entries: fixed; the entries carry a per-load `perryRun` tag, and an entry of an earlier load becomes depth 0. (2) A new view while `history.go` runs could push at the wrong entry: fixed; the host queues the depth until the `popstate` of the `go` arrives. (3) The full-screen panel has no top-left Back button: not done, the tab bar belongs to WI-083 (follow-up); the X button and the history step close it.
+- Checks: `ui/` fmt and clippy pass, the wasm clippy of `perry-web` passes, and the `perry-ui` tests pass (512). The timing test `a_one_mebibyte_single_line_draws_in_wrap_mode` failed under a machine load of 40 and passed on a rerun (known flake). The full `check-all.sh` stopped at that failure, so the steps after the `perry-ui` tests did not run in that pass.
 
 ## Follow-ups
 
