@@ -326,6 +326,21 @@ impl PerryApp {
         cx.notify();
     }
 
+    /// The user picks a workspace in the switcher. The open session and the draft close, and
+    /// the main view shows the empty state of the new workspace. The settings stay open.
+    pub(super) fn pick_workspace(
+        &mut self,
+        key: WorkspaceKey,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.sidebar.current != Some(key);
+        self.set_workspace(key, cx);
+        if changed {
+            self.clear_main_view(cx);
+        }
+    }
+
     /// Show the workspace of a session that opens, so that its row is in the list.
     pub(crate) fn follow_session(&mut self, key: SessionKey, cx: &mut Context<Self>) {
         let ws = self

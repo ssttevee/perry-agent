@@ -491,6 +491,16 @@ impl PerryApp {
         self.navigate(MainView::Settings { target, section }, window, cx);
     }
 
+    /// Close the open session and the draft, and show the empty state. The settings stay.
+    pub(super) fn clear_main_view(&mut self, cx: &mut Context<Self>) {
+        if self.settings.is_none() {
+            self.pane = None;
+            self.selected = None;
+            self.clear_draft();
+            cx.notify();
+        }
+    }
+
     fn clear_draft(&mut self) {
         self.draft = None;
         self.draft_pane = None;
@@ -542,6 +552,13 @@ impl PerryApp {
             }
             let key = self.selected?;
             let session = self.model.read(cx).snapshot.session(key)?;
+            // A session of another workspace gives no project: the draft shows the
+            // projects of the workspace of the sidebar only.
+            if self.current_workspace().is_some_and(|ws| {
+                ws.server != key.server || ws.workspace != session.workspace_id
+            }) {
+                return None;
+            }
             // An open chat starts a chat.
             chat = session.project_id.is_none();
             Some((key.server, session.project_id?))
