@@ -38,7 +38,7 @@ The UI of iteration 6. See `docs/design-v6.md` section 7.
   - The `run_on` result text format is a guess for WI-090: header lines `Target:`, `Exit code:`, `Duration:` and `Output:`, then the output. The parser also reads `details.target`, `details.exit_code` and `details.duration_ms` (they win). A text without a known header is all output. The row shows the raw output, because the find highlights use the raw text.
 - Review (codex review child), three findings, all fixed: (1) an enrollment answer after Cancel brought the token back: an epoch now drops it. (2) overlapping list requests could undo a newer list: request tickets. (3) the "+" menu had no height limit: `max_h` 320 px with scroll.
 - Not done: no change in `crates/perry-protocol`. No "Terminal on" button in the empty panel (only the "+" menu). No Chrome check of the web build (the orchestrator does it). A rename, a label or an access change of another admin shows in the page only after a reload of the page (no event).
-- Checks: `cargo fmt`, `clippy -D warnings` and `cargo test` in `ui/` and for `perry-client-core`, see the final report for `scripts/check-all.sh`.
+- Checks: `cargo fmt`, `clippy -D warnings` and `cargo test` in `ui/` and for `perry-client-core`, `scripts/check-all.sh` passes after the merge of `main` (the root workspace, `ui/` and the web check). The test `resize_and_limits` of `perry-runner` failed once under load and passed on a rerun.
 
 ## Follow-ups
 
