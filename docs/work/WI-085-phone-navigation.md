@@ -1,0 +1,27 @@
+# WI-085: Phone navigation and long press
+
+- Status: todo
+- Wave: 22
+- Depends on: —
+- Path: narrow layout in `ui/perry-ui/src/views/shell.rs`, `views/router.rs`, `ui/vendor/gpui_web` or `ui/web`, `ui/web/web/index.html`
+- Branch: —
+
+## Goal
+
+Make the phone layout a stack of full-screen views with back navigation, and stop the long-press page selection. See `docs/design-v5.md` section 14.4.
+
+## Scope
+
+- Narrow layout: the sidebar is a full-screen view and the first view after a load (replace the drawer).
+- A tap on a thread opens the thread view; a tap on New thread opens the new session view.
+- A back button in the top left of each view, and browser or Android back through the history API (`pushState`, `popstate`): thread to list, panel to thread, Settings to the view that opened it.
+- CSS in `index.html`: no page selection and no tap highlight on a long press. The keyboard text input still works.
+- The desktop layout does not change.
+
+## Acceptance criteria
+
+- GPUI tests for the view stack and the back steps (a test hook in place of the browser history).
+- The orchestrator checks the long press and the back gesture in Chrome with touch emulation.
+- `ui/` passes fmt, clippy and tests. A Chrome check by the orchestrator at desktop and 390 px.
+
+## Log

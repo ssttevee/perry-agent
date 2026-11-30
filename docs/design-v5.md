@@ -262,3 +262,47 @@ The user checked the iteration 5 build and asked for these changes (2026-11-30).
 | WI-081 | File view word wrap | 21 | — |
 
 Owners: WI-078 owns `views/sidebar/` and the sidebar width code in `views/shell.rs`. WI-079 owns `views/panel/`, the title bar in `views/shell.rs`, `views/session/details.rs` and `widgets/schema_form.rs`. WI-080 owns `views/draft.rs`, `session/prompt_box.rs`, `session/fork.rs`, `session/find.rs`, `session/attachments.rs` and the server create request. WI-081 owns `views/panel/file.rs` and the file state in `views/panel/files.rs` (WI-079 does not change them). In `views/shell.rs`, WI-078 and WI-079 add new functions and change only their own parts.
+
+## 14. Third round of user changes (WI-082 to WI-085)
+
+The user checked the round 2 build and asked for these changes (2026-11-30).
+
+### 14.1 Sidebar (WI-082)
+
+- The thread right-click menu has no "Filter" item in the tree view. The mailbox view keeps it.
+- Select mode ends when the user deselects the last selected row.
+- The tree view hides settled threads by default. A "Show settled" toggle (kept in local settings) shows them again. A settled thread that has unsettled children stays visible, so the children stay in the tree.
+- A child thread (a thread with a parent) gets "Go to parent" in the right-click menu.
+- Narrow layout (phone): the rows do not show the Settle button. The long-press menu keeps Settle and Unsettle. The row shows the age in its place.
+
+### 14.2 Title bar actions and panel buttons (WI-083)
+
+- The thread details popover shows only information (project, worktree, git status, links, children). Its action buttons (Rename, Archive, and the other thread actions) move to a new "More" button with an ellipsis icon, next to the details button in the title bar. The button opens a menu, like the sidebar right-click menu.
+- A child thread gets a "Go to parent" item in this menu. It opens the parent thread.
+- The right panel's "+" and "x" buttons use the same button size, gap and right margin as the title bar's details and panel buttons.
+
+### 14.3 New session view selectors (WI-084)
+
+- The middle of the new session view has three controls in one column, in this order: the project selector, the Local / Worktree selector, and the branch selector.
+- The branch selector is a button like the project selector (it shows the selected base branch), not a text input. The branch selector shows only in Worktree mode.
+- The project selector and the branch selector open a dialog in the middle of the window (like the rename dialog), not a popover next to the button. The dialog has a search input and a list. The search input does not get the focus when the dialog opens, so a phone does not show the keyboard. A click or a tap on the input gives it the focus.
+- The branch dialog uses the branch list API (WI-071). It accepts a branch name that is not in the list when the user types it and presses Enter.
+
+### 14.4 Phone navigation (WI-085)
+
+- In the narrow layout, the sidebar is a full-screen view, as the right panel is. It is the first view after a load.
+- A tap on a thread opens the thread view. A tap on "New thread" opens the new session view.
+- Back goes one level up: from the thread view to the thread list, from the right panel to the thread view, and from Settings to the view that opened it. The views get a back button in the top left. The browser and Android back gesture do the same: the web build pushes a history entry for each level and goes one level up on `popstate`. Back on the thread list leaves the app as usual.
+- A long press must not select the page. Today the whole screen turns blue. The web page sets `user-select: none`, `-webkit-user-select: none`, `-webkit-touch-callout: none` and `-webkit-tap-highlight-color: transparent` on the page and the canvas, but not on the text input that the app uses for the keyboard.
+- The desktop layout does not change.
+
+### 14.5 Work items
+
+| Item | Title | Wave | Depends on |
+|---|---|---|---|
+| WI-082 | Sidebar: menu, select mode, settled in tree, phone rows | 22 | — |
+| WI-083 | Title bar More menu and panel buttons | 22 | — |
+| WI-084 | New session view selectors as dialogs | 22 | — |
+| WI-085 | Phone navigation and long press | 22 | — |
+
+Owners: WI-082 owns `views/sidebar/`. WI-083 owns the title bar in `views/shell.rs`, `views/session/details.rs` and the panel tab bar in `views/panel/`. WI-084 owns `views/draft.rs` and the project and branch pickers. WI-085 owns the narrow layout in `views/shell.rs`, `views/router.rs`, the history hook in `ui/vendor/gpui_web` or `ui/web`, and `ui/web/web/index.html`. In `views/shell.rs`, WI-083 and WI-085 change only their own parts.
