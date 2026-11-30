@@ -1058,9 +1058,10 @@ impl PerryApp {
             .bg(t.bg)
             .child(left)
             .when(details, |d| d.child(self.render_details_button(cx)))
-            .when(toggle, |d| {
+            .when(toggle && !open, |d| {
                 d.child(
                     div()
+                        .debug_selector(|| "panel-toggle".to_owned())
                         .id("panel-toggle")
                         .flex_none()
                         .size(px(28.))

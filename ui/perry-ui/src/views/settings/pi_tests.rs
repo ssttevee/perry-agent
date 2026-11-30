@@ -312,7 +312,13 @@ async fn a_list_has_one_input_for_each_item_and_a_plus_and_an_x(cx: &mut TestApp
     // No item yet: only the "+" shows. A click on it adds an input.
     assert!(form.read_with(cx, |f, _| f.test_slot_keys("extensions").is_empty()));
     click(cx, "extensions:add");
+    // The new input has the focus.
+    let focused = |cx: &mut VisualTestContext| {
+        form.update_in(cx, |f, window, cx| f.test_focused_slot(window, cx))
+    };
+    assert_eq!(focused(cx).as_deref(), Some("extensions#/0"));
     click(cx, "extensions:add");
+    assert_eq!(focused(cx).as_deref(), Some("extensions#/1"));
     assert_eq!(
         form.read_with(cx, |f, _| f.test_slot_keys("extensions")),
         ["extensions#/0", "extensions#/1"]

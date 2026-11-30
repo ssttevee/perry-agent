@@ -205,5 +205,8 @@ async fn the_popover_shows_the_project_and_the_worktree(cx: &mut TestAppContext)
     let (rig, _app, cx, _) = start(cx, 1400., |_| {});
     click(cx, "details-button");
     assert!(cx.debug_bounds("details-project").is_some());
+    // The "Project" row stays, and the section has no heading of its own.
+    assert!(cx.debug_bounds("details-section-project").is_none());
+    assert!(cx.debug_bounds("details-section-actions").is_some());
     rig.store.shutdown();
 }

@@ -879,3 +879,84 @@ async fn a_one_mebibyte_single_line_draws_in_wrap_mode(cx: &mut TestAppContext) 
     assert!(next < Duration::from_millis(500), "{next:?}");
     env.store.shutdown();
 }
+
+#[gpui::test]
+async fn the_tab_bar_and_the_title_bar_have_the_same_height(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    let title = cx.debug_bounds("top-bar").expect("the title bar");
+    let tabs = cx.debug_bounds("panel-tab-bar").expect("the tab bar");
+    assert_eq!(title.size.height, tabs.size.height);
+    assert_eq!(title.bottom(), tabs.bottom());
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_panel_button_hides_while_the_panel_is_open(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    assert!(cx.debug_bounds("panel-toggle").is_none());
+    click(cx, "panel-close");
+    assert!(cx.debug_bounds("panel-toggle").is_some());
+    click(cx, "panel-toggle");
+    assert!(cx.debug_bounds("panel-toggle").is_none());
+    assert!(cx.debug_bounds("right-panel").is_some());
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn an_empty_panel_shows_the_actions_as_buttons(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    // Close the Files tab: the panel is empty.
+    env.app.update(cx, |app, cx| {
+        app.close_tabs(crate::model::panel::CloseScope::All, PanelTab::Files, cx)
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("panel-empty-files").is_some());
+    // The buttons follow the same capability checks as the "+" menu.
+    let empty_terminal = cx.debug_bounds("panel-empty-terminal").is_some();
+    let empty_chat = cx.debug_bounds("panel-empty-side-chat").is_some();
+    click(cx, "panel-add");
+    assert_eq!(
+        cx.debug_bounds("panel-menu-side-chat").is_some(),
+        empty_chat
+    );
+    assert_eq!(
+        cx.debug_bounds("panel-menu-item-terminal").is_some(),
+        empty_terminal
+    );
+    click(cx, "panel-add");
+    let panel = cx.debug_bounds("right-panel").unwrap();
+    let files = cx.debug_bounds("panel-empty-files").unwrap();
+    assert!((files.center().x - panel.center().x).abs() < gpui::px(1.));
+    click(cx, "panel-empty-files");
+    assert_eq!(active_tab(&env, cx), Some(PanelTab::Files));
+    assert!(cx.debug_bounds("panel-empty-files").is_none());
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_plus_menu_has_no_children_and_the_tab_menu_has_no_icons(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    click(cx, "panel-add");
+    assert!(cx.debug_bounds("panel-menu").is_some());
+    assert!(cx.debug_bounds("panel-menu-child-0").is_none());
+    assert!(cx.debug_bounds("panel-menu-separator").is_none());
+    let key = env.key;
+    env.app.update(cx, |app, cx| {
+        app.open_tab_menu(
+            PanelTab::Files,
+            gpui::point(gpui::px(900.), gpui::px(100.)),
+            cx,
+        )
+    });
+    draw(cx);
+    let entries = env
+        .app
+        .read_with(cx, |app, _| app.test_context_menu_icons());
+    assert_eq!(entries, [None, None, None, None]);
+    let _ = key;
+    env.store.shutdown();
+}

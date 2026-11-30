@@ -301,6 +301,7 @@ impl PerryApp {
         };
         let section = |name: &'static str| {
             div()
+                .debug_selector(move || format!("details-section-{}", name.to_lowercase()))
                 .flex_none()
                 .pt_2()
                 .text_size(px(11.))
@@ -420,9 +421,6 @@ impl PerryApp {
         );
 
         // Project, worktree and git.
-        if project.is_some() || worktree.is_some() {
-            body = body.child(section("Project"));
-        }
         if let Some(name) = project {
             body = body.child(row("details-project", "Project", name));
         }

@@ -29,7 +29,6 @@ mod terminal;
 mod tests;
 
 use crate::host::local_settings;
-use crate::model::children::ChildKind;
 use crate::model::panel::{
     PanelLayout, PanelOpenSetting, PanelTab, PanelWidthSetting, clamp_width,
 };
@@ -45,14 +44,13 @@ use gpui::{
 };
 use perry_client_core::SessionKey;
 
-/// The height of the tab bar.
-const TAB_BAR_HEIGHT: f32 = 40.;
+/// The height of the tab bar. It equals the height of the title bar, so the two bottom borders
+/// are on one line.
+const TAB_BAR_HEIGHT: f32 = crate::views::shell::TOP_BAR_HEIGHT;
 /// The height of one tab.
 const TAB_HEIGHT: f32 = 24.;
 /// The widest tab.
 const TAB_MAX_WIDTH: f32 = 144.;
-/// The most children that the "+" menu lists (the running ones first).
-const MENU_CHILDREN: usize = 5;
 /// The width of the drag handle on the left edge.
 const HANDLE_WIDTH: f32 = 4.;
 
@@ -437,6 +435,7 @@ impl PerryApp {
                 .child(icon(name, t.secondary))
         };
         div()
+            .debug_selector(|| "panel-tab-bar".to_owned())
             .flex_none()
             .h(px(TAB_BAR_HEIGHT))
             .px_2()
@@ -466,7 +465,7 @@ impl PerryApp {
             .into_any_element()
     }
 
-    /// The "+" menu: Files, Terminal, and the delegates of the session.
+    /// The "+" menu: Files, Terminal, the terminals to reopen and Side chat.
     fn render_plus_menu(&self, key: SessionKey, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let item = |id: (&'static str, usize), name: &'static str, label: SharedString| {
@@ -518,6 +517,7 @@ impl PerryApp {
         if self.can_edit_terminal(key, cx) {
             menu = menu.child(
                 item(("panel-menu-item", 1), "terminal", "Terminal".into())
+                    .debug_selector(|| "panel-menu-item-terminal".to_owned())
                     .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
             );
         }
@@ -554,57 +554,6 @@ impl PerryApp {
                 })),
             );
         }
-        // The short list of the newest children that are not archived.
-        let snapshot = &self.model.read(cx).snapshot;
-        let children: Vec<_> = snapshot
-            .children_of(key)
-            .into_iter()
-            .filter(|c| c.archived_at.is_none())
-            .collect::<Vec<_>>();
-        // The running children come first, so finished ones do not push them out of the list.
-        let mut children = children;
-        children.sort_by_key(|c| {
-            !matches!(
-                c.status,
-                perry_protocol::SessionStatus::Running | perry_protocol::SessionStatus::WaitingUi
-            )
-        });
-        let children: Vec<_> = children
-            .into_iter()
-            .take(MENU_CHILDREN)
-            .map(|c| {
-                let kind = match c.trigger {
-                    perry_protocol::SessionTrigger::SideChat => ChildKind::SideChat,
-                    _ => ChildKind::Delegate,
-                };
-                (kind, SessionKey::new(key.server, c.id))
-            })
-            .collect();
-        // A line between the actions and the list of children.
-        if !children.is_empty() {
-            menu = menu.child(
-                div()
-                    .debug_selector(|| "panel-menu-separator".to_owned())
-                    .h(px(1.))
-                    .mx_1()
-                    .my_1()
-                    .bg(t.border),
-            );
-        }
-        for (i, (kind, child)) in children.into_iter().enumerate() {
-            let tab = match kind {
-                ChildKind::Delegate => PanelTab::Delegate(child),
-                ChildKind::SideChat => PanelTab::Chat(child),
-            };
-            let label = self.tab_label(&tab, cx);
-            menu = menu.child(
-                item(("panel-menu-child", i), kind.icon(), label)
-                    .debug_selector(move || format!("panel-menu-child-{i}"))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.open_panel_tab(tab.clone(), cx)),
-                    ),
-            );
-        }
         div()
             .absolute()
             .size_full()
@@ -620,6 +569,57 @@ impl PerryApp {
             )
             .child(menu)
             .into_any_element()
+    }
+
+    /// The actions of an empty panel as large buttons in the middle (Files, Terminal, Side chat).
+    fn render_empty_panel(&self, key: SessionKey, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx).clone();
+        let button = |id: &'static str, name: &'static str, label: &'static str| {
+            div()
+                .debug_selector(move || id.to_owned())
+                .id(id)
+                .w(px(160.))
+                .h(px(64.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .rounded_lg()
+                .border_1()
+                .border_color(t.border)
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(t.text)
+                .hover(|d| d.bg(t.hover))
+                .child(icon(name, t.secondary))
+                .child(label)
+        };
+        let mut col =
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .p_4()
+                .child(button("panel-empty-files", "folder", "Files").on_click(
+                    cx.listener(|this, _, _, cx| this.open_panel_tab(PanelTab::Files, cx)),
+                ));
+        if self.can_edit_terminal(key, cx) {
+            col = col.child(
+                button("panel-empty-terminal", "terminal", "Terminal")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
+            );
+        }
+        if self.can_start_side_chat(key, cx) {
+            col = col.child(
+                button("panel-empty-side-chat", "messages-square", "Side chat")
+                    .on_click(cx.listener(move |this, _, _, cx| this.start_side_chat(key, cx))),
+            );
+        }
+        col.into_any_element()
     }
 
     /// The panel column for a window of this width, or `None` when the panel is hidden. The
@@ -660,7 +660,7 @@ impl PerryApp {
                 .id("panel-content")
                 .flex_1()
                 .min_h_0()
-                .child(placeholder("Press + to open Files or a terminal.", cx)),
+                .child(self.render_empty_panel(key, cx)),
         };
         let active_terminal = match &active {
             Some(PanelTab::Terminal(id)) => Some(id.as_str()),

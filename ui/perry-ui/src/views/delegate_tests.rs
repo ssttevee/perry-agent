@@ -263,14 +263,15 @@ async fn the_plus_menu_and_the_sidebar_know_the_delegates(cx: &mut TestAppContex
                 .eq([child])
         })
     });
-    // The "+" menu lists the delegate and a click opens its tab.
+    // The "+" menu does not list the delegate (the details popover does). Open the tab.
     app.update(cx, |app, cx| app.set_panel_open(true, cx));
     wait_for(cx, "the panel", |cx| cx.debug_bounds("panel-add").is_some());
     click(cx, "panel-add".to_owned());
-    wait_for(cx, "the menu item", |cx| {
-        cx.debug_bounds("panel-menu-child-0").is_some()
+    wait_for(cx, "the menu", |cx| cx.debug_bounds("panel-menu").is_some());
+    assert!(cx.debug_bounds("panel-menu-child-0").is_none());
+    app.update(cx, |app, cx| {
+        app.panel_open_tab_for_test(PanelTab::Delegate(child), cx)
     });
-    click(cx, "panel-menu-child-0".to_owned());
     wait_for(cx, "the delegate tab", |cx| {
         cx.debug_bounds("delegate-pane").is_some()
     });
