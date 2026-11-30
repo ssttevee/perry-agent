@@ -64,6 +64,8 @@ pub struct RunnersView {
     /// is dropped, so a token never comes back after Cancel.
     add_epoch: u64,
     edit: Option<Edit>,
+    /// The revoked runner that waits for the confirm of a delete.
+    confirm_delete: Option<ExecutorId>,
     error: Option<String>,
     busy: bool,
     _subs: Vec<Subscription>,
@@ -91,6 +93,7 @@ impl RunnersView {
             add: None,
             add_epoch: 0,
             edit: None,
+            confirm_delete: None,
             error: None,
             busy: false,
             _subs: subs,
@@ -367,6 +370,64 @@ impl RunnersView {
         cx.notify();
     }
 
+    /// The "Delete" button of a revoked row: the first click asks, the second one deletes.
+    fn delete(&mut self, executor: &ExecutorInfo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || executor.revoked_at.is_none() {
+            return;
+        }
+        if self.confirm_delete != Some(executor.id) {
+            self.confirm_delete = Some(executor.id);
+            cx.notify();
+            return;
+        }
+        let (id, name) = (executor.id, executor.name.clone());
+        self.confirm_delete = None;
+        self.busy = true;
+        self.error = None;
+        let (store, server) = (self.ctx.store.clone(), self.ctx.server);
+        spawn_op(
+            window,
+            cx,
+            async move { store.delete_executor(server, id).await },
+            move |this, result, _, cx| {
+                this.busy = false;
+                match result {
+                    Ok(()) => cx.emit(SectionEvent::Flash(Flash::Info(format!(
+                        "Runner {name} deleted."
+                    )))),
+                    Err(e) => this.error = Some(error_text(&e)),
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    /// Close the open confirm or form, the innermost first (`Escape`). Returns `true` if
+    /// something closed. A close of the add panel drops a late answer of the server.
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.confirm_delete.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if let Some(edit) = &mut self.edit {
+            if std::mem::take(&mut edit.confirm_revoke) {
+                cx.notify();
+                return true;
+            }
+            self.edit = None;
+            self.error = None;
+            cx.notify();
+            return true;
+        }
+        if self.add.is_some() {
+            self.close_add(window, cx);
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     // ---- render ----
 
     fn status_dot(&self, status: ExecutorStatus, revoked: bool, cx: &gpui::App) -> gpui::Div {
@@ -447,16 +508,46 @@ impl RunnersView {
             .child(icon(os_icon(os), t.muted))
             .child(e.name.clone());
         let executor = e.clone();
+        let deleting = self.confirm_delete == Some(e.id);
+        let to_delete = e.clone();
         settings_row(
             label,
             Some(desc),
-            div().when(!revoked, |d| {
-                d.child(
-                    button(("edit-runner", index), "Edit", Kind::Plain, cx).on_click(cx.listener(
-                        move |this, _, window, cx| this.open_edit(&executor, window, cx),
-                    )),
-                )
-            }),
+            div()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .when(!revoked, |d| {
+                    d.child(
+                        button(("edit-runner", index), "Edit", Kind::Plain, cx).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.open_edit(&executor, window, cx)
+                            }),
+                        ),
+                    )
+                })
+                .when(revoked, |d| {
+                    d.child(
+                        button(
+                            ("delete-runner", index),
+                            if deleting { "Confirm delete" } else { "Delete" },
+                            Kind::Danger,
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| this.delete(&to_delete, window, cx),
+                        )),
+                    )
+                })
+                .when(revoked && deleting, |d| {
+                    d.child(
+                        button(("cancel-delete-runner", index), "Cancel", Kind::Plain, cx)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_delete = None;
+                                cx.notify();
+                            })),
+                    )
+                }),
             stack,
         )
         .into_any_element()
@@ -973,6 +1064,17 @@ impl RunnersView {
 
     pub(crate) fn test_revoke(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.revoke(window, cx);
+    }
+
+    /// Click "Delete" of the runner with this name.
+    pub(crate) fn test_delete(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(e) = self.executors().into_iter().find(|e| e.name == name) {
+            self.delete(&e, window, cx);
+        }
+    }
+
+    pub(crate) fn test_confirming_delete(&self) -> bool {
+        self.confirm_delete.is_some()
     }
 
     pub(crate) fn test_error(&self) -> Option<&str> {

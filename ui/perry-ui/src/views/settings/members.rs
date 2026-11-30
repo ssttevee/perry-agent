@@ -52,6 +52,15 @@ const ROLES: [(Role, &str); 3] = [
 ];
 
 impl MembersView {
+    /// Close the open confirm or form (`Escape`). Returns `true` if something closed.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = self.confirm_remove.take().is_some();
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
     pub fn new(
         ctx: Ctx,
         workspace: WorkspaceId,
