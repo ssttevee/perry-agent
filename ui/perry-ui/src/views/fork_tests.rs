@@ -508,3 +508,14 @@ async fn a_click_that_leaves_selected_text_does_not_pin_the_row(cx: &mut TestApp
     pane(&s, cx).update(cx, |p, cx| p.tap_row(1, false, cx));
     assert_eq!(active(&s, cx), Some(1));
 }
+
+#[gpui::test]
+async fn the_fork_buttons_are_icon_only(cx: &mut TestAppContext) {
+    let (s, cx) = start(cx, 1400.);
+    hover_first_row(&s, cx);
+    for id in ["fork-here-0", "fork-edit-0"] {
+        let b = cx.debug_bounds(id).expect(id);
+        // An icon of 13 px with a small padding: no label text.
+        assert!(b.size.width < gpui::px(30.), "{id} {b:?}");
+    }
+}

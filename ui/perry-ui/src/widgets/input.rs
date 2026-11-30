@@ -588,7 +588,17 @@ impl TextInput {
             })
             .flatten()
             .collect();
-        if let Some(text) = item.text() {
+        // `ClipboardItem::text` falls back to the file paths when the item has no string. That
+        // would type the names of dropped files into the field, so take only the string entries.
+        let text: String = item
+            .entries()
+            .iter()
+            .filter_map(|e| match e {
+                gpui::ClipboardEntry::String(s) => Some(s.text().as_str()),
+                _ => None,
+            })
+            .collect();
+        if !text.is_empty() {
             self.replace_text_in_range(None, &text, window, cx);
         }
         if !images.is_empty() {

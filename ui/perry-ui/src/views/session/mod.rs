@@ -1090,6 +1090,11 @@ impl Render for SessionPane {
                 .w_full()
                 .min_h_0()
                 .id("transcript-area")
+                // A press in the transcript gives the pane the focus (also on text and rows),
+                // so the find key and the copy key work after a click.
+                .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                }))
                 .debug_selector(|| "transcript-area".to_owned())
                 // A tap outside the rows unpins the action row.
                 .on_click(cx.listener(|this, _, _, cx| this.tap_empty_area(cx)))
