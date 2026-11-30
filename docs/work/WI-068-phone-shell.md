@@ -60,7 +60,7 @@ Codex review (gpt-6.1-terra, high). Three findings, all fixed:
 
 ### Checks
 
-- `ui/` tests: `model::panel` (close scopes, kept tabs, limit, bad data), `widgets::context_menu` (placement), `views::phone_tests` (visible area, the close button at 390 px, right-click menu, Escape, click outside, each menu action, long press timing, short touch, a touch that moves, kept tabs in a new window). `scripts/check-all.sh` passes.
+- `ui/` tests: `model::panel` (close scopes, kept tabs, limit, bad data), `widgets::context_menu` (placement), `views::phone_tests` (visible area, the close button at 390 px, right-click menu, Escape, click outside, each menu action, long press timing, short touch, a touch that moves, kept tabs in a new window). `ui/` fmt, clippy, tests (384 passed) and the wasm check pass. `scripts/check-all.sh` stops in the root workspace at `perry-server` `db::tests::migration_0010_adds_the_fork_point_and_keeps_the_rows` (sqlx "index out of bounds" in the full parallel run, twice). The test passes alone. This branch has no change in `crates/`, so the failure is not from this item (a follow-up for the orchestrator).
 - CDP check (Chrome 158 over remote debugging, own tab, 390x844, DPR 3, touch emulation, release web build, fixture server through `serve-fixture.mjs`; the driver script was in the scratchpad, not in the repo):
   - Keyboard: tap the prompt box, then `Emulation.setDeviceMetricsOverride` to 390x500 (like a keyboard with `resizes-content`). The canvas stayed 844 px high, and the prompt box was fully visible at the bottom of the 500 px screen.
   - Tabs: Files and Children tabs open; the active tab showed an "x" and a tap on it closed the tab. A 700 ms press on a tab opened the menu with the four commands.
