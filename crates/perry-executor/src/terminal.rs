@@ -159,7 +159,12 @@ impl Terminals {
                 },
                 |reply| {
                     tracing::debug!(terminal = %id, "answer the cursor query of the terminal");
-                    let _ = reply_tx.try_send(reply.to_vec());
+                    // A blocking send on a short thread: a full queue must not drop the reply.
+                    let tx = reply_tx.clone();
+                    let reply = reply.to_vec();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(reply);
+                    });
                 },
             );
             let _ = done_tx.send(());
@@ -368,31 +373,44 @@ const CURSOR_QUERY: &[u8] = b"\x1b[6n";
 /// The answer: the cursor is at row 1, column 1.
 const CURSOR_REPLY: &[u8] = b"\x1b[1;1R";
 
-/// Find the first cursor query in a stream of chunks, also when a chunk splits it.
+/// Find the first cursor query in a stream of chunks, also when a chunk splits it. It removes
+/// the query from the stream: the terminal of the browser must not answer it a second time.
 #[derive(Default)]
-pub struct CursorQueryScanner {
-    matched: usize,
+pub struct CursorQueryFilter {
+    /// The end of the last chunk, if it can be the start of the query.
+    held: Vec<u8>,
     done: bool,
 }
 
-impl CursorQueryScanner {
-    /// `true` once, when the query is complete. Later queries are not reported.
-    pub fn feed(&mut self, chunk: &[u8]) -> bool {
+impl CursorQueryFilter {
+    /// Returns the bytes to pass on, and `true` once when the query was found. After the query
+    /// the filter passes all bytes on unchanged. Call [`Self::finish`] at the end of the stream.
+    pub fn feed(&mut self, chunk: &[u8]) -> (Vec<u8>, bool) {
         if self.done {
-            return false;
+            return (chunk.to_vec(), false);
         }
-        for &b in chunk {
-            if b == CURSOR_QUERY[self.matched] {
-                self.matched += 1;
-                if self.matched == CURSOR_QUERY.len() {
-                    self.done = true;
-                    return true;
-                }
-            } else {
-                self.matched = usize::from(b == CURSOR_QUERY[0]);
-            }
+        let mut data = std::mem::take(&mut self.held);
+        data.extend_from_slice(chunk);
+        if let Some(pos) = data
+            .windows(CURSOR_QUERY.len())
+            .position(|w| w == CURSOR_QUERY)
+        {
+            self.done = true;
+            data.drain(pos..pos + CURSOR_QUERY.len());
+            return (data, true);
         }
-        false
+        // Hold back the longest end that can still become the query.
+        let keep = (1..CURSOR_QUERY.len())
+            .rev()
+            .find(|&n| data.len() >= n && data.ends_with(&CURSOR_QUERY[..n]))
+            .unwrap_or(0);
+        self.held = data.split_off(data.len() - keep);
+        (data, false)
+    }
+
+    /// The bytes that the filter still holds at the end of the stream.
+    pub fn finish(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.held)
     }
 }
 
@@ -415,7 +433,7 @@ pub fn read_output_with(
     sink: &mut dyn FnMut(&[u8]),
     reply: &mut dyn FnMut(&[u8]),
 ) {
-    let mut scanner = CursorQueryScanner::default();
+    let mut filter = CursorQueryFilter::default();
     let mut buf = vec![0u8; 8192];
     loop {
         match reader.read(&mut buf) {
@@ -428,12 +446,23 @@ pub fn read_output_with(
                 break;
             }
             Ok(n) => {
-                if answer_cursor_query && scanner.feed(&buf[..n]) {
-                    reply(CURSOR_REPLY);
+                if answer_cursor_query {
+                    let (out, found) = filter.feed(&buf[..n]);
+                    if found {
+                        reply(CURSOR_REPLY);
+                    }
+                    if !out.is_empty() {
+                        sink(&out);
+                    }
+                } else {
+                    sink(&buf[..n]);
                 }
-                sink(&buf[..n]);
             }
         }
+    }
+    let rest = filter.finish();
+    if !rest.is_empty() {
+        sink(&rest);
     }
 }
 
@@ -442,24 +471,28 @@ mod scanner_tests {
     use super::*;
 
     #[test]
-    fn finds_a_whole_query() {
-        let mut s = CursorQueryScanner::default();
-        assert!(s.feed(b"abc\x1b[6ndef"));
-        assert!(!s.feed(b"\x1b[6n"));
+    fn removes_a_whole_query() {
+        let mut f = CursorQueryFilter::default();
+        assert_eq!(f.feed(b"abc\x1b[6ndef"), (b"abcdef".to_vec(), true));
+        assert_eq!(f.feed(b"\x1b[6n"), (b"\x1b[6n".to_vec(), false));
     }
 
     #[test]
-    fn finds_a_split_query() {
-        let mut s = CursorQueryScanner::default();
-        assert!(!s.feed(b"x\x1b["));
-        assert!(s.feed(b"6n"));
+    fn removes_a_split_query() {
+        let mut f = CursorQueryFilter::default();
+        assert_eq!(f.feed(b"x\x1b["), (b"x".to_vec(), false));
+        assert_eq!(f.feed(b"6ny"), (b"y".to_vec(), true));
     }
 
     #[test]
-    fn ignores_other_sequences() {
-        let mut s = CursorQueryScanner::default();
-        assert!(!s.feed(b"\x1b[5n\x1b\x1b[6m"));
-        assert!(s.feed(b"\x1b\x1b[6n"));
+    fn keeps_other_sequences_and_flushes_the_end() {
+        let mut f = CursorQueryFilter::default();
+        assert_eq!(
+            f.feed(b"\x1b[5n\x1b[6m"),
+            (b"\x1b[5n\x1b[6m".to_vec(), false)
+        );
+        assert_eq!(f.feed(b"ok\x1b"), (b"ok".to_vec(), false));
+        assert_eq!(f.finish(), b"\x1b".to_vec());
     }
 
     #[test]
@@ -478,7 +511,8 @@ mod scanner_tests {
                 },
             );
             assert_eq!(replies, want);
-            assert_eq!(got, data);
+            let want_out: &[u8] = if on { b"\x1b[6n" } else { data };
+            assert_eq!(got, want_out);
         }
     }
 }

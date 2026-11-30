@@ -47,6 +47,32 @@ pub fn escape(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// `true` when a line of the output is the marker alone. The echo of the typed command is on a
+/// line with the prompt and the word `echo`, so it does not count.
+pub fn marker_on_own_line(output: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(output);
+    let mut plain = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // Skip a CSI sequence (`ESC [ ... final`) or a two-character escape.
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if ('\x40'..='\x7e').contains(&n) {
+                        break;
+                    }
+                }
+            } else {
+                chars.next();
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    plain.split(['\n', '\r']).any(|line| line.trim() == MARKER)
+}
+
 /// Run the check for `seconds`. It prints each chunk to stdout and returns the report.
 pub fn run(shell: &ShellSpec, cwd: &Path, seconds: u64) -> anyhow::Result<Report> {
     let (program, args) = shell.terminal_command();
@@ -125,7 +151,7 @@ pub fn run(shell: &ShellSpec, cwd: &Path, seconds: u64) -> anyhow::Result<Report
     }
     let report = Report {
         bytes: all.len(),
-        marker_seen: String::from_utf8_lossy(&all).contains(MARKER),
+        marker_seen: marker_on_own_line(&all),
         exit_code,
     };
     println!("{}", report.summary());
@@ -139,6 +165,14 @@ mod tests {
     #[test]
     fn escape_shows_control_bytes() {
         assert_eq!(escape(b"a\x1b[6n\r\n"), "a\\x1b[6n\\r\\n");
+    }
+
+    #[test]
+    fn the_marker_must_be_alone_on_a_line() {
+        assert!(!marker_on_own_line(b"C:\\x>echo perry-pty-ok\r\n"));
+        assert!(marker_on_own_line(
+            b"echo perry-pty-ok\r\n\x1b[0mperry-pty-ok\r\n"
+        ));
     }
 
     #[cfg(unix)]
