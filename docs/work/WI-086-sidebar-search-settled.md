@@ -1,10 +1,10 @@
 # WI-086: Sidebar: search obeys "Show settled"
 
-- Status: todo
+- Status: in-progress
 - Wave: 23
 - Depends on: —
 - Path: `ui/perry-ui/src/views/sidebar/`
-- Branch: —
+- Branch: `ssttevee/sidebar-search-show-settled`
 
 ## Goal
 
