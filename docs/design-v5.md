@@ -213,3 +213,44 @@ Rules:
 - Migration numbers: `0013` WI-071 (if needed), `0014` WI-072.
 - Protocol version: the orchestrator raises both versions to 5 once at the end.
 - Each UI change is checked by the orchestrator in Chrome on the local stack after the merge (light and dark theme, desktop width, and a phone width of 390 px at DPR 3 with touch emulation). The user checks the phone items on the Pixel 9a after the iteration.
+
+## 13. Second round of user changes (WI-078 to WI-080)
+
+The user checked the iteration 5 build and asked for these changes (2026-11-30).
+
+### 13.1 Sidebar (WI-078)
+
+- Move the tree view toggle to the bottom of the sidebar, at the right, on the same line as the Settings button.
+- In the tree view, the project filter button becomes an "Expand all / Collapse all" toggle. The mailbox view keeps the filter button.
+- The sidebar width can change with a drag of its right edge, as the right panel does. Keep a minimum and a maximum width, and keep the width in local settings. A double click on the edge goes back to the default width.
+- Multi-select: the thread right-click menu gets "Select". It starts a select mode: each row shows a check box, a click toggles a row, and Shift-click selects a range. A bar at the bottom of the sidebar shows "N selected" and the actions Settle, Unsettle, Archive and Delete (with one confirm for all) and Cancel. Escape ends the mode. A long press on a phone also opens the menu with "Select".
+- Fix the tree project count: it counts only top-level threads (WI-074 follow-up).
+
+### 13.2 Right panel and title bars (WI-079)
+
+- Remove the list of children from the panel "+" menu. The menu has only the actions (Files, Terminal, Side chat).
+- A panel with no tabs shows the same actions as large buttons in the middle of the panel, in place of "Press + to open Files or a terminal."
+- The chat title bar and the panel tab bar have the same height, so their bottom borders are on one line.
+- While the right panel is open, hide the title bar button that opens the panel. The panel "x" closes it.
+- The tab right-click menu items (Close, Close others, Close to the right, Close all) have no icon.
+- The thread details popover has no "Project" section heading. The rows stay (WI-073 follow-up).
+- Settings form: "+ Add item" and "+ Add entry" move the focus to the new input (WI-070 follow-up).
+
+### 13.3 New session view and message actions (WI-080)
+
+- The new session view shows the project selector and the Local / Worktree selector with the base branch input in the middle of the view (above or in place of the empty-state text), not in the prompt box.
+- The prompt box of the new session view has the same controls as the prompt box of a session (attach, link, model, send), in the same order and size.
+- The message actions "Fork from here" and "Edit and resend" show only the icon, with the text in a tooltip.
+- Find bar: bind Ctrl-F as well as Cmd-F on macOS, and a click in the transcript gives the pane the focus, so the find key works after it (WI-076 follow-up).
+- A file drop must not type the file name into the prompt text (WI-075 follow-up).
+- A new session can start with files and no text (WI-075 follow-up). The server create request needs a prompt: send a short default text, or let the server take an empty prompt with attachments. The item decides.
+
+### 13.4 Work items
+
+| Item | Title | Wave | Depends on |
+|---|---|---|---|
+| WI-078 | Sidebar: toggle place, expand all, resize, multi-select | 21 | — |
+| WI-079 | Right panel and title bars | 21 | — |
+| WI-080 | New session view and message actions | 21 | — |
+
+Owners: WI-078 owns `views/sidebar/` and the sidebar width code in `views/shell.rs`. WI-079 owns `views/panel/`, the title bar in `views/shell.rs`, `views/session/details.rs` and `widgets/schema_form.rs`. WI-080 owns `views/draft.rs`, `session/prompt_box.rs`, `session/fork.rs`, `session/find.rs`, `session/attachments.rs` and the server create request. In `views/shell.rs`, WI-078 and WI-079 add new functions and change only their own parts.
