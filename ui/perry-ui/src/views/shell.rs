@@ -1279,7 +1279,7 @@ impl Render for PerryApp {
             .children(self.context_menu.as_ref().map(|menu| {
                 // The menu coordinates are window coordinates. `content` starts at `area`.
                 let mut menu = menu.clone();
-                menu.anchor = menu.anchor - area.origin;
+                menu.anchor -= area.origin;
                 let app = cx.entity();
                 crate::widgets::context_menu::render(
                     &menu,

@@ -34,6 +34,8 @@ pub const EDGE_GAP: f32 = 4.;
 
 /// What a pick does. It runs after the menu has closed.
 pub type Pick = Rc<dyn Fn(&mut Window, &mut App)>;
+/// What closes the menu (the view sets its state to `None`).
+pub type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// One row of the menu.
 #[derive(Clone)]
@@ -204,7 +206,7 @@ pub fn render(
     menu: &ContextMenu,
     window_bounds: Bounds<Pixels>,
     t: &Theme,
-    dismiss: Rc<dyn Fn(&mut Window, &mut App)>,
+    dismiss: Dismiss,
 ) -> AnyElement {
     let frame = menu.menu_size();
     let origin = place(menu.anchor, frame, window_bounds);
@@ -260,12 +262,7 @@ pub fn render(
         .into_any_element()
 }
 
-fn render_item(
-    i: usize,
-    item: &MenuItem,
-    t: &Theme,
-    dismiss: Rc<dyn Fn(&mut Window, &mut App)>,
-) -> AnyElement {
+fn render_item(i: usize, item: &MenuItem, t: &Theme, dismiss: Dismiss) -> AnyElement {
     let color: Hsla = if item.enabled { t.text } else { t.muted }.into();
     let secondary: Hsla = if item.enabled { t.secondary } else { t.muted }.into();
     let pick = item.pick.clone();
