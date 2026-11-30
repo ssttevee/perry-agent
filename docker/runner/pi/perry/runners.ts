@@ -325,7 +325,7 @@ export function registerRunners(pi: any) {
       "The result has the exit code and the output (stdout and stderr together, the last 50,000 characters).\n\n" +
       "target: a runner name from list_runners, or a selector such as os=macos or os=linux,arch=arm64.\n" +
       "sync_back: by default, changes that the command makes stay on the runner. Set sync_back=true when you " +
-      "want them here (a formatter, a code generator, a lock file). Changed files come back and merge into your " +
+      "want them here (a formatter, a code generator, a lock file). Changed and new files (not ignored by git) come back and merge into your " +
       "working directory. A file that changed here and on the runner is not overwritten: the result lists it " +
       "as a conflict.\n" +
       "include: ignored files that the command needs, such as .env or config/local.*. They go to the runner " +

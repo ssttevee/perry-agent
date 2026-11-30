@@ -56,11 +56,11 @@
 //!      error, a timeout, a cancel). A timeout has the text `timeout`. A cancel has the text
 //!      `cancelled`. A failed exec has `snapshot_applied: false` unless the snapshot was
 //!      checked out before the failure.
-//!    - With `sync_back` and a command that ran, the executor makes a commit of its tracked
-//!      changes as a child of `snapshot`. It sets `result_commit` and `result_bundle_chunks`
+//!    - With `sync_back` and a command that ran, the executor makes a commit of its changes (changed,
+//!      deleted and new files that git does not ignore) as a child of `snapshot`. It sets `result_commit` and `result_bundle_chunks`
 //!      in the `exec_exit`, and sends `result_chunk {id, index, data}` for each chunk right
 //!      after it. The result bundle contains `result_commit` and has `snapshot` as its
-//!      prerequisite. When the command did not change tracked files, both fields are missing.
+//!      prerequisite. When the command did not change such files, both fields are missing.
 //!      A cancel or a timeout gives no result bundle.
 //! 4. The exec is *complete* when `exec_exit` is sent and, if `result_bundle_chunks` is set,
 //!    when all result chunks are sent. Until then the executor keeps the exec open for its
@@ -468,7 +468,7 @@ pub enum ExecutorToServer {
         /// The number of `result_chunk` messages that follow.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result_bundle_chunks: Option<u32>,
-        /// The commit of the changed tracked files (a child of the snapshot).
+        /// The commit of the changed and new files (a child of the snapshot).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result_commit: Option<String>,
         /// Why the exec failed, when it did.

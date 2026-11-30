@@ -226,8 +226,8 @@ impl Git {
         Ok(())
     }
 
-    /// Commit the tracked changes of the work tree as a child of `snapshot`, with a temporary
-    /// index, and make a bundle of it. `None` when no tracked file changed.
+    /// Commit the changes of the work tree (changed, deleted and new files that git does not ignore) as a child of `snapshot`, with a temporary
+    /// index, and make a bundle of it. `None` when no such file changed.
     pub async fn sync_back(&self, snapshot: &str) -> Result<Option<ResultBundle>> {
         let index = self.dir.join(".git").join("perry-sync-index");
         let _ = tokio::fs::remove_file(&index).await;
@@ -244,7 +244,8 @@ impl Git {
             envs.insert(k, v.to_owned());
         }
         self.run_env(&["read-tree", snapshot], &envs).await?;
-        self.run_env(&["add", "-u", "--", "."], &envs).await?;
+        // `-A` also adds new files that git does not ignore (generated files, lock files).
+        self.run_env(&["add", "-A", "--", "."], &envs).await?;
         let tree = self.run_env(&["write-tree"], &envs).await?.stdout;
         let base_tree = self
             .run(&["rev-parse", "--verify", &format!("{snapshot}^{{tree}}")])

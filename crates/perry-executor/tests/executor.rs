@@ -399,7 +399,7 @@ async fn forced_files_do_not_follow_links() {
 }
 
 #[tokio::test]
-async fn sync_back_returns_tracked_changes_as_a_child_of_the_snapshot() {
+async fn sync_back_returns_changed_and_new_files_as_a_child_of_the_snapshot() {
     let mut s = setup().await;
     s.home.write(".gitignore", "target/\n");
     s.home.write("edit.txt", "old\n");
@@ -447,8 +447,8 @@ async fn sync_back_returns_tracked_changes_as_a_child_of_the_snapshot() {
     lines.sort();
     assert_eq!(
         lines,
-        ["D\tdelete.txt", "M\tedit.txt"],
-        "only tracked changes come back"
+        ["A\textra.txt", "D\tdelete.txt", "M\tedit.txt"],
+        "changed, deleted and new files come back, but not the ignored target/"
     );
     // No change: no result.
     let mut spec = Exec::new(&snap, "true");
