@@ -80,6 +80,7 @@ async fn the_store_calls_the_executor_endpoints_and_loads_the_list_after_a_chang
     store.update_executor(id, executor, request).await.unwrap();
     assert_eq!(store.executors(id)[0].name, "renamed");
     store.revoke_executor(id, executor).await.unwrap();
+    store.delete_executor(id, executor).await.unwrap();
     store
         .load_workspace_executors(id, WS.parse().unwrap())
         .await
@@ -96,4 +97,6 @@ async fn the_store_calls_the_executor_endpoints_and_loads_the_list_after_a_chang
     assert_eq!(calls[3], "GET /api/v1/executors");
     assert_eq!(calls[4], format!("DELETE /api/v1/executors/{EXEC}"));
     assert_eq!(calls[5], "GET /api/v1/executors");
+    assert_eq!(calls[6], format!("POST /api/v1/executors/{EXEC}/delete"));
+    assert_eq!(calls[7], "GET /api/v1/executors");
 }
