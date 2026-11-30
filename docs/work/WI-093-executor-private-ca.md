@@ -1,10 +1,10 @@
 # WI-093: Executor enroll with a private CA
 
-- Status: todo
+- Status: in-progress
 - Wave: 26
 - Depends on: 092
 - Path: `crates/perry-executor`, `crates/perry-server/src/api/executors.rs`, `deploy/`, `docs/executors.md`
-- Branch:
+- Branch: ssttevee/executor-private-ca-enrollment
 
 ## Goal
 
