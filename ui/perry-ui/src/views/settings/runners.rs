@@ -602,12 +602,7 @@ impl RunnersView {
                             ),
                             cx,
                         ))
-                        .children(
-                            enrollment
-                                .note
-                                .as_ref()
-                                .map(|note| muted(note.clone(), cx)),
-                        )
+                        .children(enrollment.note.as_ref().map(|note| muted(note.clone(), cx)))
                         .child(self.command_block(
                             "token",
                             "Token",
