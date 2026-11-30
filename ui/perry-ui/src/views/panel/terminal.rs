@@ -339,6 +339,9 @@ pub(super) fn render_overlay(app: &PerryApp, cx: &mut Context<PerryApp>) -> Opti
 /// A defer from `render_panel`: tell the controller which terminal tab shows (or none).
 pub(super) fn after_render(app: &PerryApp, active: Option<&str>, cx: &mut Context<PerryApp>) {
     let key = active.and_then(|id| app.panel_ui.terminals.find(id));
+    if key.is_none() {
+        forget_keyboards(app, cx);
+    }
     if app.panel_ui.terminals.visible == key
         && key.is_none_or(|k| !app.panel_ui.terminals.needs_size(k, cx))
     {
@@ -348,6 +351,14 @@ pub(super) fn after_render(app: &PerryApp, active: Option<&str>, cx: &mut Contex
     cx.defer(move |cx| {
         let _ = weak.update(cx, |this, cx| this.set_visible_terminal(key, cx));
     });
+}
+
+/// No terminal shows (another tab, or a closed panel). A view keeps no old idea of a soft
+/// keyboard that it saw before it left the screen.
+pub(super) fn forget_keyboards(app: &PerryApp, cx: &mut App) {
+    for entry in app.panel_ui.terminals.entries.values() {
+        entry.view.update(cx, |v, _| v.forget_keyboard());
+    }
 }
 
 impl Terminals {
@@ -521,7 +532,11 @@ impl PerryApp {
         let view = cx.new(|cx| {
             let mut view =
                 TerminalView::new(START_COLS, START_ROWS, cx).expect("the probe model was made");
-            view.set_font(perry_terminal::DEFAULT_FONT, px(perry_terminal::FONT_SIZE), cx);
+            view.set_font(
+                perry_terminal::DEFAULT_FONT,
+                px(perry_terminal::FONT_SIZE),
+                cx,
+            );
             view
         });
         let sub = cx.subscribe(&view, move |this, _, event: &TerminalEvent, cx| {

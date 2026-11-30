@@ -662,7 +662,10 @@ impl PerryApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let key = self.panel_session(cx).filter(|_| self.panel().is_open())?;
+        let Some(key) = self.panel_session(cx).filter(|_| self.panel().is_open()) else {
+            terminal::forget_keyboards(self, cx);
+            return None;
+        };
         let t = theme(cx).clone();
         let width = match layout {
             PanelLayout::Docked => px(self.panel_width(window_width)),

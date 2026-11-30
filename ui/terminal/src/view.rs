@@ -179,6 +179,12 @@ impl TerminalView {
         }
     }
 
+    /// Forget that a soft keyboard was open. The host calls it while the view is not on the
+    /// screen: the view sees no paint then, and the state would be old at the next paint.
+    pub fn forget_keyboard(&mut self) {
+        self.keyboard_open = false;
+    }
+
     /// The user set the key bar on or off.
     pub fn key_bar_forced(&self) -> bool {
         self.bar_forced
@@ -946,9 +952,12 @@ impl TerminalElement {
 const KEYBOARD_MIN_HEIGHT: f32 = 100.;
 
 /// Does a soft keyboard cover the page? The visible part of the window is `visible`. The whole
-/// window is `window`. A host without a keyboard gives the same size for both.
+/// window is `window`. A host without a keyboard gives the same size for both. A keyboard only
+/// takes height. A pinch zoom makes the visible part smaller in both directions, so a part with
+/// less width than the window is not a keyboard.
 fn keyboard_covers(visible: Size<Pixels>, window: Size<Pixels>) -> bool {
-    visible.height + px(KEYBOARD_MIN_HEIGHT) <= window.height
+    visible.width + px(1.) >= window.width
+        && visible.height + px(KEYBOARD_MIN_HEIGHT) <= window.height
 }
 
 impl gpui::Element for TerminalElement {
@@ -1411,5 +1420,12 @@ mod tests {
         assert!(!keyboard_covers(window, window));
         assert!(!keyboard_covers(size(px(412.), px(800.)), window));
         assert!(keyboard_covers(size(px(412.), px(520.)), window));
+    }
+
+    #[test]
+    fn a_zoom_is_not_a_keyboard() {
+        let window = size(px(412.), px(844.));
+        // A pinch zoom of 2x shows half the width and half the height.
+        assert!(!keyboard_covers(size(px(206.), px(422.)), window));
     }
 }

@@ -426,6 +426,11 @@ fn a_prompt_that_fills_the_width_wraps_once_for_the_typed_text() {
     m.feed(prompt.as_bytes());
     m.feed(b"pwd");
     let f = m.frame().unwrap();
-    println!("{:?} {:?} {:?}", f.row_text(0), f.row_text(1), f.row_text(2));
+    println!(
+        "{:?} {:?} {:?}",
+        f.row_text(0),
+        f.row_text(1),
+        f.row_text(2)
+    );
     assert_eq!(f.row_text(1), "pwd");
 }
