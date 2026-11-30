@@ -1,10 +1,10 @@
 # WI-088: Server: executor registry, enrollment, connection and relay
 
-- Status: todo
+- Status: in-progress
 - Wave: 24
 - Depends on: 087
 - Path: `crates/perry-server`
-- Branch: —
+- Branch: `ssttevee/server-executor-relay`
 
 ## Goal
 
