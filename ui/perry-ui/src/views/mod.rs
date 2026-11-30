@@ -113,8 +113,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
             None,
             cx,
         ),
-        // The user asked for Ctrl-F on macOS too. Cmd-F is `secondary-f` there.
-        #[cfg(target_os = "macos")]
+        // The user asked for Ctrl-F on macOS too. Cmd-F is `secondary-f` there. No `cfg`
+        // here: the web build runs in a macOS browser too, and a wasm target is never
+        // `macos`. On other systems this binding is the same as `secondary-f`.
         KeyBinding::load(
             "ctrl-f",
             Box::new(session::OpenFind),
