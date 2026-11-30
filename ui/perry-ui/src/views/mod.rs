@@ -113,6 +113,18 @@ pub(crate) fn bind_keys(cx: &mut App) {
             None,
             cx,
         ),
+        // The user asked for Ctrl-F on macOS too. Cmd-F is `secondary-f` there.
+        #[cfg(target_os = "macos")]
+        KeyBinding::load(
+            "ctrl-f",
+            Box::new(session::OpenFind),
+            Some(Rc::new(
+                KeyBindingContextPredicate::parse("SessionRoot").unwrap(),
+            )),
+            false,
+            None,
+            cx,
+        ),
         KeyBinding::load("secondary-q", Box::new(Quit), None, false, None, cx),
         KeyBinding::load(
             "secondary-alt-b",
@@ -198,6 +210,8 @@ mod first_commit_tests;
 mod fork_tests;
 #[cfg(test)]
 mod images_tests;
+#[cfg(test)]
+mod new_session_tests;
 #[cfg(test)]
 mod parity_tests;
 #[cfg(test)]
