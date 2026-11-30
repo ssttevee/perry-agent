@@ -31,3 +31,9 @@ Make the phone layout a stack of full-screen views with back navigation, and sto
 - `index.html`: `user-select`, `-webkit-touch-callout` and tap highlight off for page and canvas; `textarea` and `input` keep selection.
 - Tests: new GPUI test `the_narrow_layout_is_a_stack_of_views_with_back_steps` with a recording host; the old drawer test follows the new first view.
 - Not done: no back button inside the full-screen panel (the panel tab bar belongs to WI-083; the panel has its X button and the history step). No Chrome check (the orchestrator does it).
+- Review (codex): three findings. (1) A reload at depth 2 leaves old entries: fixed; the entries carry a per-load `perryRun` tag, and an entry of an earlier load becomes depth 0. (2) A new view while `history.go` runs could push at the wrong entry: fixed; the host queues the depth until the `popstate` of the `go` arrives. (3) The full-screen panel has no top-left Back button: not done, the tab bar belongs to WI-083 (follow-up); the X button and the history step close it.
+
+## Follow-ups
+
+- Add a top-left Back button to the full-screen panel tab bar (after WI-083).
+- Check in Chrome with touch emulation: long press, Android back gesture, reload at depth 2.
