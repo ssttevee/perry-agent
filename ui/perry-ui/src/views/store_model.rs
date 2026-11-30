@@ -7,7 +7,7 @@
 use crate::model::snapshot::Snapshot;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{AsyncApp, Context, EventEmitter, Task};
-use perry_client_core::{Change, ClientStore, SessionKey, TerminalKey};
+use perry_client_core::{Change, ClientStore, ServerId, SessionKey, TerminalKey};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,6 +25,8 @@ pub enum ModelEvent {
     UiRequests(SessionKey),
     /// Events of a watched terminal are ready (WI-041).
     Terminal(TerminalKey),
+    /// An executor list or an executor status changed (WI-091). Read the store.
+    Executors(ServerId),
 }
 
 /// Wait for the next change of the store.
@@ -111,6 +113,7 @@ impl StoreModel {
                 Change::SessionView(k) => events.push(ModelEvent::Session(k)),
                 Change::UiRequests(k) => events.push(ModelEvent::UiRequests(k)),
                 Change::Terminal(k) => events.push(ModelEvent::Terminal(k)),
+                Change::Executors(s) => events.push(ModelEvent::Executors(s)),
                 _ => lists = true,
             }
         }

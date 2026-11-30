@@ -93,6 +93,9 @@ const ICONS: &[(&str, &[u8])] = &[
     ("info", include_bytes!("../assets/icons/info.svg")),
     ("ellipsis", include_bytes!("../assets/icons/ellipsis.svg")),
     ("x", include_bytes!("../assets/icons/x.svg")),
+    ("server", include_bytes!("../assets/icons/server.svg")),
+    ("laptop", include_bytes!("../assets/icons/laptop.svg")),
+    ("monitor", include_bytes!("../assets/icons/monitor.svg")),
 ];
 
 /// The asset path of an icon.
