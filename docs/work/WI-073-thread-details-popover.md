@@ -1,10 +1,10 @@
 # WI-073: Thread details popover
 
-- Status: todo
+- Status: in-progress
 - Wave: 20
 - Depends on: WI-068, WI-071
 - Path: `ui/perry-ui/src/views/shell.rs` (title bar), `ui/perry-ui/src/views/session/mod.rs` (header), `ui/perry-ui/src/views/session/parity_view.rs`, `ui/perry-ui/src/views/panel/` (remove the Children tab), new `views/session/details.rs`
-- Branch: —
+- Branch: ssttevee/thread-details-popover
 
 ## Goal
 
