@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use axum::Json;
 use axum::extract::State;
 use perry_protocol::SessionId;
-use perry_protocol::rest::{List, SessionPromptItem};
+use perry_protocol::rest::{AttachmentInfo, List, SessionPromptItem};
 
 use super::error::ApiResult;
 use super::extract::{Auth, Path};
@@ -25,6 +25,13 @@ pub async fn list(
         .session_access(&user, &sid.to_string(), Action::View, false)
         .await?;
     let prompts = st.db.list_session_prompts(&row.id).await?;
+    let mut files: HashMap<String, Vec<AttachmentInfo>> = HashMap::new();
+    for (prompt_id, file) in st.db.list_session_prompt_attachments(&row.id).await? {
+        files
+            .entry(prompt_id)
+            .or_default()
+            .push(super::attachments::info(&file));
+    }
     let mut names: HashMap<String, Option<String>> = HashMap::new();
     let mut items = Vec::with_capacity(prompts.len());
     for prompt in prompts {
@@ -42,6 +49,7 @@ pub async fn list(
             kind: mapping::prompt_kind(prompt.kind),
             sent_at: prompt.sent_at,
             text: prompt.text,
+            attachments: files.remove(&prompt.id).unwrap_or_default(),
         });
     }
     Ok(Json(List { items }))

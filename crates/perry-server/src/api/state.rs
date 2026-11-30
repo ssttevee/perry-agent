@@ -28,6 +28,8 @@ pub struct ApiConfig {
     /// The workspace root inside the runner (design section 8.2). It must match the
     /// `PERRY_WS_ROOT` of the runner. Project and worktree paths start with it.
     pub ws_root: String,
+    /// The largest file of an upload, in bytes (WI-071). The default is 25 MiB.
+    pub max_attachment_bytes: u64,
 }
 
 impl Default for ApiConfig {
@@ -37,6 +39,7 @@ impl Default for ApiConfig {
             ws_queue: limits.queue,
             ws_resync_buffer: limits.resync_buffer,
             ws_root: "/ws".to_owned(),
+            max_attachment_bytes: 25 * 1024 * 1024,
         }
     }
 }
@@ -90,6 +93,8 @@ pub struct StateInner {
     pub pi_schemas: super::pi_settings::SchemaCache,
     /// The workspace root inside the runner, without a trailing `/`.
     pub ws_root: String,
+    /// The largest upload in bytes.
+    pub max_attachment_bytes: u64,
     /// One lock for each parent session. `create_delegate` and the archive take it.
     parent_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The last stats of each session (design-v4 section 7.1).
@@ -128,6 +133,7 @@ impl AppState {
             hooks,
             pi_schemas: Default::default(),
             ws_root: config.ws_root.trim_end_matches('/').to_owned(),
+            max_attachment_bytes: config.max_attachment_bytes,
             terminals: Default::default(),
             parent_locks: Default::default(),
             parity: Default::default(),

@@ -27,6 +27,7 @@ fn request() -> CreateSessionRequest {
         prompt: Some("go".into()),
         thinking: None,
         client_request_id: None,
+        attachments: vec![],
     }
 }
 

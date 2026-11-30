@@ -615,6 +615,7 @@ async fn commands_reach_the_server() {
                 prompt: None,
                 thinking: None,
                 client_request_id: None,
+                attachments: vec![],
             },
         )
         .await

@@ -1002,13 +1002,42 @@ impl ClientStore {
         behavior: PromptBehavior,
         images: Vec<ImageInput>,
     ) -> Result<()> {
+        self.send_prompt_with_files(key, text, behavior, images, Vec::new())
+            .await
+    }
+
+    /// [`Store::send_prompt`] with uploaded files (`attachments` are the ids that
+    /// [`Store::upload_attachment`] gave). The server adds the list of the files to the text
+    /// that pi gets.
+    pub async fn send_prompt_with_files(
+        &self,
+        key: SessionKey,
+        text: &str,
+        behavior: PromptBehavior,
+        images: Vec<ImageInput>,
+        attachments: Vec<String>,
+    ) -> Result<()> {
         let api = self.inner.require_api(key.server)?;
         let request = PromptRequest {
             text: text.to_owned(),
             behavior,
             images,
+            attachments,
         };
         api.prompt(key.id, &request).await
+    }
+
+    /// Upload a file of any type (25 MB at most, a server setting) to a workspace.
+    pub async fn upload_attachment(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        name: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<perry_protocol::rest::AttachmentInfo> {
+        let api = self.inner.require_api(server)?;
+        api.upload_attachment(workspace, name, mime, bytes).await
     }
 
     /// Answer an extension UI request of a session.

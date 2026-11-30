@@ -853,6 +853,7 @@ fn rest_requests() {
             prompt: Some("Fix it".into()),
             thinking: Some("high".into()),
             client_request_id: Some("018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8a".into()),
+            attachments: vec![],
         },
         json!({"mode": "worktree", "base_branch": "main", "prompt": "Fix it",
                "thinking": "high", "client_request_id": "018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8a"}),
@@ -878,6 +879,7 @@ fn rest_requests() {
             text: "go".into(),
             behavior: PromptBehavior::Steer,
             images: vec![],
+            attachments: vec![],
         },
         json!({"text": "go", "behavior": "steer"}),
     );
@@ -889,8 +891,29 @@ fn rest_requests() {
                 mime_type: "image/png".into(),
                 data: "AAAA".into(),
             }],
+            attachments: vec![],
         },
         json!({"text": "see", "behavior": "prompt", "images": [{"mime_type": "image/png", "data": "AAAA"}]}),
+    );
+    check(
+        PromptRequest {
+            text: "read".into(),
+            behavior: PromptBehavior::Prompt,
+            images: vec![],
+            attachments: vec!["a1".into()],
+        },
+        json!({"text": "read", "behavior": "prompt", "attachments": ["a1"]}),
+    );
+    check(
+        AttachmentInfo {
+            id: "a1".into(),
+            name: "notes.txt".into(),
+            size: 12,
+            mime: "text/plain".into(),
+            path: "/ws/.perry/attachments/a1/notes.txt".into(),
+        },
+        json!({"id": "a1", "name": "notes.txt", "size": 12, "mime": "text/plain",
+               "path": "/ws/.perry/attachments/a1/notes.txt"}),
     );
     check(
         SetModelRequest {

@@ -372,6 +372,29 @@ impl Api {
         self.send(rb).await
     }
 
+    /// `POST /workspaces/{ws}/attachments`: upload a file. The answer has the id for the
+    /// `attachments` of a prompt or a create request.
+    pub async fn upload_attachment(
+        &self,
+        workspace: WorkspaceId,
+        name: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<perry_protocol::rest::AttachmentInfo> {
+        let rb = self
+            .request(
+                Method::POST,
+                &format!("/workspaces/{workspace}/attachments"),
+            )
+            .query(&perry_protocol::rest::UploadAttachmentQuery {
+                name: name.to_owned(),
+                mime: (!mime.is_empty()).then(|| mime.to_owned()),
+            })
+            .header("content-type", "application/octet-stream")
+            .body(bytes);
+        self.send(rb).await
+    }
+
     pub async fn prompt(&self, session: SessionId, request: &PromptRequest) -> Result<()> {
         let _: Empty = self
             .post(&format!("/sessions/{session}/prompt"), request)

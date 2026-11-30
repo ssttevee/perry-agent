@@ -22,6 +22,7 @@
 //! - The module does not depend on `perry-protocol`. WI-010 maps these types to the protocol.
 
 mod access;
+mod attachments;
 mod config;
 mod crypto;
 mod enums;

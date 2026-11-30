@@ -200,7 +200,40 @@ pub struct SessionPromptItem {
     pub display_name: Option<String>,
     pub kind: PromptBehavior,
     pub sent_at: Timestamp,
+    /// The text that pi got. When the prompt has files, it ends with the block
+    /// [`ATTACHED_FILES_HEADING`] (the UI matches this text to the user message of the
+    /// transcript, so it is the same text).
     pub text: String,
+    /// The files of the prompt, in order (WI-071). The UI shows them as file chips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentInfo>,
+}
+
+/// The heading of the block that the server adds to a prompt with files: the text, then an
+/// empty line, then this heading and one line for each file:
+/// `- <path> (name: <name>, <size> bytes, <mime>)`. A prompt with no text has the block only.
+pub const ATTACHED_FILES_HEADING: &str = "Attached files:";
+
+/// An uploaded file (`POST /workspaces/{ws}/attachments`, and the files of a prompt).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentInfo {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    /// The absolute path of the file in the runner. Pi can read it.
+    pub path: String,
+}
+
+/// Query of `POST /workspaces/{ws}/attachments`. The body is the raw bytes of the file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadAttachmentQuery {
+    /// The file name (at most 200 bytes, no control characters). A path is cut to its last
+    /// part.
+    pub name: String,
+    /// The media type, for example `text/plain`. The default is `application/octet-stream`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
 }
 
 /// Query of `GET /users`: a part of a name or an email.
@@ -263,6 +296,9 @@ pub struct CreateSessionRequest {
     /// same value returns the same session and does not send the prompt again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_request_id: Option<String>,
+    /// The ids of uploaded files for the first prompt (at most 10, from the same workspace).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 /// Body of `POST /workspaces/{ws}/sessions`: a chat (a session without a project).
@@ -281,6 +317,8 @@ pub struct CreateChatRequest {
     pub thinking: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 /// Body of `POST /sessions/{s}/side-chats`: a side chat of a session (design-v3 section 5).
@@ -389,6 +427,10 @@ pub struct PromptRequest {
     pub behavior: PromptBehavior,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageInput>,
+    /// The ids of uploaded files (at most 10, from the same workspace as the session). The
+    /// server adds a block that lists them to the text that pi gets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 /// Body of `POST /sessions/{s}/model`.

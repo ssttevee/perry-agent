@@ -200,6 +200,24 @@ impl H {
         (status, value)
     }
 
+    /// Upload a file (raw body).
+    async fn upload(&self, who: &U, ws: &str, query: &str, bytes: Vec<u8>) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/v1/workspaces/{ws}/attachments?{query}"))
+            .header("x-test-user", &who.id)
+            .header("content-type", "application/octet-stream")
+            .body(Body::from(bytes))
+            .unwrap();
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
     async fn get(&self, who: &U, path: &str) -> (StatusCode, Value) {
         self.call(Some(who), Method::GET, path, None).await
     }
@@ -2313,5 +2331,255 @@ async fn the_branch_list_filters_and_follows_the_access_rules() {
     assert!(
         st == StatusCode::FORBIDDEN || st == StatusCode::NOT_FOUND,
         "{st}"
+    );
+}
+
+/// The bytes that the runner got for an upload, joined in order.
+fn uploaded_bytes(h: &H, id: &str) -> Vec<u8> {
+    use base64::Engine;
+    let mut out = Vec::new();
+    for c in h.runner.calls() {
+        if let Call::Attachment {
+            op:
+                perry_protocol::runner::AttachmentOp::Put {
+                    attachment_id,
+                    offset,
+                    data,
+                    ..
+                },
+            ..
+        } = c
+            && attachment_id == id
+        {
+            assert_eq!(offset as usize, out.len(), "the chunks are in order");
+            out.extend(
+                base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .unwrap(),
+            );
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn an_upload_goes_to_the_runner_in_chunks_and_a_prompt_names_it() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "checkout"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 9 MiB: three chunks of the runner.
+    let data: Vec<u8> = (0..9 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+    let (st, v) = h
+        .upload(
+            &alice,
+            &ws,
+            "name=..%2Fnotes%20v1.txt&mime=Text/Plain;%20charset=utf-8",
+            data.clone(),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(v["name"], "notes v1.txt");
+    assert_eq!(v["mime"], "text/plain");
+    assert_eq!(v["size"], data.len());
+    let id = v["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        v["path"],
+        format!("/ws/.perry/attachments/{id}/notes v1.txt")
+    );
+    assert_eq!(uploaded_bytes(&h, &id), data);
+
+    // The prompt: pi gets the text and the block. The record has the same text and the file.
+    let (st, v) = h
+        .post(
+            &alice,
+            &format!("/sessions/{s}/prompt"),
+            json!({"text": "read it", "behavior": "prompt", "attachments": [id, id]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let message = h
+        .runner
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|c| match c {
+            Call::Rpc { command, .. } if command["type"] == "prompt" => {
+                command["message"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        message,
+        format!(
+            "read it\n\nAttached files:\n- /ws/.perry/attachments/{id}/notes v1.txt (name: notes v1.txt, {} bytes, text/plain)",
+            data.len()
+        )
+    );
+    let (_, v) = h.get(&alice, &format!("/sessions/{s}/prompts")).await;
+    let item = &v["items"][0];
+    assert_eq!(item["text"], message);
+    assert_eq!(item["attachments"][0]["id"], id);
+    assert_eq!(item["attachments"][0]["name"], "notes v1.txt");
+    assert_eq!(item["attachments"].as_array().unwrap().len(), 1);
+
+    // A prompt with only a file has the block only.
+    let (st, _) = h
+        .post(
+            &alice,
+            &format!("/sessions/{s}/prompt"),
+            json!({"text": "", "behavior": "prompt", "attachments": [id]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // The first prompt of a new session takes files too, and the file stays after an archive.
+    let (st, v) = h
+        .post(
+            &alice,
+            &format!("/projects/{project}/sessions"),
+            json!({"mode": "checkout", "prompt": "first", "attachments": [id]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let s2 = v["id"].as_str().unwrap().to_owned();
+    let (_, v) = h.get(&alice, &format!("/sessions/{s2}/prompts")).await;
+    assert_eq!(v["items"][0]["attachments"][0]["id"], id);
+    h.patch(
+        &alice,
+        &format!("/sessions/{s2}"),
+        json!({"archived": true}),
+    )
+    .await;
+    let (_, v) = h.get(&alice, &format!("/sessions/{s}/prompts")).await;
+    assert_eq!(v["items"][0]["attachments"][0]["id"], id);
+    assert!(!h.runner.calls().iter().any(|c| matches!(
+        c,
+        Call::Attachment {
+            op: perry_protocol::runner::AttachmentOp::Remove { .. },
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
+async fn upload_and_attachment_ids_are_checked() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let bob = h.user("bob", false).await;
+    let viewer = h.user("viewer", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let other_ws = h.workspace(&bob, "other").await;
+    h.member(&alice, &ws, &viewer, "viewer").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "checkout"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // The rights: a viewer and a stranger cannot upload.
+    let (st, _) = h.upload(&viewer, &ws, "name=a.txt", b"x".to_vec()).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = h.upload(&bob, &ws, "name=a.txt", b"x".to_vec()).await;
+    assert!(
+        st == StatusCode::FORBIDDEN || st == StatusCode::NOT_FOUND,
+        "{st}"
+    );
+    // Bad names, bad types, no name.
+    for q in ["name=", "name=..", "name=a&mime=nope", "mime=text/plain"] {
+        let (st, _) = h.upload(&alice, &ws, q, b"x".to_vec()).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{q}");
+    }
+    // The default type, an empty file.
+    let (st, v) = h.upload(&alice, &ws, "name=empty", Vec::new()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(v["mime"], "application/octet-stream");
+    assert_eq!(v["size"], 0);
+
+    // A failed runner write removes the partial file and stores nothing.
+    h.runner
+        .fail_next_attachment(RunnerError::Unavailable("down".into()));
+    let (st, _) = h.upload(&alice, &ws, "name=a.txt", b"x".to_vec()).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(h.runner.calls().iter().any(|c| matches!(
+        c,
+        Call::Attachment {
+            op: perry_protocol::runner::AttachmentOp::Remove { .. },
+            ..
+        }
+    )));
+
+    // An id from another workspace, an unknown id and too many ids.
+    let (st, v) = h.upload(&bob, &other_ws, "name=b.txt", b"b".to_vec()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let foreign = v["id"].as_str().unwrap().to_owned();
+    let prompts_before = h.runner.calls().len();
+    for attachments in [
+        json!([foreign]),
+        json!(["0190f4c0-7a6b-7c3d-8e2f-123456789abc"]),
+        json!(["x"]),
+    ] {
+        let (st, v) = h
+            .post(
+                &alice,
+                &format!("/sessions/{s}/prompt"),
+                json!({"text": "t", "behavior": "prompt", "attachments": attachments}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{v}");
+    }
+    let too_many: Vec<String> = (0..11).map(|i| format!("id{i}")).collect();
+    let (st, _) = h
+        .post(
+            &alice,
+            &format!("/sessions/{s}/prompt"),
+            json!({"text": "t", "behavior": "prompt", "attachments": too_many}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // No prompt reached pi. A create request checks the ids before it makes anything.
+    assert!(
+        !h.runner.calls()[prompts_before..]
+            .iter()
+            .any(|c| matches!(c, Call::Rpc { .. }))
+    );
+    let (st, _) = h
+        .post(
+            &alice,
+            &format!("/projects/{project}/sessions"),
+            json!({"mode": "checkout", "prompt": "p", "attachments": [foreign]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_file_over_the_size_setting_gets_413() {
+    let config = ApiConfig {
+        max_attachment_bytes: 1000,
+        ..ApiConfig::default()
+    };
+    let mut h = harness_with(config).await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let (st, v) = h.upload(&alice, &ws, "name=a", vec![1; 1000]).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let (st, _) = h.upload(&alice, &ws, "name=a", vec![1; 1001]).await;
+    assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(
+        !h.runner
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::Attachment { op: perry_protocol::runner::AttachmentOp::Put { data, .. }, .. } if data.len() > 1400))
     );
 }
