@@ -80,6 +80,12 @@ Make an archive final, add a branch list API and add file attachments for any fi
 4. `GET /sessions/{s}/prompts` shows the file in `attachments`.
 5. `GET /projects/{p}/branches?q=ma` lists `main`. Archive a thread (`PATCH {"archived":true}`), then `PATCH {"archived":false}` must give 409 `archived_final`.
 
+### Merge of main with WI-072 to WI-077 (second merge)
+
+- `PromptExtras` is now `{links, files}` (merge back is gone in `main`). `send_prompt_with` takes it; the prompt and create requests carry `links` and `attachments`. The store has `send_prompt_with_extras` (links and files), and the two older wrappers `send_prompt_with_links` and `send_prompt_with_files`.
+- Migration test lists end with 13, 14. `session/mod.rs` and `parity_view.rs` are the versions of `main` (WI-073). The store keeps the `delete_session` of `main`; `restore_session` is gone.
+- The UI test `alt_enter_steers_and_clear_brings_the_queue_back` timed out once in a full run and passes alone (two runs): a load flake, not a change of this item.
+
 ## Follow-ups
 
 - A cleanup timer for attachments that no prompt uses (and for the files of a workspace that goes away).
