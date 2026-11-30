@@ -25,3 +25,9 @@ Make the phone layout a stack of full-screen views with back navigation, and sto
 - `ui/` passes fmt, clippy and tests. A Chrome check by the orchestrator at desktop and 390 px.
 
 ## Log
+- Plan (codex design child): keep an explicit nav depth and a small history state machine; guard Settings exit through `navigate`; the host owns the popstate closure; self-heal when a back step does not finish. I followed it with a depth number: 0 list, 1 thread, draft or Settings from the list, 2 panel sheet or Settings from a thread.
+- Done: `Host::set_nav_depth` and `Host::nav_pops` (no-op on desktop). `PerryApp::nav_depth`, `nav_up`, `show_list` and `on_nav_pop` in `views/shell.rs`. The narrow thread list is a full-screen view (`thread-list-view`, first view after load). The top-left button in the narrow top bar is now Back (it goes to the list). Escape no longer closes the list. Settings opened from the list return to the list.
+- Web: `WebHost` pushes one history entry for each level (state `perryDepth`, URL unchanged), uses `history.go` to go down, and sends `popstate` depths to the app. The render sets the depth again, so a step that does not finish (an unsaved-text dialog) repairs the history.
+- `index.html`: `user-select`, `-webkit-touch-callout` and tap highlight off for page and canvas; `textarea` and `input` keep selection.
+- Tests: new GPUI test `the_narrow_layout_is_a_stack_of_views_with_back_steps` with a recording host; the old drawer test follows the new first view.
+- Not done: no back button inside the full-screen panel (the panel tab bar belongs to WI-083; the panel has its X button and the history step). No Chrome check (the orchestrator does it).
