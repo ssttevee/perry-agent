@@ -157,6 +157,28 @@ impl Git {
         Ok(())
     }
 
+    /// Keep paths out of git: add them to `.git/info/exclude`, so that `add -A` in `sync_back`
+    /// never commits them. The paths are relative to the work tree. A forced file (for example
+    /// `.env`) may be ignored on the home runner by a rule that this checkout does not have.
+    pub async fn exclude_paths(&self, paths: &[&str]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let exclude = self.dir.join(".git").join("info").join("exclude");
+        let mut text = tokio::fs::read_to_string(&exclude)
+            .await
+            .unwrap_or_default();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        for path in paths {
+            text.push_str(&exclude_pattern(path));
+            text.push('\n');
+        }
+        tokio::fs::write(&exclude, text).await?;
+        Ok(())
+    }
+
     /// Does the repository have this commit?
     pub async fn has_commit(&self, commit: &str) -> bool {
         if !is_object_id(commit) {
@@ -226,8 +248,8 @@ impl Git {
         Ok(())
     }
 
-    /// Commit the tracked changes of the work tree as a child of `snapshot`, with a temporary
-    /// index, and make a bundle of it. `None` when no tracked file changed.
+    /// Commit the changes of the work tree (changed, deleted and new files that git does not ignore) as a child of `snapshot`, with a temporary
+    /// index, and make a bundle of it. `None` when no such file changed.
     pub async fn sync_back(&self, snapshot: &str) -> Result<Option<ResultBundle>> {
         let index = self.dir.join(".git").join("perry-sync-index");
         let _ = tokio::fs::remove_file(&index).await;
@@ -244,7 +266,8 @@ impl Git {
             envs.insert(k, v.to_owned());
         }
         self.run_env(&["read-tree", snapshot], &envs).await?;
-        self.run_env(&["add", "-u", "--", "."], &envs).await?;
+        // `-A` also adds new files that git does not ignore (generated files, lock files).
+        self.run_env(&["add", "-A", "--", "."], &envs).await?;
         let tree = self.run_env(&["write-tree"], &envs).await?.stdout;
         let base_tree = self
             .run(&["rev-parse", "--verify", &format!("{snapshot}^{{tree}}")])
@@ -292,6 +315,18 @@ impl Git {
             bundle: bytes?,
         }))
     }
+}
+
+/// A gitignore pattern that matches exactly one path from the root of the work tree.
+fn exclude_pattern(path: &str) -> String {
+    let mut out = String::from("/");
+    for c in path.chars() {
+        if matches!(c, '\\' | '*' | '?' | '[' | ' ' | '#' | '!') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Is the text a full git object id (40 or 64 lowercase hex digits)?

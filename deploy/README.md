@@ -13,6 +13,7 @@ Perry creates the runner containers itself. They are not in the compose file. Th
 | `compose.yaml` | The three services, the network, the volumes and the secrets. |
 | `Caddyfile` | The routes of the reverse proxy. |
 | `setup.sh` | Makes keys, a local CA, certificates and the config files in `deploy/.generated`. |
+| `executor.sh` | Makes an enrollment token, starts the Linux executor container (profile `executors`), prints the macOS commands. See `docs/executors.md`. |
 | `lan.sh` | Turns LAN mode on and off, so that a phone can open the stack (section 2). |
 | `authelia/*.tmpl` | Templates for the Authelia config and the sample users. |
 | `e2e.sh` | The end-to-end test. It starts its own copy of the stack, and removes it. |
@@ -239,6 +240,14 @@ Use the same method for the workspace data volumes (`perry-ws-<id>-data`). Stop 
 1. Build a new server image and runner image.
 2. Run `docker compose … up -d --build`. The server starts the runners of workspaces that were running.
 3. A stopped runner container uses the new image at its next start. The server compares the image ID of the container with the image ID of `docker.runner_image`. A running runner keeps its old image until it stops. Every `docker.image_check_interval_secs` (default 300) the server checks the running runners. It creates an idle runner again with the new image. A runner with a working session or a watched terminal keeps running, and the workspace settings show "Runner image is out of date". An admin can also call `POST /api/v1/workspaces/{id}/recreate` to replace the container at once. The volumes stay.
+
+## 4a. Executors (runners on other machines)
+
+The server container opens a private listener for executors (`PERRY_EXECUTOR_LISTEN`, default `0.0.0.0:7443` in `compose.yaml`). It serves only `/executor/connect`, in plain HTTP. The compose file publishes it on `${PERRY_EXECUTOR_BIND_ADDR:-127.0.0.1}:${PERRY_EXECUTOR_PORT:-7443}`. Set `PERRY_EXECUTOR_BIND_ADDR` to a LAN or Tailscale address to let other machines use it. Set `PERRY_EXECUTOR_LISTEN=` (empty) to turn it off.
+
+The public URL works for executors too. Caddy needs no extra rule, because Authelia is only the OIDC provider here. Use `--ca-cert deploy/.generated/tls/ca.crt` at `perry-executor enroll` with the local CA.
+
+`deploy/executor.sh linux` starts the Linux executor in the profile `executors`. The guide `docs/executors.md` has the full install steps and the security notes.
 
 ## 5. Known limits
 

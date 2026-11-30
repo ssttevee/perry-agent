@@ -18,6 +18,14 @@ services:
     user: "0:0"
     environment:
       RUST_LOG: ${RUST_LOG:-info}
+      # The private listener for executors. It serves only /executor/connect, in plain HTTP.
+      # An empty value turns it off. Keep the port 7443: the published port and the executor
+      # service use it. See docs/executors.md.
+      PERRY_EXECUTOR_LISTEN: ${PERRY_EXECUTOR_LISTEN-0.0.0.0:7443}
+    ports:
+      # The host side stays on loopback until you set PERRY_EXECUTOR_BIND_ADDR to a LAN or
+      # Tailscale address. Do not publish it on an untrusted network.
+      - "${PERRY_EXECUTOR_BIND_ADDR:-127.0.0.1}:${PERRY_EXECUTOR_PORT:-7443}:7443"
     volumes:
       - perry-data:/data
       - ${PERRY_GEN_DIR:-./.generated}/perry-server.toml:/etc/perry/perry-server.toml:ro
@@ -76,6 +84,32 @@ services:
           - ${PERRY_AUTH_HOST}
           - ${PERRY_HOST}
 
+  # A Linux executor in a container. Start it with the profile `executors`:
+  #   deploy/executor.sh linux
+  # PERRY_EXECUTOR_TOKEN is the one-time enrollment token. It is needed on the first start only.
+  executor-linux:
+    profiles: ["executors"]
+    image: ${PERRY_EXECUTOR_IMAGE:-perry-executor:dev}
+    build:
+      context: ..
+      dockerfile: docker/executor/Dockerfile
+    restart: unless-stopped
+    environment:
+      # Enrollment uses the public URL. The alias of Caddy on the stack network resolves it.
+      PERRY_EXECUTOR_URL: https://${PERRY_HOST}:${PERRY_HTTPS_PORT}
+      # After the enrollment, `run` connects through the private listener.
+      PERRY_EXECUTOR_CONNECT_URL: http://perry-server:7443
+      PERRY_EXECUTOR_TOKEN: ${PERRY_EXECUTOR_TOKEN:-}
+      PERRY_EXECUTOR_NAME: ${PERRY_EXECUTOR_NAME:-}
+      PERRY_EXECUTOR_CA_CERT: /etc/perry/ca.crt
+    volumes:
+      - executor-linux-data:/data
+      - ${PERRY_GEN_DIR:-./.generated}/tls/ca.crt:/etc/perry/ca.crt:ro
+    networks:
+      - perry-net
+    depends_on:
+      - perry-server
+
 networks:
   perry-net:
     # A fixed name. The runner containers join this network by name
@@ -86,6 +120,7 @@ volumes:
   perry-data:
   authelia-data:
   caddy-data:
+  executor-linux-data:
 
 secrets:
   perry_secrets_key:

@@ -356,6 +356,35 @@ async fn forced_files_are_written_with_mode_0600() {
 }
 
 #[tokio::test]
+async fn sync_back_does_not_return_forced_files() {
+    let mut s = setup().await;
+    // `.env` is not ignored in this repository, as when a rule of the home runner hides it.
+    s.home.write("a", "1");
+    let snap = s.home.snapshot(None);
+    let mut spec = Exec::new(&snap, "echo made > new.txt");
+    spec.forced = vec![forced(".env", "TOKEN=abc\n"), forced("my file#1", "x")];
+    spec.sync_back = true;
+    let r = s.exec(spec).await;
+    assert_eq!(r.code, Some(0), "{r:?}");
+    let file = s.home.path().join(".git").join("forced.bundle");
+    std::fs::write(&file, &r.result_bundle).unwrap();
+    let home = s.home.path();
+    git_in(
+        home,
+        &[
+            "fetch",
+            "-q",
+            file.to_str().unwrap(),
+            "refs/perry/result:refs/perry/result",
+        ],
+        &[],
+    );
+    let commit = r.result_commit.clone().expect("a result commit");
+    let diff = git_in(home, &["diff", "--name-status", &snap.sha, &commit], &[]);
+    assert_eq!(diff.lines().collect::<Vec<_>>(), ["A\tnew.txt"], "{diff}");
+}
+
+#[tokio::test]
 async fn forced_files_do_not_follow_links() {
     let mut s = setup().await;
     let outside = tempfile::tempdir().unwrap();
@@ -399,7 +428,7 @@ async fn forced_files_do_not_follow_links() {
 }
 
 #[tokio::test]
-async fn sync_back_returns_tracked_changes_as_a_child_of_the_snapshot() {
+async fn sync_back_returns_changed_and_new_files_as_a_child_of_the_snapshot() {
     let mut s = setup().await;
     s.home.write(".gitignore", "target/\n");
     s.home.write("edit.txt", "old\n");
@@ -447,8 +476,8 @@ async fn sync_back_returns_tracked_changes_as_a_child_of_the_snapshot() {
     lines.sort();
     assert_eq!(
         lines,
-        ["D\tdelete.txt", "M\tedit.txt"],
-        "only tracked changes come back"
+        ["A\textra.txt", "D\tdelete.txt", "M\tedit.txt"],
+        "changed, deleted and new files come back, but not the ignored target/"
     );
     // No change: no result.
     let mut spec = Exec::new(&snap, "true");

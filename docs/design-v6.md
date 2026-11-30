@@ -17,7 +17,7 @@ One workspace can build and test on more than one operating system from one conv
 3. **The executor connects out.** The executor opens a WebSocket to the server. The server needs no SSH key and no route into the machine. The executor can use the public URL, or a private listener on a LAN or Tailscale address.
 4. **Git moves the code.** Before a remote command, the home runner makes a *snapshot commit* of the worktree (with uncommitted and untracked files) and sends it as a git bundle. The executor keeps one checkout for each session, so build output (`target/`, `node_modules/`) stays warm between commands.
 5. **Ignored files stay home by default.** A `.env` or other ignored file goes to the executor only when a setting or the call forces it. Forced files do not go into a commit. They go on a side channel and the executor writes them with mode `0600`.
-6. **Changes can come back.** With `sync_back`, the executor commits its tracked changes as a child of the snapshot. The home runner merges that commit into the worktree with a three-way merge. Conflicts go back to the agent in the tool result.
+6. **Changes can come back.** With `sync_back`, the executor commits its changes (also new files that git does not ignore) as a child of the snapshot. The home runner merges that commit into the worktree with a three-way merge. Conflicts go back to the agent in the tool result.
 7. **No SSH backend, no sync of harness state, no LLM proxy.** These are not needed in this model.
 8. **Security is light for now.** The users are one family. Still, an executor proves its identity with a key pair, because an agent in a workspace container can reach the private listener.
 
@@ -67,7 +67,7 @@ Config directory: `$PERRY_EXECUTOR_HOME`, else `~/.config/perry-executor` (Linux
 - **Sync:** apply a bundle to the checkout of a session, then check out the snapshot commit. The checkout keeps ignored files (build output) and removes tracked files that the snapshot removed (as `git checkout --force` plus a clean of untracked files that are not ignored).
 - **Forced files:** write the files that the request carries (path relative to the checkout, mode `0600`).
 - **Exec:** run a command in the checkout with the user's login shell (`$SHELL -lc` on Unix, `cmd /C` or the configured shell on Windows), with a timeout, streamed stdout and stderr, and cancel (kill the process group).
-- **Sync back:** after the command, if the request asks, commit the tracked changes as a child of the snapshot and return the commit as a bundle.
+- **Sync back:** after the command, if the request asks, commit the changes (also new files that git does not ignore) as a child of the snapshot and return the commit as a bundle.
 - **Terminals:** open a PTY in the checkout (`portable-pty`, ConPTY on Windows), with the existing terminal messages.
 - **Clean-up:** remove the checkout of a session when the server asks (the session is archived or deleted), and on `perry-executor prune`.
 
