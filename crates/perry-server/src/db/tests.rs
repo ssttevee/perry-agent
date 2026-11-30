@@ -2208,9 +2208,17 @@ async fn migration_0014_adds_session_links_and_the_link_rules() {
     db.archive_session("c").await.unwrap();
     assert_eq!(db.all_children("a").await.unwrap().len(), 1);
 
-    // A delete of the target removes the link.
+    // A delete of the target removes the link. A delete of the session removes the rest.
     db.delete_session("c").await.unwrap();
-    assert!(db.list_links("b").await.unwrap().is_empty());
+    let left = db.list_links("b").await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].target_session_id, "a");
+    db.delete_session("b").await.unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_links")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
 }
 
 /// Migration 0012 adds `forked_from` (WI-064). The rows from before get NULL. Set, keep and clear.
