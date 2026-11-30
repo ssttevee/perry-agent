@@ -137,3 +137,21 @@ For a LAN or a Tailscale network you can use a second, plain listener. It serves
 - The listener has no TLS. Keep it on a trusted network. An agent in a workspace container can reach it, but it needs a valid key to connect.
 - Forced files (`include`) leave the home runner. Use them only for files that the command needs.
 - `perry-executor prune` removes old checkouts. Stop `run` first.
+
+## 8. Troubleshooting
+
+### A terminal shows no output
+
+Run the hidden command `pty-check` on the executor machine. It starts the terminal shell in the current directory without a server. It shows each output chunk as escaped text for 5 seconds. After 1 second it writes `echo perry-pty-ok` and Enter. At the end it prints the number of bytes read, whether `perry-pty-ok` came back, and the state of the shell.
+
+```
+perry-executor pty-check --seconds 8
+```
+
+- `0 byte(s) read`: the shell wrote nothing. The fault is in the pseudo-terminal. On Windows, ConPTY asks for the cursor position (`\x1b[6n`) at start and waits for the answer. The executor answers it. If the check shows `\x1b[6n` but no more output, report it with the full output.
+- Bytes come back but `perry-pty-ok` does not: the shell starts, but it does not read the input.
+- Both work in `pty-check` but the terminal in the browser is empty: the fault is between the executor and the server. Use the debug logs.
+
+### Debug logs
+
+Set `RUST_LOG=perry_executor=debug` before `perry-executor run`. The executor then logs the start of each terminal (program, arguments, directory, size), the first output of the shell, each input write, the end of the output, and the exit of the shell.

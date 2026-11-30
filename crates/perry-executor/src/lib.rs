@@ -16,6 +16,7 @@ pub mod forced_files;
 pub mod git;
 pub mod job;
 pub mod prune;
+pub mod pty_check;
 pub mod runtime;
 pub mod terminal;
 pub mod tls;
