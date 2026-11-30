@@ -114,6 +114,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-074](WI-074-sidebar-tree.md) | Sidebar: fixes, tree view, thread menu | 20 | 068, 071 | todo |
 | [WI-075](WI-075-prompt-box-v5.md) | Prompt box: popovers, links, files, branches | 20 | 070, 071, 072 | todo |
 | [WI-076](WI-076-transcript-v5.md) | Transcript: spacing, icons, find bar, link rows | 20 | 071, 072 | todo |
+| [WI-077](WI-077-markdown-preview.md) | Markdown preview for files | 20 | — | todo |
 
 ## Backlog (not yet in a wave)
 
