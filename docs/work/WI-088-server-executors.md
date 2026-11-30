@@ -1,6 +1,6 @@
 # WI-088: Server: executor registry, enrollment, connection and relay
 
-- Status: in-progress
+- Status: done
 - Wave: 24
 - Depends on: 087
 - Path: `crates/perry-server`
