@@ -2333,6 +2333,7 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "clap",
+ "ed25519-dalek",
  "futures-util",
  "http-body-util",
  "hyper",
