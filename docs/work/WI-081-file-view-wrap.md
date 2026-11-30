@@ -1,10 +1,10 @@
 # WI-081: File view word wrap
 
-- Status: todo
+- Status: in-progress
 - Wave: 21
 - Depends on: —
 - Path: `ui/perry-ui/src/views/panel/file.rs`, the file state in `ui/perry-ui/src/views/panel/files.rs`, `ui/perry-ui/src/model/file_diff.rs` (if needed), local settings
-- Branch: —
+- Branch: `ssttevee/file-view-word-wrap`
 
 ## Goal
 
