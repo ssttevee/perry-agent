@@ -83,7 +83,7 @@ fn needs_input(kind: &FieldKind) -> bool {
 
 impl SchemaForm {
     pub fn new(config: FormConfig, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextInput::single_line("Search settings", cx));
+        let search = cx.new(|cx| TextInput::single_line("Search settings", cx).clearable());
         let sub = cx.observe(&search, |_, _, cx| cx.notify());
         Self {
             config,

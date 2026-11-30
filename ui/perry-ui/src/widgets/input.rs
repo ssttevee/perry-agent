@@ -160,6 +160,8 @@ pub struct TextInput {
     masked: bool,
     /// The owner wants Up, Down, Tab, Escape and Enter as `Nav` events (a menu is open).
     capture: bool,
+    /// Show an "x" at the right when the field has text. A click clears the text.
+    clearable: bool,
 }
 
 struct Layout {
@@ -277,12 +279,34 @@ impl TextInput {
             chromeless: false,
             masked: false,
             capture: false,
+            clearable: false,
             is_selecting: false,
         }
     }
 
+    /// Show an "x" at the right when the field has text (a search field). A click on it clears
+    /// the text and keeps the focus. Use it for single-line inputs.
+    pub fn clearable(mut self) -> Self {
+        self.clearable = true;
+        self
+    }
+
     pub fn text(&self) -> &str {
         &self.content
+    }
+
+    /// Clear the text and keep the focus in the input.
+    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.content.is_empty() {
+            return;
+        }
+        self.set_text("", window, cx);
+        window.focus(&self.focus_handle, cx);
+    }
+
+    /// `true` if the "x" shows now.
+    pub fn shows_clear(&self) -> bool {
+        self.clearable && !self.content.is_empty()
     }
 
     /// While `capture` is set, the keys Up, Down, Tab, Escape and Enter give a [`Nav`] event and
@@ -1106,7 +1130,9 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = crate::theme::theme(cx).clone();
+        let show_clear = self.shows_clear();
         div()
+            .relative()
             .key_context(if self.capture {
                 "PerryInput PerryCapture"
             } else {
@@ -1149,6 +1175,7 @@ impl Render for TextInput {
             })
             .w_full()
             .p(px(8.))
+            .when(self.clearable, |d| d.pr(px(28.)))
             .when(!self.chromeless, |d| {
                 d.bg(theme.bg)
                     .border_1()
@@ -1158,6 +1185,33 @@ impl Render for TextInput {
             .line_height(px(20.))
             .text_size(px(14.))
             .child(TextElement { input: cx.entity() })
+            .when(show_clear, |d| {
+                d.child(
+                    div()
+                        .id("input-clear")
+                        .debug_selector(|| "input-clear".to_owned())
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .h_full()
+                        .w(px(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(14.))
+                        .text_color(theme.muted)
+                        .cursor_pointer()
+                        .hover(move |d| d.text_color(theme.text))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.clear(window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child("×"),
+                )
+            })
     }
 }
 
@@ -1171,4 +1225,62 @@ impl Focusable for TextInput {
 pub fn focus_input(input: &Entity<TextInput>, window: &mut Window, cx: &mut App) {
     let handle = input.read(cx).focus_handle.clone();
     window.focus(&handle, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::Theme;
+    use gpui::{Modifiers, TestAppContext};
+
+    struct Host {
+        input: Entity<TextInput>,
+        other: Entity<TextInput>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(self.input.clone())
+                .child(self.other.clone())
+        }
+    }
+
+    #[gpui::test]
+    async fn the_clear_button_shows_with_text_clears_it_and_keeps_the_focus(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(Theme::light());
+            bind_keys(cx);
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            input: cx.new(|cx| TextInput::single_line("Search", cx).clearable()),
+            other: cx.new(|cx| TextInput::single_line("Plain", cx)),
+        });
+        let (input, other) = host.read_with(cx, |h, _| (h.input.clone(), h.other.clone()));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        // No text: no "x".
+        assert!(cx.debug_bounds("input-clear").is_none());
+        input.update_in(cx, |i, window, cx| i.set_text("abc", window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The focus is somewhere else. A click on "x" clears the text and moves the focus here.
+        other.update_in(cx, |i, window, cx| {
+            window.focus(&i.focus_handle, cx);
+        });
+        let at = cx.debug_bounds("input-clear").expect("the x").center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(input.read_with(cx, |i, _| i.text().to_owned()), "");
+        let handle = input.read_with(cx, |i, _| i.focus_handle.clone());
+        cx.update(|window, _| assert!(handle.is_focused(window)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("input-clear").is_none());
+        // A field that is not clearable never shows it.
+        other.update_in(cx, |i, window, cx| i.set_text("x", window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("input-clear").is_none());
+    }
 }

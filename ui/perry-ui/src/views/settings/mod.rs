@@ -190,7 +190,7 @@ impl SettingsPane {
         cx: &mut Context<Self>,
     ) -> Self {
         let store = model.read(cx).store.clone();
-        let switcher_filter = cx.new(|cx| TextInput::single_line("Filter workspaces", cx));
+        let switcher_filter = cx.new(|cx| TextInput::single_line("Filter workspaces", cx).clearable());
         let filter_sub = cx.observe(&switcher_filter, |_, _, cx| cx.notify());
         let mut pane = Self {
             ctx: target.server().map(|server| Ctx { store, server }),
