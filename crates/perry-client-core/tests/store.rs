@@ -613,6 +613,7 @@ async fn commands_reach_the_server() {
                 title: Some("new".into()),
                 model: None,
                 prompt: None,
+                links: vec![],
                 thinking: None,
                 client_request_id: None,
             },

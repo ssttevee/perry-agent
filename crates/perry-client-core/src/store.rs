@@ -1002,11 +1002,26 @@ impl ClientStore {
         behavior: PromptBehavior,
         images: Vec<ImageInput>,
     ) -> Result<()> {
+        self.send_prompt_with_links(key, text, behavior, images, Vec::new())
+            .await
+    }
+
+    /// [`Store::send_prompt`] with links to other threads of the same workspace (WI-072). The
+    /// server accepts links only for a normal prompt.
+    pub async fn send_prompt_with_links(
+        &self,
+        key: SessionKey,
+        text: &str,
+        behavior: PromptBehavior,
+        images: Vec<ImageInput>,
+        links: Vec<SessionId>,
+    ) -> Result<()> {
         let api = self.inner.require_api(key.server)?;
         let request = PromptRequest {
             text: text.to_owned(),
             behavior,
             images,
+            links,
         };
         api.prompt(key.id, &request).await
     }

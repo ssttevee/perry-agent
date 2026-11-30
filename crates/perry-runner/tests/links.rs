@@ -1,13 +1,13 @@
-//! Tests of the pending merge back (WI-066): the daemon runs in-process with the fake pi. The
+//! Tests of the links slot (WI-072, from the merge back slot of WI-066): the daemon runs in-process with the fake pi. The
 //! test is the server (it sends the prompt with the context) and the extension (it reads the
-//! loopback route `GET /context/pending` with the token of the session).
+//! loopback route `GET /context/links` with the token of the session).
 #![cfg(feature = "client")]
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use perry_protocol::SessionId;
-use perry_protocol::runner::{MERGE_BACK_COMMAND_KEY, MergeBackContext};
+use perry_protocol::runner::{THREAD_LINKS_COMMAND_KEY, ThreadLinksContext};
 use perry_runner::client::{ClientConfig, RunnerClient, StartSession};
 use perry_runner::{Daemon, DaemonConfig};
 use serde_json::{Value, json};
@@ -88,14 +88,14 @@ impl Fixture {
         panic!("no start record");
     }
 
-    /// `GET /context/pending` as the extension of the session.
+    /// `GET /context/links` as the extension of the session.
     async fn pending(&self, line: &Value) -> Value {
         let url = line["perry"]["url"].as_str().unwrap();
         let token = line["perry"]["token"].as_str().unwrap();
         let addr = url.trim_start_matches("http://");
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         let head = format!(
-            "GET /context/pending HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAuthorization: Bearer {token}\r\n\r\n"
+            "GET /context/links HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAuthorization: Bearer {token}\r\n\r\n"
         );
         stream.write_all(head.as_bytes()).await.unwrap();
         let mut raw = Vec::new();
@@ -107,13 +107,17 @@ impl Fixture {
             return Value::Null;
         }
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-        serde_json::from_str::<Value>(body).unwrap()["merge"].clone()
+        serde_json::from_str::<Value>(body).unwrap()["links"].clone()
     }
 
-    async fn prompt(&self, text: &str, merge: Option<&MergeBackContext>) -> Result<Value, String> {
+    async fn prompt(
+        &self,
+        text: &str,
+        merge: Option<&ThreadLinksContext>,
+    ) -> Result<Value, String> {
         let mut command = json!({"type": "prompt", "message": text});
         if let Some(merge) = merge {
-            command[MERGE_BACK_COMMAND_KEY] = json!(merge);
+            command[THREAD_LINKS_COMMAND_KEY] = json!(merge);
         }
         self.client
             .rpc(self.session, command)
@@ -137,11 +141,10 @@ impl Fixture {
     }
 }
 
-fn context(id: &str) -> MergeBackContext {
-    MergeBackContext {
-        merge_id: id.to_owned(),
-        side_chat_id: SessionId::new(),
-        text: format!("text of {id}"),
+fn context(id: &str) -> ThreadLinksContext {
+    ThreadLinksContext {
+        delivery_id: id.to_owned(),
+        links: Vec::new(),
     }
 }
 
@@ -154,9 +157,8 @@ async fn the_context_stays_for_each_read_and_ends_with_the_prompt() {
     // A hook can run more than once in a turn. Each read gives the same text.
     let first = fx.pending(&line).await;
     if !first.is_null() {
-        assert_eq!(first["merge_id"], "m1");
-        assert_eq!(first["text"], "text of m1");
-        assert!(first["side_chat_id"].is_string());
+        assert_eq!(first["delivery_id"], "m1");
+        assert!(first["links"].is_array());
     }
     // The short run of the fake pi ends. The slot ends with it.
     fx.wait_cleared(&line).await;
@@ -170,7 +172,7 @@ async fn the_context_lives_through_a_long_run_and_ends_at_the_abort() {
     fx.prompt("long", Some(&context("m1"))).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     for _ in 0..3 {
-        assert_eq!(fx.pending(&line).await["merge_id"], "m1");
+        assert_eq!(fx.pending(&line).await["delivery_id"], "m1");
     }
     fx.client
         .rpc(fx.session, json!({"type": "abort"}))
@@ -206,7 +208,7 @@ async fn a_new_context_replaces_the_old_one_and_the_key_never_reaches_pi() {
     // The prompt is queued as a follow-up. The command still has the key, and the fake pi
     // would answer an unknown field with success anyway, so check the slot only.
     fx.prompt("again", Some(&context("m2"))).await.unwrap();
-    assert_eq!(fx.pending(&line).await["merge_id"], "m2");
+    assert_eq!(fx.pending(&line).await["delivery_id"], "m2");
     fx.client
         .rpc(fx.session, json!({"type": "abort"}))
         .await

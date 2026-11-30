@@ -6,7 +6,7 @@
 //! - `GET /side-chat/context`: the text for the `before_agent_start` hook (the first block, or
 //!   a delta block, or nothing).
 //! - `GET /side-chat/parent/entries`: one page of the main session transcript for the
-//!   `read_main_session` tool.
+//!   `read_thread` tool.
 //!
 //! The parent is the one that the server named at the start of the side chat. The extension
 //! cannot choose another parent. The runner reads the parent from its live pi process
@@ -326,14 +326,14 @@ pub fn build_block(input: &BlockInput<'_>) -> String {
             ],
             &[
                 "",
-                "Use the read_main_session tool to see the main session's live transcript.",
+                "Use the read_thread tool with thread=\"parent\" to see the main session's live transcript.",
             ],
             CONTEXT_MAX_CHARS,
         )
     } else {
         (
             &["Main session activity since your last turn:"],
-            &["Use the read_main_session tool for more."],
+            &["Use the read_thread tool with thread=\"parent\" for more."],
             DELTA_MAX_CHARS,
         )
     };

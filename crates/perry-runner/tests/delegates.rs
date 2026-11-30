@@ -99,7 +99,10 @@ impl Fixture {
                     tokio::time::sleep(delay).await;
                     let RunnerRequest::CreateDelegate {
                         delegate_key, task, ..
-                    } = body;
+                    } = body
+                    else {
+                        return;
+                    };
                     if let Some(existing) = made.lock().unwrap().get(&delegate_key).copied() {
                         client.respond(
                             rid,

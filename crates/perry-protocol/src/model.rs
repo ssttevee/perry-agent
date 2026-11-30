@@ -243,6 +243,23 @@ pub struct Session {
     /// of this session carries it. `None` when nothing is pending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_merge: Option<PendingMerge>,
+    /// The threads that prompts of this session linked (WI-072, design-v5 section 7.1). Empty
+    /// when none. The server fills it for the views that it sends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<SessionLink>,
+}
+
+/// A link from a session to another thread of the same workspace (WI-072).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLink {
+    pub id: SessionId,
+    /// The title of the target now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub kind: SessionTrigger,
+    /// The target is archived. It stays readable.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// The text of a side chat that waits for the next prompt of its parent.

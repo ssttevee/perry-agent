@@ -147,6 +147,7 @@ pub fn session(row: &d::Session, worktree_row: Option<&d::Worktree>) -> ApiResul
         fork_entry_id: row.fork_entry_id.clone(),
         forked_from: row.forked_from.as_deref().map(id).transpose()?,
         pending_merge: None,
+        links: Vec::new(),
     })
 }
 

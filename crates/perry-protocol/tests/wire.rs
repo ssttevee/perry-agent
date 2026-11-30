@@ -119,6 +119,7 @@ fn test_session() -> Session {
         fork_entry_id: None,
         forked_from: None,
         pending_merge: None,
+        links: vec![],
     }
 }
 
@@ -851,6 +852,7 @@ fn rest_requests() {
             title: None,
             model: None,
             prompt: Some("Fix it".into()),
+            links: vec![],
             thinking: Some("high".into()),
             client_request_id: Some("018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8a".into()),
         },
@@ -878,6 +880,7 @@ fn rest_requests() {
             text: "go".into(),
             behavior: PromptBehavior::Steer,
             images: vec![],
+            links: vec![],
         },
         json!({"text": "go", "behavior": "steer"}),
     );
@@ -889,6 +892,7 @@ fn rest_requests() {
                 mime_type: "image/png".into(),
                 data: "AAAA".into(),
             }],
+            links: vec![],
         },
         json!({"text": "see", "behavior": "prompt", "images": [{"mime_type": "image/png", "data": "AAAA"}]}),
     );

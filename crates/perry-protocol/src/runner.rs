@@ -60,6 +60,45 @@ pub struct MergeBackContext {
     pub text: String,
 }
 
+/// The key in a `prompt` command (`ServerToRunner::Rpc`) that carries the links of the prompt
+/// (WI-072). The value is a [`ThreadLinksContext`]. The runner removes the key before it sends
+/// the command to pi, keeps the context for the session until the prompt ends, and hands it to
+/// the Perry extension on the loopback.
+pub const THREAD_LINKS_COMMAND_KEY: &str = "perry_thread_links";
+
+/// The `customType` of the custom message that holds the links of a prompt in the pi
+/// transcript. The message has `details.delivery_id`.
+pub const THREAD_LINKS_CUSTOM_TYPE: &str = "perry-thread-links";
+
+/// The links of one prompt, as the extension tells pi about them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadLinksContext {
+    pub delivery_id: String,
+    pub links: Vec<ThreadInfo>,
+}
+
+/// One thread that a session can read with the `read_thread` tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadInfo {
+    pub id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// `main`, `delegate` or `side_chat`.
+    pub kind: String,
+    /// The status of the thread: `idle`, `running`, `stopped`, `error` and so on.
+    pub status: String,
+    #[serde(default)]
+    pub archived: bool,
+    /// How the asking session relates to the thread: `parent`, `ancestor`, `child`, `linked` or
+    /// `linked_parent`. Only the response to `readable_threads` sets it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub relation: String,
+    /// The pi session file of the thread, when the server knows it. Only the response to
+    /// `readable_threads` sets it. The runner uses it when the thread has no live process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_file: Option<String>,
+}
+
 /// Message from server to runner.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -475,6 +514,10 @@ pub enum RunnerRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
     },
+    /// The threads that `session_id` can read with `read_thread` (WI-072, design-v5 section
+    /// 7.2). The runner asks at each call of the tool, so the answer is never old.
+    /// Response: `readable_threads`.
+    ReadableThreads { session_id: SessionId },
 }
 
 /// The result of a runner request.
@@ -482,6 +525,7 @@ pub enum RunnerRequest {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RunnerResponse {
     DelegateCreated { session_id: SessionId },
+    ReadableThreads { threads: Vec<ThreadInfo> },
     Error { code: String, message: String },
 }
 
