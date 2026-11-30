@@ -123,6 +123,9 @@ pub struct DraftPane {
     dialog: Option<Dialog>,
     /// The row that Up and Down chose in the project dialog.
     project_selected: Option<usize>,
+    /// The scroll of the two lists. A chosen row scrolls into view.
+    project_scroll: gpui::ScrollHandle,
+    branch_scroll: gpui::ScrollHandle,
     /// The focus of the dialog. It takes the keys (Escape, Up, Down, Enter) while no input has
     /// the focus.
     dialog_focus: FocusHandle,
@@ -247,6 +250,8 @@ impl DraftPane {
             popover_focus,
             dialog: None,
             project_selected: None,
+            project_scroll: gpui::ScrollHandle::new(),
+            branch_scroll: gpui::ScrollHandle::new(),
             dialog_focus,
             project_filter,
             branch_search,
@@ -803,11 +808,17 @@ impl DraftPane {
                     let delta = if key == NavKey::Up { -1 } else { 1 };
                     let len = self.project_rows(cx).len();
                     self.project_selected = pick_list::step(self.project_selected, delta, len);
+                    if let Some(i) = self.project_selected {
+                        self.project_scroll.scroll_to_item(i);
+                    }
                     cx.notify();
                 } else if self.dialog == Some(Dialog::Branches) {
                     let delta = if key == NavKey::Up { -1 } else { 1 };
                     let len = self.branch_rows(cx);
                     self.branches.selected = pick_list::step(self.branches.selected, delta, len);
+                    if let Some(i) = self.branches.selected {
+                        self.branch_scroll.scroll_to_item(i);
+                    }
                     cx.notify();
                 }
             }
@@ -956,6 +967,7 @@ impl DraftPane {
         let typed = self.branch_search.read(cx).text().trim().to_owned();
         let mut list = div()
             .id("branch-list")
+            .track_scroll(&self.branch_scroll)
             // A fixed minimum: the dialog does not jump when the answer comes.
             .min_h(px(160.))
             .max_h(px(260.))
@@ -977,16 +989,6 @@ impl DraftPane {
             );
         }
         let answered = self.branches.answered.is_some();
-        if answered && !typed.is_empty() && !self.branches.items.iter().any(|b| b.name == typed) {
-            list = list.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_size(px(12.))
-                    .text_color(t.muted)
-                    .child("Press Enter to use the text as the base."),
-            );
-        }
         for (i, item) in self.branches.items.iter().enumerate() {
             let name = item.name.clone();
             list = list.child(
@@ -1001,6 +1003,17 @@ impl DraftPane {
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.pick_branch(&name, window, cx)),
                 ),
+            );
+        }
+        // The note comes last: the index of a row is its child index (the scroll uses it).
+        if answered && !typed.is_empty() && !self.branches.items.iter().any(|b| b.name == typed) {
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child("Press Enter to use the text as the base."),
             );
         }
         Some(
@@ -1053,6 +1066,7 @@ impl DraftPane {
         let rows = self.project_rows(cx);
         let mut list = div()
             .id("draft-projects")
+            .track_scroll(&self.project_scroll)
             .max_h(px(260.))
             .overflow_y_scroll()
             .flex()

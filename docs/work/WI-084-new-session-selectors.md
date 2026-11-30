@@ -1,6 +1,6 @@
 # WI-084: New session view selectors as dialogs
 
-- Status: review
+- Status: done
 - Wave: 22
 - Depends on: —
 - Path: `ui/perry-ui/src/views/draft.rs`, the project and branch pickers
@@ -56,8 +56,19 @@ Stack the new session selectors and open them as centered dialogs. See `docs/des
 
 - `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` in `ui/perry-ui`.
 
+### Second pass (orchestrator follow-up)
+
+- Merged `main`. The merged `main` did not compile its tests: `sidebar/tests.rs` called `test_toggle_sidebar`, which WI-085 removed. I removed that call (the narrow layout shows the thread list by default).
+- The dialogs are now drawn by the shell (`shell.rs`, end of `render`) over the whole window, like the rename dialog. The draft makes the element (`DraftPane::render_dialog`), so its state, keys and picks stay in the draft. The dialog still takes the focus itself and not the search input.
+- The project dialog has Up, Down and Enter. Rows: "No project (chat)" and the projects that the filter keeps. Enter with no chosen row keeps the dialog open.
+- The chosen row scrolls into view in both lists (review finding). The "press Enter" note of the branch dialog is now below the rows.
+- Tests: `DraftHost` in `draft_tests.rs` draws the dialog for drafts with no shell. New shell tests in `new_session_tests.rs`: the dialogs center over the window with the sidebar open, work at 390 px, and the project keys.
+- Review (codex, high): one P2 (chosen row can be out of view) fixed. No other findings.
+
+### Checks
+
+- `scripts/check-all.sh` passes. No Chrome check (the orchestrator does it).
+
 ## Follow-ups
 
-- Keyboard selection (Up, Down, Enter) in the project dialog.
-- Center the selector dialogs over the whole window (a shell overlay, like the rename dialog). Needs a `shell.rs` change.
 - `views::panel::tests::a_one_mebibyte_single_line_draws_in_wrap_mode` is timing dependent and failed once in a full run (576 ms). It passed on a rerun.
