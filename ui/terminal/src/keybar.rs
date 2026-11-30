@@ -341,7 +341,9 @@ mod tests {
         if app_cursor {
             model.feed(b"\x1b[?1h");
         }
-        model.encode_key(&bar_key_input(key, mods).unwrap()).unwrap()
+        model
+            .encode_key(&bar_key_input(key, mods).unwrap())
+            .unwrap()
     }
 
     #[test]
@@ -399,10 +401,7 @@ mod tests {
     fn every_bar_key_has_input_except_modifiers_and_fn() {
         for key in ROW_1.iter().chain(ROW_2.iter()) {
             let has = bar_key_input(*key, Mods::empty()).is_some();
-            let special = matches!(
-                key,
-                BarKey::Ctrl | BarKey::Alt | BarKey::Shift | BarKey::Fn
-            );
+            let special = matches!(key, BarKey::Ctrl | BarKey::Alt | BarKey::Shift | BarKey::Fn);
             assert_eq!(has, !special, "{key:?}");
         }
     }
