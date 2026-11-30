@@ -1709,6 +1709,38 @@ async fn the_tree_hides_settled_threads_until_show_settled_is_on(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn the_tree_search_obeys_show_settled(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    open_tree(&env, cx);
+    let k = key(&env, 0, 11);
+    let title = title_of(&env, cx, k);
+    env.app
+        .update_in(cx, |app, window, cx| app.set_settled(k, true, window, cx));
+    let st = env.store.clone();
+    wait_for(cx, "the settle", move |_| {
+        st.marks_of(k).is_some_and(|m| m.settled_rev.is_some())
+    });
+    let input = env.app.read_with(cx, |app, _| app.test_search_input());
+    input.update_in(cx, |i, window, cx| {
+        i.set_text(&title.to_lowercase(), window, cx)
+    });
+    draw(cx);
+    // The toggle is off: the search does not find the settled thread.
+    assert!(!env.app.read_with(cx, |app, _| app.test_show_settled()));
+    assert!(!titles(&env, cx).contains(&title));
+    // The toggle is on: the search finds it.
+    env.app.update(cx, |app, cx| app.set_show_settled(true, cx));
+    draw(cx);
+    assert_eq!(titles(&env, cx), std::slice::from_ref(&title));
+    env.app
+        .update(cx, |app, cx| app.set_show_settled(false, cx));
+    draw(cx);
+    assert!(!titles(&env, cx).contains(&title));
+}
+
+#[gpui::test]
 async fn the_narrow_layout_shows_the_age_and_no_settle_button_and_the_menu_settles(
     cx: &mut TestAppContext,
 ) {

@@ -187,8 +187,8 @@ fn hide_settled(threads: Vec<TreeThread>) -> Vec<TreeThread> {
 /// - `filter` is the project filter (empty means all projects, `chats_id()` is the chats).
 /// - `query` is the search text. With a query, a node that matches stays with its ancestors,
 ///   and the rest goes away. A query that matches the name of a project keeps all its threads.
-/// - Without a query, `show_settled == false` hides the settled threads that have no unsettled
-///   descendant. A query finds settled threads too.
+/// - `show_settled == false` hides the settled threads that have no unsettled descendant. A
+///   query obeys this too: it finds only the threads that stay in the tree.
 /// - Archived threads and children are left out.
 pub fn build_tree(
     snap: &Snapshot,
@@ -275,7 +275,7 @@ pub fn build_tree(
                 .cmp(&a.activity_ms)
                 .then(a.key.id.cmp(&b.key.id))
         });
-        if needle.is_empty() && !show_settled {
+        if !show_settled {
             threads = hide_settled(threads);
         }
         if !needle.is_empty() && !name.to_lowercase().contains(&needle) {
@@ -545,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn a_settled_parent_with_unloaded_children_stays_and_a_search_finds_settled_threads() {
+    fn a_settled_parent_with_unloaded_children_stays_and_a_search_obeys_show_settled() {
         let mut s = snap(
             vec![thread(
                 10,
@@ -561,7 +561,34 @@ mod tests {
         assert_eq!(visible(&s, "", false), ["done parent"]);
         s.servers[0].sessions[0].child_count = 0;
         assert!(visible(&s, "", false).is_empty());
-        assert_eq!(visible(&s, "done", false), ["done parent"]);
+        // A search obeys the toggle: the settled thread is hidden until the toggle is on.
+        assert!(visible(&s, "done", false).is_empty());
+        assert_eq!(visible(&s, "done", true), ["done parent"]);
+    }
+
+    #[test]
+    fn a_search_hides_settled_threads_but_keeps_a_settled_parent_of_a_match() {
+        let mut s = snap(
+            vec![
+                thread(10, Some(1), None, "fix done", "2026-11-01T00:00:00Z"),
+                thread(20, Some(1), None, "fix parent", "2026-11-01T00:00:00Z"),
+            ],
+            vec![thread(
+                21,
+                Some(1),
+                Some(20),
+                "fix child",
+                "2027-01-15T07:00:00Z",
+            )],
+        );
+        for n in [10, 20] {
+            settle(&mut s, n);
+        }
+        s.servers[0].sessions[1].child_count = 1;
+        // The settled leaf is hidden. The settled parent stays for the unsettled match.
+        assert_eq!(visible(&s, "fix", false), ["fix parent", "fix child"]);
+        assert_eq!(visible(&s, "child", false), ["fix parent", "fix child"]);
+        assert_eq!(visible(&s, "fix", true).len(), 3);
     }
 
     #[test]
