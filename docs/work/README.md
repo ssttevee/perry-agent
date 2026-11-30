@@ -134,7 +134,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-094](WI-094-windows-terminal-output.md) | Windows executor terminal shows no output | 26 | 092 | done |
 | [WI-095](WI-095-settings-escape-delete-runner.md) | Settings: Escape closes forms; delete revoked runners | 27 | — | todo |
 | [WI-096](WI-096-terminal-tab-lifecycle.md) | Terminal tabs: close kills, exit closes, "+" menu groups | 27 | — | todo |
-| [WI-097](WI-097-panel-tabs-sync.md) | Panel tabs synced for each user | 28 | 096 | todo |
+| [WI-097](WI-097-panel-tabs-sync.md) | Panel tabs shared by all users of a session | 28 | 096 | todo |
 | [WI-098](WI-098-phone-terminal.md) | Phone terminal: width, extra prompt, keyboard focus | 27 | — | todo |
 | [WI-099](WI-099-touch-press-feedback.md) | Touch press feedback | 27 | — | todo |
 
