@@ -384,6 +384,7 @@ impl PerryApp {
         }
         if self.modal.is_some() {
             self.modal = None;
+            self.cancel_thread_action();
             self.pending_nav = None;
             self.pending_close = false;
             self.focus_root(window, cx);
@@ -501,6 +502,18 @@ impl PerryApp {
         self.navigate(MainView::Settings { target, section }, window, cx);
     }
 
+    /// Close the open session and the draft, and show the empty state. The settings stay.
+    pub(super) fn clear_main_view(&mut self, cx: &mut Context<Self>) {
+        // The view to go back to (from the settings) belongs to the old workspace.
+        self.back = None;
+        if self.settings.is_none() {
+            self.pane = None;
+            self.selected = None;
+            self.clear_draft();
+            cx.notify();
+        }
+    }
+
     fn clear_draft(&mut self) {
         self.draft = None;
         self.draft_pane = None;
@@ -552,6 +565,14 @@ impl PerryApp {
             }
             let key = self.selected?;
             let session = self.model.read(cx).snapshot.session(key)?;
+            // A session of another workspace gives no project: the draft shows the
+            // projects of the workspace of the sidebar only.
+            if self
+                .current_workspace()
+                .is_some_and(|ws| ws.server != key.server || ws.workspace != session.workspace_id)
+            {
+                return None;
+            }
             // An open chat starts a chat.
             chat = session.project_id.is_none();
             Some((key.server, session.project_id?))
@@ -739,8 +760,12 @@ impl PerryApp {
         cx.notify();
     }
 
-    fn show_dialog<D>(&mut self, dialog: Entity<D>, window: &mut Window, cx: &mut Context<Self>)
-    where
+    pub(crate) fn show_dialog<D>(
+        &mut self,
+        dialog: Entity<D>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) where
         D: Render + EventEmitter<DialogEvent>,
     {
         let sub = cx.subscribe_in(&dialog, window, Self::on_dialog);
@@ -762,11 +787,14 @@ impl PerryApp {
         self.focus_root(window, cx);
         match event {
             DialogEvent::Close => {
+                self.cancel_thread_action();
                 self.pending_nav = None;
                 self.pending_close = false;
             }
             DialogEvent::Confirmed => {
-                if let Some(nav) = self.pending_nav.take() {
+                if self.has_thread_action() {
+                    self.run_thread_action(window, cx);
+                } else if let Some(nav) = self.pending_nav.take() {
                     // The user chose to discard the text. Close the pane at once.
                     self.settings = None;
                     self.go(nav, window, cx);
@@ -821,7 +849,7 @@ impl PerryApp {
         self.show_dialog(dialog, window, cx);
     }
 
-    pub(super) fn open_rename(
+    pub(crate) fn open_rename(
         &mut self,
         key: SessionKey,
         window: &mut Window,

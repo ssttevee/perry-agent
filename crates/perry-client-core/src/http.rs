@@ -394,6 +394,14 @@ impl Api {
         self.send(rb).await
     }
 
+    /// `DELETE /sessions/{s}`: remove an archived session for good. The server answers 409 for a
+    /// session that is not archived.
+    pub async fn delete_session(&self, session: SessionId) -> Result<()> {
+        let rb = self.request(Method::DELETE, &format!("/sessions/{session}"));
+        let _: Empty = self.send(rb).await?;
+        Ok(())
+    }
+
     pub async fn ui_response(&self, session: SessionId, request: &UiResponseRequest) -> Result<()> {
         let _: Empty = self
             .post(&format!("/sessions/{session}/ui-response"), request)
@@ -471,14 +479,6 @@ impl Api {
             .request(Method::PATCH, &format!("/projects/{project}"))
             .json(request);
         self.send(rb).await
-    }
-
-    /// Delete an archived session and its children (`DELETE /sessions/{s}`). The server
-    /// answers 409 for a session that is not archived.
-    pub async fn delete_session(&self, session: SessionId) -> Result<()> {
-        let rb = self.request(Method::DELETE, &format!("/sessions/{session}"));
-        let _: Empty = self.send(rb).await?;
-        Ok(())
     }
 
     /// Archive a project. The files stay in the runner.

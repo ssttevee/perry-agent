@@ -55,6 +55,7 @@ pub struct ConfirmDialog {
     title: String,
     message: String,
     confirm_label: String,
+    cancel_label: String,
 }
 
 impl EventEmitter<DialogEvent> for ConfirmDialog {}
@@ -65,7 +66,14 @@ impl ConfirmDialog {
             title: title.to_owned(),
             message: message.to_owned(),
             confirm_label: confirm_label.to_owned(),
+            cancel_label: "Keep editing".to_owned(),
         }
+    }
+
+    /// Change the text of the cancel button.
+    pub fn cancel_label(mut self, label: &str) -> Self {
+        self.cancel_label = label.to_owned();
+        self
     }
 }
 
@@ -78,7 +86,7 @@ impl Render for ConfirmDialog {
             .gap_2()
             .justify_end()
             .child(
-                button("confirm-cancel", "Keep editing", Kind::Plain, cx)
+                button("confirm-cancel", self.cancel_label.clone(), Kind::Plain, cx)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Close))),
             )
             .child(

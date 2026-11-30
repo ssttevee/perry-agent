@@ -197,28 +197,17 @@ impl PerryApp {
         // The button sits over the status text. Both stay in the layout: a hover must not change
         // `display`, because GPUI reads the hover state in prepaint and again in paint, and a
         // child that is skipped in prepaint but drawn in paint panics.
-        let settle = div()
-            .id(("settle", id.1))
-            .absolute()
-            .right_0()
-            .invisible()
-            .group_hover(group.clone(), |s| s.visible())
-            .flex()
-            .h(px(20.))
-            .px_2()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(t.border)
-            .bg(t.card)
-            .text_size(px(11.))
-            .text_color(t.secondary)
-            .hover(|d| d.bg(t.hover))
-            .child("Settle")
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.set_settled(key, true, window, cx);
-            }));
+        let touch = crate::host::touch_device(cx);
+        let settle = action_button(
+            ("settle", id.1),
+            "Settle",
+            format!("settle-{}-{}", id.0, id.1),
+            &t,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.set_settled(key, true, window, cx);
+        }));
         let mut meta = div()
             .flex()
             .flex_row()
@@ -273,9 +262,14 @@ impl PerryApp {
                     .child(model.clone()),
             );
         }
-        div()
+        let row = div()
+            .debug_selector({
+                let name = format!("row-{}-{}", id.0, id.1);
+                move || name.clone()
+            })
             .id(id)
             .group(group.clone())
+            .relative()
             .h(px(CARD_HEIGHT))
             .flex_none()
             .px(px(12.))
@@ -307,19 +301,15 @@ impl PerryApp {
                             .text_color(t.secondary)
                             .child(row.project.clone()),
                     )
-                    .child(
+                    .child(action_slot(
+                        group,
+                        touch,
                         div()
-                            .relative()
-                            .flex_none()
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(status_color)
-                                    .group_hover(group, |s| s.invisible())
-                                    .child(status_text(&status)),
-                            )
-                            .child(settle),
-                    ),
+                            .text_size(px(12.))
+                            .text_color(status_color)
+                            .child(status_text(&status)),
+                        settle,
+                    )),
             )
             .child(
                 div()
@@ -331,8 +321,8 @@ impl PerryApp {
                     .child(row.title.clone()),
             )
             .child(meta)
-            .on_click(cx.listener(move |this, _, window, cx| this.open_session(key, window, cx)))
-            .into_any_element()
+            .on_click(cx.listener(move |this, _, window, cx| this.open_session(key, window, cx)));
+        self.with_thread_menu(row, key, cx)
     }
 
     /// A slim row (36 px): Settled.
@@ -349,9 +339,15 @@ impl PerryApp {
         let group: SharedString = format!("{}-{}", id.0, id.1).into();
         let selected = self.selected == Some(key);
         let time = crate::model::mailbox::relative_time(now, row.state.sort_ms);
-        div()
+        let touch = crate::host::touch_device(cx);
+        let row = div()
+            .debug_selector({
+                let name = format!("row-{}-{}", id.0, id.1);
+                move || name.clone()
+            })
             .id(id)
             .group(group.clone())
+            .relative()
             .h(px(SLIM_HEIGHT))
             .flex_none()
             .px(px(12.))
@@ -376,46 +372,87 @@ impl PerryApp {
                     .text_size(px(13.))
                     .child(row.title.clone()),
             )
-            .child(
-                // The button sits over the time. See the note in `card_row`.
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(t.muted)
-                            .group_hover(group.clone(), |s| s.invisible())
-                            .child(time),
-                    )
-                    .child(
-                        div()
-                            .id(("unsettle", id.1))
-                            .absolute()
-                            .right_0()
-                            .invisible()
-                            .group_hover(group, |s| s.visible())
-                            .flex()
-                            .h(px(20.))
-                            .px_2()
-                            .items_center()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(t.border)
-                            .bg(t.card)
-                            .text_size(px(11.))
-                            .text_color(t.secondary)
-                            .hover(|d| d.bg(t.hover))
-                            .child("Unsettle")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.set_settled(key, false, window, cx);
-                            })),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.open_session(key, window, cx)))
-            .into_any_element()
+            .child(action_slot(
+                group,
+                touch,
+                div().text_size(px(12.)).text_color(t.muted).child(time),
+                action_button(
+                    ("unsettle", id.1),
+                    "Unsettle",
+                    format!("unsettle-{}-{}", id.0, id.1),
+                    &t,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.set_settled(key, false, window, cx);
+                })),
+            ))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_session(key, window, cx)));
+        self.with_thread_menu(row, key, cx)
     }
+}
+
+/// The size of the slot at the top right of a row. The age or status text and the button
+/// share it, so the button sits exactly at the place of the text and never leaves its row.
+const SLOT_HEIGHT: f32 = 20.;
+
+/// The "Settle" or "Unsettle" button. It fills the slot (`action_slot`).
+pub(super) fn action_button(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    selector: String,
+    t: &crate::theme::Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .debug_selector(move || selector.clone())
+        .id(id)
+        .absolute()
+        .top_0()
+        .right_0()
+        .h_full()
+        .px_2()
+        .flex()
+        .items_center()
+        .rounded_md()
+        .border_1()
+        .border_color(t.border)
+        .bg(t.card)
+        .text_size(px(11.))
+        .text_color(t.secondary)
+        .hover(|d| d.bg(t.hover))
+        .child(label)
+}
+
+/// The slot at the top right of a row. It holds the status text. On hover (always on a touch
+/// device) the button replaces the text. Both stay in the layout: a hover must not change
+/// `display`, because GPUI reads the hover state in prepaint and again in paint, and a child
+/// that is skipped in prepaint but drawn in paint panics.
+pub(super) fn action_slot(
+    group: SharedString,
+    touch: bool,
+    text: gpui::Div,
+    button: gpui::Stateful<gpui::Div>,
+) -> gpui::Div {
+    let button = if touch {
+        button
+    } else {
+        button
+            .invisible()
+            .group_hover(group.clone(), |s| s.visible())
+    };
+    let text = if touch {
+        text.invisible()
+    } else {
+        text.group_hover(group, |s| s.invisible())
+    };
+    div()
+        .relative()
+        .flex_none()
+        .h(px(SLOT_HEIGHT))
+        .flex()
+        .items_center()
+        .child(text)
+        .child(button)
 }
 
 fn muted_text(text: &'static str, t: &crate::theme::Theme) -> AnyElement {

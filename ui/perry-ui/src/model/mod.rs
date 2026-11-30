@@ -22,6 +22,7 @@ pub mod settings;
 pub mod snapshot;
 pub mod stats;
 pub mod transcript;
+pub mod tree;
 pub mod worktree_status;
 
 #[cfg(test)]
