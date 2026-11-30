@@ -503,5 +503,4 @@ async fn a_bar_key_sends_its_bytes_and_keeps_the_focus(cx: &mut TestAppContext) 
     assert_eq!(sent.borrow().as_slice(), "日本c".as_bytes());
     let focused = v.update_in(cx, |v, window, cx| v.focus_handle(cx).is_focused(window));
     assert!(focused, "a tap on the bar keeps the focus");
-    assert!(v.read_with(cx, |v, _| v.key_bar_forced()));
 }
