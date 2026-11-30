@@ -61,6 +61,9 @@ impl EventEmitter<DraftEvent> for DraftPane {}
 const FIRST_COMMIT_HINT: &str = "The project has no commit yet, so a worktree has no base. \
      Make an empty first commit, or choose \"Local\".";
 
+/// The prompt text of a new session that has files and no text.
+pub(crate) const FILES_ONLY_PROMPT: &str = "Please review the attached files.";
+
 /// The entry of the project list that starts a chat.
 const CHAT_LABEL: &str = "No project (chat)";
 
@@ -373,6 +376,13 @@ impl DraftPane {
     }
 
     fn send(&mut self, text: String, cx: &mut Context<Self>) {
+        // The create request needs a prompt text. A draft with files and no text sends a short
+        // default text, which also shows in the transcript (WI-080).
+        let text = if !prompt::can_send(&text) && !self.attach.items.is_empty() {
+            FILES_ONLY_PROMPT.to_owned()
+        } else {
+            text
+        };
         if self.busy || !prompt::can_send(&text) || !self.files_ready(cx) {
             return;
         }
@@ -970,7 +980,8 @@ fn create_failure(error: &perry_client_core::Error) -> String {
 impl Render for DraftPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
-        let empty = !prompt::can_send(self.input.read(cx).text());
+        let empty =
+            !(prompt::can_send(self.input.read(cx).text()) || !self.attach.items.is_empty());
         let project_label = if self.chat {
             CHAT_LABEL.to_owned()
         } else {
@@ -978,6 +989,8 @@ impl Render for DraftPane {
                 .map_or_else(|| "No project".to_owned(), |c| c.label)
         };
         let worktree = self.mode == SessionMode::Worktree && !self.chat;
+        // The prompt box controls are the same as in a session: attach, link, model, send. The
+        // project, the mode and the base branch are in the middle of the view (design-v5 13.3).
         let mut controls: Vec<AnyElement> = vec![
             attach_button(cx, |this: &mut Self, cx| this.attach_clicked(cx)),
             link_button(
@@ -989,6 +1002,8 @@ impl Render for DraftPane {
                     }
                 },
             ),
+        ];
+        let mut setup: Vec<AnyElement> = vec![
             menu_chip("draft-project-picker", project_label, cx)
                 .debug_selector(|| "draft-project-picker".to_owned())
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1000,7 +1015,7 @@ impl Render for DraftPane {
         ];
         // A chat has no checkout and no worktree: no mode and no base branch.
         if !self.chat {
-            controls.push(
+            setup.push(
                 chip("draft-mode-local", "Local", !worktree, cx)
                     .debug_selector(|| "draft-mode-local".to_owned())
                     .on_click(
@@ -1008,7 +1023,7 @@ impl Render for DraftPane {
                     )
                     .into_any_element(),
             );
-            controls.push(
+            setup.push(
                 chip("draft-mode-worktree", "Worktree", worktree, cx)
                     .debug_selector(|| "draft-mode-worktree".to_owned())
                     .on_click(
@@ -1018,7 +1033,7 @@ impl Render for DraftPane {
             );
         }
         if worktree {
-            controls.push(
+            setup.push(
                 div()
                     .debug_selector(|| "draft-base".to_owned())
                     .w(px(150.))
@@ -1068,15 +1083,52 @@ impl Render for DraftPane {
             }))
         })
         .child(
-            // The empty transcript.
+            // The empty transcript: the text and, below it, the selectors of the new session.
             div()
                 .flex_1()
                 .min_h_0()
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
-                .text_color(t.muted)
-                .child("Start a new session. The session is made when you send the first prompt."),
+                .gap_4()
+                .px_4()
+                .child(div().text_color(t.muted).child(
+                    "Start a new session. The session is made when you send the first prompt.",
+                ))
+                .child(
+                    // The project and branch popovers float over the top edge of this row.
+                    div()
+                        .debug_selector(|| "draft-setup".to_owned())
+                        .relative()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .children(setup)
+                        .when(self.panel == Some(Panel::Projects), |d| {
+                            d.children(self.render_panel(cx).map(|content| {
+                                popover::above(
+                                    "draft-popover",
+                                    &self.popover_focus,
+                                    POPOVER_WIDTH,
+                                    content,
+                                    &t,
+                                )
+                            }))
+                        })
+                        .when_some(self.render_branches(cx), |d, content| {
+                            d.child(popover::above(
+                                "branch-popover",
+                                &self.popover_focus,
+                                POPOVER_WIDTH,
+                                content,
+                                &t,
+                            ))
+                        }),
+                ),
         )
         .child(
             div().flex_none().w_full().px_4().pb_3().child(
@@ -1124,23 +1176,16 @@ impl Render for DraftPane {
                             .relative()
                             .w_full()
                             .child(prompt_card(&self.input, controls, action, cx))
-                            .when_some(self.render_panel(cx), |d, content| {
-                                d.child(popover::above(
-                                    "draft-popover",
-                                    &self.popover_focus,
-                                    POPOVER_WIDTH,
-                                    content,
-                                    &t,
-                                ))
-                            })
-                            .when_some(self.render_branches(cx), |d, content| {
-                                d.child(popover::above(
-                                    "branch-popover",
-                                    &self.popover_focus,
-                                    POPOVER_WIDTH,
-                                    content,
-                                    &t,
-                                ))
+                            .when(self.panel.is_some_and(|p| p != Panel::Projects), |d| {
+                                d.children(self.render_panel(cx).map(|content| {
+                                    popover::above(
+                                        "draft-popover",
+                                        &self.popover_focus,
+                                        POPOVER_WIDTH,
+                                        content,
+                                        &t,
+                                    )
+                                }))
                             }),
                     ),
             ),

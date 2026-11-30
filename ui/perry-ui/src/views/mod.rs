@@ -118,7 +118,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::load(
             "ctrl-f",
             Box::new(session::OpenFind),
-            Some(Rc::new(KeyBindingContextPredicate::parse("SessionRoot").unwrap())),
+            Some(Rc::new(
+                KeyBindingContextPredicate::parse("SessionRoot").unwrap(),
+            )),
             false,
             None,
             cx,
