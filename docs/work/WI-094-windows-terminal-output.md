@@ -1,10 +1,10 @@
 # WI-094: Windows executor terminal shows no output
 
-- Status: todo
+- Status: in-progress
 - Wave: 26
 - Depends on: 092
 - Path: `crates/perry-executor`, `docs/executors.md`
-- Branch:
+- Branch: ssttevee/fix-windows-terminal-output
 
 ## Goal
 
