@@ -1,10 +1,10 @@
 # WI-096: Terminal tabs: close kills, exit closes, "+" menu groups
 
-- Status: todo
+- Status: in-progress
 - Wave: 27
 - Depends on: —
 - Path: `ui/perry-ui/src/views/panel/`, `ui/perry-ui/src/model/panel.rs`, `crates/perry-server/src/api/terminals.rs` if needed
-- Branch:
+- Branch: ssttevee/terminal-tab-lifecycle
 
 ## Goal
 
