@@ -356,6 +356,9 @@ pub enum TerminalExitReason {
     Timeout,
     /// The runner process restarted. Terminals do not live through a restart.
     RunnerRestarted,
+    /// The executor of the terminal lost its connection to the server, or it was revoked
+    /// (design-v6). The terminal is gone.
+    ExecutorLost,
 }
 
 /// A shell on a PTY in the runner (design-v2 section 8.3).
@@ -367,6 +370,12 @@ pub struct Terminal {
     pub created_by: Option<UserId>,
     pub created_at: Timestamp,
     pub exited: bool,
+    /// The executor that holds the terminal. `None` for a terminal on the home runner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor_id: Option<ExecutorId>,
+    /// The name of that executor at the time of the open. The UI uses it for the tab title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor_name: Option<String>,
 }
 
 /// One model that pi offers (design-v3 section 3).

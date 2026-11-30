@@ -672,6 +672,82 @@ pub struct FileDiff {
 pub struct CreateTerminalRequest {
     pub cols: u16,
     pub rows: u16,
+    /// Open the terminal on this executor (design-v6 section 6.3). The server first asks the
+    /// home runner to sync a snapshot to the executor (`executor_sync`, without forced
+    /// files). It answers 404 `not_found` for an unknown executor, 403 `forbidden` when the
+    /// workspace cannot use it, and 409 `executor_offline` when it is offline. A missing value
+    /// opens the terminal on the home runner. The `Terminal` in the response has
+    /// `executor_id` and `executor_name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor: Option<ExecutorId>,
+}
+
+// ---- executors (design-v6 section 6.3) ----
+
+/// Response of `GET /executors` (instance admins) and `GET /workspaces/{ws}/executors`
+/// (workspace members). The type is [`List`]. A member gets the executors that the workspace
+/// can use, without `last_address`, `user_labels`, `workspaces` and `revoked_at`.
+pub type ExecutorList = List<crate::executor::ExecutorInfo>;
+
+/// Body of `POST /executors/enrollments` (instance admins).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateEnrollmentRequest {
+    /// The planned name of the executor. It must be unique.
+    pub name: String,
+}
+
+/// The commands that enroll an executor, one for each OS. They hold the token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollmentCommands {
+    pub macos: String,
+    pub linux: String,
+    pub windows: String,
+}
+
+/// Response of `POST /executors/enrollments`. The token is valid for one hour and for one use.
+/// The server shows it once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Enrollment {
+    pub token: String,
+    pub expires_at: Timestamp,
+    pub commands: EnrollmentCommands,
+}
+
+/// Body of `POST /executors/enroll`. It needs no session: the token is the credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollExecutorRequest {
+    pub token: String,
+    /// The ed25519 public key (32 bytes) in base64.
+    pub public_key: String,
+    /// Replaces the name of the enrollment when it is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub capabilities: crate::executor::ExecutorCapabilities,
+}
+
+/// Response of `POST /executors/enroll`. The executor stores both values in its config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollExecutorResponse {
+    pub executor_id: ExecutorId,
+    pub name: String,
+}
+
+/// Body of `PATCH /executors/{id}` (instance admins). A missing field means no change.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct UpdateExecutorRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Replaces all user labels. The server answers 400 for a reported key (`os`, `arch`,
+    /// `docker`, `hostname`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<crate::executor::ExecutorLabels>,
+    /// A missing field: no change. `null`: all workspaces. A list: only these workspaces.
+    #[serde(
+        default,
+        with = "crate::patch",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub workspaces: Option<Option<Vec<WorkspaceId>>>,
 }
 
 // ---- models ----

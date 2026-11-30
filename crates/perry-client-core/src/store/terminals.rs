@@ -79,8 +79,15 @@ impl ClientStore {
     ) -> Result<Terminal> {
         check_size(cols, rows)?;
         let api = self.inner.require_api(session.server)?;
-        api.create_terminal(session.id, &CreateTerminalRequest { cols, rows })
-            .await
+        api.create_terminal(
+            session.id,
+            &CreateTerminalRequest {
+                cols,
+                rows,
+                executor: None,
+            },
+        )
+        .await
     }
 
     /// The open terminals of a session.

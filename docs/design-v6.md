@@ -117,46 +117,48 @@ The rules, from the highest priority:
 
 ## 6. Protocol
 
-### 6.1 Executor protocol (new, `perry_protocol::executor`)
+The types are in `crates/perry-protocol` (WI-087). The module docs of `perry_protocol::executor` and `perry_protocol::runner` hold the full flows. This section is the summary.
 
-JSON text frames with a `type` field, like the runner protocol. `PROTOCOL_VERSION` for executors starts at 1 (`EXECUTOR_PROTOCOL_VERSION`).
+### 6.1 Executor protocol (`perry_protocol::executor`)
 
-Server to executor:
+JSON text frames with a `type` field, like the runner protocol. `EXECUTOR_PROTOCOL_VERSION` starts at 1. Each server request has an `id` (`RequestId`) that the executor echoes. Binary data is base64. A chunk holds at most `CHUNK_SIZE` (512 KiB) decoded bytes.
 
-- `challenge {nonce}`
-- `hello_ack {executor_id, name}`
-- `exec_start {id, workspace_id, session_id, bundle_chunks: u32, snapshot, forced_files: [{path, data_base64}], command, timeout_s, sync_back}`
-- `bundle_chunk {id, index, data}` (data is base64)
-- `exec_cancel {id}`
-- `checkout_remove {workspace_id, session_id}`
-- `terminal_open {id, workspace_id, session_id, cols, rows}` and the other terminal messages of the runner protocol, with the same fields
-- `ping {id}`
+Server to executor (`ServerToExecutor`):
 
-Executor to server:
+- `challenge {nonce}`, `hello_ack {executor_id, name}`
+- `exec_start {id, workspace_id, session_id, bundle_chunks, snapshot, forced_files: [{path, data_base64}], command?, timeout_s, sync_back}`. A missing `command` is a *sync only*: the executor applies the snapshot and runs nothing.
+- `bundle_chunk {id, index, data}`, `exec_cancel {id}`, `checkout_remove {id, workspace_id, session_id}`, `ping {id}`
+- Terminals: `terminal_open {id, terminal_id, workspace_id, session_id, cols, rows, title?, created_by?, created_at?}` (no `cwd`: the executor uses the checkout), and `terminal_list`, `terminal_input`, `terminal_resize`, `terminal_close`, `terminal_subscribe`, `terminal_unsubscribe` as in the runner protocol.
 
-- `hello {executor_id, signature, protocol, version, capabilities}`
-- `exec_output {id, seq, data}` (base64)
-- `exec_exit {id, code, duration_ms, result_bundle_chunks?: u32, result_commit?, error?}`
-- `result_chunk {id, index, data}`
-- `pong {id}`, and the terminal answers (`terminal_output`, `terminal_exited`, ...)
+Executor to server (`ExecutorToServer`):
+
+- `hello {executor_id, signature, protocol, version, capabilities}`. The signature covers `signing_payload(nonce, executor_id)`: a fixed domain prefix, the nonce and the id, each with a length prefix.
+- `exec_output {id, seq, data}`: `seq` is the byte offset in one combined stdout and stderr stream.
+- `exec_exit {id, code?, duration_ms, snapshot_applied, result_bundle_chunks?, result_commit?, error?}`: exactly one for each exec. `snapshot_applied` is the acknowledgement of the snapshot (also when the command fails). A timeout has `error: "timeout"`, a cancel has `error: "cancelled"`.
+- `result_chunk {id, index, data}` after `exec_exit`.
+- `pong`, `ack`, `error`, and the terminal answers `terminal_replay`, `terminal_list_result`, `terminal_output`, `terminal_exited`.
+
+An executor runs the execs of one checkout one at a time. An exec is complete after `exec_exit` and all result chunks. A lost executor connection fails the incomplete execs and ends all terminals of the executor at once (`TerminalExitReason::ExecutorLost`): a terminal does not survive a reconnect. An executor writes forced files without it following symbolic links.
 
 ### 6.2 Runner protocol additions (protocol 6)
 
-- `RunnerRequest::ListExecutors {session_id}` and `RunnerResponse::Executors {executors: [ExecutorInfo]}`.
-- `RunnerRequest::ExecStart {session_id, exec_id, target, snapshot, base, bundle_chunks, forced_files, command, timeout_s, sync_back}`, then `RunnerToServer::ExecBundleChunk {exec_id, index, data}`.
-- `RunnerToServer::ExecCancel {exec_id}`.
-- Server to runner: `ExecStarted {exec_id, executor}` (or `ExecFailed {exec_id, code, message}` with codes `no_match`, `offline`, `forbidden`), `ExecOutput {exec_id, seq, data}`, `ExecExit {exec_id, code, duration_ms, result_commit?, result_chunks?}`, `ExecResultChunk {exec_id, index, data}`.
-- Raise `PROTOCOL_VERSION` and `RUNNER_PROTOCOL_VERSION` to 6.
+- `RunnerRequest::ListExecutors {session_id}`, answered by `RunnerResponse::Executors {executors}`.
+- `RunnerRequest::ResolveExecutor {session_id, target}`, answered by `RunnerResponse::Executor {executor}`. The bundle base depends on the executor, so the runner resolves the target first, then builds the bundle and pins `exec_start` to `id:<executor id>`.
+- `RunnerRequest::ExecStart {session_id, exec_id, target, snapshot, base?, bundle_chunks, forced_files, command?, timeout_s, sync_back}`. The runner chooses `exec_id`. The server answers `RunnerResponse::ExecAccepted {executor}` or `Error` with the code `no_match`, `offline`, `forbidden` or `invalid_input`. `target` is `id:<executor id>`, a label selector (has `=`) or a name.
+- `RunnerToServer::ExecBundleChunk {exec_id, index, data}` follows the request. `RunnerToServer::ExecCancel {exec_id}`.
+- Server to runner: `ExecOutput {exec_id, seq, data}`, `ExecExit {exec_id, code?, duration_ms, snapshot_applied, result_commit?, result_chunks?, error?}`, `ExecResultChunk {exec_id, index, data}`, and `ExecFailed {exec_id, code, message}` (codes `executor_lost`, `bundle_incomplete`, `cancelled`, `internal`). `ExecFailed` replaces the `ExecStarted` of the first plan: the response `ExecAccepted` says that the exec started.
+- `ServerToRunner::ExecutorSync {id, session_id, executor_id}`: for a terminal on an executor. The home runner makes a snapshot, sends a sync-only `ExecStart` with `target: "id:<executor id>"`, waits for `ExecExit` with `snapshot_applied`, and answers `ack` (or `error`). Then the server sends `terminal_open` to the executor.
+- `PROTOCOL_VERSION` and `RUNNER_PROTOCOL_VERSION` are 6.
 
 ### 6.3 REST and client events
 
-- `GET /api/v1/executors` (instance admin): the list.
-- `POST /api/v1/executors/enrollments {name}` (instance admin): `{token, expires_at, commands: {macos, linux, windows}}`.
+- `GET /api/v1/executors` (instance admin): `List<ExecutorInfo>`.
+- `POST /api/v1/executors/enrollments {name}` (instance admin): `Enrollment {token, expires_at, commands: {macos, linux, windows}}`.
 - `POST /api/v1/executors/enroll {token, public_key, name?, capabilities}` (no session; the token is the credential): `{executor_id, name}`.
-- `PATCH /api/v1/executors/{id} {name?, labels?, workspaces?}` and `DELETE /api/v1/executors/{id}` (revoke; the server closes the socket).
-- `GET /api/v1/workspaces/{ws}/executors` (members): the executors that the workspace can use (name, labels, status), for the UI.
-- `POST /api/v1/workspaces/{ws}/sessions/{id}/terminals` gets an optional `executor` field (a terminal on an executor; the server first syncs a snapshot through the home runner, without forced files).
-- Client WebSocket event `executor_status {id, status, last_seen_at}` to instance admins and to members of workspaces that can use the executor.
+- `PATCH /api/v1/executors/{id} {name?, labels?, workspaces?}` (`UpdateExecutorRequest`): `labels` replaces the user labels and cannot use the reported keys; `workspaces: null` means all. `DELETE /api/v1/executors/{id}` revokes (the server closes the socket).
+- `GET /api/v1/workspaces/{ws}/executors` (members): the executors that the workspace can use. A member does not see `last_address`, `user_labels`, `workspaces` and `revoked_at`.
+- `POST /api/v1/workspaces/{ws}/sessions/{id}/terminals` gets an optional `executor` (`ExecutorId`). The `Terminal` of the answer has `executor_id` and `executor_name`.
+- Client WebSocket event `executor_status {id, status, last_seen_at}` to instance admins and to members of workspaces that can use the executor. A change of name, labels or access does not send an event: the client loads the list again.
 
 ## 7. UI
 

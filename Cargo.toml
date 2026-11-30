@@ -8,6 +8,7 @@ members = [
     "crates/perry-scheduler",
     "crates/perry-server",
     "crates/perry-client-core",
+    "crates/perry-executor",
 ]
 
 [workspace.package]

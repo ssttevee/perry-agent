@@ -2242,6 +2242,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "perry-executor"
+version = "0.1.0"
+dependencies = [
+ "perry-protocol",
+]
+
+[[package]]
 name = "perry-git"
 version = "0.1.0"
 dependencies = [

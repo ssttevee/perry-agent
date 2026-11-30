@@ -134,6 +134,15 @@ pub enum ServerMsg {
         code: Option<i32>,
         reason: TerminalExitReason,
     },
+    /// The status of an executor changed (design-v6 section 6.3). The server sends it to
+    /// instance admins and to the members of the workspaces that can use the executor. The
+    /// client does not need to subscribe. It sends `last_seen_at` of the change.
+    ExecutorStatus {
+        id: ExecutorId,
+        status: crate::executor::ExecutorStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_seen_at: Option<crate::Timestamp>,
+    },
     /// An error for the connection or for one message.
     Error {
         code: String,

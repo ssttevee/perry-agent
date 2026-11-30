@@ -114,6 +114,10 @@ id_type!(
     ApiTokenId
 );
 id_type!(
+    /// ID of an executor (a machine that runs commands for sessions, design-v6).
+    ExecutorId
+);
+id_type!(
     /// ID of a terminal (a shell on a PTY in a runner).
     TerminalId
 );

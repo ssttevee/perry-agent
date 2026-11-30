@@ -247,6 +247,8 @@ impl Terminals {
                 created_by: t.meta.created_by,
                 created_at: t.meta.created_at.clone(),
                 exited: false,
+                executor_id: None,
+                executor_name: None,
             })
             .collect();
         out.sort_by(|a, b| {

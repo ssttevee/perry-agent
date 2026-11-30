@@ -803,6 +803,8 @@ impl Conn<'_> {
                 .inner
                 .terminal_exited(self.terminal_key(terminal_id), code, reason),
             ServerMsg::ScheduleRun { run } => self.inner.upsert_schedule_run(self.server, run),
+            // TODO(WI-091): store the status of executors.
+            ServerMsg::ExecutorStatus { .. } => {}
             ServerMsg::Pong => {}
         }
         Ok(())

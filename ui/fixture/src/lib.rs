@@ -209,7 +209,7 @@ impl FixtureServer {
             .route(
                 "/api/v1/version",
                 get(|| async {
-                    axum::Json(json!({"service": "perry", "version": "0.1.0", "protocol": 5}))
+                    axum::Json(json!({"service": "perry", "version": "0.1.0", "protocol": 6}))
                 }),
             )
             .route(
