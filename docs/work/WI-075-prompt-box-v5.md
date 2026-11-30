@@ -26,4 +26,13 @@ Make the prompt box selectors float, add the branch list popover, thread links a
 
 ## Log
 
+### Plan (codex gpt-6.1-terra, high, role design)
+
+- Step 1: a shared popover helper (`widgets/popover.rs`): deferred, opaque, `occlude`, anchored above the prompt card, a transparent backdrop for the outside click, a focus group that closes the popover on a loss of focus. The model and project selectors use it. "Manage projects…" in the project selector.
+- Step 2: base branch popover in the draft (`Store::project_branches`, a ticket for stale answers, arrow keys, Enter and click fill).
+- Step 3: thread links: a link picker and chips. The session pane reads the chips from the store pending links (so "Merge back" shows too). The draft keeps its own list and sends `links` in both create requests.
+- Step 4: files: `pick_files`, one intake for pick, paste and drop (real names), uploads with `Store::upload_attachment`, file chips, image note by `ModelInfo::accepts_images()`.
+- Step 5: the same attach and link buttons in the draft (create requests have no image field, so draft images go as files).
+- Step 6: a viewer sees a read-only note.
+
 ## Follow-ups
