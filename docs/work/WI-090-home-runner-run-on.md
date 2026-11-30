@@ -57,7 +57,7 @@ The home runner side of remote commands. See `docs/design-v6.md` section 5.
   - The refs `refs/perry/*/<session>` stay after a session is removed (only the state file goes). A clean-up of refs is a follow-up.
   - No live test with a real executor (WI-092). No run with git 2.39.
   - I did not change `crates/perry-protocol` or the server side `client.rs`. `RunnerClient` still ignores the exec messages (`TODO(WI-090)` in `client.rs`): WI-088 owns the server side. My tests use a plain WebSocket as the server.
-- Checks: `main` merged (it was up to date). `scripts/check-all.sh`: fmt, clippy and all root tests pass. In `ui/` one timing test failed in each of two runs (`views::settings::tests::manage_servers_keeps_the_workspace_and_instance_groups`, then `views::panel::tests::a_one_mebibyte_single_line_draws_in_wrap_mode`, 530 ms under load with four builds at once). `ui/` has no change from this item. A third run of `cargo test` in `ui/` passed. I did not run the wasm check separately after the third run (the script ran it only after tests; the ui tests failed first), and I did not run `--docker`.
+- Checks: `main` merged (it was up to date). `scripts/check-all.sh`: fmt, clippy and all root tests pass. In `ui/` one timing test failed in each of two runs (`views::settings::tests::manage_servers_keeps_the_workspace_and_instance_groups`, then `views::panel::tests::a_one_mebibyte_single_line_draws_in_wrap_mode`, 530 ms under load with four builds at once). `ui/` has no change from this item. A third run of `cargo test` in `ui/` passed. The wasm check of `perry-web` passed when I ran it by hand. I did not run `--docker`.
 
 ## Follow-ups
 
