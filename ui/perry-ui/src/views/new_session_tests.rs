@@ -26,24 +26,37 @@ async fn the_selectors_are_in_the_middle_and_the_prompt_box_has_the_session_cont
 ) {
     let (rig, draft, cx) = start(cx);
     wait_for(cx, "the draft", |cx| has(cx, "draft-setup"));
-    // Worktree mode shows the base input too.
+    // Worktree mode shows the branch button too.
     draft.update(cx, |d, cx| {
         d.test_set_mode(perry_protocol::SessionMode::Worktree, cx)
     });
-    wait_for(cx, "the base input", |cx| has(cx, "draft-base"));
+    wait_for(cx, "the branch button", |cx| has(cx, "draft-branch-picker"));
     let setup = bounds(cx, "draft-setup");
-    for id in [
-        "draft-project-picker",
-        "draft-mode-local",
-        "draft-mode-worktree",
-        "draft-base",
-    ] {
-        let b = bounds(cx, id);
-        assert!(
-            b.top() >= setup.top() && b.bottom() <= setup.bottom(),
-            "{id} is in the setup row"
-        );
+    // The three controls are in one column, in this order.
+    let project = bounds(cx, "draft-project-picker");
+    let mode = bounds(cx, "draft-mode");
+    let branch = bounds(cx, "draft-branch-picker");
+    assert!(project.bottom() <= mode.top(), "{project:?} {mode:?}");
+    assert!(mode.bottom() <= branch.top(), "{mode:?} {branch:?}");
+    for b in [project, mode, branch] {
+        assert!(b.top() >= setup.top() && b.bottom() <= setup.bottom());
+        assert!((b.center().x - setup.center().x).abs() < gpui::px(1.));
     }
+    for id in ["draft-mode-local", "draft-mode-worktree"] {
+        let b = bounds(cx, id);
+        assert!(b.top() >= mode.top() && b.bottom() <= mode.bottom());
+    }
+    // A local checkout has no base branch.
+    draft.update(cx, |d, cx| {
+        d.test_set_mode(perry_protocol::SessionMode::Checkout, cx)
+    });
+    cx.run_until_parked();
+    assert!(!has(cx, "draft-branch-picker"));
+    draft.update(cx, |d, cx| {
+        d.test_set_mode(perry_protocol::SessionMode::Worktree, cx)
+    });
+    cx.run_until_parked();
+    let setup = bounds(cx, "draft-setup");
     // The prompt box has the controls of a session, in the same order: attach, link, model,
     // send. The selectors are above it.
     let attach = bounds(cx, "attach");
@@ -69,17 +82,39 @@ fn px_f(v: f32) -> gpui::Pixels {
 }
 
 #[gpui::test]
-async fn the_project_popover_opens_over_the_selector_row(cx: &mut TestAppContext) {
-    let (rig, _draft, cx) = start(cx);
+async fn the_selector_dialogs_open_centered_and_do_not_focus_the_search(cx: &mut TestAppContext) {
+    let (rig, draft, cx) = start(cx);
     wait_for(cx, "the draft", |cx| has(cx, "draft-project-picker"));
+    let window = cx.update(|window, _| window.viewport_size());
+    for (button, dialog) in [
+        ("draft-project-picker", "draft-project-dialog"),
+        ("draft-branch-picker", "draft-branch-dialog"),
+    ] {
+        click(cx, button);
+        wait_for(cx, "the dialog", |cx| has(cx, dialog));
+        let b = bounds(cx, dialog);
+        assert!(
+            (b.center().x - window.width / 2.).abs() < gpui::px(2.),
+            "{b:?} {window:?}"
+        );
+        assert!(
+            (b.center().y - window.height / 2.).abs() < gpui::px(2.),
+            "{b:?} {window:?}"
+        );
+        // The dialog has the focus, not its search input.
+        assert!(
+            draft.update_in(cx, |d, window, cx| d.test_dialog_focused(window)
+                && !d.test_search_focused(window, cx))
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!has(cx, dialog));
+    }
+    // A pick in the project dialog sets the project.
     click(cx, "draft-project-picker");
-    assert!(has(cx, "draft-popover"));
-    let pop = bounds(cx, "draft-popover");
-    let setup = bounds(cx, "draft-setup");
-    assert!(
-        pop.bottom() <= setup.top() + gpui::px(1.),
-        "{pop:?} {setup:?}"
-    );
+    click(cx, "draft-project-0");
+    assert!(!has(cx, "draft-project-dialog"));
+    assert!(draft.read_with(cx, |d, _| d.project().is_some()));
     rig.store.shutdown();
 }
 
