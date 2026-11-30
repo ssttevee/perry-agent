@@ -133,6 +133,7 @@ fn exit_text(code: Option<i32>, reason: TerminalExitReason) -> String {
         TerminalExitReason::SessionArchived => "The session was archived.".to_owned(),
         TerminalExitReason::Timeout => "The terminal had no watcher for 24 hours.".to_owned(),
         TerminalExitReason::RunnerRestarted => "The runner restarted.".to_owned(),
+        TerminalExitReason::ExecutorLost => "The runner lost its connection.".to_owned(),
     }
 }
 
