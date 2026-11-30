@@ -21,6 +21,7 @@ pub mod extensions;
 pub mod members;
 pub mod pi_settings;
 pub mod projects;
+pub mod runners;
 pub mod schedules;
 pub mod secrets;
 pub mod servers;
@@ -47,6 +48,7 @@ use perry_protocol::rest::UpdateWorkspaceRequest;
 use perry_protocol::{Role, Workspace, WorkspaceId};
 use pi_settings::{PiScope, PiSettingsView};
 use projects::ProjectsView;
+use runners::RunnersView;
 use schedules::SchedulesView;
 use secrets::SecretsView;
 use servers::ServersView;
@@ -106,6 +108,8 @@ pub enum Section {
     GlobalExtensions,
     /// Instance > Config files, the global layer (instance admins).
     GlobalConfig,
+    /// Instance > Runners: the executors of the instance (instance admins, WI-091).
+    GlobalRunners,
 }
 
 impl Section {
@@ -121,7 +125,19 @@ impl Section {
             Section::Config => "Config files",
             Section::Secrets => "Secrets",
             Section::GlobalConfig => "Config files",
+            Section::GlobalRunners => "Runners",
         }
+    }
+
+    /// A section of the Instance group.
+    fn is_global(self) -> bool {
+        matches!(
+            self,
+            Section::GlobalConfig
+                | Section::GlobalPiSettings
+                | Section::GlobalExtensions
+                | Section::GlobalRunners
+        )
     }
 
     fn is_app(self) -> bool {
@@ -161,6 +177,8 @@ pub struct SettingsPane {
     /// The Extensions page of the workspace layer and of the global layer (WI-059).
     ext: Option<Entity<ExtensionsView>>,
     global_ext: Option<Entity<ExtensionsView>>,
+    /// The Runners page of the Instance group (WI-091).
+    runners: Option<Entity<RunnersView>>,
     secrets: Option<Entity<SecretsView>>,
     flash: Option<Flash>,
     /// The workspace switcher popover in the navigation.
@@ -213,6 +231,7 @@ impl SettingsPane {
             global_pi: None,
             ext: None,
             global_ext: None,
+            runners: None,
             secrets: None,
             flash: None,
             switcher_open: false,
@@ -391,6 +410,7 @@ impl SettingsPane {
                     Section::GlobalPiSettings,
                     Section::GlobalExtensions,
                     Section::GlobalConfig,
+                    Section::GlobalRunners,
                 ],
             });
         }
@@ -416,10 +436,7 @@ impl SettingsPane {
         if section.is_app() {
             return true;
         }
-        if matches!(
-            section,
-            Section::GlobalConfig | Section::GlobalPiSettings | Section::GlobalExtensions
-        ) {
+        if section.is_global() {
             return self.target.server().is_some() && self.is_admin != Some(false);
         }
         self.workspace(cx).is_some()
@@ -455,6 +472,7 @@ impl SettingsPane {
         self.global_pi = None;
         self.ext = None;
         self.global_ext = None;
+        self.runners = None;
         self.secrets = None;
         self.child_subs.clear();
         self.renaming = None;
@@ -472,10 +490,7 @@ impl SettingsPane {
         // workspace. Show the servers instead.
         if matches!(self.target, SettingsTarget::Global(_))
             && self.is_admin == Some(false)
-            && matches!(
-                self.section,
-                Section::GlobalConfig | Section::GlobalPiSettings | Section::GlobalExtensions
-            )
+            && self.section.is_global()
         {
             self.section = Section::Servers;
         }
@@ -583,11 +598,7 @@ impl SettingsPane {
     /// sections stay. The global layer stays on the same server only.
     pub fn section_after_pick(&self, server: ServerId) -> Option<Section> {
         match self.section {
-            Section::GlobalConfig | Section::GlobalPiSettings | Section::GlobalExtensions
-                if self.target.server() != Some(server) =>
-            {
-                None
-            }
+            section if section.is_global() && self.target.server() != Some(server) => None,
             section => Some(section),
         }
     }
@@ -849,6 +860,15 @@ impl SettingsPane {
                     .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
                 self.global_ext = Some(view);
             }
+            (Section::GlobalRunners, Some(ctx), _)
+                if self.runners.is_none() && self.is_admin == Some(true) =>
+            {
+                let model = self.model.clone();
+                let view = cx.new(|cx| RunnersView::new(ctx, &model, window, cx));
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.runners = Some(view);
+            }
             (Section::Secrets, Some(ctx), Some(ws))
                 if self.secrets.is_none() && caps.manage_secrets =>
             {
@@ -938,10 +958,7 @@ impl SettingsPane {
     fn page_title(&self, cx: &gpui::App) -> String {
         let group = if self.section.is_app() {
             "App".to_owned()
-        } else if matches!(
-            self.section,
-            Section::GlobalConfig | Section::GlobalPiSettings | Section::GlobalExtensions
-        ) {
+        } else if self.section.is_global() {
             "Instance".to_owned()
         } else {
             self.workspace(cx)
@@ -1362,6 +1379,13 @@ impl SettingsPane {
                 .into_any_element(),
                 (None, _) => loading(cx),
             },
+            Section::GlobalRunners => match (self.is_admin, &self.runners) {
+                (Some(true), Some(view)) => view.clone().into_any_element(),
+                (Some(_), _) => {
+                    muted("Only instance admins can manage runners.", cx).into_any_element()
+                }
+                (None, _) => loading(cx),
+            },
             Section::GlobalConfig => match (self.is_admin, &self.global) {
                 (Some(true), Some(view)) => view.clone().into_any_element(),
                 (Some(_), _) => muted(
@@ -1465,6 +1489,8 @@ mod ext_tests;
 #[cfg(test)]
 mod pi_tests;
 #[cfg(test)]
+mod runner_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -1489,6 +1515,10 @@ impl SettingsPane {
     }
     pub(crate) fn test_ext(&self) -> Option<Entity<ExtensionsView>> {
         self.ext.clone()
+    }
+
+    pub(crate) fn test_runners(&self) -> Option<Entity<RunnersView>> {
+        self.runners.clone()
     }
 
     pub(crate) fn test_global_ext(&self) -> Option<Entity<ExtensionsView>> {

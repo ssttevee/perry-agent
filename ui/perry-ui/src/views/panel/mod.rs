@@ -464,6 +464,7 @@ impl PerryApp {
                     {
                         this.refresh_terminals(key, cx);
                         this.refresh_children(key, cx);
+                        this.refresh_runners(key, cx);
                     }
                     cx.notify();
                 })),
@@ -475,7 +476,8 @@ impl PerryApp {
             .into_any_element()
     }
 
-    /// The "+" menu: Files, Terminal, the terminals to reopen and Side chat.
+    /// The "+" menu: Files, Terminal, the terminals to reopen, Side chat and Terminal on each
+    /// online runner.
     fn render_plus_menu(&self, key: SessionKey, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let item = |id: (&'static str, usize), name: &'static str, label: SharedString| {
@@ -510,6 +512,8 @@ impl PerryApp {
             .top(px(TAB_BAR_HEIGHT - 4.))
             .right(px(8.))
             .w(px(200.))
+            .max_h(px(320.))
+            .overflow_y_scroll()
             .p_1()
             .flex()
             .flex_col()
@@ -543,7 +547,8 @@ impl PerryApp {
             .into_iter()
             .enumerate()
         {
-            let label: SharedString = term.title.clone().into();
+            let label: SharedString =
+                terminal::display_title(&term.title, term.executor_name.as_deref()).into();
             menu = menu.child(
                 item(("panel-menu-terminal", i), "terminal", label).on_click(cx.listener(
                     move |this, _, window, cx| this.reopen_terminal(term.clone(), window, cx),
@@ -563,6 +568,22 @@ impl PerryApp {
                     this.start_side_chat(key, cx);
                 })),
             );
+        }
+        // The runners come last. The list loads after the menu opens, and a new entry must not
+        // move the entries above it.
+        if self.can_edit_terminal(key, cx) {
+            for (i, runner) in self.online_runners(key, cx).into_iter().enumerate() {
+                let label: SharedString = format!("Terminal on {}", runner.name).into();
+                let os =
+                    crate::model::runners::os_icon(crate::model::runners::executor_os(&runner));
+                menu = menu.child(
+                    item(("panel-menu-runner", i), os, label)
+                        .debug_selector(move || format!("panel-menu-runner-{i}"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.new_terminal_on(runner.clone(), window, cx)
+                        })),
+                );
+            }
         }
         div()
             .absolute()

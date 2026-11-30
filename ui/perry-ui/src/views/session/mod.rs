@@ -109,6 +109,8 @@ pub struct SessionPane {
     /// A note that is not an error (for example after a restore from the base tip).
     notice: Option<String>,
     expanded: HashSet<String>,
+    /// The list of runners of the workspace was asked for (the OS icon of a `run_on` row).
+    runners_requested: bool,
     /// The copy button that shows a check mark now.
     copied: Option<SharedString>,
     /// Repaints once a second while the agent runs (the "Working for" timer).
@@ -293,6 +295,7 @@ impl SessionPane {
             error: None,
             notice: None,
             expanded: HashSet::new(),
+            runners_requested: false,
             copied: None,
             ticker: None,
             ui: None,

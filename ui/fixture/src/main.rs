@@ -18,6 +18,7 @@ async fn main() {
     for (i, name) in names.iter().enumerate() {
         let port = ports.get(i).copied().unwrap_or(0);
         let server = FixtureServer::start(name, port).await;
+        server.set_auto_connect(true);
         println!("{name}: {}", server.url());
         servers.push(server);
     }

@@ -9,6 +9,7 @@ use super::{PaneEvent, SessionPane};
 use crate::host::utc_offset_minutes;
 use crate::model::find::Target;
 use crate::model::markdown::{self, SpanStyle};
+use crate::model::runners::RunOn;
 use crate::model::senders::without_files_block;
 use crate::model::stats::tokens_label;
 use crate::model::transcript::{
@@ -610,10 +611,155 @@ impl SessionPane {
     /// The renderer of a tool row, chosen by the tool name. A `delegate` call shows the title
     /// of the delegate, its status and an "Open" button. All other tools use the generic row.
     fn render_tool(&mut self, tool: &ToolRow, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        match (tool.name.as_str(), &tool.delegate) {
-            ("delegate", Some(link)) => self.render_delegate_row(tool, link, ix, cx),
+        match (tool.name.as_str(), &tool.delegate, &tool.run_on) {
+            ("delegate", Some(link), _) => self.render_delegate_row(tool, link, ix, cx),
+            ("run_on", _, Some(run)) => self.render_run_on_row(tool, run, ix, cx),
             _ => self.render_generic_tool(tool, ix, cx),
         }
+    }
+
+    /// The OS of a runner for the icon: the runner of the workspace with this name, else the
+    /// OS of a selector such as `os=macos`. The list loads once, when a `run_on` row first
+    /// shows and the store has no list for the workspace.
+    fn run_on_icon(&mut self, run: &RunOn, cx: &mut Context<Self>) -> &'static str {
+        let workspace = self
+            .model
+            .read(cx)
+            .snapshot
+            .locate(self.key)
+            .map(|(w, _)| w.id);
+        let store = self.model.read(cx).store.clone();
+        let known = workspace
+            .map(|w| store.workspace_executors(self.key.server, w))
+            .unwrap_or_default();
+        if known.is_empty()
+            && !self.runners_requested
+            && let Some(w) = workspace
+        {
+            self.runners_requested = true;
+            let server = self.key.server;
+            cx.spawn(async move |_, _| {
+                let _ = store.load_workspace_executors(server, w).await;
+            })
+            .detach();
+        }
+        let os = known
+            .iter()
+            .find(|e| e.name == run.runner())
+            .map(|e| crate::model::runners::executor_os(e).to_owned())
+            .or_else(|| run.selector_os().map(str::to_owned))
+            .unwrap_or_default();
+        crate::model::runners::os_icon(&os)
+    }
+
+    /// A `run_on` row: the OS icon and the runner, the command, the status, the duration and a
+    /// chevron. A click shows the arguments and the output (the normal tool body).
+    fn render_run_on_row(
+        &mut self,
+        tool: &ToolRow,
+        run: &RunOn,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx).clone();
+        let open = self.expanded.contains(&tool.id);
+        let toggle_id = tool.id.clone();
+        let os_icon = self.run_on_icon(run, cx);
+        let exit = run.result.as_ref().and_then(|r| r.exit_code);
+        let (dot, state_text) = match (tool.state, exit) {
+            (ToolState::Pending | ToolState::Running, _) => (t.warn, "running".to_owned()),
+            (_, Some(0)) => (t.ok, "exit 0".to_owned()),
+            (_, Some(code)) => (t.error, format!("exit {code}")),
+            (ToolState::Failed, None) => (t.error, "failed".to_owned()),
+            (ToolState::Done, None) => (t.ok, "done".to_owned()),
+        };
+        let duration = run.result.as_ref().and_then(|r| r.duration.clone());
+        let mut meta: Vec<String> = Vec::new();
+        if let Some(timeout) = run.timeout_s {
+            meta.push(format!("timeout {timeout} s"));
+        }
+        if run.sync_back {
+            meta.push("sync back".to_owned());
+        }
+        if !run.include.is_empty() {
+            meta.push(format!("include {}", run.include.join(", ")));
+        }
+        if !run.exclude.is_empty() {
+            meta.push(format!("exclude {}", run.exclude.join(", ")));
+        }
+        let sid = |prefix: &str| SharedString::from(format!("{prefix}:{}", tool.id));
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .debug_selector({
+                        let id = tool.id.clone();
+                        move || format!("run-on-row:{id}")
+                    })
+                    .id(sid("run-on-row"))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .min_h(px(24.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(icon(os_icon, t.muted))
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(160.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(t.text)
+                            .child(run.runner().to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_family(CODE_FONT)
+                            .child(run.command.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(div().size(px(8.)).rounded_full().bg(dot))
+                            .child(state_text),
+                    )
+                    .children(duration.map(|d| div().flex_none().child(d)))
+                    .child(chevron(open, t.muted))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_id, ix, cx))),
+            )
+            .when(open && !meta.is_empty(), |d| {
+                d.child(
+                    div()
+                        .pl_6()
+                        .text_size(px(11.))
+                        .text_color(t.muted)
+                        .child(meta.join(" · ")),
+                )
+            })
+            .when(open, |d| {
+                let id = tool.id.clone();
+                d.child(
+                    div()
+                        .debug_selector(move || format!("run-on-body:{id}"))
+                        .child(self.render_tool_body(tool, cx)),
+                )
+            })
+            .into_any_element()
     }
 
     /// A `delegate` row: the bot icon, the title, the status dot and "Open". A click on the

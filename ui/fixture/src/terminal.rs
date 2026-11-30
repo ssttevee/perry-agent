@@ -29,6 +29,8 @@ pub(crate) struct Term {
     line: Vec<u8>,
     pub cols: u16,
     pub rows: u16,
+    /// `(id, name)` of the executor that holds the terminal.
+    executor: Option<(String, String)>,
 }
 
 #[derive(Default)]
@@ -49,8 +51,13 @@ impl Terminals {
 
 impl Term {
     fn json(&self, exited: bool) -> Value {
-        json!({"id": self.id, "session_id": self.session, "title": self.title,
-               "created_by": null, "created_at": self.created_at, "exited": exited})
+        let mut v = json!({"id": self.id, "session_id": self.session, "title": self.title,
+               "created_by": null, "created_at": self.created_at, "exited": exited});
+        if let Some((id, name)) = &self.executor {
+            v["executor_id"] = json!(id);
+            v["executor_name"] = json!(name);
+        }
+        v
     }
 
     fn end(&self) -> u64 {
@@ -133,6 +140,42 @@ async fn create(
     if !st.sessions.iter().any(|x| x["id"] == s) {
         return missing();
     }
+    let mut executor = None;
+    if let Some(wanted) = req["executor"].as_str() {
+        let workspace = st
+            .sessions
+            .iter()
+            .find(|x| x["id"] == s)
+            .map(|x| x["workspace_id"].clone());
+        let Some(found) = st.executors.find(wanted) else {
+            return (
+                StatusCode::NOT_FOUND,
+                r#"{"code":"not_found","message":"no such runner"}"#,
+            )
+                .into_response();
+        };
+        let allowed = workspace
+            .and_then(|w| w.as_str().map(str::to_owned))
+            .is_some_and(|w| super::executors::Executors::allows(found, &w));
+        if !allowed {
+            return (
+                StatusCode::FORBIDDEN,
+                r#"{"code":"forbidden","message":"the workspace cannot use this runner"}"#,
+            )
+                .into_response();
+        }
+        if found["status"] != "online" {
+            return (
+                StatusCode::CONFLICT,
+                r#"{"code":"executor_offline","message":"the runner is offline"}"#,
+            )
+                .into_response();
+        }
+        executor = Some((
+            wanted.to_owned(),
+            found["name"].as_str().unwrap_or("").to_owned(),
+        ));
+    }
     st.terminals.made += 1;
     let n = st.terminals.made;
     let mut term = Term {
@@ -145,6 +188,7 @@ async fn create(
         line: Vec::new(),
         cols,
         rows,
+        executor,
     };
     term.push(b"Perry fixture terminal\r\n$ ");
     let body = term.json(false);
@@ -281,6 +325,7 @@ mod tests {
             line: Vec::new(),
             cols: 80,
             rows: 24,
+            executor: None,
         }
     }
 

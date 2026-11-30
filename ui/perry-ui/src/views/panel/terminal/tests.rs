@@ -504,3 +504,94 @@ async fn a_bar_key_sends_its_bytes_and_keeps_the_focus(cx: &mut TestAppContext) 
     let focused = v.update_in(cx, |v, window, cx| v.focus_handle(cx).is_focused(window));
     assert!(focused, "a tap on the bar keeps the focus");
 }
+
+fn open_plus_menu(cx: &mut VisualTestContext) {
+    let add = cx.debug_bounds("panel-add").expect("the + button");
+    cx.simulate_click(add.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui::test]
+async fn the_plus_menu_lists_the_online_runners_and_opens_a_terminal_on_one(
+    cx: &mut TestAppContext,
+) {
+    let (env, cx) = start(cx, |_| {});
+    open_plus_menu(cx);
+    // The fixture has an online macOS runner and an offline Linux runner.
+    wait_for(cx, "the runner entry", |cx| {
+        cx.debug_bounds("panel-menu-runner-0").is_some()
+    });
+    assert!(cx.debug_bounds("panel-menu-runner-1").is_none());
+    let entry = cx.debug_bounds("panel-menu-runner-0").unwrap();
+    cx.simulate_click(entry.center(), gpui::Modifiers::none());
+    wait_for(cx, "a terminal tab", |cx| keys(&env, cx).len() == 1);
+    let label = env.app.read_with(cx, |app, _| {
+        let id = match &app.panel().session(env.session).unwrap().tabs[0] {
+            PanelTab::Terminal(id) => id.clone(),
+            other => panic!("not a terminal: {other:?}"),
+        };
+        app.panel_ui.terminals.label(&id).to_string()
+    });
+    assert!(label.starts_with("mac-mini"), "the tab title: {label}");
+    // The menu shows the terminal of the runner for a later reopen with the runner name.
+    env.app
+        .update(cx, |app, cx| app.refresh_terminals(env.session, cx));
+    env.app.update(cx, |app, cx| {
+        app.drop_terminal_tab(*app.panel_ui.terminals.entries.keys().next().unwrap(), cx)
+    });
+    env.app
+        .update(cx, |app, cx| app.refresh_terminals(env.session, cx));
+    wait_for(cx, "the list", |cx| {
+        env.app.read_with(cx, |app, _| {
+            !app.panel_ui
+                .terminals
+                .reopenable(env.session, &[])
+                .is_empty()
+        })
+    });
+    let listed = env.app.read_with(cx, |app, _| {
+        app.panel_ui
+            .terminals
+            .reopenable(env.session, &[])
+            .remove(0)
+    });
+    assert_eq!(listed.executor_name.as_deref(), Some("mac-mini"));
+    assert_eq!(
+        display_title(&listed.title, listed.executor_name.as_deref()),
+        format!("mac-mini · {}", listed.title)
+    );
+}
+
+#[gpui::test]
+async fn an_offline_runner_gives_a_clear_error_and_no_tab(cx: &mut TestAppContext) {
+    let (env, cx) = start(cx, |_| {});
+    open_plus_menu(cx);
+    wait_for(cx, "the runner entry", |cx| {
+        cx.debug_bounds("panel-menu-runner-0").is_some()
+    });
+    // The runner goes offline after the menu loaded: a click gets the 409.
+    let mac = env
+        .app
+        .read_with(cx, |app, cx| app.online_runners(env.session, cx))
+        .remove(0);
+    env.fixture.set_executor_status("mac-mini", false);
+    // Use the stale entry, as a click in the old menu does.
+    env.app
+        .update_in(cx, |app, window, cx| app.new_terminal_on(mac, window, cx));
+    wait_for(cx, "the error", |cx| {
+        env.app.read_with(cx, |app, _| {
+            matches!(&app.panel_ui.terminals.overlay, Some(Overlay::Error(t)) if t.contains("offline"))
+        })
+    });
+    assert!(keys(&env, cx).is_empty());
+    let text = env
+        .app
+        .read_with(cx, |app, _| format!("{:?}", app.panel_ui.terminals.overlay));
+    assert!(text.contains("mac-mini"), "{text}");
+    // After the event, the menu has no runner entry.
+    wait_for(cx, "no online runner", |cx| {
+        env.app
+            .read_with(cx, |app, cx| app.online_runners(env.session, cx).is_empty())
+    });
+}

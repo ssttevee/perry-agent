@@ -114,6 +114,8 @@ pub enum Change {
     UiRequests(SessionKey),
     /// Events of a watched terminal are ready. Call `take_terminal_events`.
     Terminal(crate::ids::TerminalKey),
+    /// An executor list or an executor status changed (WI-091).
+    Executors(ServerId),
 }
 
 /// A server with its connection status.
@@ -196,6 +198,8 @@ pub(crate) struct Inner {
     subscribers: Mutex<Vec<UnboundedSender<Change>>>,
     /// The watched terminals (see `terminal.rs`).
     terminals: Mutex<HashMap<crate::ids::TerminalKey, crate::terminal::TerminalState>>,
+    /// The executor lists and live status (see `store/executors.rs`).
+    pub(crate) executors: Mutex<executors::ExecutorCache>,
     /// The links that the user added for the next prompt of a session (WI-072). Client state.
     pub(crate) pending_links: Mutex<HashMap<SessionKey, Vec<SessionId>>>,
 }
@@ -721,6 +725,7 @@ impl ClientStore {
             pi_settings: Mutex::new(Default::default()),
             subscribers: Mutex::new(Vec::new()),
             terminals: Mutex::new(HashMap::new()),
+            executors: Mutex::new(Default::default()),
             pending_links: Mutex::new(HashMap::new()),
         });
         for config in inner.cache.list_servers()? {
@@ -767,6 +772,7 @@ impl ClientStore {
             .remove(&server)
             .ok_or(Error::UnknownServer(server))?;
         let _ = state.cmd.unbounded_send(ActorCmd::Stop);
+        self.inner.drop_executors(server);
         self.inner.cache.remove_server(server)?;
         self.inner.creds.delete(server)?;
         self.inner.notify(Change::Servers);
@@ -1925,6 +1931,7 @@ impl ClientStore {
     }
 }
 
+mod executors;
 mod extensions;
 mod fork;
 mod parity;

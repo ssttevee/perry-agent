@@ -152,7 +152,7 @@ impl ClientStore {
     }
 }
 
-fn check_size(cols: u16, rows: u16) -> Result<()> {
+pub(super) fn check_size(cols: u16, rows: u16) -> Result<()> {
     if size_is_valid(cols, rows) {
         Ok(())
     } else {

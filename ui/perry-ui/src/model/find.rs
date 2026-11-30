@@ -233,6 +233,7 @@ mod tests {
             output: output.to_owned(),
             diff: None,
             delegate: None,
+            run_on: None,
         }
     }
 
