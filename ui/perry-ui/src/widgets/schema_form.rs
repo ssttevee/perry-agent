@@ -54,7 +54,7 @@ pub enum FormEvent {
 }
 
 /// What an input edits.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum Role {
     /// A top-level number or text field.
     Top,
@@ -487,6 +487,16 @@ impl SchemaForm {
             self.skip.remove(&key);
         }
         for need in needs {
+            // A union can change the node of a path: the old input does not fit then.
+            if self
+                .slots
+                .get(&need.key)
+                .is_some_and(|s| s.role != need.role)
+            {
+                self.slots.remove(&need.key);
+                self.errors.remove(&need.key);
+                self.skip.remove(&need.key);
+            }
             if !self.slots.contains_key(&need.key) {
                 let slot = self.make_slot(&need, &fkey, window, cx);
                 self.slots.insert(need.key.clone(), slot);
@@ -618,11 +628,16 @@ impl SchemaForm {
         if !self.can_write || field.forced.is_some() {
             return;
         }
+        // An item at the end changes no place. Other changes move the inputs, so the messages of
+        // the field go away.
+        let moves = !matches!(edit, Edit::Push(_));
         if self.modify(&field, &path, edit).is_err() {
             return;
         }
-        let prefix = format!("{}#", field.key());
-        self.errors.retain(|k, _| !k.starts_with(&prefix));
+        if moves {
+            let prefix = format!("{}#", field.key());
+            self.errors.retain(|k, _| !k.starts_with(&prefix));
+        }
         self.sync_field(&field, window, cx);
         cx.emit(FormEvent::Changed);
         cx.notify();
@@ -667,8 +682,6 @@ impl SchemaForm {
             Ok(()) => {
                 self.add_errors.remove(&new_key);
                 input.update(cx, |i, cx| i.set_text("", window, cx));
-                let prefix = format!("{}#", field.key());
-                self.errors.retain(|k, _| !k.starts_with(&prefix));
                 self.sync_field(&field, window, cx);
                 cx.emit(FormEvent::Changed);
                 cx.notify();

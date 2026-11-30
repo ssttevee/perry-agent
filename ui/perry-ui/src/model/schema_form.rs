@@ -196,6 +196,30 @@ fn variant_label(node: &Node) -> String {
     }
 }
 
+/// The JSON types of the values that a node accepts.
+fn value_classes(node: &Node) -> Vec<&'static str> {
+    fn of(value: &Value) -> &'static str {
+        match value {
+            Value::Null => "null",
+            Value::Bool(_) => "boolean",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        }
+    }
+    match node {
+        Node::Bool => vec!["boolean"],
+        Node::Select(c) => c.iter().map(|c| of(&c.value)).collect(),
+        Node::Number { .. } => vec!["number"],
+        Node::Text => vec!["string"],
+        Node::Object(_) | Node::Map(_) => vec!["object"],
+        Node::Array(_) => vec!["array"],
+        Node::Union(v) => v.iter().flat_map(|v| value_classes(&v.node)).collect(),
+        Node::Json(_) => vec!["json"],
+    }
+}
+
 /// The node for a schema node.
 pub fn node_of(root: &Value, node: &Value) -> Node {
     node_at_depth(root, node, 0)
@@ -259,6 +283,9 @@ fn object_node(root: &Value, node: &Value, depth: usize) -> Node {
                 node: node_at_depth(root, child, depth + 1),
             })
             .collect();
+        if map_value(node).is_some() {
+            return Node::Json("The object has fixed keys and free keys.".to_owned());
+        }
         return Node::Object(props);
     }
     match map_value(node) {
@@ -294,6 +321,18 @@ fn union_node(root: &Value, variants: &[Value], depth: usize) -> Node {
     }
     if out.len() == 1 {
         return out.remove(0);
+    }
+    // The type of a value must choose the variant. Two variants for the same type do not work.
+    let classes: Vec<Vec<&str>> = out.iter().map(value_classes).collect();
+    for (i, a) in classes.iter().enumerate() {
+        if classes[i + 1..]
+            .iter()
+            .any(|b| a.iter().any(|c| b.contains(c)))
+        {
+            return Node::Json(
+                "Two choices of the schema accept the same type of value.".to_owned(),
+            );
+        }
     }
     if out.iter().any(|n| matches!(n, Node::Json(_))) {
         return Node::Json(
@@ -1328,6 +1367,26 @@ mod tests {
                 panic!("{key} is not JSON");
             };
             assert!(!reason.is_empty());
+        }
+    }
+
+    #[test]
+    fn choices_for_the_same_type_of_value_and_mixed_objects_are_json() {
+        let schema = json!({"type": "object", "properties": {
+            "two": {"anyOf": [
+                {"type": "object", "properties": {"a": {"type": "string"}}},
+                {"type": "object", "properties": {"b": {"type": "string"}}}]},
+            "textconst": {"anyOf": [{"type": "string"}, {"const": "auto"}]},
+        }});
+        let mixed = json!({"type": "object", "properties": {"a": {"type": "string"}},
+                           "additionalProperties": {"type": "string"}});
+        assert!(matches!(node_of(&schema, &mixed), Node::Json(_)));
+        let fields = build_fields(&schema);
+        for key in ["two", "textconst"] {
+            assert!(
+                matches!(by_key(&fields, key).kind, FieldKind::Tree(Node::Json(_))),
+                "{key}"
+            );
         }
     }
 
