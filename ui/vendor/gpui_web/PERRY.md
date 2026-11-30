@@ -39,3 +39,12 @@ Keep the changes small, so that they can go upstream.
    - Reopen. `show_virtual_keyboard` also refocuses the mirror (`keyboard_may_be_closed`) when the
      mirror has no text and the page gives no proof that the keyboard is open
      (`keyboard_height >= 1`). A closed keyboard keeps the focus on the mirror, so a tap did nothing.
+6. `src/events.rs` and `src/window.rs`, touch hover (WI-099). GPUI draws hover styles from the
+   mouse position, and a touch does not move it. The first touch that starts sends a synthetic
+   `MouseMove` (no button) to the touch position, and then the `Touch` start event. The mouse moves
+   to an off-canvas position when the touch ends (after the `Touch` end event, so that a tap still
+   works), is cancelled, or travels beyond the touch slop (after each `Touch` move, because GPUI
+   sets the mouse position at each scroll step). `TouchHover` holds the owner touch. A second
+   touch does not take the hover.
+   - Known limit: the momentum of a fling after a pan sets the mouse position inside GPUI, and
+     this backend cannot see it.

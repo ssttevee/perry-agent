@@ -129,6 +129,75 @@ impl TouchIds {
     }
 }
 
+/// What a touch move does to the synthetic hover.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HoverStep {
+    /// The touch is not the owner, or it is still inside the slop: no change.
+    Keep,
+    /// The touch is a pan: move the hover away from every element.
+    Clear,
+}
+
+/// The touch that shows a hover highlight (Perry, WI-099).
+///
+/// GPUI follows the mouse position for hover styles, and a touch does not move it. The
+/// first touch that starts moves the mouse to the touch (a synthetic move). The mouse moves
+/// away when the touch ends, is cancelled or becomes a pan (it travels beyond the touch slop).
+/// A second touch does not take the hover from the first one.
+#[derive(Default)]
+pub(crate) struct TouchHover {
+    owner: Option<(i32, Point<Pixels>)>,
+    shown: bool,
+}
+
+impl TouchHover {
+    /// A touch starts. Returns true when it is the owner and the hover must show.
+    pub(crate) fn start(&mut self, pointer_id: i32, position: Point<Pixels>) -> bool {
+        if self.owner.is_some() {
+            return false;
+        }
+        self.owner = Some((pointer_id, position));
+        self.shown = true;
+        true
+    }
+
+    pub(crate) fn moved(
+        &mut self,
+        pointer_id: i32,
+        position: Point<Pixels>,
+        slop: f64,
+    ) -> HoverStep {
+        let Some((owner, start)) = self.owner else {
+            return HoverStep::Keep;
+        };
+        if owner != pointer_id {
+            return HoverStep::Keep;
+        }
+        if self.shown && (position - start).magnitude() <= slop {
+            return HoverStep::Keep;
+        }
+        // Once a pan, always clear: GPUI sets its mouse position at each scroll step.
+        self.shown = false;
+        HoverStep::Clear
+    }
+
+    /// A touch ends or is cancelled. Returns true when it was the owner.
+    pub(crate) fn end(&mut self, pointer_id: i32) -> bool {
+        match self.owner {
+            Some((owner, _)) if owner == pointer_id => {
+                *self = Self::default();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A position that no element contains. A synthetic mouse move to it clears every hover.
+fn off_canvas() -> Point<Pixels> {
+    point(px(-100_000.0), px(-100_000.0))
+}
+
 impl Default for ClickState {
     fn default() -> Self {
         Self {
@@ -233,6 +302,17 @@ impl WebWindowInner {
         EventListenerHandle::add_non_passive(self.canvas.as_ref(), event_name, handler)
     }
 
+    /// A synthetic mouse move that shows or clears the hover for a touch (Perry, WI-099).
+    /// It sets the GPUI mouse position and redraws the hover styles. It has no button down.
+    fn synthetic_hover_move(&self, position: Point<Pixels>) {
+        let modifiers = self.state.borrow().modifiers;
+        self.dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers,
+        }));
+    }
+
     fn dispatch_input(&self, input: PlatformInput) -> Option<DispatchEventResult> {
         self.with_callback(|callbacks| &mut callbacks.input, |callback| callback(input))
     }
@@ -281,6 +361,15 @@ impl WebWindowInner {
                 if this.touch_tap_candidate.get().is_none() {
                     this.touch_tap_candidate
                         .set(Some((event.pointer_id(), position)));
+                }
+                // The synthetic move comes first: it shows the hover and sets the mouse
+                // modality, and the touch event after it sets the touch modality again.
+                if this
+                    .touch_hover
+                    .borrow_mut()
+                    .start(event.pointer_id(), position)
+                {
+                    this.synthetic_hover_move(position);
                 }
                 this.dispatch_input(PlatformInput::Touch(TouchEvent {
                     id: touch_id,
@@ -367,6 +456,9 @@ impl WebWindowInner {
                 // layout, so the release position no longer refers to the
                 // content the user aimed at. Do not summon the keyboard
                 // from that stale position, or from pans and flings.
+                if this.touch_hover.borrow_mut().end(event.pointer_id()) {
+                    this.synthetic_hover_move(off_canvas());
+                }
                 let viewport_stable = this.gesture_start_visual_viewport_height.get()
                     == this.visual_viewport_height();
                 // A consumed tap may navigate to an editor under this same
@@ -478,6 +570,9 @@ impl WebWindowInner {
                     predicted_position: None,
                     force: None,
                 }));
+                if this.touch_hover.borrow_mut().end(event.pointer_id()) {
+                    this.synthetic_hover_move(off_canvas());
+                }
             } else {
                 this.pressed_button.set(None);
             }
@@ -644,6 +739,16 @@ impl WebWindowInner {
                     predicted_position: predicted_pointer_position(&event, position),
                     force: None,
                 }));
+                // GPUI sets its mouse position at each scroll step, so the hover moves away
+                // after the touch event, at each move of a pan.
+                let step = this.touch_hover.borrow_mut().moved(
+                    event.pointer_id(),
+                    position,
+                    f64::from(GestureTuning::default().touch_slop),
+                );
+                if step == HoverStep::Clear {
+                    this.synthetic_hover_move(off_canvas());
+                }
                 return;
             }
 
@@ -1588,6 +1693,32 @@ fn mouse_position_in_element(event: &web_sys::MouseEvent) -> Point<Pixels> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_touch_owns_the_hover_until_it_pans_or_ends() {
+        let slop = 8.0;
+        let at = |x: f32| point(px(x), px(0.0));
+        let mut hover = TouchHover::default();
+        assert!(hover.start(1, at(0.0)));
+        assert!(
+            !hover.start(2, at(50.0)),
+            "a second touch does not take the hover"
+        );
+        assert_eq!(hover.moved(2, at(500.0), slop), HoverStep::Keep);
+        assert_eq!(hover.moved(1, at(5.0), slop), HoverStep::Keep);
+        assert_eq!(hover.moved(1, at(20.0), slop), HoverStep::Clear);
+        assert_eq!(
+            hover.moved(1, at(1.0), slop),
+            HoverStep::Clear,
+            "a pan stays a pan"
+        );
+        assert!(!hover.end(2));
+        assert!(hover.end(1));
+        assert!(
+            hover.start(3, at(0.0)),
+            "the hover is free after the owner ends"
+        );
+    }
 
     #[test]
     fn browser_pointer_id_reuse_gets_a_new_touch_id() {
