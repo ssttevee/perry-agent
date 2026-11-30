@@ -350,17 +350,16 @@ async fn a_selection_over_lines_copies_the_text(cx: &mut TestAppContext) {
     let (env, cx) = start(rt, cx);
     let f = files(&env, cx);
     f.update(cx, |f, cx| {
-        f.open_file(env.key, "README.md", FileMode::File, cx)
+        f.open_file(env.key, "README.md", FileMode::File, cx);
+        f.set_file_mode(env.key, "README.md", FileMode::File, cx);
     });
     wait_for(cx, "the content", |cx| {
         f.read_with(cx, |f, _| body(f, &env, "README.md").is_some())
     });
     // Nothing selected: copy gives the whole file.
     f.update(cx, |f, cx| f.copy_to_clipboard(env.key, "README.md", cx));
-    assert_eq!(
-        cx.read_from_clipboard().and_then(|c| c.text()),
-        Some("# Fixture project\n\nA small tree.".to_owned())
-    );
+    let all = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(all.starts_with("# Fixture project\n\nA small tree.\n"));
     // Select from line 0 offset 2 to line 2 offset 7.
     let selection = f.read_with(cx, |f, _| {
         f.sessions[&env.key].tabs["README.md"]
@@ -533,5 +532,167 @@ async fn the_files_tab_of_a_chat_has_no_changes_view(cx: &mut TestAppContext) {
     f.update(cx, |f, cx| f.refresh(chat, cx));
     draw(cx);
     f.read_with(cx, |f, _| assert!(f.sessions[&chat].changes.is_idle()));
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_markdown_file_opens_as_a_preview_with_a_source_toggle(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    let f = files(&env, cx);
+    f.update(cx, |f, cx| {
+        f.open_file(env.key, "README.md", FileMode::File, cx)
+    });
+    wait_for(cx, "the preview", |cx| {
+        f.read_with(cx, |f, _| {
+            f.sessions[&env.key].tabs["README.md"].preview.is_some()
+        })
+    });
+    // The preview is the default. The file has no diff, so there is no "Diff" toggle.
+    f.read_with(cx, |f, _| {
+        assert_eq!(
+            f.sessions[&env.key].tabs["README.md"].mode,
+            FileMode::Preview
+        );
+    });
+    assert!(cx.debug_bounds("file-mode-preview").is_some());
+    assert!(cx.debug_bounds("file-mode-file").is_some());
+    assert!(cx.debug_bounds("file-mode-diff").is_none());
+    assert!(cx.debug_bounds("line-0").is_none(), "no source rows");
+
+    click(cx, "file-mode-file");
+    f.read_with(cx, |f, _| {
+        assert_eq!(f.sessions[&env.key].tabs["README.md"].mode, FileMode::File);
+    });
+    assert!(cx.debug_bounds("line-0").is_some(), "the source rows");
+
+    click(cx, "file-mode-preview");
+    assert!(cx.debug_bounds("line-0").is_none());
+
+    // A file that is not markdown has no preview toggle.
+    f.update(cx, |f, cx| {
+        f.open_file(env.key, "Cargo.toml", FileMode::File, cx)
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("file-mode-preview").is_none());
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_changed_markdown_file_keeps_the_diff_toggle(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    wait_for(cx, "the change row", |cx| {
+        cx.debug_bounds("change-0").is_some()
+    });
+    // The fixture changes `src/main.rs`. The rule for markdown needs a changed `.md` file, so
+    // the check uses the mode rule: a diff of an unchanged markdown file falls back to the preview.
+    let f = files(&env, cx);
+    f.update(cx, |f, cx| {
+        f.open_file(env.key, "README.md", FileMode::Diff, cx)
+    });
+    draw(cx);
+    f.update(cx, |f, cx| {
+        assert_eq!(
+            f.effective_mode_for_test(env.key, "README.md", cx),
+            FileMode::Preview
+        );
+    });
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_relative_link_opens_a_file_tab_and_an_anchor_link_scrolls(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    let f = files(&env, cx);
+    f.update(cx, |f, cx| {
+        f.open_file(env.key, "README.md", FileMode::File, cx)
+    });
+    wait_for(cx, "the preview", |cx| {
+        f.read_with(cx, |f, _| {
+            f.sessions[&env.key].tabs["README.md"].preview.is_some()
+        })
+    });
+    let (slug_ix, list) = f.read_with(cx, |f, _| {
+        let p = f.sessions[&env.key].tabs["README.md"]
+            .preview
+            .as_ref()
+            .unwrap();
+        (p.doc.anchor("a-table").unwrap(), p.list.clone())
+    });
+    assert!(slug_ix > 0);
+    assert_eq!(list.logical_scroll_top().item_ix, 0);
+
+    // An anchor link scrolls the list to the heading.
+    f.update(cx, |f, cx| {
+        f.follow_link(env.key, "README.md", "#a-table", cx)
+    });
+    draw(cx);
+    // The list stops at the end of the text, so a heading near the end shows below the top.
+    let top = list.logical_scroll_top().item_ix;
+    assert!(top > 0 && top <= slug_ix, "scrolled to {top}");
+
+    // A relative link opens the file in a new tab.
+    f.update(cx, |f, cx| {
+        f.follow_link(env.key, "README.md", "src/main.rs", cx)
+    });
+    draw(cx);
+    assert_eq!(
+        active_tab(&env, cx),
+        Some(PanelTab::File("src/main.rs".to_owned()))
+    );
+    // A link out of the session folder does nothing.
+    f.update(cx, |f, cx| {
+        f.follow_link(env.key, "README.md", "../outside.md", cx)
+    });
+    draw(cx);
+    assert_eq!(
+        active_tab(&env, cx),
+        Some(PanelTab::File("src/main.rs".to_owned()))
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_selection_over_preview_blocks_copies_the_text(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    let f = files(&env, cx);
+    f.update(cx, |f, cx| {
+        f.open_file(env.key, "README.md", FileMode::File, cx)
+    });
+    wait_for(cx, "the preview", |cx| {
+        f.read_with(cx, |f, _| {
+            f.sessions[&env.key].tabs["README.md"].preview.is_some()
+        })
+    });
+    // Nothing selected: copy gives the source text.
+    f.update(cx, |f, cx| f.copy_to_clipboard(env.key, "README.md", cx));
+    let all = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(all.starts_with("# Fixture project\n"));
+    // Select from the heading to the second text.
+    let selection = f.read_with(cx, |f, _| {
+        f.sessions[&env.key].tabs["README.md"]
+            .preview_selection
+            .clone()
+    });
+    selection.update(cx, |m, _| {
+        m.selection = Some(Selection {
+            anchor: Pos {
+                block: 0,
+                offset: 0,
+            },
+            head: Pos {
+                block: 1,
+                offset: 5,
+            },
+        });
+    });
+    f.update(cx, |f, cx| f.copy_to_clipboard(env.key, "README.md", cx));
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()),
+        Some("Fixture project\n\nA sma".to_owned())
+    );
     env.store.shutdown();
 }

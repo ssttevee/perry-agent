@@ -24,7 +24,12 @@ pub struct SelectableText {
     inner: StyledText,
     /// The ranges of links and their targets. A click without a drag on a link opens it.
     links: Vec<(Range<usize>, String)>,
+    /// What a click on a link does. Without it, the host opens the link.
+    on_link: Option<LinkHandler>,
 }
+
+/// A click handler for the links of a text.
+pub type LinkHandler = std::rc::Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// The link target at a byte index of the text, if the index is inside a link.
 pub fn link_at(links: &[(Range<usize>, String)], index: usize) -> Option<&str> {
@@ -38,6 +43,12 @@ impl SelectableText {
     /// Make the ranges of links clickable.
     pub fn with_links(mut self, links: Vec<(Range<usize>, String)>) -> Self {
         self.links = links;
+        self
+    }
+
+    /// Call `handler` with the target of a clicked link, in place of the host open call.
+    pub fn with_link_handler(mut self, handler: LinkHandler) -> Self {
+        self.on_link = Some(handler);
         self
     }
 
@@ -63,6 +74,7 @@ impl SelectableText {
             text,
             inner,
             links: Vec::new(),
+            on_link: None,
         }
     }
 }
@@ -217,6 +229,7 @@ impl Element for SelectableText {
             }
         });
         let links = self.links.clone();
+        let on_link = self.on_link.clone();
         let text_len = self.text.len();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
@@ -231,7 +244,12 @@ impl Element for SelectableText {
                     && let Ok(i) = layout.index_for_position(event.position)
                     && let Some(url) = link_at(&links, i)
                 {
-                    crate::host::open_url(cx, url);
+                    match &on_link {
+                        Some(handler) => handler(url, window, cx),
+                        None => {
+                            crate::host::open_url(cx, url);
+                        }
+                    }
                 }
             }
         });
