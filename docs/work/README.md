@@ -123,7 +123,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-083](WI-083-title-bar-more-menu.md) | Title bar More menu and panel buttons | 22 | — | done |
 | [WI-084](WI-084-new-session-selectors.md) | New session view selectors as dialogs | 22 | — | done |
 | [WI-085](WI-085-phone-navigation.md) | Phone navigation and long press | 22 | — | done |
-| [WI-086](WI-086-sidebar-search-settled.md) | Sidebar: search obeys "Show settled" | 23 | — | todo |
+| [WI-086](WI-086-sidebar-search-settled.md) | Sidebar: search obeys "Show settled" | 23 | — | done |
 | [WI-087](WI-087-executor-protocol.md) | Protocol for executors and remote commands | 23 | — | todo |
 | [WI-088](WI-088-server-executors.md) | Server: executor registry, enrollment, connection and relay | 24 | 087 | todo |
 | [WI-089](WI-089-perry-executor.md) | perry-executor: enroll, connect, sync, exec, terminals | 24 | 087 | todo |
