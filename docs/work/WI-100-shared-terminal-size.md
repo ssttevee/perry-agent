@@ -57,8 +57,21 @@ The user's case: a home runner terminal made on a Pixel (47 columns, the prompt 
 4. Close the panel in the small tab, and check the same. Reload the small tab: the replay must show a correct screen.
 5. A viewer (read only) must not change the size.
 
+### Orchestrator check (2026-11-30)
+
+The orchestrator redeployed `perry-server`, rebuilt `perry-runner:dev` and the Linux executor, and recreated the Demo runner. The check used two Chrome windows on one session: A at 390x844 with touch, and B at 1280x800.
+
+- A made a terminal. `stty size` gave `41 47`. B showed the same grid at 47x41 at the top left, with a line at the grid edge.
+- B typed `ls` and `pwd`. Both windows showed the output correctly. There was no `lsot@`.
+- A hid the page (`visibilitychange`). B then got 67x43 (`stty size` gave `43 67`). A showed the page again, and the size went back to 41x47.
+- B reloaded. The replay showed the same screen as A at 47 columns.
+- Not checked: a `View` user.
+
+Problem seen: each resize makes bash redraw its prompt. The prompt (`root@954280c48bf8:/ws/worktrees/hello/s-4734dca3# `, 51 characters) is wider than 47 columns. After a reflow, readline moves up the wrong number of lines and erases one line of output above the prompt. Examples: the `pwd` output and one `stty size` output were lost, and some prompt lines show two times. A real terminal that reflows (Ghostty, iTerm2) does the same with bash. More resizes now occur, because the phone key bar and the size of the other window change the rows. The redraw at each subscribe (`SIGWINCH`) adds prompt lines too.
+
 ## Follow-ups
 
 - Report the page visibility on the desktop (window minimized or in the background) if that is wanted.
 - A replay cannot have the exact size at the time of each write (see above). A fix would need the runner to read the size in the reader thread before each read.
 - The legacy server fallback sends the resize at the end of the output that the server knows. When an old executor is far behind, this offset can be off by the output that is in transit.
+- (Orchestrator) Make bash prompt redraws safe after a resize: a short default prompt in the runner image (for example the last part of the path), and no `SIGWINCH` at subscribe when the size did not change.
