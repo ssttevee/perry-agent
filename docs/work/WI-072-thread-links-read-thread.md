@@ -66,7 +66,7 @@ Not changed: none open.
 ### How I checked it
 
 - `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` for the root workspace; the same in `ui/`; `node --test docker/runner/pi/perry/*.test.mjs`; the real pi check above.
-- A db test (`migration_0010_adds_the_fork_point_and_keeps_the_rows`) fails in about 3 of 8 runs. The same failure happens on `main` (3 of 8 runs, checked in a clean worktree of `main`). It is not from this item. A second run of the test passes.
+- Five db migration tests (0010, 0012 and others) failed in some runs, also on `main` (3 of 8 runs in a clean worktree of `main`). The cause: a pooled connection that was used before an `ALTER TABLE` keeps the old column list of a prepared `SELECT *` (`index out of bounds` in sqlx). A server start uses new connections, so production is not affected. I fixed the tests: after the staged `old.run`, they close the pool and open the database again (8 of 8 runs pass).
 
 ### What the orchestrator must check on the local stack (strata model)
 
@@ -95,6 +95,5 @@ Not changed: none open.
 - WI-075: the link chip in the prompt box, "Add thread link", and a view of `ClientStore::pending_links` (the store notifies with `Change::SessionView`). Show `Session.links` in the thread details. Remove a pending link with `remove_pending_link`.
 - WI-076: show the `perry-thread-links` message as a row with the links (`details.links`). The row title "Linked threads" is only a placeholder.
 - Allow links on a steer or follow-up (the extension can add the message at the next `before_agent_start`; the runner slot would need to survive until then).
-- Fix the flaky db test `migration_0010_adds_the_fork_point_and_keeps_the_rows` (it fails on `main` too). A cause is probably a prepared statement with old columns on a pooled connection.
 - `read_thread` reads the whole transcript of the target for each call (like `read_main_session`). A cache can help for long threads.
 - Delegates: the `delegate` tool has no read of a child result that is separate from its own wait. No change was needed.
