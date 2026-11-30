@@ -36,7 +36,7 @@ See `docs/design-v6.md` section 11.5. On the Pixel, a long press no longer turns
 - Review (codex): two findings, both fixed. (1) The synthetic move came before the touch event, so the touch modality hid the hover. (2) After a clear, the last input stayed a mouse move, which can change a layout that tests `last_input_was_touch()` (the right panel tab bar). Now the move comes after the touch event, and the clear restores the touch modality.
 - Not done: no GPUI test in `perry-ui`, because the mechanism is in the web backend. No browser check (the orchestrator does it). The momentum of a fling after a pan sets the GPUI mouse position inside GPUI, and the backend cannot see it. A row under the release point could show the hover during a fling. I did not find a fix without a GPUI change.
 - The web host (`ui/web`) has no change.
-- Checks: see the last commit; `scripts/check-all.sh` result is in the final report of the child.
+- Checks: fmt, clippy (root and `ui/`), the root tests and the wasm check pass. In the `ui/` tests, the known flaky tests failed under machine load (`a_one_mebibyte_single_line_draws_in_wrap_mode`, `manage_servers_keeps_the_workspace_and_instance_groups` three times in a full run, and the server test `the_real_executor_enrolls_connects_and_runs_a_command` once). Each passes alone, and the `perry-ui` suite passed in a later full run. `check-all.sh` stops at the first failure, so I ran the later steps by hand.
 
 ### What to check in Chrome (390 px, touch emulation)
 
