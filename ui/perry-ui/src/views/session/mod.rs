@@ -70,8 +70,6 @@ pub enum PaneEvent {
 
 impl EventEmitter<PaneEvent> for SessionPane {}
 
-/// The note after a restore that made the branch at the tip of the base branch.
-
 struct ActiveDialog {
     dialog: UiDialog,
     input: Option<Entity<TextInput>>,
