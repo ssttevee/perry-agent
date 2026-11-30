@@ -131,6 +131,8 @@ pub enum NavKey {
     Enter,
     /// Alt+Enter. The input always sends it.
     AltEnter,
+    /// Shift+Enter in a single-line input with `capture` set (the find bar steps back).
+    ShiftEnter,
 }
 
 /// The user pressed a key of [`NavKey`]. The input did nothing with the key.
@@ -468,6 +470,8 @@ impl TextInput {
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
         if self.multiline {
             self.replace_text_in_range(None, "\n", window, cx);
+        } else if self.capture && self.marked_range.is_none() {
+            cx.emit(Nav(NavKey::ShiftEnter));
         }
     }
 

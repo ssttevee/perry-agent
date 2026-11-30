@@ -23,6 +23,7 @@ use std::collections::HashSet;
 
 mod attachments;
 pub(crate) mod details;
+mod find;
 mod fork;
 mod parity;
 mod parity_view;
@@ -30,7 +31,10 @@ mod prompt_box;
 mod side_chat;
 mod transcript;
 
+pub use find::OpenFind;
 pub use prompt_box::{chip, menu_chip, prompt_card, send_button, stop_button};
+#[cfg(test)]
+pub(crate) use transcript::USER_ACTIONS_GAP;
 pub use transcript::column;
 
 /// The prompt field grows to this height, then it scrolls.
@@ -57,6 +61,9 @@ pub enum PaneEvent {
     OpenInMain(SessionKey),
     /// The "Open" button of a `delegate` row: show the delegate in a panel tab.
     OpenDelegate(SessionKey),
+    /// A link chip of a `perry-thread-links` row (WI-076): open that thread. A top-level thread
+    /// opens in the main view, a child in a panel tab.
+    OpenThread(SessionKey, perry_protocol::SessionTrigger),
     /// The `/side` action: start a side chat of this session.
     StartSideChat(SessionKey),
     /// "Fork from here" (`edit: false`) or "Edit and resend" (`edit: true`) on a user message.
@@ -122,6 +129,8 @@ pub struct SessionPane {
     prompts_inflight: Option<usize>,
     /// The sender name of the user rows, by row index. Only sure matches are here.
     row_senders: std::collections::HashMap<usize, String>,
+    /// The files of the user rows, by row index (from the prompts, WI-071). Only sure matches.
+    row_files: std::collections::HashMap<usize, Vec<perry_protocol::rest::AttachmentInfo>>,
     /// A read-only pane shows the live transcript only: no header, no prompt box and no dialog.
     /// The delegate tab uses it.
     read_only: bool,
@@ -130,6 +139,8 @@ pub struct SessionPane {
     in_panel: bool,
     /// The images of the prompt box and the large view (WI-062).
     attach: attachments::AttachUi,
+    /// The find bar (WI-076).
+    find: find::FindState,
     _subscriptions: Vec<Subscription>,
     /// Stops the live updates of the session when the last view of it goes away. It is the
     /// last field, so the store closes the session after the pane has dropped the rest.
@@ -228,6 +239,8 @@ impl SessionPane {
             ),
         ];
         subs.push(cx.observe(&selection, |_, _, cx| cx.notify()));
+        let find = find::FindState::new(cx);
+        subs.extend(find::subscribe(&find.input, window, cx));
         let mut pane = Self {
             key,
             model: model.clone(),
@@ -258,9 +271,11 @@ impl SessionPane {
             prompts_request: 0,
             prompts_inflight: None,
             row_senders: Default::default(),
+            row_files: Default::default(),
             read_only,
             in_panel,
             attach: Default::default(),
+            find,
             _subscriptions: subs,
             _hold: model.read(cx).hold_session(key),
         };
@@ -447,6 +462,7 @@ impl SessionPane {
             });
         }
         self.transcript = new;
+        self.refresh_find(false, cx);
         self.sync_senders(cx);
         self.sync_entry_ids(cx);
         self.sync_ticker(cx);
@@ -481,6 +497,15 @@ impl SessionPane {
                 Some((*row, name))
             })
             .collect();
+        self.row_files = users
+            .iter()
+            .zip(crate::model::senders::match_senders(&texts, &self.prompts))
+            .filter_map(|(row, m)| {
+                let files = &self.prompts.get(m?)?.attachments;
+                (!files.is_empty()).then(|| (*row, files.clone()))
+            })
+            .collect();
+        self.refresh_find(false, cx);
         let count = users.len();
         if self.prompts_asked_for == Some(count)
             || self.prompts_inflight == Some(count)
@@ -947,7 +972,12 @@ impl Render for SessionPane {
             .min_w_0()
             .h_full()
             .flex()
-            .flex_col();
+            .flex_col()
+            // The find key works in the whole pane, also with the focus in the prompt box.
+            .key_context("SessionRoot")
+            .on_action(
+                cx.listener(|this, _: &find::OpenFind, window, cx| this.open_find(window, cx)),
+            );
         // A drop of files on the pane attaches images. The web has no paths: gpui_web gives a
         // drop as a paste instead.
         #[cfg(not(target_family = "wasm"))]
@@ -980,6 +1010,7 @@ impl Render for SessionPane {
                     .child(n),
             )
         })
+        .children(self.render_find_bar(cx))
         .child(
             // The transcript takes the focus on a mouse down, so the copy key reaches
             // this action. The prompt input is outside this element and keeps its own

@@ -5,6 +5,7 @@
 use super::{PaneEvent, SessionPane};
 use crate::model::transcript::Row;
 use crate::theme::theme;
+use crate::widgets::icon;
 use gpui::{AnyElement, App, Context, IntoElement, SharedString, div, prelude::*, px};
 
 /// The label of the plain fork.
@@ -38,7 +39,11 @@ impl SessionPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = theme(cx).clone();
-        let button = |id: &'static str, label: &'static str, edit: bool, cx: &mut Context<Self>| {
+        let button = |id: &'static str,
+                      label: &'static str,
+                      glyph: &'static str,
+                      edit: bool,
+                      cx: &mut Context<Self>| {
             let entry = entry_id.to_owned();
             let selector: SharedString = format!("{id}-{ix}").into();
             div()
@@ -51,9 +56,11 @@ impl SessionPane {
                 .h(px(22.))
                 .flex()
                 .items_center()
+                .gap_1()
                 .rounded_md()
                 .cursor_pointer()
                 .hover(|d| d.bg(t.hover).text_color(t.text))
+                .child(icon(glyph, t.muted).size(px(13.)))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.request_fork(entry.clone(), edit, cx);
@@ -64,8 +71,8 @@ impl SessionPane {
             .flex_row()
             .items_center()
             .gap_1()
-            .child(button("fork-here", FORK_LABEL, false, cx))
-            .child(button("fork-edit", EDIT_LABEL, true, cx))
+            .child(button("fork-here", FORK_LABEL, "git-fork", false, cx))
+            .child(button("fork-edit", EDIT_LABEL, "pencil", true, cx))
             .into_any_element()
     }
 
