@@ -67,6 +67,9 @@ pub(crate) struct Terminals {
     visible: Option<TerminalKey>,
     /// A create call runs.
     creating: bool,
+    /// The user turned the extra key bar on (the toggle of the terminal tab). The bar also
+    /// shows on a narrow window while a terminal has the focus (WI-069).
+    key_bar: bool,
 }
 
 impl std::fmt::Debug for Terminals {
@@ -139,7 +142,12 @@ pub(super) fn render(_id: &str, cx: &mut Context<PerryApp>) -> AnyElement {
 }
 
 /// The content of an active terminal tab.
-pub(super) fn render_tab_view(app: &PerryApp, id: &str, cx: &mut Context<PerryApp>) -> AnyElement {
+pub(super) fn render_tab_view(
+    app: &PerryApp,
+    id: &str,
+    window_width: f32,
+    cx: &mut Context<PerryApp>,
+) -> AnyElement {
     let t = theme(cx).clone();
     let terminals = &app.panel_ui.terminals;
     let Some(entry) = terminals.find(id).and_then(|k| terminals.entries.get(&k)) else {
@@ -149,8 +157,42 @@ pub(super) fn render_tab_view(app: &PerryApp, id: &str, cx: &mut Context<PerryAp
     // render. The call does nothing when the palette is the same.
     let palette = t.terminal_palette();
     entry.view.update(cx, |v, cx| v.set_palette(palette, cx));
+    // The key bar shows while the terminal has the focus on a narrow window or a touch device (a phone), or
+    // always when the user turned it on. The toggle is only for a wide window.
+    let narrow = crate::views::shell::is_narrow(window_width);
+    let touch = narrow || crate::host::touch_device(cx);
+    let forced = terminals.key_bar;
+    entry
+        .view
+        .update(cx, |v, cx| v.set_key_bar(touch, forced, cx));
+    let toggle = (!touch).then(|| {
+        div()
+            .id("terminal-key-bar-toggle")
+            .absolute()
+            .top_1()
+            .right_3()
+            .px_2()
+            .py_0p5()
+            .rounded_md()
+            .text_size(px(11.))
+            .text_color(if forced { t.on_primary } else { t.muted })
+            .when(forced, |d| d.bg(t.primary))
+            .when(!forced, |d| d.bg(t.card).hover(move |d| d.bg(t.hover)))
+            .cursor_pointer()
+            .tooltip(crate::widgets::tooltip::tip(if forced {
+                "Hide the extra keys"
+            } else {
+                "Show the extra keys"
+            }))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.panel_ui.terminals.key_bar = !this.panel_ui.terminals.key_bar;
+                cx.notify();
+            }))
+            .child("Keys")
+    });
     div()
         .id("terminal-tab")
+        .relative()
         .size_full()
         .flex()
         .flex_col()
@@ -164,6 +206,7 @@ pub(super) fn render_tab_view(app: &PerryApp, id: &str, cx: &mut Context<PerryAp
                 .py_1()
                 .child(entry.view.clone()),
         )
+        .children(toggle)
         .when_some(entry.ended.clone(), |d, text| {
             d.child(
                 div()

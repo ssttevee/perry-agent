@@ -27,3 +27,13 @@ Keep the changes small, so that they can go upstream.
    - `Cargo.toml`: the `web-sys` feature `FileList` is new.
    - Reason: Perry adds images to the prompt by drop (WI-062). GPUI has no web type for a dropped
      `File`, and `ExternalPaths` needs file system paths.
+5. `src/events.rs`, software keyboard delete and refocus (WI-069). Two changes, both new
+   helper functions, with small edits at the call sites:
+   - Backspace and Delete. When the hidden mirror has no text, the browser has nothing to delete and
+     sends no `input` event, so an app with no text (a terminal) lost the key. `register_key_down`
+     no longer returns early for `backspace` and `delete` in this case, and `register_before_input`
+     maps `deleteContentBackward`, `deleteWordBackward` and the forward types to a synthetic
+     keystroke (`deletion_keystroke`: backspace, Ctrl-W, delete).
+   - Reopen. `show_virtual_keyboard` also refocuses the mirror (`keyboard_may_be_closed`) when the
+     mirror has no text and the page gives no proof that the keyboard is open
+     (`keyboard_height >= 1`). A closed keyboard keeps the focus on the mirror, so a tap did nothing.

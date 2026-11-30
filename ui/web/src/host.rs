@@ -71,6 +71,23 @@ impl perry_ui::Host for WebHost {
         js_sys_now() as i64
     }
 
+    fn touch_device(&self) -> bool {
+        use wasm_bindgen::JsCast as _;
+        // `window.matchMedia("(pointer: coarse)").matches`, with no extra web-sys feature.
+        let Some(window) = web_sys::window() else {
+            return false;
+        };
+        let call = || -> Result<bool, wasm_bindgen::JsValue> {
+            let f: js_sys::Function =
+                js_sys::Reflect::get(&window, &"matchMedia".into())?.dyn_into()?;
+            let list = f.call1(&window, &"(pointer: coarse)".into())?;
+            Ok(js_sys::Reflect::get(&list, &"matches".into())?
+                .as_bool()
+                .unwrap_or(false))
+        };
+        call().unwrap_or(false)
+    }
+
     fn utc_offset_minutes(&self, at_ms: f64) -> i32 {
         // `getTimezoneOffset` is UTC minus local time, so the sign is the other way.
         -(js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(at_ms)).get_timezone_offset() as i32)

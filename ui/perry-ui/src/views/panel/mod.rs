@@ -639,7 +639,7 @@ impl PerryApp {
                 .id("panel-content")
                 .flex_1()
                 .min_h_0()
-                .child(terminal::render_tab_view(self, id, cx)),
+                .child(terminal::render_tab_view(self, id, window_width, cx)),
             Some(tab) => div()
                 .id("panel-content")
                 .flex_1()
