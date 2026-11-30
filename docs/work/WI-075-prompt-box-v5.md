@@ -75,4 +75,14 @@ Fixed:
 4. New session draft: the project popover has "Manage projects…" (opens the settings). Type in the base branch box: the branch list shows above the box, a click fills it.
 5. Sign in as a viewer: the prompt box is a short read-only note.
 
+### Orchestrator check (2026-11-30)
+
+Chrome, local stack (LAN URL), 1280x800, `main` with protocol 5, model `strata`/`iq3_s`:
+
+- The model popover and the link popover float above the prompt box; the transcript does not move. The link search ("hamlet") lists other threads only. Pass.
+- A pick adds a link chip. A synthetic drop of `magic-notes.txt` adds a file chip with the real name. The send uploaded the file; the user message shows "magic-notes.txt 26 B", the transcript shows a "Linked threads" row, and pi answered "7731" from the file. Pass.
+- New session draft, Worktree: typing "ma" in the base branch box lists "main" above the card. The project popover floats and has "Manage projects…". The draft has the attach and link buttons. Pass.
+- Problem: the drop also typed "magic-notes.txt" into the prompt text. Added to the follow-ups.
+
 ## Follow-ups
+- A file drop also types the file name into the prompt text (seen with a synthetic drop event in Chrome; check with a real drop). Found in the orchestrator check.
