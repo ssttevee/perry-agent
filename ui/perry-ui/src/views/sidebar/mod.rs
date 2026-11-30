@@ -97,6 +97,8 @@ pub(crate) struct SidebarState {
     tree_open: HashSet<SessionKey>,
     /// The project nodes that are closed in the tree (the filter ID of the node).
     tree_closed: HashSet<ProjectId>,
+    /// "Expand all" is on: every thread with children is open, also the ones that load later.
+    tree_expand_all: bool,
     /// The threads whose children the sidebar asked for (the search needs them in the tree).
     children_requested: HashSet<SessionKey>,
     /// Archive or Delete that waits for the confirm.
@@ -174,6 +176,7 @@ impl SidebarState {
             tree_view: settings.get::<TreeViewSetting>(),
             tree_open: HashSet::new(),
             tree_closed: HashSet::new(),
+            tree_expand_all: false,
             pending_action: None,
             children_requested: HashSet::new(),
             select: select::SelectState::default(),

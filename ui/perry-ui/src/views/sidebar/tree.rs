@@ -60,6 +60,11 @@ impl PerryApp {
             .collect()
     }
 
+    /// A thread is open: a search opens all, so does "Expand all".
+    pub(super) fn thread_open(&self, key: SessionKey, searching: bool) -> bool {
+        searching || self.sidebar.tree_expand_all || self.sidebar.tree_open.contains(&key)
+    }
+
     /// Every project of the tree is open and every thread with children is open.
     pub(crate) fn tree_all_expanded(&self, cx: &gpui::App) -> bool {
         let tree = self.current_tree(cx);
@@ -69,7 +74,7 @@ impl PerryApp {
                     && crate::model::tree::flatten(&p.threads)
                         .iter()
                         .filter(|t| t.expandable())
-                        .all(|t| self.sidebar.tree_open.contains(&t.key))
+                        .all(|t| self.thread_open(t.key, false))
             })
     }
 
@@ -79,15 +84,11 @@ impl PerryApp {
         let tree = self.current_tree(cx);
         if expand {
             self.sidebar.tree_closed.clear();
-            for project in &tree {
-                for t in crate::model::tree::flatten(&project.threads) {
-                    if t.expandable() {
-                        self.sidebar.tree_open.insert(t.key);
-                    }
-                }
-            }
+            self.sidebar.tree_expand_all = true;
+            self.sidebar.tree_open.clear();
             self.load_missing_children(cx);
         } else {
+            self.sidebar.tree_expand_all = false;
             self.sidebar.tree_open.clear();
             for project in &tree {
                 self.sidebar.tree_closed.insert(project.filter_id());
@@ -213,7 +214,7 @@ impl PerryApp {
     ) -> AnyElement {
         let t = theme(cx).clone();
         let key = thread.key;
-        let open = (searching || self.sidebar.tree_open.contains(&key)) && thread.expandable();
+        let open = self.thread_open(key, searching) && thread.expandable();
         let selected = self.selected == Some(key);
         let group: SharedString = format!("tree-{}", key.id).into();
         let touch = crate::host::touch_device(cx);
@@ -366,6 +367,20 @@ impl PerryApp {
 
     /// Expand or collapse a thread. An expand loads the children that the client does not have.
     pub(super) fn toggle_tree_thread(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        if self.sidebar.tree_expand_all {
+            // Keep the other threads open and close this one.
+            self.sidebar.tree_expand_all = false;
+            let tree = self.current_tree(cx);
+            for project in &tree {
+                for t in crate::model::tree::flatten(&project.threads) {
+                    if t.expandable() && t.key != key {
+                        self.sidebar.tree_open.insert(t.key);
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
         if self.sidebar.tree_open.remove(&key) {
             cx.notify();
             return;

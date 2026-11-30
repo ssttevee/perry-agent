@@ -54,11 +54,19 @@ pub(crate) struct SelectState {
     pub(super) anchor: Option<SessionKey>,
     /// Archive or Delete that waits for the confirm, with the rows that it applies to.
     pub(super) pending: Option<(BulkAction, Vec<SessionKey>)>,
+    /// A bulk action runs. The bar and the rows wait for it.
+    pub(super) busy: bool,
+    /// Counts the clears. A running action clears only the state that it started with.
+    generation: u64,
 }
 
 impl SelectState {
     pub(super) fn clear(&mut self) {
-        *self = Self::default();
+        let generation = self.generation + 1;
+        *self = Self {
+            generation,
+            ..Self::default()
+        };
     }
 }
 
@@ -99,6 +107,10 @@ impl PerryApp {
     pub(crate) fn end_select(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.sidebar.select.active {
             return false;
+        }
+        if self.sidebar.select.busy {
+            // The action runs. Escape does nothing, but the key is used.
+            return true;
         }
         self.sidebar.select.clear();
         cx.notify();
@@ -176,7 +188,7 @@ impl PerryApp {
 
     fn collect_tree_keys(&self, thread: &TreeThread, searching: bool, out: &mut Vec<SessionKey>) {
         out.push(thread.key);
-        if (searching || self.sidebar.tree_open.contains(&thread.key)) && thread.expandable() {
+        if self.thread_open(thread.key, searching) && thread.expandable() {
             for child in &thread.children {
                 self.collect_tree_keys(child, searching, out);
             }
@@ -194,6 +206,9 @@ impl PerryApp {
     ) {
         if !self.sidebar.select.active {
             self.open_session(key, window, cx);
+            return;
+        }
+        if self.sidebar.select.busy {
             return;
         }
         let order = self.visible_keys(cx);
@@ -241,7 +256,7 @@ impl PerryApp {
         }
         let t = theme(cx).clone();
         let count = self.sidebar.select.selected.len();
-        let none = count == 0;
+        let none = count == 0 || self.sidebar.select.busy;
         let button =
             |action: BulkAction, cx: &mut Context<Self>| {
                 let id: SharedString = format!("bulk-{}", action.what()).into();
@@ -323,7 +338,26 @@ impl PerryApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let keys = self.selected_in_order(cx);
+        if self.sidebar.select.busy {
+            return;
+        }
+        let mut keys = self.selected_in_order(cx);
+        if matches!(action, BulkAction::Archive | BulkAction::Delete) {
+            // An action on a parent covers its children: do not send them again.
+            let snap = &self.model.read(cx).snapshot;
+            let all = keys.clone();
+            keys.retain(|k| {
+                let mut parent = snap.any_session(*k).and_then(|s| s.parent_session_id);
+                while let Some(id) = parent {
+                    let pk = SessionKey::new(k.server, id);
+                    if all.contains(&pk) {
+                        return false;
+                    }
+                    parent = snap.any_session(pk).and_then(|s| s.parent_session_id);
+                }
+                true
+            });
+        }
         if keys.is_empty() {
             return;
         }
@@ -377,6 +411,9 @@ impl PerryApp {
         cx: &mut Context<Self>,
     ) {
         let store = self.store(cx);
+        self.sidebar.select.busy = true;
+        let generation = self.sidebar.select.generation;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let mut failed = 0usize;
             let mut last_error = String::new();
@@ -417,7 +454,9 @@ impl PerryApp {
                         cx,
                     );
                 }
-                this.sidebar.select.clear();
+                if this.sidebar.select.generation == generation {
+                    this.sidebar.select.clear();
+                }
                 this.model.update(cx, |m, cx| m.refresh(cx));
                 cx.notify();
             });
