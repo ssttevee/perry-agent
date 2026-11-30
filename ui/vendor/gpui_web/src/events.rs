@@ -1612,12 +1612,20 @@ pub(crate) fn deletion_keystroke(input_type: &str) -> Option<(&'static str, Modi
         ..Modifiers::default()
     };
     match input_type {
-        "deleteContentBackward" | "deleteSoftLineBackward" | "deleteHardLineBackward" => {
-            Some(("backspace", Modifiers::default()))
-        }
+        "deleteContentBackward" => Some(("backspace", Modifiers::default())),
+        // The same byte as readline "unix-line-discard" (Ctrl-U).
+        "deleteSoftLineBackward" | "deleteHardLineBackward" => Some(("u", control)),
         // The same byte as readline "unix-word-rubout" (Ctrl-W).
         "deleteWordBackward" => Some(("w", control)),
-        "deleteContentForward" | "deleteWordForward" => Some(("delete", Modifiers::default())),
+        "deleteContentForward" => Some(("delete", Modifiers::default())),
+        // Alt-D is "kill-word" in readline.
+        "deleteWordForward" => Some((
+            "d",
+            Modifiers {
+                alt: true,
+                ..Modifiers::default()
+            },
+        )),
         _ => None,
     }
 }
@@ -1633,6 +1641,9 @@ mod perry_tests {
         assert_eq!(key, "w");
         assert!(mods.control);
         assert_eq!(deletion_keystroke("deleteContentForward").unwrap().0, "delete");
+        assert_eq!(deletion_keystroke("deleteSoftLineBackward").unwrap().0, "u");
+        let (key, mods) = deletion_keystroke("deleteWordForward").unwrap();
+        assert!((key, mods.alt) == ("d", true));
         assert!(deletion_keystroke("insertText").is_none());
     }
 }

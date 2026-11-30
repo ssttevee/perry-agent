@@ -157,14 +157,15 @@ pub(super) fn render_tab_view(
     // render. The call does nothing when the palette is the same.
     let palette = t.terminal_palette();
     entry.view.update(cx, |v, cx| v.set_palette(palette, cx));
-    // The key bar shows while the terminal has the focus on a narrow window (a phone), or
+    // The key bar shows while the terminal has the focus on a narrow window or a touch device (a phone), or
     // always when the user turned it on. The toggle is only for a wide window.
     let narrow = crate::views::shell::is_narrow(window_width);
+    let touch = narrow || crate::host::touch_device(cx);
     let forced = terminals.key_bar;
     entry
         .view
-        .update(cx, |v, cx| v.set_key_bar(narrow, forced, cx));
-    let toggle = (!narrow).then(|| {
+        .update(cx, |v, cx| v.set_key_bar(touch, forced, cx));
+    let toggle = (!touch).then(|| {
         div()
             .id("terminal-key-bar-toggle")
             .absolute()

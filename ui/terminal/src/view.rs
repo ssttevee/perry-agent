@@ -670,15 +670,15 @@ impl EntityInputHandler for TerminalView {
         let bytes = self.text.commit(text);
         // A sticky modifier of the key bar applies to one typed character (a software
         // keyboard sends it as text). Other text goes as it is, and keeps the modifier.
-        if !was_composing
-            && self.bar.any()
-            && let Some(input) = keybar::text_key_input(text, self.bar.mods())
-        {
+        if self.bar.any() {
+            // The modifier is for the next input. A character with a key uses it. Other text
+            // (a composition, several characters) cannot use it, so it clears the modifier.
             let mods = self.bar.take();
-            let _ = mods;
-            self.encode_and_send(&input, cx);
             cx.notify();
-            return;
+            if !was_composing && let Some(input) = keybar::text_key_input(text, mods) {
+                self.encode_and_send(&input, cx);
+                return;
+            }
         }
         self.send(bytes, cx);
         if was_composing {

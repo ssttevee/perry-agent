@@ -492,6 +492,15 @@ async fn a_bar_key_sends_its_bytes_and_keeps_the_focus(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("c");
     tap(cx, BarKey::Esc);
     assert_eq!(sent.borrow().as_slice(), b"\t\x1b[A\x03\x1b");
+    // A modifier that text with no key cannot use is cleared, so it does not leak.
+    sent.borrow_mut().clear();
+    tap(cx, BarKey::Ctrl);
+    v.update_in(cx, |v, window, cx| {
+        use gpui::EntityInputHandler;
+        v.replace_text_in_range(None, "日本", window, cx)
+    });
+    cx.simulate_keystrokes("c");
+    assert_eq!(sent.borrow().as_slice(), "日本c".as_bytes());
     let focused = v.update_in(cx, |v, window, cx| v.focus_handle(cx).is_focused(window));
     assert!(focused, "a tap on the bar keeps the focus");
     assert!(v.read_with(cx, |v, _| v.key_bar_forced()));
