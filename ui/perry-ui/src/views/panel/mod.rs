@@ -23,6 +23,7 @@ mod children;
 mod delegate;
 mod file;
 mod files;
+mod tab_menu;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -311,7 +312,12 @@ impl PerryApp {
         true
     }
 
-    fn render_tab_bar(&self, key: SessionKey, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tab_bar(
+        &self,
+        key: SessionKey,
+        touchish: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx).clone();
         let tabs = self.panel().session(key).cloned().unwrap_or_default();
         let mut row = div()
@@ -335,75 +341,85 @@ impl PerryApp {
             };
             let group: SharedString = format!("panel-tab-{i}").into();
             let (open_tab, close_tab) = (tab.clone(), tab.clone());
-            row = row.child(
-                div()
-                    .debug_selector(move || format!("panel-tab-{i}"))
-                    .id(("panel-tab", i))
-                    .group(group.clone())
-                    .flex_none()
-                    .max_w(px(TAB_MAX_WIDTH))
-                    .h(px(TAB_HEIGHT))
-                    .px_1p5()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(if active { t.text } else { t.secondary })
-                    .when(active, |d| d.bg(t.active))
-                    .hover(|d| d.bg(t.hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(key) = this.panel_session(cx) {
-                            this.panel_mut().activate(key, &open_tab);
-                        }
-                        this.panel_ui.menu_open = false;
-                        cx.notify();
-                    }))
-                    .child(
-                        // The kind icon and the close "x" share one 16 px slot. The "x" lies
-                        // over the icon and shows on hover. A hover must not change `display`
-                        // (see the note in `sidebar/mailbox.rs`), so both stay in the layout.
-                        div()
-                            .id(("panel-tab-slot", i))
-                            .relative()
-                            .size(px(16.))
-                            .flex_none()
-                            .child(
-                                div()
-                                    .group_hover(group.clone(), |s| s.invisible())
-                                    .child(icon(kind_icon, t.secondary)),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(move || format!("panel-tab-close-{i}"))
-                                    .id(("panel-tab-close", i))
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .size(px(16.))
-                                    .invisible()
-                                    .group_hover(group, |s| s.visible())
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .hover(|d| d.bg(t.border))
-                                    .child(icon("x", t.secondary))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.close_tab_request(close_tab.clone(), cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(self.tab_label(tab, cx)),
-                    ),
-            );
+            // A phone has no hover: the active tab always shows its close button.
+            let show_close = touchish && active;
+            let menu_tab = tab.clone();
+            let app = cx.entity();
+            let tab_div = div()
+                .debug_selector(move || format!("panel-tab-{i}"))
+                .id(("panel-tab", i))
+                .group(group.clone())
+                .flex_none()
+                .max_w(px(TAB_MAX_WIDTH))
+                .h(px(TAB_HEIGHT))
+                .px_1p5()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .rounded_md()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(if active { t.text } else { t.secondary })
+                .when(active, |d| d.bg(t.active))
+                .hover(|d| d.bg(t.hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(key) = this.panel_session(cx) {
+                        this.panel_mut().activate(key, &open_tab);
+                    }
+                    this.panel_ui.menu_open = false;
+                    cx.notify();
+                }))
+                .child(
+                    // The kind icon and the close "x" share one 16 px slot. The "x" lies
+                    // over the icon and shows on hover. A hover must not change `display`
+                    // (see the note in `sidebar/mailbox.rs`), so both stay in the layout.
+                    div()
+                        .id(("panel-tab-slot", i))
+                        .relative()
+                        .size(px(16.))
+                        .flex_none()
+                        .child(
+                            div()
+                                .group_hover(group.clone(), |s| s.invisible())
+                                .when(show_close, |d| d.invisible())
+                                .child(icon(kind_icon, t.secondary)),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(move || format!("panel-tab-close-{i}"))
+                                .id(("panel-tab-close", i))
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size(px(16.))
+                                .when(!show_close, |d| d.invisible())
+                                .group_hover(group, |s| s.visible())
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(t.border))
+                                .child(icon("x", t.secondary))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.close_tab_request(close_tab.clone(), cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(self.tab_label(tab, cx)),
+                );
+            row = row.child(crate::widgets::context_menu::open_on(
+                tab_div,
+                move |position, _, cx| {
+                    let menu_tab = menu_tab.clone();
+                    app.update(cx, |this, cx| this.open_tab_menu(menu_tab, position, cx));
+                },
+            ));
         }
         let icon_button = |id: &'static str, name: &'static str| {
             div()
@@ -639,7 +655,7 @@ impl PerryApp {
                 .id("panel-content")
                 .flex_1()
                 .min_h_0()
-                .child(terminal::render_tab_view(self, id, cx)),
+                .child(terminal::render_tab_view(self, id, window_width, cx)),
             Some(tab) => div()
                 .id("panel-content")
                 .flex_1()
@@ -672,7 +688,12 @@ impl PerryApp {
                 .border_color(t.border)
                 .when(layout == PanelLayout::Overlay, |d| d.shadow_lg())
                 .occlude()
-                .child(self.render_tab_bar(key, cx))
+                .child(self.render_tab_bar(
+                    key,
+                    window.last_input_was_touch()
+                        || window_width < crate::views::shell::NARROW_WIDTH,
+                    cx,
+                ))
                 .child(content)
                 .when(layout != PanelLayout::FullScreen, |d| {
                     d.child(

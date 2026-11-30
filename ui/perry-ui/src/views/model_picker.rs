@@ -72,7 +72,7 @@ impl ModelPicker {
         allow_default_thinking: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = cx.new(|cx| TextInput::single_line("Filter models", cx));
+        let filter = cx.new(|cx| TextInput::single_line("Filter models", cx).clearable());
         let subs = vec![cx.subscribe(&filter, |_, _, _: &Changed, cx| cx.notify())];
         let mut this = Self {
             store,

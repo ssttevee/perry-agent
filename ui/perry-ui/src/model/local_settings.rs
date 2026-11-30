@@ -45,6 +45,12 @@ pub struct LocalSettings {
     backend: Rc<dyn LocalSettingsBackend>,
 }
 
+impl std::fmt::Debug for LocalSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LocalSettings")
+    }
+}
+
 impl LocalSettings {
     pub fn new(backend: Rc<dyn LocalSettingsBackend>) -> Self {
         Self { backend }

@@ -161,7 +161,7 @@ impl FilesPanel {
     pub(super) fn session(&mut self, key: SessionKey, cx: &mut Context<Self>) -> &mut SessionFiles {
         if !self.sessions.contains_key(&key) {
             let chat = self.is_chat(key, cx);
-            let filter = cx.new(|cx| TextInput::single_line("Filter files", cx));
+            let filter = cx.new(|cx| TextInput::single_line("Filter files", cx).clearable());
             let subscription = cx.subscribe(&filter, move |this, input, _: &Changed, cx| {
                 let text = input.read(cx).text().to_owned();
                 if let Some(s) = this.sessions.get_mut(&key) {

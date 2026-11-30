@@ -156,6 +156,8 @@ pub(crate) fn run(mode: Mode, platform: Rc<gpui_web::WebPlatform>) {
                     let mut t = TerminalView::new(COLS as u16, ROWS as u16, cx)
                         .expect("terminal");
                     t.set_font(DEFAULT_FONT, px(FONT_SIZE), cx);
+                    // The key bar of a phone (WI-069): it shows while the view has the focus.
+                    t.set_key_bar(true, false, cx);
                     t
                 });
                 window.focus(&gpui::Focusable::focus_handle(&terminal, cx), cx);

@@ -187,6 +187,8 @@ mod images_tests;
 #[cfg(test)]
 mod parity_tests;
 #[cfg(test)]
+mod phone_tests;
+#[cfg(test)]
 mod side_chat_tests;
 #[cfg(test)]
 mod side_chat_v2_tests;

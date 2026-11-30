@@ -4,7 +4,8 @@
 use super::pi_settings::PiSettingsView;
 use super::tests::{Env, draw, open, runtime, show, start, wait_for, ws_target};
 use super::{Section, SettingsPane, SettingsTarget};
-use crate::model::schema_form::Source;
+use crate::model::schema_form::{Edit, Seg, Source};
+use crate::widgets::schema_form::SchemaForm;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
@@ -23,6 +24,27 @@ fn pi_page(
         page.read_with(cx, |p, _| p.test_ready())
     });
     (pane, page)
+}
+
+/// Type a key in the new key input of a map and press "+".
+fn add_entry(form: &Entity<SchemaForm>, key: &str, name: &str, cx: &mut VisualTestContext) {
+    form.update_in(cx, |f, window, cx| {
+        f.test_type_new_key(key, &[], name, window, cx)
+    });
+    cx.run_until_parked();
+    form.update_in(cx, |f, window, cx| f.test_add_entry(key, &[], window, cx));
+    cx.run_until_parked();
+}
+
+/// Click the element with a debug selector.
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    draw(cx);
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("no element {selector}"));
+    cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
 }
 
 fn file(env: &Env, scope: &str) -> Value {
@@ -239,6 +261,7 @@ async fn a_bad_number_shows_a_message_and_blocks_the_save(cx: &mut TestAppContex
     }));
     // A JSON field checks its text too.
     form.update_in(cx, |f, window, cx| {
+        f.test_toggle_json("packages", &[], window, cx);
         f.test_type("packages", "[1,", window, cx)
     });
     assert!(form.read_with(cx, |f, _| f.test_error("packages").is_some()));
@@ -279,19 +302,245 @@ async fn keys_that_the_schema_does_not_know_show_as_json_and_stay(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn a_string_list_edits_one_item_on_each_line(cx: &mut TestAppContext) {
+async fn a_list_has_one_input_for_each_item_and_a_plus_and_an_x(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let (_pane, page) = pi_page(&env, cx);
+    let form = page.read_with(cx, |p, _| p.test_form());
+    form.update_in(cx, |f, window, cx| f.test_search("extensions", window, cx));
+    draw(cx);
+    // No item yet: only the "+" shows. A click on it adds an input.
+    assert!(form.read_with(cx, |f, _| f.test_slot_keys("extensions").is_empty()));
+    click(cx, "extensions:add");
+    click(cx, "extensions:add");
+    assert_eq!(
+        form.read_with(cx, |f, _| f.test_slot_keys("extensions")),
+        ["extensions#/0", "extensions#/1"]
+    );
+    form.update_in(cx, |f, window, cx| {
+        f.test_type("extensions#/0", "./a.ts", window, cx);
+        f.test_type("extensions#/1", "./b.ts", window, cx);
+    });
+    draw(cx);
+    // Add a third item and remove the first one with its "x".
+    click(cx, "extensions:add");
+    form.update_in(cx, |f, window, cx| {
+        f.test_type("extensions#/2", "./c.ts", window, cx)
+    });
+    draw(cx);
+    click(cx, "extensions#/0:remove");
+    assert_eq!(
+        form.read_with(cx, |f, _| f.test_slot_keys("extensions")),
+        ["extensions#/0", "extensions#/1"]
+    );
+    // The inputs show the items that are left.
+    assert_eq!(
+        form.read_with(cx, |f, cx| f.test_input_text("extensions#/0", cx)),
+        "./b.ts"
+    );
+    assert_eq!(
+        form.read_with(cx, |f, cx| f.test_input_text("extensions#/1", cx)),
+        "./c.ts"
+    );
+    save(&page, cx);
+    assert_eq!(
+        file(&env, "workspace"),
+        json!({"theme": "dark", "extensions": ["./b.ts", "./c.ts"]})
+    );
+    // The last items go: the list stays as an empty list in this layer.
+    form.update_in(cx, |f, window, cx| {
+        f.test_edit("extensions", &[Seg::Idx(0)], Edit::Remove, window, cx);
+        f.test_edit("extensions", &[Seg::Idx(0)], Edit::Remove, window, cx);
+    });
+    save(&page, cx);
+    assert_eq!(
+        file(&env, "workspace"),
+        json!({"theme": "dark", "extensions": []})
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_list_of_objects_adds_edits_and_moves_items(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let (_pane, page) = pi_page(&env, cx);
+    let form = page.read_with(cx, |p, _| p.test_form());
+    form.update_in(cx, |f, window, cx| f.test_search("packages", window, cx));
+    draw(cx);
+    click(cx, "packages:add");
+    form.update_in(cx, |f, window, cx| {
+        f.test_type("packages#/0", "npm:a", window, cx)
+    });
+    // The second item is an object (the other choice of the type select).
+    form.update_in(cx, |f, window, cx| {
+        f.test_edit("packages", &[], Edit::Push(json!({})), window, cx)
+    });
+    form.update_in(cx, |f, window, cx| {
+        f.test_type("packages#/1/source", "git:x", window, cx)
+    });
+    form.update_in(cx, |f, window, cx| {
+        f.test_edit(
+            "packages",
+            &[Seg::Idx(1), Seg::key("extensions")],
+            Edit::Push(json!("")),
+            window,
+            cx,
+        )
+    });
+    form.update_in(cx, |f, window, cx| {
+        f.test_type("packages#/1/extensions/0", "./e.ts", window, cx)
+    });
+    form.update_in(cx, |f, window, cx| {
+        f.test_edit("packages", &[Seg::Idx(1)], Edit::Shift(-1), window, cx)
+    });
+    draw(cx);
+    // The inputs follow the items: the object is the first item now.
+    assert_eq!(
+        form.read_with(cx, |f, cx| f.test_input_text("packages#/0/source", cx)),
+        "git:x"
+    );
+    assert_eq!(
+        form.read_with(cx, |f, cx| f.test_input_text("packages#/1", cx)),
+        "npm:a"
+    );
+    save(&page, cx);
+    assert_eq!(
+        file(&env, "workspace"),
+        json!({"theme": "dark",
+               "packages": [{"source": "git:x", "extensions": ["./e.ts"]}, "npm:a"]})
+    );
+    // An empty text removes the key of an object.
+    form.update_in(cx, |f, window, cx| {
+        f.test_type("packages#/0/source", "", window, cx)
+    });
+    save(&page, cx);
+    assert_eq!(
+        file(&env, "workspace")["packages"][0],
+        json!({"extensions": ["./e.ts"]})
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_map_adds_entries_by_key_and_removes_them(cx: &mut TestAppContext) {
     let rt = runtime();
     let (env, cx) = start(rt, cx, |_| {});
     let (_pane, page) = pi_page(&env, cx);
     let form = page.read_with(cx, |p, _| p.test_form());
     form.update_in(cx, |f, window, cx| {
-        f.test_type("extensions", "./a.ts\n\n ./b.ts \n", window, cx)
+        f.test_search("modelThinkingLevels", window, cx)
+    });
+    draw(cx);
+    let key = "modelThinkingLevels";
+    // An empty key is an error. A key adds an entry that has a select for the value.
+    add_entry(&form, key, "", cx);
+    assert!(form.read_with(cx, |f, _| f.test_add_error(key, &[]).is_some()));
+    add_entry(&form, key, "prov-a", cx);
+    add_entry(&form, key, "prov-b", cx);
+    assert!(form.read_with(cx, |f, _| f.test_add_error(key, &[]).is_none()));
+    // A key that exists is an error.
+    add_entry(&form, key, "prov-a", cx);
+    assert!(form.read_with(cx, |f, _| f.test_add_error(key, &[]).is_some()));
+    draw(cx);
+    // Choose a level for the first entry with the select, remove the second with its "x".
+    click(cx, "modelThinkingLevels#/prov-a:choice4");
+    click(cx, "modelThinkingLevels#/prov-b:remove");
+    save(&page, cx);
+    assert_eq!(
+        file(&env, "workspace"),
+        json!({"theme": "dark", "modelThinkingLevels": {"prov-a": "high"}})
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_union_has_a_type_select_and_then_the_input(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let (_pane, page) = pi_page(&env, cx);
+    let form = page.read_with(cx, |p, _| p.test_form());
+    form.update_in(cx, |f, window, cx| {
+        f.test_search("httpIdleTimeoutMs", window, cx)
+    });
+    draw(cx);
+    // The type "Number" shows a number input.
+    click(cx, "httpIdleTimeoutMs:type0");
+    form.update_in(cx, |f, window, cx| {
+        f.test_type("httpIdleTimeoutMs", "5000", window, cx)
     });
     save(&page, cx);
     assert_eq!(
         file(&env, "workspace"),
-        json!({"theme": "dark", "extensions": ["./a.ts", "./b.ts"]})
+        json!({"theme": "dark", "httpIdleTimeoutMs": 5000})
     );
+    // The type "disabled" sets the constant and drops the input.
+    draw(cx);
+    click(cx, "httpIdleTimeoutMs:type1");
+    assert!(form.read_with(cx, |f, _| f.test_slot_keys("httpIdleTimeoutMs").is_empty()));
+    save(&page, cx);
+    assert_eq!(
+        file(&env, "workspace")["httpIdleTimeoutMs"],
+        json!("disabled")
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_value_can_switch_between_inputs_and_json(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| {
+        f.change_config_file("workspace", "settings.json", "{\"packages\": [\"npm:a\"]}")
+    });
+    let (_pane, page) = pi_page(&env, cx);
+    let form = page.read_with(cx, |p, _| p.test_form());
+    assert_eq!(
+        form.read_with(cx, |f, _| f.test_slot_keys("packages")),
+        ["packages#/0"]
+    );
+    form.update_in(cx, |f, window, cx| {
+        f.test_toggle_json("packages", &[], window, cx)
+    });
+    assert_eq!(
+        form.read_with(cx, |f, _| f.test_slot_keys("packages")),
+        ["packages"]
+    );
+    form.update_in(cx, |f, window, cx| {
+        f.test_type("packages", "[\"npm:a\", \"npm:b\"]", window, cx)
+    });
+    // JSON that is not valid keeps the text area open.
+    form.update_in(cx, |f, window, cx| f.test_type("packages", "[", window, cx));
+    cx.run_until_parked();
+    form.update_in(cx, |f, window, cx| {
+        f.test_toggle_json("packages", &[], window, cx)
+    });
+    assert_eq!(
+        form.read_with(cx, |f, _| f.test_slot_keys("packages")),
+        ["packages"]
+    );
+    form.update_in(cx, |f, window, cx| {
+        f.test_type("packages", "[\"npm:a\", \"npm:b\"]", window, cx)
+    });
+    cx.run_until_parked();
+    form.update_in(cx, |f, window, cx| {
+        f.test_toggle_json("packages", &[], window, cx)
+    });
+    assert_eq!(
+        form.read_with(cx, |f, _| f.test_slot_keys("packages")),
+        ["packages#/0", "packages#/1"]
+    );
+    // A value of the wrong type shows as JSON, so the user can see it.
+    form.update_in(cx, |f, window, cx| {
+        f.test_set("packages", json!({"x": 1}), cx);
+        f.test_toggle_json("packages", &[], window, cx);
+        f.test_toggle_json("packages", &[], window, cx);
+    });
+    assert_eq!(
+        form.read_with(cx, |f, _| f.test_slot_keys("packages")),
+        ["packages"]
+    );
+    save(&page, cx);
+    assert_eq!(file(&env, "workspace"), json!({"packages": {"x": 1}}));
     env.store.shutdown();
 }
 
@@ -400,6 +649,7 @@ async fn text_that_is_not_valid_counts_as_unsaved_and_survives_a_reload(cx: &mut
     let (pane, page) = pi_page(&env, cx);
     let form = page.read_with(cx, |p, _| p.test_form());
     form.update_in(cx, |f, window, cx| {
+        f.test_toggle_json("packages", &[], window, cx);
         f.test_type("packages", "[1,", window, cx)
     });
     assert!(form.read_with(cx, |f, _| f.is_dirty()));

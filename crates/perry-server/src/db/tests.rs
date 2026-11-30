@@ -82,6 +82,14 @@ fn new_schedule(ws: &Workspace, project: Option<&Project>, user: &User) -> NewSc
     }
 }
 
+/// Close the pool and open the file again, as the server does at a start. A pooled
+/// connection that ran a query before a migration can keep the old table layout, and sqlx
+/// then reads a wrong column count ("index out of bounds").
+async fn reopen(db: Db, path: &std::path::Path) -> Db {
+    db.close().await;
+    Db::open(path, key()).await.unwrap()
+}
+
 #[tokio::test]
 async fn migrations_run_twice() {
     let db = db().await;
@@ -112,6 +120,7 @@ async fn migrations_0003_and_0004_keep_existing_data() {
         sqlx::query(sql).execute(db.pool()).await.unwrap();
     }
     // Apply all migrations: 0003 to 0009 run, in order (0008 too).
+    let db = reopen(db, &dir.path().join("perry.db")).await;
     db.migrate().await.unwrap();
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
@@ -1751,6 +1760,7 @@ async fn migration_0007_makes_project_id_nullable_and_keeps_the_data() {
             .is_err()
     );
 
+    let db = reopen(db, &dir.path().join("perry.db")).await;
     db.migrate().await.unwrap();
 
     let counts: (i64, i64, i64, i64, Option<String>, f64) = sqlx::query_as(
@@ -1861,6 +1871,7 @@ async fn migration_0008_applies_after_0009() {
             .is_err()
     );
 
+    let db = reopen(db, &dir.path().join("perry.db")).await;
     db.migrate().await.unwrap();
     db.migrate().await.unwrap();
 
@@ -2061,6 +2072,7 @@ async fn migration_0010_adds_the_fork_point_and_keeps_the_rows() {
     ] {
         sqlx::query(sql).execute(db.pool()).await.unwrap();
     }
+    let db = reopen(db, &dir.path().join("perry.db")).await;
     db.migrate().await.unwrap();
     db.migrate().await.unwrap();
     let side = db.get_session("c1").await.unwrap().unwrap();
@@ -2120,6 +2132,7 @@ async fn migration_0011_adds_session_merges_and_the_merge_rules() {
     ] {
         sqlx::query(sql).execute(db.pool()).await.unwrap();
     }
+    let db = reopen(db, &dir.path().join("perry.db")).await;
     db.migrate().await.unwrap();
     db.migrate().await.unwrap();
     assert!(db.pending_merge("s1").await.unwrap().is_none());
@@ -2225,6 +2238,7 @@ async fn migration_0012_adds_forked_from_and_keeps_the_rows() {
     ] {
         sqlx::query(sql).execute(db.pool()).await.unwrap();
     }
+    let db = reopen(db, &dir.path().join("perry.db")).await;
     db.migrate().await.unwrap();
     db.migrate().await.unwrap();
     assert_eq!(
