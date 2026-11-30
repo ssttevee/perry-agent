@@ -349,14 +349,16 @@ async fn the_sidebar_panel_opens_and_closes_in_a_narrow_window(cx: &mut TestAppC
     });
     cx.simulate_resize(gpui::size(gpui::px(412.), gpui::px(800.)));
     draw(cx);
-    assert!(!app.read_with(cx, |app, _| app.test_sidebar_open()));
-    app.update(cx, |app, cx| app.test_toggle_sidebar(cx));
-    draw(cx);
+    // The thread list is the first view.
     assert!(app.read_with(cx, |app, _| app.test_sidebar_open()));
-    // Opening a session closes the panel.
+    // Opening a session shows the thread view.
     app.update_in(cx, |app, window, cx| app.select(key, window, cx));
     draw(cx);
     assert!(!app.read_with(cx, |app, _| app.test_sidebar_open()));
+    // Back shows the thread list again.
+    app.update_in(cx, |app, window, cx| app.nav_up(window, cx));
+    draw(cx);
+    assert!(app.read_with(cx, |app, _| app.test_sidebar_open()));
     // A wide window draws too.
     cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
     draw(cx);
@@ -796,4 +798,104 @@ async fn a_work_log_expands_and_a_code_block_copies(cx: &mut TestAppContext) {
     let clip = cx.read_from_clipboard().and_then(|c| c.text());
     assert_eq!(clip.as_deref(), Some("fn main() {}"));
     store.shutdown();
+}
+
+/// A host that records the depth of the narrow layout and sends back steps.
+struct NavHost {
+    depths: std::cell::RefCell<Vec<usize>>,
+    pops: std::cell::RefCell<Option<futures::channel::mpsc::UnboundedReceiver<usize>>>,
+}
+
+impl Host for NavHost {
+    fn sign_in(
+        &self,
+        _: ClientStore,
+        _: ServerId,
+    ) -> LocalBoxFuture<'static, perry_client_core::Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn open_url(&self, _: &str) {}
+    fn set_nav_depth(&self, depth: usize) {
+        self.depths.borrow_mut().push(depth);
+    }
+    fn nav_pops(&self) -> Option<futures::channel::mpsc::UnboundedReceiver<usize>> {
+        self.pops.borrow_mut().take()
+    }
+}
+
+#[gpui::test]
+async fn the_narrow_layout_is_a_stack_of_views_with_back_steps(cx: &mut TestAppContext) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _enter = runtime.enter();
+    cx.executor().allow_parking();
+    let (store, key) = cached_store();
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let host = Rc::new(NavHost {
+        depths: Default::default(),
+        pops: std::cell::RefCell::new(Some(rx)),
+    });
+    let h = host.clone();
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        cx.set_global(HostGlobal(h));
+        super::bind_keys(cx);
+    });
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let model = cx.new(|cx| StoreModel::new(store.clone(), cx));
+        PerryApp::new(model, window, cx)
+    });
+    cx.simulate_resize(gpui::size(gpui::px(390.), gpui::px(800.)));
+    draw(cx);
+    let depth = |cx: &mut gpui::VisualTestContext| app.read_with(cx, |app, _| app.nav_depth());
+    let last = || host.depths.borrow().last().copied();
+    // The list is the first view.
+    assert_eq!(depth(cx), 0);
+    assert_eq!(last(), Some(0));
+    // A tap on a thread opens the thread view: one level.
+    app.update_in(cx, |app, window, cx| app.open_session(key, window, cx));
+    draw(cx);
+    assert_eq!(depth(cx), 1);
+    assert_eq!(last(), Some(1));
+    // The panel is a second level. A back step of the host closes it.
+    app.update_in(cx, |app, _, cx| app.set_panel_open(true, cx));
+    draw(cx);
+    assert_eq!(depth(cx), 2);
+    assert_eq!(last(), Some(2));
+    tx.unbounded_send(1).unwrap();
+    draw(cx);
+    assert_eq!(depth(cx), 1);
+    assert!(!app.read_with(cx, |app, _| app.panel().is_open()));
+    // Settings that the thread opened are a second level. Back returns to the thread.
+    app.update_in(cx, |app, window, cx| app.open_default_settings(window, cx));
+    draw(cx);
+    assert_eq!(depth(cx), 2);
+    app.update_in(cx, |app, window, cx| app.nav_up(window, cx));
+    draw(cx);
+    assert_eq!(depth(cx), 1);
+    assert!(app.read_with(cx, |app, cx| matches!(
+        app.main_view(cx),
+        Some(super::router::MainView::Session(k)) if k == key
+    )));
+    // A back step of the host from the thread shows the list.
+    tx.unbounded_send(0).unwrap();
+    draw(cx);
+    assert_eq!(depth(cx), 0);
+    assert_eq!(last(), Some(0));
+    // Settings that the list opened are one level. Back returns to the list.
+    app.update_in(cx, |app, window, cx| app.open_default_settings(window, cx));
+    draw(cx);
+    assert_eq!(depth(cx), 1);
+    app.update_in(cx, |app, window, cx| app.nav_up(window, cx));
+    draw(cx);
+    assert_eq!(depth(cx), 0);
+    // A wide window has no levels.
+    app.update_in(cx, |app, window, cx| app.open_session(key, window, cx));
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    draw(cx);
+    assert_eq!(depth(cx), 0);
+    assert_eq!(last(), Some(0));
 }

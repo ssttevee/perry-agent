@@ -86,6 +86,20 @@ pub trait Host: 'static {
         Vec::new()
     }
 
+    /// Tell the host how many levels deep the narrow layout is: `0` is the thread list, `1` a
+    /// thread, a draft or Settings, `2` the right panel or Settings opened from a thread. The
+    /// web host keeps one browser history entry for each level (WI-085). The default does
+    /// nothing: the desktop has no history, and its Back button is enough.
+    fn set_nav_depth(&self, depth: usize) {
+        let _ = depth;
+    }
+
+    /// The channel of the back steps of the host. Each value is the depth that the browser
+    /// history went back to. The app asks once, when it starts. The default has no channel.
+    fn nav_pops(&self) -> Option<futures::channel::mpsc::UnboundedReceiver<usize>> {
+        None
+    }
+
     /// The storage for the local settings (see `model::local_settings`). The app asks once, in
     /// `views::install`. The desktop keeps them in the client cache and the web app in
     /// `localStorage`. The default keeps them in memory only.
@@ -106,6 +120,18 @@ pub fn system_now_ms() -> f64 {
     {
         0.0
     }
+}
+
+/// Tell the host the depth of the narrow layout (see `Host::set_nav_depth`).
+pub fn set_nav_depth(cx: &App, depth: usize) {
+    if let Some(h) = cx.try_global::<HostGlobal>() {
+        h.0.set_nav_depth(depth);
+    }
+}
+
+/// Take the channel of the back steps of the host (see `Host::nav_pops`).
+pub fn nav_pops(cx: &App) -> Option<futures::channel::mpsc::UnboundedReceiver<usize>> {
+    cx.try_global::<HostGlobal>().and_then(|h| h.0.nav_pops())
 }
 
 /// Does the host run on a device with a touch screen as the main pointer?

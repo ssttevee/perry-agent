@@ -2,11 +2,15 @@
 
 use crate::LOGIN_PATH;
 use futures::FutureExt as _;
+use futures::channel::mpsc;
 use futures::future::LocalBoxFuture;
 use perry_client_core::{ClientStore, ServerId};
 use perry_ui::model::attachments::{MAX_FILE_BYTES, MAX_FILES, size_label};
 use perry_ui::model::local_settings::LocalSettingsBackend;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use wasm_bindgen::JsCast as _;
+use wasm_bindgen::closure::Closure;
 
 /// The key in `sessionStorage` for the time of the last redirect to the login.
 const REDIRECT_KEY: &str = "perry.login-redirect-ms";
@@ -52,9 +56,100 @@ fn js_sys_now() -> f64 {
         .unwrap_or(0.)
 }
 
-pub struct WebHost;
+/// The browser history of the narrow layout (WI-085). Each level of the app has one entry that
+/// holds its depth in the state. The URL does not change.
+pub struct WebHost {
+    /// The depth that the history is at, as the host knows it.
+    depth: Rc<Cell<usize>>,
+    /// The depth that a `history.go` call of the host will reach. Its `popstate` is not a user
+    /// step.
+    expected: Rc<Cell<Option<usize>>>,
+    pops: Rc<RefCell<Option<mpsc::UnboundedReceiver<usize>>>>,
+    _on_pop: Option<Closure<dyn FnMut(web_sys::PopStateEvent)>>,
+}
+
+/// The key of the depth in the state of a history entry.
+const DEPTH_KEY: &str = "perryDepth";
+
+fn state_depth(state: &wasm_bindgen::JsValue) -> usize {
+    js_sys::Reflect::get(state, &DEPTH_KEY.into())
+        .ok()
+        .and_then(|v| v.as_f64())
+        .map_or(0, |v| v as usize)
+}
+
+fn state_for(depth: usize) -> wasm_bindgen::JsValue {
+    let state = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&state, &DEPTH_KEY.into(), &(depth as f64).into());
+    state.into()
+}
+
+impl WebHost {
+    pub fn new() -> Self {
+        let depth = Rc::new(Cell::new(0));
+        let expected = Rc::new(Cell::new(None));
+        let (tx, rx) = mpsc::unbounded();
+        let mut on_pop = None;
+        if let Some(window) = web_sys::window()
+            && let Ok(history) = window.history()
+        {
+            // A reload keeps the old entry. Make it the base of the stack.
+            let _ = history.replace_state(&state_for(0), "");
+            let (depth, expected) = (depth.clone(), expected.clone());
+            let closure = Closure::<dyn FnMut(web_sys::PopStateEvent)>::new(
+                move |e: web_sys::PopStateEvent| {
+                    let at = state_depth(&e.state());
+                    depth.set(at);
+                    if expected.get() == Some(at) {
+                        expected.set(None);
+                    } else {
+                        let _ = tx.unbounded_send(at);
+                    }
+                },
+            );
+            let _ = window
+                .add_event_listener_with_callback("popstate", closure.as_ref().unchecked_ref());
+            on_pop = Some(closure);
+        }
+        Self {
+            depth,
+            expected,
+            pops: Rc::new(RefCell::new(Some(rx))),
+            _on_pop: on_pop,
+        }
+    }
+}
+
+impl Default for WebHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl perry_ui::Host for WebHost {
+    fn set_nav_depth(&self, depth: usize) {
+        let now = self.depth.get();
+        if depth == now {
+            return;
+        }
+        let Some(history) = web_sys::window().and_then(|w| w.history().ok()) else {
+            return;
+        };
+        self.depth.set(depth);
+        if depth > now {
+            for level in now + 1..=depth {
+                let _ = history.push_state(&state_for(level), "");
+            }
+        } else {
+            self.expected.set(Some(depth));
+            let _ = history.go_with_delta(depth as i32 - now as i32);
+        }
+    }
+
+    fn nav_pops(&self) -> Option<mpsc::UnboundedReceiver<usize>> {
+        self.pops.borrow_mut().take()
+    }
+
     fn sign_in(
         &self,
         _store: ClientStore,

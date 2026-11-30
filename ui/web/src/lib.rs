@@ -89,7 +89,7 @@ pub fn start() {
     gpui::Application::with_platform(make_platform())
         .with_assets(perry_ui::assets::Assets)
         .run(move |cx| {
-            if !perry_ui::views::install(Rc::new(host::WebHost), cx) {
+            if !perry_ui::views::install(Rc::new(host::WebHost::new()), cx) {
                 return;
             }
             if let Err(e) = perry_ui::views::open_main_window(store, cx) {
