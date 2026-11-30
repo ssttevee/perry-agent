@@ -122,10 +122,6 @@ async fn migrations_0003_and_0004_keep_existing_data() {
     // Apply all migrations: 0003 to 0009 run, in order (0008 too).
     let db = reopen(db, &dir.path().join("perry.db")).await;
     db.migrate().await.unwrap();
-    // A pooled connection that was used before an ALTER TABLE can keep the old column list of a
-    // prepared `SELECT *`. Use new connections, as a server start does.
-    db.close().await;
-    let db = Db::open(&dir.path().join("perry.db"), key()).await.unwrap();
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
             .fetch_all(db.pool())
@@ -1766,10 +1762,6 @@ async fn migration_0007_makes_project_id_nullable_and_keeps_the_data() {
 
     let db = reopen(db, &dir.path().join("perry.db")).await;
     db.migrate().await.unwrap();
-    // A pooled connection that was used before an ALTER TABLE can keep the old column list of a
-    // prepared `SELECT *`. Use new connections, as a server start does.
-    db.close().await;
-    let db = Db::open(&dir.path().join("perry.db"), key()).await.unwrap();
 
     let counts: (i64, i64, i64, i64, Option<String>, f64) = sqlx::query_as(
         "SELECT (SELECT COUNT(*) FROM session_prompts), (SELECT COUNT(*) FROM session_marks),
@@ -1881,10 +1873,6 @@ async fn migration_0008_applies_after_0009() {
 
     let db = reopen(db, &dir.path().join("perry.db")).await;
     db.migrate().await.unwrap();
-    // A pooled connection that was used before an ALTER TABLE can keep the old column list of a
-    // prepared `SELECT *`. Use new connections, as a server start does.
-    db.close().await;
-    let db = Db::open(&dir.path().join("perry.db"), key()).await.unwrap();
     db.migrate().await.unwrap();
 
     let versions: Vec<i64> =
@@ -2086,10 +2074,6 @@ async fn migration_0010_adds_the_fork_point_and_keeps_the_rows() {
     }
     let db = reopen(db, &dir.path().join("perry.db")).await;
     db.migrate().await.unwrap();
-    // A pooled connection that was used before an ALTER TABLE can keep the old column list of a
-    // prepared `SELECT *`. Use new connections, as a server start does.
-    db.close().await;
-    let db = Db::open(&dir.path().join("perry.db"), key()).await.unwrap();
     db.migrate().await.unwrap();
     let side = db.get_session("c1").await.unwrap().unwrap();
     assert_eq!(side.fork_entry_id, None);
@@ -2176,10 +2160,6 @@ async fn migration_0014_adds_session_links_and_the_link_rules() {
     }
     let db = reopen(db, &dir.path().join("perry.db")).await;
     db.migrate().await.unwrap();
-    // A pooled connection that was used before an ALTER TABLE can keep the old column list of a
-    // prepared `SELECT *`. Use new connections, as a server start does.
-    db.close().await;
-    let db = Db::open(&dir.path().join("perry.db"), key()).await.unwrap();
     db.migrate().await.unwrap();
     assert!(db.list_links("b").await.unwrap().is_empty());
 
@@ -2272,10 +2252,6 @@ async fn migration_0012_adds_forked_from_and_keeps_the_rows() {
     }
     let db = reopen(db, &dir.path().join("perry.db")).await;
     db.migrate().await.unwrap();
-    // A pooled connection that was used before an ALTER TABLE can keep the old column list of a
-    // prepared `SELECT *`. Use new connections, as a server start does.
-    db.close().await;
-    let db = Db::open(&dir.path().join("perry.db"), key()).await.unwrap();
     db.migrate().await.unwrap();
     assert_eq!(
         db.get_session("s1").await.unwrap().unwrap().forked_from,
