@@ -12,6 +12,7 @@ gpui.workspace = true
 perry-protocol.workspace = true
 perry-terminal = { path = "../terminal" }
 base64 = "0.22"
+pulldown-cmark = { version = "0.13", default-features = false }
 futures.workspace = true
 serde = "1.0"
 serde_json.workspace = true
