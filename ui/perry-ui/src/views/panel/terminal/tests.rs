@@ -261,65 +261,60 @@ async fn a_viewer_cannot_make_type_or_close_on_the_server(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn an_ended_terminal_shows_its_end_and_closes_without_a_question(cx: &mut TestAppContext) {
+async fn the_tab_closes_when_the_shell_exits(cx: &mut TestAppContext) {
     let (env, cx) = start(cx, |_| {});
     let key = open_terminal(&env, cx);
     let v = view(&env, key, cx);
+    // The fixture shell exits after "exit", as a shell does after Ctrl-D.
     v.update(cx, |v, cx| v.paste_text("exit\r", cx));
-    wait_for(cx, "the end", |cx| {
-        env.app.read_with(cx, |app, _| {
-            app.panel_ui.terminals.entries[&key].ended.is_some()
-        })
-    });
-    let text = env.app.read_with(cx, |app, _| {
-        app.panel_ui.terminals.entries[&key].ended.clone().unwrap()
-    });
-    assert!(text.contains("code 0"), "{text}");
-    // No question: the tab goes at once.
-    env.app.update(cx, |app, cx| {
-        app.close_tab_request(PanelTab::Terminal(key.id.to_string()), cx)
-    });
-    assert!(tabs(&env, cx).is_empty());
+    wait_for(cx, "the tab close", |cx| tabs(&env, cx).is_empty());
+    assert!(keys(&env, cx).is_empty());
     assert!(
         env.app
-            .read_with(cx, |app, _| app.panel_ui.terminals.overlay.is_none())
+            .read_with(cx, |app, _| app.panel_ui.terminals.overlay.is_none()),
+        "no question and no error"
     );
 }
 
 #[gpui::test]
-async fn a_closed_tab_can_be_opened_again_from_the_list(cx: &mut TestAppContext) {
+async fn a_close_on_another_client_closes_the_tab_here(cx: &mut TestAppContext) {
     let (env, cx) = start(cx, |_| {});
     let key = open_terminal(&env, cx);
-    let v = view(&env, key, cx);
-    v.update(cx, |v, cx| v.paste_text("one\r", cx));
-    wait_for(cx, "the echo", |cx| screen(&v, cx).contains("echo: one"));
-    // A close of the tab on this client only: use the local drop that a viewer uses.
-    env.app.update(cx, |app, cx| app.drop_terminal_tab(key, cx));
-    assert!(tabs(&env, cx).is_empty());
+    let store = env.app.read_with(cx, |app, cx| app.store(cx));
+    // Another client sends the delete.
+    runtime().block_on(store.close_terminal(key)).unwrap();
+    wait_for(cx, "the tab close", |cx| tabs(&env, cx).is_empty());
+    assert!(keys(&env, cx).is_empty());
+}
+
+#[gpui::test]
+async fn a_terminal_that_ended_while_away_closes_its_tab_after_a_refresh(cx: &mut TestAppContext) {
+    let (env, cx) = start(cx, |_| {});
+    let key = open_terminal(&env, cx);
+    // The server forgets the terminal without an event for this client.
+    env.fixture.forget_terminals();
     env.app
         .update(cx, |app, cx| app.refresh_terminals(env.session, cx));
-    wait_for(cx, "the list", |cx| {
-        env.app.read_with(cx, |app, _| {
-            !app.panel_ui
-                .terminals
-                .reopenable(env.session, &[])
-                .is_empty()
-        })
+    wait_for(cx, "the tab close", |cx| tabs(&env, cx).is_empty());
+    assert!(!keys(&env, cx).contains(&key));
+}
+
+#[gpui::test]
+async fn closing_several_tabs_ends_all_shells_without_a_question(cx: &mut TestAppContext) {
+    let (env, cx) = start(cx, |_| {});
+    open_terminal(&env, cx);
+    open_terminal(&env, cx);
+    assert_eq!(env.fixture.terminals().len(), 2);
+    let target = tabs(&env, cx)[0].clone();
+    env.app.update(cx, |app, cx| {
+        app.close_tabs(crate::model::panel::CloseScope::All, target, cx)
     });
-    let listed = env.app.read_with(cx, |app, _| {
-        app.panel_ui
-            .terminals
-            .reopenable(env.session, &[])
-            .remove(0)
-    });
-    env.app.update_in(cx, |app, window, cx| {
-        app.reopen_terminal(listed, window, cx)
-    });
-    wait_for(cx, "the replay", |cx| {
-        let key = keys(&env, cx).first().copied();
-        key.is_some_and(|k| screen(&view(&env, k, cx), cx).contains("echo: one"))
-    });
-    assert_eq!(tabs(&env, cx).len(), 1);
+    wait_for(cx, "the tabs close", |cx| tabs(&env, cx).is_empty());
+    wait_for(cx, "the shells end", |_| env.fixture.terminals().is_empty());
+    assert!(
+        env.app
+            .read_with(cx, |app, _| app.panel_ui.terminals.overlay.is_none())
+    );
 }
 
 #[gpui::test]
@@ -534,33 +529,33 @@ async fn the_plus_menu_lists_the_online_runners_and_opens_a_terminal_on_one(
         app.panel_ui.terminals.label(&id).to_string()
     });
     assert!(label.starts_with("mac-mini"), "the tab title: {label}");
-    // The menu shows the terminal of the runner for a later reopen with the runner name.
-    env.app
-        .update(cx, |app, cx| app.refresh_terminals(env.session, cx));
-    env.app.update(cx, |app, cx| {
-        app.drop_terminal_tab(*app.panel_ui.terminals.entries.keys().next().unwrap(), cx)
+}
+
+#[gpui::test]
+async fn the_plus_menu_groups_the_terminals_and_lists_no_terminal_without_a_tab(
+    cx: &mut TestAppContext,
+) {
+    let (env, cx) = start(cx, |_| {});
+    // A terminal without a tab on the server.
+    let store = env.app.read_with(cx, |app, cx| app.store(cx));
+    runtime()
+        .block_on(store.create_terminal(env.session, 80, 24))
+        .unwrap();
+    open_plus_menu(cx);
+    wait_for(cx, "the runner entry", |cx| {
+        cx.debug_bounds("panel-menu-runner-0").is_some()
     });
-    env.app
-        .update(cx, |app, cx| app.refresh_terminals(env.session, cx));
-    wait_for(cx, "the list", |cx| {
-        env.app.read_with(cx, |app, _| {
-            !app.panel_ui
-                .terminals
-                .reopenable(env.session, &[])
-                .is_empty()
-        })
-    });
-    let listed = env.app.read_with(cx, |app, _| {
-        app.panel_ui
-            .terminals
-            .reopenable(env.session, &[])
-            .remove(0)
-    });
-    assert_eq!(listed.executor_name.as_deref(), Some("mac-mini"));
-    assert_eq!(
-        display_title(&listed.title, listed.executor_name.as_deref()),
-        format!("mac-mini · {}", listed.title)
-    );
+    let terminal = cx
+        .debug_bounds("panel-menu-item-terminal")
+        .unwrap()
+        .origin
+        .y;
+    let runner = cx.debug_bounds("panel-menu-runner-0").unwrap().origin.y;
+    let chat = cx.debug_bounds("panel-menu-side-chat").map(|b| b.origin.y);
+    assert!(terminal < runner, "the runner entry follows Terminal");
+    assert!(chat.is_none_or(|c| runner < c), "Side chat comes last");
+    // The old list of terminals without a tab is gone.
+    assert!(cx.debug_bounds("panel-menu-terminal-0").is_none());
 }
 
 #[gpui::test]

@@ -476,8 +476,8 @@ impl PerryApp {
             .into_any_element()
     }
 
-    /// The "+" menu: Files, Terminal, the terminals to reopen, Side chat and Terminal on each
-    /// online runner.
+    /// The "+" menu: Files, the terminal group (Terminal, then Terminal on each online runner)
+    /// and Side chat.
     fn render_plus_menu(&self, key: SessionKey, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let item = |id: (&'static str, usize), name: &'static str, label: SharedString| {
@@ -535,25 +535,21 @@ impl PerryApp {
                     .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
             );
         }
-        let open = self
-            .panel()
-            .session(key)
-            .map(|s| s.tabs.clone())
-            .unwrap_or_default();
-        for (i, term) in self
-            .panel_ui
-            .terminals
-            .reopenable(key, &open)
-            .into_iter()
-            .enumerate()
-        {
-            let label: SharedString =
-                terminal::display_title(&term.title, term.executor_name.as_deref()).into();
-            menu = menu.child(
-                item(("panel-menu-terminal", i), "terminal", label).on_click(cx.listener(
-                    move |this, _, window, cx| this.reopen_terminal(term.clone(), window, cx),
-                )),
-            );
+        // The terminal group: "Terminal", then "Terminal on <runner>". The runner list loads
+        // after the menu opens, so a new entry shows inside the group.
+        if self.can_edit_terminal(key, cx) {
+            for (i, runner) in self.online_runners(key, cx).into_iter().enumerate() {
+                let label: SharedString = format!("Terminal on {}", runner.name).into();
+                let os =
+                    crate::model::runners::os_icon(crate::model::runners::executor_os(&runner));
+                menu = menu.child(
+                    item(("panel-menu-runner", i), os, label)
+                        .debug_selector(move || format!("panel-menu-runner-{i}"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.new_terminal_on(runner.clone(), window, cx)
+                        })),
+                );
+            }
         }
         if self.can_start_side_chat(key, cx) {
             menu = menu.child(
@@ -568,22 +564,6 @@ impl PerryApp {
                     this.start_side_chat(key, cx);
                 })),
             );
-        }
-        // The runners come last. The list loads after the menu opens, and a new entry must not
-        // move the entries above it.
-        if self.can_edit_terminal(key, cx) {
-            for (i, runner) in self.online_runners(key, cx).into_iter().enumerate() {
-                let label: SharedString = format!("Terminal on {}", runner.name).into();
-                let os =
-                    crate::model::runners::os_icon(crate::model::runners::executor_os(&runner));
-                menu = menu.child(
-                    item(("panel-menu-runner", i), os, label)
-                        .debug_selector(move || format!("panel-menu-runner-{i}"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.new_terminal_on(runner.clone(), window, cx)
-                        })),
-                );
-            }
         }
         div()
             .absolute()
