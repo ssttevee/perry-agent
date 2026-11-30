@@ -53,6 +53,15 @@ Review (codex/gpt-6.1-terra, high): 3 findings, all fixed.
 
 Not done: a check on a real Android phone with Gboard (the keyboard reopen and the close by the back gesture); a check with the full stack. The reopen fix follows the reasoning of the code, not a measurement.
 
+### Orchestrator check (2026-11-29)
+
+Chrome, local stack (LAN URL), 390 px, DPR 3, touch emulation, a real runner shell:
+
+- The key bar shows in two rows when the terminal has the focus.
+- Two taps on "←" moved the cursor two cells, and typed text went in at the cursor.
+- With an empty hidden input, two `beforeinput deleteContentBackward` events deleted two characters in the shell.
+- Not checked: a real Android keyboard (the user checks on the Pixel 9a).
+
 ## Follow-ups
 
 - Check on the Pixel 9a: backspace, the keyboard reopen after a close, the bar taps (the keyboard must stay open), the wrap of the bar at 390 px in the full app.
