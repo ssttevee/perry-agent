@@ -69,6 +69,8 @@ pub enum StoredTab {
     File(String),
     Delegate(SessionKey),
     Chat(SessionKey),
+    /// The old children tab. The details popover replaced it (WI-073). A stored value is read
+    /// and dropped.
     Children,
 }
 
@@ -79,19 +81,18 @@ impl StoredTab {
             PanelTab::File(p) => Self::File(p.clone()),
             PanelTab::Delegate(k) => Self::Delegate(*k),
             PanelTab::Chat(k) => Self::Chat(*k),
-            PanelTab::Children => Self::Children,
             PanelTab::Terminal(_) => return None,
         })
     }
 
-    fn to_tab(&self) -> PanelTab {
-        match self {
+    fn to_tab(&self) -> Option<PanelTab> {
+        Some(match self {
             Self::Files => PanelTab::Files,
             Self::File(p) => PanelTab::File(p.clone()),
             Self::Delegate(k) => PanelTab::Delegate(*k),
             Self::Chat(k) => PanelTab::Chat(*k),
-            Self::Children => PanelTab::Children,
-        }
+            Self::Children => return None,
+        })
     }
 }
 
@@ -152,8 +153,6 @@ pub enum PanelTab {
     Terminal(String),
     /// A side chat: its transcript and a prompt box (`chat:<id>`, WI-051).
     Chat(SessionKey),
-    /// The list of the children (delegates and side chats) of the session (`children`).
-    Children,
 }
 
 /// The tabs of one session.
@@ -265,14 +264,14 @@ impl PanelModel {
             }
             let mut tabs = SessionTabs::default();
             for tab in &stored.tabs {
-                let tab = tab.to_tab();
+                let Some(tab) = tab.to_tab() else { continue };
                 if !tabs.tabs.contains(&tab) {
                     tabs.tabs.push(tab);
                 }
             }
             tabs.active = stored
                 .active
-                .map(|t| t.to_tab())
+                .and_then(|t| t.to_tab())
                 .filter(|t| tabs.tabs.contains(t));
             model.order.push(stored.session);
             model.sessions.insert(stored.session, tabs);
@@ -599,7 +598,7 @@ mod tests {
         m.open_tab(a, PanelTab::Chat(b));
         m.open_tab(a, PanelTab::Terminal("t1".into()));
         m.activate(a, &file("src/a.rs"));
-        m.open_tab(b, PanelTab::Children);
+        m.open_tab(b, PanelTab::Files);
         // A new window reads the same store.
         let m2 = PanelModel::with_settings(store.clone());
         let s = m2.session(a).unwrap();
@@ -609,7 +608,7 @@ mod tests {
             vec![PanelTab::Files, file("src/a.rs"), PanelTab::Chat(b)]
         );
         assert_eq!(s.active, Some(file("src/a.rs")));
-        assert_eq!(m2.session(b).unwrap().tabs, vec![PanelTab::Children]);
+        assert_eq!(m2.session(b).unwrap().tabs, vec![PanelTab::Files]);
         // A close is kept too.
         m.close_tab(a, &PanelTab::Files);
         let m3 = PanelModel::with_settings(store);
@@ -639,7 +638,7 @@ mod tests {
         let entry = StoredSession {
             session: a,
             tabs: vec![StoredTab::Files, StoredTab::Files],
-            active: Some(StoredTab::Children),
+            active: Some(StoredTab::Chat(key_n(1, 9))),
         };
         store.set::<PanelTabsSetting>(&vec![entry.clone(), entry]);
         let m = PanelModel::with_settings(store.clone());
@@ -649,6 +648,21 @@ mod tests {
         // A value of the wrong shape gives an empty model.
         store.set::<PanelTabsSetting>(&Vec::new());
         assert!(PanelModel::with_settings(store).session(a).is_none());
+    }
+
+    #[test]
+    fn a_stored_children_tab_is_dropped() {
+        let store = settings();
+        let a = key_n(1, 1);
+        store.set::<PanelTabsSetting>(&vec![StoredSession {
+            session: a,
+            tabs: vec![StoredTab::Children, StoredTab::Files],
+            active: Some(StoredTab::Children),
+        }]);
+        let m = PanelModel::with_settings(store);
+        let s = m.session(a).unwrap();
+        assert_eq!(s.tabs, vec![PanelTab::Files]);
+        assert_eq!(s.active, None);
     }
 
     #[test]

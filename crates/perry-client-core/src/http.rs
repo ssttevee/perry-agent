@@ -473,6 +473,14 @@ impl Api {
         self.send(rb).await
     }
 
+    /// Delete an archived session and its children (`DELETE /sessions/{s}`). The server
+    /// answers 409 for a session that is not archived.
+    pub async fn delete_session(&self, session: SessionId) -> Result<()> {
+        let rb = self.request(Method::DELETE, &format!("/sessions/{session}"));
+        let _: Empty = self.send(rb).await?;
+        Ok(())
+    }
+
     /// Archive a project. The files stay in the runner.
     pub async fn archive_project(&self, project: ProjectId) -> Result<()> {
         let rb = self.request(Method::DELETE, &format!("/projects/{project}"));

@@ -7,7 +7,7 @@ use super::SessionPane;
 use super::prompt_box::chip;
 use crate::model::command_menu::Load;
 use crate::model::markdown;
-use crate::model::stats::{MeterLevel, cost_label, meter_level, percent_label, tokens_label};
+use crate::model::stats::{cost_label, percent_label, tokens_label};
 use crate::theme::{CODE_FONT, theme};
 use crate::widgets::{chevron, icon};
 use gpui::{
@@ -252,87 +252,9 @@ impl SessionPane {
         )
     }
 
-    // ---- the strip above the transcript ----
-
-    /// The context meter: a small bar and the percent. It shows when the session has stats.
-    pub(super) fn render_meter(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let stats = self.view(cx)?.parity.stats?;
-        let t = theme(cx).clone();
-        let percent = stats.context_percent;
-        let color = match percent.map(meter_level) {
-            Some(MeterLevel::Full) => t.error,
-            Some(MeterLevel::Warn) => t.warn,
-            Some(MeterLevel::Ok) => t.ok,
-            None => t.muted,
-        };
-        let fill = percent.map_or(0.0, |p| (p / 100.0).clamp(0.0, 1.0)) as f32;
-        let open = self.parity.stats_open;
-        Some(
-            div()
-                .debug_selector(|| "context-meter".to_owned())
-                .id("context-meter")
-                .flex_none()
-                .h(px(24.))
-                .px_2()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .rounded_md()
-                .cursor_pointer()
-                .text_size(px(12.))
-                .text_color(t.muted)
-                .when(open, |d| d.bg(t.active))
-                .hover(|d| d.bg(t.hover))
-                .child(
-                    div()
-                        .w(px(36.))
-                        .h(px(4.))
-                        .rounded_full()
-                        .bg(t.active)
-                        .overflow_hidden()
-                        .child(div().h_full().w(relative(fill)).bg(color)),
-                )
-                .child(percent_label(percent))
-                // The press opens the popover (not the release), so that no later event of the
-                // same click can close it again.
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.toggle_stats(cx)),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// The button of the session menu.
-    pub(super) fn render_menu_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx).clone();
-        let open = self.parity.session_menu;
-        div()
-            .debug_selector(|| "session-menu".to_owned())
-            .id("session-menu")
-            .flex_none()
-            .h(px(24.))
-            .px_2()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .rounded_md()
-            .cursor_pointer()
-            .text_size(px(12.))
-            .text_color(t.muted)
-            .when(open, |d| d.bg(t.active))
-            .hover(|d| d.bg(t.hover))
-            .child("More")
-            .child(icon("chevron-down", t.muted).size(px(12.)))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_session_menu(cx)))
-            .into_any_element()
-    }
-
     /// A layer under an open popover. A click on it closes the popover.
     pub(super) fn render_popover_backdrop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !(self.parity.stats_open || self.parity.session_menu) {
+        if !self.parity.stats_open {
             return None;
         }
         Some(
@@ -403,81 +325,6 @@ impl SessionPane {
             }
         }
         Some(self.popover("stats-popover", body, cx))
-    }
-
-    /// The session menu: export and copy. In a narrow window it also has Rename, Open parent
-    /// and Archive, because the strip has no room for them.
-    pub(super) fn render_session_menu(
-        &self,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if !self.parity.session_menu {
-            return None;
-        }
-        let key = self.key;
-        let session = self.model.read(cx).snapshot.any_session(key).cloned();
-        let parent = session
-            .as_ref()
-            .and_then(|s| s.parent_session_id)
-            .map(|p| perry_client_core::SessionKey::new(key.server, p));
-        let archived = session.as_ref().is_some_and(|s| s.archived_at.is_some());
-        let t = theme(cx).clone();
-        let item = |id: &'static str, label: &'static str| {
-            div()
-                .debug_selector(move || id.to_owned())
-                .id(id)
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .cursor_pointer()
-                .text_size(px(13.))
-                .hover(|d| d.bg(t.hover))
-                .child(label)
-        };
-        let body = div()
-            .flex()
-            .flex_col()
-            .when(compact, |d| {
-                d.child(item("menu-rename", "Rename").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.parity.session_menu = false;
-                        cx.emit(super::PaneEvent::Rename(key));
-                        cx.notify();
-                    },
-                )))
-                .when_some(parent, |d, parent| {
-                    d.child(
-                        item("menu-open-parent", "Open parent").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.parity.session_menu = false;
-                                cx.emit(super::PaneEvent::OpenInMain(parent));
-                                cx.notify();
-                            },
-                        )),
-                    )
-                })
-                .when(parent.is_none(), |d| {
-                    d.child(
-                        item("menu-archive", if archived { "Restore" } else { "Archive" })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.parity.session_menu = false;
-                                this.archive(!archived, cx);
-                            })),
-                    )
-                })
-            })
-            .child(
-                item("export-html", "Export as HTML").on_click(cx.listener(|this, _, _, cx| {
-                    this.parity.session_menu = false;
-                    this.export_html(cx);
-                })),
-            )
-            .child(
-                item("copy-last-answer", "Copy last answer")
-                    .on_click(cx.listener(|this, _, _, cx| this.copy_last_answer(cx))),
-            );
-        Some(self.popover("session-menu-popover", body, cx))
     }
 
     fn popover(

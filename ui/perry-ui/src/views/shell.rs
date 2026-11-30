@@ -87,7 +87,7 @@ pub struct PerryApp {
     panel: PanelModel,
     pub(super) panel_ui: PanelUi,
     /// The ahead, behind and changed counts of the open worktree session (top bar).
-    worktree_status: Entity<WorktreeStatusModel>,
+    pub(crate) worktree_status: Entity<WorktreeStatusModel>,
     /// The view to show again when the settings close.
     back: Option<MainView>,
     /// The user wants to close the settings, and the confirm dialog for unsaved text is open.
@@ -104,6 +104,8 @@ pub struct PerryApp {
     pub(super) fork_pending: bool,
     /// The sidebar panel is open. It matters only in the narrow layout.
     pub(super) sidebar_open: bool,
+    /// The thread details popover (WI-073).
+    pub(crate) details: crate::views::session::details::DetailsUi,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -187,6 +189,7 @@ impl PerryApp {
             fork_pending: false,
             context_menu: None,
             sidebar_open: false,
+            details: Default::default(),
             _subscriptions: subscriptions,
         };
         app.sync_sidebar(cx);
@@ -254,7 +257,7 @@ impl PerryApp {
         self.pane.as_ref().map(|(p, _)| p)
     }
 
-    pub(super) fn store(&self, cx: &gpui::App) -> perry_client_core::ClientStore {
+    pub(crate) fn store(&self, cx: &gpui::App) -> perry_client_core::ClientStore {
         self.model.read(cx).store.clone()
     }
 
@@ -370,6 +373,13 @@ impl PerryApp {
 
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.close_context_menu(cx) {
+            return true;
+        }
+        if self.modal.is_none()
+            && self.settings.is_none()
+            && self.draft.is_none()
+            && self.close_details(cx)
+        {
             return true;
         }
         if self.modal.is_some() {
@@ -669,6 +679,9 @@ impl PerryApp {
     /// Open a session in the main area. This call has no guard. Use `open_session` in a handler.
     pub fn select(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = false;
+        if self.selected != Some(key) {
+            self.details = Default::default();
+        }
         // In a phone-width window the panel is a full-screen sheet. An open sheet would hide
         // the transcript of the new session. Close it, but keep the stored flag.
         if PanelLayout::for_window(f32::from(window.viewport_size().width))
@@ -808,7 +821,12 @@ impl PerryApp {
         self.show_dialog(dialog, window, cx);
     }
 
-    fn open_rename(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_rename(
+        &mut self,
+        key: SessionKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = self.model.read(cx).snapshot.any_session(key).cloned() else {
             return;
         };
@@ -968,13 +986,6 @@ impl PerryApp {
                     let snap = &self.model.read(cx).snapshot;
                     let session = snap.any_session(key);
                     let title = session.map_or_else(|| "Session".to_owned(), session_title);
-                    let project = snap
-                        .locate(key)
-                        .map(|(_, p)| p.map_or_else(|| "Chat".to_owned(), |p| p.name.clone()));
-                    let branch = session
-                        .and_then(|s| s.worktree.as_ref())
-                        .map(|w| w.branch.clone());
-                    let worktree_label = self.worktree_status.read(cx).label(key);
                     left = left.child(
                         div()
                             .flex_none()
@@ -985,43 +996,6 @@ impl PerryApp {
                             .font_weight(FontWeight::MEDIUM)
                             .child(title),
                     );
-                    if let Some(project) = project {
-                        left = left.child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(12.))
-                                .text_color(t.muted)
-                                .child(format!("· {project}")),
-                        );
-                    }
-                    if let Some(branch) = branch {
-                        left = left.child(
-                            div()
-                                .min_w_0()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_1()
-                                .text_size(px(12.))
-                                .text_color(t.muted)
-                                .child(icon("git-branch", t.muted).size(px(12.)))
-                                .child(branch),
-                        );
-                    }
-                    if let Some(label) = worktree_label {
-                        left = left.child(
-                            div()
-                                .debug_selector(|| "worktree-status".to_owned())
-                                .flex_none()
-                                .whitespace_nowrap()
-                                .text_size(px(12.))
-                                .text_color(t.muted)
-                                .child(label),
-                        );
-                    }
                 }
                 Some(MainView::Draft(_)) => {
                     left = left.child(div().font_weight(FontWeight::MEDIUM).child("New session"));
@@ -1033,9 +1007,7 @@ impl PerryApp {
         }
         let open = self.panel().is_open();
         let toggle = self.panel_session(cx).is_some();
-        let side_chat = self
-            .panel_session(cx)
-            .filter(|key| self.can_start_side_chat(*key, cx));
+        let details = matches!(view, Some(MainView::Session(_))) && !in_settings && toggle;
         div()
             .debug_selector(|| "top-bar".to_owned())
             .id("top-bar")
@@ -1050,28 +1022,7 @@ impl PerryApp {
             .border_color(t.border)
             .bg(t.bg)
             .child(left)
-            .when_some(side_chat, |d, key| {
-                d.child(
-                    div()
-                        .debug_selector(|| "side-chat-button".to_owned())
-                        .id("side-chat-button")
-                        .flex_none()
-                        .h(px(28.))
-                        .px_2()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .text_size(px(12.))
-                        .text_color(t.secondary)
-                        .hover(|d| d.bg(t.hover))
-                        .child(icon("messages-square", t.secondary))
-                        .when(!narrow, |d| d.child("Side chat"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.start_side_chat(key, cx))),
-                )
-            })
+            .when(details, |d| d.child(self.render_details_button(cx)))
             .when(toggle, |d| {
                 d.child(
                     div()
@@ -1173,12 +1124,16 @@ impl Render for PerryApp {
             })
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .flex()
                     .flex_col()
                     .child(self.render_top_bar(narrow, cx))
+                    .when(!in_settings, |d| {
+                        d.children(self.render_details(narrow, window, cx))
+                    })
                     .when_some(notice, |d, (text, color)| {
                         d.child(
                             div()

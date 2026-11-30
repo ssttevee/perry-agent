@@ -1209,6 +1209,28 @@ impl ClientStore {
         .await
     }
 
+    /// Delete an archived session for all users. The session and its children leave the store
+    /// when this returns.
+    pub async fn delete_session(&self, key: SessionKey) -> Result<()> {
+        self.inner
+            .require_api(key.server)?
+            .delete_session(key.id)
+            .await?;
+        let removed = self
+            .inner
+            .with(key.server, |s| {
+                let before = s.sessions.len();
+                s.sessions
+                    .retain(|x| x.id != key.id && x.parent_session_id != Some(key.id));
+                s.sessions.len() != before
+            })
+            .unwrap_or(false);
+        if removed {
+            self.inner.notify(Change::Sessions(key.server));
+        }
+        Ok(())
+    }
+
     /// Restore an archived session. A worktree session gets its worktree again. The second
     /// value says where the branch came from when the server made the worktree:
     /// [`RestoredFrom::BaseTip`] means the session started from an older commit that Perry did
