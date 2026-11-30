@@ -164,7 +164,8 @@ struct Builder {
     frames: Vec<Frame>,
     texts: Vec<String>,
     anchors: Vec<(String, usize)>,
-    slugs: Vec<String>,
+    /// The slugs in use, and the next suffix to try for each base slug.
+    slugs: std::collections::HashMap<String, usize>,
     cur: Inline,
     links: Vec<(usize, String)>,
     styles: Vec<(usize, Style)>,
@@ -182,7 +183,7 @@ impl Builder {
             frames: Vec::new(),
             texts: Vec::new(),
             anchors: Vec::new(),
-            slugs: Vec::new(),
+            slugs: std::collections::HashMap::new(),
             cur: Inline::default(),
             links: Vec::new(),
             styles: Vec::new(),
@@ -395,14 +396,20 @@ impl Builder {
             }
             TagEnd::Heading(level) => {
                 let inline = self.take_inline();
-                let mut slug = slugify(&inline.text);
-                let base = slug.clone();
-                let mut n = 0;
-                while self.slugs.contains(&slug) {
-                    n += 1;
-                    slug = format!("{base}-{n}");
+                let base = slugify(&inline.text);
+                let mut slug = base.clone();
+                if let Some(&last) = self.slugs.get(&base) {
+                    let mut n = last;
+                    loop {
+                        n += 1;
+                        slug = format!("{base}-{n}");
+                        if !self.slugs.contains_key(&slug) {
+                            break;
+                        }
+                    }
+                    self.slugs.insert(base.clone(), n);
                 }
-                self.slugs.push(slug.clone());
+                self.slugs.entry(slug.clone()).or_insert(0);
                 // The top-level index is the block that holds the heading.
                 self.anchors.push((slug.clone(), self.root.len()));
                 self.push_block(Block::Heading {
