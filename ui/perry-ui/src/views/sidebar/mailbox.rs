@@ -198,11 +198,12 @@ impl PerryApp {
         // `display`, because GPUI reads the hover state in prepaint and again in paint, and a
         // child that is skipped in prepaint but drawn in paint panics.
         let touch = crate::host::touch_device(cx);
-        let settle = action_button(("settle", id.1), "Settle", &t)
-            .on_click(cx.listener(move |this, _, window, cx| {
+        let settle = action_button(("settle", id.1), "Settle", &t).on_click(cx.listener(
+            move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.set_settled(key, true, window, cx);
-            }));
+            },
+        ));
         let mut meta = div()
             .flex()
             .flex_row()

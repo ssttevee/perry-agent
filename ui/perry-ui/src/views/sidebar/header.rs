@@ -171,6 +171,14 @@ impl PerryApp {
                     })),
             );
         }
+        // The last entry opens the project settings of the current workspace.
+        list = list.child(
+            row(("filter-row", shown.len() + 2))
+                .debug_selector(|| "filter-manage".to_owned())
+                .child(icon("settings", t.secondary))
+                .child(div().flex_1().child("Manage projects…"))
+                .on_click(cx.listener(|this, _, window, cx| this.open_manage_projects(window, cx))),
+        );
         div()
             .id("filter-popover")
             .key_context("SidebarPopover")

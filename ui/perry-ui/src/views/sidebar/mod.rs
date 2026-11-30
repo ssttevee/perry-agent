@@ -456,6 +456,21 @@ impl PerryApp {
         );
     }
 
+    /// Open Settings > Workspace > Projects of the workspace that the sidebar shows. The project
+    /// filter calls this for "Manage projects…".
+    pub fn open_manage_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_popover(cx);
+        let Some(ws) = self.sidebar.current else {
+            return;
+        };
+        self.open_settings(
+            SettingsTarget::Workspace(ws.server, ws.workspace),
+            Some(crate::views::settings::Section::Projects),
+            window,
+            cx,
+        );
+    }
+
     /// Settle or unsettle the open session (`mod+shift+s`).
     pub fn settle_open_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.selected else {

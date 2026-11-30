@@ -554,9 +554,10 @@ impl PerryApp {
             let session = self.model.read(cx).snapshot.session(key)?;
             // A session of another workspace gives no project: the draft shows the
             // projects of the workspace of the sidebar only.
-            if self.current_workspace().is_some_and(|ws| {
-                ws.server != key.server || ws.workspace != session.workspace_id
-            }) {
+            if self
+                .current_workspace()
+                .is_some_and(|ws| ws.server != key.server || ws.workspace != session.workspace_id)
+            {
                 return None;
             }
             // An open chat starts a chat.
