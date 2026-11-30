@@ -101,7 +101,8 @@ impl SidebarState {
     ) -> (Self, Vec<Subscription>) {
         let settings = local_settings(cx);
         let search = cx.new(|cx| TextInput::single_line("Search sessions", cx).clearable());
-        let switcher_filter = cx.new(|cx| TextInput::single_line("Filter workspaces", cx).clearable());
+        let switcher_filter =
+            cx.new(|cx| TextInput::single_line("Filter workspaces", cx).clearable());
         let project_search = cx.new(|cx| TextInput::single_line("Search projects", cx).clearable());
         let subs = vec![
             cx.subscribe(&search, |this, _, _: &Changed, cx| this.search_changed(cx)),
