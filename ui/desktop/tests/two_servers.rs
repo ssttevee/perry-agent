@@ -237,6 +237,7 @@ async fn two_servers_one_sidebar_and_a_full_session_flow() {
                 title: Some("From the test".into()),
                 model: None,
                 prompt: Some("hello".into()),
+                links: vec![],
                 thinking: None,
                 client_request_id: None,
             },
