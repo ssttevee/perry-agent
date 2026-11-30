@@ -1061,9 +1061,9 @@ async fn update_session(
     axum::Json(req): axum::Json<Value>,
 ) -> Response {
     auth!(h);
-    // A child does not come back while its parent is archived (the rule of the server).
-    if req["archived"] == json!(false) && children::restore_blocked(&sh, &s) {
-        return children::blocked_response();
+    // An archive is final (the rule of the server).
+    if req["archived"] == json!(false) {
+        return children::archived_final_response();
     }
     let (updated, restored_from) = {
         let mut st = sh.state.lock().unwrap();

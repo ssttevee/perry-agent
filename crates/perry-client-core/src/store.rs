@@ -1196,7 +1196,7 @@ impl ClientStore {
         .await
     }
 
-    /// Archive a session, or restore it with `archived = false`.
+    /// Archive a session. An archive is final: `archived = false` gets `409 archived_final`.
     pub async fn archive_session(&self, key: SessionKey, archived: bool) -> Result<Session> {
         self.update_session(
             key,
@@ -1206,26 +1206,6 @@ impl ClientStore {
             },
         )
         .await
-    }
-
-    /// Restore an archived session. A worktree session gets its worktree again. The second
-    /// value says where the branch came from when the server made the worktree:
-    /// [`RestoredFrom::BaseTip`] means the session started from an older commit that Perry did
-    /// not store, so the files can differ from the old state (the UI shows a note).
-    pub async fn restore_session(
-        &self,
-        key: SessionKey,
-    ) -> Result<(Session, Option<perry_protocol::RestoredFrom>)> {
-        let response = self
-            .update_session_full(
-                key,
-                UpdateSessionRequest {
-                    title: None,
-                    archived: Some(false),
-                },
-            )
-            .await?;
-        Ok((response.session, response.restored_from))
     }
 
     /// Change the marks of a session: `settled` settles or unsettles it, `seen` marks it as

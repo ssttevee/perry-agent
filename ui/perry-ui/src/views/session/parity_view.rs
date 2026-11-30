@@ -457,14 +457,13 @@ impl SessionPane {
                         )),
                     )
                 })
-                .when(parent.is_none(), |d| {
-                    d.child(
-                        item("menu-archive", if archived { "Restore" } else { "Archive" })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.parity.session_menu = false;
-                                this.archive(!archived, cx);
-                            })),
-                    )
+                .when(parent.is_none() && !archived, |d| {
+                    d.child(item("menu-archive", "Archive").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.parity.session_menu = false;
+                            this.archive(cx);
+                        },
+                    )))
                 })
             })
             .child(

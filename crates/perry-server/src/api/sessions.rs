@@ -1008,6 +1008,14 @@ pub async fn update(
     let (mut row, _) = st
         .session_access(&user, &sid.to_string(), Action::UseSessions, true)
         .await?;
+    // An archive is final (design-v5 section 6). Refuse before any other change.
+    if req.archived == Some(false) {
+        return Err(ApiErr::new(
+            StatusCode::CONFLICT,
+            "archived_final",
+            "an archive cannot be undone",
+        ));
+    }
     if let Some(title) = req.title {
         let title = (!title.trim().is_empty()).then_some(title);
         row = st
@@ -1021,18 +1029,15 @@ pub async fn update(
             )
             .await?;
     }
-    let mut restored_from = None;
-    match req.archived {
-        Some(true) => row = archive(&st, &row).await?,
-        Some(false) => (row, restored_from) = unarchive(&st, &row).await?,
-        None => {}
+    if req.archived == Some(true) {
+        row = archive(&st, &row).await?;
     }
     st.publish_session_updated(&row).await;
-    // An archive or a restore of a child changes `child_count` of its parent.
+    // An archive of a child changes `child_count` of its parent.
     st.publish_parent_updated(&row).await;
     Ok(Json(UpdateSessionResponse {
         session: st.session_view(&row).await?,
-        restored_from,
+        restored_from: None,
     }))
 }
 
@@ -1120,18 +1125,32 @@ async fn cleanup_done(st: &AppState, row: &db::Session) -> ApiResult<bool> {
     if let Some(worktree_id) = &row.worktree_id
         && let Some(wt) = st.db.get_worktree(worktree_id).await?
         && wt.removed_at.is_none()
+        && !worktree_in_use(st, worktree_id, &row.id).await?
     {
         return Ok(false);
     }
     Ok(true)
 }
 
+/// True when a session that is not archived, other than `except`, uses the worktree.
+/// Children run in the directory of their parent and have no `worktree_id` of their own:
+/// the parent counts for them.
+async fn worktree_in_use(st: &AppState, worktree_id: &str, except: &str) -> ApiResult<bool> {
+    Ok(st
+        .db
+        .count_open_sessions_on_worktree(worktree_id, except)
+        .await?
+        > 0)
+}
+
+/// Serializes the check and the removal of worktrees, so that two threads that share a
+/// worktree and archive at the same time remove it once.
+static WORKTREE_REMOVAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The children (delegates and side chats) of a session that the archive must still handle: those that are not
 /// archived, and those that are archived but not cleaned up.
 async fn open_children(st: &AppState, row: &db::Session) -> ApiResult<Vec<db::Session>> {
-    if row.parent_session_id.is_some() {
-        return Ok(Vec::new());
-    }
+    // A child can have children too (the cascade goes to all depths).
     let mut out = Vec::new();
     for archived in [false, true] {
         let rows = st
@@ -1179,9 +1198,11 @@ async fn stop_and_remove(st: &AppState, row: &db::Session) -> ApiResult<()> {
             },
         );
     }
+    let _removal = WORKTREE_REMOVAL.lock().await;
     if let Some(worktree_id) = &row.worktree_id
         && let Some(wt) = st.db.get_worktree(worktree_id).await?
         && wt.removed_at.is_none()
+        && !worktree_in_use(st, worktree_id, &row.id).await?
         && let Some(project_id) = &row.project_id
         && let Some(project) = st.db.get_project(project_id).await?
     {
@@ -1199,90 +1220,6 @@ async fn stop_and_remove(st: &AppState, row: &db::Session) -> ApiResult<()> {
         }
     }
     Ok(())
-}
-
-/// Restore an archived session.
-///
-/// A worktree session needs its worktree again, because pi resumes the session file in the
-/// same `cwd`. The runner makes the worktree: on the branch if it still exists, else on a new
-/// branch at the commit that the session started from (a row from before that commit was
-/// stored uses the tip of the base branch, and the answer says so). `removed_at` and
-/// `archived_at` change in one transaction after the worktree exists, so a retry after a
-/// failure is safe. One lock for each session serializes this with the archive, a second
-/// restore and the delete.
-async fn unarchive(
-    st: &AppState,
-    row: &db::Session,
-) -> ApiResult<(db::Session, Option<p::RestoredFrom>)> {
-    // Take the locks first: an archive that runs now must finish before we look at the row.
-    // The lock of the parent comes first, as in `archive`.
-    let _parent_guard = match &row.parent_session_id {
-        Some(parent_id) => Some(st.parent_lock(parent_id).lock_owned().await),
-        None => None,
-    };
-    let lock = st.parent_lock(&row.id);
-    let _guard = lock.lock().await;
-    // The row can have changed while we waited for the lock.
-    let row = st
-        .db
-        .get_session(&row.id)
-        .await?
-        .ok_or_else(|| ApiErr::not_found("session"))?;
-    if row.archived_at.is_none() {
-        return Ok((row, None));
-    }
-    // A child needs a parent that is not archived: the archive of the parent removed its
-    // worktree or it may remove its directory. The parent lock makes this check final.
-    if let Some(parent_id) = &row.parent_session_id {
-        let parent = st.db.get_session(parent_id).await?;
-        if parent.is_none_or(|p| p.archived_at.is_some()) {
-            return Err(ApiErr::conflict(
-                "restore the parent session before you restore this one",
-            ));
-        }
-    }
-    let removed = match &row.worktree_id {
-        Some(worktree_id) => st
-            .db
-            .get_worktree(worktree_id)
-            .await?
-            .filter(|wt| wt.removed_at.is_some()),
-        None => None,
-    };
-    let Some(wt) = removed else {
-        return Ok((st.db.unarchive_session(&row.id).await?, None));
-    };
-    let project = match &row.project_id {
-        Some(project_id) => st.db.get_project(project_id).await?,
-        None => None,
-    }
-    .ok_or_else(|| ApiErr::not_found("project"))?;
-    let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
-    let result = st
-        .runner
-        .git(
-            ws,
-            perry_protocol::runner::GitOp::WorktreeRestore {
-                repo_path: project.path,
-                worktree_path: wt.path.clone(),
-                branch: wt.branch.clone(),
-                base_branch: wt.base_branch.clone(),
-                base_commit: wt.base_commit.clone(),
-            },
-        )
-        .await?;
-    let restored_from = match result {
-        perry_protocol::runner::GitResult::WorktreeRestore { restored_from } => restored_from,
-        _ => {
-            return Err(ApiErr::new(
-                StatusCode::BAD_GATEWAY,
-                "runner_error",
-                "the workspace runner gave an unexpected answer to a worktree restore",
-            ));
-        }
-    };
-    let session = st.db.restore_session(&row.id, Some(&wt.id)).await?;
-    Ok((session, Some(restored_from)))
 }
 
 /// `DELETE` removes the row of an archived session.

@@ -689,7 +689,7 @@ async fn the_children_list_has_both_kinds_newest_first_and_an_archived_filter() 
 }
 
 #[tokio::test]
-async fn child_count_follows_archive_restore_and_delete() {
+async fn child_count_follows_archive_and_delete() {
     let h = H::new().await;
     let parent = h.session("checkout").await;
     let pid = parent["id"].as_str().unwrap().to_owned();
@@ -735,15 +735,12 @@ async fn child_count_follows_archive_restore_and_delete() {
     // A second archive does not change the count.
     h.set_archived(&side, true).await;
     assert_eq!(h.child_count(&pid).await, 1);
+    // An archive is final.
     let (st, v) = h.set_archived(&side, false).await;
-    assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(h.child_count(&pid).await, 2);
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "archived_final");
+    assert_eq!(h.child_count(&pid).await, 1);
     // Delete: only an archived child.
-    let (st, _) = h
-        .call(&h.owner, Method::DELETE, &format!("/sessions/{side}"), None)
-        .await;
-    assert_eq!(st, StatusCode::CONFLICT);
-    h.set_archived(&side, true).await;
     let (st, v) = h
         .call(&h.owner, Method::DELETE, &format!("/sessions/{side}"), None)
         .await;
@@ -754,10 +751,10 @@ async fn child_count_follows_archive_restore_and_delete() {
     assert_eq!(h.child_count(&pid).await, 0);
 }
 
-/// The archive of a parent stops both kinds of child before the worktree goes. A child cannot
-/// be restored while its parent is archived.
+/// The archive of a parent stops both kinds of child before the worktree goes. No archive can
+/// be undone.
 #[tokio::test]
-async fn archive_cascades_and_restore_needs_a_live_parent() {
+async fn archive_cascades_and_is_final() {
     let h = H::new().await;
     let parent = h.session("worktree").await;
     let pid = parent["id"].as_str().unwrap().to_owned();
@@ -798,18 +795,13 @@ async fn archive_cascades_and_restore_needs_a_live_parent() {
         assert!(gone < worktree_gone, "{id}");
     }
 
-    // A child does not come back while the parent is archived.
-    for id in [&side, &d] {
+    // Nothing comes back: an archive is final.
+    for id in [&side, &d, &pid] {
         let (st, v) = h.set_archived(id, false).await;
         assert_eq!(st, StatusCode::CONFLICT, "{v}");
+        assert_eq!(v["code"], "archived_final");
     }
     assert_eq!(h.child_count(&pid).await, 0);
-    let (st, v) = h.set_archived(&pid, false).await;
-    assert_eq!(st, StatusCode::OK, "{v}");
-    let (st, v) = h.set_archived(&side, false).await;
-    assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(h.child_count(&pid).await, 1);
-    // The restored child never removed the worktree of the parent.
     let removes = h
         .runner
         .calls()
@@ -825,41 +817,6 @@ async fn archive_cascades_and_restore_needs_a_live_parent() {
         })
         .count();
     assert_eq!(removes, 1);
-}
-
-/// A restore of a child races with the archive of its parent: one lock order, so no deadlock
-/// and no child that is open under an archived parent.
-#[tokio::test]
-async fn a_child_restore_and_the_parent_archive_never_leave_an_open_child_under_an_archived_parent()
-{
-    let h = Arc::new(H::new().await);
-    let parent = h.session("checkout").await;
-    let pid = parent["id"].as_str().unwrap().to_owned();
-    let side = h.side(&pid, json!({})).await["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    h.set_archived(&side, true).await;
-    let (a, b) = {
-        let (h1, side) = (h.clone(), side.clone());
-        let (h2, pid) = (h.clone(), pid.clone());
-        (
-            tokio::spawn(async move { h1.set_archived(&side, false).await }),
-            tokio::spawn(async move { h2.set_archived(&pid, true).await }),
-        )
-    };
-    let (ra, rb) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        (a.await.unwrap(), b.await.unwrap())
-    })
-    .await
-    .expect("no deadlock");
-    assert_eq!(rb.0, StatusCode::OK);
-    assert!(ra.0 == StatusCode::OK || ra.0 == StatusCode::CONFLICT);
-    let parent_row = h.db.get_session(&pid).await.unwrap().unwrap();
-    let child_row = h.db.get_session(&side).await.unwrap().unwrap();
-    assert!(parent_row.archived_at.is_some());
-    assert!(child_row.archived_at.is_some(), "the cascade archives it");
-    assert_eq!(parent_row.child_count, 0);
 }
 
 #[tokio::test]
@@ -1319,4 +1276,107 @@ async fn side_chat_starts_race_with_parent_prompts_and_each_other() {
         titles,
         ["Side chat 1", "Side chat 2", "Side chat 3", "Side chat 4"]
     );
+}
+
+/// The cascade goes to all depths. The API makes no child of a child, so the test sets the
+/// parent of a delegate by SQL.
+#[tokio::test]
+async fn the_archive_cascades_to_children_of_children() {
+    let h = H::new().await;
+    let parent = h.session("checkout").await;
+    let pid = parent["id"].as_str().unwrap().to_owned();
+    let side = h.side(&pid, json!({})).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let other = h.session("checkout").await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let d = h.delegate(&other, "deep").await;
+    sqlx::query("UPDATE sessions SET parent_session_id = ? WHERE id = ?")
+        .bind(&side)
+        .bind(&d)
+        .execute(h.db.pool())
+        .await
+        .unwrap();
+    let (st, v) = h.set_archived(&pid, true).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    for id in [&side, &d] {
+        let row = h.db.get_session(id).await.unwrap().unwrap();
+        assert!(row.archived_at.is_some(), "{id}");
+        assert_eq!(row.status, perry_server::db::SessionStatus::Stopped, "{id}");
+    }
+}
+
+/// A fork has its own worktree and is not a child: the archive of the source keeps it.
+/// Two threads on one worktree: the first archive keeps the worktree, the second removes it.
+#[tokio::test]
+async fn a_shared_worktree_goes_with_the_last_open_thread() {
+    use perry_server::db::{NewSession, SessionTrigger};
+    let h = H::new().await;
+    let first = h.session("worktree").await;
+    let a = first["id"].as_str().unwrap().to_owned();
+    let row = h.db.get_session(&a).await.unwrap().unwrap();
+    let second =
+        h.db.create_session(NewSession {
+            workspace_id: row.workspace_id.clone(),
+            project_id: row.project_id.clone(),
+            title: None,
+            cwd: row.cwd.clone(),
+            worktree_id: row.worktree_id.clone(),
+            model: None,
+            trigger: SessionTrigger::Manual,
+            schedule_run_id: None,
+            created_by: h.owner.clone(),
+            client_request_id: None,
+        })
+        .await
+        .unwrap();
+    let b = second.id.clone();
+    let removes = |h: &H| {
+        h.runner
+            .calls()
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    Call::Git {
+                        op: GitOp::WorktreeRemove { .. },
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    let side = h.side(&b, json!({})).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (st, v) = h.set_archived(&a, true).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(removes(&h), 0, "the other thread still uses the worktree");
+    // A repeat does not remove it either.
+    h.set_archived(&a, true).await;
+    assert_eq!(removes(&h), 0);
+    let (st, v) = h.set_archived(&b, true).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(removes(&h), 1, "the last thread removes the worktree");
+    let row = h.db.get_session(&side).await.unwrap().unwrap();
+    assert!(row.archived_at.is_some());
+    let wt =
+        h.db.get_worktree(row_wt(&h, &a).await.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(wt.removed_at.is_some());
+}
+
+async fn row_wt(h: &H, id: &str) -> String {
+    h.db.get_session(id)
+        .await
+        .unwrap()
+        .unwrap()
+        .worktree_id
+        .unwrap()
 }

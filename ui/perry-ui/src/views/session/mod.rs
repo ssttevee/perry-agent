@@ -71,7 +71,6 @@ pub enum PaneEvent {
 impl EventEmitter<PaneEvent> for SessionPane {}
 
 /// The note after a restore that made the branch at the tip of the base branch.
-const RESTORED_FROM_BASE_TIP: &str = "The worktree was made again from the current base branch, because Perry did not store the commit that this session started from. The files can differ from the old state.";
 
 struct ActiveDialog {
     dialog: UiDialog,
@@ -367,11 +366,6 @@ impl SessionPane {
     #[cfg(test)]
     pub(crate) fn test_error(&self) -> Option<&str> {
         self.error.as_deref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_archive(&mut self, archived: bool, cx: &mut Context<Self>) {
-        self.archive(archived, cx);
     }
 
     #[cfg(test)]
@@ -693,25 +687,16 @@ impl SessionPane {
         .detach();
     }
 
-    fn archive(&mut self, archived: bool, cx: &mut Context<Self>) {
+    /// Archive the session. An archive is final: there is no restore.
+    fn archive(&mut self, cx: &mut Context<Self>) {
         let store = self.model.read(cx).store.clone();
         let key = self.key;
         cx.spawn(async move |this, cx| {
-            let result = if archived {
-                store.archive_session(key, true).await.map(|_| None)
-            } else {
-                store.restore_session(key).await.map(|(_, from)| from)
-            };
+            let result = store.archive_session(key, true).await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(from) => {
-                        this.error = None;
-                        this.notice = (from == Some(perry_protocol::RestoredFrom::BaseTip))
-                            .then(|| RESTORED_FROM_BASE_TIP.to_owned());
-                    }
-                    Err(e) => {
-                        this.error = Some(format!("Cannot change the archive state: {e}"));
-                    }
+                    Ok(_) => this.error = None,
+                    Err(e) => this.error = Some(format!("Cannot archive the session: {e}")),
                 }
                 cx.notify();
             });
@@ -875,13 +860,11 @@ impl SessionPane {
                             })),
                     )
                 })
-                .when(parent.is_none(), |d| {
+                .when(parent.is_none() && !archived, |d| {
                     d.child(
-                        action("archive", if archived { "Restore" } else { "Archive" })
+                        action("archive", "Archive")
                             .debug_selector(|| "archive".to_owned())
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.archive(!archived, cx)),
-                            ),
+                            .on_click(cx.listener(move |this, _, _, cx| this.archive(cx))),
                     )
                 })
             })
