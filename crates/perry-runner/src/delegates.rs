@@ -176,6 +176,17 @@ impl RunnerRequests {
         body: RunnerRequest,
         follow: Vec<RunnerToServer>,
     ) -> Result<RunnerResponse, RequestError> {
+        let pending = self.submit(body, follow).await?;
+        self.wait(pending).await
+    }
+
+    /// Queue a request and the messages that follow it, in order. It returns when the last
+    /// message is queued. Wait for the response with [`Self::wait`].
+    pub async fn submit(
+        &self,
+        body: RunnerRequest,
+        follow: Vec<RunnerToServer>,
+    ) -> Result<PendingResponse, RequestError> {
         let rid = format!("r-{}", self.next.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = oneshot::channel();
         let out = {
@@ -184,36 +195,51 @@ impl RunnerRequests {
             link.pending.insert(rid.clone(), tx);
             link.out.clone()
         };
-        let msg = RunnerToServer::Request {
-            rid: rid.clone(),
-            body,
-        };
-        let sent = async {
-            out.send(msg)
-                .await
-                .map_err(|_| RequestError::Disconnected)?;
-            for msg in follow {
-                out.send(msg)
-                    .await
-                    .map_err(|_| RequestError::Disconnected)?;
+        let mut sent = out
+            .send(RunnerToServer::Request {
+                rid: rid.clone(),
+                body,
+            })
+            .await
+            .map_err(|_| RequestError::Disconnected);
+        for msg in follow {
+            if sent.is_err() {
+                break;
             }
-            Ok(())
+            sent = out.send(msg).await.map_err(|_| RequestError::Disconnected);
+        }
+        if let Err(e) = sent {
+            self.forget(&rid);
+            return Err(e);
+        }
+        Ok(PendingResponse { rid, rx })
+    }
+
+    /// Wait for the response of a queued request.
+    pub async fn wait(&self, pending: PendingResponse) -> Result<RunnerResponse, RequestError> {
+        let PendingResponse { rid, rx } = pending;
+        let result = match tokio::time::timeout(self.timeout, rx).await {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(_)) => Err(RequestError::Disconnected),
+            Err(_) => Err(RequestError::Timeout),
         };
-        let wait = async { rx.await.map_err(|_| RequestError::Disconnected) };
-        let result = match sent.await {
-            Err(e) => Err(e),
-            Ok(()) => match tokio::time::timeout(self.timeout, wait).await {
-                Ok(result) => result,
-                Err(_) => Err(RequestError::Timeout),
-            },
-        };
-        if result.is_err()
-            && let Some(link) = self.link.lock().expect("link lock").as_mut()
-        {
-            link.pending.remove(&rid);
+        if result.is_err() {
+            self.forget(&rid);
         }
         result
     }
+
+    fn forget(&self, rid: &str) {
+        if let Some(link) = self.link.lock().expect("link lock").as_mut() {
+            link.pending.remove(rid);
+        }
+    }
+}
+
+/// A request that is queued and waits for its response.
+pub struct PendingResponse {
+    rid: String,
+    rx: oneshot::Receiver<RunnerResponse>,
 }
 
 // ---- state of a delegate ----

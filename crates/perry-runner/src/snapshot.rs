@@ -791,10 +791,13 @@ impl Repo {
                 continue;
             }
             let fields: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
-            let [_old_mode, new_mode, _old_id, new_id, status] = fields[..] else {
+            let [_old_mode, new_mode, old_id, new_id, status] = fields[..] else {
                 continue;
             };
-            match self.apply_change(path, new_mode, new_id, status).await {
+            match self
+                .apply_change(path, new_mode, old_id, new_id, status)
+                .await
+            {
                 Ok(Applied::Written) => report.written.push(path.clone()),
                 Ok(Applied::Deleted) => report.deleted.push(path.clone()),
                 Ok(Applied::Skipped) => {}
@@ -812,6 +815,7 @@ impl Repo {
         &self,
         path: &str,
         mode: &str,
+        old_id: &str,
         id: &str,
         status: &str,
     ) -> std::result::Result<Applied, String> {
@@ -834,6 +838,15 @@ impl Repo {
             }
         }
         let existing = std::fs::symlink_metadata(&target).ok();
+        // The worktree must still be as the merge saw it. The user or the agent can edit a
+        // file while the merge runs. Then the file stays.
+        if mode != "160000" {
+            let expected = (!old_id.bytes().all(|b| b == b'0')).then_some(old_id);
+            let found = self.blob_id_of(&target, existing.as_ref()).await?;
+            if found.as_deref() != expected {
+                return Err("the file changed in the worktree while the command ran".into());
+            }
+        }
         if deleted {
             return match existing {
                 None => Ok(Applied::Skipped),
@@ -880,7 +893,9 @@ impl Repo {
             return Ok(Applied::Written);
         }
         use std::os::unix::fs::PermissionsExt;
-        let temp = temp_path(&self.gitdir, "write");
+        // The temporary file is in the directory of the target, so that the rename stays on
+        // one file system (a linked worktree can be on another one than the git directory).
+        let temp = temp_path(target.parent().unwrap_or(&self.root), "write");
         std::fs::write(&temp, &blob).map_err(|e| e.to_string())?;
         let bits = if mode == "100755" { 0o755 } else { 0o644 };
         let result = std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(bits))
@@ -890,6 +905,39 @@ impl Repo {
             return Err(e.to_string());
         }
         Ok(Applied::Written)
+    }
+}
+
+impl Repo {
+    /// The object id that git would give the file now. `None` when there is no file. A
+    /// directory has no id: the caller sees a mismatch.
+    async fn blob_id_of(
+        &self,
+        path: &Path,
+        meta: Option<&std::fs::Metadata>,
+    ) -> std::result::Result<Option<String>, String> {
+        let Some(meta) = meta else {
+            return Ok(None);
+        };
+        if meta.is_dir() {
+            return Ok(Some("directory".into()));
+        }
+        let text = if meta.file_type().is_symlink() {
+            use std::os::unix::ffi::OsStrExt;
+            let link = std::fs::read_link(path).map_err(|e| e.to_string())?;
+            git(
+                &self.root,
+                &[],
+                &["hash-object", "--stdin"],
+                Some(link.as_os_str().as_bytes().to_vec()),
+            )
+            .await
+        } else {
+            let file = path.display().to_string();
+            git(&self.root, &[], &["hash-object", "--", &file], None).await
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(Some(String::from_utf8_lossy(&text).trim().to_owned()))
     }
 }
 

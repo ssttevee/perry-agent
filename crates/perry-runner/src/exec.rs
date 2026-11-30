@@ -47,6 +47,9 @@ pub const MAX_OUTPUT_CHARS: usize = 50_000;
 /// Bytes of output that the runner keeps. A character has at most 4 bytes.
 const OUTPUT_KEEP_BYTES: usize = MAX_OUTPUT_CHARS * 4;
 
+/// The longest time to queue a bundle for the server connection.
+const UPLOAD_LIMIT: Duration = Duration::from_secs(1200);
+
 /// Extra time after the timeout of a command, before the runner stops to wait for the end.
 const END_GRACE: Duration = Duration::from_secs(300);
 
@@ -242,6 +245,8 @@ struct Entry {
     /// The final result of the call.
     outcome: watch::Sender<Option<Value>>,
     cancelled: AtomicBool,
+    /// Fires when the call is aborted. It ends a stalled upload.
+    abort: watch::Sender<bool>,
     /// `exec_start` was sent (or is being sent): an abort has to send `exec_cancel`.
     started: AtomicBool,
     finished_at: Mutex<Option<Instant>>,
@@ -410,6 +415,7 @@ impl Execs {
     pub async fn abort(&self, session: SessionId, id: &str) -> Result<Value, ExecError> {
         let entry = self.inner.owned(session, id)?;
         entry.cancelled.store(true, Ordering::SeqCst);
+        entry.abort.send_replace(true);
         self.inner.cancel_wire(&entry).await;
         Ok(json!({"status": "aborting"}))
     }
@@ -575,6 +581,7 @@ impl Inner {
             done: watch::channel(false).0,
             outcome: watch::channel(None).0,
             cancelled: AtomicBool::new(false),
+            abort: watch::channel(false).0,
             started: AtomicBool::new(false),
             finished_at: Mutex::new(None),
         });
@@ -929,11 +936,39 @@ impl Inner {
             timeout_s: request.timeout_s,
             sync_back: request.sync_back,
         };
-        entry.started.store(true, Ordering::SeqCst);
         let mut done = entry.done.subscribe();
-        let sending = self.requests.request_with(start, chunks);
+        let mut aborted = entry.abort.subscribe();
+        // Queue `exec_start` and the chunks. An abort during the upload ends it, and the
+        // runner then cancels the exec. A cancel never goes before the `exec_start`: the
+        // abort handler sends `exec_cancel` only after `started` is set, below.
+        let upload = tokio::time::timeout(UPLOAD_LIMIT, self.requests.submit(start, chunks));
+        let queued = tokio::select! {
+            r = upload => Some(r),
+            _ = wait_flag(&mut aborted) => None,
+        };
+        entry.started.store(true, Ordering::SeqCst);
+        let pending = match queued {
+            None => {
+                self.cancel_wire(entry).await;
+                return Err(cancelled());
+            }
+            Some(Err(_)) => {
+                self.cancel_wire(entry).await;
+                return Err(Outcome::failed(
+                    "timeout",
+                    "the upload of the bundle took too long",
+                ));
+            }
+            Some(Ok(Err(e))) => {
+                return Err(Outcome::failed("server_unreachable", request_error(e)));
+            }
+            Some(Ok(Ok(pending))) => pending,
+        };
+        if entry.cancelled.load(Ordering::SeqCst) {
+            self.cancel_wire(entry).await;
+        }
         let answer = tokio::select! {
-            r = sending => Some(r),
+            r = self.requests.wait(pending) => Some(r),
             _ = wait_flag(&mut done) => None,
         };
         match answer {
@@ -952,9 +987,6 @@ impl Inner {
             }
             // The stream ended before the answer (a failure in the server).
             None => {}
-        }
-        if entry.cancelled.load(Ordering::SeqCst) {
-            self.cancel_wire(entry).await;
         }
         let limit = Duration::from_secs(u64::from(if request.timeout_s == 0 {
             DEFAULT_TIMEOUT_SECS

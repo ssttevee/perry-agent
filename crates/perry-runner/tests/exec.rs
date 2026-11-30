@@ -919,3 +919,28 @@ async fn executor_sync_sends_a_sync_only_exec_and_answers_after_the_exit() {
     assert_eq!((id, code.as_str()), (Some(RequestId(9)), "sync_failed"));
     let _ = fx.addr;
 }
+
+#[tokio::test]
+async fn an_abort_before_the_start_sends_no_exec_start_and_no_cancel() {
+    let mut fx = Fixture::new().await;
+    let mac = executor("mac", "macos");
+    let id = fx.run(json!({"target": "mac", "command": "true"})).await;
+    // The call waits for the answer to `resolve_executor`. Abort it now.
+    let (rid, body) = fx.server.request().await;
+    assert!(matches!(body, RunnerRequest::ResolveExecutor { .. }));
+    let (status, _) = fx
+        .http("POST", &format!("/exec/{id}/abort"), Some(json!({})))
+        .await;
+    assert_eq!(status, 200);
+    fx.server.respond(
+        &rid,
+        RunnerResponse::Executor {
+            executor: mac.clone(),
+        },
+    );
+    let result = fx.result(&id).await;
+    assert_eq!(result["status"], "cancelled", "{result}");
+    // The runner sent nothing more: a ping of the runner side would show a stray message.
+    let more = tokio::time::timeout(Duration::from_millis(300), fx.server.from_runner.recv()).await;
+    assert!(more.is_err(), "unexpected message: {more:?}");
+}
