@@ -1,10 +1,10 @@
 # WI-075: Prompt box: popovers, links, files, branches
 
-- Status: todo
+- Status: in-progress
 - Wave: 20
 - Depends on: WI-070, WI-071, WI-072
 - Path: `ui/perry-ui/src/views/session/prompt_box.rs`, `session/attachments.rs`, `views/draft.rs`, `views/model_picker.rs`, `model/attachments.rs`, `model/prompt.rs`, `ui/web` and `ui/desktop` (file picker host call), `crates/perry-client-core` (calls)
-- Branch: —
+- Branch: `ssttevee/prompt-box-popovers-links-files`
 
 ## Goal
 
