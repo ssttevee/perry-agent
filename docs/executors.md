@@ -123,7 +123,7 @@ The public URL works for an executor, because Caddy sends `/executor/connect` an
 
 For a LAN or a Tailscale network you can use a second, plain listener. It serves only `/executor/connect`.
 
-- Set `PERRY_EXECUTOR_LISTEN` (or `[executor] listen` in `perry-server.toml`), for example `0.0.0.0:7443`. The compose file sets it in the server container and publishes the port on `${PERRY_EXECUTOR_BIND_ADDR:-127.0.0.1}:${PERRY_EXECUTOR_PORT:-7443}`.
+- Set `PERRY_EXECUTOR_LISTEN` (or `[executor] listen` in `perry-server.toml`), for example `0.0.0.0:7443`. The compose file sets it (keep the port 7443 there) in the server container and publishes the port on `${PERRY_EXECUTOR_BIND_ADDR:-127.0.0.1}:${PERRY_EXECUTOR_PORT:-7443}`.
 - Set `PERRY_EXECUTOR_BIND_ADDR` to a LAN or Tailscale address of the host to let other machines connect. Never publish it on an untrusted network.
 - On the executor, enroll through the public URL, then set `server_url = "http://<host address>:7443"` in `config.toml`. TLS on this listener is optional. Tailscale encrypts the traffic already. On a LAN, the traffic is not encrypted, but the key signature still proves who connects.
 - The workspace containers can reach the listener too (`http://perry-server:7443`).

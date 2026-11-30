@@ -356,6 +356,35 @@ async fn forced_files_are_written_with_mode_0600() {
 }
 
 #[tokio::test]
+async fn sync_back_does_not_return_forced_files() {
+    let mut s = setup().await;
+    // `.env` is not ignored in this repository, as when a rule of the home runner hides it.
+    s.home.write("a", "1");
+    let snap = s.home.snapshot(None);
+    let mut spec = Exec::new(&snap, "echo made > new.txt");
+    spec.forced = vec![forced(".env", "TOKEN=abc\n"), forced("my file#1", "x")];
+    spec.sync_back = true;
+    let r = s.exec(spec).await;
+    assert_eq!(r.code, Some(0), "{r:?}");
+    let file = s.home.path().join(".git").join("forced.bundle");
+    std::fs::write(&file, &r.result_bundle).unwrap();
+    let home = s.home.path();
+    git_in(
+        home,
+        &[
+            "fetch",
+            "-q",
+            file.to_str().unwrap(),
+            "refs/perry/result:refs/perry/result",
+        ],
+        &[],
+    );
+    let commit = r.result_commit.clone().expect("a result commit");
+    let diff = git_in(home, &["diff", "--name-status", &snap.sha, &commit], &[]);
+    assert_eq!(diff.lines().collect::<Vec<_>>(), ["A\tnew.txt"], "{diff}");
+}
+
+#[tokio::test]
 async fn forced_files_do_not_follow_links() {
     let mut s = setup().await;
     let outside = tempfile::tempdir().unwrap();

@@ -43,10 +43,18 @@ make_token() {
         echo "PERRY_EXECUTOR_TOKEN (a token) or PERRY_SESSION (the perry_session cookie of an admin)." >&2
         exit 1
     fi
+    case "$name" in
+    *[!A-Za-z0-9._-]* | "")
+        echo "executor.sh: the name can have only letters, digits, dot, dash and underscore." >&2
+        exit 1
+        ;;
+    esac
+    # The cookie goes to curl on stdin (a config), so that it is not in the process list.
     local body
-    body="$(curl -fsS --cacert "$CA" -H "Cookie: perry_session=$PERRY_SESSION" \
-        -H 'Content-Type: application/json' -d "{\"name\":\"$name\"}" \
-        "$URL/api/v1/executors/enrollments")"
+    body="$(printf 'header = "Cookie: perry_session=%s"\n' "$PERRY_SESSION" \
+        | curl -fsS -K - --cacert "$CA" \
+            -H 'Content-Type: application/json' -d "{\"name\":\"$name\"}" \
+            "$URL/api/v1/executors/enrollments")"
     printf '%s' "$body" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p'
 }
 
@@ -58,7 +66,10 @@ token)
     ;;
 linux)
     name="${1:-linux}"
-    if docker volume inspect "$(env_value PERRY_PROJECT)_executor-linux-data" >/dev/null 2>&1 \
+    # Does the volume already have a key? Then the container needs no token.
+    vol="$(env_value PERRY_PROJECT)_executor-linux-data"
+    image="${PERRY_EXECUTOR_IMAGE:-perry-executor:dev}"
+    if docker run --rm --entrypoint test -v "$vol:/data:ro" "$image" -f /data/key >/dev/null 2>&1 \
         && [ -z "${PERRY_EXECUTOR_TOKEN:-}" ] && [ -z "${PERRY_SESSION:-}" ]; then
         echo "The volume has a key. Start without a token."
         PERRY_EXECUTOR_TOKEN="" compose --profile executors up -d --build executor-linux

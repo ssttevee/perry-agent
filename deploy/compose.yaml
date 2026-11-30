@@ -19,8 +19,9 @@ services:
     environment:
       RUST_LOG: ${RUST_LOG:-info}
       # The private listener for executors. It serves only /executor/connect, in plain HTTP.
-      # An empty value turns it off. See docs/executors.md.
-      PERRY_EXECUTOR_LISTEN: ${PERRY_EXECUTOR_LISTEN:-0.0.0.0:7443}
+      # An empty value turns it off. Keep the port 7443: the published port and the executor
+      # service use it. See docs/executors.md.
+      PERRY_EXECUTOR_LISTEN: ${PERRY_EXECUTOR_LISTEN-0.0.0.0:7443}
     ports:
       # The host side stays on loopback until you set PERRY_EXECUTOR_BIND_ADDR to a LAN or
       # Tailscale address. Do not publish it on an untrusted network.

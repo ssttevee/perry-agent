@@ -199,6 +199,12 @@ async fn job(
     ctx.checkouts.touch(req.workspace_id, req.session_id);
     drop(bundle);
 
+    // Keep forced files out of the result of `sync_back`.
+    let forced_paths: Vec<&str> = forced.iter().map(|(rel, _)| rel.as_str()).collect();
+    if let Err(e) = git.exclude_paths(&forced_paths).await {
+        fin.error = Some(format!("invalid_forced_file: {e}"));
+        return fin;
+    }
     for (rel, data) in &forced {
         let result = write_forced_file(&path, rel, data);
         if let Err(e) = result {
