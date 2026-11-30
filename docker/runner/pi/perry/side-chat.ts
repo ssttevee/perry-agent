@@ -4,8 +4,9 @@
 //   it as the custom message `perry-side-chat-context`. The message has
 //   `details.through_entry_id`. The runner finds the cursor in that field, so no other state
 //   exists. A failed call adds no context and does not stop the turn.
-// - Tool `read_main_session`: reads the transcript of the main session through the runner. The
-//   runner knows the parent of the side chat. The tool cannot name another session.
+// - Tool `read_main_session`: an alias of `read_thread` with thread="parent" (WI-072). It reads
+//   the transcript of the main session through the runner. The runner knows the parent of the
+//   side chat. The tool cannot name another session.
 //
 // The code uses only syntax that Node can run without a build step, and no import.
 
@@ -147,6 +148,7 @@ export function registerSideChat(pi: any) {
     label: "Read main session",
     description:
       "Read the transcript of the main session that this side chat belongs to, newest items first. " +
+      "This is the same as read_thread with thread=\"parent\"; it stays for old transcripts. " +
       "Use it when the user asks about the main session or its latest changes. " +
       "It shows what the main session does now, also while its turn runs.",
     parameters: READ_PARAMETERS,

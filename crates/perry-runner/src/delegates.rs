@@ -295,8 +295,8 @@ struct Inner {
     unknown: Mutex<HashMap<String, (OwnedSemaphorePermit, Instant)>>,
     /// The parents of the side chats (WI-063).
     side_chats: crate::side_chat::SideChats,
-    /// The pending merge back of each session (WI-066).
-    merges: crate::merge::MergeSlots,
+    /// The links of the prompt of each session (WI-072).
+    links: crate::links::LinkSlots,
 }
 
 /// The delegate service of the runner.
@@ -338,7 +338,7 @@ impl Delegates {
                 slots: Mutex::default(),
                 unknown: Mutex::default(),
                 side_chats: Default::default(),
-                merges: Default::default(),
+                links: Default::default(),
             }),
         }
     }
@@ -424,21 +424,21 @@ impl Delegates {
     pub fn forget_session(&self, id: SessionId) {
         self.drop_token(id);
         self.inner.side_chats.forget(id);
-        self.inner.merges.forget(id);
+        self.inner.links.forget(id);
         let mut entries = self.inner.entries.lock().expect("entries lock");
         if entries.get(&id).is_some_and(|e| e.parent.is_none()) {
             entries.remove(&id);
         }
     }
 
-    /// Keep the merge back context of a session until its prompt ends (WI-066).
-    pub fn set_merge(&self, id: SessionId, context: perry_protocol::runner::MergeBackContext) {
-        self.inner.merges.set(id, context);
+    /// Keep the links of the prompt of a session until the prompt ends (WI-072).
+    pub fn set_links(&self, id: SessionId, context: perry_protocol::runner::ThreadLinksContext) {
+        self.inner.links.set(id, context);
     }
 
-    /// The prompt that carried the merge failed. Drop the context of this merge.
-    pub fn clear_merge(&self, id: SessionId, merge_id: &str) {
-        self.inner.merges.clear_if(id, merge_id);
+    /// The prompt that carried the links failed. Drop the links of this delivery.
+    pub fn clear_links(&self, id: SessionId, delivery_id: &str) {
+        self.inner.links.clear_if(id, delivery_id);
     }
 
     /// Set the fork point of a side chat after the runner has read it from the forked file.
@@ -492,7 +492,7 @@ impl Delegates {
     /// Look at one event of a session. It runs under the lock of the session. It must not block.
     fn observe(&self, key: &str, event: &Value) {
         if let Ok(id) = key.parse::<SessionId>() {
-            self.inner.merges.observe(id, event);
+            self.inner.links.observe(id, event);
         }
         let kind = event
             .get("type")
@@ -608,14 +608,17 @@ impl Delegates {
             }
             (Method::GET, ["delegates", id, "result"]) => self.result(caller, parse_id(id)?).await,
             (Method::POST, ["delegates", id, "abort"]) => self.abort(caller, parse_id(id)?).await,
-            (Method::GET, ["context", "pending"]) => Ok(json_response(
+            (Method::GET, ["context", "links"]) => Ok(json_response(
                 StatusCode::OK,
-                &match self.inner.merges.get(caller.session_id) {
-                    Some(m) => json!({"merge": {"merge_id": m.merge_id,
-                        "side_chat_id": m.side_chat_id.to_string(), "text": m.text}}),
-                    None => json!({"merge": null}),
+                &match self.inner.links.get(caller.session_id) {
+                    Some(c) => json!({"links": c}),
+                    None => json!({"links": null}),
                 },
             )),
+            (Method::GET, ["threads"]) => self.threads(caller).await,
+            (Method::GET, ["threads", id, "entries"]) => {
+                self.thread_entries(caller, id, query.as_deref()).await
+            }
             (Method::GET, ["side-chat", "context"]) => self.side_chat_context(caller).await,
             (Method::GET, ["side-chat", "parent", "entries"]) => {
                 self.side_chat_entries(caller, query.as_deref()).await
@@ -741,6 +744,11 @@ impl Delegates {
                     format!("{code}: {message}"),
                 ))
             }
+            Ok(RunnerResponse::ReadableThreads { .. }) => Err(HttpError(
+                StatusCode::BAD_GATEWAY,
+                "server_error",
+                "the server answered with the wrong response".into(),
+            )),
             Ok(RunnerResponse::DelegateCreated { session_id }) => {
                 self.bind(session_id, parent, permit);
                 Ok(json_response(
@@ -816,6 +824,93 @@ impl Delegates {
             )
         })?;
         Ok((link, supervisor))
+    }
+
+    /// The threads that the session of the caller can read. The server answers at each call, so
+    /// the set is never old. When the server does not answer, the call fails (no guess).
+    async fn readable_threads(
+        &self,
+        caller: TokenInfo,
+    ) -> Result<Vec<perry_protocol::runner::ThreadInfo>, HttpError> {
+        let request = RunnerRequest::ReadableThreads {
+            session_id: caller.session_id,
+        };
+        match self.inner.requests.request(request).await {
+            Ok(RunnerResponse::ReadableThreads { threads }) => Ok(threads),
+            Ok(RunnerResponse::Error { message, .. }) => Err(HttpError(
+                StatusCode::BAD_GATEWAY,
+                "server_error",
+                format!("the server refused the list of threads: {message}"),
+            )),
+            Ok(_) => Err(HttpError(
+                StatusCode::BAD_GATEWAY,
+                "server_error",
+                "the server answered with the wrong response".into(),
+            )),
+            Err(e) => Err(HttpError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                format!("the server did not answer: {e}"),
+            )),
+        }
+    }
+
+    async fn threads(&self, caller: TokenInfo) -> HttpResult {
+        let threads = self.readable_threads(caller).await?;
+        Ok(json_response(StatusCode::OK, &json!({"threads": threads})))
+    }
+
+    /// Read one thread of the readable set: `target` is an id or `parent`. The target must be in
+    /// the set that the server gives now. Nothing else is readable.
+    async fn thread_entries(
+        &self,
+        caller: TokenInfo,
+        target: &str,
+        query: Option<&str>,
+    ) -> HttpResult {
+        let query = crate::side_chat::ReadQuery::parse(query)
+            .map_err(|m| HttpError(StatusCode::BAD_REQUEST, "bad_request", m))?;
+        let threads = self.readable_threads(caller).await?;
+        let found = if target == "parent" {
+            threads.iter().find(|t| t.relation == "parent")
+        } else {
+            let id: SessionId = target.parse().map_err(|_| {
+                HttpError(
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "thread must be an id or \"parent\"".into(),
+                )
+            })?;
+            threads.iter().find(|t| t.id == id)
+        };
+        let Some(thread) = found else {
+            return Err(HttpError(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                if target == "parent" {
+                    "this thread has no parent".into()
+                } else {
+                    "this session cannot read that thread; use read_thread with no thread to list the threads it can read".into()
+                },
+            ));
+        };
+        let supervisor = self.inner.supervisor.get().cloned().ok_or_else(|| {
+            HttpError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                "the runner is not ready".into(),
+            )
+        })?;
+        let link = crate::side_chat::SideChatLink {
+            parent: thread.id,
+            parent_file: thread.session_file.clone().map(Into::into),
+            fork_entry_id: None,
+        };
+        let read = crate::side_chat::read_parent(&supervisor, &link, None).await;
+        let mut page = crate::side_chat::read_page(&read.entries, &query, read.status(), read.live);
+        page["thread"] = json!(thread);
+        page["no_transcript"] = json!(read.no_transcript);
+        Ok(json_response(StatusCode::OK, &page))
     }
 
     async fn side_chat_context(&self, caller: TokenInfo) -> HttpResult {

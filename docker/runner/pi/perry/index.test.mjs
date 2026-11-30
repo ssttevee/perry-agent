@@ -34,7 +34,8 @@ test("the tool is not registered at depth 1 or without the env", () => {
   const saved = { ...process.env };
   Object.assign(process.env, base, { PERRY_DELEGATE_DEPTH: "1" });
   register({ registerTool: (t) => tools.push(t), on() {} });
-  assert.equal(tools.length, 0);
+  assert.deepEqual(tools.map((t) => t.name), ["read_thread"], "only the read tool at depth 1");
+  tools.length = 0;
   process.env.PERRY_DELEGATE_DEPTH = "0";
   register({ registerTool: (t) => tools.push(t), on() {} });
   assert.equal(tools[0].name, "delegate");

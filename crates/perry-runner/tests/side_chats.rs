@@ -286,7 +286,7 @@ async fn the_first_block_then_deltas_and_the_cursor_after_a_restart() {
     assert!(text.contains("- Assistant: I added the test"));
     // Items before the fork point are not in the block.
     assert!(!text.contains("- User: start"));
-    assert!(text.contains("read_main_session"));
+    assert!(text.contains("read_thread"));
     assert_eq!(first["through_entry_id"], "p4");
     store_context(&side_file, Some("p4"), "c1");
 

@@ -7,6 +7,7 @@
 use crate::boxdraw;
 use crate::{
     input,
+    keybar::{self, BarKey, KeyBar, Sticky},
     model::{CursorShape, Frame, KeyAction, MouseInput, Rgb, TerminalModel, UnderlineKind},
     palette::Palette,
     text_input::TextInput,
@@ -17,8 +18,10 @@ use gpui::{
     InteractiveElement, IntoElement, KeyBinding, KeyBindingContextPredicate, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Render,
     ScrollEvent, SharedString, Size, StrikethroughStyle, Style, Styled, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, actions, div, fill, outline, point, px, relative, size,
+    UTF16Selection, UnderlineStyle, Window, actions, div, fill, outline, point,
+    prelude::FluentBuilder as _, px, relative, size,
 };
+use libghostty_vt::key::Mods;
 use libghostty_vt::mouse::{Action as MAction, Button as MButton};
 use std::{ops::Range, rc::Rc};
 
@@ -126,6 +129,12 @@ pub struct TerminalView {
     palette: Palette,
     /// The composition of an input method. Its text is shown at the cursor, not sent.
     text: TextInput,
+    /// The sticky modifiers and the open row of the extra key bar (WI-069).
+    bar: KeyBar,
+    /// The host asks for the key bar when the view has the focus (a phone).
+    bar_auto: bool,
+    /// The user turned the key bar on (the toggle in the tab menu).
+    bar_forced: bool,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -150,7 +159,51 @@ impl TerminalView {
             last_size: (cols, rows),
             palette,
             text: TextInput::new(),
+            bar: KeyBar::default(),
+            bar_auto: false,
+            bar_forced: false,
         })
+    }
+
+    /// Set when the key bar shows. `auto` shows it while the view has the focus (the host
+    /// sets it on a phone: touch or narrow width). `forced` shows it always (the toggle of
+    /// the user, for a desktop).
+    pub fn set_key_bar(&mut self, auto: bool, forced: bool, cx: &mut Context<Self>) {
+        if (self.bar_auto, self.bar_forced) != (auto, forced) {
+            self.bar_auto = auto;
+            self.bar_forced = forced;
+            cx.notify();
+        }
+    }
+
+    /// The user set the key bar on or off.
+    pub fn key_bar_forced(&self) -> bool {
+        self.bar_forced
+    }
+
+    /// Does the key bar show now?
+    pub fn key_bar_visible(&self, window: &Window, cx: &App) -> bool {
+        self.bar_forced || (self.bar_auto && self.focus_handle.contains_focused(window, cx))
+    }
+
+    /// A tap on a key of the bar. It sends the bytes of the key. A modifier key only changes
+    /// the sticky state.
+    pub fn tap_bar_key(&mut self, key: BarKey, cx: &mut Context<Self>) {
+        if let Some(m) = key.modifier() {
+            self.bar.tap_modifier(m, keybar::now_ms());
+        } else if key == BarKey::Fn {
+            self.bar.toggle_fn();
+        } else if let Some(input) = keybar::bar_key_input(key, self.bar.take()) {
+            self.encode_and_send(&input, cx);
+        }
+        cx.notify();
+    }
+
+    fn encode_and_send(&mut self, input: &crate::model::KeyInput, cx: &mut Context<Self>) {
+        match self.model.encode_key(input) {
+            Ok(bytes) => self.send(bytes, cx),
+            Err(e) => tracing::warn!("cannot encode the key: {e}"),
+        }
     }
 
     /// Set the colors of the terminal. The view draws again at once. It does nothing when the
@@ -300,13 +353,23 @@ impl TerminalView {
         } else {
             KeyAction::Press
         };
-        let Some(key_input) = input::key_input(ks, action) else {
+        let Some(mut key_input) = input::key_input(ks, action) else {
             return;
         };
-        match self.model.encode_key(&key_input) {
-            Ok(bytes) => self.send(bytes, cx),
-            Err(e) => tracing::warn!("cannot encode the key: {e}"),
+        if self.bar.any() {
+            // A sticky modifier of the key bar applies to the next typed key.
+            let sticky = self.bar.take();
+            key_input.mods |= sticky;
+            if sticky.contains(Mods::CTRL) {
+                key_input.text = None;
+            } else if sticky.contains(Mods::SHIFT)
+                && let Some(t) = &key_input.text
+            {
+                key_input.text = Some(t.to_uppercase());
+            }
+            cx.notify();
         }
+        self.encode_and_send(&key_input, cx);
         // Stop here: the text must not reach the input handler again.
         cx.stop_propagation();
     }
@@ -605,6 +668,18 @@ impl EntityInputHandler for TerminalView {
     ) {
         let was_composing = self.text.is_composing();
         let bytes = self.text.commit(text);
+        // A sticky modifier of the key bar applies to one typed character (a software
+        // keyboard sends it as text). Other text goes as it is, and keeps the modifier.
+        if self.bar.any() {
+            // The modifier is for the next input. A character with a key uses it. Other text
+            // (a composition, several characters) cannot use it, so it clears the modifier.
+            let mods = self.bar.take();
+            cx.notify();
+            if !was_composing && let Some(input) = keybar::text_key_input(text, mods) {
+                self.encode_and_send(&input, cx);
+                return;
+            }
+        }
         self.send(bytes, cx);
         if was_composing {
             cx.notify();
@@ -656,7 +731,10 @@ impl EntityInputHandler for TerminalView {
 }
 
 impl Render for TerminalView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bar = self
+            .key_bar_visible(window, cx)
+            .then(|| self.render_bar(cx));
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -676,8 +754,95 @@ impl Render for TerminalView {
             .on_mouse_up_out(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
             .size_full()
+            .flex()
+            .flex_col()
             .overflow_hidden()
-            .child(TerminalElement { view: cx.entity() })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(TerminalElement { view: cx.entity() }),
+            )
+            .children(bar)
+    }
+}
+
+impl TerminalView {
+    /// The extra key bar (design-v5 section 2.1).
+    fn render_bar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let fg = hsla(self.palette.fg);
+        let bg = hsla(self.palette.bg);
+        let line = fg.opacity(0.25);
+        let row = |keys: &[BarKey], this: &Self, cx: &mut Context<Self>| {
+            let mut row = div().flex().flex_row().flex_wrap().gap_1().w_full();
+            for key in keys {
+                row = row.child(this.render_bar_key(*key, fg, bg, cx));
+            }
+            row
+        };
+        let mut bar = div()
+            .id("terminal-key-bar")
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .p_1()
+            .border_t_1()
+            .border_color(line)
+            // A press on the bar must not reach the terminal: no focus change, no selection.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(row(&keybar::ROW_1, self, cx));
+        if self.bar.fn_open() {
+            bar = bar.child(row(&keybar::ROW_2, self, cx));
+        }
+        bar.into_any_element()
+    }
+
+    fn render_bar_key(
+        &self,
+        key: BarKey,
+        fg: Hsla,
+        bg: Hsla,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let sticky = key.modifier().map_or(Sticky::Off, |m| self.bar.sticky(m));
+        let active = sticky != Sticky::Off || (key == BarKey::Fn && self.bar.fn_open());
+        let label = key.label();
+        let (text_color, fill_color) = if active {
+            (bg, fg)
+        } else {
+            (fg, fg.opacity(0.12))
+        };
+        div()
+            .id(SharedString::from(format!("bar-key-{label}")))
+            .flex()
+            .items_center()
+            .justify_center()
+            .min_w(px(36.))
+            .h(px(34.))
+            .px_2()
+            .rounded(px(6.))
+            .bg(fill_color)
+            .text_color(text_color)
+            .text_size(px(13.))
+            // A locked modifier has an underline.
+            .when(sticky == Sticky::Locked, |d| {
+                d.border_b_2().border_color(bg)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    // Keep the focus (and so the software keyboard) in the terminal.
+                    window.focus(&this.focus_handle, cx);
+                    this.tap_bar_key(key, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(label)
+            .into_any_element()
     }
 }
 

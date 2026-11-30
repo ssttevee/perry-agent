@@ -9,6 +9,7 @@
 pub mod boxdraw;
 mod error;
 mod input;
+pub mod keybar;
 mod model;
 mod palette;
 mod random;

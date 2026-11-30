@@ -68,8 +68,17 @@ How I checked:
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` in `ui/` pass.
 - `scripts/check-all.sh` passes (see the last commit).
 
+### Orchestrator check (2026-11-29)
+
+Chrome, local stack (LAN URL), desktop width:
+
+- The sidebar search "x" clears the text, and the field keeps the focus.
+- Pi settings: "Enabled models" (list) adds an input with "+ Add item"; "Edit as JSON" shows `["strata/*", ""]`; "Model thinking levels" (map) adds a key with a level select; "Discard changes" goes back. Pass.
+- Problem: "+ Add item" does not move the focus to the new input. Added to the follow-ups.
+
 ## Follow-ups
 
 - Chrome check of the pi settings page and an extension page at phone and desktop width (orchestrator).
 - Call `.clearable()` on the thread link selector and the command menu when they land.
 - Map key rename and drop empty list items on save, if the user wants them.
+- "+ Add item" and "+ Add entry" must move the focus to the new input (found in the orchestrator check).

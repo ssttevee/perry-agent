@@ -239,20 +239,23 @@ pub struct Session {
     /// that session. The new session is top-level, so this is not `parent_session_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<SessionId>,
-    /// The context that a side chat merged back into this session (WI-066). The next prompt
-    /// of this session carries it. `None` when nothing is pending.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_merge: Option<PendingMerge>,
+    /// The threads that prompts of this session linked (WI-072, design-v5 section 7.1). Empty
+    /// when none. The server fills it for the views that it sends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<SessionLink>,
 }
 
-/// The text of a side chat that waits for the next prompt of its parent.
+/// A link from a session to another thread of the same workspace (WI-072).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PendingMerge {
-    pub side_chat_id: SessionId,
-    /// The title of the side chat now.
+pub struct SessionLink {
+    pub id: SessionId,
+    /// The title of the target now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    pub created_at: Timestamp,
+    pub kind: SessionTrigger,
+    /// The target is archived. It stays readable.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// The settle and seen state of one session for one user.

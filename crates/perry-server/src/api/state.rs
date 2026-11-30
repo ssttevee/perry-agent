@@ -301,10 +301,7 @@ impl AppState {
             None => None,
         };
         let mut view = mapping::session(row, worktree.as_ref())?;
-        // A parent can have a pending merge (WI-066). A child never has one.
-        if !row.is_child() {
-            view.pending_merge = super::merge_back::pending_merge_view(self, &row.id).await?;
-        }
+        view.links = super::links::links_view(self, &row.id).await?;
         Ok(view)
     }
 
@@ -377,8 +374,8 @@ impl AppState {
             } => {
                 let run_ended = event.get("type").and_then(|v| v.as_str()) == Some("agent_end");
                 self.parity.observe(session_id, &event);
-                // A merge back message of the session means the merge is delivered (WI-066).
-                let delivered = super::merge_back::delivered_merge_id(&event);
+                // A thread links message of the session means the links are delivered (WI-072).
+                let delivered = super::links::delivered_links_id(&event);
                 self.hub.publish(
                     workspace_id,
                     &[Topic::Session(session_id)],
@@ -389,14 +386,13 @@ impl AppState {
                         event,
                     },
                 );
-                if let Some(merge_id) = delivered
+                if let Some(delivery_id) = delivered
                     && self
                         .runner_session(workspace_id, session_id)
                         .await
                         .is_some()
                 {
-                    super::merge_back::mark_delivered(self, &session_id.to_string(), &merge_id)
-                        .await;
+                    super::links::mark_delivered(self, &session_id.to_string(), &delivery_id).await;
                 }
                 if run_ended
                     && self

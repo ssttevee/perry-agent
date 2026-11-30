@@ -27,6 +27,13 @@ pub trait Host: 'static {
         false
     }
 
+    /// `true` when the main pointer of the device is a finger (a phone or a tablet). The
+    /// terminal shows its extra key bar on such a device (WI-069). The web host reads the
+    /// `(pointer: coarse)` media query.
+    fn touch_device(&self) -> bool {
+        false
+    }
+
     /// The time now, in milliseconds since the Unix epoch. The sidebar uses it for the groups
     /// of the mailbox and for relative times. The default reads the system clock. The system
     /// clock is not available on wasm, so the web host must override this call. A test host
@@ -92,6 +99,12 @@ pub fn system_now_ms() -> f64 {
     {
         0.0
     }
+}
+
+/// Does the host run on a device with a touch screen as the main pointer?
+pub fn touch_device(cx: &App) -> bool {
+    cx.try_global::<HostGlobal>()
+        .is_some_and(|h| h.0.touch_device())
 }
 
 /// The wall clock of the host, in milliseconds since the epoch.
