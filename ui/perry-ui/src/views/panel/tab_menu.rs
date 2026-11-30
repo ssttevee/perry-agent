@@ -22,23 +22,22 @@ impl PerryApp {
             return;
         };
         let app = cx.entity();
-        let item = |label: &'static str, icon: &'static str, scope: CloseScope| {
+        let item = |label: &'static str, scope: CloseScope| {
             let app = app.clone();
             let target = tab.clone();
             MenuItem::new(label, move |_, cx| {
                 let target = target.clone();
                 app.update(cx, |this, cx| this.close_tabs(scope, target, cx));
             })
-            .icon(icon)
             .enabled(!tabs.tabs_closed_by(scope, &tab).is_empty())
         };
         // "Close" is always on: the menu tab is open.
         let entries = vec![
-            MenuEntry::Item(item("Close", "x", CloseScope::This)),
-            MenuEntry::Item(item("Close others", "x", CloseScope::Others)),
-            MenuEntry::Item(item("Close to the right", "x", CloseScope::ToTheRight)),
+            MenuEntry::Item(item("Close", CloseScope::This)),
+            MenuEntry::Item(item("Close others", CloseScope::Others)),
+            MenuEntry::Item(item("Close to the right", CloseScope::ToTheRight)),
             MenuEntry::Separator,
-            MenuEntry::Item(item("Close all", "x", CloseScope::All)),
+            MenuEntry::Item(item("Close all", CloseScope::All)),
         ];
         self.panel_ui.menu_open = false;
         self.open_context_menu(ContextMenu::new(position, entries), cx);

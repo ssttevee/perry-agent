@@ -631,6 +631,21 @@ impl SchemaForm {
         // An item at the end changes no place. Other changes move the inputs, so the messages of
         // the field go away.
         let moves = !matches!(edit, Edit::Push(_));
+        // A new item at the end gets the focus.
+        let new_item = match &edit {
+            Edit::Push(_) => {
+                let len = self
+                    .tree_base(&field)
+                    .as_ref()
+                    .and_then(|v| crate::model::schema_form::value_at(v, &path))
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let mut p = path.clone();
+                p.push(Seg::Idx(len));
+                Some(p)
+            }
+            _ => None,
+        };
         if self.modify(&field, &path, edit).is_err() {
             return;
         }
@@ -639,8 +654,36 @@ impl SchemaForm {
             self.errors.retain(|k, _| !k.starts_with(&prefix));
         }
         self.sync_field(&field, window, cx);
+        if let Some(p) = new_item {
+            self.focus_new_input(&field, &p, window, cx);
+        }
         cx.emit(FormEvent::Changed);
         cx.notify();
+    }
+
+    /// Move the focus to the first input of the value at `path`: the input of a new item or a
+    /// new entry. A value without an input (for example an empty object) keeps the focus.
+    fn focus_new_input(
+        &self,
+        field: &Field,
+        path: &[Seg],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let base = slot_key(&field.key(), path);
+        let nested = format!("{base}/");
+        let mut keys: Vec<&String> = self
+            .slots
+            .keys()
+            .filter(|k| **k == base || k.starts_with(&nested))
+            .collect();
+        // The input of the value itself first, then the other inputs in key order. The "new key"
+        // inputs of nested maps come last.
+        keys.sort_by_key(|k| (k.ends_with("@new"), k.len(), (*k).clone()));
+        if let Some(key) = keys.first() {
+            let handle = self.slots[*key].input.read(cx).focus_handle.clone();
+            window.focus(&handle, cx);
+        }
     }
 
     /// Add the key of the "new key" input to a map.
@@ -673,7 +716,7 @@ impl SchemaForm {
         match self.modify(
             &field,
             &path,
-            Edit::Insert(name, default_value(&value_node)),
+            Edit::Insert(name.clone(), default_value(&value_node)),
         ) {
             Err(message) => {
                 self.add_errors.insert(new_key, message);
@@ -683,6 +726,9 @@ impl SchemaForm {
                 self.add_errors.remove(&new_key);
                 input.update(cx, |i, cx| i.set_text("", window, cx));
                 self.sync_field(&field, window, cx);
+                let mut added = path.clone();
+                added.push(Seg::Key(name));
+                self.focus_new_input(&field, &added, window, cx);
                 cx.emit(FormEvent::Changed);
                 cx.notify();
             }

@@ -420,9 +420,6 @@ impl PerryApp {
         );
 
         // Project, worktree and git.
-        if project.is_some() || worktree.is_some() {
-            body = body.child(section("Project"));
-        }
         if let Some(name) = project {
             body = body.child(row("details-project", "Project", name));
         }
