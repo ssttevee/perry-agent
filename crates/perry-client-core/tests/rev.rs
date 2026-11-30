@@ -28,6 +28,7 @@ fn request() -> CreateSessionRequest {
         links: vec![],
         thinking: None,
         client_request_id: None,
+        attachments: vec![],
     }
 }
 

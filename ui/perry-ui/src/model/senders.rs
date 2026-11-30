@@ -50,6 +50,7 @@ mod tests {
             kind: PromptBehavior::Prompt,
             sent_at: "2026-01-01T00:00:00Z".into(),
             text: text.into(),
+            attachments: vec![],
         }
     }
 

@@ -1605,6 +1605,18 @@ impl RunnerClient for RunnerPool {
             .map_err(map_err)
     }
 
+    async fn attachment(
+        &self,
+        workspace: WorkspaceId,
+        op: perry_protocol::runner::AttachmentOp,
+    ) -> Result<(), RunnerError> {
+        self.client(workspace)
+            .await?
+            .attachment(op)
+            .await
+            .map_err(map_err)
+    }
+
     async fn commands(
         &self,
         workspace: WorkspaceId,

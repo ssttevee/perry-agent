@@ -18,6 +18,7 @@
 //! - `mapping`: `db` rows to `perry-protocol` types.
 //! - `error`, `extract`: the error body and the request extractors.
 
+mod attachments;
 mod children;
 mod config;
 mod delegates;
@@ -128,6 +129,12 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{p}/initial-commit",
             post(projects::initial_commit),
+        )
+        .route("/projects/{p}/branches", get(projects::branches))
+        .route(
+            "/workspaces/{ws}/attachments",
+            post(attachments::upload)
+                .layer(DefaultBodyLimit::max(state.max_attachment_bytes as usize)),
         )
         .route("/projects/{p}/sessions", post(sessions::create))
         .route(

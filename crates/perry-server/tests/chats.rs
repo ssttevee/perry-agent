@@ -482,7 +482,7 @@ async fn session_endpoints_take_the_workspace_from_the_chat() {
 }
 
 #[tokio::test]
-async fn archive_keeps_the_directory_and_restore_needs_nothing_more() {
+async fn archive_keeps_the_directory_and_a_restore_is_refused() {
     let h = H::new().await;
     let git = |h: &H| {
         h.runner
@@ -504,8 +504,8 @@ async fn archive_keeps_the_directory_and_restore_needs_nothing_more() {
             Some(json!({"archived": false})),
         )
         .await;
-    assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(v["archived_at"], Value::Null);
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "archived_final");
     assert_eq!(h.removed_dirs(), 0);
     assert_eq!(git(&h), git_before, "a chat has no git work");
 }

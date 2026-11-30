@@ -5,7 +5,7 @@
 //! count of its open children (`child_count`) and a higher `rev`, and the fixture publishes it.
 //! `GET /sessions/{s}/children` lists the delegates and side chats of a session, newest first.
 //! The rules of the lifecycle are those of the server: an archive of a parent archives its
-//! children, and a child cannot be restored while its parent is archived.
+//! children, and an archive is final.
 
 use super::{St, authorized, list, not_found, publish_session, run_turn};
 use axum::extract::{Path, Query, State};
@@ -67,25 +67,14 @@ pub(crate) fn archive_children(sh: &Shared, parent: &str) {
     }
 }
 
-/// A restore of a child needs a parent that is not archived.
-pub(crate) fn restore_blocked(sh: &Shared, session: &str) -> bool {
-    let st = sh.state.lock().unwrap();
-    let Some(parent) = st
-        .sessions
-        .iter()
-        .find(|x| x["id"] == session)
-        .and_then(|x| x["parent_session_id"].as_str())
-    else {
-        return false;
-    };
-    st.sessions
-        .iter()
-        .find(|x| x["id"] == parent)
-        .is_none_or(|p| p["archived_at"].is_string())
-}
-
-pub(crate) fn blocked_response() -> Response {
-    conflict("restore the parent session before you restore this one")
+/// The answer to `archived: false`: an archive cannot be undone.
+pub(crate) fn archived_final_response() -> Response {
+    (
+        StatusCode::CONFLICT,
+        [("content-type", "application/json")],
+        json!({"code": "archived_final", "message": "an archive cannot be undone"}).to_string(),
+    )
+        .into_response()
 }
 
 #[derive(serde::Deserialize)]

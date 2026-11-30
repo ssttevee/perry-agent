@@ -1216,6 +1216,9 @@ async fn models_with_levels_from_a_short_process() {
         ]
     );
     assert_eq!(models[0].name, "Name f1");
+    // The input types come from pi (WI-071).
+    assert_eq!(models[0].input, ["text"]);
+    assert!(!models[0].accepts_images());
     assert_eq!(models[0].thinking_levels, ["off"]);
     assert_eq!(models[1].thinking_levels, ["off", "low", "high"]);
     assert_eq!(
@@ -1423,6 +1426,88 @@ async fn epoch_lives_with_the_session_entry_and_changes_after_remove() {
     assert_eq!(client.tracked_epoch(sid).as_deref(), Some(e2.as_str()));
     client.shutdown().await;
     fx.finish().await;
+}
+
+#[tokio::test]
+async fn list_branches_of_a_project_with_a_filter() {
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    let source = source_repo(fx.dir.path());
+    git(&source, &["branch", "feature/login"]);
+    git(&source, &["branch", "bugfix/crash"]);
+    let repo_path = source.display().to_string();
+    let list = |query: Option<&str>, limit: u32| {
+        let op = GitOp::ListBranches {
+            repo_path: repo_path.clone(),
+            query: query.map(str::to_owned),
+            limit,
+        };
+        let client = client.clone();
+        async move {
+            match client.git(op).await.unwrap() {
+                GitResult::Branches { items } => {
+                    items.into_iter().map(|b| b.name).collect::<Vec<_>>()
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    assert_eq!(
+        list(None, 50).await,
+        ["bugfix/crash", "feature/login", "main"]
+    );
+    assert_eq!(list(Some("LOG"), 50).await, ["feature/login"]);
+    assert_eq!(list(None, 2).await.len(), 2);
+    assert!(list(Some("nope"), 50).await.is_empty());
+    let r = client
+        .git(GitOp::ListBranches {
+            repo_path: "relative".into(),
+            query: None,
+            limit: 5,
+        })
+        .await;
+    assert!(
+        matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "invalid_input"),
+        "{r:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_uploaded_file_lands_outside_the_worktrees_and_a_bad_name_is_refused() {
+    use perry_protocol::runner::AttachmentOp;
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    let id = "0190f4c0-7a6b-7c3d-8e2f-123456789abc";
+    let put = |name: &str, offset: u64, data: &str, last: bool| AttachmentOp::Put {
+        attachment_id: id.to_owned(),
+        name: name.to_owned(),
+        offset,
+        // "hello" in two chunks.
+        data: data.to_owned(),
+        last,
+    };
+    client
+        .attachment(put("a.txt", 0, "aGVs", false))
+        .await
+        .unwrap();
+    client
+        .attachment(put("a.txt", 3, "bG8=", true))
+        .await
+        .unwrap();
+    let file = fx.ws().join(".perry/attachments").join(id).join("a.txt");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello");
+    let r = client.attachment(put("../x", 0, "", true)).await;
+    assert!(
+        matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "invalid_name"),
+        "{r:?}"
+    );
+    client
+        .attachment(AttachmentOp::Remove {
+            attachment_id: id.to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(!file.exists());
 }
 
 #[tokio::test]

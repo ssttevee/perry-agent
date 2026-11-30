@@ -140,6 +140,7 @@ pub async fn create_chat(
         links: req.links,
         thinking: req.thinking,
         client_request_id: req.client_request_id,
+        attachments: req.attachments,
     };
     create_inner(&st, &user, req, CreateTarget::Chat(ws_id)).await
 }
@@ -175,6 +176,15 @@ async fn create_inner(
     }
     if req.thinking.as_deref().is_some_and(str::is_empty) {
         return Err(ApiErr::bad_request("thinking must not be empty"));
+    }
+    // The files of the first prompt: check them before anything is made.
+    let workspace_id = match &target {
+        CreateTarget::Project(project) => project.workspace_id.clone(),
+        CreateTarget::Chat(ws_id) => ws_id.clone(),
+    };
+    let files = super::attachments::resolve(st, &workspace_id, &req.attachments).await?;
+    if !files.is_empty() && req.prompt.is_none() {
+        return Err(ApiErr::bad_request("attachments need a prompt"));
     }
     if !req.links.is_empty() && req.prompt.is_none() {
         return Err(ApiErr::bad_request("links need a prompt"));
@@ -268,7 +278,7 @@ async fn create_inner(
     // and the user can send the prompt again (`ensure_started` starts the session from the
     // error state).
     let mut prompt_error = None;
-    if let Err(err) = first_steps(st, &user.user_id, &session, &req, &link_targets).await {
+    if let Err(err) = first_steps(st, &user.user_id, &session, &req, &link_targets, &files).await {
         tracing::warn!(session = %session.id, code = err.code, "first step failed");
         if let Err(e) = st
             .db
@@ -328,6 +338,7 @@ async fn first_steps(
     session: &db::Session,
     req: &CreateSessionRequest,
     link_targets: &[db::Session],
+    files: &[db::Attachment],
 ) -> ApiResult<()> {
     if let Some(level) = &req.thinking {
         let ws: WorkspaceId = mapping::id(&session.workspace_id)?;
@@ -352,7 +363,10 @@ async fn first_steps(
             text,
             p::PromptBehavior::Prompt,
             &[],
-            links.as_ref(),
+            PromptExtras {
+                links: links.as_ref(),
+                files,
+            },
         )
         .await?;
     }
@@ -742,7 +756,25 @@ pub(crate) async fn send_prompt(
     behavior: p::PromptBehavior,
     images: &[ImageInput],
 ) -> ApiResult<()> {
-    send_prompt_with(st, user_id, row, text, behavior, images, None).await
+    send_prompt_with(
+        st,
+        user_id,
+        row,
+        text,
+        behavior,
+        images,
+        PromptExtras::default(),
+    )
+    .await
+}
+
+/// What a prompt carries besides its text and images.
+#[derive(Default)]
+pub(crate) struct PromptExtras<'a> {
+    /// The links of the prompt (WI-072).
+    pub links: Option<&'a super::links::LinkDelivery>,
+    /// The uploaded files (WI-071).
+    pub files: &'a [db::Attachment],
 }
 
 /// [`send_prompt`] with the links of the prompt (WI-072). The runner takes the context out of
@@ -755,8 +787,13 @@ pub(crate) async fn send_prompt_with(
     text: &str,
     behavior: p::PromptBehavior,
     images: &[ImageInput],
-    links: Option<&super::links::LinkDelivery>,
+    extras: PromptExtras<'_>,
 ) -> ApiResult<()> {
+    let PromptExtras { links, files } = extras;
+    // Pi gets the text with the list of the files. The prompt record keeps the same text,
+    // so that the UI can match it to the user message of the transcript.
+    let typed = text;
+    let text = &super::attachments::text_with_files(text, files);
     // A start that fails means that the prompt never reached pi: the links go away.
     let row = match ensure_started(st, row).await {
         Ok(row) => row,
@@ -798,7 +835,13 @@ pub(crate) async fn send_prompt_with(
     // The callers publish `session_updated` after this. It carries the new `activity_rev`.
     match st
         .db
-        .add_session_prompt(&row.id, user_id, mapping::prompt_kind_to_db(behavior), text)
+        .add_session_prompt_with_attachments(
+            &row.id,
+            user_id,
+            mapping::prompt_kind_to_db(behavior),
+            text,
+            &files.iter().map(|f| f.id.clone()).collect::<Vec<_>>(),
+        )
         .await
     {
         Ok(prompt) => {
@@ -811,7 +854,7 @@ pub(crate) async fn send_prompt_with(
         }
     }
     // A side chat is named after its first prompt (design-v4 section 5.4).
-    if let Err(err) = super::side_chats::title_from_first_prompt(st, &row, text).await {
+    if let Err(err) = super::side_chats::title_from_first_prompt(st, &row, typed).await {
         tracing::warn!(%err.message, session = %row.id, "cannot set the title of a side chat");
     }
     Ok(())
@@ -829,9 +872,10 @@ pub async fn prompt(
     if row.archived_at.is_some() {
         return Err(ApiErr::conflict("the session is archived"));
     }
-    if req.text.trim().is_empty() && req.images.is_empty() {
+    if req.text.trim().is_empty() && req.images.is_empty() && req.attachments.is_empty() {
         return Err(ApiErr::bad_request("text must not be empty"));
     }
+    let files = super::attachments::resolve(&st, &row.workspace_id, &req.attachments).await?;
     // A side chat: the parent lock, then the side chat lock (design-v4 section 5.0).
     let (_side_chat_locks, row) = super::side_chats::lock_side_chat(&st, &row).await?;
     // A main session takes its own lock, so that an archive cannot run between the checks and
@@ -871,7 +915,10 @@ pub async fn prompt(
         &req.text,
         req.behavior,
         &req.images,
-        links.as_ref(),
+        PromptExtras {
+            links: links.as_ref(),
+            files: &files,
+        },
     )
     .await?;
     if let Some(row) = st.db.get_session(&row.id).await? {
@@ -1071,6 +1118,14 @@ pub async fn update(
     let (mut row, _) = st
         .session_access(&user, &sid.to_string(), Action::UseSessions, true)
         .await?;
+    // An archive is final (design-v5 section 6). Refuse before any other change.
+    if req.archived == Some(false) {
+        return Err(ApiErr::new(
+            StatusCode::CONFLICT,
+            "archived_final",
+            "an archive cannot be undone",
+        ));
+    }
     if let Some(title) = req.title {
         let title = (!title.trim().is_empty()).then_some(title);
         row = st
@@ -1084,18 +1139,15 @@ pub async fn update(
             )
             .await?;
     }
-    let mut restored_from = None;
-    match req.archived {
-        Some(true) => row = archive(&st, &row).await?,
-        Some(false) => (row, restored_from) = unarchive(&st, &row).await?,
-        None => {}
+    if req.archived == Some(true) {
+        row = archive(&st, &row).await?;
     }
     st.publish_session_updated(&row).await;
-    // An archive or a restore of a child changes `child_count` of its parent.
+    // An archive of a child changes `child_count` of its parent.
     st.publish_parent_updated(&row).await;
     Ok(Json(UpdateSessionResponse {
         session: st.session_view(&row).await?,
-        restored_from,
+        restored_from: None,
     }))
 }
 
@@ -1170,6 +1222,7 @@ async fn archive_locked(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
             },
         )
         .await?;
+    remove_worktree_if_unused(st, &row).await?;
     Ok(st.db.archive_session(&row.id).await?)
 }
 
@@ -1181,18 +1234,32 @@ async fn cleanup_done(st: &AppState, row: &db::Session) -> ApiResult<bool> {
     if let Some(worktree_id) = &row.worktree_id
         && let Some(wt) = st.db.get_worktree(worktree_id).await?
         && wt.removed_at.is_none()
+        && !worktree_in_use(st, worktree_id, &row.id).await?
     {
         return Ok(false);
     }
     Ok(true)
 }
 
+/// True when a session that is not archived, other than `except`, uses the worktree.
+/// Children run in the directory of their parent and have no `worktree_id` of their own:
+/// the parent counts for them.
+async fn worktree_in_use(st: &AppState, worktree_id: &str, except: &str) -> ApiResult<bool> {
+    Ok(st
+        .db
+        .count_open_sessions_on_worktree(worktree_id, except)
+        .await?
+        > 0)
+}
+
+/// Serializes the check and the removal of worktrees, so that two threads that share a
+/// worktree and archive at the same time remove it once.
+static WORKTREE_REMOVAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The children (delegates and side chats) of a session that the archive must still handle: those that are not
 /// archived, and those that are archived but not cleaned up.
 async fn open_children(st: &AppState, row: &db::Session) -> ApiResult<Vec<db::Session>> {
-    if row.parent_session_id.is_some() {
-        return Ok(Vec::new());
-    }
+    // A child can have children too (the cascade goes to all depths).
     let mut out = Vec::new();
     for archived in [false, true] {
         let rows = st
@@ -1212,7 +1279,38 @@ async fn open_children(st: &AppState, row: &db::Session) -> ApiResult<Vec<db::Se
     Ok(out)
 }
 
-/// Remove the session in the runner and its worktree.
+/// Remove the worktree of an archived session when no other session needs it. The caller has
+/// set the state of the session to `stopped`. A session that is not archived, or that is
+/// archived but not `stopped` yet (its process or its children can still run), keeps the
+/// worktree. Whoever finishes last removes it: one lock makes the check and the removal one
+/// step. A failure is logged; a repeat of the archive tries again.
+async fn remove_worktree_if_unused(st: &AppState, row: &db::Session) -> ApiResult<()> {
+    let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
+    let _removal = WORKTREE_REMOVAL.lock().await;
+    if let Some(worktree_id) = &row.worktree_id
+        && let Some(wt) = st.db.get_worktree(worktree_id).await?
+        && wt.removed_at.is_none()
+        && !worktree_in_use(st, worktree_id, &row.id).await?
+        && let Some(project_id) = &row.project_id
+        && let Some(project) = st.db.get_project(project_id).await?
+    {
+        let op = perry_protocol::runner::GitOp::WorktreeRemove {
+            repo_path: project.path,
+            worktree_path: wt.path.clone(),
+            branch: wt.branch.clone(),
+            base_branch: wt.base_branch.clone(),
+        };
+        match st.runner.git(ws, op).await {
+            Ok(_) => {
+                st.db.mark_worktree_removed(&wt.id).await?;
+            }
+            Err(err) => tracing::warn!(%err, session = %row.id, "cannot remove the worktree"),
+        }
+    }
+    Ok(())
+}
+
+/// Stop the session in the runner and drop its terminals and its pending UI requests.
 async fn stop_and_remove(st: &AppState, row: &db::Session) -> ApiResult<()> {
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
     let sid: SessionId = mapping::id(&row.id)?;
@@ -1240,110 +1338,7 @@ async fn stop_and_remove(st: &AppState, row: &db::Session) -> ApiResult<()> {
             },
         );
     }
-    if let Some(worktree_id) = &row.worktree_id
-        && let Some(wt) = st.db.get_worktree(worktree_id).await?
-        && wt.removed_at.is_none()
-        && let Some(project_id) = &row.project_id
-        && let Some(project) = st.db.get_project(project_id).await?
-    {
-        let op = perry_protocol::runner::GitOp::WorktreeRemove {
-            repo_path: project.path,
-            worktree_path: wt.path.clone(),
-            branch: wt.branch.clone(),
-            base_branch: wt.base_branch.clone(),
-        };
-        match st.runner.git(ws, op).await {
-            Ok(_) => {
-                st.db.mark_worktree_removed(&wt.id).await?;
-            }
-            Err(err) => tracing::warn!(%err, session = %row.id, "cannot remove the worktree"),
-        }
-    }
     Ok(())
-}
-
-/// Restore an archived session.
-///
-/// A worktree session needs its worktree again, because pi resumes the session file in the
-/// same `cwd`. The runner makes the worktree: on the branch if it still exists, else on a new
-/// branch at the commit that the session started from (a row from before that commit was
-/// stored uses the tip of the base branch, and the answer says so). `removed_at` and
-/// `archived_at` change in one transaction after the worktree exists, so a retry after a
-/// failure is safe. One lock for each session serializes this with the archive, a second
-/// restore and the delete.
-async fn unarchive(
-    st: &AppState,
-    row: &db::Session,
-) -> ApiResult<(db::Session, Option<p::RestoredFrom>)> {
-    // Take the locks first: an archive that runs now must finish before we look at the row.
-    // The lock of the parent comes first, as in `archive`.
-    let _parent_guard = match &row.parent_session_id {
-        Some(parent_id) => Some(st.parent_lock(parent_id).lock_owned().await),
-        None => None,
-    };
-    let lock = st.parent_lock(&row.id);
-    let _guard = lock.lock().await;
-    // The row can have changed while we waited for the lock.
-    let row = st
-        .db
-        .get_session(&row.id)
-        .await?
-        .ok_or_else(|| ApiErr::not_found("session"))?;
-    if row.archived_at.is_none() {
-        return Ok((row, None));
-    }
-    // A child needs a parent that is not archived: the archive of the parent removed its
-    // worktree or it may remove its directory. The parent lock makes this check final.
-    if let Some(parent_id) = &row.parent_session_id {
-        let parent = st.db.get_session(parent_id).await?;
-        if parent.is_none_or(|p| p.archived_at.is_some()) {
-            return Err(ApiErr::conflict(
-                "restore the parent session before you restore this one",
-            ));
-        }
-    }
-    let removed = match &row.worktree_id {
-        Some(worktree_id) => st
-            .db
-            .get_worktree(worktree_id)
-            .await?
-            .filter(|wt| wt.removed_at.is_some()),
-        None => None,
-    };
-    let Some(wt) = removed else {
-        return Ok((st.db.unarchive_session(&row.id).await?, None));
-    };
-    let project = match &row.project_id {
-        Some(project_id) => st.db.get_project(project_id).await?,
-        None => None,
-    }
-    .ok_or_else(|| ApiErr::not_found("project"))?;
-    let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
-    let result = st
-        .runner
-        .git(
-            ws,
-            perry_protocol::runner::GitOp::WorktreeRestore {
-                repo_path: project.path,
-                worktree_path: wt.path.clone(),
-                branch: wt.branch.clone(),
-                base_branch: wt.base_branch.clone(),
-                base_commit: wt.base_commit.clone(),
-            },
-        )
-        .await?;
-    let restored_from = match result {
-        perry_protocol::runner::GitResult::WorktreeRestore { restored_from } => restored_from,
-        _ => {
-            return Err(ApiErr::new(
-                StatusCode::BAD_GATEWAY,
-                "runner_error",
-                "the workspace runner gave an unexpected answer to a worktree restore",
-            ));
-        }
-    };
-    let session = st.db.restore_session(&row.id, Some(&wt.id)).await?;
-    Ok((session, Some(restored_from)))
 }
 
 /// `DELETE` removes the row of an archived session.

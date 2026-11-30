@@ -854,6 +854,7 @@ fn rest_requests() {
             links: vec![],
             thinking: Some("high".into()),
             client_request_id: Some("018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8a".into()),
+            attachments: vec![],
         },
         json!({"mode": "worktree", "base_branch": "main", "prompt": "Fix it",
                "thinking": "high", "client_request_id": "018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8a"}),
@@ -880,6 +881,7 @@ fn rest_requests() {
             behavior: PromptBehavior::Steer,
             images: vec![],
             links: vec![],
+            attachments: vec![],
         },
         json!({"text": "go", "behavior": "steer"}),
     );
@@ -892,8 +894,30 @@ fn rest_requests() {
                 data: "AAAA".into(),
             }],
             links: vec![],
+            attachments: vec![],
         },
         json!({"text": "see", "behavior": "prompt", "images": [{"mime_type": "image/png", "data": "AAAA"}]}),
+    );
+    check(
+        PromptRequest {
+            text: "read".into(),
+            behavior: PromptBehavior::Prompt,
+            images: vec![],
+            links: vec![],
+            attachments: vec!["a1".into()],
+        },
+        json!({"text": "read", "behavior": "prompt", "attachments": ["a1"]}),
+    );
+    check(
+        AttachmentInfo {
+            id: "a1".into(),
+            name: "notes.txt".into(),
+            size: 12,
+            mime: "text/plain".into(),
+            path: "/ws/.perry/attachments/a1/notes.txt".into(),
+        },
+        json!({"id": "a1", "name": "notes.txt", "size": 12, "mime": "text/plain",
+               "path": "/ws/.perry/attachments/a1/notes.txt"}),
     );
     check(
         SetModelRequest {
@@ -1472,9 +1496,10 @@ fn models_messages() {
         name: "IQ3 S".to_owned(),
         reasoning: true,
         thinking_levels: vec!["off".to_owned(), "high".to_owned()],
+        input: vec!["text".to_owned(), "image".to_owned()],
     };
     let model_json = json!({"provider": "strata", "id": "iq3_s", "name": "IQ3 S",
-        "reasoning": true, "thinking_levels": ["off", "high"]});
+        "reasoning": true, "thinking_levels": ["off", "high"], "input": ["text", "image"]});
     check(
         RunnerToServer::ModelsResult {
             id: RequestId(4),
@@ -1665,6 +1690,7 @@ fn thread_links_wire_shapes() {
             behavior: PromptBehavior::Prompt,
             images: vec![],
             links: vec![SESSION.parse().unwrap()],
+            attachments: vec![],
         },
         json!({"text": "see", "behavior": "prompt", "links": [SESSION]}),
     );

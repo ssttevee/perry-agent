@@ -6,6 +6,7 @@
 //!   Pi processes and event buffers stay alive when a connection ends.
 //! - Requests of one session run in order. Git and layer requests run in their own tasks.
 
+mod attachment_ops;
 mod chat_dir;
 mod config;
 mod conn;

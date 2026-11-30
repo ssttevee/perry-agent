@@ -8,6 +8,7 @@
 //! environment variables for each child process. Use them for credentials
 //! (for example `GIT_SSH_COMMAND`). Tests use them to isolate the git config.
 
+mod branches;
 mod changes;
 mod command;
 mod error;
@@ -15,6 +16,7 @@ mod project;
 mod status;
 mod worktree;
 
+pub use branches::BranchEntry;
 pub use changes::{Change, ChangeStatus, DiffText};
 pub use command::Git;
 pub use error::{Error, Result};

@@ -976,3 +976,47 @@ async fn fork_worktree_starts_at_head_of_the_source_without_uncommitted_changes(
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn list_branches_has_local_and_remote_branches_with_a_filter_and_a_limit() {
+    let env = Env::new();
+    let p = env.project().await;
+    env.sh(&p, &["branch", "feature/login"]).await;
+    env.sh(&p, &["branch", "bugfix/Logout"]).await;
+    // A remote-tracking branch, one with a local twin and `origin/HEAD`.
+    let head = env.sh(&p, &["rev-parse", "HEAD"]).await;
+    for r in [
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/release",
+        "refs/remotes/origin/feature/login",
+    ] {
+        env.sh(&p, &["update-ref", r, &head]).await;
+    }
+    env.sh(
+        &p,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    )
+    .await;
+
+    let all = env.git.list_branches(&p, None, 50).await.unwrap();
+    let names: Vec<(&str, bool)> = all.iter().map(|b| (b.name.as_str(), b.remote)).collect();
+    assert_eq!(
+        names,
+        [
+            ("bugfix/Logout", false),
+            ("feature/login", false),
+            ("main", false),
+            ("origin/release", true),
+        ]
+    );
+    let found = env.git.list_branches(&p, Some("LOG"), 50).await.unwrap();
+    assert_eq!(found.len(), 2);
+    let none = env.git.list_branches(&p, Some("zzz"), 50).await.unwrap();
+    assert!(none.is_empty());
+    let one = env.git.list_branches(&p, None, 1).await.unwrap();
+    assert_eq!(one.len(), 1);
+}
