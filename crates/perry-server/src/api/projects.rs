@@ -8,7 +8,7 @@ use perry_protocol::runner::{GitOp, GitResult};
 use perry_protocol::{self as p, ProjectId, WorkspaceId};
 
 use super::error::{ApiErr, ApiResult};
-use super::extract::{Auth, Body, Path};
+use super::extract::{Auth, Body, Path, Query};
 use super::mapping::{self, FALLBACK_BRANCH};
 use super::state::AppState;
 use super::{validate_ref, validate_slug};
@@ -155,6 +155,35 @@ pub async fn delete(
         .await?;
     st.db.archive_project(&id).await?;
     Ok(Json(Empty {}))
+}
+
+/// The most branches that `GET /projects/{p}/branches` answers with.
+const BRANCH_LIMIT: u32 = 50;
+
+/// `GET /projects/{p}/branches?q=&limit=` lists the local and remote-tracking branches of the
+/// project repository, for the base branch input.
+pub async fn branches(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(pid): Path<ProjectId>,
+    Query(q): Query<BranchesQuery>,
+) -> ApiResult<Json<List<BranchItem>>> {
+    let (row, ws) = st
+        .project_access(&user, &pid.to_string(), Action::View, false)
+        .await?;
+    let ws_id: WorkspaceId = ws
+        .id
+        .parse()
+        .map_err(|_| ApiErr::internal("bad workspace id"))?;
+    let op = GitOp::ListBranches {
+        repo_path: row.path.clone(),
+        query: q.q.filter(|t| !t.is_empty()),
+        limit: q.limit.unwrap_or(BRANCH_LIMIT).clamp(1, BRANCH_LIMIT),
+    };
+    match st.runner.git(ws_id, op).await? {
+        GitResult::Branches { items } => Ok(Json(List { items })),
+        other => Err(ApiErr::internal(format!("unexpected git result {other:?}"))),
+    }
 }
 
 /// `POST /projects/{p}/initial-commit` makes the empty first commit of a project

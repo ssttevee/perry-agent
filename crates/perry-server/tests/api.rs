@@ -2262,3 +2262,56 @@ async fn worktree_status_has_the_counts_and_follows_the_access_rules() {
     assert_eq!(st, StatusCode::OK, "{v}");
     assert!(v["status"].is_null());
 }
+
+#[tokio::test]
+async fn the_branch_list_filters_and_follows_the_access_rules() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let carol = h.user("carol", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    h.runner
+        .set_branches(&["main", "feature/a", "feature/b", "origin/release"]);
+    let (st, v) = h
+        .get(&alice, &format!("/projects/{project}/branches"))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["items"].as_array().unwrap().len(), 4);
+    let (_, v) = h
+        .get(
+            &alice,
+            &format!("/projects/{project}/branches?q=FEAT&limit=1"),
+        )
+        .await;
+    assert_eq!(v["items"], json!([{"name": "feature/a", "remote": false}]));
+    let (_, v) = h
+        .get(&alice, &format!("/projects/{project}/branches?q=rel"))
+        .await;
+    assert_eq!(
+        v["items"],
+        json!([{"name": "origin/release", "remote": true}])
+    );
+    // The runner gets the limit (at most 50) and the text.
+    let (_, _) = h
+        .get(
+            &alice,
+            &format!("/projects/{project}/branches?q=x&limit=999"),
+        )
+        .await;
+    let last = h.runner.calls().into_iter().rev().find_map(|c| match c {
+        Call::Git {
+            op: perry_protocol::runner::GitOp::ListBranches { query, limit, .. },
+            ..
+        } => Some((query, limit)),
+        _ => None,
+    });
+    assert_eq!(last, Some((Some("x".to_owned()), 50)));
+    // A stranger has no access.
+    let (st, _) = h
+        .get(&carol, &format!("/projects/{project}/branches"))
+        .await;
+    assert!(
+        st == StatusCode::FORBIDDEN || st == StatusCode::NOT_FOUND,
+        "{st}"
+    );
+}

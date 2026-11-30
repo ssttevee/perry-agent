@@ -129,6 +129,7 @@ pub fn router(state: AppState) -> Router {
             "/projects/{p}/initial-commit",
             post(projects::initial_commit),
         )
+        .route("/projects/{p}/branches", get(projects::branches))
         .route("/projects/{p}/sessions", post(sessions::create))
         .route(
             "/sessions/{s}",

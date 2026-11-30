@@ -189,6 +189,24 @@ pub async fn run(git: &Git, op: GitOp) -> Result<GitResult, OpError> {
                 branch_kept: outcome.branch == perry_git::BranchOutcome::KeptUnmerged,
             })
         }
+        GitOp::ListBranches {
+            repo_path,
+            query,
+            limit,
+        } => {
+            let repo = absolute(&repo_path, "repo_path")?;
+            let items = git
+                .list_branches(&repo, query.as_deref(), limit as usize)
+                .await
+                .map_err(git_error)?
+                .into_iter()
+                .map(|b| perry_protocol::rest::BranchItem {
+                    name: b.name,
+                    remote: b.remote,
+                })
+                .collect();
+            Ok(GitResult::Branches { items })
+        }
         GitOp::InitialCommit { repo_path } => {
             let repo = absolute(&repo_path, "repo_path")?;
             tracing::info!(path = %repo.display(), "git initial commit");

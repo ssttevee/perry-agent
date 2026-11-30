@@ -1064,6 +1064,17 @@ impl ClientStore {
         Ok(api.initial_commit(project).await?.created)
     }
 
+    /// The branches of a project that match `q`, for the base branch input.
+    pub async fn project_branches(
+        &self,
+        server: ServerId,
+        project: ProjectId,
+        q: &str,
+    ) -> Result<Vec<perry_protocol::rest::BranchItem>> {
+        let api = self.inner.require_api(server)?;
+        Ok(api.branches(project, q, None).await?.items)
+    }
+
     /// Ask the server for the delegate sessions of a session. The sessions go into the store,
     /// so [`Store::delegates`] shows them. They stay out of the top-level list.
     pub async fn load_delegates(&self, parent: SessionKey) -> Result<Vec<Session>> {

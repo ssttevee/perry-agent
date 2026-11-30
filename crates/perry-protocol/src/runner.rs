@@ -556,6 +556,14 @@ pub enum GitOp {
     /// `origin` has is fetched and tracked. The runner refuses a dirty tree and a branch
     /// of another worktree.
     Checkout { repo_path: String, branch: String },
+    /// List the local and remote-tracking branches of the repository (no fetch). `query` keeps
+    /// the names that contain the text. The answer has at most `limit` entries.
+    ListBranches {
+        repo_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        limit: u32,
+    },
 }
 
 /// A file system operation inside a session `cwd`. Paths are relative to the `cwd`.
@@ -623,6 +631,9 @@ pub enum GitResult {
     /// `commit` is the commit at HEAD after the checkout.
     Checkout {
         commit: String,
+    },
+    Branches {
+        items: Vec<crate::rest::BranchItem>,
     },
 }
 

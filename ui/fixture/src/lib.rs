@@ -220,6 +220,7 @@ impl FixtureServer {
             )
             .route("/api/v1/projects/{p}/sessions", post(create_session))
             .route("/api/v1/projects/{p}/initial-commit", post(initial_commit))
+            .route("/api/v1/projects/{p}/branches", get(branches))
             .route("/api/v1/sessions/{s}/delegates", get(delegates::delegates))
             .route("/api/v1/sessions/{s}/children", get(children::children))
             .route(
@@ -1224,6 +1225,33 @@ async fn create(sh: Arc<Shared>, project: Option<String>, req: Value) -> Respons
         ));
     }
     axum::Json(session).into_response()
+}
+
+/// The branches of a project: `main`, two feature branches and one remote branch. `q` filters.
+async fn branches(
+    State(sh): St,
+    h: HeaderMap,
+    Path(p): Path<String>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    auth!(h);
+    let st = sh.state.lock().unwrap();
+    if !st.projects.iter().any(|x| x["id"] == p.as_str()) {
+        return not_found();
+    }
+    let needle = q.get("q").map(|t| t.to_lowercase()).unwrap_or_default();
+    let limit = q
+        .get("limit")
+        .and_then(|l| l.parse::<usize>().ok())
+        .unwrap_or(50)
+        .min(50);
+    let items: Vec<Value> = ["main", "feature/login", "feature/logout", "origin/release"]
+        .iter()
+        .filter(|n| n.to_lowercase().contains(&needle))
+        .take(limit)
+        .map(|n| json!({"name": n, "remote": n.contains('/') && n.starts_with("origin/")}))
+        .collect();
+    axum::Json(json!({ "items": items })).into_response()
 }
 
 async fn initial_commit(State(sh): St, h: HeaderMap, Path(p): Path<String>) -> Response {

@@ -170,6 +170,25 @@ pub struct InitialCommitResponse {
     pub created: bool,
 }
 
+/// A branch of a project repository (`GET /projects/{p}/branches`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchItem {
+    /// The short name. A remote-tracking branch has its remote in the name (`origin/main`).
+    pub name: String,
+    pub remote: bool,
+}
+
+/// Query of `GET /projects/{p}/branches`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchesQuery {
+    /// Keep the branches whose name contains this text (not case sensitive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q: Option<String>,
+    /// The most branches in the answer. The default and the maximum are 50.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
 // ---- sessions ----
 
 /// One prompt of a session with its sender (`GET /sessions/{s}/prompts`), oldest first.
