@@ -1,6 +1,6 @@
 # WI-072: Backend: thread links, read_thread, merge back as a link
 
-- Status: in-progress
+- Status: done
 - Wave: 19
 - Depends on: —
 - Path: `crates/perry-server`, `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-client-core`, `docker/runner/pi/perry/`, `ui/fixture`, small UI changes (the merge back chip)
@@ -65,7 +65,7 @@ Not changed: none open.
 
 ### How I checked it
 
-- `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` for the root workspace; the same in `ui/`; `node --test docker/runner/pi/perry/*.test.mjs`; the real pi check above.
+- `scripts/check-all.sh` passes after the merge of `main` (root and `ui/`: fmt, clippy, tests, wasm check). One run of the UI test `alt_enter_steers_and_clear_brings_the_queue_back` timed out (1 of 5 reruns, 0 of 2 full runs after); it waits for a follow-up call and does not depend on links. It looks like a timing flake. `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` for the root workspace; the same in `ui/`; `node --test docker/runner/pi/perry/*.test.mjs`; the real pi check above.
 - Five db migration tests (0010, 0012 and others) failed in some runs, also on `main` (3 of 8 runs in a clean worktree of `main`). The cause: a pooled connection that was used before an `ALTER TABLE` keeps the old column list of a prepared `SELECT *` (`index out of bounds` in sqlx). A server start uses new connections, so production is not affected. I fixed the tests: after the staged `old.run`, they close the pool and open the database again (8 of 8 runs pass).
 
 ### What the orchestrator must check on the local stack (strata model)
