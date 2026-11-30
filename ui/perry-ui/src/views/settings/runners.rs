@@ -97,7 +97,7 @@ impl RunnersView {
 
     fn executors(&self) -> Vec<ExecutorInfo> {
         let mut list = self.ctx.store.executors(self.ctx.server);
-        list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        list.sort_by_key(|e| e.name.to_lowercase());
         list
     }
 

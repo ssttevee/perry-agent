@@ -44,7 +44,7 @@ pub fn is_online(executor: &ExecutorInfo) -> bool {
 /// The executors that a "Terminal on <runner>" entry can use: the online ones, by name.
 pub fn online_sorted(executors: &[ExecutorInfo]) -> Vec<ExecutorInfo> {
     let mut list: Vec<_> = executors.iter().filter(|e| is_online(e)).cloned().collect();
-    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    list.sort_by_key(|e| e.name.to_lowercase());
     list
 }
 

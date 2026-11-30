@@ -144,7 +144,7 @@ async fn the_run_on_row_draws_at_a_phone_width(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_run_on_call_with_unknown_arguments_uses_the_normal_row(cx: &mut TestAppContext) {
+async fn a_run_on_call_with_unknown_arguments_uses_the_normal_row(_cx: &mut TestAppContext) {
     use serde_json::json;
     // The parser needs `target` and `command` as text.
     assert!(

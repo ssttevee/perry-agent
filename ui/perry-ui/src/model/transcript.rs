@@ -57,7 +57,7 @@ pub struct ToolRow {
     pub delegate: Option<DelegateLink>,
     /// What a `run_on` call shows (WI-091). `None` for other tools, and for a `run_on` call
     /// whose arguments the parser does not know: the normal tool row shows it then.
-    pub run_on: Option<super::runners::RunOn>,
+    pub run_on: Option<Box<super::runners::RunOn>>,
 }
 
 /// The state of a delegate, from the `details.status` of its tool events.
@@ -478,6 +478,7 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
                 &output,
                 matches!(state, ToolState::Done | ToolState::Failed),
             )
+            .map(Box::new)
         } else {
             None
         };
