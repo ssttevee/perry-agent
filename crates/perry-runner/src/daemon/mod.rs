@@ -148,6 +148,9 @@ impl Daemon {
         if let Err(e) = delegates.start(supervisor.clone()) {
             tracing::error!(error = %e, "cannot start the delegate service; delegates are off");
         }
+        delegates
+            .execs()
+            .set_state_dir(config.ws_root.join(".perry").join("exec"));
         let git = git_with_credentials(&config.ws_root);
         let terminals = Terminals::new(config.terminal.clone());
         let (generation, _) = watch::channel(0);

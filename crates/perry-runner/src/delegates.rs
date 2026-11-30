@@ -141,8 +141,52 @@ impl RunnerRequests {
         }
     }
 
+    /// The generation of the active connection.
+    pub fn generation(&self) -> Option<u64> {
+        self.link
+            .lock()
+            .expect("link lock")
+            .as_ref()
+            .map(|l| l.generation)
+    }
+
+    /// Send a message that is not a request, on the active connection. It waits for room in
+    /// the queue, so that a big bundle does not fill the memory.
+    pub async fn send(&self, msg: RunnerToServer) -> Result<(), RequestError> {
+        let out = self
+            .link
+            .lock()
+            .expect("link lock")
+            .as_ref()
+            .map(|l| l.out.clone())
+            .ok_or(RequestError::Disconnected)?;
+        out.send(msg).await.map_err(|_| RequestError::Disconnected)
+    }
+
     /// Send a request and wait for the response.
     pub async fn request(&self, body: RunnerRequest) -> Result<RunnerResponse, RequestError> {
+        self.request_with(body, Vec::new()).await
+    }
+
+    /// Send a request and the messages that follow it (the bundle chunks of `exec_start`) in
+    /// order, and then wait for the response. The wait for the response starts after the last
+    /// message is queued, so a long upload does not count against the response time.
+    pub async fn request_with(
+        &self,
+        body: RunnerRequest,
+        follow: Vec<RunnerToServer>,
+    ) -> Result<RunnerResponse, RequestError> {
+        let pending = self.submit(body, follow).await?;
+        self.wait(pending).await
+    }
+
+    /// Queue a request and the messages that follow it, in order. It returns when the last
+    /// message is queued. Wait for the response with [`Self::wait`].
+    pub async fn submit(
+        &self,
+        body: RunnerRequest,
+        follow: Vec<RunnerToServer>,
+    ) -> Result<PendingResponse, RequestError> {
         let rid = format!("r-{}", self.next.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = oneshot::channel();
         let out = {
@@ -151,27 +195,51 @@ impl RunnerRequests {
             link.pending.insert(rid.clone(), tx);
             link.out.clone()
         };
-        let msg = RunnerToServer::Request {
-            rid: rid.clone(),
-            body,
-        };
-        let wait = async {
-            out.send(msg)
-                .await
-                .map_err(|_| RequestError::Disconnected)?;
-            rx.await.map_err(|_| RequestError::Disconnected)
-        };
-        let result = match tokio::time::timeout(self.timeout, wait).await {
-            Ok(result) => result,
+        let mut sent = out
+            .send(RunnerToServer::Request {
+                rid: rid.clone(),
+                body,
+            })
+            .await
+            .map_err(|_| RequestError::Disconnected);
+        for msg in follow {
+            if sent.is_err() {
+                break;
+            }
+            sent = out.send(msg).await.map_err(|_| RequestError::Disconnected);
+        }
+        if let Err(e) = sent {
+            self.forget(&rid);
+            return Err(e);
+        }
+        Ok(PendingResponse { rid, rx })
+    }
+
+    /// Wait for the response of a queued request.
+    pub async fn wait(&self, pending: PendingResponse) -> Result<RunnerResponse, RequestError> {
+        let PendingResponse { rid, rx } = pending;
+        let result = match tokio::time::timeout(self.timeout, rx).await {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(_)) => Err(RequestError::Disconnected),
             Err(_) => Err(RequestError::Timeout),
         };
-        if result.is_err()
-            && let Some(link) = self.link.lock().expect("link lock").as_mut()
-        {
-            link.pending.remove(&rid);
+        if result.is_err() {
+            self.forget(&rid);
         }
         result
     }
+
+    fn forget(&self, rid: &str) {
+        if let Some(link) = self.link.lock().expect("link lock").as_mut() {
+            link.pending.remove(rid);
+        }
+    }
+}
+
+/// A request that is queued and waits for its response.
+pub struct PendingResponse {
+    rid: String,
+    rx: oneshot::Receiver<RunnerResponse>,
 }
 
 // ---- state of a delegate ----
@@ -297,6 +365,8 @@ struct Inner {
     side_chats: crate::side_chat::SideChats,
     /// The links of the prompt of each session (WI-072).
     links: crate::links::LinkSlots,
+    /// Remote commands: `list_runners` and `run_on` (design-v6).
+    execs: crate::exec::Execs,
 }
 
 /// The delegate service of the runner.
@@ -327,9 +397,17 @@ impl HttpError {
 impl Delegates {
     pub fn new(settings: DelegateSettings) -> Self {
         let requests = Arc::new(RunnerRequests::new(settings.request_timeout));
+        let execs = crate::exec::Execs::new(
+            requests.clone(),
+            crate::exec::ExecSettings {
+                poll_wait: settings.poll_wait,
+                ..Default::default()
+            },
+        );
         Self {
             inner: Arc::new(Inner {
                 settings,
+                execs,
                 requests,
                 url: OnceLock::new(),
                 supervisor: OnceLock::new(),
@@ -341,6 +419,11 @@ impl Delegates {
                 links: Default::default(),
             }),
         }
+    }
+
+    /// The remote command service (for the connection code).
+    pub fn execs(&self) -> &crate::exec::Execs {
+        &self.inner.execs
     }
 
     /// The runner requests (for the connection code).
@@ -618,6 +701,21 @@ impl Delegates {
             (Method::GET, ["threads"]) => self.threads(caller).await,
             (Method::GET, ["threads", id, "entries"]) => {
                 self.thread_entries(caller, id, query.as_deref()).await
+            }
+            (Method::GET, ["runners"]) => {
+                let answer = self.inner.execs.list_runners(caller.session_id).await;
+                exec_response(answer)
+            }
+            (Method::POST, ["exec"]) => {
+                let body: crate::exec::RunBody = read_body(req).await?;
+                let started = self.inner.execs.start(caller.session_id, body);
+                exec_response(started.map(|id| json!({"exec_id": id})))
+            }
+            (Method::GET, ["exec", id, "result"]) => {
+                exec_response(self.inner.execs.result(caller.session_id, id).await)
+            }
+            (Method::POST, ["exec", id, "abort"]) => {
+                exec_response(self.inner.execs.abort(caller.session_id, id).await)
             }
             (Method::GET, ["side-chat", "context"]) => self.side_chat_context(caller).await,
             (Method::GET, ["side-chat", "parent", "entries"]) => {
@@ -962,6 +1060,17 @@ impl Delegates {
     }
 }
 
+fn exec_response(result: Result<Value, crate::exec::ExecError>) -> HttpResult {
+    match result {
+        Ok(value) => Ok(json_response(StatusCode::OK, &value)),
+        Err(e) => Err(HttpError(
+            StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY),
+            e.code,
+            e.message,
+        )),
+    }
+}
+
 /// Wait until the state is final, for at most `limit`. Returns the newest state.
 async fn wait_final(rx: &mut watch::Receiver<Snapshot>, limit: Duration) -> Snapshot {
     let waited = tokio::time::timeout(limit, rx.wait_for(|s| s.status.is_final()))
@@ -995,7 +1104,7 @@ fn parse_id(text: &str) -> Result<SessionId, HttpError> {
     })
 }
 
-async fn read_body(req: Request<Incoming>) -> Result<CreateBody, HttpError> {
+async fn read_body<T: serde::de::DeserializeOwned>(req: Request<Incoming>) -> Result<T, HttpError> {
     let bad = |message: String| HttpError(StatusCode::BAD_REQUEST, "bad_request", message);
     let bytes = Limited::new(req.into_body(), MAX_BODY_BYTES)
         .collect()
