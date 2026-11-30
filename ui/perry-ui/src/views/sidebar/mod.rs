@@ -20,6 +20,7 @@ mod header;
 mod mailbox;
 mod menu;
 mod resize;
+mod select;
 mod switcher;
 mod tree;
 
@@ -100,6 +101,8 @@ pub(crate) struct SidebarState {
     children_requested: HashSet<SessionKey>,
     /// Archive or Delete that waits for the confirm.
     pending_action: Option<ThreadAction>,
+    /// The select mode (multi-select) and its state.
+    select: select::SelectState,
     /// The width of the docked sidebar. It is the local setting `sidebar.width`.
     width: f32,
     /// A drag of the right edge: the x position and the width at the start.
@@ -173,6 +176,7 @@ impl SidebarState {
             tree_closed: HashSet::new(),
             pending_action: None,
             children_requested: HashSet::new(),
+            select: select::SelectState::default(),
             width: settings.get::<SidebarWidthSetting>(),
             resize_drag: None,
             confirm_remove: None,
@@ -250,6 +254,7 @@ impl PerryApp {
             .child(self.render_switcher_button(cx))
             .child(self.render_header(cx))
             .child(body)
+            .children(self.render_select_bar(cx))
             .child(
                 div()
                     .flex_none()
@@ -369,6 +374,9 @@ impl PerryApp {
         if changed {
             self.sidebar.current = resolved;
             self.sidebar.settled_more = 0;
+            self.sidebar.select.clear();
+        } else {
+            self.prune_selection_keys(cx);
         }
     }
 

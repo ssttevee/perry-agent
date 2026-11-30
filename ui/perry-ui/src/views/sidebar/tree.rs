@@ -3,6 +3,7 @@
 //! the nesting, a chevron expands and collapses, and a dot shows the activity state.
 
 use super::mailbox::{action_button, action_slot};
+use super::select::checkbox;
 use crate::model::mailbox::relative_time;
 use crate::model::tree::{DotState, TreeProject, TreeThread, build_tree};
 use crate::theme::{Theme, theme};
@@ -284,9 +285,13 @@ impl PerryApp {
             .text_size(px(13.))
             .text_color(if settled { t.muted } else { t.text })
             .when(selected, |d| d.bg(t.selected))
+            .when(self.is_row_selected(key), |d| d.bg(t.active))
             .hover(|d| d.bg(t.hover))
             .child(guides)
             .child(chevron_slot)
+            .when(self.in_select_mode(), |d| {
+                d.child(checkbox(self.is_row_selected(key), &t))
+            })
             .child(dot(thread.dot, pulse, &t))
             .child(
                 div()
@@ -303,7 +308,9 @@ impl PerryApp {
                 div().text_size(px(11.)).text_color(t.muted).child(age),
                 action,
             ))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_session(key, window, cx)));
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                this.row_clicked(key, e, window, cx)
+            }));
         let row = self.with_thread_menu(row, key, cx);
         let mut block = div().flex().flex_col().child(row);
         if open {

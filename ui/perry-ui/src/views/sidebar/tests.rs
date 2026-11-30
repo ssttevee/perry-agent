@@ -1099,7 +1099,7 @@ async fn the_thread_menu_archives_and_deletes_after_a_confirm(cx: &mut TestAppCo
     // Archive asks first. A close of the dialog keeps the thread.
     let title = title_of(&env, cx, k_archive);
     right_click_thread(cx, &title);
-    click(cx, "context-menu-item-4");
+    click(cx, "context-menu-item-5");
     draw(cx);
     assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
     env.app
@@ -1113,7 +1113,7 @@ async fn the_thread_menu_archives_and_deletes_after_a_confirm(cx: &mut TestAppCo
     );
     // The confirm archives the thread. The open view closes and the row leaves the tree.
     right_click_thread(cx, &title);
-    click(cx, "context-menu-item-4");
+    click(cx, "context-menu-item-5");
     draw(cx);
     confirm(&env, cx);
     let st = env.store.clone();
@@ -1129,7 +1129,7 @@ async fn the_thread_menu_archives_and_deletes_after_a_confirm(cx: &mut TestAppCo
     let fixture_before = env._fixtures[0].session_count();
     let title = title_of(&env, cx, k_delete);
     right_click_thread(cx, &title);
-    click(cx, "context-menu-item-5");
+    click(cx, "context-menu-item-6");
     draw(cx);
     confirm(&env, cx);
     let st = env.store.clone();
@@ -1365,4 +1365,195 @@ async fn the_sidebar_width_changes_with_a_drag_of_its_edge_and_is_kept(cx: &mut 
     draw(cx);
     assert_eq!(width(cx), 256.);
     assert_eq!(settings.get::<SidebarWidthSetting>(), 256.);
+}
+
+fn select_titles(env: &Env, cx: &mut VisualTestContext) -> Vec<(SessionKey, String)> {
+    [10, 11, 12]
+        .iter()
+        .map(|n| {
+            let k = key(env, 0, *n);
+            (k, title_of(env, cx, k))
+        })
+        .collect()
+}
+
+fn click_with(cx: &mut VisualTestContext, selector: &'static str, modifiers: gpui::Modifiers) {
+    let at = cx.debug_bounds(selector).expect(selector).center();
+    cx.simulate_click(at, modifiers);
+    draw(cx);
+}
+
+fn row_selector(title: &str) -> &'static str {
+    Box::leak(format!("tree-thread-{title}").into_boxed_str())
+}
+
+#[gpui::test]
+async fn the_thread_menu_starts_select_mode_and_click_and_shift_click_choose_rows(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    open_tree(&env, cx);
+    let order = titles(&env, cx);
+    assert!(order.len() >= 3);
+    assert!(cx.debug_bounds("select-bar").is_none());
+    // "Select" is the item after Settle.
+    right_click_thread(cx, &order[0]);
+    click(cx, "context-menu-item-3");
+    draw(cx);
+    assert!(cx.debug_bounds("select-bar").is_some());
+    let selected = |env: &Env, cx: &mut VisualTestContext| {
+        env.app
+            .read_with(cx, |app, _| app.test_selected_keys().len())
+    };
+    assert_eq!(selected(&env, cx), 1);
+    // A click toggles a row and does not open the thread.
+    click(cx, row_selector(&order[1]));
+    assert_eq!(selected(&env, cx), 2);
+    assert_eq!(env.app.read_with(cx, |app, _| app.selected), None);
+    click(cx, row_selector(&order[1]));
+    assert_eq!(selected(&env, cx), 1);
+    // Shift-click selects the range from the anchor (the last plain click).
+    click_with(cx, row_selector(&order[0]), gpui::Modifiers::none());
+    click_with(cx, row_selector(&order[0]), gpui::Modifiers::none());
+    assert_eq!(selected(&env, cx), 1);
+    click_with(cx, row_selector(&order[2]), gpui::Modifiers::shift());
+    assert_eq!(selected(&env, cx), 3);
+    // Cancel ends the mode.
+    click(cx, "bulk-cancel");
+    assert!(cx.debug_bounds("select-bar").is_none());
+    assert_eq!(selected(&env, cx), 0);
+    // Escape ends it too, and a click opens a thread again.
+    right_click_thread(cx, &order[0]);
+    click(cx, "context-menu-item-3");
+    draw(cx);
+    assert!(cx.debug_bounds("select-bar").is_some());
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("select-bar").is_none());
+    click(cx, row_selector(&order[0]));
+    assert!(env.app.read_with(cx, |app, _| app.selected.is_some()));
+}
+
+#[gpui::test]
+async fn select_mode_works_in_the_mailbox_view_and_a_switch_ends_it(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 2);
+    draw(cx);
+    let k = key(&env, 0, 10);
+    env.app.update(cx, |app, cx| {
+        app.open_thread_menu(k, gpui::point(gpui::px(50.), gpui::px(50.)), cx)
+    });
+    draw(cx);
+    click(cx, "context-menu-item-3");
+    draw(cx);
+    assert!(cx.debug_bounds("select-bar").is_some());
+    let keys = env.app.read_with(cx, |app, cx| app.test_visible_keys(cx));
+    assert!(keys.len() >= 2);
+    let other = keys.iter().find(|x| **x != k).copied().unwrap();
+    env.app.update_in(cx, |app, window, cx| {
+        app.test_click_row(other, gpui::Modifiers::none(), window, cx)
+    });
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_selected_keys()),
+        [k, other].into_iter().collect()
+    );
+    // A workspace change ends the mode.
+    let ws = ws_key(&env, 1);
+    env.app.update(cx, |app, cx| app.set_workspace(ws, cx));
+    draw(cx);
+    assert!(cx.debug_bounds("select-bar").is_none());
+    assert!(
+        env.app
+            .read_with(cx, |app, _| app.test_selected_keys().is_empty())
+    );
+}
+
+#[gpui::test]
+async fn each_bulk_action_calls_the_store_and_archive_and_delete_ask_once(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    open_tree(&env, cx);
+    let all = select_titles(&env, cx);
+    let (k0, k1, k2) = (all[0].0, all[1].0, all[2].0);
+    let settled = |env: &Env, k: SessionKey| {
+        env.store
+            .marks_of(k)
+            .is_some_and(|m| m.settled_rev.is_some())
+    };
+    let select = |env: &Env, cx: &mut VisualTestContext, keys: &[SessionKey]| {
+        env.app.update(cx, |app, cx| {
+            for k in keys {
+                app.start_select(*k, cx);
+            }
+        });
+        draw(cx);
+    };
+    // Settle and Unsettle.
+    select(&env, cx, &[k0, k1]);
+    click(cx, "bulk-settle");
+    let st = env.store.clone();
+    wait_for(cx, "the settle", move |_| {
+        [k0, k1]
+            .iter()
+            .all(|k| st.marks_of(*k).is_some_and(|m| m.settled_rev.is_some()))
+    });
+    assert!(!settled(&env, k2));
+    wait_for(cx, "the mode ends", |cx| {
+        cx.debug_bounds("select-bar").is_none()
+    });
+    select(&env, cx, &[k0, k1]);
+    click(cx, "bulk-unsettle");
+    let st = env.store.clone();
+    wait_for(cx, "the unsettle", move |_| {
+        [k0, k1]
+            .iter()
+            .all(|k| st.marks_of(*k).is_some_and(|m| m.settled_rev.is_none()))
+    });
+    wait_for(cx, "the mode ends", |cx| {
+        cx.debug_bounds("select-bar").is_none()
+    });
+    // Archive asks once. A close of the dialog keeps the threads and the selection.
+    select(&env, cx, &[k0, k1]);
+    click(cx, "bulk-archive");
+    assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
+    env.app
+        .update_in(cx, |app, window, cx| app.test_close_modal(window, cx));
+    draw(cx);
+    assert!(
+        env.store
+            .server_sessions(k0.server)
+            .iter()
+            .all(|s| s.archived_at.is_none())
+    );
+    assert_eq!(
+        env.app
+            .read_with(cx, |app, _| app.test_selected_keys().len()),
+        2
+    );
+    click(cx, "bulk-archive");
+    confirm(&env, cx);
+    let st = env.store.clone();
+    wait_for(cx, "the archive", move |_| {
+        st.server_sessions(k0.server)
+            .iter()
+            .filter(|s| (s.id == k0.id || s.id == k1.id) && s.archived_at.is_some())
+            .count()
+            == 2
+    });
+    wait_for(cx, "the mode ends", |cx| {
+        cx.debug_bounds("select-bar").is_none()
+    });
+    // Delete asks once for the rest.
+    let before = env._fixtures[0].session_count();
+    select(&env, cx, &[k2]);
+    click(cx, "bulk-delete");
+    confirm(&env, cx);
+    let st = env.store.clone();
+    wait_for(cx, "the delete", move |_| {
+        st.server_sessions(k2.server).iter().all(|s| s.id != k2.id)
+    });
+    assert_eq!(env._fixtures[0].session_count(), before - 1);
 }

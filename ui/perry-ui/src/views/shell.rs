@@ -405,6 +405,9 @@ impl PerryApp {
             self.close_popover(cx);
             return true;
         }
+        if self.end_select(cx) {
+            return true;
+        }
         if let Some((pane, _)) = &self.settings
             && pane.update(cx, |p, cx| p.close_switcher(cx))
         {

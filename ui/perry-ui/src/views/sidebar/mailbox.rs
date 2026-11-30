@@ -1,6 +1,7 @@
 //! The mailbox: Active rows (or the search results) and the Working and Settled shelves at the
 //! bottom (section 4.3).
 
+use super::select::checkbox;
 use super::{CARD_HEIGHT, SHELF_HEADER_HEIGHT, SLIM_HEIGHT, row_badge};
 use crate::model::mailbox::{
     MailboxRow, RowStatus, SETTLED_NEXT_PAGE, needs_fast_tick, row_status, settled_limit,
@@ -280,6 +281,7 @@ impl PerryApp {
             .flex_col()
             .justify_between()
             .when(selected, |d| d.bg(t.selected))
+            .when(self.is_row_selected(key), |d| d.bg(t.active))
             .when(highlighted, |d| d.bg(t.active))
             .hover(|d| d.bg(t.hover))
             .child(
@@ -289,6 +291,9 @@ impl PerryApp {
                     .flex_row()
                     .items_center()
                     .gap_2()
+                    .when(self.in_select_mode(), |d| {
+                        d.child(checkbox(self.is_row_selected(key), &t))
+                    })
                     .child(row_badge(row, false, &t))
                     .child(
                         div()
@@ -321,7 +326,9 @@ impl PerryApp {
                     .child(row.title.clone()),
             )
             .child(meta)
-            .on_click(cx.listener(move |this, _, window, cx| this.open_session(key, window, cx)));
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                this.row_clicked(key, e, window, cx)
+            }));
         self.with_thread_menu(row, key, cx)
     }
 
@@ -359,8 +366,12 @@ impl PerryApp {
             .gap_2()
             .text_color(t.secondary)
             .when(selected, |d| d.bg(t.selected))
+            .when(self.is_row_selected(key), |d| d.bg(t.active))
             .when(highlighted, |d| d.bg(t.active))
             .hover(|d| d.bg(t.hover))
+            .when(self.in_select_mode(), |d| {
+                d.child(checkbox(self.is_row_selected(key), &t))
+            })
             .child(row_badge(row, true, &t))
             .child(
                 div()
@@ -387,7 +398,9 @@ impl PerryApp {
                     this.set_settled(key, false, window, cx);
                 })),
             ))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_session(key, window, cx)));
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                this.row_clicked(key, e, window, cx)
+            }));
         self.with_thread_menu(row, key, cx)
     }
 }
