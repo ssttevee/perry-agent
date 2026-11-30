@@ -1,10 +1,10 @@
 # WI-084: New session view selectors as dialogs
 
-- Status: todo
+- Status: review
 - Wave: 22
 - Depends on: —
 - Path: `ui/perry-ui/src/views/draft.rs`, the project and branch pickers
-- Branch: —
+- Branch: `ssttevee/new-session-selector-dialogs`
 
 ## Goal
 
@@ -23,3 +23,41 @@ Stack the new session selectors and open them as centered dialogs. See `docs/des
 - `ui/` passes fmt, clippy and tests. A Chrome check by the orchestrator at desktop and 390 px.
 
 ## Log
+
+### Plan (codex gpt-6.1-terra, high, role design)
+
+- Keep the selectors in `draft-setup`, now one centered column. The base input becomes a menu button that shows the base or "Base branch (default)".
+- A dialog state (`Dialog::Projects`, `Dialog::Branches`) is separate from the model and link popovers. The dialog is an overlay in the pane, so `shell.rs` stays unchanged.
+- The dialog has its own focus handle and key context. On open the dialog takes the focus, not the search input. A click on the input focuses it. Escape, Up, Down and Enter work from both focus states.
+- The branch dialog asks `project_branches` on open and at each text change. A ticket drops old answers. Enter with no chosen row takes the typed name.
+
+### What I did
+
+- `views/draft.rs`: the three controls are in one column (project, Local / Worktree, branch). The branch button shows only in Worktree mode. The base is a `String`; the text input is gone.
+- The project and branch dialogs are centered over the draft pane, with a dimmed layer. A click on the layer or Escape closes them.
+- The search input does not take the focus on open. Opening no longer clears the search with a focus call.
+- The branch dialog has a "Default branch" row that clears the base, and a note that Enter uses the typed text.
+- The base resets when the project changes, because a branch of the old project may not exist in the new one.
+- Tests: `new_session_tests.rs` (order, centered dialogs, no search focus, project pick), `prompt_popover_tests.rs` (branch dialog: list, keys, typed name, default row, Escape, layer click).
+
+### Review (codex gpt-6.1-terra, high, role review)
+
+- P1 fixed: a changed search kept the chosen row, so Enter could pick an old branch. A new query now clears the chosen row. A test covers it.
+- P2 fixed: Up and Down skipped the "Default branch" row. The row is now part of the keyboard list. A test covers it.
+- P2 not fixed: the project dialog has no keyboard selection (Up, Down, Enter). Follow-up.
+- P2 not fixed: the dialog centers over the draft pane, not the window. It needs a shell overlay (`shell.rs`, out of scope). Follow-up.
+
+### What I did not do
+
+- The dialog is centered over the draft pane, not over the whole window (the rename dialog is a shell overlay). A change in `shell.rs` was out of scope.
+- No Chrome check (the orchestrator does it).
+
+### How I checked it
+
+- `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` in `ui/perry-ui`.
+
+## Follow-ups
+
+- Keyboard selection (Up, Down, Enter) in the project dialog.
+- Center the selector dialogs over the whole window (a shell overlay, like the rename dialog). Needs a `shell.rs` change.
+- `views::panel::tests::a_one_mebibyte_single_line_draws_in_wrap_mode` is timing dependent and failed once in a full run (576 ms). It passed on a rerun.

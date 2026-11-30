@@ -70,26 +70,33 @@ const CHAT_LABEL: &str = "No project (chat)";
 /// Which small panel is open above the prompt box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Panel {
-    Projects,
     Model,
     Links,
+}
+
+/// The selector dialogs in the middle of the view (design-v5 14.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dialog {
+    Projects,
+    Branches,
 }
 
 /// The width of the popovers above the prompt box.
 const POPOVER_WIDTH: f32 = 380.;
 
-/// The base branch popover: the branches that match the text of the base input.
+/// The width of a selector dialog.
+const DIALOG_WIDTH: f32 = 420.;
+
+/// The label of the branch selector while no base branch is chosen.
+const DEFAULT_BRANCH_LABEL: &str = "Base branch (default)";
+
+/// The branch dialog: the branches that match the text of the search input.
 #[derive(Default)]
 struct Branches {
-    /// The popover is wanted (the user is typing in the base input).
-    open: bool,
     items: Vec<BranchItem>,
     selected: Option<usize>,
     /// Grows at each call. An answer of an older call is dropped.
     ticket: u64,
-    /// The text that a pick put into the input. The change that it makes does not open the
-    /// popover again.
-    filled: Option<String>,
     /// The query of the answer that `items` has. `None` before the first answer.
     answered: Option<String>,
 }
@@ -104,14 +111,21 @@ pub struct DraftPane {
     /// The workspace whose projects the list shows. `None` shows all workspaces.
     workspace: Option<(ServerId, WorkspaceId)>,
     mode: SessionMode,
-    base: Entity<TextInput>,
+    /// The base branch of a worktree. Empty is the default branch of the project.
+    base: String,
     /// The model and the thinking level (design-v3 section 3).
     picker: Entity<ModelPicker>,
     input: Entity<TextInput>,
     panel: Option<Panel>,
     /// The popovers and the fields in them share this handle. A loss of focus closes them.
     popover_focus: FocusHandle,
+    /// The open selector dialog. It does not take the focus of the search input on open.
+    dialog: Option<Dialog>,
+    /// The focus of the dialog. It takes the keys (Escape, Up, Down, Enter) while no input has
+    /// the focus.
+    dialog_focus: FocusHandle,
     project_filter: Entity<TextInput>,
+    branch_search: Entity<TextInput>,
     /// The thread links popover, and the threads that the first prompt links.
     links: Entity<ThreadPicker>,
     link_ids: Vec<SessionId>,
@@ -144,14 +158,14 @@ impl DraftPane {
             )
             .with_growth(PROMPT_MAX_HEIGHT, true)
         });
-        let base = cx.new(|cx| TextInput::single_line("Base branch (default)", cx));
-        // The base input takes the keys of its popover (Up, Down, Enter, Tab and Escape).
-        base.update(cx, |b, cx| b.set_capture(true, cx));
+        let branch_search = cx.new(|cx| TextInput::single_line("Search or type a branch", cx));
+        // The search input takes the keys of its dialog (Up, Down, Enter, Tab and Escape).
+        branch_search.update(cx, |b, cx| b.set_capture(true, cx));
         let project_filter = cx.new(|cx| TextInput::single_line("Filter projects", cx).clearable());
         project_filter.update(cx, |f, cx| f.set_capture(true, cx));
         let links = cx.new(|cx| ThreadPicker::new(model.clone(), cx));
         let popover_focus = cx.focus_handle();
-        let base_focus = base.read(cx).focus_handle.clone();
+        let dialog_focus = cx.focus_handle();
         focus_input(&input, window, cx);
         let mut subs = vec![
             cx.subscribe_in(&input, window, |this, _, event: &Submitted, _, cx| {
@@ -163,16 +177,14 @@ impl DraftPane {
             cx.subscribe(&input, |this, _, event: &PastedFiles, cx| {
                 read_dropped(this, event.0.clone(), cx, Self::add_files_and_error)
             }),
-            cx.subscribe(&base, |this, _, _: &Changed, cx| this.on_base_changed(cx)),
-            cx.subscribe_in(&base, window, |this, _, event: &Nav, window, cx| {
-                this.on_base_nav(event.0, window, cx)
+            cx.subscribe(&branch_search, |this, _, _: &Changed, cx| {
+                this.query_branches(cx)
             }),
-            cx.on_focus_in(&base_focus, window, |this, _, cx| this.query_branches(cx)),
-            cx.on_focus_out(&base_focus, window, |this, _, _, cx| {
-                if std::mem::take(&mut this.branches.open) {
-                    cx.notify();
-                }
-            }),
+            cx.subscribe_in(
+                &branch_search,
+                window,
+                |this, _, event: &Nav, window, cx| this.dialog_key(event.0, window, cx),
+            ),
             cx.on_focus_out(&popover_focus, window, |this, _, _, cx| {
                 if this.panel.take().is_some() {
                     cx.notify();
@@ -182,11 +194,7 @@ impl DraftPane {
             cx.subscribe_in(
                 &project_filter,
                 window,
-                |this, _, event: &Nav, window, cx| {
-                    if event.0 == NavKey::Escape {
-                        this.close_panel_focus(window, cx);
-                    }
-                },
+                |this, _, event: &Nav, window, cx| this.dialog_key(event.0, window, cx),
             ),
             cx.subscribe_in(&links, window, |this, _, event, window, cx| match event {
                 ThreadPickerEvent::Picked(id) => {
@@ -227,12 +235,15 @@ impl DraftPane {
             chat: false,
             workspace,
             mode: SessionMode::Worktree,
-            base,
+            base: String::new(),
             picker,
             input,
             panel: None,
             popover_focus,
+            dialog: None,
+            dialog_focus,
             project_filter,
+            branch_search,
             links,
             link_ids: Vec::new(),
             branches: Branches::default(),
@@ -279,6 +290,8 @@ impl DraftPane {
             .any(|c| Some((c.server, c.project.id)) == self.selected)
         {
             self.selected = choices.first().map(|c| (c.server, c.project.id));
+            // A branch of the old project may not exist in the new one.
+            self.base.clear();
             self.clear_repair();
         }
         cx.notify();
@@ -319,6 +332,9 @@ impl DraftPane {
             .into_iter()
             .find(|c| (c.server, c.project.id) == project);
         if let Some(c) = known {
+            if self.selected != Some(project) {
+                self.base.clear();
+            }
             self.selected = Some(project);
             self.chat = false;
             if self.workspace != Some((c.server, c.workspace)) {
@@ -397,7 +413,7 @@ impl DraftPane {
         };
         let model_text = self.picker.read(cx).model_text().unwrap_or_default();
         let thinking = self.picker.read(cx).thinking().map(str::to_owned);
-        let base_text = self.base.read(cx).text().to_owned();
+        let base_text = self.base.clone();
         let request = build_session_request(&DraftFields {
             mode: self.mode,
             base_branch: &base_text,
@@ -412,6 +428,7 @@ impl DraftPane {
         self.error = None;
         self.notice = None;
         self.panel = None;
+        self.dialog = None;
         let store = self.store.clone();
         let project = (choice.server, choice.project.id);
         cx.spawn(async move |this, cx| {
@@ -556,12 +573,15 @@ impl DraftPane {
         cx.notify();
     }
 
-    /// Close the popovers above the prompt box (`Escape`). Returns `true` if one was open.
+    /// Close the popovers above the prompt box and the selector dialog (`Escape`). Returns
+    /// `true` if one was open.
     pub(crate) fn close_panel(&mut self, cx: &mut Context<Self>) -> bool {
-        let branches = std::mem::take(&mut self.branches.open);
-        if self.panel.take().is_none() && !branches {
+        let dialog = self.dialog.take();
+        if self.panel.take().is_none() && dialog.is_none() {
             return false;
         }
+        // An answer that comes after the close is dropped.
+        self.branches.ticket += 1;
         cx.notify();
         true
     }
@@ -575,14 +595,10 @@ impl DraftPane {
 
     fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.panel != Some(panel);
-        self.branches.open = false;
+        self.dialog = None;
         self.panel = open.then_some(panel);
         if open {
             match panel {
-                Panel::Projects => {
-                    self.project_filter.update(cx, |f, cx| f.clear(window, cx));
-                    focus_input(&self.project_filter, window, cx);
-                }
                 Panel::Model => self.picker.update(cx, |p, cx| {
                     p.ensure_loaded(cx);
                     p.focus_filter(window, cx);
@@ -692,9 +708,35 @@ impl DraftPane {
         cx.notify();
     }
 
-    // ---- the base branch popover ----
+    // ---- the selector dialogs ----
 
-    /// The project whose branches the base input shows. A checkout and a chat have no base.
+    /// Open the project or the branch dialog in the middle of the view. The search input does
+    /// not get the focus (a phone would show the keyboard). The dialog itself gets it, so the
+    /// keys Escape, Up, Down and Enter work. A click on the input gives it the focus.
+    fn open_dialog(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || (dialog == Dialog::Branches && self.branch_project().is_none()) {
+            return;
+        }
+        self.panel = None;
+        self.dialog = Some(dialog);
+        self.branches.selected = None;
+        match dialog {
+            Dialog::Projects => self
+                .project_filter
+                .update(cx, |f, cx| f.set_text("", window, cx)),
+            Dialog::Branches => {
+                self.branches.answered = None;
+                self.branches.items.clear();
+                self.branch_search
+                    .update(cx, |f, cx| f.set_text("", window, cx));
+                self.query_branches(cx);
+            }
+        }
+        window.focus(&self.dialog_focus, cx);
+        cx.notify();
+    }
+
+    /// The project whose branches the branch dialog shows. A checkout and a chat have no base.
     fn branch_project(&self) -> Option<(ServerId, ProjectId)> {
         if self.chat || self.mode != SessionMode::Worktree {
             return None;
@@ -702,26 +744,21 @@ impl DraftPane {
         self.selected
     }
 
-    /// The text of the base input changed (the user types): ask for the matching branches.
-    fn on_base_changed(&mut self, cx: &mut Context<Self>) {
-        let text = self.base.read(cx).text().to_owned();
-        if self.branches.filled.as_deref() == Some(text.as_str()) {
+    /// Ask the server for the branches that match the search input.
+    fn query_branches(&mut self, cx: &mut Context<Self>) {
+        if self.dialog != Some(Dialog::Branches) {
             return;
         }
-        self.branches.filled = None;
-        self.query_branches(cx);
-    }
-
-    /// Ask the server for the branches that match the base input and show the popover.
-    fn query_branches(&mut self, cx: &mut Context<Self>) {
         let Some((server, project)) = self.branch_project() else {
-            self.branches.open = false;
+            self.dialog = None;
             return;
         };
-        self.branches.open = true;
         self.branches.ticket += 1;
         let ticket = self.branches.ticket;
-        let query = self.base.read(cx).text().trim().to_owned();
+        // The old rows stay on the screen until the answer, but no row is chosen: Enter must
+        // not pick a branch for an older text.
+        self.branches.selected = None;
+        let query = self.branch_search.read(cx).text().trim().to_owned();
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
             let result = store.project_branches(server, project, &query).await;
@@ -730,18 +767,18 @@ impl DraftPane {
                     return;
                 }
                 match result {
-                    Ok(items) => {
-                        this.branches.items = items;
-                        this.branches.answered = Some(query);
-                    }
+                    Ok(items) => this.branches.items = items,
                     Err(e) => {
                         tracing::debug!("cannot list the branches: {e}");
                         this.branches.items.clear();
-                        this.branches.answered = Some(query);
                     }
                 }
-                this.branches.selected =
-                    pick_list::clamp(this.branches.selected, this.branches.items.len());
+                this.branches.answered = Some(query);
+                this.branches.selected = pick_list::clamp(
+                    this.branches.selected,
+                    this.branches.items.len()
+                        + usize::from(this.branches.answered.as_deref() == Some("")),
+                );
                 cx.notify();
             });
         })
@@ -749,45 +786,131 @@ impl DraftPane {
         cx.notify();
     }
 
-    /// The keys of the base input: Up and Down move in the list, Enter and Tab fill, and
-    /// Escape closes the popover.
-    fn on_base_nav(&mut self, key: NavKey, window: &mut Window, cx: &mut Context<Self>) {
-        let len = self.branches.items.len();
+    /// The keys of the open dialog: Up and Down move in the list, Enter picks, and Escape
+    /// closes. They come from the search input or from the dialog itself.
+    fn dialog_key(&mut self, key: NavKey, window: &mut Window, cx: &mut Context<Self>) {
         match key {
-            NavKey::Up => {
-                self.branches.selected = pick_list::step(self.branches.selected, -1, len);
-            }
-            NavKey::Down => {
-                self.branches.selected = pick_list::step(self.branches.selected, 1, len);
-            }
-            NavKey::Escape => self.branches.open = false,
-            NavKey::Enter | NavKey::Tab => {
-                let row = if key == NavKey::Tab {
-                    Some(pick_list::clamp(self.branches.selected, len).unwrap_or(0))
-                } else {
-                    pick_list::clamp(self.branches.selected, len)
-                };
-                match row.and_then(|i| self.branches.items.get(i)).cloned() {
-                    Some(item) => self.fill_branch(&item.name, window, cx),
-                    None => {
-                        // Enter with no row chosen keeps the text. The user goes on to the prompt.
-                        self.branches.open = false;
-                        focus_input(&self.input, window, cx);
-                    }
+            NavKey::Escape => self.close_panel_focus(window, cx),
+            NavKey::Up | NavKey::Down => {
+                if self.dialog == Some(Dialog::Branches) {
+                    let delta = if key == NavKey::Up { -1 } else { 1 };
+                    let len = self.branch_rows(cx);
+                    self.branches.selected = pick_list::step(self.branches.selected, delta, len);
+                    cx.notify();
                 }
             }
-            NavKey::AltEnter | NavKey::ShiftEnter => {}
+            NavKey::Enter if self.dialog == Some(Dialog::Branches) => {
+                let len = self.branch_rows(cx);
+                let typed = self.branch_search.read(cx).text().trim().to_owned();
+                // With no text, the first row is "Default branch".
+                let offset = usize::from(typed.is_empty());
+                let row = pick_list::clamp(self.branches.selected, len);
+                match row {
+                    Some(i) if i < offset => self.pick_branch("", window, cx),
+                    Some(i) => match self.branches.items.get(i - offset).map(|b| b.name.clone()) {
+                        Some(name) => self.pick_branch(&name, window, cx),
+                        None => self.close_panel_focus(window, cx),
+                    },
+                    // No row is chosen: the typed name is the base, also when it is not in
+                    // the list. An empty text keeps the base.
+                    None if !typed.is_empty() => self.pick_branch(&typed, window, cx),
+                    None => self.close_panel_focus(window, cx),
+                }
+            }
+            _ => {}
         }
+    }
+
+    /// The number of rows of the branch dialog: the default row (no text) and the matches.
+    fn branch_rows(&self, cx: &gpui::App) -> usize {
+        let typed = self.branch_search.read(cx).text().trim().is_empty();
+        self.branches.items.len() + usize::from(typed)
+    }
+
+    /// Take `name` as the base branch and close the dialog. An empty name is the default.
+    fn pick_branch(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.base = name.to_owned();
+        self.close_panel_focus(window, cx);
         cx.notify();
     }
 
-    /// Put the branch name into the base input and close the popover.
-    fn fill_branch(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.branches.filled = Some(name.to_owned());
-        self.branches.open = false;
-        let name = name.to_owned();
-        self.base.update(cx, |b, cx| b.set_text(&name, window, cx));
-        cx.notify();
+    /// The dialog in the middle of the view, over a dimmed layer. A click on the layer closes
+    /// it. The layer blocks the mouse for the view below it.
+    fn render_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let dialog = self.dialog?;
+        let t = theme(cx).clone();
+        let (title, selector, body) = match dialog {
+            Dialog::Projects => ("Project", "draft-project-dialog", self.render_projects(cx)),
+            Dialog::Branches => (
+                "Base branch",
+                "draft-branch-dialog",
+                self.render_branches(cx)?,
+            ),
+        };
+        let card = div()
+            .debug_selector(move || selector.to_owned())
+            .track_focus(&self.dialog_focus)
+            .key_context("DraftDialog")
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let key = match event.keystroke.key.as_str() {
+                    "escape" => NavKey::Escape,
+                    "up" => NavKey::Up,
+                    "down" => NavKey::Down,
+                    "enter" => NavKey::Enter,
+                    _ => return,
+                };
+                this.dialog_key(key, window, cx);
+            }))
+            .w(px(DIALOG_WIDTH))
+            .max_w_full()
+            .max_h_full()
+            .overflow_hidden()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(t.border)
+            .bg(t.bg)
+            .shadow_lg()
+            .occlude()
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(px(16.))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .id("draft-dialog-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            );
+        Some(
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .p_4()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(t.overlay)
+                    .occlude()
+                    .debug_selector(|| "draft-dialog-backdrop".to_owned())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.close_panel_focus(window, cx)),
+                    )
+                    .child(card),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
     }
 
     /// The chips of the linked threads, above the card.
@@ -805,150 +928,180 @@ impl DraftPane {
         })
     }
 
-    /// The popover with the matching branches.
+    /// The content of the branch dialog: the search input and the matching branches.
     fn render_branches(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.branches.open || self.branch_project().is_none() {
-            return None;
-        }
-        // Wait for the first answer. A list with no match shows a note only for a typed text.
-        let answered = self.branches.answered.as_ref()?;
-        if self.branches.items.is_empty() && answered.is_empty() {
-            return None;
-        }
         let t = theme(cx).clone();
+        let typed = self.branch_search.read(cx).text().trim().to_owned();
         let mut list = div()
             .id("branch-list")
-            .max_h(px(200.))
+            // A fixed minimum: the dialog does not jump when the answer comes.
+            .min_h(px(160.))
+            .max_h(px(260.))
             .overflow_y_scroll()
-            .p_1()
             .flex()
             .flex_col();
-        if self.branches.items.is_empty() {
+        // The default base is the first entry. It clears the choice.
+        if typed.is_empty() {
+            list = list.child(
+                branch_row(
+                    "branch-default",
+                    "Default branch",
+                    false,
+                    self.branches.selected == Some(0),
+                    &t,
+                )
+                .debug_selector(|| "branch-default".to_owned())
+                .on_click(cx.listener(|this, _, window, cx| this.pick_branch("", window, cx))),
+            );
+        }
+        let answered = self.branches.answered.is_some();
+        if answered && !typed.is_empty() && !self.branches.items.iter().any(|b| b.name == typed) {
             list = list.child(
                 div()
                     .px_2()
                     .py_1()
                     .text_size(px(12.))
                     .text_color(t.muted)
-                    .child("No branch matches. The text is used as the base."),
+                    .child("Press Enter to use the text as the base."),
             );
         }
         for (i, item) in self.branches.items.iter().enumerate() {
             let name = item.name.clone();
-            let remote = item.remote;
             list = list.child(
-                div()
-                    .id(("branch-row", i))
-                    .debug_selector(move || format!("branch-row-{i}"))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .h(px(28.))
-                    .px_2()
-                    .rounded_lg()
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .when(self.branches.selected == Some(i), |d| d.bg(t.active))
-                    .hover(|d| d.bg(t.hover))
-                    .child(icon("git-branch", t.muted).size(px(14.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(t.text)
-                            .child(item.name.clone()),
-                    )
-                    .when(remote, |d| {
-                        d.child(div().flex_none().text_color(t.muted).child("remote"))
-                    })
-                    // A mouse down, so that the loss of focus of the base input cannot close the
-                    // popover before the pick.
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| this.fill_branch(&name, window, cx)),
-                    ),
+                branch_row(
+                    ("branch-row", i),
+                    &item.name,
+                    item.remote,
+                    self.branches.selected == Some(i + usize::from(typed.is_empty())),
+                    &t,
+                )
+                .debug_selector(move || format!("branch-row-{i}"))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.pick_branch(&name, window, cx)),
+                ),
             );
         }
-        Some(list.into_any_element())
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(self.branch_search.clone())
+                .child(list)
+                .into_any_element(),
+        )
+    }
+
+    /// The content of the project dialog.
+    fn render_projects(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx).clone();
+        let query = self.project_filter.read(cx).text().trim().to_lowercase();
+        let mut list = div()
+            .id("draft-projects")
+            .max_h(px(200.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1();
+        // "No project (chat)" is first. It needs a workspace.
+        if self.chat_workspace(cx).is_some()
+            && (query.is_empty() || CHAT_LABEL.to_lowercase().contains(&query))
+        {
+            list = list.child(
+                chip("draft-project-chat", CHAT_LABEL, self.chat, cx)
+                    .debug_selector(|| "draft-project-chat".to_owned())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.set_chat(cx);
+                        this.close_panel_focus(window, cx);
+                    })),
+            );
+        }
+        let choices: Vec<_> = self
+            .choices(cx)
+            .into_iter()
+            .filter(|c| query.is_empty() || c.label.to_lowercase().contains(&query))
+            .collect();
+        if choices.is_empty() && query.is_empty() {
+            list = list.child(div().text_color(t.muted).child("No projects yet."));
+        }
+        for (i, c) in choices.iter().enumerate() {
+            let on = !self.chat && self.selected == Some((c.server, c.project.id));
+            let target = (c.server, c.project.id);
+            list = list.child(
+                chip(("draft-project", i), c.label.clone(), on, cx)
+                    .debug_selector(move || format!("draft-project-{i}"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_project(target, cx);
+                        this.close_panel_focus(window, cx);
+                    })),
+            );
+        }
+        // The last entry opens the project settings of the workspace.
+        let ws = self.chat_workspace(cx);
+        let manage = chip("draft-manage-projects", "Manage projects…", false, cx)
+            .debug_selector(|| "draft-manage-projects".to_owned())
+            .child(icon("settings", t.secondary).size(px(12.)));
+        div()
+            .debug_selector(|| "draft-project-panel".to_owned())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(self.project_filter.clone())
+            .child(list)
+            .when_some(ws, |d, (server, workspace)| {
+                d.child(manage.on_click(cx.listener(move |this, _, _, cx| {
+                    this.dialog = None;
+                    cx.emit(DraftEvent::ManageProjects(server, workspace));
+                    cx.notify();
+                })))
+            })
+            .into_any_element()
     }
 
     /// The content of the open popover. The frame comes from `widgets::popover`.
-    fn render_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let panel = self.panel?;
-        let t = theme(cx).clone();
-        Some(match panel {
-            Panel::Projects => {
-                let query = self.project_filter.read(cx).text().trim().to_lowercase();
-                let mut list = div()
-                    .id("draft-projects")
-                    .max_h(px(200.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_1();
-                // "No project (chat)" is first. It needs a workspace.
-                if self.chat_workspace(cx).is_some()
-                    && (query.is_empty() || CHAT_LABEL.to_lowercase().contains(&query))
-                {
-                    list = list.child(
-                        chip("draft-project-chat", CHAT_LABEL, self.chat, cx)
-                            .debug_selector(|| "draft-project-chat".to_owned())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_chat(cx);
-                                this.close_panel_focus(window, cx);
-                            })),
-                    );
-                }
-                let choices: Vec<_> = self
-                    .choices(cx)
-                    .into_iter()
-                    .filter(|c| query.is_empty() || c.label.to_lowercase().contains(&query))
-                    .collect();
-                if choices.is_empty() && query.is_empty() {
-                    list = list.child(div().text_color(t.muted).child("No projects yet."));
-                }
-                for (i, c) in choices.iter().enumerate() {
-                    let on = !self.chat && self.selected == Some((c.server, c.project.id));
-                    let target = (c.server, c.project.id);
-                    list = list.child(
-                        chip(("draft-project", i), c.label.clone(), on, cx).on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.set_project(target, cx);
-                                this.close_panel_focus(window, cx);
-                            },
-                        )),
-                    );
-                }
-                // The last entry opens the project settings of the workspace.
-                let ws = self.chat_workspace(cx);
-                let manage = chip("draft-manage-projects", "Manage projects…", false, cx)
-                    .debug_selector(|| "draft-manage-projects".to_owned())
-                    .child(icon("settings", t.secondary).size(px(12.)));
-                div()
-                    .debug_selector(|| "draft-project-panel".to_owned())
-                    .p_2()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(self.project_filter.clone())
-                    .child(list)
-                    .when_some(ws, |d, (server, workspace)| {
-                        d.child(manage.on_click(cx.listener(move |this, _, _, cx| {
-                            this.panel = None;
-                            cx.emit(DraftEvent::ManageProjects(server, workspace));
-                            cx.notify();
-                        })))
-                    })
-                    .into_any_element()
-            }
+    fn render_panel(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        Some(match self.panel? {
             Panel::Model => self.picker.clone().into_any_element(),
             Panel::Links => self.links.clone().into_any_element(),
         })
     }
+}
+
+/// A row of the branch list.
+fn branch_row(
+    id: impl Into<gpui::ElementId>,
+    name: &str,
+    remote: bool,
+    active: bool,
+    t: &crate::theme::Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .h(px(32.))
+        .px_2()
+        .rounded_lg()
+        .text_size(px(13.))
+        .cursor_pointer()
+        .when(active, |d| d.bg(t.active))
+        .hover(|d| d.bg(t.hover))
+        .child(icon("git-branch", t.muted).size(px(14.)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(t.text)
+                .child(name.to_owned()),
+        )
+        .when(remote, |d| {
+            d.child(div().flex_none().text_color(t.muted).child("remote"))
+        })
 }
 
 /// The workspace of a project, for the model list.
@@ -1003,41 +1156,53 @@ impl Render for DraftPane {
                 },
             ),
         ];
-        let mut setup: Vec<AnyElement> = vec![
-            menu_chip("draft-project-picker", project_label, cx)
-                .debug_selector(|| "draft-project-picker".to_owned())
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if !this.busy {
-                        this.toggle_panel(Panel::Projects, window, cx);
-                    }
-                }))
-                .into_any_element(),
-        ];
+        // The selectors are in one column: the project, the mode, the base branch.
+        let mut setup: Vec<AnyElement> =
+            vec![
+                menu_chip("draft-project-picker", project_label, cx)
+                    .debug_selector(|| "draft-project-picker".to_owned())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_dialog(Dialog::Projects, window, cx)
+                    }))
+                    .into_any_element(),
+            ];
         // A chat has no checkout and no worktree: no mode and no base branch.
         if !self.chat {
             setup.push(
-                chip("draft-mode-local", "Local", !worktree, cx)
-                    .debug_selector(|| "draft-mode-local".to_owned())
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.set_mode(SessionMode::Checkout, cx)),
+                div()
+                    .debug_selector(|| "draft-mode".to_owned())
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        chip("draft-mode-local", "Local", !worktree, cx)
+                            .debug_selector(|| "draft-mode-local".to_owned())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_mode(SessionMode::Checkout, cx)
+                            })),
                     )
-                    .into_any_element(),
-            );
-            setup.push(
-                chip("draft-mode-worktree", "Worktree", worktree, cx)
-                    .debug_selector(|| "draft-mode-worktree".to_owned())
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.set_mode(SessionMode::Worktree, cx)),
+                    .child(
+                        chip("draft-mode-worktree", "Worktree", worktree, cx)
+                            .debug_selector(|| "draft-mode-worktree".to_owned())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_mode(SessionMode::Worktree, cx)
+                            })),
                     )
                     .into_any_element(),
             );
         }
         if worktree {
+            let label = if self.base.is_empty() {
+                DEFAULT_BRANCH_LABEL.to_owned()
+            } else {
+                self.base.clone()
+            };
             setup.push(
-                div()
-                    .debug_selector(|| "draft-base".to_owned())
-                    .w(px(150.))
-                    .child(self.base.clone())
+                menu_chip("draft-branch-picker", label, cx)
+                    .debug_selector(|| "draft-branch-picker".to_owned())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_dialog(Dialog::Branches, window, cx)
+                    }))
                     .into_any_element(),
             );
         }
@@ -1097,37 +1262,13 @@ impl Render for DraftPane {
                     "Start a new session. The session is made when you send the first prompt.",
                 ))
                 .child(
-                    // The project and branch popovers float over the top edge of this row.
                     div()
                         .debug_selector(|| "draft-setup".to_owned())
-                        .relative()
                         .flex()
-                        .flex_row()
-                        .flex_wrap()
+                        .flex_col()
                         .items_center()
-                        .justify_center()
                         .gap_2()
-                        .children(setup)
-                        .when(self.panel == Some(Panel::Projects), |d| {
-                            d.children(self.render_panel(cx).map(|content| {
-                                popover::above(
-                                    "draft-popover",
-                                    &self.popover_focus,
-                                    POPOVER_WIDTH,
-                                    content,
-                                    &t,
-                                )
-                            }))
-                        })
-                        .when_some(self.render_branches(cx), |d, content| {
-                            d.child(popover::above(
-                                "branch-popover",
-                                &self.popover_focus,
-                                POPOVER_WIDTH,
-                                content,
-                                &t,
-                            ))
-                        }),
+                        .children(setup),
                 ),
         )
         .child(
@@ -1176,7 +1317,7 @@ impl Render for DraftPane {
                             .relative()
                             .w_full()
                             .child(prompt_card(&self.input, controls, action, cx))
-                            .when(self.panel.is_some_and(|p| p != Panel::Projects), |d| {
+                            .when(self.panel.is_some(), |d| {
                                 d.children(self.render_panel(cx).map(|content| {
                                     popover::above(
                                         "draft-popover",
@@ -1190,6 +1331,7 @@ impl Render for DraftPane {
                     ),
             ),
         )
+        .children(self.render_dialog(cx))
     }
 }
 
@@ -1228,17 +1370,30 @@ impl DraftPane {
     pub(crate) fn test_link_ids(&self) -> Vec<SessionId> {
         self.link_ids.clone()
     }
-    pub(crate) fn test_base_text(&self, cx: &gpui::App) -> String {
-        self.base.read(cx).text().to_owned()
+    pub(crate) fn test_base_text(&self) -> String {
+        self.base.clone()
     }
-    pub(crate) fn test_set_base(
+    /// Type into the search input of the branch dialog (no focus change).
+    pub(crate) fn test_set_branch_search(
         &mut self,
         text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        focus_input(&self.base, window, cx);
-        self.base.update(cx, |b, cx| b.set_text(text, window, cx));
+        self.branch_search
+            .update(cx, |b, cx| b.set_text(text, window, cx));
+    }
+    /// `true` if the search input of the open dialog has the focus.
+    pub(crate) fn test_search_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        let handle = match self.dialog {
+            Some(Dialog::Branches) => self.branch_search.read(cx).focus_handle.clone(),
+            Some(Dialog::Projects) => self.project_filter.read(cx).focus_handle.clone(),
+            None => return false,
+        };
+        handle.is_focused(window)
+    }
+    pub(crate) fn test_dialog_focused(&self, window: &Window) -> bool {
+        self.dialog_focus.is_focused(window)
     }
     pub(crate) fn test_branch_rows(&self) -> Vec<String> {
         self.branches.items.iter().map(|b| b.name.clone()).collect()

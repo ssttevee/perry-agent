@@ -26,6 +26,18 @@ pub(super) fn click(cx: &mut VisualTestContext, selector: &str) {
     cx.run_until_parked();
 }
 
+/// Click near the top left corner of an element (the dialog card covers its center).
+pub(super) fn click_corner(cx: &mut VisualTestContext, selector: &str) {
+    let bounds = cx
+        .debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+        .unwrap_or_else(|| panic!("no element {selector}"));
+    cx.simulate_click(
+        bounds.origin + gpui::point(gpui::px(3.), gpui::px(3.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+}
+
 pub(super) fn start(
     cx: &mut TestAppContext,
     setup: impl FnOnce(&perry_fixture::FixtureServer),
@@ -249,7 +261,7 @@ mod draft {
     use super::super::draft::{DraftEvent, DraftPane};
     use super::super::draft_tests::{Rig, wait_for};
     use super::super::router::MainView;
-    use super::{click, has};
+    use super::{click, click_corner, has};
     use crate::views::settings::{Section, SettingsTarget};
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
     use perry_protocol::SessionId;
@@ -286,20 +298,17 @@ mod draft {
     }
 
     #[gpui::test]
-    async fn the_project_and_model_popovers_float_and_close(cx: &mut TestAppContext) {
+    async fn the_model_popover_floats_and_the_project_dialog_closes(cx: &mut TestAppContext) {
         let (rig, _draft, cx) = start(cx);
         wait_for(cx, "the draft", |cx| has(cx, "draft-project-picker"));
         let before = y_of_send(cx);
         click(cx, "draft-project-picker");
-        assert!(has(cx, "draft-popover"));
+        assert!(has(cx, "draft-project-dialog"));
         assert!(has(cx, "draft-project-panel"));
         assert_eq!(y_of_send(cx), before, "the box did not move");
-        // The popover is above the card.
-        let pop = cx.debug_bounds("draft-popover").unwrap();
-        assert!(pop.bottom() <= before);
-        // A click outside closes it.
-        click(cx, "draft-backdrop");
-        assert!(!has(cx, "draft-popover"));
+        // A click outside the dialog closes it.
+        click_corner(cx, "draft-dialog-backdrop");
+        assert!(!has(cx, "draft-project-dialog"));
         click(cx, "draft-model-picker");
         assert!(has(cx, "draft-popover"));
         assert!(has(cx, "model-picker-panel"));
@@ -319,7 +328,7 @@ mod draft {
         click(cx, "draft-project-picker");
         assert!(has(cx, "draft-manage-projects"));
         click(cx, "draft-manage-projects");
-        assert!(!has(cx, "draft-popover"));
+        assert!(!has(cx, "draft-project-dialog"));
         let events = ev.lock().unwrap().clone();
         assert!(matches!(
             events.as_slice(),
@@ -400,30 +409,34 @@ mod draft {
     }
 
     #[gpui::test]
-    async fn the_branch_popover_lists_matches_and_fills_the_input(cx: &mut TestAppContext) {
+    async fn the_branch_dialog_lists_matches_and_sets_the_base(cx: &mut TestAppContext) {
         let (rig, draft, cx) = start(cx);
-        wait_for(cx, "the draft", |cx| has(cx, "draft-base"));
-        let before = y_of_send(cx);
-        // The draft starts in worktree mode. A typed text asks for the matches.
-        draft.update_in(cx, |d, window, cx| d.test_set_base("feature", window, cx));
-        wait_for(cx, "the branch rows", |cx| has(cx, "branch-row-1"));
-        assert_eq!(
-            draft.read_with(cx, |d, _| d.test_branch_rows()),
-            vec!["feature/login".to_owned(), "feature/logout".to_owned()]
-        );
-        assert!(has(cx, "branch-popover"));
-        assert_eq!(y_of_send(cx), before, "the box did not move");
-        // Down and Enter fill the first match, and the popover closes.
+        wait_for(cx, "the draft", |cx| has(cx, "draft-branch-picker"));
+        // The draft starts in worktree mode. The button opens the dialog.
+        click(cx, "draft-branch-picker");
+        wait_for(cx, "the branch rows", |cx| has(cx, "branch-row-0"));
+        assert!(has(cx, "draft-branch-dialog"));
+        draft.update_in(cx, |d, window, cx| {
+            d.test_set_branch_search("feature", window, cx)
+        });
+        wait_for(cx, "the matches", |cx| {
+            draft.read_with(cx, |d, _| d.test_branch_rows())
+                == vec!["feature/login".to_owned(), "feature/logout".to_owned()]
+        });
+        // Down and Enter pick the first match, and the dialog closes.
         cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
         assert_eq!(
-            draft.read_with(cx, |d, cx| d.test_base_text(cx)),
+            draft.read_with(cx, |d, _| d.test_base_text()),
             "feature/login"
         );
-        wait_for(cx, "the popover to close", |cx| !has(cx, "branch-popover"));
-        // A click on a row fills the input too.
+        assert!(!has(cx, "draft-branch-dialog"));
+        // The button shows the base.
+        assert!(has(cx, "draft-branch-picker"));
+        // A click on a row picks it too.
+        click(cx, "draft-branch-picker");
         draft.update_in(cx, |d, window, cx| {
-            d.test_set_base("feature/logo", window, cx)
+            d.test_set_branch_search("feature/logo", window, cx)
         });
         wait_for(cx, "the new answer", |cx| {
             draft.read_with(cx, |d, _| d.test_branch_rows()) == vec!["feature/logout".to_owned()]
@@ -431,16 +444,59 @@ mod draft {
         });
         click(cx, "branch-row-0");
         assert_eq!(
-            draft.read_with(cx, |d, cx| d.test_base_text(cx)),
+            draft.read_with(cx, |d, _| d.test_base_text()),
             "feature/logout"
         );
-        wait_for(cx, "the popover to close", |cx| !has(cx, "branch-popover"));
-        // Escape closes it.
-        draft.update_in(cx, |d, window, cx| d.test_set_base("ma", window, cx));
-        wait_for(cx, "the row", |cx| has(cx, "branch-row-0"));
+        assert!(!has(cx, "draft-branch-dialog"));
+        // Enter takes a typed name that is not in the list.
+        click(cx, "draft-branch-picker");
+        draft.update_in(cx, |d, window, cx| {
+            d.test_set_branch_search("topic/new", window, cx)
+        });
+        wait_for(cx, "no match", |cx| {
+            draft.read_with(cx, |d, _| d.test_branch_rows().is_empty())
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(draft.read_with(cx, |d, _| d.test_base_text()), "topic/new");
+        assert!(!has(cx, "draft-branch-dialog"));
+        // The default row clears the base. Escape and the backdrop close with no change.
+        click(cx, "draft-branch-picker");
+        wait_for(cx, "the default row", |cx| has(cx, "branch-default"));
         cx.simulate_keystrokes("escape");
-        wait_for(cx, "the popover to close", |cx| !has(cx, "branch-popover"));
-        assert_eq!(draft.read_with(cx, |d, cx| d.test_base_text(cx)), "ma");
+        cx.run_until_parked();
+        assert!(!has(cx, "draft-branch-dialog"));
+        assert_eq!(draft.read_with(cx, |d, _| d.test_base_text()), "topic/new");
+        click(cx, "draft-branch-picker");
+        click_corner(cx, "draft-dialog-backdrop");
+        assert!(!has(cx, "draft-branch-dialog"));
+        click(cx, "draft-branch-picker");
+        // The list is loaded: the dialog does not change its height at the click.
+        wait_for(cx, "the rows", |cx| has(cx, "branch-row-0"));
+        click(cx, "branch-default");
+        assert_eq!(draft.read_with(cx, |d, _| d.test_base_text()), "");
+        // The keys reach the default row: Down then Enter.
+        click(cx, "draft-branch-picker");
+        wait_for(cx, "the rows", |cx| has(cx, "branch-row-0"));
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        let first = draft.read_with(cx, |d, _| d.test_branch_rows()[0].clone());
+        assert_eq!(draft.read_with(cx, |d, _| d.test_base_text()), first);
+        click(cx, "draft-branch-picker");
+        wait_for(cx, "the rows", |cx| has(cx, "branch-row-0"));
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(draft.read_with(cx, |d, _| d.test_base_text()), "");
+        // A new text drops the chosen row: Enter takes the typed name.
+        click(cx, "draft-branch-picker");
+        wait_for(cx, "the rows", |cx| has(cx, "branch-row-0"));
+        cx.simulate_keystrokes("down");
+        draft.update_in(cx, |d, window, cx| {
+            d.test_set_branch_search("zzz", window, cx)
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(draft.read_with(cx, |d, _| d.test_base_text()), "zzz");
         rig.store.shutdown();
     }
 
