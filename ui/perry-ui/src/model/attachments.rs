@@ -256,14 +256,30 @@ impl Attachments {
         out
     }
 
-    /// Move the images into the upload list (the model cannot see images). Returns the jobs.
+    /// Move the images into the upload list (the model cannot see images). Returns the jobs. An
+    /// image that does not fit in the file limit stays in the list of images, and the error
+    /// tells it: the user removes it.
     pub fn images_to_files(&mut self, note: &'static str) -> Intake {
+        let room = MAX_FILES.saturating_sub(self.files.len());
+        let take = room.min(self.items.len());
         let images: Vec<(String, Vec<u8>)> = self
             .items
-            .drain(..)
+            .drain(..take)
             .map(|a| (a.name, a.bytes.to_vec()))
             .collect();
-        self.intake(images, ImageMode::File(note))
+        let mut intake = self.intake(images, ImageMode::File(note));
+        if !self.items.is_empty() {
+            intake.error.get_or_insert(format!(
+                "A prompt can have {MAX_FILES} files at most. Remove files or images."
+            ));
+        }
+        intake
+    }
+
+    /// Remove all images and files. The numbers of the items are not used again.
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.files.clear();
     }
 
     /// Record the result of the upload of file `id`. A file that was removed meanwhile is
@@ -475,6 +491,27 @@ mod tests {
         assert_eq!(b.len(), 0);
         assert_eq!(moved.jobs.len(), 1);
         assert_eq!(b.files()[0].name, "b.png");
+    }
+
+    #[test]
+    fn images_that_do_not_fit_in_the_file_limit_stay_and_the_numbers_are_not_used_again() {
+        let mut a = Attachments::default();
+        for i in 0..MAX_FILES - 1 {
+            a.intake(vec![(format!("f{i}.txt"), b"x".to_vec())], ImageMode::Image);
+        }
+        a.add("one.png", PNG.to_vec()).unwrap();
+        a.add("two.png", PNG.to_vec()).unwrap();
+        let r = a.images_to_files(NO_IMAGE_NOTE);
+        // One image fits. The other stays, and the error tells it.
+        assert_eq!(r.jobs.len(), 1);
+        assert_eq!(a.len(), 1);
+        assert!(r.error.unwrap().contains("10 files"));
+        // After a clear, a new item has a new number.
+        let last = a.files().last().unwrap().id;
+        a.clear();
+        assert!(a.is_empty());
+        let r = a.intake(vec![("n.txt".into(), b"x".to_vec())], ImageMode::Image);
+        assert!(r.jobs[0].id > last);
     }
 
     #[test]

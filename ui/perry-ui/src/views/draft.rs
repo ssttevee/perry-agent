@@ -417,12 +417,15 @@ impl DraftPane {
                         // step, or an edit, puts the text of the field back into the session.
                         let current = this.input.read(cx).text().to_owned();
                         let restore = match response.prompt_error {
-                            Some(e) => Some((
-                                text.clone(),
-                                Some(format!(
-                                    "The session was made, but the prompt was not sent: {e}"
-                                )),
-                            )),
+                            Some(e) => {
+                                let lost = this.keep_extras_for(key);
+                                Some((
+                                    text.clone(),
+                                    Some(format!(
+                                        "The session was made, but the prompt was not sent: {e}{lost}"
+                                    )),
+                                ))
+                            }
                             None if current != text && !current.trim().is_empty() => {
                                 Some((current, None))
                             }
@@ -481,12 +484,15 @@ impl DraftPane {
                         let key = SessionKey::new(server, response.session.id);
                         let current = this.input.read(cx).text().to_owned();
                         let restore = match response.prompt_error {
-                            Some(e) => Some((
-                                text.clone(),
-                                Some(format!(
-                                    "The chat was made, but the prompt was not sent: {e}"
-                                )),
-                            )),
+                            Some(e) => {
+                                let lost = this.keep_extras_for(key);
+                                Some((
+                                    text.clone(),
+                                    Some(format!(
+                                        "The chat was made, but the prompt was not sent: {e}{lost}"
+                                    )),
+                                ))
+                            }
                             None if current != text && !current.trim().is_empty() => {
                                 Some((current, None))
                             }
@@ -594,7 +600,23 @@ impl DraftPane {
     /// Links and uploaded files belong to one workspace. Drop them when it changes.
     fn reset_extras(&mut self) {
         self.link_ids.clear();
-        self.attach = AttachUi::default();
+        // The numbers of the items are not used again: an upload of the old workspace that
+        // ends later cannot match a new item.
+        self.attach.items.clear();
+    }
+
+    /// The session exists but its first prompt failed. The links go to its prompt box as pending
+    /// links. The uploaded files cannot move there: the text tells it. Returns that text (empty
+    /// when there is nothing to tell).
+    fn keep_extras_for(&self, key: SessionKey) -> &'static str {
+        for id in &self.link_ids {
+            self.store.add_pending_link(key, *id);
+        }
+        if self.attach.items.files().is_empty() {
+            ""
+        } else {
+            " The files were not kept. Attach them again."
+        }
     }
 
     fn add_files(&mut self, files: Vec<crate::host::PickedFile>, cx: &mut Context<Self>) {
@@ -1153,6 +1175,10 @@ impl DraftPane {
                 (f.name.clone(), state, f.note)
             })
             .collect()
+    }
+    pub(crate) fn test_add_link(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        self.link_ids.push(id);
+        cx.notify();
     }
     pub(crate) fn test_link_ids(&self) -> Vec<SessionId> {
         self.link_ids.clone()

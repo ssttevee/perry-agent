@@ -285,6 +285,9 @@ impl SessionPane {
         };
         let intake = self.attach.items.images_to_files(note);
         self.attach.sync_previews();
+        if intake.error.is_some() {
+            self.error = intake.error;
+        }
         self.begin_uploads(intake.jobs, cx);
         cx.notify();
         true

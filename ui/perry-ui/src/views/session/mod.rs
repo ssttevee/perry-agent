@@ -628,11 +628,13 @@ impl SessionPane {
         let has_files = !self.attach.items.is_empty();
         // The model can change after the images were added: check it again at the send.
         if self.reclassify_images(cx) {
-            self.error = Some(
-                "The model cannot see images. They go as files now. Send again when they are \
-                 uploaded."
-                    .to_owned(),
-            );
+            if self.error.is_none() {
+                self.error = Some(
+                    "The model cannot see images. They go as files now. Send again when they \
+                     are uploaded."
+                        .to_owned(),
+                );
+            }
             cx.notify();
             return;
         }

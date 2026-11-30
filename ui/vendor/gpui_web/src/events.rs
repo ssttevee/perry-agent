@@ -785,12 +785,17 @@ impl WebWindowInner {
                     paths.push(std::path::PathBuf::from(&name));
                     dropped.push((name, result));
                 }
-                DROPPED.with(|q| q.borrow_mut().extend(dropped));
-                this.with_input_handler(|handler| {
+                // A drop replaces older files that nobody took.
+                DROPPED.with(|q| *q.borrow_mut() = dropped);
+                let handled = this.with_input_handler(|handler| {
                     handler.paste(ClipboardItem {
                         entries: vec![ClipboardEntry::ExternalPaths(gpui::ExternalPaths(paths))],
                     });
                 });
+                if handled.is_none() {
+                    // No focused input: nobody will take the files.
+                    DROPPED.with(|q| q.borrow_mut().clear());
+                }
             });
         })
     }

@@ -359,6 +359,47 @@ mod draft {
     }
 
     #[gpui::test]
+    async fn a_failed_first_prompt_keeps_the_links_as_pending_links(cx: &mut TestAppContext) {
+        use perry_fixture::FailCreate;
+        let rig = Rig::start(cx, |_| {});
+        let (app, cx) = rig.app(cx);
+        cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+        wait_for(cx, "the projects", |cx| {
+            app.read_with(cx, |app, cx| {
+                !app.test_model().read(cx).snapshot.servers[0]
+                    .projects
+                    .is_empty()
+            })
+        });
+        app.update_in(cx, |app, window, cx| app.open_draft(None, window, cx));
+        wait_for(cx, "the draft", |cx| {
+            app.read_with(cx, |app, _| app.draft_pane().is_some())
+        });
+        let draft = app.read_with(cx, |app, _| app.draft_pane().cloned().unwrap());
+        let server = rig.store.servers()[0].config.id;
+        let other = rig.store.server_sessions(server)[0].id;
+        draft.update(cx, |d, cx| {
+            d.test_add_link(other, cx);
+            d.test_add_files(vec![("a.txt".to_owned(), b"x".to_vec())], cx);
+        });
+        wait_for(cx, "the upload", |cx| {
+            draft.read_with(cx, |d, _| d.test_file_chips()[0].1 == "ready")
+        });
+        draft.update_in(cx, |d, window, cx| d.test_set_text("go", window, cx));
+        rig.fixture.fail_next_create(FailCreate::PromptError);
+        draft.update(cx, |d, cx| d.test_send_input(cx));
+        wait_for(cx, "the session pane", |cx| {
+            app.read_with(cx, |app, _| app.pane().is_some())
+        });
+        let pane = app.read_with(cx, |app, _| app.pane().cloned().unwrap());
+        let key = pane.read_with(cx, |p, _| p.test_key());
+        assert_eq!(rig.store.pending_links(key), vec![other]);
+        let error = pane.read_with(cx, |p, _| p.test_error().unwrap().to_owned());
+        assert!(error.contains("Attach them again"), "{error}");
+        rig.store.shutdown();
+    }
+
+    #[gpui::test]
     async fn the_branch_popover_lists_matches_and_fills_the_input(cx: &mut TestAppContext) {
         let (rig, draft, cx) = start(cx);
         wait_for(cx, "the draft", |cx| has(cx, "draft-base"));
