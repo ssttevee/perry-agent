@@ -167,17 +167,35 @@ fn prune(threads: Vec<TreeThread>, needle: &str) -> Vec<TreeThread> {
         .collect()
 }
 
+/// Remove the settled threads that have no visible descendant. A settled thread with an
+/// unsettled descendant stays, and so does a settled thread whose children the client has not
+/// all loaded (a hidden child could be unsettled).
+fn hide_settled(threads: Vec<TreeThread>) -> Vec<TreeThread> {
+    threads
+        .into_iter()
+        .filter_map(|mut t| {
+            let loaded = u64::try_from(t.children.len()).unwrap_or(u64::MAX);
+            t.children = hide_settled(std::mem::take(&mut t.children));
+            let unknown = loaded < t.child_count;
+            (!t.settled || !t.children.is_empty() || unknown).then_some(t)
+        })
+        .collect()
+}
+
 /// Build the tree of a workspace.
 ///
 /// - `filter` is the project filter (empty means all projects, `chats_id()` is the chats).
 /// - `query` is the search text. With a query, a node that matches stays with its ancestors,
 ///   and the rest goes away. A query that matches the name of a project keeps all its threads.
+/// - Without a query, `show_settled == false` hides the settled threads that have no unsettled
+///   descendant. A query finds settled threads too.
 /// - Archived threads and children are left out.
 pub fn build_tree(
     snap: &Snapshot,
     key: WorkspaceKey,
     filter: &[ProjectId],
     query: &str,
+    show_settled: bool,
     now_ms: i64,
 ) -> Vec<TreeProject> {
     let Some(server) = snap.server(key.server) else {
@@ -257,6 +275,9 @@ pub fn build_tree(
                 .cmp(&a.activity_ms)
                 .then(a.key.id.cmp(&b.key.id))
         });
+        if needle.is_empty() && !show_settled {
+            threads = hide_settled(threads);
+        }
         if !needle.is_empty() && !name.to_lowercase().contains(&needle) {
             threads = prune(threads, &needle);
             if threads.is_empty() {
@@ -336,7 +357,7 @@ mod tests {
                 thread(13, Some(1), Some(12), "great", "2026-11-01T03:00:00Z"),
             ],
         );
-        let tree = build_tree(&s, ws(), &[], "", NOW);
+        let tree = build_tree(&s, ws(), &[], "", true, NOW);
         let root = &tree.iter().find(|p| p.name == "web").unwrap().threads[0];
         assert_eq!(root.title, "root");
         assert_eq!(root.children[0].title, "child");
@@ -354,7 +375,7 @@ mod tests {
             ],
             vec![],
         );
-        let names: Vec<_> = build_tree(&s, ws(), &[], "", NOW)
+        let names: Vec<_> = build_tree(&s, ws(), &[], "", true, NOW)
             .into_iter()
             .map(|p| p.name)
             .collect();
@@ -373,7 +394,7 @@ mod tests {
                 thread(20, Some(1), Some(11), "first", "2026-11-05T01:00:00Z"),
             ],
         );
-        let tree = build_tree(&s, ws(), &[], "", NOW);
+        let tree = build_tree(&s, ws(), &[], "", true, NOW);
         let titles: Vec<_> = tree[1].threads.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, ["new", "old"]);
         let kids: Vec<_> = tree[1].threads[0]
@@ -397,7 +418,7 @@ mod tests {
                 thread(14, Some(1), Some(12), "sibling", "2026-11-01T03:00:00Z"),
             ],
         );
-        let tree = build_tree(&s, ws(), &[], "NEEDLE", NOW);
+        let tree = build_tree(&s, ws(), &[], "NEEDLE", true, NOW);
         assert_eq!(tree.len(), 1);
         assert_eq!(tree[0].threads.len(), 1);
         let root = &tree[0].threads[0];
@@ -407,7 +428,10 @@ mod tests {
         assert_eq!(root.children[0].children.len(), 1);
         assert_eq!(root.children[0].children[0].title, "needle here");
         // A query that matches a project name keeps all its threads.
-        assert_eq!(build_tree(&s, ws(), &[], "web", NOW)[0].threads.len(), 2);
+        assert_eq!(
+            build_tree(&s, ws(), &[], "web", true, NOW)[0].threads.len(),
+            2
+        );
     }
 
     #[test]
@@ -422,10 +446,10 @@ mod tests {
             ],
             vec![],
         );
-        let only_web = build_tree(&s, ws(), &[id(1).parse().unwrap()], "", NOW);
+        let only_web = build_tree(&s, ws(), &[id(1).parse().unwrap()], "", true, NOW);
         assert_eq!(only_web.len(), 1);
         assert_eq!(only_web[0].name, "web");
-        let all = build_tree(&s, ws(), &[], "", NOW);
+        let all = build_tree(&s, ws(), &[], "", true, NOW);
         let api = all.iter().find(|p| p.name == "api").unwrap();
         assert_eq!(api.threads.len(), 1);
         assert_eq!(api.threads[0].title, "api one");
@@ -441,7 +465,7 @@ mod tests {
             server: ServerId(1),
             workspace: id(77).parse().unwrap(),
         };
-        assert!(build_tree(&s, other, &[], "", NOW).is_empty());
+        assert!(build_tree(&s, other, &[], "", true, NOW).is_empty());
     }
 
     #[test]
@@ -456,6 +480,88 @@ mod tests {
         assert_eq!(dot_state(Stopped, Active, false), DotState::Idle);
         assert_eq!(dot_state(Running, Settled, false), DotState::Settled);
         assert_eq!(dot_state(Idle, Settled, true), DotState::Settled);
+    }
+
+    fn settle(s: &mut Snapshot, n: u64) {
+        let sid = id(n).parse().unwrap();
+        s.servers[0].marks.insert(
+            sid,
+            SessionMarks {
+                session_id: sid,
+                settled_rev: Some(0),
+                settled_at: Some("2026-11-20T00:00:00Z".to_owned()),
+                unsettled_at: None,
+                seen_rev: Some(0),
+                version: 0,
+            },
+        );
+    }
+
+    fn visible(s: &Snapshot, query: &str, show_settled: bool) -> Vec<String> {
+        let tree = build_tree(s, ws(), &[], query, show_settled, NOW);
+        tree.iter()
+            .flat_map(|p| flatten(&p.threads))
+            .map(|t| t.title.clone())
+            .collect()
+    }
+
+    #[test]
+    fn settled_threads_are_hidden_unless_they_have_unsettled_descendants() {
+        let mut s = snap(
+            vec![
+                thread(10, Some(1), None, "done leaf", "2026-11-01T00:00:00Z"),
+                thread(20, Some(1), None, "done parent", "2026-11-01T00:00:00Z"),
+                thread(30, Some(1), None, "open", "2027-01-15T07:00:00Z"),
+                thread(40, Some(1), None, "done tree", "2026-11-01T00:00:00Z"),
+            ],
+            vec![
+                thread(21, Some(1), Some(20), "open child", "2027-01-15T07:00:00Z"),
+                thread(41, Some(1), Some(40), "done child", "2026-11-01T01:00:00Z"),
+                thread(
+                    42,
+                    Some(1),
+                    Some(41),
+                    "done grandchild",
+                    "2026-11-01T02:00:00Z",
+                ),
+            ],
+        );
+        for n in [10, 20, 40, 41, 42] {
+            settle(&mut s, n);
+        }
+        s.servers[0].sessions[1].child_count = 1;
+        s.servers[0].sessions[3].child_count = 1;
+        s.servers[0].children[1].child_count = 1;
+        let hidden = visible(&s, "", false);
+        assert!(hidden.contains(&"open".to_owned()));
+        // A settled parent stays for its unsettled child.
+        assert!(hidden.contains(&"done parent".to_owned()));
+        assert!(hidden.contains(&"open child".to_owned()));
+        // A settled subtree goes away as a whole.
+        for gone in ["done leaf", "done tree", "done child", "done grandchild"] {
+            assert!(!hidden.contains(&gone.to_owned()), "{gone}");
+        }
+        assert_eq!(visible(&s, "", true).len(), 7);
+    }
+
+    #[test]
+    fn a_settled_parent_with_unloaded_children_stays_and_a_search_finds_settled_threads() {
+        let mut s = snap(
+            vec![thread(
+                10,
+                Some(1),
+                None,
+                "done parent",
+                "2026-11-01T00:00:00Z",
+            )],
+            vec![],
+        );
+        settle(&mut s, 10);
+        s.servers[0].sessions[0].child_count = 2;
+        assert_eq!(visible(&s, "", false), ["done parent"]);
+        s.servers[0].sessions[0].child_count = 0;
+        assert!(visible(&s, "", false).is_empty());
+        assert_eq!(visible(&s, "done", false), ["done parent"]);
     }
 
     #[test]
@@ -476,7 +582,7 @@ mod tests {
                 version: 0,
             },
         );
-        let tree = build_tree(&s, ws(), &[], "", NOW);
+        let tree = build_tree(&s, ws(), &[], "", true, NOW);
         let web = tree.iter().find(|p| p.name == "web").unwrap();
         assert_eq!(web.threads[0].dot, DotState::Settled);
         assert!(web.threads[0].settled);

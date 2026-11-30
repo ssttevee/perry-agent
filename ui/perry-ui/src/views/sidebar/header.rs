@@ -55,6 +55,20 @@ impl PerryApp {
                 t.secondary,
             ))
             .on_click(cx.listener(move |this, _, _, cx| this.set_tree_expanded(!expanded, cx)));
+        let show_settled = self.sidebar.show_settled;
+        let settled_button = icon_button("tree-show-settled", &t)
+            .debug_selector(|| "tree-show-settled".to_owned())
+            .when(show_settled, |d| d.bg(t.active))
+            .child(icon(
+                if show_settled { "eye" } else { "eye-off" },
+                t.secondary,
+            ))
+            .tooltip(crate::widgets::tooltip::tip(if show_settled {
+                "Hide settled"
+            } else {
+                "Show settled"
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_show_settled(!show_settled, cx)));
         let filter_button = icon_button("project-filter", &t)
             .debug_selector(|| "project-filter".to_owned())
             .when(filter_open || filtered, |d| d.bg(t.active))
@@ -92,6 +106,7 @@ impl PerryApp {
                     }))
                     .child(self.sidebar.search.clone()),
             )
+            .when(self.sidebar.tree_view, |d| d.child(settled_button))
             .child(if self.sidebar.tree_view {
                 expand_button.into_any_element()
             } else {

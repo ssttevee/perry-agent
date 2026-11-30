@@ -38,6 +38,11 @@ pub(crate) fn dot(state: DotState, pulse: bool, t: &Theme) -> gpui::Div {
 impl PerryApp {
     /// The tree of the current workspace, with the project filter and the search applied.
     pub(crate) fn current_tree(&self, cx: &gpui::App) -> Vec<TreeProject> {
+        self.tree_with_settled(self.sidebar.show_settled, cx)
+    }
+
+    /// The tree with or without the settled threads, whatever the toggle says.
+    fn tree_with_settled(&self, show_settled: bool, cx: &gpui::App) -> Vec<TreeProject> {
         let Some(ws) = self.sidebar.current else {
             return Vec::new();
         };
@@ -47,6 +52,7 @@ impl PerryApp {
             ws,
             &self.sidebar.filter,
             &query,
+            show_settled,
             self.now_ms(cx),
         )
     }
@@ -218,6 +224,7 @@ impl PerryApp {
         let selected = self.selected == Some(key);
         let group: SharedString = format!("tree-{}", key.id).into();
         let touch = crate::host::touch_device(cx);
+        let narrow = self.narrow_layout();
         let settled = thread.settled;
         let age = relative_time(now, thread.activity_ms());
         // The nesting lines: one thin line for each level above the row.
@@ -306,6 +313,7 @@ impl PerryApp {
             .child(action_slot(
                 group,
                 touch,
+                narrow,
                 div().text_size(px(11.)).text_color(t.muted).child(age),
                 action,
             ))
@@ -370,7 +378,8 @@ impl PerryApp {
         if self.sidebar.tree_expand_all {
             // Keep the other threads open and close this one.
             self.sidebar.tree_expand_all = false;
-            let tree = self.current_tree(cx);
+            // Use the full tree: the rows that the toggle hides keep their state.
+            let tree = self.tree_with_settled(true, cx);
             for project in &tree {
                 for t in crate::model::tree::flatten(&project.threads) {
                     if t.expandable() && t.key != key {

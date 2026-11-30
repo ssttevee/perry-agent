@@ -1,9 +1,10 @@
-//! The right-click menu of a thread (design v5 section 5.3): Rename, Filter, Settle or
-//! Unsettle, Archive and Delete. Both views of the sidebar use it. The menu opens on a
+//! The right-click menu of a thread (design v5 sections 5.3 and 14.1): Rename, Go to parent,
+//! Filter, Settle or Unsettle, Select, Archive and Delete. Both views of the sidebar use it. The menu opens on a
 //! right-click and on a long press (`widgets::context_menu`).
 //!
 //! "Filter" sets the project filter of the sidebar to the project of the thread. A chat sets it
-//! to "Chats". Archive and Delete ask first.
+//! to "Chats". The tree view has no "Filter" item. "Go to parent" shows for a child thread.
+//! Archive and Delete ask first.
 
 use crate::model::mailbox::chats_id;
 use crate::model::snapshot::session_title;
@@ -79,11 +80,24 @@ impl PerryApp {
                 this.set_settled(key, true, window, cx)
             })
         };
-        let entries = vec![
-            MenuEntry::Item(item("Rename", "pencil", |this, key, window, cx| {
-                this.open_rename(key, window, cx)
-            })),
-            MenuEntry::Item(filter),
+        let parent = session.parent_session_id.map(|id| {
+            let app = app.clone();
+            let parent = SessionKey::new(key.server, id);
+            MenuItem::new("Go to parent", move |window, cx| {
+                app.update(cx, |this, cx| this.open_session(parent, window, cx));
+            })
+            .icon("arrow-up")
+        });
+        let mut entries = vec![MenuEntry::Item(item(
+            "Rename",
+            "pencil",
+            |this, key, window, cx| this.open_rename(key, window, cx),
+        ))];
+        entries.extend(parent.map(MenuEntry::Item));
+        if !self.sidebar.tree_view {
+            entries.push(MenuEntry::Item(filter));
+        }
+        entries.extend([
             MenuEntry::Item(settle),
             MenuEntry::Item(item("Select", "square-check", |this, key, _, cx| {
                 this.start_select(key, cx)
@@ -95,7 +109,7 @@ impl PerryApp {
             MenuEntry::Item(item("Delete", "trash-2", |this, key, window, cx| {
                 this.ask_thread_action(ThreadAction::Delete(key), window, cx)
             })),
-        ];
+        ]);
         self.open_context_menu(ContextMenu::new(position, entries), cx);
     }
 

@@ -199,6 +199,7 @@ impl PerryApp {
         // `display`, because GPUI reads the hover state in prepaint and again in paint, and a
         // child that is skipped in prepaint but drawn in paint panics.
         let touch = crate::host::touch_device(cx);
+        let narrow = self.narrow_layout();
         let settle = action_button(
             ("settle", id.1),
             "Settle",
@@ -309,6 +310,7 @@ impl PerryApp {
                     .child(action_slot(
                         group,
                         touch,
+                        narrow,
                         div()
                             .text_size(px(12.))
                             .text_color(status_color)
@@ -347,6 +349,7 @@ impl PerryApp {
         let selected = self.selected == Some(key);
         let time = crate::model::mailbox::relative_time(now, row.state.sort_ms);
         let touch = crate::host::touch_device(cx);
+        let narrow = self.narrow_layout();
         let row = div()
             .debug_selector({
                 let name = format!("row-{}-{}", id.0, id.1);
@@ -386,6 +389,7 @@ impl PerryApp {
             .child(action_slot(
                 group,
                 touch,
+                narrow,
                 div().text_size(px(12.)).text_color(t.muted).child(time),
                 action_button(
                     ("unsettle", id.1),
@@ -443,9 +447,21 @@ pub(super) fn action_button(
 pub(super) fn action_slot(
     group: SharedString,
     touch: bool,
+    narrow: bool,
     text: gpui::Div,
     button: gpui::Stateful<gpui::Div>,
 ) -> gpui::Div {
+    // The narrow layout (a phone) has no button on the row: the long-press menu settles and
+    // unsettles. The text stays in the slot.
+    if narrow {
+        return div()
+            .relative()
+            .flex_none()
+            .h(px(SLOT_HEIGHT))
+            .flex()
+            .items_center()
+            .child(text);
+    }
     let button = if touch {
         button
     } else {
