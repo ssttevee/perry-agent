@@ -750,13 +750,13 @@ impl Core {
                 session_id,
                 mut command,
             } => {
-                // A prompt can carry a merge back (WI-066). Keep it for the extension. Pi
-                // never gets the key.
-                let merge = crate::merge::take_context(&mut command)
+                // A prompt can carry links (WI-072). Keep them for the extension. Pi never
+                // gets the key.
+                let links = crate::links::take_context(&mut command)
                     .filter(|_| command.get("type").and_then(Value::as_str) == Some("prompt"));
-                let merge_id = merge.as_ref().map(|m| m.merge_id.clone());
-                if let Some(context) = merge {
-                    self.state.delegates.set_merge(session_id, context);
+                let delivery_id = links.as_ref().map(|m| m.delivery_id.clone());
+                if let Some(context) = links {
+                    self.state.delegates.set_links(session_id, context);
                 }
                 // Read the position of the event stream before the command runs. Events
                 // after it can be in the response, but no event is missed.
@@ -769,13 +769,13 @@ impl Core {
                     .watermark_with_queue(&session_id.to_string())
                     .ok();
                 let sent = self.rpc(session_id, command).await;
-                if let Some(merge_id) = &merge_id {
-                    // Pi did not take the prompt: the context does not belong to a run.
+                if let Some(delivery_id) = &delivery_id {
+                    // Pi did not take the prompt: the links do not belong to a run.
                     let taken = sent
                         .as_ref()
                         .is_ok_and(|r| r.get("success").and_then(Value::as_bool) != Some(false));
                     if !taken {
-                        self.state.delegates.clear_merge(session_id, merge_id);
+                        self.state.delegates.clear_links(session_id, delivery_id);
                     }
                 }
                 let r = sent.map(|response| RunnerToServer::RpcResult {

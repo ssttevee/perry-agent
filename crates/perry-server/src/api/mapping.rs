@@ -146,7 +146,7 @@ pub fn session(row: &d::Session, worktree_row: Option<&d::Worktree>) -> ApiResul
         child_count: u64::try_from(row.child_count).unwrap_or(0),
         fork_entry_id: row.fork_entry_id.clone(),
         forked_from: row.forked_from.as_deref().map(id).transpose()?,
-        pending_merge: None,
+        links: Vec::new(),
     })
 }
 

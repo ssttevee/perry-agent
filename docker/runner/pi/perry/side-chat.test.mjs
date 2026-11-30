@@ -53,10 +53,16 @@ test("only a side chat gets the hook and the tool", () => {
   const seen = { tools: [], hooks: [] };
   const pi = { registerTool: (t) => seen.tools.push(t.name), on: (name) => seen.hooks.push(name) };
   withEnv({ ...sideEnv, PERRY_SESSION_KIND: undefined }, () => register(pi));
-  assert.deepEqual(seen, { tools: [], hooks: [] });
+  // A session that is not a side chat has the links hook and the read tool only.
+  assert.deepEqual(seen, { tools: ["read_thread"], hooks: ["before_agent_start", "agent_settled"] });
+  seen.tools.length = 0;
+  seen.hooks.length = 0;
   withEnv(sideEnv, () => register(pi));
-  // A side chat has depth 1, so it has no delegate tool.
-  assert.deepEqual(seen, { tools: ["read_main_session"], hooks: ["before_agent_start"] });
+  // A side chat has depth 1, so it has no delegate tool. It has the alias and read_thread once.
+  assert.deepEqual(seen, {
+    tools: ["read_main_session", "read_thread"],
+    hooks: ["before_agent_start", "before_agent_start", "agent_settled"],
+  });
 });
 
 test("the hook returns the context as a custom message with the cursor", async () => {
@@ -86,7 +92,8 @@ test("no text, an error or a dead runner adds no message", async () => {
 test("the hook skips a run that an extension message starts", async () => {
   const { s, calls, url } = await server(() => [200, { text: "CTX", through_entry_id: null }]);
   const hooks = {};
-  const pi = { registerTool() {}, on: (name, fn) => (hooks[name] = fn) };
+  // The side chat hook registers first. The links hook comes after it (it has its own test).
+  const pi = { registerTool() {}, on: (name, fn) => (hooks[name] ??= fn) };
   withEnv({ ...sideEnv, PERRY_DELEGATE_URL: url }, () => register(pi));
   assert.equal(await hooks.before_agent_start({ messageType: "custom" }), undefined);
   assert.equal(calls.length, 0);

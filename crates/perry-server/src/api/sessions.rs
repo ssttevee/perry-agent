@@ -137,6 +137,7 @@ pub async fn create_chat(
         title: req.title,
         model: req.model,
         prompt: req.prompt,
+        links: req.links,
         thinking: req.thinking,
         client_request_id: req.client_request_id,
     };
@@ -175,6 +176,23 @@ async fn create_inner(
     if req.thinking.as_deref().is_some_and(str::is_empty) {
         return Err(ApiErr::bad_request("thinking must not be empty"));
     }
+    if !req.links.is_empty() && req.prompt.is_none() {
+        return Err(ApiErr::bad_request("links need a prompt"));
+    }
+    // The links are checked before anything exists (WI-072).
+    let link_workspace = match &target {
+        CreateTarget::Project(project) => project.workspace_id.clone(),
+        CreateTarget::Chat(ws) => ws.clone(),
+    };
+    let link_targets = super::links::check_links(
+        st,
+        user,
+        &link_workspace,
+        None,
+        &req.links,
+        p::PromptBehavior::Prompt,
+    )
+    .await?;
     // A repeated call with the same id waits here until the first call has finished.
     let _create_guard = match &req.client_request_id {
         Some(id) if !id.is_empty() && id.len() <= 128 => Some(
@@ -250,7 +268,7 @@ async fn create_inner(
     // and the user can send the prompt again (`ensure_started` starts the session from the
     // error state).
     let mut prompt_error = None;
-    if let Err(err) = first_steps(st, &user.user_id, &session, &req).await {
+    if let Err(err) = first_steps(st, &user.user_id, &session, &req, &link_targets).await {
         tracing::warn!(session = %session.id, code = err.code, "first step failed");
         if let Err(e) = st
             .db
@@ -309,6 +327,7 @@ async fn first_steps(
     user_id: &str,
     session: &db::Session,
     req: &CreateSessionRequest,
+    link_targets: &[db::Session],
 ) -> ApiResult<()> {
     if let Some(level) = &req.thinking {
         let ws: WorkspaceId = mapping::id(&session.workspace_id)?;
@@ -325,7 +344,17 @@ async fn first_steps(
         )?;
     }
     if let Some(text) = &req.prompt {
-        send_prompt(st, user_id, session, text, p::PromptBehavior::Prompt, &[]).await?;
+        let links = super::links::begin_delivery(st, user_id, &session.id, link_targets).await?;
+        send_prompt_with(
+            st,
+            user_id,
+            session,
+            text,
+            p::PromptBehavior::Prompt,
+            &[],
+            links.as_ref(),
+        )
+        .await?;
     }
     Ok(())
 }
@@ -716,8 +745,9 @@ pub(crate) async fn send_prompt(
     send_prompt_with(st, user_id, row, text, behavior, images, None).await
 }
 
-/// [`send_prompt`] with the pending merge back of the session (WI-066). The runner takes the
-/// context out of the command and keeps it until the prompt ends.
+/// [`send_prompt`] with the links of the prompt (WI-072). The runner takes the context out of
+/// the command and keeps it until the prompt ends. When pi refuses the prompt, the links of the
+/// delivery go away.
 pub(crate) async fn send_prompt_with(
     st: &AppState,
     user_id: &str,
@@ -725,9 +755,18 @@ pub(crate) async fn send_prompt_with(
     text: &str,
     behavior: p::PromptBehavior,
     images: &[ImageInput],
-    merge: Option<&perry_protocol::runner::MergeBackContext>,
+    links: Option<&super::links::LinkDelivery>,
 ) -> ApiResult<()> {
-    let row = ensure_started(st, row).await?;
+    // A start that fails means that the prompt never reached pi: the links go away.
+    let row = match ensure_started(st, row).await {
+        Ok(row) => row,
+        Err(err) => {
+            if let Some(links) = links {
+                super::links::abandon_delivery(st, &row.id, links).await;
+            }
+            return Err(err);
+        }
+    };
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
     let sid: SessionId = mapping::id(&row.id)?;
     let mut command = json!({"type": "prompt", "message": text});
@@ -742,19 +781,34 @@ pub(crate) async fn send_prompt_with(
             .map(|i| json!({"type": "image", "data": i.data, "mimeType": i.mime_type}))
             .collect();
     }
-    if let Some(merge) = merge {
-        command[perry_protocol::runner::MERGE_BACK_COMMAND_KEY] = json!(merge);
+    if let Some(links) = links {
+        command[perry_protocol::runner::THREAD_LINKS_COMMAND_KEY] = json!(&links.context);
     }
-    check_rpc(st.runner.rpc(ws, sid, command).await?)?;
+    // A refused prompt (an error answer) drops the links. A lost answer keeps them: pi can
+    // have the prompt, and the message in the transcript marks them later.
+    let response = st.runner.rpc(ws, sid, command).await?;
+    if let Err(err) = check_rpc(response) {
+        if let Some(links) = links {
+            super::links::abandon_delivery(st, &row.id, links).await;
+        }
+        return Err(err);
+    }
     // Pi has the prompt. Do not fail the request if the audit row fails: a retry would send
     // the prompt twice.
     // The callers publish `session_updated` after this. It carries the new `activity_rev`.
-    if let Err(err) = st
+    match st
         .db
         .add_session_prompt(&row.id, user_id, mapping::prompt_kind_to_db(behavior), text)
         .await
     {
-        tracing::error!(%err, session = %row.id, "cannot record a prompt that pi accepted");
+        Ok(prompt) => {
+            if let Some(links) = links {
+                super::links::record_prompt(st, &links.context.delivery_id, &prompt.id).await;
+            }
+        }
+        Err(err) => {
+            tracing::error!(%err, session = %row.id, "cannot record a prompt that pi accepted");
+        }
     }
     // A side chat is named after its first prompt (design-v4 section 5.4).
     if let Err(err) = super::side_chats::title_from_first_prompt(st, &row, text).await {
@@ -780,8 +834,8 @@ pub async fn prompt(
     }
     // A side chat: the parent lock, then the side chat lock (design-v4 section 5.0).
     let (_side_chat_locks, row) = super::side_chats::lock_side_chat(&st, &row).await?;
-    // A main session takes its own lock, so that a merge back cannot change between the check
-    // for a pending merge and the send (WI-066). The lock stays until pi accepts the prompt.
+    // A main session takes its own lock, so that an archive cannot run between the checks and
+    // the send. The lock stays until pi accepts the prompt.
     let _own_lock = if row.is_child() {
         None
     } else {
@@ -800,7 +854,16 @@ pub async fn prompt(
     } else {
         row
     };
-    let merge = super::merge_back::prepare_delivery(&st, &row, req.behavior).await?;
+    let targets = super::links::check_links(
+        &st,
+        &user,
+        &row.workspace_id,
+        Some(&row.id),
+        &req.links,
+        req.behavior,
+    )
+    .await?;
+    let links = super::links::begin_delivery(&st, &user.user_id, &row.id, &targets).await?;
     send_prompt_with(
         &st,
         &user.user_id,
@@ -808,7 +871,7 @@ pub async fn prompt(
         &req.text,
         req.behavior,
         &req.images,
-        merge.as_ref(),
+        links.as_ref(),
     )
     .await?;
     if let Some(row) = st.db.get_session(&row.id).await? {
@@ -927,8 +990,8 @@ pub async fn entries(
         .get("cursor")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    // A pending merge whose message the entries have is delivered (WI-066).
-    super::merge_back::reconcile(&st, &row, &entries).await;
+    // Links whose message the entries have are delivered (WI-072).
+    super::links::reconcile(&st, &row, &entries).await;
     Ok(Json(EntriesResponse {
         entries,
         cursor,
@@ -1076,8 +1139,6 @@ async fn archive_locked(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
     let marked_here = row.archived_at.is_none();
     if marked_here {
         st.db.archive_session(&row.id).await?;
-        // A pending merge of this session (as the parent or as the side chat) goes away.
-        super::merge_back::cancel_on_archive(st, &row).await;
     }
     let finish = async {
         for delegate in &open_children {

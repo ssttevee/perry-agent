@@ -25,6 +25,7 @@ fn request() -> CreateSessionRequest {
         title: None,
         model: None,
         prompt: Some("go".into()),
+        links: vec![],
         thinking: None,
         client_request_id: None,
     }

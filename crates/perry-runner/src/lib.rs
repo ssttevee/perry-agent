@@ -20,7 +20,7 @@ pub mod daemon;
 pub mod delegates;
 pub mod error;
 pub mod extensions;
-pub mod merge;
+pub mod links;
 pub mod models;
 pub mod pi;
 pub mod short_pi;

@@ -196,6 +196,8 @@ pub(crate) struct Inner {
     subscribers: Mutex<Vec<UnboundedSender<Change>>>,
     /// The watched terminals (see `terminal.rs`).
     terminals: Mutex<HashMap<crate::ids::TerminalKey, crate::terminal::TerminalState>>,
+    /// The links that the user added for the next prompt of a session (WI-072). Client state.
+    pub(crate) pending_links: Mutex<HashMap<SessionKey, Vec<SessionId>>>,
 }
 
 fn warn_cache<T>(what: &str, result: Result<T>) {
@@ -673,6 +675,7 @@ impl ClientStore {
             pi_settings: Mutex::new(Default::default()),
             subscribers: Mutex::new(Vec::new()),
             terminals: Mutex::new(HashMap::new()),
+            pending_links: Mutex::new(HashMap::new()),
         });
         for config in inner.cache.list_servers()? {
             let cached = inner.cache.load(config.id)?;
@@ -1002,11 +1005,26 @@ impl ClientStore {
         behavior: PromptBehavior,
         images: Vec<ImageInput>,
     ) -> Result<()> {
+        self.send_prompt_with_links(key, text, behavior, images, Vec::new())
+            .await
+    }
+
+    /// [`Store::send_prompt`] with links to other threads of the same workspace (WI-072). The
+    /// server accepts links only for a normal prompt.
+    pub async fn send_prompt_with_links(
+        &self,
+        key: SessionKey,
+        text: &str,
+        behavior: PromptBehavior,
+        images: Vec<ImageInput>,
+        links: Vec<SessionId>,
+    ) -> Result<()> {
         let api = self.inner.require_api(key.server)?;
         let request = PromptRequest {
             text: text.to_owned(),
             behavior,
             images,
+            links,
         };
         api.prompt(key.id, &request).await
     }
@@ -1141,23 +1159,6 @@ impl ClientStore {
         self.inner
             .upsert_session(parent.server, response.session.clone());
         Ok(response)
-    }
-
-    /// Merge a side chat back into its parent: the text goes with the next prompt of the parent.
-    /// The parent is in the store with its `pending_merge` when this returns. Returns the parent.
-    pub async fn merge_back(&self, side_chat: SessionKey) -> Result<Session> {
-        let api = self.inner.require_api(side_chat.server)?;
-        let parent = api.merge_back(side_chat.id).await?;
-        self.inner.upsert_session(side_chat.server, parent.clone());
-        Ok(parent)
-    }
-
-    /// Cancel the pending merge of a parent. Returns the parent without `pending_merge`.
-    pub async fn cancel_pending_merge(&self, parent: SessionKey) -> Result<Session> {
-        let api = self.inner.require_api(parent.server)?;
-        let session = api.cancel_pending_merge(parent.id).await?;
-        self.inner.upsert_session(parent.server, session.clone());
-        Ok(session)
     }
 
     /// Abort the current agent run of a session.

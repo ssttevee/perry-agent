@@ -202,11 +202,6 @@ pub fn queued_cards(
 }
 
 impl SessionPane {
-    /// The chip "Context from <side chat>" of a pending merge (WI-065).
-    fn merge_chip_slot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.render_merge_chip(cx)
-    }
-
     /// The box under the transcript. `running` is `true` while the agent works.
     pub(super) fn render_prompt_box(&self, running: bool, cx: &mut Context<Self>) -> AnyElement {
         let behavior = prompt::normalize(self.behavior, running);
@@ -293,8 +288,6 @@ impl SessionPane {
                 column()
                     .flex()
                     .flex_col()
-                    // The chip "Context from <side chat>" (a pending merge).
-                    .children(self.merge_chip_slot(cx))
                     .children(queued)
                     .children(self.render_widgets(WidgetPlacement::AboveEditor, cx))
                     .children(self.render_status_chips(cx))
