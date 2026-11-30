@@ -1,10 +1,10 @@
 # WI-097: Panel tabs shared by all users of a session
 
-- Status: todo
+- Status: in-progress
 - Wave: 28
 - Depends on: 096
 - Path: `crates/perry-server`, `crates/perry-protocol` (event), `crates/perry-client-core`, `ui/perry-ui/src/model/panel.rs`, `ui/perry-ui/src/views/panel/`
-- Branch:
+- Branch: ssttevee/sync-panel-tabs-per-session
 
 ## Goal
 
