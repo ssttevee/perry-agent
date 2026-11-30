@@ -31,6 +31,26 @@ async fn http(
     (status, json)
 }
 
+/// The session in the list of its workspace (the fixture has no route for one session).
+async fn session_row(server: &FixtureServer, id: &str) -> Value {
+    let ws = FixtureServer::session_id(1);
+    let (st, list) = http(
+        server,
+        "GET",
+        &format!("/api/v1/workspaces/{ws}/sessions"),
+        None,
+    )
+    .await;
+    assert_eq!(st, 200, "{list}");
+    list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("no session {id} in {list}"))
+}
+
 #[tokio::test]
 async fn a_prompt_with_links_follows_the_rules_and_the_session_gets_its_links() {
     let server = FixtureServer::start("fx", 0).await;
@@ -48,14 +68,14 @@ async fn a_prompt_with_links_follows_the_rules_and_the_session_gets_its_links() 
     let unknown = FixtureServer::session_id(999).to_string();
     let (st, _) = prompt(json!({"text": "x", "behavior": "prompt", "links": [unknown]})).await;
     assert_eq!(st, 404);
-    let (_, row) = http(&server, "GET", &format!("/api/v1/sessions/{b}"), None).await;
+    let row = session_row(&server, &b).await;
     assert!(row["links"].is_null());
 
     // A good link: the session has it, with a higher rev. A duplicate does not repeat it.
     let rev = row["rev"].as_u64().unwrap_or(0);
     let (st, _) = prompt(json!({"text": "see", "behavior": "prompt", "links": [a, a]})).await;
     assert_eq!(st, 200);
-    let (_, row) = http(&server, "GET", &format!("/api/v1/sessions/{b}"), None).await;
+    let row = session_row(&server, &b).await;
     assert_eq!(row["links"].as_array().unwrap().len(), 1);
     assert_eq!(row["links"][0]["id"], json!(a));
     assert!(row["rev"].as_u64().unwrap() > rev);
