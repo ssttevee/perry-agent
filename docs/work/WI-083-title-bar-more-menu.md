@@ -47,3 +47,11 @@ How I checked: `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `car
 
 - Add a danger style to the menu widget and use it for Delete.
 - Anchor the More menu under the button (use the bounds of the button).
+
+### Orchestrator check (2026-11-30)
+
+Chrome, LAN stack, desktop 1280 px and 390 px with touch: pass.
+
+- The More button opens Go to parent, Rename, Export as HTML, Compact now and Reload pi for a child thread. The details popover has no action buttons.
+- The details and More buttons are 36 px apart with a 30 px right margin. The panel "+" and "x" have the same distance and margin.
+- At 390 px the full-screen panel has a Back arrow in the top left.

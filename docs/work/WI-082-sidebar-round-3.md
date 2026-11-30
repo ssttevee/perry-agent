@@ -56,3 +56,11 @@ Small sidebar changes from the third round. See `docs/design-v5.md` section 14.1
 
 - WI-085 changes the narrow sidebar into a full-screen view. Check that `narrow_layout()` still matches the window width there.
 - A "Show settled" state is not shown for the mailbox (it has its own Settled shelf).
+
+### Orchestrator check (2026-11-30)
+
+Chrome, LAN stack, desktop 1280 px and 390 px with touch: pass.
+
+- The tree right-click menu of a child thread has Rename, Go to parent, Settle, Select, Archive and Delete. It has no Filter.
+- Select, then a click on the only selected row: the select mode ends.
+- The eye toggle shows in the tree header. At 390 px the rows show the age and no Settle button. A long press opens the menu with Settle.

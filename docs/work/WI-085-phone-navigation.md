@@ -38,3 +38,13 @@ Make the phone layout a stack of full-screen views with back navigation, and sto
 
 - Add a top-left Back button to the full-screen panel tab bar (after WI-083).
 - Check in Chrome with touch emulation: long press, Android back gesture, reload at depth 2.
+
+### Orchestrator check (2026-11-30)
+
+Chrome, LAN stack, 390 px with touch emulation: pass.
+
+- The thread list is the first view after a reload. A tap on a thread opens it with a Back arrow, and `history.length` grows by one.
+- The panel button opens the full-screen panel. `history.back()` goes to the thread, and a second `history.back()` goes to the list.
+- Settings has a Back button; `history.back()` goes to the list.
+- A long press on the transcript and on a row selects no text (`getSelection()` is empty). The row long press opens the menu.
+- Not checked: a real Android back gesture (the user checks it on the Pixel).
