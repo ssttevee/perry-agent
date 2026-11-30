@@ -38,6 +38,8 @@ pub const MAX_TABS: usize = 200;
 const MAX_PATH_BYTES: usize = 4096;
 /// How many times a removal tries again after a conflict.
 const REMOVE_TRIES: usize = 16;
+/// How many times the exit pump runs a removal that failed.
+const REMOVE_ATTEMPTS: u32 = 5;
 
 fn decode(stored: &StoredPanelTabs) -> ApiResult<p::PanelTabs> {
     let tabs = serde_json::from_str(&stored.tabs)
@@ -211,27 +213,38 @@ pub(crate) async fn pump_terminal_exits(
     while let Some((session, terminal)) = exits.recv().await {
         let Some(inner) = state.upgrade() else { break };
         let st = AppState::from_inner(inner);
-        let row = match st.db.get_session(&session.to_string()).await {
-            Ok(Some(row)) => row,
-            // The session is gone, and its tab list went with it.
-            Ok(None) => continue,
-            Err(err) => {
-                tracing::warn!(%session, %terminal, %err, "panel tabs: cannot read the session");
-                continue;
+        // A database error or many conflicts must not lose the removal: try again a few times.
+        for attempt in 1..=REMOVE_ATTEMPTS {
+            match remove_terminal_tab(&st, session, terminal).await {
+                Ok(()) => break,
+                Err(err) if attempt == REMOVE_ATTEMPTS => {
+                    tracing::warn!(%session, %terminal, code = err.code, message = %err.message, "panel tabs: cannot remove a terminal tab");
+                }
+                Err(_) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(250 * u64::from(attempt)))
+                        .await
+                }
             }
-        };
-        let Ok(workspace) = mapping::id::<WorkspaceId>(&row.workspace_id) else {
-            continue;
-        };
-        if let Err(err) = remove_tabs(
-            &st,
-            workspace,
-            session,
-            |t| matches!(t, p::PanelTab::Terminal(id) if *id == terminal),
-        )
-        .await
-        {
-            tracing::warn!(%session, %terminal, code = err.code, message = %err.message, "panel tabs: cannot remove a terminal tab");
         }
     }
+}
+
+async fn remove_terminal_tab(
+    st: &AppState,
+    session: SessionId,
+    terminal: TerminalId,
+) -> ApiResult<()> {
+    // A session that is gone took its tab list with it.
+    let Some(row) = st.db.get_session(&session.to_string()).await? else {
+        return Ok(());
+    };
+    let workspace = mapping::id::<WorkspaceId>(&row.workspace_id)?;
+    remove_tabs(
+        st,
+        workspace,
+        session,
+        |t| matches!(t, p::PanelTab::Terminal(id) if *id == terminal),
+    )
+    .await?;
+    Ok(())
 }

@@ -529,25 +529,19 @@ impl PanelModel {
             .collect()
     }
 
-    /// A list of the server (an answer or an event) for the session `key`. The list becomes
-    /// the base, and the changes that the server has not taken are played on it again. A list
-    /// that is not newer than the base is ignored. Returns `true` when the model took the list.
-    pub fn apply_remote(&mut self, key: SessionKey, list: &perry_protocol::PanelTabs) -> bool {
-        let sync = self.sync.entry(key).or_default();
-        if sync.base.as_ref().is_some_and(|(_, rev)| *rev >= list.rev) {
-            return false;
-        }
-        let base: Vec<PanelTab> = list
-            .tabs
-            .iter()
-            .map(|t| PanelTab::from_wire(key.server, t))
-            .collect();
-        let shown = replay(&base, &sync.pending);
-        sync.base = Some((base, list.rev));
+    /// Show the base list with the pending changes played on it. The active tab stays local.
+    /// If it is gone, the tab that took its place becomes active. With no active tab, the
+    /// first tab is active.
+    fn recompute(&mut self, key: SessionKey) {
+        let Some(sync) = self.sync.get(&key) else {
+            return;
+        };
+        let Some((base, _)) = &sync.base else {
+            return;
+        };
+        let shown = replay(base, &sync.pending);
         let tabs = self.sessions.entry(key).or_default();
         let old = std::mem::replace(&mut tabs.tabs, shown);
-        // The active tab stays local. If it is gone, the tab that took its place becomes
-        // active. After the first list, with no active tab, the first tab is active.
         let active_gone = tabs.active.as_ref().is_some_and(|a| !tabs.tabs.contains(a));
         if active_gone {
             let ix = tabs
@@ -559,6 +553,24 @@ impl PanelModel {
         } else if tabs.active.is_none() {
             tabs.active = tabs.tabs.first().cloned();
         }
+    }
+
+    /// A list of the server (an answer or an event) for the session `key`. The list becomes
+    /// the base, and the changes that the server has not taken are played on it again. A list
+    /// that is not newer than the base is ignored. Returns `true` when the model took the list.
+    pub fn apply_remote(&mut self, key: SessionKey, list: &perry_protocol::PanelTabs) -> bool {
+        let sync = self.sync.entry(key).or_default();
+        if sync.base.as_ref().is_some_and(|(_, rev)| *rev >= list.rev) {
+            return false;
+        }
+        sync.base = Some((
+            list.tabs
+                .iter()
+                .map(|t| PanelTab::from_wire(key.server, t))
+                .collect(),
+            list.rev,
+        ));
+        self.recompute(key);
         self.save(key);
         true
     }
@@ -607,7 +619,12 @@ impl PanelModel {
                 sync.pending.drain(..n);
             }
         }
-        self.apply_remote(key, list);
+        if !self.apply_remote(key, list) {
+            // An event with this revision came first. The model has the list, but it played
+            // the changes that the answer now confirms. Show the list again.
+            self.recompute(key);
+            self.save(key);
+        }
     }
 
     /// A write did not reach the server. The changes stay in the queue.
@@ -1061,5 +1078,19 @@ mod tests {
         // A tab of another server and a bad terminal id are not sent.
         assert_eq!(PanelTab::Chat(key_n(2, 2)).to_wire(a.server), None);
         assert_eq!(PanelTab::Terminal("nope".into()).to_wire(a.server), None);
+    }
+
+    #[test]
+    fn an_answer_after_its_event_shows_the_list_without_the_confirmed_changes() {
+        let (mut m, k) = (PanelModel::default(), key(1));
+        m.apply_remote(k, &remote(vec![], 1));
+        m.open_tab(k, PanelTab::Terminal(id(7)));
+        let plan = m.next_put(k).unwrap();
+        // The event comes first. The server dropped the tab (the terminal ended).
+        m.apply_remote(k, &remote(vec![], 2));
+        // The model still plays the change, until the answer confirms it.
+        assert_eq!(m.session(k).unwrap().tabs.len(), 1);
+        m.put_done(k, plan.ops, true, &remote(vec![], 2));
+        assert!(m.session(k).unwrap().tabs.is_empty());
     }
 }

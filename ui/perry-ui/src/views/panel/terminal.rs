@@ -380,6 +380,9 @@ impl PerryApp {
             .filter(|(_, e)| e.session == session && e.ended.is_none())
             .map(|(k, _)| *k)
             .collect();
+        // Only the tabs that exist now can close because of this answer. A tab that comes
+        // while the call runs may be of a terminal that the answer does not have.
+        let before: HashSet<String> = self.panel().terminal_tabs(session).into_iter().collect();
         let store = self.store(cx);
         cx.spawn(async move |this, cx| {
             let Ok(list) = store.terminals(session).await else {
@@ -392,6 +395,10 @@ impl PerryApp {
                 let wanted: Vec<String> = this.panel().terminal_tabs(session);
                 for id in wanted {
                     if this.panel_ui.terminals.find(&id).is_some() {
+                        continue;
+                    }
+                    if !before.contains(&id) && !list.iter().any(|t| t.id.to_string() == id) {
+                        // New tab, old answer. The event of the tab loads the list again.
                         continue;
                     }
                     match list.iter().find(|t| t.id.to_string() == id) {
