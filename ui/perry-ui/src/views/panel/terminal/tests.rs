@@ -595,3 +595,26 @@ async fn an_offline_runner_gives_a_clear_error_and_no_tab(cx: &mut TestAppContex
             .read_with(cx, |app, cx| app.online_runners(env.session, cx).is_empty())
     });
 }
+
+#[test]
+fn a_new_terminal_starts_with_the_size_of_the_view() {
+    let cell = gpui::size(px(7.8), px(17.));
+    // A phone, 412 px wide, with the key bar: the view is 412 - 17 = 395 px wide.
+    assert_eq!(start_grid(412., 844., true, cell), (50, 40));
+    // The same phone without the key bar has more rows and the same columns.
+    assert_eq!(start_grid(412., 844., false, cell), (50, 46));
+    // A narrower phone.
+    assert_eq!(start_grid(390., 844., true, cell).0, 47);
+    // A docked panel on a desktop has no key bar.
+    assert_eq!(start_grid(640., 900., false, cell), (79, 49));
+}
+
+#[test]
+fn the_start_size_keeps_to_the_limits_of_the_protocol() {
+    let cell = gpui::size(px(1.), px(1.));
+    let (cols, rows) = start_grid(9000., 9000., false, cell);
+    assert!(size_is_valid(cols, rows), "{cols}x{rows}");
+    // A panel with no room still gives a valid size.
+    let (cols, rows) = start_grid(0., 0., true, gpui::size(px(8.), px(17.)));
+    assert!(size_is_valid(cols, rows), "{cols}x{rows}");
+}

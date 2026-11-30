@@ -135,6 +135,8 @@ pub struct TerminalView {
     bar_auto: bool,
     /// The user turned the key bar on (the toggle in the tab menu).
     bar_forced: bool,
+    /// A soft keyboard covered the page at the last paint (WI-098).
+    keyboard_open: bool,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -150,7 +152,7 @@ impl TerminalView {
             model,
             focus_handle: cx.focus_handle(),
             font_family: DEFAULT_FONT.into(),
-            font_size: px(13.),
+            font_size: px(FONT_SIZE),
             metrics: None,
             selecting: false,
             reported: Vec::new(),
@@ -162,6 +164,7 @@ impl TerminalView {
             bar: KeyBar::default(),
             bar_auto: false,
             bar_forced: false,
+            keyboard_open: false,
         })
     }
 
@@ -873,6 +876,29 @@ fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     }
 }
 
+/// The size of one cell for a font: the advance of `m` and the line height. The view and a
+/// host that must know the size of a terminal before the first paint use the same function,
+/// so that both get the same columns.
+pub fn cell_size(window: &Window, family: SharedString, font_size: Pixels) -> Size<Pixels> {
+    let text_system = window.text_system();
+    let font_id = text_system.resolve_font(&gpui::font(family));
+    let cell_w = text_system
+        .advance(font_id, font_size, 'm')
+        .map(|s| s.width)
+        .unwrap_or(font_size * 0.6);
+    size(cell_w, (font_size * 1.3).ceil())
+}
+
+/// The columns and rows that fit in `area` for cells of size `cell`. Only whole cells count.
+pub fn grid_for(area: Size<Pixels>, cell: Size<Pixels>) -> (u16, u16) {
+    let cols = ((area.width / cell.width).floor() as i64).clamp(2, 500) as u16;
+    let rows = ((area.height / cell.height).floor() as i64).clamp(1, 200) as u16;
+    (cols, rows)
+}
+
+/// The font size of the terminal view in pixels.
+pub const FONT_SIZE: f32 = 13.;
+
 /// What the element paints.
 struct Painted {
     cell: Size<Pixels>,
@@ -892,6 +918,37 @@ struct Painted {
 
 struct TerminalElement {
     view: Entity<TerminalView>,
+}
+
+impl TerminalElement {
+    /// A soft keyboard that the user hides (the hide key, the back gesture) leaves the focus on
+    /// the view, and the page gets no event for the focused view. The tap that should open the
+    /// keyboard again then finds nothing to change. So when the visible part of the window grows
+    /// back while the view has the focus, remove the focus. The next tap then focuses the view
+    /// and the host opens the keyboard (WI-098).
+    fn watch_keyboard(&self, focused: bool, window: &mut Window, cx: &mut App) {
+        let open = keyboard_covers(window.visual_viewport_bounds().size, window.viewport_size());
+        let hidden = self.view.update(cx, |view, _| {
+            std::mem::replace(&mut view.keyboard_open, open) && !open
+        });
+        if hidden && focused {
+            let handle = self.view.read(cx).focus_handle.clone();
+            window.defer(cx, move |window, cx| {
+                if handle.is_focused(window) {
+                    window.blur(cx);
+                }
+            });
+        }
+    }
+}
+
+/// The smallest height that the visible part must lose to count as a soft keyboard, in pixels.
+const KEYBOARD_MIN_HEIGHT: f32 = 100.;
+
+/// Does a soft keyboard cover the page? The visible part of the window is `visible`. The whole
+/// window is `window`. A host without a keyboard gives the same size for both.
+fn keyboard_covers(visible: Size<Pixels>, window: Size<Pixels>) -> bool {
+    visible.height + px(KEYBOARD_MIN_HEIGHT) <= window.height
 }
 
 impl gpui::Element for TerminalElement {
@@ -932,19 +989,12 @@ impl gpui::Element for TerminalElement {
             let v = self.view.read(cx);
             (v.font_family.clone(), v.font_size)
         };
-        let base = gpui::font(family);
-        let text_system = window.text_system().clone();
-        let font_id = text_system.resolve_font(&base);
-        let cell_w = text_system
-            .advance(font_id, font_size, 'm')
-            .map(|s| s.width)
-            .unwrap_or(font_size * 0.6);
-        let line_height = (font_size * 1.3).ceil();
-        let cell = size(cell_w, line_height);
-
-        let cols = ((bounds.size.width / cell.width).floor() as i64).clamp(2, 500) as u16;
-        let rows = ((bounds.size.height / cell.height).floor() as i64).clamp(1, 200) as u16;
+        let base = gpui::font(family.clone());
+        let cell = cell_size(window, family, font_size);
+        let line_height = cell.height;
+        let (cols, rows) = grid_for(bounds.size, cell);
         let focused = self.view.read(cx).focus_handle.is_focused(window);
+        self.watch_keyboard(focused, window, cx);
         let frame = self.view.update(cx, |view, cx| {
             view.set_cells(cols, rows, cell, cx);
             view.metrics = Some(Metrics { cell, bounds });
@@ -1331,4 +1381,35 @@ fn build_painted(
         out.preedit = Some((quad, origin, shaped));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_grid_has_whole_cells_only() {
+        let cell = size(px(7.8), px(17.));
+        // 395 / 7.8 = 50.6 and 700 / 17 = 41.2.
+        assert_eq!(grid_for(size(px(395.), px(700.)), cell), (50, 41));
+        // An area of exactly 50 cells.
+        assert_eq!(grid_for(size(px(390.), px(17. * 3.)), cell), (50, 3));
+        // Just under 50 cells.
+        assert_eq!(grid_for(size(px(389.9), px(34.)), cell), (49, 2));
+    }
+
+    #[test]
+    fn the_grid_keeps_to_the_limits() {
+        let cell = size(px(8.), px(16.));
+        assert_eq!(grid_for(size(px(1.), px(1.)), cell), (2, 1));
+        assert_eq!(grid_for(size(px(9000.), px(9000.)), cell), (500, 200));
+    }
+
+    #[test]
+    fn a_keyboard_needs_a_large_loss_of_height() {
+        let window = size(px(412.), px(844.));
+        assert!(!keyboard_covers(window, window));
+        assert!(!keyboard_covers(size(px(412.), px(800.)), window));
+        assert!(keyboard_covers(size(px(412.), px(520.)), window));
+    }
 }
