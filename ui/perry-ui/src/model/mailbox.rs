@@ -98,6 +98,17 @@ impl SettingKey for TreeViewSetting {
     }
 }
 
+/// The tree view shows the settled threads. The default is to hide them.
+pub struct ShowSettledSetting;
+
+impl SettingKey for ShowSettledSetting {
+    type Value = bool;
+    const KEY: &'static str = "sidebar.show_settled";
+    fn default_value() -> bool {
+        false
+    }
+}
+
 /// The default width of the sidebar in logical pixels.
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 256.;
 /// The smallest width of the sidebar.

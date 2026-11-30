@@ -1084,6 +1084,9 @@ async fn the_thread_menu_renames_filters_and_settles(cx: &mut TestAppContext) {
         st.marks_of(k).is_some_and(|m| m.settled_rev.is_some())
     });
     draw(cx);
+    // The tree hides the settled thread. Show it to unsettle it.
+    env.app.update(cx, |app, cx| app.set_show_settled(true, cx));
+    draw(cx);
     right_click_thread(cx, &title);
     click(cx, "context-menu-item-1");
     let st = env.store.clone();
@@ -1665,4 +1668,42 @@ async fn select_mode_ends_when_the_last_row_is_deselected(cx: &mut TestAppContex
     assert!(!env.app.read_with(cx, |app, _| app.in_select_mode()));
     click(cx, row_selector(&order[0]));
     assert!(env.app.read_with(cx, |app, _| app.selected.is_some()));
+}
+
+#[gpui::test]
+async fn the_tree_hides_settled_threads_until_show_settled_is_on(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    // The mailbox view has no toggle. The tree view has it, and the default is off.
+    assert!(cx.debug_bounds("tree-show-settled").is_none());
+    open_tree(&env, cx);
+    assert!(cx.debug_bounds("tree-show-settled").is_some());
+    assert!(!env.app.read_with(cx, |app, _| app.test_show_settled()));
+    let k = key(&env, 0, 11);
+    let title = title_of(&env, cx, k);
+    assert!(titles(&env, cx).contains(&title));
+    right_click_thread(cx, &title);
+    click(cx, "context-menu-item-1");
+    let st = env.store.clone();
+    wait_for(cx, "the settle", move |_| {
+        st.marks_of(k).is_some_and(|m| m.settled_rev.is_some())
+    });
+    draw(cx);
+    assert!(!titles(&env, cx).contains(&title));
+    assert!(cx.debug_bounds(row_selector(&title)).is_none());
+    // The toggle shows the row again and the app keeps the choice.
+    click(cx, "tree-show-settled");
+    draw(cx);
+    assert!(titles(&env, cx).contains(&title));
+    assert!(cx.debug_bounds(row_selector(&title)).is_some());
+    assert!(
+        cx.update(|_, cx| local_settings(cx).get::<crate::model::mailbox::ShowSettledSetting>())
+    );
+    click(cx, "tree-show-settled");
+    draw(cx);
+    assert!(!titles(&env, cx).contains(&title));
+    assert!(
+        !cx.update(|_, cx| local_settings(cx).get::<crate::model::mailbox::ShowSettledSetting>())
+    );
 }

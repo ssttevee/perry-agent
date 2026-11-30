@@ -47,6 +47,7 @@ impl PerryApp {
             ws,
             &self.sidebar.filter,
             &query,
+            self.sidebar.show_settled,
             self.now_ms(cx),
         )
     }

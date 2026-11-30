@@ -29,9 +29,9 @@ pub(crate) use menu::ThreadAction;
 use crate::host::host;
 use crate::model::mailbox::{
     CurrentWorkspaceSetting, Mailbox, ProjectFilterSetting, SettledShelfOpenSetting,
-    SidebarWidthSetting, TreeViewSetting, WorkingShelfOpenSetting, WorkspaceKey, build_mailbox,
-    next_after_settle, prune_selection, resolve_workspace, store_filter, stored_filter,
-    workspace_projects,
+    ShowSettledSetting, SidebarWidthSetting, TreeViewSetting, WorkingShelfOpenSetting,
+    WorkspaceKey, build_mailbox, next_after_settle, prune_selection, resolve_workspace,
+    store_filter, stored_filter, workspace_projects,
 };
 use crate::theme::theme;
 use crate::views::local_settings;
@@ -93,6 +93,8 @@ pub(crate) struct SidebarState {
     seen_requested: Option<(SessionKey, u64)>,
     /// The sidebar shows the tree view. It is the local setting `sidebar.tree_view`.
     tree_view: bool,
+    /// The tree view shows the settled threads. It is the local setting `sidebar.show_settled`.
+    show_settled: bool,
     /// The threads that are open in the tree. A thread is closed until the user opens it.
     tree_open: HashSet<SessionKey>,
     /// The project nodes that are closed in the tree (the filter ID of the node).
@@ -174,6 +176,7 @@ impl SidebarState {
             fast_tick: Cell::new(false),
             seen_requested: None,
             tree_view: settings.get::<TreeViewSetting>(),
+            show_settled: settings.get::<ShowSettledSetting>(),
             tree_open: HashSet::new(),
             tree_closed: HashSet::new(),
             tree_expand_all: false,
@@ -458,6 +461,13 @@ impl PerryApp {
     }
 
     /// Switch between the mailbox view and the tree view, and keep the choice.
+    /// Show or hide the settled threads of the tree view. The app keeps the choice.
+    pub(super) fn set_show_settled(&mut self, show: bool, cx: &mut Context<Self>) {
+        self.sidebar.show_settled = show;
+        local_settings(cx).set::<ShowSettledSetting>(&show);
+        cx.notify();
+    }
+
     pub(super) fn set_tree_view(&mut self, tree: bool, cx: &mut Context<Self>) {
         self.sidebar.tree_view = tree;
         local_settings(cx).set::<TreeViewSetting>(&tree);
@@ -727,6 +737,11 @@ impl PerryApp {
     #[cfg(test)]
     pub(crate) fn test_tree_open_count(&self) -> usize {
         self.sidebar.tree_open.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_show_settled(&self) -> bool {
+        self.sidebar.show_settled
     }
 
     #[cfg(test)]
