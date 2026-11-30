@@ -1,10 +1,10 @@
 # WI-082: Sidebar: menu, select mode, settled in tree, phone rows
 
-- Status: todo
+- Status: in-progress
 - Wave: 22
 - Depends on: —
 - Path: `ui/perry-ui/src/views/sidebar/`
-- Branch: —
+- Branch: `ssttevee/sidebar-menu-tree-mobile`
 
 ## Goal
 
