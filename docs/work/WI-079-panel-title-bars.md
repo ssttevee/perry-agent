@@ -1,10 +1,10 @@
 # WI-079: Right panel and title bars
 
-- Status: todo
+- Status: in-progress
 - Wave: 21
 - Depends on: —
 - Path: `ui/perry-ui/src/views/panel/`, the title bar in `ui/perry-ui/src/views/shell.rs`, `ui/perry-ui/src/views/session/details.rs`, `ui/perry-ui/src/widgets/schema_form.rs`
-- Branch: —
+- Branch: `ssttevee/right-panel-title-bars`
 
 ## Goal
 
