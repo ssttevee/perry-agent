@@ -31,6 +31,10 @@ pub(super) fn make_side_chat(app: &Entity<PerryApp>, cx: &mut VisualTestContext)
     wait_for(cx, "the menu", |cx| {
         cx.debug_bounds("panel-menu-side-chat").is_some()
     });
+    // The runner entries load after the menu opens and move "Side chat" down.
+    wait_for(cx, "the runner entry", |cx| {
+        cx.debug_bounds("panel-menu-runner-0").is_some()
+    });
     click(cx, "panel-menu-side-chat");
 }
 
