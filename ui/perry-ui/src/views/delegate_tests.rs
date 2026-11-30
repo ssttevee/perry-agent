@@ -184,7 +184,12 @@ async fn the_delegate_row_opens_a_live_read_only_tab_and_the_main_view(cx: &mut 
     wait_for(cx, "the delegate details", |cx| {
         cx.debug_bounds("details-parent").is_some()
     });
-    assert!(cx.debug_bounds("details-archive").is_none());
+    super::details_tests::open_more(cx);
+    let labels = super::details_tests::more_labels(&app, cx);
+    assert!(!labels.iter().any(|l| l == "Archive"), "{labels:?}");
+    app.update(cx, |app, cx| {
+        app.close_context_menu(cx);
+    });
     cx.dispatch_action(crate::views::SettleSession);
     wait_for(cx, "the settle key", |_| true);
     assert!(
@@ -192,17 +197,20 @@ async fn the_delegate_row_opens_a_live_read_only_tab_and_the_main_view(cx: &mut 
             .marks_of(child)
             .is_none_or(|m| m.settled_rev.is_none())
     );
-    click(cx, "details-parent".to_owned());
+    super::details_tests::open_more(cx);
+    super::details_tests::pick_more(&app, cx, "Go to parent");
     wait_for(cx, "the parent", |cx| {
         app.read_with(cx, |app, cx| {
             app.pane().map(|p| p.read(cx).key()) == Some(parent)
         })
     });
-    click(cx, "details-button".to_owned());
-    wait_for(cx, "the parent details", |cx| {
-        cx.debug_bounds("details-archive").is_some()
+    wait_for(cx, "the parent menu", |cx| {
+        cx.debug_bounds("more-button").is_some()
     });
-    assert!(cx.debug_bounds("details-parent").is_none());
+    super::details_tests::open_more(cx);
+    let labels = super::details_tests::more_labels(&app, cx);
+    assert!(labels.iter().any(|l| l == "Archive"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l == "Go to parent"));
     rig.store.shutdown();
 }
 

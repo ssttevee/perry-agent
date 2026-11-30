@@ -153,18 +153,23 @@ async fn the_side_chat_button_opens_a_tab_that_takes_prompts_and_moves_to_the_ma
     wait_for(cx, "the details", |cx| {
         cx.debug_bounds("details-parent").is_some()
     });
-    assert!(cx.debug_bounds("details-archive").is_none());
-    click(cx, "details-parent");
+    super::details_tests::open_more(cx);
+    let labels = super::details_tests::more_labels(&app, cx);
+    assert!(!labels.iter().any(|l| l == "Archive"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "Go to parent"));
+    super::details_tests::pick_more(&app, cx, "Go to parent");
     wait_for(cx, "the parent", |cx| {
         app.read_with(cx, |app, cx| {
             app.pane().map(|p| p.read(cx).key()) == Some(parent)
         })
     });
-    click(cx, "details-button");
-    wait_for(cx, "the parent details", |cx| {
-        cx.debug_bounds("details-archive").is_some()
+    wait_for(cx, "the parent menu", |cx| {
+        cx.debug_bounds("more-button").is_some()
     });
-    assert!(cx.debug_bounds("details-parent").is_none());
+    super::details_tests::open_more(cx);
+    let labels = super::details_tests::more_labels(&app, cx);
+    assert!(labels.iter().any(|l| l == "Archive"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l == "Go to parent"));
     rig.store.shutdown();
 }
 

@@ -35,6 +35,8 @@ pub const NARROW_WIDTH: f32 = 700.;
 pub const SIDEBAR_WIDTH: f32 = 256.;
 /// The height of the top bar.
 pub const TOP_BAR_HEIGHT: f32 = 52.;
+/// The size of a button in the top bar and in the tab bar of the panel.
+pub const TOP_BAR_BUTTON: f32 = 28.;
 
 /// The part of the window that the user can see, in window coordinates. On the web, a software
 /// keyboard shrinks the visual viewport but the canvas keeps its height (see `gpui_web`
@@ -97,6 +99,8 @@ pub struct PerryApp {
     focus: FocusHandle,
     /// The open context menu (right-click or long press), if any.
     pub(super) context_menu: Option<crate::widgets::ContextMenu>,
+    /// The open context menu is the More menu of the title bar (WI-083).
+    pub(super) more_menu_open: bool,
     modal: Option<ModalState>,
     notice: Option<Notice>,
     pub(super) signing_in: HashSet<ServerId>,
@@ -189,6 +193,7 @@ impl PerryApp {
             signing_in: HashSet::new(),
             fork_pending: false,
             context_menu: None,
+            more_menu_open: false,
             sidebar_open: true,
             details: Default::default(),
             _subscriptions: subscriptions,
@@ -228,6 +233,11 @@ impl PerryApp {
             return if self.back.is_some() { 2 } else { 1 };
         }
         if self.panel_sheet_visible() { 2 } else { 1 }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn panel_sheet_visible_for_test(&self) -> bool {
+        self.panel_sheet_visible()
     }
 
     /// The right panel shows as a full-screen sheet.
@@ -435,12 +445,14 @@ impl PerryApp {
     /// Open a context menu. It replaces an open one.
     pub fn open_context_menu(&mut self, menu: crate::widgets::ContextMenu, cx: &mut Context<Self>) {
         self.context_menu = Some(menu);
+        self.more_menu_open = false;
         cx.notify();
     }
 
     /// Close the context menu (`Escape`, a pick or a click outside). Returns `true` if one was
     /// open.
     pub fn close_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        self.more_menu_open = false;
         if self.context_menu.take().is_none() {
             return false;
         }
@@ -791,6 +803,9 @@ impl PerryApp {
         self.sidebar_open = false;
         if self.selected != Some(key) {
             self.details = Default::default();
+            if self.more_menu_open {
+                self.close_context_menu(cx);
+            }
         }
         // In a phone-width window the panel is a full-screen sheet. An open sheet would hide
         // the transcript of the new session. Close it, but keep the stored flag.
@@ -1086,7 +1101,7 @@ impl PerryApp {
                     div()
                         .id("nav-back")
                         .flex_none()
-                        .size(px(28.))
+                        .size(px(TOP_BAR_BUTTON))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1140,13 +1155,14 @@ impl PerryApp {
             .bg(t.bg)
             .child(left)
             .when(details, |d| d.child(self.render_details_button(cx)))
+            .when(details, |d| d.child(self.render_more_button(cx)))
             .when(toggle && !open, |d| {
                 d.child(
                     div()
                         .debug_selector(|| "panel-toggle".to_owned())
                         .id("panel-toggle")
                         .flex_none()
-                        .size(px(28.))
+                        .size(px(TOP_BAR_BUTTON))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1295,6 +1311,10 @@ impl Render for PerryApp {
                     .when(!in_settings, |d| {
                         d.children(
                             self.render_details(narrow, window, cx)
+                                .map(|el| gpui::deferred(el).with_priority(1)),
+                        )
+                        .children(
+                            self.render_details_confirm(narrow, cx)
                                 .map(|el| gpui::deferred(el).with_priority(1)),
                         )
                     }),

@@ -404,7 +404,8 @@ async fn the_details_popover_exports_and_has_no_copy_last_answer(cx: &mut TestAp
     });
     click(cx, "details-button");
     assert!(cx.debug_bounds("copy-last-answer").is_none());
-    click(cx, "details-export");
+    click(cx, "more-button");
+    super::details_tests::pick_more(&_app, cx, "Export as HTML");
     wait_for(cx, "the saved file", |_| !s.host.saved.borrow().is_empty());
     assert!(has_call(&s, "POST export") && has_call(&s, "GET export.html"));
     let (name, size) = s.host.saved.borrow()[0].clone();
