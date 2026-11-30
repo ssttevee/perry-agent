@@ -187,7 +187,12 @@ async fn job(
     let path = ctx.checkouts.path(req.workspace_id, req.session_id);
     let git = Git::new(&path);
     let mut fin = Finished::default();
-    if let Err(e) = apply(&git, bundle.as_ref(), &req.snapshot).await {
+    // A cancel stops the git commands too (they stop when their future is dropped).
+    let applied = tokio::select! {
+        r = apply(&git, bundle.as_ref(), &req.snapshot) => r,
+        () = cancelled(&mut cancel) => Err("cancelled".to_owned()),
+    };
+    if let Err(e) = applied {
         return Finished::failed(e);
     }
     fin.snapshot_applied = true;
@@ -229,7 +234,7 @@ async fn job(
         &path,
         command,
         Duration::from_secs(u64::from(timeout_s)),
-        cancel,
+        cancel.clone(),
         otx,
     )
     .await;
@@ -245,9 +250,14 @@ async fn job(
         Outcome::Exited(code) => {
             fin.code = code;
             if req.sync_back {
-                match git.sync_back(&req.snapshot).await {
-                    Ok(result) => fin.result = result,
-                    Err(e) => fin.error = Some(format!("sync_back_failed: {e}")),
+                let back = tokio::select! {
+                    r = git.sync_back(&req.snapshot) => Some(r),
+                    () = cancelled(&mut cancel) => None,
+                };
+                match back {
+                    Some(Ok(result)) => fin.result = result,
+                    Some(Err(e)) => fin.error = Some(format!("sync_back_failed: {e}")),
+                    None => fin.error = Some("cancelled".into()),
                 }
             }
         }

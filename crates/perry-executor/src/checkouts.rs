@@ -10,7 +10,7 @@ use std::task::{Context, Poll, Waker};
 use perry_protocol::{SessionId, WorkspaceId};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
-use crate::git::CONTROL_DIR;
+use crate::git::{CONTROL_DIR, ensure_control_dir};
 
 /// A place in the queue of a checkout.
 pub enum Turn {
@@ -99,18 +99,18 @@ impl Checkouts {
         if let Some(parent) = path.parent() {
             let _ = std::fs::remove_dir(parent);
         }
-        self.locks.lock().expect("lock map").remove(&(ws, session));
         Ok(())
     }
 }
 
 /// Set the use marker of a checkout to now.
 pub fn touch(checkout: &Path) {
-    let dir = checkout.join(CONTROL_DIR);
-    if std::fs::create_dir_all(&dir).is_err() {
+    let Ok(dir) = ensure_control_dir(checkout) else {
         return;
-    }
-    if let Ok(file) = std::fs::File::create(dir.join(USED_MARKER)) {
+    };
+    let marker = dir.join(USED_MARKER);
+    let _ = std::fs::remove_file(&marker);
+    if let Ok(file) = std::fs::File::create_new(&marker) {
         let _ = file.set_modified(std::time::SystemTime::now());
     }
 }

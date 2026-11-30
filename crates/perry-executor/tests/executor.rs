@@ -699,3 +699,21 @@ async fn exec_runs_one_at_a_time_in_a_checkout() {
     let second_first = order.iter().position(|(i, _)| *i == second).unwrap();
     assert!(first_last < second_first, "{order:?}");
 }
+
+#[tokio::test]
+async fn a_control_directory_link_in_a_snapshot_is_not_followed() {
+    let mut s = setup().await;
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("last.log"), "keep").unwrap();
+    s.home.write("a", "1");
+    std::os::unix::fs::symlink(outside.path(), s.home.path().join(".perry-exec")).unwrap();
+    let snap = s.home.snapshot(None);
+    let r = s.exec(Exec::new(&snap, "echo hi")).await;
+    assert_eq!(r.code, Some(0), "{r:?}");
+    assert_eq!(read(outside.path().join("last.log")), "keep");
+    assert!(
+        !outside.path().join("used").exists(),
+        "the use marker did not go through the link"
+    );
+    assert_eq!(read(s.checkout().join(".perry-exec/last.log")), "hi\n");
+}

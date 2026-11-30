@@ -2,14 +2,14 @@
 //! offsets, a timeout, a cancel, and the exec log `.perry-exec/last.log`.
 
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 
-use crate::git::CONTROL_DIR;
+use crate::git::ensure_control_dir;
 
 /// The file in the control directory with the output of the last exec.
 pub const LAST_LOG: &str = "last.log";
@@ -93,10 +93,6 @@ pub enum Outcome {
 /// A chunk of output: the byte offset of its first byte in the combined stream, and the bytes.
 pub type OutputChunk = (u64, Vec<u8>);
 
-fn control_dir(checkout: &Path) -> PathBuf {
-    checkout.join(CONTROL_DIR)
-}
-
 /// Wait until the cancel flag is `true` (or the sender is gone).
 pub async fn cancelled(rx: &mut watch::Receiver<bool>) {
     loop {
@@ -139,9 +135,11 @@ pub async fn run_command(
     mut cancel: watch::Receiver<bool>,
     output: mpsc::Sender<OutputChunk>,
 ) -> Outcome {
-    let control = control_dir(checkout);
-    let _ = std::fs::create_dir_all(&control);
-    let log = std::fs::File::create(control.join(LAST_LOG)).ok();
+    let log = ensure_control_dir(checkout).ok().and_then(|control| {
+        let path = control.join(LAST_LOG);
+        let _ = std::fs::remove_file(&path);
+        std::fs::File::create_new(path).ok()
+    });
 
     let (reader, writer) = match std::io::pipe() {
         Ok(pair) => pair,

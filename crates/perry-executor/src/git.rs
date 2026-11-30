@@ -20,6 +20,26 @@ const NULL_DEVICE: &str = "/dev/null";
 /// The name of the control directory in a checkout (the exec log, a marker file).
 pub const CONTROL_DIR: &str = ".perry-exec";
 
+/// Make sure the control directory of a checkout is a real directory in the checkout. A snapshot
+/// can hold a symbolic link or a file with that name. This removes it and makes the directory,
+/// so that the executor never writes through a link.
+pub fn ensure_control_dir(checkout: &Path) -> std::io::Result<PathBuf> {
+    let dir = checkout.join(CONTROL_DIR);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => return Ok(dir),
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                // A symbolic link to a directory needs `remove_dir` on Windows.
+                std::fs::remove_file(&dir).or_else(|_| std::fs::remove_dir(&dir))?;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::create_dir(&dir)?;
+    Ok(dir)
+}
+
 /// The ref of the snapshot that was checked out last.
 const REF_CURRENT: &str = "refs/perry/snapshot";
 /// The ref of the snapshot before it. It is the base of the next incremental bundle, so it
