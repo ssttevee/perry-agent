@@ -121,6 +121,11 @@ pub struct DraftPane {
     popover_focus: FocusHandle,
     /// The open selector dialog. It does not take the focus of the search input on open.
     dialog: Option<Dialog>,
+    /// The row that Up and Down chose in the project dialog.
+    project_selected: Option<usize>,
+    /// The scroll of the two lists. A chosen row scrolls into view.
+    project_scroll: gpui::ScrollHandle,
+    branch_scroll: gpui::ScrollHandle,
     /// The focus of the dialog. It takes the keys (Escape, Up, Down, Enter) while no input has
     /// the focus.
     dialog_focus: FocusHandle,
@@ -190,7 +195,10 @@ impl DraftPane {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&project_filter, |_, _, _: &Changed, cx| cx.notify()),
+            cx.subscribe(&project_filter, |this, _, _: &Changed, cx| {
+                this.project_selected = None;
+                cx.notify()
+            }),
             cx.subscribe_in(
                 &project_filter,
                 window,
@@ -241,6 +249,9 @@ impl DraftPane {
             panel: None,
             popover_focus,
             dialog: None,
+            project_selected: None,
+            project_scroll: gpui::ScrollHandle::new(),
+            branch_scroll: gpui::ScrollHandle::new(),
             dialog_focus,
             project_filter,
             branch_search,
@@ -720,6 +731,7 @@ impl DraftPane {
         self.panel = None;
         self.dialog = Some(dialog);
         self.branches.selected = None;
+        self.project_selected = None;
         match dialog {
             Dialog::Projects => self
                 .project_filter
@@ -792,11 +804,32 @@ impl DraftPane {
         match key {
             NavKey::Escape => self.close_panel_focus(window, cx),
             NavKey::Up | NavKey::Down => {
-                if self.dialog == Some(Dialog::Branches) {
+                if self.dialog == Some(Dialog::Projects) {
+                    let delta = if key == NavKey::Up { -1 } else { 1 };
+                    let len = self.project_rows(cx).len();
+                    self.project_selected = pick_list::step(self.project_selected, delta, len);
+                    if let Some(i) = self.project_selected {
+                        self.project_scroll.scroll_to_item(i);
+                    }
+                    cx.notify();
+                } else if self.dialog == Some(Dialog::Branches) {
                     let delta = if key == NavKey::Up { -1 } else { 1 };
                     let len = self.branch_rows(cx);
                     self.branches.selected = pick_list::step(self.branches.selected, delta, len);
+                    if let Some(i) = self.branches.selected {
+                        self.branch_scroll.scroll_to_item(i);
+                    }
                     cx.notify();
+                }
+            }
+            NavKey::Enter if self.dialog == Some(Dialog::Projects) => {
+                let rows = self.project_rows(cx);
+                let row = pick_list::clamp(self.project_selected, rows.len())
+                    .and_then(|i| rows.get(i))
+                    .map(|(target, _)| *target);
+                // With no row chosen, the dialog stays open.
+                if let Some(target) = row {
+                    self.pick_project(target, window, cx);
                 }
             }
             NavKey::Enter if self.dialog == Some(Dialog::Branches) => {
@@ -836,7 +869,7 @@ impl DraftPane {
 
     /// The dialog in the middle of the view, over a dimmed layer. A click on the layer closes
     /// it. The layer blocks the mouse for the view below it.
-    fn render_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.dialog?;
         let t = theme(cx).clone();
         let (title, selector, body) = match dialog {
@@ -934,6 +967,7 @@ impl DraftPane {
         let typed = self.branch_search.read(cx).text().trim().to_owned();
         let mut list = div()
             .id("branch-list")
+            .track_scroll(&self.branch_scroll)
             // A fixed minimum: the dialog does not jump when the answer comes.
             .min_h(px(160.))
             .max_h(px(260.))
@@ -955,16 +989,6 @@ impl DraftPane {
             );
         }
         let answered = self.branches.answered.is_some();
-        if answered && !typed.is_empty() && !self.branches.items.iter().any(|b| b.name == typed) {
-            list = list.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_size(px(12.))
-                    .text_color(t.muted)
-                    .child("Press Enter to use the text as the base."),
-            );
-        }
         for (i, item) in self.branches.items.iter().enumerate() {
             let name = item.name.clone();
             list = list.child(
@@ -981,6 +1005,17 @@ impl DraftPane {
                 ),
             );
         }
+        // The note comes last: the index of a row is its child index (the scroll uses it).
+        if answered && !typed.is_empty() && !self.branches.items.iter().any(|b| b.name == typed) {
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child("Press Enter to use the text as the base."),
+            );
+        }
         Some(
             div()
                 .flex()
@@ -992,47 +1027,74 @@ impl DraftPane {
         )
     }
 
+    /// The rows of the project dialog that the filter keeps: "No project (chat)" first (it
+    /// needs a workspace), then the projects. `None` is the chat row.
+    fn project_rows(&self, cx: &gpui::App) -> Vec<(Option<(ServerId, ProjectId)>, String)> {
+        let query = self.project_filter.read(cx).text().trim().to_lowercase();
+        let mut rows = Vec::new();
+        if self.chat_workspace(cx).is_some()
+            && (query.is_empty() || CHAT_LABEL.to_lowercase().contains(&query))
+        {
+            rows.push((None, CHAT_LABEL.to_owned()));
+        }
+        rows.extend(
+            self.choices(cx)
+                .into_iter()
+                .filter(|c| query.is_empty() || c.label.to_lowercase().contains(&query))
+                .map(|c| (Some((c.server, c.project.id)), c.label)),
+        );
+        rows
+    }
+
+    /// Pick a row of the project dialog.
+    fn pick_project(
+        &mut self,
+        row: Option<(ServerId, ProjectId)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match row {
+            Some(target) => self.set_project(target, cx),
+            None => self.set_chat(cx),
+        }
+        self.close_panel_focus(window, cx);
+    }
+
     /// The content of the project dialog.
     fn render_projects(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
-        let query = self.project_filter.read(cx).text().trim().to_lowercase();
+        let rows = self.project_rows(cx);
         let mut list = div()
             .id("draft-projects")
-            .max_h(px(200.))
+            .track_scroll(&self.project_scroll)
+            .max_h(px(260.))
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_1();
-        // "No project (chat)" is first. It needs a workspace.
-        if self.chat_workspace(cx).is_some()
-            && (query.is_empty() || CHAT_LABEL.to_lowercase().contains(&query))
-        {
-            list = list.child(
-                chip("draft-project-chat", CHAT_LABEL, self.chat, cx)
-                    .debug_selector(|| "draft-project-chat".to_owned())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.set_chat(cx);
-                        this.close_panel_focus(window, cx);
-                    })),
-            );
-        }
-        let choices: Vec<_> = self
-            .choices(cx)
-            .into_iter()
-            .filter(|c| query.is_empty() || c.label.to_lowercase().contains(&query))
-            .collect();
-        if choices.is_empty() && query.is_empty() {
+        if rows.is_empty() && self.project_filter.read(cx).text().trim().is_empty() {
             list = list.child(div().text_color(t.muted).child("No projects yet."));
         }
-        for (i, c) in choices.iter().enumerate() {
-            let on = !self.chat && self.selected == Some((c.server, c.project.id));
-            let target = (c.server, c.project.id);
+        let mut project_index = 0u32;
+        for (i, (target, label)) in rows.into_iter().enumerate() {
+            let selected = self.project_selected == Some(i);
+            let on = match target {
+                None => self.chat,
+                Some(p) => !self.chat && self.selected == Some(p),
+            };
+            let (id, selector): (gpui::ElementId, String) = match target {
+                None => ("draft-project-chat".into(), "draft-project-chat".to_owned()),
+                Some(_) => {
+                    let n = project_index;
+                    project_index += 1;
+                    (("draft-project", n).into(), format!("draft-project-{n}"))
+                }
+            };
             list = list.child(
-                chip(("draft-project", i), c.label.clone(), on, cx)
-                    .debug_selector(move || format!("draft-project-{i}"))
+                chip(id, label, on || selected, cx)
+                    .debug_selector(move || selector.clone())
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_project(target, cx);
-                        this.close_panel_focus(window, cx);
+                        this.pick_project(target, window, cx)
                     })),
             );
         }
@@ -1331,7 +1393,6 @@ impl Render for DraftPane {
                     ),
             ),
         )
-        .children(self.render_dialog(cx))
     }
 }
 
@@ -1391,6 +1452,15 @@ impl DraftPane {
             None => return false,
         };
         handle.is_focused(window)
+    }
+    pub(crate) fn test_set_project_filter(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.project_filter
+            .update(cx, |f, cx| f.set_text(text, window, cx));
     }
     pub(crate) fn test_dialog_focused(&self, window: &Window) -> bool {
         self.dialog_focus.is_focused(window)
