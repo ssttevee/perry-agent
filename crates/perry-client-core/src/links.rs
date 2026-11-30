@@ -99,13 +99,27 @@ impl ClientStore {
         behavior: perry_protocol::PromptBehavior,
         images: Vec<perry_protocol::rest::ImageInput>,
     ) -> crate::Result<()> {
+        self.send_prompt_with_pending_extras(key, text, behavior, images, Vec::new())
+            .await
+    }
+
+    /// [`ClientStore::send_prompt_with_pending_links`] with uploaded files (`attachments` are
+    /// the ids that `upload_attachment` gave). The files go with any behavior.
+    pub async fn send_prompt_with_pending_extras(
+        &self,
+        key: SessionKey,
+        text: &str,
+        behavior: perry_protocol::PromptBehavior,
+        images: Vec<perry_protocol::rest::ImageInput>,
+        attachments: Vec<String>,
+    ) -> crate::Result<()> {
         // The server refuses links on a steer or a follow-up. Send those without links.
         let links = if behavior == perry_protocol::PromptBehavior::Prompt {
             self.pending_links(key)
         } else {
             Vec::new()
         };
-        self.send_prompt_with_links(key, text, behavior, images, links.clone())
+        self.send_prompt_with_extras(key, text, behavior, images, links.clone(), attachments)
             .await?;
         self.clear_sent_links(key, &links);
         Ok(())

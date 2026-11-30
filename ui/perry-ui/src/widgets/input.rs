@@ -121,6 +121,11 @@ pub struct Changed;
 /// the owner decides. The text of the same item goes into the input.
 pub struct PastedImages(pub Vec<std::sync::Arc<gpui::Image>>);
 
+/// The user pasted or dropped files (a clipboard item with file paths). On the desktop these are
+/// real paths. On the web they are file names, and the host has the bytes
+/// (`Host::take_dropped_files`).
+pub struct PastedFiles(pub Vec<std::path::PathBuf>);
+
 /// A key that the owner of the input asked for with [`TextInput::set_capture`], or Alt+Enter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavKey {
@@ -234,6 +239,7 @@ impl Layout {
 impl EventEmitter<Submitted> for TextInput {}
 impl EventEmitter<Changed> for TextInput {}
 impl EventEmitter<PastedImages> for TextInput {}
+impl EventEmitter<PastedFiles> for TextInput {}
 impl EventEmitter<Nav> for TextInput {}
 
 impl TextInput {
@@ -573,11 +579,23 @@ impl TextInput {
                 _ => None,
             })
             .collect();
+        let paths: Vec<std::path::PathBuf> = item
+            .entries()
+            .iter()
+            .filter_map(|e| match e {
+                gpui::ClipboardEntry::ExternalPaths(p) => Some(p.paths().to_vec()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
         if let Some(text) = item.text() {
             self.replace_text_in_range(None, &text, window, cx);
         }
         if !images.is_empty() {
             cx.emit(PastedImages(images));
+        }
+        if !paths.is_empty() {
+            cx.emit(PastedFiles(paths));
         }
     }
 

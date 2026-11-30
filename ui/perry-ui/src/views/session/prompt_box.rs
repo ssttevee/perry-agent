@@ -4,14 +4,65 @@
 use super::SessionPane;
 use super::transcript::column;
 use crate::model::prompt;
+use crate::model::snapshot::session_title;
 use crate::theme::theme;
-use crate::widgets::{TextInput, icon};
+use crate::views::store_model::StoreModel;
+use crate::views::thread_picker::{ThreadPicker, ThreadPickerEvent};
+use crate::widgets::input::focus_input;
+use crate::widgets::{TextInput, icon, popover, tip};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, IntoElement, SharedString,
-    Stateful, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, IntoElement,
+    SharedString, Stateful, Subscription, Window, div, prelude::*, px,
 };
-use perry_client_core::QueuedPrompts;
 use perry_client_core::pi_parity::WidgetPlacement;
+use perry_client_core::{QueuedPrompts, SessionKey};
+use perry_protocol::SessionId;
+
+/// The width of the selector popovers.
+const POPOVER_WIDTH: f32 = 380.;
+
+/// The popovers of the prompt box of a session pane (WI-075). The model popover has its own
+/// flag in the pane (`model_panel`).
+pub(super) struct Popovers {
+    /// The thread links popover is open.
+    pub links_open: bool,
+    pub links: Entity<ThreadPicker>,
+    /// The popover and its fields share this handle. A loss of the focus closes the popover.
+    pub focus: FocusHandle,
+}
+
+impl Popovers {
+    pub fn new(
+        model: &Entity<StoreModel>,
+        window: &mut Window,
+        cx: &mut Context<SessionPane>,
+    ) -> (Self, Vec<Subscription>) {
+        let links = cx.new(|cx| ThreadPicker::new(model.clone(), cx));
+        let focus = cx.focus_handle();
+        let subs = vec![
+            cx.subscribe_in(&links, window, |this, _, event, window, cx| match event {
+                ThreadPickerEvent::Picked(id) => {
+                    this.add_link(*id, cx);
+                    this.close_prompt_popovers(true, window, cx);
+                }
+                ThreadPickerEvent::Closed => {
+                    this.close_prompt_popovers(true, window, cx);
+                }
+            }),
+            cx.on_focus_out(&focus, window, |this, _, window, cx| {
+                this.close_prompt_popovers(false, window, cx);
+            }),
+        ];
+        (
+            Self {
+                links_open: false,
+                links,
+                focus,
+            },
+            subs,
+        )
+    }
+}
 
 /// The size of the round buttons.
 const ROUND: f32 = 32.;
@@ -201,13 +252,266 @@ pub fn queued_cards(
     Some(col.into_any_element())
 }
 
+/// The title of a thread for a chip. A thread that the client does not know has "Thread" and
+/// the end of its id.
+pub(crate) fn thread_title(
+    snap: &crate::model::snapshot::Snapshot,
+    server: perry_client_core::ServerId,
+    id: SessionId,
+) -> String {
+    snap.any_session(SessionKey::new(server, id))
+        .map(session_title)
+        .unwrap_or_else(|| {
+            let text = id.to_string();
+            format!("Thread {}", &text[text.len().saturating_sub(6)..])
+        })
+}
+
+/// The "Link thread" button of a prompt card. `active` shows that the popover is open.
+pub(crate) fn link_button<T: 'static>(
+    active: bool,
+    cx: &mut Context<T>,
+    on_click: fn(&mut T, &mut Window, &mut Context<T>),
+) -> AnyElement {
+    let t = theme(cx).clone();
+    div()
+        .id("link-thread")
+        .debug_selector(|| "link-thread".to_owned())
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(28.))
+        .rounded_lg()
+        .cursor_pointer()
+        .hover(|d| d.bg(t.hover))
+        .when(active, |d| d.bg(t.active))
+        .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
+        .child(icon("link", t.muted).size(px(16.)))
+        .tooltip(tip("Link a thread"))
+        .into_any_element()
+}
+
+/// The chips of linked threads. Each has an "x" that calls `remove`.
+pub(crate) fn link_chips<T: 'static>(
+    items: Vec<(SessionId, String)>,
+    cx: &mut Context<T>,
+    remove: fn(&mut T, SessionId, &mut Context<T>),
+) -> Option<AnyElement> {
+    if items.is_empty() {
+        return None;
+    }
+    let t = theme(cx).clone();
+    let chips: Vec<AnyElement> = items
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, title))| {
+            let selector = format!("link-chip-{id}");
+            let remove_selector = format!("link-remove-{id}");
+            div()
+                .id(("link-chip", i))
+                .debug_selector(move || selector)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .h(px(28.))
+                .pl_2()
+                .pr_1()
+                .max_w(px(260.))
+                .rounded_lg()
+                .border_1()
+                .border_color(t.border)
+                .bg(t.card)
+                .text_size(px(12.))
+                .child(icon("link", t.muted).size(px(14.)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(t.text)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .id(("link-remove", i))
+                        .debug_selector(move || remove_selector)
+                        .flex_none()
+                        .p_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(t.hover))
+                        .child(icon("x", t.muted).size(px(12.)))
+                        .tooltip(tip("Remove the link"))
+                        .on_click(cx.listener(move |this, _, _, cx| remove(this, id, cx))),
+                )
+                .into_any_element()
+        })
+        .collect();
+    Some(
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_2()
+            .pb_2()
+            .children(chips)
+            .into_any_element(),
+    )
+}
+
+/// The note that a viewer sees in place of the prompt box.
+pub const VIEWER_NOTE: &str =
+    "You have read-only access to this workspace. You cannot send prompts.";
+
 impl SessionPane {
+    /// `true` when a popover of the prompt box is open.
+    pub(super) fn prompt_popover_open(&self) -> bool {
+        self.model_panel || self.popovers.links_open
+    }
+
+    /// Close the model and link popovers. `refocus` gives the focus back to the prompt field
+    /// (a pick or Escape). A close because of a loss of the focus must not take it back.
+    pub(super) fn close_prompt_popovers(
+        &mut self,
+        refocus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let was_open = self.prompt_popover_open();
+        if !was_open {
+            return false;
+        }
+        self.model_panel = false;
+        self.popovers.links_open = false;
+        if refocus {
+            focus_input(&self.input, window, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Show or hide the model popover.
+    fn toggle_model_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.model_panel;
+        self.close_prompt_popovers(false, window, cx);
+        if open {
+            self.model_panel = true;
+            self.picker.update(cx, |p, cx| {
+                p.ensure_loaded(cx);
+                p.focus_filter(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Show or hide the thread link popover.
+    fn toggle_links_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.popovers.links_open;
+        self.close_prompt_popovers(false, window, cx);
+        if open {
+            let workspace = self
+                .model
+                .read(cx)
+                .snapshot
+                .any_session(self.key)
+                .map(|s| s.workspace_id)
+                .map(|w| (self.key.server, w));
+            let skip = self.link_ids(cx);
+            let exclude = Some(self.key.id);
+            self.popovers.links.update(cx, |p, cx| {
+                p.set_scope(workspace, exclude, skip, cx);
+                p.open(window, cx);
+            });
+            self.popovers.links_open = true;
+        }
+        cx.notify();
+    }
+
+    /// The threads that the next prompt links (the pending links of the store).
+    pub(super) fn link_ids(&self, cx: &App) -> Vec<SessionId> {
+        self.model.read(cx).store.pending_links(self.key)
+    }
+
+    fn add_link(&mut self, target: SessionId, cx: &mut Context<Self>) {
+        self.model.read(cx).store.add_pending_link(self.key, target);
+        cx.notify();
+    }
+
+    /// The "Link thread" button of the footer.
+    fn link_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        link_button(
+            self.popovers.links_open,
+            cx,
+            |this: &mut Self, window, cx| this.toggle_links_popover(window, cx),
+        )
+    }
+
+    /// The chips of the linked threads, above the card. Each has an "x".
+    pub(super) fn links_slot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let snap = &self.model.read(cx).snapshot;
+        let items: Vec<(SessionId, String)> = self
+            .link_ids(cx)
+            .into_iter()
+            .map(|id| (id, thread_title(snap, self.key.server, id)))
+            .collect();
+        link_chips(items, cx, |this: &mut Self, id, cx| {
+            this.model.read(cx).store.remove_pending_link(this.key, id);
+            cx.notify();
+        })
+    }
+
+    /// `true` when the user is a viewer in the workspace of the session. When the client does
+    /// not know the role yet, the prompt box stays and the server answers 403 if needed.
+    pub(super) fn is_viewer(&self, cx: &App) -> bool {
+        self.model
+            .read(cx)
+            .snapshot
+            .locate(self.key)
+            .is_some_and(|(ws, _)| ws.my_role == Some(perry_protocol::Role::Viewer))
+    }
+
+    /// The read-only note of a viewer.
+    fn render_viewer_note(&self, cx: &App) -> AnyElement {
+        let t = theme(cx);
+        div()
+            .debug_selector(|| "viewer-note".to_owned())
+            .flex_none()
+            .w_full()
+            .px_4()
+            .pb_3()
+            .child(
+                column()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.card)
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(VIEWER_NOTE),
+            )
+            .into_any_element()
+    }
+
     /// The box under the transcript. `running` is `true` while the agent works.
-    pub(super) fn render_prompt_box(&self, running: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_prompt_box(
+        &self,
+        running: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.is_viewer(cx) {
+            return self.render_viewer_note(cx);
+        }
+        let t = theme(cx).clone();
+        let _ = window;
         let behavior = prompt::normalize(self.behavior, running);
         let empty =
             !(prompt::can_send(self.input.read(cx).text()) || !self.attach.items.is_empty());
-        let mut controls: Vec<AnyElement> = vec![self.attach_button(cx)];
+        let mut controls: Vec<AnyElement> = vec![self.attach_button(cx), self.link_button(cx)];
         // The model picker: a chip that opens the panel above the card.
         let session = self.model.read(cx).snapshot.any_session(self.key).cloned();
         let target = session.as_ref().map(|s| (self.key.server, s.workspace_id));
@@ -220,16 +524,7 @@ impl SessionPane {
         controls.push(
             menu_chip("model-picker", label, cx)
                 .debug_selector(|| "model-picker".to_owned())
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.model_panel = !this.model_panel;
-                    if this.model_panel {
-                        this.picker.update(cx, |p, cx| {
-                            p.ensure_loaded(cx);
-                            p.focus_filter(window, cx);
-                        });
-                    }
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_model_popover(window, cx)))
                 .into_any_element(),
         );
         if running {
@@ -292,10 +587,35 @@ impl SessionPane {
                     .children(self.render_widgets(WidgetPlacement::AboveEditor, cx))
                     .children(self.render_status_chips(cx))
                     .children(self.render_command_menu(cx))
-                    .when(self.model_panel, |d| d.child(self.picker.clone()))
-                    // The chips of the attached images, above the card.
+                    // The chips of the linked threads and of the attached files, above the card.
+                    .children(self.links_slot(cx))
                     .children(self.attachment_slot(cx))
-                    .child(prompt_card(&self.input, controls, action, cx))
+                    .child(
+                        // The popovers float over the top edge of the card. They do not
+                        // change the height of the box.
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(prompt_card(&self.input, controls, action, cx))
+                            .when(self.model_panel, |d| {
+                                d.child(popover::above(
+                                    "model-popover",
+                                    &self.popovers.focus,
+                                    POPOVER_WIDTH,
+                                    self.picker.clone(),
+                                    &t,
+                                ))
+                            })
+                            .when(self.popovers.links_open, |d| {
+                                d.child(popover::above(
+                                    "links-popover",
+                                    &self.popovers.focus,
+                                    POPOVER_WIDTH,
+                                    self.popovers.links.clone(),
+                                    &t,
+                                ))
+                            }),
+                    )
                     .children(self.render_widgets(WidgetPlacement::BelowEditor, cx)),
             )
             .into_any_element()

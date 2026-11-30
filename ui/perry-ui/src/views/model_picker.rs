@@ -10,7 +10,7 @@ use crate::model::models::{self, Effective, Pick};
 use crate::theme::theme;
 use crate::views::session::chip;
 use crate::widgets::TextInput;
-use crate::widgets::input::{Changed, focus_input};
+use crate::widgets::input::{Changed, Nav, NavKey, focus_input};
 use gpui::{
     Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window, div, prelude::*, px,
 };
@@ -34,6 +34,8 @@ enum Load {
 pub enum ModelPickerEvent {
     /// The user picked a model or a thinking level. Read [`ModelPicker::choice`].
     Changed,
+    /// The user pressed Escape in the filter field. The owner closes the panel.
+    Closed,
 }
 
 impl EventEmitter<ModelPickerEvent> for ModelPicker {}
@@ -73,7 +75,16 @@ impl ModelPicker {
         cx: &mut Context<Self>,
     ) -> Self {
         let filter = cx.new(|cx| TextInput::single_line("Filter models", cx).clearable());
-        let subs = vec![cx.subscribe(&filter, |_, _, _: &Changed, cx| cx.notify())];
+        // The filter takes Escape as a key of its own, so that the owner can close the panel.
+        filter.update(cx, |f, cx| f.set_capture(true, cx));
+        let subs = vec![
+            cx.subscribe(&filter, |_, _, _: &Changed, cx| cx.notify()),
+            cx.subscribe(&filter, |_, _, event: &Nav, cx| {
+                if event.0 == NavKey::Escape {
+                    cx.emit(ModelPickerEvent::Closed);
+                }
+            }),
+        ];
         let mut this = Self {
             store,
             target: None,
@@ -261,15 +272,12 @@ impl ModelPicker {
 impl Render for ModelPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
+        // The owner puts the picker in a popover (`widgets::popover`). The popover has the
+        // frame and the background.
         let frame = div()
             .debug_selector(|| "model-picker-panel".to_owned())
             .w_full()
-            .mb_2()
             .p_2()
-            .rounded_lg()
-            .border_1()
-            .border_color(t.border)
-            .bg(t.card)
             .flex()
             .flex_col()
             .gap_1();

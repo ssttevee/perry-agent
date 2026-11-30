@@ -87,6 +87,10 @@ pub struct DraftFields<'a> {
     pub prompt: &'a str,
     /// The idempotency key of the draft. The draft makes it once and reuses it for each retry.
     pub client_request_id: &'a str,
+    /// The threads that the first prompt links (WI-072).
+    pub links: &'a [perry_protocol::SessionId],
+    /// The ids of the uploaded files of the first prompt (WI-071).
+    pub attachments: &'a [String],
 }
 
 /// Build the request. A base branch only applies to a worktree.
@@ -101,10 +105,10 @@ pub fn build_session_request(fields: &DraftFields) -> CreateSessionRequest {
         title: None,
         model: some(fields.model),
         prompt: some(fields.prompt),
-        links: Vec::new(),
+        links: fields.links.to_vec(),
         thinking: fields.thinking.map(str::to_owned),
         client_request_id: Some(fields.client_request_id.to_owned()),
-        attachments: Vec::new(),
+        attachments: fields.attachments.to_vec(),
     }
 }
 
@@ -114,10 +118,10 @@ pub fn build_chat_request(fields: &DraftFields) -> CreateChatRequest {
         title: None,
         model: some(fields.model),
         prompt: some(fields.prompt),
-        links: Vec::new(),
+        links: fields.links.to_vec(),
         thinking: fields.thinking.map(str::to_owned),
         client_request_id: Some(fields.client_request_id.to_owned()),
-        attachments: Vec::new(),
+        attachments: fields.attachments.to_vec(),
     }
 }
 
@@ -175,6 +179,8 @@ mod tests {
             thinking: Some("high"),
             prompt: "do it\n",
             client_request_id: "r1",
+            links: &[],
+            attachments: &[],
         };
         let r = build_session_request(&f);
         assert_eq!(r.base_branch.as_deref(), Some("dev"));
@@ -189,5 +195,28 @@ mod tests {
         assert!(r.base_branch.is_none());
         assert_eq!(r.model.as_deref(), Some("m"));
         assert!(r.thinking.is_none());
+    }
+
+    #[test]
+    fn links_and_files_go_into_both_requests() {
+        let link: perry_protocol::SessionId = id(5).parse().unwrap();
+        let files = vec!["att-1".to_owned()];
+        let f = DraftFields {
+            mode: SessionMode::Checkout,
+            base_branch: "",
+            model: "",
+            thinking: None,
+            prompt: "go",
+            client_request_id: "r1",
+            links: &[link],
+            attachments: &files,
+        };
+        let r = build_session_request(&f);
+        assert_eq!(
+            (r.links.clone(), r.attachments.clone()),
+            (vec![link], files.clone())
+        );
+        let c = build_chat_request(&f);
+        assert_eq!((c.links, c.attachments), (vec![link], files));
     }
 }

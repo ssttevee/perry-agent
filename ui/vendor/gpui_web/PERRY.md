@@ -20,13 +20,15 @@ Keep the changes small, so that they can go upstream.
 3. `src/window.rs`: the early return check also compares the CSS size
    (`WebWindowInner::last_css_size`), so that a change of CSS size with the same backing size
    still gives a resize.
-4. `src/events.rs`, `register_drop`: a drop of image files (`dataTransfer.files`) reads the blobs and
-   gives them to the focused input handler as `InputHandler::paste` with `ClipboardEntry::Image`
-   entries. This is the same path as a pasted image (`register_paste`). Other files and a drop with
-   no focused input do nothing. The old code only called `prevent_default`.
+4. `src/events.rs`, `register_drop`: a drop of files (any type, `dataTransfer.files`) reads the blobs
+   and gives the focused input handler a `InputHandler::paste` with one `ClipboardEntry::ExternalPaths`
+   entry. The paths are the file names only (the web has no paths). The names and the bytes go
+   into a queue that the app reads with `take_dropped_files()`. A file over `MAX_DROPPED_BYTES`
+   (32 MiB) is not read: its queue entry has an error text. A drop with no focused input does
+   nothing apart from the queue.
    - `Cargo.toml`: the `web-sys` feature `FileList` is new.
-   - Reason: Perry adds images to the prompt by drop (WI-062). GPUI has no web type for a dropped
-     `File`, and `ExternalPaths` needs file system paths.
+   - Reason: Perry attaches files by drop (WI-062, WI-075), with the real file name. GPUI has no
+     web type for a dropped `File`, and `ExternalPaths` needs file system paths.
 5. `src/events.rs`, software keyboard delete and refocus (WI-069). Two changes, both new
    helper functions, with small edits at the call sites:
    - Backspace and Delete. When the hidden mirror has no text, the browser has nothing to delete and

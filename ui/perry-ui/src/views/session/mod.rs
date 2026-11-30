@@ -10,7 +10,8 @@ use crate::views::model_picker::{ModelPicker, ModelPickerEvent};
 use crate::views::store_model::{ModelEvent, SessionHold, StoreModel};
 use crate::widgets::input::focus_input;
 use crate::widgets::{
-    Changed, Kind, Nav, PastedImages, SelectionModel, Submitted, TextInput, button, icon,
+    Changed, Kind, Nav, PastedFiles, PastedImages, SelectionModel, Submitted, TextInput, button,
+    icon,
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FollowMode,
@@ -21,7 +22,7 @@ use perry_client_core::{SessionKey, SessionView};
 use perry_protocol::{PromptBehavior, SessionStatus};
 use std::collections::HashSet;
 
-mod attachments;
+pub(crate) mod attachments;
 pub(crate) mod details;
 mod find;
 mod fork;
@@ -33,6 +34,7 @@ mod transcript;
 
 pub use find::OpenFind;
 pub use prompt_box::{chip, menu_chip, prompt_card, send_button, stop_button};
+pub(crate) use prompt_box::{link_button, link_chips, thread_title};
 #[cfg(test)]
 pub(crate) use transcript::USER_ACTIONS_GAP;
 pub use transcript::column;
@@ -95,6 +97,8 @@ pub struct SessionPane {
     picker: Entity<ModelPicker>,
     /// The picker panel is open above the prompt box.
     model_panel: bool,
+    /// The thread link popover and the focus handle of the popovers (WI-075).
+    popovers: prompt_box::Popovers,
     /// A model call runs. A choice that comes during it waits (the last choice wins).
     model_busy: bool,
     model_again: bool,
@@ -204,10 +208,23 @@ impl SessionPane {
         let store = model.read(cx).store.clone();
         let picker = cx.new(|cx| ModelPicker::new(store, target, false, cx));
         let mut subs = vec![
-            cx.subscribe(&picker, |this, _, _: &ModelPickerEvent, cx| {
-                this.apply_model(cx)
+            cx.subscribe_in(
+                &picker,
+                window,
+                |this, _, event: &ModelPickerEvent, window, cx| match event {
+                    ModelPickerEvent::Changed => this.apply_model(cx),
+                    ModelPickerEvent::Closed => {
+                        this.close_prompt_popovers(true, window, cx);
+                    }
+                },
+            ),
+            cx.observe(&picker, |this, _, cx| {
+                // The list of models can come now: an image may have to go as a file.
+                if !this.read_only {
+                    this.reclassify_images(cx);
+                }
+                cx.notify();
             }),
-            cx.observe(&picker, |_, _, cx| cx.notify()),
             cx.subscribe_in(&input, window, |this, _, event: &Submitted, window, cx| {
                 this.send(event.0.clone(), window, cx);
             }),
@@ -222,23 +239,39 @@ impl SessionPane {
                     this.on_pasted_images(&event.0, cx);
                 }
             }),
+            cx.subscribe(&input, |this, _, event: &PastedFiles, cx| {
+                if !this.read_only {
+                    this.on_pasted_files(event.0.clone(), cx);
+                }
+            }),
             cx.subscribe_in(
                 &model,
                 window,
                 move |this, _, event: &ModelEvent, window, cx| match event {
                     ModelEvent::Session(k) if *k == this.key => {
                         this.refresh(cx);
+                        if !this.read_only {
+                            this.reclassify_images(cx);
+                        }
                         this.apply_editor_request(window, cx);
                     }
                     ModelEvent::UiRequests(k) if *k == this.key && !this.read_only => {
                         this.sync_dialog(window, cx)
                     }
-                    ModelEvent::Lists => cx.notify(),
+                    ModelEvent::Lists => {
+                        // The model of the session can have changed.
+                        if !this.read_only {
+                            this.reclassify_images(cx);
+                        }
+                        cx.notify()
+                    }
                     _ => {}
                 },
             ),
         ];
         subs.push(cx.observe(&selection, |_, _, cx| cx.notify()));
+        let (popovers, popover_subs) = prompt_box::Popovers::new(&model, window, cx);
+        subs.extend(popover_subs);
         let find = find::FindState::new(cx);
         subs.extend(find::subscribe(&find.input, window, cx));
         let mut pane = Self {
@@ -251,6 +284,7 @@ impl SessionPane {
             input,
             picker,
             model_panel: false,
+            popovers,
             model_busy: false,
             model_again: false,
             focus: cx.focus_handle(),
@@ -312,6 +346,8 @@ impl SessionPane {
         pane.refresh(cx);
         if !read_only {
             pane.load_block_images(cx);
+            // The list of models tells if the model can see images (a note on the chips).
+            pane.picker.update(cx, |p, cx| p.ensure_loaded(cx));
             pane.sync_dialog(window, cx);
             focus_input(&pane.input, window, cx);
         }
@@ -357,6 +393,20 @@ impl SessionPane {
     pub(crate) fn test_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.prompt_text(cx);
         self.send(text, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_popover_focus(&self, window: &Window, cx: &App) -> bool {
+        self.popovers.focus.contains_focused(window, cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_link_picker(
+        &self,
+        cx: &App,
+    ) -> Entity<crate::views::thread_picker::ThreadPicker> {
+        let _ = cx;
+        self.popovers.links.clone()
     }
 
     #[cfg(test)]
@@ -600,14 +650,30 @@ impl SessionPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let has_images = !self.attach.items.is_empty();
-        // The setting can change after the images were added: check it again at the send.
-        if has_images && self.images_blocked(cx) {
-            self.error = Some(attachments::BLOCKED.to_owned());
+        let has_files = !self.attach.items.is_empty();
+        // The model can change after the images were added: check it again at the send.
+        if self.reclassify_images(cx) {
+            if self.error.is_none() {
+                self.error = Some(
+                    "The model cannot see images. They go as files now. Send again when they \
+                     are uploaded."
+                        .to_owned(),
+                );
+            }
             cx.notify();
             return;
         }
-        if self.sending || !(prompt::can_send(&text) || has_images) {
+        if self.attach.items.uploading() {
+            self.error = Some("A file is still uploading. Send again when it is done.".to_owned());
+            cx.notify();
+            return;
+        }
+        if let Some(e) = self.attach.items.upload_error() {
+            self.error = Some(format!("{e} Remove the file, or add it again."));
+            cx.notify();
+            return;
+        }
+        if self.sending || !(prompt::can_send(&text) || has_files) {
             return;
         }
         self.sending = true;
@@ -619,20 +685,21 @@ impl SessionPane {
         };
         let store = self.model.read(cx).store.clone();
         let key = self.key;
-        // The images that this send takes. A new image that the user adds during the request
+        // The files that this send takes. A new file that the user adds during the request
         // stays for the next prompt.
-        let sent_ids = self.attach.items.ids();
+        let sent_ids = self.attach.items.sendable_ids();
         let images = self.attach.items.to_inputs();
+        let files = self.attach.items.file_ids();
         cx.spawn_in(window, async move |this, cx| {
             let result = store
-                .send_prompt_with_pending_links(key, &text, behavior, images)
+                .send_prompt_with_pending_extras(key, &text, behavior, images, files)
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.sending = false;
                 match result {
                     Ok(()) => {
                         this.attach.items.remove_all(&sent_ids);
-                        this.sync_previews();
+                        this.attach.sync_previews();
                         let input = this.input.clone();
                         // Keep a new draft that the user typed while the request ran.
                         if input.read(cx).text() == text {
@@ -963,7 +1030,7 @@ impl SessionPane {
 }
 
 impl Render for SessionPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
         let running = self.running(cx);
         let root = div()
@@ -982,7 +1049,7 @@ impl Render for SessionPane {
         // drop as a paste instead.
         #[cfg(not(target_family = "wasm"))]
         let root = root.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
-            if !this.read_only {
+            if !this.read_only && !this.is_viewer(cx) {
                 this.add_paths(paths.paths().to_vec(), cx);
             }
         }));
@@ -1036,7 +1103,7 @@ impl Render for SessionPane {
         )
         .children(self.render_working(cx))
         .when(!self.read_only, |d| {
-            d.child(self.render_prompt_box(running, cx))
+            d.child(self.render_prompt_box(running, window, cx))
         })
         .when(self.in_panel, |d| d.child(self.render_delegate_bar(cx)))
         .children(self.render_popover_backdrop(cx))

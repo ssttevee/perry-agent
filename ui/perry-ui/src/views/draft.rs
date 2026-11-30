@@ -16,19 +16,30 @@ use crate::model::forms::{
     DraftFields, ProjectChoice, build_chat_request, build_session_request, project_choices,
     workspace_project_choices,
 };
+use crate::model::pick_list;
 use crate::model::prompt;
 use crate::theme::theme;
-use crate::views::model_picker::ModelPicker;
-use crate::views::session::{PROMPT_MAX_HEIGHT, chip, column, menu_chip, prompt_card, send_button};
+use crate::views::model_picker::{ModelPicker, ModelPickerEvent};
+use crate::views::session::attachments::{
+    AttachUi, FilesDone, attach_button, attachment_chips, choose_files, image_mode, read_dropped,
+    start_uploads,
+};
+use crate::views::session::{
+    PROMPT_MAX_HEIGHT, chip, column, link_button, link_chips, menu_chip, prompt_card, send_button,
+    thread_title,
+};
 use crate::views::store_model::StoreModel;
-use crate::widgets::input::focus_input;
-use crate::widgets::{Submitted, TextInput};
+use crate::views::thread_picker::{ThreadPicker, ThreadPickerEvent};
+use crate::widgets::input::{Changed, Nav, NavKey, focus_input};
+use crate::widgets::{PastedFiles, PastedImages, Submitted, TextInput, icon, popover};
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Entity, EventEmitter, FocusHandle, IntoElement, MouseButton, Render,
+    Subscription, Window, div, prelude::*, px,
 };
 use perry_client_core::{ClientStore, ServerId, SessionKey};
-use perry_protocol::{ProjectId, SessionMode, WorkspaceId};
+use perry_protocol::rest::BranchItem;
+use perry_protocol::{ProjectId, SessionId, SessionMode, WorkspaceId};
+use std::sync::Arc;
 
 /// What the draft asks of the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +50,9 @@ pub enum DraftEvent {
         key: SessionKey,
         restore: Option<(String, Option<String>)>,
     },
+    /// The user chose "Manage projects…": open Settings > Workspace > Projects of this
+    /// workspace.
+    ManageProjects(ServerId, WorkspaceId),
 }
 
 impl EventEmitter<DraftEvent> for DraftPane {}
@@ -55,6 +69,26 @@ const CHAT_LABEL: &str = "No project (chat)";
 enum Panel {
     Projects,
     Model,
+    Links,
+}
+
+/// The width of the popovers above the prompt box.
+const POPOVER_WIDTH: f32 = 380.;
+
+/// The base branch popover: the branches that match the text of the base input.
+#[derive(Default)]
+struct Branches {
+    /// The popover is wanted (the user is typing in the base input).
+    open: bool,
+    items: Vec<BranchItem>,
+    selected: Option<usize>,
+    /// Grows at each call. An answer of an older call is dropped.
+    ticket: u64,
+    /// The text that a pick put into the input. The change that it makes does not open the
+    /// popover again.
+    filled: Option<String>,
+    /// The query of the answer that `items` has. `None` before the first answer.
+    answered: Option<String>,
 }
 
 pub struct DraftPane {
@@ -72,6 +106,16 @@ pub struct DraftPane {
     picker: Entity<ModelPicker>,
     input: Entity<TextInput>,
     panel: Option<Panel>,
+    /// The popovers and the fields in them share this handle. A loss of focus closes them.
+    popover_focus: FocusHandle,
+    project_filter: Entity<TextInput>,
+    /// The thread links popover, and the threads that the first prompt links.
+    links: Entity<ThreadPicker>,
+    link_ids: Vec<SessionId>,
+    branches: Branches,
+    /// The files of the first prompt. A draft has no image field in its request, so all go as
+    /// uploaded files.
+    attach: AttachUi,
     /// The idempotency key of this draft.
     request_id: String,
     busy: bool,
@@ -98,13 +142,59 @@ impl DraftPane {
             .with_growth(PROMPT_MAX_HEIGHT, true)
         });
         let base = cx.new(|cx| TextInput::single_line("Base branch (default)", cx));
+        // The base input takes the keys of its popover (Up, Down, Enter, Tab and Escape).
+        base.update(cx, |b, cx| b.set_capture(true, cx));
+        let project_filter = cx.new(|cx| TextInput::single_line("Filter projects", cx).clearable());
+        project_filter.update(cx, |f, cx| f.set_capture(true, cx));
+        let links = cx.new(|cx| ThreadPicker::new(model.clone(), cx));
+        let popover_focus = cx.focus_handle();
+        let base_focus = base.read(cx).focus_handle.clone();
         focus_input(&input, window, cx);
-        let mut subs =
-            vec![
-                cx.subscribe_in(&input, window, |this, _, event: &Submitted, _, cx| {
-                    this.send(event.0.clone(), cx)
-                }),
-            ];
+        let mut subs = vec![
+            cx.subscribe_in(&input, window, |this, _, event: &Submitted, _, cx| {
+                this.send(event.0.clone(), cx)
+            }),
+            cx.subscribe(&input, |this, _, event: &PastedImages, cx| {
+                this.on_pasted_images(&event.0, cx)
+            }),
+            cx.subscribe(&input, |this, _, event: &PastedFiles, cx| {
+                read_dropped(this, event.0.clone(), cx, Self::add_files_and_error)
+            }),
+            cx.subscribe(&base, |this, _, _: &Changed, cx| this.on_base_changed(cx)),
+            cx.subscribe_in(&base, window, |this, _, event: &Nav, window, cx| {
+                this.on_base_nav(event.0, window, cx)
+            }),
+            cx.on_focus_in(&base_focus, window, |this, _, cx| this.query_branches(cx)),
+            cx.on_focus_out(&base_focus, window, |this, _, _, cx| {
+                if std::mem::take(&mut this.branches.open) {
+                    cx.notify();
+                }
+            }),
+            cx.on_focus_out(&popover_focus, window, |this, _, _, cx| {
+                if this.panel.take().is_some() {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&project_filter, |_, _, _: &Changed, cx| cx.notify()),
+            cx.subscribe_in(
+                &project_filter,
+                window,
+                |this, _, event: &Nav, window, cx| {
+                    if event.0 == NavKey::Escape {
+                        this.close_panel_focus(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(&links, window, |this, _, event, window, cx| match event {
+                ThreadPickerEvent::Picked(id) => {
+                    if !this.link_ids.contains(id) {
+                        this.link_ids.push(*id);
+                    }
+                    this.close_panel_focus(window, cx);
+                }
+                ThreadPickerEvent::Closed => this.close_panel_focus(window, cx),
+            }),
+        ];
         let all = project_choices(&model.read(cx).snapshot);
         let selected = project
             .filter(|(s, p)| all.iter().any(|c| c.server == *s && c.project.id == *p))
@@ -120,6 +210,13 @@ impl DraftPane {
         let picker = cx.new(|cx| ModelPicker::new(store, target, true, cx));
         // The chip shows the model and the level, so the draft repaints with the picker.
         subs.push(cx.observe(&picker, |_, _, cx| cx.notify()));
+        subs.push(
+            cx.subscribe_in(&picker, window, |this, _, event, window, cx| {
+                if *event == ModelPickerEvent::Closed {
+                    this.close_panel_focus(window, cx);
+                }
+            }),
+        );
         Self {
             store: model.read(cx).store.clone(),
             model,
@@ -131,6 +228,12 @@ impl DraftPane {
             picker,
             input,
             panel: None,
+            popover_focus,
+            project_filter,
+            links,
+            link_ids: Vec::new(),
+            branches: Branches::default(),
+            attach: AttachUi::default(),
             request_id: new_request_id(cx),
             busy: false,
             error: None,
@@ -162,6 +265,8 @@ impl DraftPane {
         if self.busy || self.workspace == Some(workspace) {
             return;
         }
+        // Links and uploaded files belong to the old workspace.
+        self.reset_extras();
         self.workspace = Some(workspace);
         self.picker
             .update(cx, |p, cx| p.set_target(Some(workspace), cx));
@@ -213,6 +318,9 @@ impl DraftPane {
         if let Some(c) = known {
             self.selected = Some(project);
             self.chat = false;
+            if self.workspace != Some((c.server, c.workspace)) {
+                self.reset_extras();
+            }
             self.workspace = Some((c.server, c.workspace));
             let target = workspace_of(&self.model.read(cx).snapshot, project.0, project.1);
             self.picker.update(cx, |p, cx| p.set_target(target, cx));
@@ -248,8 +356,24 @@ impl DraftPane {
             .find(|c| c.server == server && c.project.id == project)
     }
 
+    /// The checks that a send needs for the files: no upload runs and none failed. Shows the
+    /// reason when a check fails.
+    fn files_ready(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.attach.items.uploading() {
+            self.error = Some("A file is still uploading. Send again when it is done.".to_owned());
+            cx.notify();
+            return false;
+        }
+        if let Some(e) = self.attach.items.upload_error() {
+            self.error = Some(format!("{e} Remove the file, or add it again."));
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
     fn send(&mut self, text: String, cx: &mut Context<Self>) {
-        if self.busy || !prompt::can_send(&text) {
+        if self.busy || !prompt::can_send(&text) || !self.files_ready(cx) {
             return;
         }
         if self.chat {
@@ -271,6 +395,8 @@ impl DraftPane {
             thinking: thinking.as_deref(),
             prompt: &text,
             client_request_id: &self.request_id,
+            links: &self.link_ids,
+            attachments: &self.attach.items.file_ids(),
         });
         self.busy = true;
         self.error = None;
@@ -291,12 +417,15 @@ impl DraftPane {
                         // step, or an edit, puts the text of the field back into the session.
                         let current = this.input.read(cx).text().to_owned();
                         let restore = match response.prompt_error {
-                            Some(e) => Some((
-                                text.clone(),
-                                Some(format!(
-                                    "The session was made, but the prompt was not sent: {e}"
-                                )),
-                            )),
+                            Some(e) => {
+                                let lost = this.keep_extras_for(key);
+                                Some((
+                                    text.clone(),
+                                    Some(format!(
+                                        "The session was made, but the prompt was not sent: {e}{lost}"
+                                    )),
+                                ))
+                            }
                             None if current != text && !current.trim().is_empty() => {
                                 Some((current, None))
                             }
@@ -338,6 +467,8 @@ impl DraftPane {
             thinking: thinking.as_deref(),
             prompt: &text,
             client_request_id: &self.request_id,
+            links: &self.link_ids,
+            attachments: &self.attach.items.file_ids(),
         });
         self.busy = true;
         self.error = None;
@@ -353,12 +484,15 @@ impl DraftPane {
                         let key = SessionKey::new(server, response.session.id);
                         let current = this.input.read(cx).text().to_owned();
                         let restore = match response.prompt_error {
-                            Some(e) => Some((
-                                text.clone(),
-                                Some(format!(
-                                    "The chat was made, but the prompt was not sent: {e}"
-                                )),
-                            )),
+                            Some(e) => {
+                                let lost = this.keep_extras_for(key);
+                                Some((
+                                    text.clone(),
+                                    Some(format!(
+                                        "The chat was made, but the prompt was not sent: {e}{lost}"
+                                    )),
+                                ))
+                            }
                             None if current != text && !current.trim().is_empty() => {
                                 Some((current, None))
                             }
@@ -412,61 +546,359 @@ impl DraftPane {
         cx.notify();
     }
 
-    /// Close the list above the prompt box (`Escape`). Returns `true` if one was open.
+    /// Close the popovers above the prompt box (`Escape`). Returns `true` if one was open.
     pub(crate) fn close_panel(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.panel.take().is_none() {
+        let branches = std::mem::take(&mut self.branches.open);
+        if self.panel.take().is_none() && !branches {
             return false;
         }
         cx.notify();
         true
     }
 
-    fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        self.panel = if self.panel == Some(panel) {
-            None
-        } else {
-            Some(panel)
-        };
-        if self.panel == Some(Panel::Model) {
-            self.picker.update(cx, |p, cx| p.ensure_loaded(cx));
+    /// Close the popovers and give the focus back to the prompt field.
+    fn close_panel_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_panel(cx) {
+            focus_input(&self.input, window, cx);
+        }
+    }
+
+    fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.panel != Some(panel);
+        self.branches.open = false;
+        self.panel = open.then_some(panel);
+        if open {
+            match panel {
+                Panel::Projects => {
+                    self.project_filter.update(cx, |f, cx| f.clear(window, cx));
+                    focus_input(&self.project_filter, window, cx);
+                }
+                Panel::Model => self.picker.update(cx, |p, cx| {
+                    p.ensure_loaded(cx);
+                    p.focus_filter(window, cx);
+                }),
+                Panel::Links => {
+                    let scope = self.chat_workspace(cx);
+                    let skip = self.link_ids.clone();
+                    self.links.update(cx, |p, cx| {
+                        p.set_scope(scope, None, skip, cx);
+                        p.open(window, cx);
+                    });
+                }
+            }
         }
         cx.notify();
     }
 
+    // ---- links and files ----
+
+    /// The workspace of the first prompt: where the files upload and the links point.
+    fn extras_target(&self, cx: &gpui::App) -> Option<(ServerId, WorkspaceId)> {
+        self.chat_workspace(cx)
+    }
+
+    /// Links and uploaded files belong to one workspace. Drop them when it changes.
+    fn reset_extras(&mut self) {
+        self.link_ids.clear();
+        // The numbers of the items are not used again: an upload of the old workspace that
+        // ends later cannot match a new item.
+        self.attach.items.clear();
+    }
+
+    /// The session exists but its first prompt failed. The links go to its prompt box as pending
+    /// links. The uploaded files cannot move there: the text tells it. Returns that text (empty
+    /// when there is nothing to tell).
+    fn keep_extras_for(&self, key: SessionKey) -> &'static str {
+        for id in &self.link_ids {
+            self.store.add_pending_link(key, *id);
+        }
+        if self.attach.items.files().is_empty() {
+            ""
+        } else {
+            " The files were not kept. Attach them again."
+        }
+    }
+
+    fn add_files(&mut self, files: Vec<crate::host::PickedFile>, cx: &mut Context<Self>) {
+        if files.is_empty() {
+            return;
+        }
+        let intake = self.attach.add(files, image_mode(false, false, true));
+        self.error = intake.error;
+        if !intake.jobs.is_empty() {
+            let target = self.extras_target(cx);
+            start_uploads(
+                intake.jobs,
+                self.store.clone(),
+                target,
+                |this: &mut Self| &mut this.attach,
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    fn add_files_and_error(
+        &mut self,
+        files: Vec<crate::host::PickedFile>,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_files(files, cx);
+        if let Some(e) = error {
+            self.error = Some(e);
+            cx.notify();
+        }
+    }
+
+    /// Images from the clipboard. A clipboard image has no name, so it gets "pasted-N".
+    fn on_pasted_images(&mut self, images: &[Arc<gpui::Image>], cx: &mut Context<Self>) {
+        let files = images
+            .iter()
+            .enumerate()
+            .map(|(i, image)| {
+                let ext = match image.format() {
+                    gpui::ImageFormat::Jpeg => "jpg",
+                    gpui::ImageFormat::Gif => "gif",
+                    gpui::ImageFormat::Webp => "webp",
+                    _ => "png",
+                };
+                (
+                    format!("pasted-{}.{ext}", self.attach.items.files().len() + i + 1),
+                    image.bytes().to_vec(),
+                )
+            })
+            .collect();
+        self.add_files(files, cx);
+    }
+
+    fn attach_clicked(&mut self, cx: &mut Context<Self>) {
+        let done: FilesDone<Self> = Self::add_files_and_error;
+        choose_files(cx, done);
+    }
+
+    fn remove_file(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.attach.items.remove(id);
+        cx.notify();
+    }
+
+    // ---- the base branch popover ----
+
+    /// The project whose branches the base input shows. A checkout and a chat have no base.
+    fn branch_project(&self) -> Option<(ServerId, ProjectId)> {
+        if self.chat || self.mode != SessionMode::Worktree {
+            return None;
+        }
+        self.selected
+    }
+
+    /// The text of the base input changed (the user types): ask for the matching branches.
+    fn on_base_changed(&mut self, cx: &mut Context<Self>) {
+        let text = self.base.read(cx).text().to_owned();
+        if self.branches.filled.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        self.branches.filled = None;
+        self.query_branches(cx);
+    }
+
+    /// Ask the server for the branches that match the base input and show the popover.
+    fn query_branches(&mut self, cx: &mut Context<Self>) {
+        let Some((server, project)) = self.branch_project() else {
+            self.branches.open = false;
+            return;
+        };
+        self.branches.open = true;
+        self.branches.ticket += 1;
+        let ticket = self.branches.ticket;
+        let query = self.base.read(cx).text().trim().to_owned();
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let result = store.project_branches(server, project, &query).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.branches.ticket != ticket {
+                    return;
+                }
+                match result {
+                    Ok(items) => {
+                        this.branches.items = items;
+                        this.branches.answered = Some(query);
+                    }
+                    Err(e) => {
+                        tracing::debug!("cannot list the branches: {e}");
+                        this.branches.items.clear();
+                        this.branches.answered = Some(query);
+                    }
+                }
+                this.branches.selected =
+                    pick_list::clamp(this.branches.selected, this.branches.items.len());
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The keys of the base input: Up and Down move in the list, Enter and Tab fill, and
+    /// Escape closes the popover.
+    fn on_base_nav(&mut self, key: NavKey, window: &mut Window, cx: &mut Context<Self>) {
+        let len = self.branches.items.len();
+        match key {
+            NavKey::Up => {
+                self.branches.selected = pick_list::step(self.branches.selected, -1, len);
+            }
+            NavKey::Down => {
+                self.branches.selected = pick_list::step(self.branches.selected, 1, len);
+            }
+            NavKey::Escape => self.branches.open = false,
+            NavKey::Enter | NavKey::Tab => {
+                let row = if key == NavKey::Tab {
+                    Some(pick_list::clamp(self.branches.selected, len).unwrap_or(0))
+                } else {
+                    pick_list::clamp(self.branches.selected, len)
+                };
+                match row.and_then(|i| self.branches.items.get(i)).cloned() {
+                    Some(item) => self.fill_branch(&item.name, window, cx),
+                    None => {
+                        // Enter with no row chosen keeps the text. The user goes on to the prompt.
+                        self.branches.open = false;
+                        focus_input(&self.input, window, cx);
+                    }
+                }
+            }
+            NavKey::AltEnter | NavKey::ShiftEnter => {}
+        }
+        cx.notify();
+    }
+
+    /// Put the branch name into the base input and close the popover.
+    fn fill_branch(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.branches.filled = Some(name.to_owned());
+        self.branches.open = false;
+        let name = name.to_owned();
+        self.base.update(cx, |b, cx| b.set_text(&name, window, cx));
+        cx.notify();
+    }
+
+    /// The chips of the linked threads, above the card.
+    fn links_slot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let server = self.chat_workspace(cx).map(|(s, _)| s)?;
+        let snap = &self.model.read(cx).snapshot;
+        let items: Vec<(SessionId, String)> = self
+            .link_ids
+            .iter()
+            .map(|id| (*id, thread_title(snap, server, *id)))
+            .collect();
+        link_chips(items, cx, |this: &mut Self, id, cx| {
+            this.link_ids.retain(|x| *x != id);
+            cx.notify();
+        })
+    }
+
+    /// The popover with the matching branches.
+    fn render_branches(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.branches.open || self.branch_project().is_none() {
+            return None;
+        }
+        // Wait for the first answer. A list with no match shows a note only for a typed text.
+        let answered = self.branches.answered.as_ref()?;
+        if self.branches.items.is_empty() && answered.is_empty() {
+            return None;
+        }
+        let t = theme(cx).clone();
+        let mut list = div()
+            .id("branch-list")
+            .max_h(px(200.))
+            .overflow_y_scroll()
+            .p_1()
+            .flex()
+            .flex_col();
+        if self.branches.items.is_empty() {
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child("No branch matches. The text is used as the base."),
+            );
+        }
+        for (i, item) in self.branches.items.iter().enumerate() {
+            let name = item.name.clone();
+            let remote = item.remote;
+            list = list.child(
+                div()
+                    .id(("branch-row", i))
+                    .debug_selector(move || format!("branch-row-{i}"))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .h(px(28.))
+                    .px_2()
+                    .rounded_lg()
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .when(self.branches.selected == Some(i), |d| d.bg(t.active))
+                    .hover(|d| d.bg(t.hover))
+                    .child(icon("git-branch", t.muted).size(px(14.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(t.text)
+                            .child(item.name.clone()),
+                    )
+                    .when(remote, |d| {
+                        d.child(div().flex_none().text_color(t.muted).child("remote"))
+                    })
+                    // A mouse down, so that the loss of focus of the base input cannot close the
+                    // popover before the pick.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| this.fill_branch(&name, window, cx)),
+                    ),
+            );
+        }
+        Some(list.into_any_element())
+    }
+
+    /// The content of the open popover. The frame comes from `widgets::popover`.
     fn render_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let panel = self.panel?;
         let t = theme(cx).clone();
-        let frame = div()
-            .w_full()
-            .mb_2()
-            .p_2()
-            .rounded_lg()
-            .border_1()
-            .border_color(t.border)
-            .bg(t.card)
-            .flex()
-            .flex_col()
-            .gap_1();
         Some(match panel {
             Panel::Projects => {
-                let mut list = frame
+                let query = self.project_filter.read(cx).text().trim().to_lowercase();
+                let mut list = div()
                     .id("draft-projects")
                     .max_h(px(200.))
-                    .overflow_y_scroll();
-                let choices = self.choices(cx);
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1();
                 // "No project (chat)" is first. It needs a workspace.
-                if self.chat_workspace(cx).is_some() {
+                if self.chat_workspace(cx).is_some()
+                    && (query.is_empty() || CHAT_LABEL.to_lowercase().contains(&query))
+                {
                     list = list.child(
                         chip("draft-project-chat", CHAT_LABEL, self.chat, cx)
                             .debug_selector(|| "draft-project-chat".to_owned())
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.set_chat(cx);
-                                this.panel = None;
-                                cx.notify();
+                                this.close_panel_focus(window, cx);
                             })),
                     );
                 }
-                if choices.is_empty() {
+                let choices: Vec<_> = self
+                    .choices(cx)
+                    .into_iter()
+                    .filter(|c| query.is_empty() || c.label.to_lowercase().contains(&query))
+                    .collect();
+                if choices.is_empty() && query.is_empty() {
                     list = list.child(div().text_color(t.muted).child("No projects yet."));
                 }
                 for (i, c) in choices.iter().enumerate() {
@@ -474,17 +906,37 @@ impl DraftPane {
                     let target = (c.server, c.project.id);
                     list = list.child(
                         chip(("draft-project", i), c.label.clone(), on, cx).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                            move |this, _, window, cx| {
                                 this.set_project(target, cx);
-                                this.panel = None;
-                                cx.notify();
+                                this.close_panel_focus(window, cx);
                             },
                         )),
                     );
                 }
-                list.into_any_element()
+                // The last entry opens the project settings of the workspace.
+                let ws = self.chat_workspace(cx);
+                let manage = chip("draft-manage-projects", "Manage projects…", false, cx)
+                    .debug_selector(|| "draft-manage-projects".to_owned())
+                    .child(icon("settings", t.secondary).size(px(12.)));
+                div()
+                    .debug_selector(|| "draft-project-panel".to_owned())
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(self.project_filter.clone())
+                    .child(list)
+                    .when_some(ws, |d, (server, workspace)| {
+                        d.child(manage.on_click(cx.listener(move |this, _, _, cx| {
+                            this.panel = None;
+                            cx.emit(DraftEvent::ManageProjects(server, workspace));
+                            cx.notify();
+                        })))
+                    })
+                    .into_any_element()
             }
             Panel::Model => self.picker.clone().into_any_element(),
+            Panel::Links => self.links.clone().into_any_element(),
         })
     }
 }
@@ -527,11 +979,21 @@ impl Render for DraftPane {
         };
         let worktree = self.mode == SessionMode::Worktree && !self.chat;
         let mut controls: Vec<AnyElement> = vec![
+            attach_button(cx, |this: &mut Self, cx| this.attach_clicked(cx)),
+            link_button(
+                self.panel == Some(Panel::Links),
+                cx,
+                |this: &mut Self, window, cx| {
+                    if !this.busy {
+                        this.toggle_panel(Panel::Links, window, cx);
+                    }
+                },
+            ),
             menu_chip("draft-project-picker", project_label, cx)
                 .debug_selector(|| "draft-project-picker".to_owned())
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(|this, _, window, cx| {
                     if !this.busy {
-                        this.toggle_panel(Panel::Projects, cx);
+                        this.toggle_panel(Panel::Projects, window, cx);
                     }
                 }))
                 .into_any_element(),
@@ -558,6 +1020,7 @@ impl Render for DraftPane {
         if worktree {
             controls.push(
                 div()
+                    .debug_selector(|| "draft-base".to_owned())
                     .w(px(150.))
                     .child(self.base.clone())
                     .into_any_element(),
@@ -567,7 +1030,9 @@ impl Render for DraftPane {
         controls.push(
             menu_chip("draft-model-picker", model_label, cx)
                 .debug_selector(|| "draft-model-picker".to_owned())
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(Panel::Model, cx)))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.toggle_panel(Panel::Model, window, cx)),
+                )
                 .into_any_element(),
         );
         let pane = cx.entity();
@@ -583,64 +1048,103 @@ impl Render for DraftPane {
             cx,
         )
         .into_any_element();
-        div()
+        let pane = cx.entity();
+        let root = div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
-            .flex_col()
-            .child(
-                // The empty transcript.
-                div()
-                    .flex_1()
-                    .min_h_0()
+            .flex_col();
+        // A drop of files on the desktop. The web gives a drop as a paste of file names.
+        #[cfg(not(target_family = "wasm"))]
+        let root = root.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+            read_dropped(this, paths.paths().to_vec(), cx, Self::add_files_and_error)
+        }));
+        root.when(self.panel.is_some(), |d| {
+            // A click outside the popover closes it.
+            d.child(popover::backdrop("draft-backdrop", move |window, cx| {
+                pane.update(cx, |this, cx| this.close_panel_focus(window, cx))
+            }))
+        })
+        .child(
+            // The empty transcript.
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(t.muted)
+                .child("Start a new session. The session is made when you send the first prompt."),
+        )
+        .child(
+            div().flex_none().w_full().px_4().pb_3().child(
+                column()
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(t.muted)
+                    .flex_col()
+                    .children(
+                        self.error
+                            .clone()
+                            .map(|e| div().pb_2().text_size(px(12.)).text_color(t.error).child(e)),
+                    )
+                    .children(
+                        self.notice
+                            .clone()
+                            .map(|n| div().pb_2().text_size(px(12.)).text_color(t.muted).child(n)),
+                    )
+                    .when(self.repair.is_some() && worktree, |d| {
+                        d.child(
+                            div().pb_2().flex().flex_row().child(
+                                chip(
+                                    "first-commit",
+                                    if self.busy {
+                                        "Making first commit…"
+                                    } else {
+                                        "Make first commit"
+                                    },
+                                    true,
+                                    cx,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.make_first_commit(cx))),
+                            ),
+                        )
+                    })
+                    .children(self.links_slot(cx))
+                    .children(attachment_chips(
+                        &self.attach,
+                        cx,
+                        |this: &mut Self, id, cx| this.remove_file(id, cx),
+                        |_, _, _| {},
+                    ))
                     .child(
-                        "Start a new session. The session is made when you send the first prompt.",
+                        // The popovers float over the top edge of the card. They do not
+                        // change the height of the box.
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(prompt_card(&self.input, controls, action, cx))
+                            .when_some(self.render_panel(cx), |d, content| {
+                                d.child(popover::above(
+                                    "draft-popover",
+                                    &self.popover_focus,
+                                    POPOVER_WIDTH,
+                                    content,
+                                    &t,
+                                ))
+                            })
+                            .when_some(self.render_branches(cx), |d, content| {
+                                d.child(popover::above(
+                                    "branch-popover",
+                                    &self.popover_focus,
+                                    POPOVER_WIDTH,
+                                    content,
+                                    &t,
+                                ))
+                            }),
                     ),
-            )
-            .child(
-                div().flex_none().w_full().px_4().pb_3().child(
-                    column()
-                        .flex()
-                        .flex_col()
-                        .children(
-                            self.error.clone().map(|e| {
-                                div().pb_2().text_size(px(12.)).text_color(t.error).child(e)
-                            }),
-                        )
-                        .children(
-                            self.notice.clone().map(|n| {
-                                div().pb_2().text_size(px(12.)).text_color(t.muted).child(n)
-                            }),
-                        )
-                        .when(self.repair.is_some() && worktree, |d| {
-                            d.child(
-                                div().pb_2().flex().flex_row().child(
-                                    chip(
-                                        "first-commit",
-                                        if self.busy {
-                                            "Making first commit…"
-                                        } else {
-                                            "Make first commit"
-                                        },
-                                        true,
-                                        cx,
-                                    )
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.make_first_commit(cx)),
-                                    ),
-                                ),
-                            )
-                        })
-                        .children(self.render_panel(cx))
-                        .child(prompt_card(&self.input, controls, action, cx)),
-                ),
-            )
+            ),
+        )
     }
 }
 
@@ -648,6 +1152,51 @@ impl Render for DraftPane {
 impl DraftPane {
     pub(crate) fn test_send(&mut self, text: &str, cx: &mut Context<Self>) {
         self.send(text.to_owned(), cx);
+    }
+    pub(crate) fn test_add_files(
+        &mut self,
+        files: Vec<crate::host::PickedFile>,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_files(files, cx);
+    }
+    pub(crate) fn test_file_chips(&self) -> Vec<(String, String, Option<&'static str>)> {
+        use crate::model::attachments::FileState;
+        self.attach
+            .items
+            .files()
+            .iter()
+            .map(|f| {
+                let state = match &f.state {
+                    FileState::Uploading => "uploading".to_owned(),
+                    FileState::Ready(_) => "ready".to_owned(),
+                    FileState::Failed(e) => e.clone(),
+                };
+                (f.name.clone(), state, f.note)
+            })
+            .collect()
+    }
+    pub(crate) fn test_add_link(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        self.link_ids.push(id);
+        cx.notify();
+    }
+    pub(crate) fn test_link_ids(&self) -> Vec<SessionId> {
+        self.link_ids.clone()
+    }
+    pub(crate) fn test_base_text(&self, cx: &gpui::App) -> String {
+        self.base.read(cx).text().to_owned()
+    }
+    pub(crate) fn test_set_base(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        focus_input(&self.base, window, cx);
+        self.base.update(cx, |b, cx| b.set_text(text, window, cx));
+    }
+    pub(crate) fn test_branch_rows(&self) -> Vec<String> {
+        self.branches.items.iter().map(|b| b.name.clone()).collect()
     }
     pub(crate) fn test_send_input(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().to_owned();

@@ -444,7 +444,14 @@ impl SessionPane {
             self.parity.stats_open = false;
             cx.notify();
         }
-        open
+        // The popovers of the prompt box (WI-075). They close in `close_prompt_popovers`.
+        let prompt_open = self.prompt_popover_open();
+        if prompt_open {
+            self.model_panel = false;
+            self.popovers.links_open = false;
+            cx.notify();
+        }
+        open || prompt_open
     }
 
     #[cfg(test)]

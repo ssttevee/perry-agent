@@ -609,6 +609,12 @@ impl PerryApp {
                             });
                         }
                     }
+                    DraftEvent::ManageProjects(server, workspace) => this.open_settings(
+                        SettingsTarget::Workspace(*server, *workspace),
+                        Some(Section::Projects),
+                        window,
+                        cx,
+                    ),
                 },
             );
         self.draft = Some(project);

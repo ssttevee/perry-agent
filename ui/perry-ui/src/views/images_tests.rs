@@ -39,7 +39,7 @@ impl Host for Rc<PickHost> {
         Box::pin(async { Ok(()) })
     }
     fn open_url(&self, _: &str) {}
-    fn pick_images(&self) -> Option<LocalBoxFuture<'static, Result<Vec<PickedFile>, String>>> {
+    fn pick_files(&self) -> Option<LocalBoxFuture<'static, Result<Vec<PickedFile>, String>>> {
         *self.picks.borrow_mut() += 1;
         let files = std::mem::take(&mut *self.files.borrow_mut());
         Some(Box::pin(async move { Ok(files) }))
@@ -218,16 +218,6 @@ async fn a_pasted_image_becomes_a_chip_and_its_text_goes_into_the_box(cx: &mut T
 #[gpui::test]
 async fn the_limits_hold_for_every_source(cx: &mut TestAppContext) {
     let (s, _app, cx) = start(cx, |_| {});
-    // A file that is not an image shows an error and adds nothing.
-    s.pane.update(cx, |p, cx| {
-        p.test_add_images(vec![("notes.txt".to_owned(), b"hello".to_vec())], cx)
-    });
-    assert!(names(&s, cx).is_empty());
-    assert!(
-        s.pane
-            .read_with(cx, |p, _| p.test_error().unwrap_or("").to_owned())
-            .contains("notes.txt")
-    );
     // The fifth image is refused. The first four stay.
     s.pane.update(cx, |p, cx| {
         p.test_add_images((1..=5).map(|n| png(&format!("{n}.png"))).collect(), cx)
@@ -238,9 +228,9 @@ async fn the_limits_hold_for_every_source(cx: &mut TestAppContext) {
             .read_with(cx, |p, _| p.test_error().unwrap_or("").to_owned())
             .contains("4 images")
     );
-    // The attach button is off, and a click does not open the chooser.
+    // The attach button stays on: a file of another type still goes.
     click(cx, "attach");
-    assert_eq!(*s.host.picks.borrow(), 0);
+    assert_eq!(*s.host.picks.borrow(), 1);
     // An image of more than 5 MB is refused.
     let mut big = PNG.to_vec();
     big.resize(5 * 1024 * 1024 + 1, 0);
@@ -256,17 +246,126 @@ async fn the_limits_hold_for_every_source(cx: &mut TestAppContext) {
     );
 }
 
+fn file_chips(s: &Setup, cx: &mut VisualTestContext) -> Vec<(String, String)> {
+    s.pane.read_with(cx, |p, _| p.test_file_chips())
+}
+
 #[gpui::test]
-async fn block_images_stops_every_source(cx: &mut TestAppContext) {
+async fn any_file_uploads_shows_a_chip_and_goes_with_the_prompt(cx: &mut TestAppContext) {
+    let (s, _app, cx) = start(cx, |_| {});
+    attach(
+        &s,
+        cx,
+        vec![("notes.txt".to_owned(), b"the secret word".to_vec())],
+    );
+    wait_for(cx, "the chip", |cx| file_chips(&s, cx).len() == 1);
+    // It is a file chip, not an image chip, and the upload ends.
+    assert!(names(&s, cx).is_empty());
+    assert!(has(cx, "attachment-1"));
+    wait_for(cx, "the upload", |cx| file_chips(&s, cx)[0].1 == "ready");
+    s.pane.update_in(cx, |p, window, cx| {
+        p.test_set_text("read the file", window, cx);
+        p.test_send(window, cx);
+    });
+    wait_for(cx, "the request", |_| {
+        !s.rig.fixture.prompt_bodies().is_empty()
+    });
+    let body = s.rig.fixture.prompt_bodies().pop().unwrap();
+    assert_eq!(
+        body["attachments"][0],
+        "00000000-0000-7000-8000-000000000001"
+    );
+    assert!(
+        body.get("images")
+            .is_none_or(|i| i.as_array().unwrap().is_empty())
+    );
+    wait_for(cx, "the chip to go", |cx| file_chips(&s, cx).is_empty());
+}
+
+#[gpui::test]
+async fn a_file_can_be_removed_and_a_send_waits_for_the_upload(cx: &mut TestAppContext) {
+    let (s, _app, cx) = start(cx, |_| {});
+    attach(&s, cx, vec![("a.txt".to_owned(), b"a".to_vec())]);
+    wait_for(cx, "the chip", |cx| file_chips(&s, cx).len() == 1);
+    // A send while the file uploads is refused with a short text. (The upload may be quick:
+    // check the state of the model call by sending at once.)
+    if file_chips(&s, cx)[0].1 == "uploading" {
+        s.pane.update_in(cx, |p, window, cx| {
+            p.test_set_text("go", window, cx);
+            p.test_send(window, cx);
+        });
+        assert!(s.rig.fixture.prompt_bodies().is_empty());
+    }
+    wait_for(cx, "the upload", |cx| file_chips(&s, cx)[0].1 == "ready");
+    click(cx, "attachment-remove-1");
+    assert!(file_chips(&s, cx).is_empty());
+    assert!(!has(cx, "attachment-1"));
+}
+
+#[gpui::test]
+async fn a_dropped_file_keeps_its_real_name(cx: &mut TestAppContext) {
+    let (s, _app, cx) = start(cx, |_| {});
+    // A drop on the desktop has real paths. The file keeps its name.
+    let dir = std::env::temp_dir().join(format!("perry-drop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("report.pdf");
+    std::fs::write(&path, b"%PDF-1.4").unwrap();
+    s.pane
+        .update(cx, |p, cx| p.test_pasted_files(vec![path.clone()], cx));
+    wait_for(cx, "the chip", |cx| file_chips(&s, cx).len() == 1);
+    assert_eq!(file_chips(&s, cx)[0].0, "report.pdf");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+async fn a_model_without_image_input_sends_an_image_as_a_file_with_a_note(cx: &mut TestAppContext) {
+    let (s, _app, cx) = start(cx, |_| {});
+    // Choose the text-only model of the fixture.
+    click(cx, "model-picker");
+    wait_for(cx, "the model rows", |cx| has(cx, "model-row-fast/f1"));
+    click(cx, "model-row-fast/f1");
+    wait_for(cx, "the model call", |_| {
+        s.rig.fixture.model_sets().len() == 1
+    });
+    click(cx, "popover-backdrop");
+    wait_for(cx, "the model", |cx| {
+        !s.pane
+            .read_with(cx, |p, cx| p.test_model_accepts_images(cx))
+    });
+    attach(&s, cx, vec![png("pic.png")]);
+    wait_for(cx, "the file chip", |cx| file_chips(&s, cx).len() == 1);
+    assert!(names(&s, cx).is_empty(), "no image chip");
+    assert!(has(cx, "attachment-note-1"));
+    wait_for(cx, "the upload", |cx| file_chips(&s, cx)[0].1 == "ready");
+}
+
+#[gpui::test]
+async fn an_image_in_the_box_goes_as_a_file_when_the_model_changes(cx: &mut TestAppContext) {
+    let (s, _app, cx) = start(cx, |_| {});
+    attach(&s, cx, vec![png("pic.png")]);
+    wait_for(cx, "the image chip", |cx| names(&s, cx).len() == 1);
+    click(cx, "model-picker");
+    wait_for(cx, "the model rows", |cx| has(cx, "model-row-fast/f1"));
+    click(cx, "model-row-fast/f1");
+    wait_for(cx, "the model", |cx| {
+        !s.pane
+            .read_with(cx, |p, cx| p.test_model_accepts_images(cx))
+    });
+    wait_for(cx, "the file chip", |cx| file_chips(&s, cx).len() == 1);
+    assert!(names(&s, cx).is_empty());
+}
+
+#[gpui::test]
+async fn block_images_sends_an_image_as_a_file_with_a_note(cx: &mut TestAppContext) {
     let (s, _app, cx) = start(cx, |f| {
         f.set_workspace_pi_setting("images", json!({"blockImages": true}));
     });
     wait_for(cx, "the setting", |cx| {
         s.pane.read_with(cx, |p, cx| p.test_images_blocked(cx))
     });
-    // The button is off: a click does not open the chooser.
+    // The chooser opens: any file can go.
     click(cx, "attach");
-    assert_eq!(*s.host.picks.borrow(), 0, "the chooser stays closed");
+    assert_eq!(*s.host.picks.borrow(), 1);
     let item = ClipboardItem {
         entries: vec![ClipboardEntry::Image(gpui::Image::from_bytes(
             gpui::ImageFormat::Png,
@@ -276,10 +375,8 @@ async fn block_images_stops_every_source(cx: &mut TestAppContext) {
     s.pane
         .update_in(cx, |p, window, cx| p.test_paste(item, window, cx));
     cx.run_until_parked();
+    // The image goes as a file, with the name that the paste made.
     assert!(names(&s, cx).is_empty());
-    assert!(
-        s.pane
-            .read_with(cx, |p, _| p.test_error().unwrap_or("").to_owned())
-            .contains("blockImages")
-    );
+    assert_eq!(file_chips(&s, cx).len(), 1);
+    assert!(has(cx, "attachment-note-1"));
 }

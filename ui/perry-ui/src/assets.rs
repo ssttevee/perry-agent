@@ -51,6 +51,7 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/git-branch.svg"),
     ),
     ("git-fork", include_bytes!("../assets/icons/git-fork.svg")),
+    ("link", include_bytes!("../assets/icons/link.svg")),
     ("paperclip", include_bytes!("../assets/icons/paperclip.svg")),
     (
         "panel-left",

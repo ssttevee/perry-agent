@@ -12,6 +12,20 @@ use wasm_bindgen::prelude::*;
 use crate::ime_mirror::ImeMirror;
 use crate::window::WebWindowInner;
 
+/// The largest dropped file that the browser reads into memory (Perry).
+pub const MAX_DROPPED_BYTES: usize = 32 * 1024 * 1024;
+
+thread_local! {
+    static DROPPED: std::cell::RefCell<Vec<(String, Result<Vec<u8>, String>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The files of the last drops, with their bytes, oldest first. A read removes them from the
+/// queue (Perry). See `register_drop`.
+pub fn take_dropped_files() -> Vec<(String, Result<Vec<u8>, String>)> {
+    DROPPED.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
 pub struct WebEventListeners {
     _handles: Vec<EventListenerHandle>,
 }
@@ -733,10 +747,12 @@ impl WebWindowInner {
         })
     }
 
-    /// Perry: dropped image files reach the focused input handler like a paste of the same
-    /// images (see `register_paste`), because the file bytes are only readable through
-    /// asynchronous blob reads. Other files are ignored. Without a focused input the drop does
-    /// nothing.
+    /// Perry: a drop of files (any type) reaches the focused input handler as a paste of a
+    /// `ClipboardEntry::ExternalPaths` item. The paths are the file names only: the web has no
+    /// paths. The names and the bytes wait in a queue that the app reads with
+    /// [`take_dropped_files`], because the bytes are only readable through asynchronous blob
+    /// reads. A file larger than `MAX_DROPPED_BYTES` is not read, and its entry has an error
+    /// text. Without a focused input the drop does nothing.
     fn register_drop(self: &Rc<Self>) -> EventListenerHandle {
         let this = Rc::clone(self);
         self.listen("drop", move |event: JsValue| {
@@ -746,40 +762,40 @@ impl WebWindowInner {
                 return;
             };
             // `File` handles stay readable after the handler returns.
-            let mut image_files = Vec::new();
-            for index in 0..files.length() {
-                let Some(file) = files.get(index) else {
-                    continue;
-                };
-                if let Some(format) = ImageFormat::from_mime_type(&file.type_()) {
-                    image_files.push((format, file));
-                }
-            }
-            if image_files.is_empty() {
+            let files: Vec<web_sys::File> = (0..files.length()).filter_map(|i| files.get(i)).collect();
+            if files.is_empty() {
                 return;
             }
             let this = Rc::clone(&this);
             wasm_bindgen_futures::spawn_local(async move {
-                let mut entries = Vec::new();
-                for (format, file) in image_files {
-                    match crate::platform::read_blob_bytes(&file).await {
-                        Ok(bytes) => {
-                            entries.push(ClipboardEntry::Image(Image::from_bytes(format, bytes)));
-                        }
-                        Err(error) => {
-                            log::error!(
-                                "failed to read dropped image: {}",
+                let mut paths = smallvec::SmallVec::<[std::path::PathBuf; 2]>::new();
+                let mut dropped = Vec::new();
+                for file in files {
+                    let name = file.name();
+                    let result = if file.size() > MAX_DROPPED_BYTES as f64 {
+                        Err(format!("{name} is too large to read in the browser."))
+                    } else {
+                        crate::platform::read_blob_bytes(&file).await.map_err(|error| {
+                            format!(
+                                "Cannot read {name}: {}",
                                 crate::platform::js_error_message(&error)
-                            );
-                        }
-                    }
+                            )
+                        })
+                    };
+                    paths.push(std::path::PathBuf::from(&name));
+                    dropped.push((name, result));
                 }
-                if entries.is_empty() {
-                    return;
-                }
-                this.with_input_handler(|handler| {
-                    handler.paste(ClipboardItem { entries });
+                // A drop replaces older files that nobody took.
+                DROPPED.with(|q| *q.borrow_mut() = dropped);
+                let handled = this.with_input_handler(|handler| {
+                    handler.paste(ClipboardItem {
+                        entries: vec![ClipboardEntry::ExternalPaths(gpui::ExternalPaths(paths))],
+                    });
                 });
+                if handled.is_none() {
+                    // No focused input: nobody will take the files.
+                    DROPPED.with(|q| q.borrow_mut().clear());
+                }
             });
         })
     }

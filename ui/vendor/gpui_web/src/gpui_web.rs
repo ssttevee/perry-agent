@@ -39,6 +39,8 @@ mod window;
 #[cfg(target_family = "wasm")]
 pub use dispatcher::WebDispatcher;
 #[cfg(target_family = "wasm")]
+pub use events::{MAX_DROPPED_BYTES, take_dropped_files};
+#[cfg(target_family = "wasm")]
 pub use display::WebDisplay;
 #[cfg(target_family = "wasm")]
 pub use gpui_wgpu::WebBackendPreference;
