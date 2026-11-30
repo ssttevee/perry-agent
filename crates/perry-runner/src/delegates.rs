@@ -747,6 +747,7 @@ impl Delegates {
             Ok(
                 RunnerResponse::ReadableThreads { .. }
                 | RunnerResponse::Executors { .. }
+                | RunnerResponse::Executor { .. }
                 | RunnerResponse::ExecAccepted { .. },
             ) => Err(HttpError(
                 StatusCode::BAD_GATEWAY,

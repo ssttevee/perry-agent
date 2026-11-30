@@ -18,14 +18,22 @@
 //! these: the runner makes an `exec_id` (any text, unique for the runner connection, for
 //! example a UUID). The server makes its own [`RequestId`] for the executor and keeps the map.
 //!
-//! ## Targets
+//! ## Targets and the bundle base
 //!
-//! `ExecStart.target` has one of three forms. The server tries them in this order:
+//! A target has one of three forms. The server tries them in this order:
 //!
-//! 1. `id:<executor id>`: the executor with this id. The runner uses it for `executor_sync`.
+//! 1. `id:<executor id>`: the executor with this id.
 //! 2. A selector with `=`, for example `os=linux,arch=arm64`: the first online match that the
 //!    workspace can use, sorted by name (see [`crate::executor::selector_matches`]).
 //! 3. A name: the executor with exactly this name.
+//!
+//! The base of an incremental bundle depends on the executor. So the runner first sends
+//! `request resolve_executor {session_id, target}` and gets `response executor {executor}` (or
+//! `error` with the code `no_match`, `offline`, `forbidden` or `invalid_input`). Then it makes
+//! the snapshot and the bundle for that executor, and sends `exec_start` with
+//! `target: "id:<executor id>"`. The server checks again at `exec_start` (the executor can go
+//! offline between the two requests). An `exec_start` with a name or a selector is valid,
+//! but the runner must then send a full bundle (`base` is `null`).
 //!
 //! ## A command (`run_on`)
 //!
@@ -34,17 +42,21 @@
 //!    [`crate::executor::CHUNK_SIZE`] decoded bytes each). It sends the chunks right after the
 //!    request, and it does not wait for the response.
 //! 2. The server checks the target. It answers `response {rid, result: exec_accepted}` with the
-//!    chosen executor, or `response {rid, result: error}` with the code `no_match`, `offline`,
+//!    executor, or `response {rid, result: error}` with the code `no_match`, `offline`,
 //!    `forbidden` or `invalid_input`. After an error the server ignores the chunks of that
 //!    `exec_id`. After `exec_accepted` the server relays the exec to the executor.
 //! 3. The server sends `exec_output {exec_id, seq, data}` messages, then one `exec_exit`, and
-//!    then `exec_result_chunk` messages when the exit has `result_chunks`.
+//!    then `exec_result_chunk` messages when the exit has `result_chunks`. The exec is complete
+//!    after the last result chunk (see the executor docs, "Execs").
 //! 4. `exec_failed {exec_id, code, message}` is the other way to end: the exec failed in the
-//!    server (code `executor_lost`, `bundle_incomplete`, `internal`). It is the last message of
-//!    the `exec_id`. No `exec_exit` follows it.
+//!    server (code `executor_lost`, `bundle_incomplete`, `internal`), or the runner cancelled it
+//!    before `exec_accepted` (code `cancelled`). It is the last message of the `exec_id`. No
+//!    `exec_exit` follows it. It can follow an `exec_exit` only when result chunks are missing
+//!    (code `executor_lost`): the runner then drops the result.
 //! 5. `exec_cancel {exec_id}` from the runner makes the server send `exec_cancel` to the
 //!    executor. The exec still ends with an `exec_exit` (with `error: "cancelled"`). A cancel
-//!    before `exec_accepted` ends the exec with `exec_failed` code `cancelled`.
+//!    before `exec_accepted` ends the exec with `exec_failed` code `cancelled`. A cancel after
+//!    the `exec_exit` has no effect.
 //!
 //! `exec_exit.snapshot_applied` tells that the executor has the snapshot. The runner keeps the
 //! snapshot as the base of the next bundle for (session, executor). The runner never uses a
@@ -62,7 +74,7 @@
 //! 1. A user opens a terminal with an `executor` (`POST /sessions/{s}/terminals`).
 //! 2. The server sends `executor_sync {id, session_id, executor_id}` to the home runner.
 //! 3. The runner makes a snapshot of the session (no forced files). It sends its own
-//!    `request exec_start` with `target: "id:<executor id>"`, `command: null` and
+//!    `request exec_start` with `target: "id:<executor id>"` (no `resolve_executor` needed), `command: null` and
 //!    `sync_back: false`, and the bundle chunks. It waits for `exec_exit`.
 //! 4. The runner answers the `executor_sync` with `ack {id}` when `exec_exit` has
 //!    `snapshot_applied: true`. Else it answers `error {id, code, message}`. The codes of the
@@ -636,6 +648,14 @@ pub enum RunnerRequest {
     /// The executors that the workspace of `session_id` can use (design-v6 section 6.2). The
     /// answer has no revoked executors, and shows offline ones. Response: `executors`.
     ListExecutors { session_id: SessionId },
+    /// Choose the executor for a target before the runner builds the bundle (see the module
+    /// docs, "Targets and the bundle base"). Response: `executor`, or `error` with the code
+    /// `no_match`, `offline`, `forbidden` or `invalid_input`.
+    ResolveExecutor {
+        session_id: SessionId,
+        /// `id:<executor id>`, a label selector or an executor name.
+        target: String,
+    },
     /// Start a command, or a sync only, on an executor. `bundle_chunks` `exec_bundle_chunk`
     /// messages follow the request. See the module docs. Response: `exec_accepted`, or `error`
     /// with the code `no_match`, `offline`, `forbidden` or `invalid_input`.
@@ -666,6 +686,8 @@ pub enum RunnerRequest {
 }
 
 /// The result of a runner request.
+// Boxing would make the public API harder to use. The messages are short lived.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RunnerResponse {
@@ -678,6 +700,10 @@ pub enum RunnerResponse {
     /// The answer to `list_executors`.
     Executors {
         executors: Vec<crate::executor::ExecutorInfo>,
+    },
+    /// The answer to `resolve_executor`: the chosen executor.
+    Executor {
+        executor: crate::executor::ExecutorInfo,
     },
     /// The answer to `exec_start`: the server accepted the exec and chose this executor. The
     /// command runs on. Output and exit come as `exec_output` and `exec_exit`.

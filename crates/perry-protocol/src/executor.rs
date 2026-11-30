@@ -45,7 +45,8 @@
 //!    (mode `0600`). Then, when `command` is set, it runs the command and streams
 //!    `exec_output {id, seq, data}`. `seq` is the byte offset of the first byte of `data`
 //!    in one combined stream of stdout and stderr, in the order of arrival. The first offset is 0.
-//! 3. When the exec ends, the executor sends exactly one `exec_exit {id, ...}`.
+//! 3. When the command ends (or the exec fails), the executor sends exactly one
+//!    `exec_exit {id, ...}`.
 //!    - `snapshot_applied` is `true` when the executor checked out the snapshot. It is the
 //!      acknowledgement of the snapshot, also when the command fails. The home runner uses
 //!      it as the base of the next incremental bundle for this (session, executor).
@@ -56,13 +57,22 @@
 //!      `cancelled`. A failed exec has `snapshot_applied: false` unless the snapshot was
 //!      checked out before the failure.
 //!    - With `sync_back` and a command that ran, the executor makes a commit of its tracked
-//!      changes as a child of `snapshot`. It sets `result_commit` and `result_bundle_chunks`,
-//!      and sends `result_chunk {id, index, data}` for each chunk after `exec_exit`. The
-//!      result bundle contains `result_commit` and has `snapshot` as its prerequisite. When the
-//!      command did not change tracked files, both fields are missing.
-//! 4. `exec_cancel {id}` stops the exec: the executor kills the process group, then sends the
-//!    `exec_exit` with `error: "cancelled"`. A cancel of an unknown or finished exec is ignored.
-//!    The timeout (`timeout_s`, 0 means [`DEFAULT_TIMEOUT_SECS`]) ends an exec in the same way.
+//!      changes as a child of `snapshot`. It sets `result_commit` and `result_bundle_chunks`
+//!      in the `exec_exit`, and sends `result_chunk {id, index, data}` for each chunk right
+//!      after it. The result bundle contains `result_commit` and has `snapshot` as its
+//!      prerequisite. When the command did not change tracked files, both fields are missing.
+//!      A cancel or a timeout gives no result bundle.
+//! 4. The exec is *complete* when `exec_exit` is sent and, if `result_bundle_chunks` is set,
+//!    when all result chunks are sent. Until then the executor keeps the exec open for its
+//!    checkout lock. `exec_cancel` after the `exec_exit` has no effect: the executor still sends
+//!    the result chunks. If the connection closes before the last result chunk, the result is
+//!    lost: the server ends the exec with `ExecFailed` (code `executor_lost`) to the home
+//!    runner, also when the runner already got the `exec_exit`. The runner then treats the
+//!    result as not received. The snapshot stays acknowledged.
+//! 5. `exec_cancel {id}` stops a running exec: the executor kills the process group, then sends
+//!    the `exec_exit` with `error: "cancelled"`. A cancel of an unknown or complete exec is
+//!    ignored. The timeout (`timeout_s`, 0 means [`DEFAULT_TIMEOUT_SECS`]) ends an exec in the
+//!    same way, with `error: "timeout"`.
 //!
 //! A *sync only* exec has `command: null`, no forced files and `sync_back: false`. The
 //! executor applies the bundle and answers `exec_exit` with `snapshot_applied: true` and no
@@ -80,11 +90,18 @@
 //! - The `id` of a request is a [`RequestId`]. The `terminal_id` comes from the server.
 //!
 //! The executor keeps the output of a terminal and answers `terminal_subscribe` with
-//! `terminal_replay`, like a runner. A terminal does not live through a restart of the
-//! executor. The executor does not keep a list after a restart, so `terminal_list_result` is
-//! empty then. The server ends the terminals of a lost connection with the reason `executor_lost`
-//! ([`crate::model::TerminalExitReason::ExecutorLost`]), or it subscribes again after the
-//! executor connects again and the list shows the terminal.
+//! `terminal_replay`, like a runner.
+//!
+//! A terminal lives only as long as the connection of the executor. There is no recovery:
+//!
+//! - When the executor loses the connection to the server, it kills all its terminals (and
+//!   its running execs). It keeps the checkouts.
+//! - When the server sees the connection close (also when a second connection replaces it,
+//!   or an admin revokes the executor), it ends each terminal of the executor at once. It sends
+//!   `terminal_exited` to the watchers with the reason `executor_lost`
+//!   ([`crate::model::TerminalExitReason::ExecutorLost`]) and `code` `null`.
+//! - The server does not send `terminal_list` to an executor. The executor answers it with an
+//!   empty `terminal_list_result`. The message exists for symmetry with the runner protocol.
 //!
 //! # Checkout clean-up
 //!
@@ -95,13 +112,13 @@
 //!
 //! # Lost connections
 //!
-//! - The executor connection closes: the server ends every exec of that executor with
-//!   `ExecFailed` (code `executor_lost`) to its home runner, and ends the terminals. A
-//!   `sync_back` result that did not arrive in full is not a success.
-//! - The executor loses the server: it kills the running processes of its execs, and keeps the
-//!   checkouts. It connects again with backoff.
+//! - The executor connection closes: the server ends every incomplete exec of that executor
+//!   with `ExecFailed` (code `executor_lost`) to its home runner, and ends the terminals as
+//!   above. A `sync_back` result that did not arrive in full is not a success.
+//! - The executor loses the server: it kills its running processes, terminals and execs, and
+//!   keeps the checkouts. It connects again with backoff.
 //! - The home runner connection closes: the server sends `exec_cancel` for each exec of it.
-//! - Messages for an exec that already ended are ignored.
+//! - Messages for a complete exec, or for an unknown exec, are ignored.
 //!
 //! # Signing
 //!
@@ -219,6 +236,25 @@ impl ExecutorCapabilities {
     }
 }
 
+/// Check the path of a forced file: it is relative, uses `/` as the separator, has no empty,
+/// `.` or `..` component, no `.git` component (any case), no NUL or backslash, no drive
+/// prefix (`C:`), and has at most 1024 bytes. The home runner and the executor both check it.
+pub fn forced_path_is_valid(path: &str) -> bool {
+    if path.is_empty() || path.len() > 1024 || path.starts_with('/') {
+        return false;
+    }
+    if path.contains(['\0', '\\']) {
+        return false;
+    }
+    path.split('/').all(|part| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && !part.eq_ignore_ascii_case(".git")
+            && !(part.len() == 2 && part.as_bytes()[1] == b':')
+    })
+}
+
 /// Parse a label selector such as `os=macos` or `os=linux,arch=arm64` into pairs. Returns
 /// `None` when a part has no `=` or an empty key. A selector has at least one pair.
 pub fn parse_selector(selector: &str) -> Option<Vec<(&str, &str)>> {
@@ -290,8 +326,11 @@ pub struct ExecutorInfo {
 /// `.env`). The executor writes it with mode `0600`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForcedFile {
-    /// The path relative to the checkout. The executor rejects an absolute path, a `..`
-    /// component and a `.git` component.
+    /// The path relative to the checkout. [`forced_path_is_valid`] must be `true`. The executor
+    /// must also not follow a symbolic link when it writes the file: it makes the parent
+    /// directories itself, fails when a parent or the file is a symbolic link, and creates the
+    /// file with an exclusive open (mode `0600`, replacing an existing regular file). A path
+    /// that fails any rule fails the exec with `error` `invalid_forced_file`.
     pub path: String,
     /// The content, in base64.
     pub data_base64: String,
@@ -513,6 +552,37 @@ mod tests {
         let sizes: Vec<_> = split_chunks(&data).map(<[u8]>::len).collect();
         assert_eq!(sizes, [CHUNK_SIZE, CHUNK_SIZE, 5]);
         assert_eq!(split_chunks(&[]).count(), 0);
+    }
+
+    #[test]
+    fn forced_paths() {
+        for ok in [
+            ".env",
+            "a/b/.env.local",
+            "dir/file.txt",
+            "a.git/x",
+            ".gitignore",
+        ] {
+            assert!(forced_path_is_valid(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "/etc/passwd",
+            "../x",
+            "a/../x",
+            "a//b",
+            "./a",
+            "a/",
+            ".git/config",
+            "a/.GIT/x",
+            "a\\b",
+            "C:/x",
+            "a/C:",
+            "a\0b",
+        ] {
+            assert!(!forced_path_is_valid(bad), "{bad:?}");
+        }
+        assert!(!forced_path_is_valid(&"a".repeat(1025)));
     }
 
     #[test]

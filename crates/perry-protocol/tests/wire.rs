@@ -2396,6 +2396,27 @@ fn runner_executor_messages() {
     );
     check(
         RunnerToServer::Request {
+            rid: "r-1b".into(),
+            body: RunnerRequest::ResolveExecutor {
+                session_id: session(),
+                target: "os=linux".into(),
+            },
+        },
+        json!({"type": "request", "rid": "r-1b", "body": {"type": "resolve_executor",
+               "session_id": SESSION, "target": "os=linux"}}),
+    );
+    check(
+        ServerToRunner::Response {
+            rid: "r-1b".into(),
+            result: RunnerResponse::Executor {
+                executor: executor_info(),
+            },
+        },
+        json!({"type": "response", "rid": "r-1b",
+               "result": {"type": "executor", "executor": executor_info_json()}}),
+    );
+    check(
+        RunnerToServer::Request {
             rid: "r-2".into(),
             body: RunnerRequest::ExecStart {
                 session_id: session(),

@@ -839,6 +839,8 @@ fn runner_terminal(
         created_by: by.map(|b| b.parse().unwrap()),
         created_at: "2026-11-29T10:00:00.000Z".to_owned(),
         exited: false,
+        executor_id: None,
+        executor_name: None,
     }
 }
 

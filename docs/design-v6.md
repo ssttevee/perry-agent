@@ -138,11 +138,12 @@ Executor to server (`ExecutorToServer`):
 - `result_chunk {id, index, data}` after `exec_exit`.
 - `pong`, `ack`, `error`, and the terminal answers `terminal_replay`, `terminal_list_result`, `terminal_output`, `terminal_exited`.
 
-An executor runs the execs of one checkout one at a time. A lost executor connection fails its execs and ends its terminals (`TerminalExitReason::ExecutorLost`).
+An executor runs the execs of one checkout one at a time. An exec is complete after `exec_exit` and all result chunks. A lost executor connection fails the incomplete execs and ends all terminals of the executor at once (`TerminalExitReason::ExecutorLost`): a terminal does not survive a reconnect. An executor writes forced files without it following symbolic links.
 
 ### 6.2 Runner protocol additions (protocol 6)
 
 - `RunnerRequest::ListExecutors {session_id}`, answered by `RunnerResponse::Executors {executors}`.
+- `RunnerRequest::ResolveExecutor {session_id, target}`, answered by `RunnerResponse::Executor {executor}`. The bundle base depends on the executor, so the runner resolves the target first, then builds the bundle and pins `exec_start` to `id:<executor id>`.
 - `RunnerRequest::ExecStart {session_id, exec_id, target, snapshot, base?, bundle_chunks, forced_files, command?, timeout_s, sync_back}`. The runner chooses `exec_id`. The server answers `RunnerResponse::ExecAccepted {executor}` or `Error` with the code `no_match`, `offline`, `forbidden` or `invalid_input`. `target` is `id:<executor id>`, a label selector (has `=`) or a name.
 - `RunnerToServer::ExecBundleChunk {exec_id, index, data}` follows the request. `RunnerToServer::ExecCancel {exec_id}`.
 - Server to runner: `ExecOutput {exec_id, seq, data}`, `ExecExit {exec_id, code?, duration_ms, snapshot_applied, result_commit?, result_chunks?, error?}`, `ExecResultChunk {exec_id, index, data}`, and `ExecFailed {exec_id, code, message}` (codes `executor_lost`, `bundle_incomplete`, `cancelled`, `internal`). `ExecFailed` replaces the `ExecStarted` of the first plan: the response `ExecAccepted` says that the exec started.

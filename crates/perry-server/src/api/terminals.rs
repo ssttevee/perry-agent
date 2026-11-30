@@ -274,6 +274,8 @@ impl Registry {
             created_by,
             created_at,
             exited: false,
+            executor_id: None,
+            executor_name: None,
         };
         self.lock()
             .entries
@@ -890,6 +892,8 @@ pub async fn create(
             created_by,
             created_at,
             exited: false,
+            executor_id: None,
+            executor_name: None,
         },
     )))
 }
@@ -1151,6 +1155,8 @@ mod tests {
                 created_by: None,
                 created_at: "t".to_owned(),
                 exited: false,
+                executor_id: None,
+                executor_name: None,
             },
         );
         assert!(reg.reserve(session).is_none(), "7 opening + 1 open");
@@ -1169,6 +1175,8 @@ mod tests {
             created_by: None,
             created_at: "t".to_owned(),
             exited: false,
+            executor_id: None,
+            executor_name: None,
         };
         // The exit event comes while the create waits for the runner.
         let reservation = reg.reserve(session).unwrap();
@@ -1197,6 +1205,8 @@ mod tests {
             created_by: None,
             created_at: String::new(),
             exited: false,
+            executor_id: None,
+            executor_name: None,
         };
         let added = reg.recover(ws, vec![mk(known, "Other"), mk(new, "Terminal 5")]);
         assert_eq!(added.len(), 1);
