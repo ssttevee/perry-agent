@@ -512,6 +512,8 @@ impl PerryApp {
             .top(px(TAB_BAR_HEIGHT - 4.))
             .right(px(8.))
             .w(px(200.))
+            .max_h(px(320.))
+            .overflow_y_scroll()
             .p_1()
             .flex()
             .flex_col()

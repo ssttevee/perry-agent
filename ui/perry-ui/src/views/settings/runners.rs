@@ -60,6 +60,9 @@ pub struct RunnersView {
     load: Load<()>,
     generation: u64,
     add: Option<Add>,
+    /// Counts the opens and the closes of the add panel. An answer that comes after a close
+    /// is dropped, so a token never comes back after Cancel.
+    add_epoch: u64,
     edit: Option<Edit>,
     error: Option<String>,
     busy: bool,
@@ -86,6 +89,7 @@ impl RunnersView {
             load: Load::Loading,
             generation: 0,
             add: None,
+            add_epoch: 0,
             edit: None,
             error: None,
             busy: false,
@@ -138,6 +142,7 @@ impl RunnersView {
         );
         crate::widgets::input::focus_input(&input, window, cx);
         self.add = Some(Add::Name(input));
+        self.add_epoch += 1;
         self.edit = None;
         self.error = None;
         cx.notify();
@@ -166,12 +171,18 @@ impl RunnersView {
         self.error = None;
         let (store, server) = (self.ctx.store.clone(), self.ctx.server);
         let planned = name.clone();
+        let epoch = self.add_epoch;
         spawn_op(
             window,
             cx,
             async move { store.create_enrollment(server, &name).await },
             move |this, result, _, cx| {
                 this.busy = false;
+                if this.add_epoch != epoch {
+                    // The user closed the panel. Drop the token.
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(enrollment) => {
                         this.add = Some(Add::Token {
@@ -198,6 +209,7 @@ impl RunnersView {
 
     fn close_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add = None;
+        self.add_epoch += 1;
         self.error = None;
         // The runner may have connected after the last event.
         self.reload(window, cx);
@@ -248,6 +260,7 @@ impl RunnersView {
             confirm_revoke: false,
         });
         self.add = None;
+        self.add_epoch += 1;
         self.error = None;
         cx.notify();
     }
@@ -538,6 +551,7 @@ impl RunnersView {
                                 .child(button("cancel-add", "Cancel", Kind::Plain, cx).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.add = None;
+                                        this.add_epoch += 1;
                                         this.error = None;
                                         cx.notify();
                                     }),
@@ -892,6 +906,13 @@ impl RunnersView {
         self.create_enrollment(window, cx);
     }
 
+    /// The user presses Cancel in the add panel.
+    pub(crate) fn test_cancel_add(&mut self, cx: &mut Context<Self>) {
+        self.add = None;
+        self.add_epoch += 1;
+        cx.notify();
+    }
+
     /// `(token, waiting)`: the token of the add panel, and `true` while it waits.
     pub(crate) fn test_add_state(&self) -> Option<(String, bool)> {
         match &self.add {
@@ -955,6 +976,10 @@ impl RunnersView {
 
     pub(crate) fn test_error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    pub(crate) fn test_busy(&self) -> bool {
+        self.busy
     }
 
     pub(crate) fn test_editing(&self) -> bool {

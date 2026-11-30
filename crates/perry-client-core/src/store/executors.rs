@@ -28,11 +28,28 @@ pub(crate) struct ExecutorCache {
     /// Counts the status events. A list that was asked for at count `n` must not undo a
     /// status that an event gave after `n`.
     clock: u64,
+    /// The newest request ticket of each list. An older answer does not replace a newer one.
+    tickets: HashMap<Scope, (u64, u64)>,
     last_status: HashMap<(ServerId, ExecutorId), (ExecutorStatus, Option<Timestamp>, u64)>,
 }
 
 impl ExecutorCache {
-    fn apply_list(&mut self, scope: Scope, since: u64, mut items: Vec<ExecutorInfo>) {
+    /// Start a request for a list: the ticket and the event clock at the start.
+    fn begin(&mut self, scope: Scope) -> (u64, u64) {
+        let entry = self.tickets.entry(scope).or_default();
+        entry.0 += 1;
+        (entry.0, self.clock)
+    }
+
+    /// Apply the answer of a request. It is dropped when a newer request of the same list
+    /// already got its answer (a membership or access change must not come back).
+    fn apply_list(&mut self, scope: Scope, request: (u64, u64), mut items: Vec<ExecutorInfo>) {
+        let (ticket, since) = request;
+        let entry = self.tickets.entry(scope).or_default();
+        if ticket < entry.1 {
+            return;
+        }
+        entry.1 = ticket;
         for item in &mut items {
             if let Some((status, seen, at)) = self.last_status.get(&(scope.0, item.id))
                 && *at > since
@@ -48,15 +65,15 @@ impl ExecutorCache {
 }
 
 impl Inner {
-    fn executor_clock(&self) -> u64 {
-        self.executors.lock().unwrap().clock
+    fn begin_executors(&self, scope: Scope) -> (u64, u64) {
+        self.executors.lock().unwrap().begin(scope)
     }
 
-    fn put_executors(&self, scope: Scope, since: u64, items: Vec<ExecutorInfo>) {
+    fn put_executors(&self, scope: Scope, request: (u64, u64), items: Vec<ExecutorInfo>) {
         self.executors
             .lock()
             .unwrap()
-            .apply_list(scope, since, items);
+            .apply_list(scope, request, items);
         self.notify(Change::Executors(scope.0));
     }
 
@@ -123,9 +140,9 @@ impl Inner {
 
     async fn load_admin_executors(&self, server: ServerId) -> Result<Vec<ExecutorInfo>> {
         let api = self.require_api(server)?;
-        let since = self.executor_clock();
+        let request = self.begin_executors((server, None));
         let items = api.executors().await?;
-        self.put_executors((server, None), since, items.clone());
+        self.put_executors((server, None), request, items.clone());
         Ok(items)
     }
 
@@ -135,9 +152,9 @@ impl Inner {
         workspace: WorkspaceId,
     ) -> Result<Vec<ExecutorInfo>> {
         let api = self.require_api(server)?;
-        let since = self.executor_clock();
+        let request = self.begin_executors((server, Some(workspace)));
         let items = api.workspace_executors(workspace).await?;
-        self.put_executors((server, Some(workspace)), since, items.clone());
+        self.put_executors((server, Some(workspace)), request, items.clone());
         Ok(items)
     }
 
@@ -145,6 +162,7 @@ impl Inner {
     pub fn drop_executors(&self, server: ServerId) {
         let mut cache = self.executors.lock().unwrap();
         cache.lists.retain(|s, _| s.0 != server);
+        cache.tickets.retain(|s, _| s.0 != server);
         cache.last_status.retain(|k, _| k.0 != server);
     }
 }
@@ -274,16 +292,43 @@ mod tests {
             .last_status
             .insert((server(), id), (ExecutorStatus::Online, None, cache.clock));
         // Asked for at clock 0: the event is newer than the list.
-        cache.apply_list((server(), None), 0, vec![info(1, ExecutorStatus::Offline)]);
+        cache.apply_list(
+            (server(), None),
+            (1, 0),
+            vec![info(1, ExecutorStatus::Offline)],
+        );
         assert_eq!(
             cache.lists[&(server(), None)][0].status,
             ExecutorStatus::Online
         );
         // Asked for at clock 1: the list is newer than the event.
-        cache.apply_list((server(), None), 1, vec![info(1, ExecutorStatus::Offline)]);
+        cache.apply_list(
+            (server(), None),
+            (2, 1),
+            vec![info(1, ExecutorStatus::Offline)],
+        );
         assert_eq!(
             cache.lists[&(server(), None)][0].status,
             ExecutorStatus::Offline
         );
+    }
+
+    #[test]
+    fn an_older_answer_does_not_replace_a_newer_one() {
+        let mut cache = ExecutorCache::default();
+        let scope = (server(), None);
+        let old = cache.begin(scope);
+        let new = cache.begin(scope);
+        cache.apply_list(scope, new, vec![info(1, ExecutorStatus::Online)]);
+        // The older request answers last, with a list that still has a second runner.
+        cache.apply_list(
+            scope,
+            old,
+            vec![
+                info(1, ExecutorStatus::Online),
+                info(2, ExecutorStatus::Online),
+            ],
+        );
+        assert_eq!(cache.lists[&scope].len(), 1);
     }
 }

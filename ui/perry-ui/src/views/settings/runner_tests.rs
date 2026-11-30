@@ -215,3 +215,23 @@ async fn the_page_draws_at_a_phone_width(cx: &mut TestAppContext) {
     draw(cx);
     env.store.shutdown();
 }
+
+#[gpui::test]
+async fn an_enrollment_that_answers_after_cancel_does_not_come_back(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_admin(true));
+    let (_pane, page) = page_of(&env, cx);
+    page.update_in(cx, |p, window, cx| {
+        p.test_open_add(window, cx);
+        p.test_set_add_name("late-box", window, cx);
+        p.test_create(window, cx);
+        p.test_cancel_add(cx);
+    });
+    // The server makes the token. The page drops it.
+    wait_for(cx, "the answer", |cx| {
+        page.read_with(cx, |p, _| !p.test_busy())
+    });
+    draw(cx);
+    assert!(page.read_with(cx, |p, _| p.test_add_state()).is_none());
+    env.store.shutdown();
+}
