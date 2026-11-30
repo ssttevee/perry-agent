@@ -47,6 +47,10 @@ The orchestrator must check in the browser or the desktop app:
 - Open a schedule form or a server rename, and check Escape.
 - A terminal or `run_on` row of the deleted runner still shows its runner name.
 
+### Orchestrator check (2026-11-30)
+
+- Chrome, desktop, after the redeploy of `main`: "Add runner" then Escape closes only the form, and Settings stays. On the revoked runner `ca-check` (the WI-093 test runner), Delete shows "Confirm delete" and "Cancel"; Escape cancels; "Confirm delete" removes the row, and a reload does not bring it back. I did not delete the revoked `mac` of the user.
+
 ## Follow-ups
 
 - The `checkout_remove` messages for a deleted runner are lost. If the machine of the runner comes back, a user must remove its old checkouts by hand.

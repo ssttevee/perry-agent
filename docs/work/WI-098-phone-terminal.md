@@ -56,8 +56,15 @@ See `docs/design-v6.md` section 11.4. The user's screenshot (Pixel, Chrome): fou
 3. Tap the terminal: the keyboard opens and the Keys bar shows. Hide the keyboard (the hide key and then the back gesture). The Keys bar must go away (the terminal lost the focus). A tap on the terminal must open the keyboard again.
 4. Rotate the phone or change the browser zoom, then check that typing still works. A terminal from before this change can still show the old fault: make a new one.
 
+### Orchestrator check (2026-11-30)
+
+- Chrome, 390x844 with touch, after the redeploy of `main`: a new terminal starts at 47x41 (`stty size`). With a prompt of exactly 47 columns (`PS1` of x characters and `# `), `pwd` shows on one line and the output is correct. With the normal prompt (it wraps to two lines at this width), a panel close and reopen gives no extra line and no lost line.
+- A reopen sends one `terminal_resize` with the same columns (47) and other rows (41 to 46, the Keys bar hides). With the prompt of exactly the full width, the first reopen erased the `pwd` line and its output (bash redrew the prompt some lines higher). A second reopen changed nothing. This looks like the bash redraw of an exact-width prompt after `SIGWINCH`, and not like the client. See Follow-ups.
+- Not tested: the keyboard hide and tap on a real phone.
+
 ## Follow-ups
 
 - Make the server terminal only after the first paint of the view (a pending tab), so that the start size is always exact (WI-096 owns the tab code).
 - The key bar changes the number of rows with each focus change. A fixed key bar space on a touch device would stop these resizes.
 - The runner could skip the `SIGWINCH` at subscribe when the watcher is the first one after the start of the shell.
+- A prompt of exactly the terminal width loses lines once after a rows-only resize (Keys bar hides). Check whether the runner can skip a `SIGWINCH` when only the rows change by the Keys bar, or keep the rows fixed while the Keys bar shows.

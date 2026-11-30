@@ -47,6 +47,10 @@ See `docs/design-v6.md` section 11.5. On the Pixel, a long press no longer turns
 - A tooltip can show with the hover on a long hold (tooltips show on hover). Check that it does not hide the context menu.
 - Mouse on the desktop: hover works as before.
 
+### Orchestrator check (2026-11-30)
+
+- Chrome, 390x844 with touch, after the redeploy of `main`: a held touch on "Session 375ad4" shows the row highlight at 250 ms, and the context menu opens at about 500 ms. A swipe scrolls the list and shows no highlight.
+
 ## Follow-ups
 
 - If a fling shows the hover, add a touch-hover state to GPUI (a patch of the gesture recognizer), or stop the momentum scroll positions from moving the mouse.

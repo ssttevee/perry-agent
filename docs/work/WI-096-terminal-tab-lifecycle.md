@@ -57,6 +57,10 @@ For the orchestrator, check in Chrome on the local stack:
 4. Open the "+" menu: Files, Terminal, Terminal on <runner>, Side chat. No "Terminal N" entries.
 5. With two clients on one session, press Ctrl-D in one: the tab closes in both.
 
+### Orchestrator check (2026-11-30)
+
+- Chrome, desktop, after the redeploy of `main`: the "+" menu reads Files, Terminal, Terminal on linux, Terminal on windows, Side chat (the offline `mac` is not listed, and the old "Terminal 6" and "Terminal 8" are gone from the menu). Ctrl-D in "Terminal on linux" closed the tab, and the terminal list API no longer had it. The "x" on a home terminal asked "The shell is still running and it will end"; "Close terminal" removed it from the list. Ctrl-D also closed a tab at 390 px with touch.
+
 ## Follow-ups
 
 - WI-097 (panel tab sync) can drop its "terminal tabs are not stored" rule only after it checks that a stored terminal tab for an ended terminal is removed.
