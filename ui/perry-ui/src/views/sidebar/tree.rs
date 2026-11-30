@@ -36,7 +36,7 @@ pub(crate) fn dot(state: DotState, pulse: bool, t: &Theme) -> gpui::Div {
 
 impl PerryApp {
     /// The tree of the current workspace, with the project filter and the search applied.
-    pub(super) fn current_tree(&self, cx: &gpui::App) -> Vec<TreeProject> {
+    pub(crate) fn current_tree(&self, cx: &gpui::App) -> Vec<TreeProject> {
         let Some(ws) = self.sidebar.current else {
             return Vec::new();
         };
@@ -187,6 +187,10 @@ impl PerryApp {
         }
         let chevron_slot: AnyElement = if thread.expandable() {
             div()
+                .debug_selector({
+                    let title = thread.title.clone();
+                    move || format!("tree-chevron-{title}")
+                })
                 .id(SharedString::from(format!("tree-chevron-{}", key.id)))
                 .size(px(16.))
                 .flex_none()
@@ -207,6 +211,7 @@ impl PerryApp {
         let action = action_button(
             SharedString::from(format!("tree-settle-{}", key.id)),
             if settled { "Unsettle" } else { "Settle" },
+            format!("tree-action-{}", thread.title),
             &t,
         )
         .on_click(cx.listener(move |this, _, window, cx| {

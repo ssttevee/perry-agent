@@ -669,6 +669,11 @@ impl PerryApp {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_tree_open_count(&self) -> usize {
+        self.sidebar.tree_open.len()
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_tree_view(&self) -> bool {
         self.sidebar.tree_view
     }

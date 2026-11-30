@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 const ARCHIVED_AT: &str = "2026-07-01T00:00:00Z";
 
-fn conflict(message: &str) -> Response {
+pub(crate) fn conflict(message: &str) -> Response {
     (
         StatusCode::CONFLICT,
         [("content-type", "application/json")],

@@ -798,3 +798,367 @@ async fn a_chat_has_its_own_card_and_the_chats_row_of_the_filter(cx: &mut TestAp
     draw(cx);
     assert!(mailbox(&env, cx).active.iter().all(|r| r.key.id != chat_id));
 }
+
+// ---------------------------------------------------------------------------------------------
+// WI-074: the row buttons, the workspace switch, the tree view and the thread menu
+
+fn titles(env: &Env, cx: &mut VisualTestContext) -> Vec<String> {
+    env.app.read_with(cx, |app, cx| {
+        app.current_tree(cx)
+            .iter()
+            .flat_map(|p| crate::model::tree::flatten(&p.threads))
+            .map(|t| t.title.clone())
+            .collect()
+    })
+}
+
+fn title_of(env: &Env, cx: &mut VisualTestContext, k: SessionKey) -> String {
+    env.app.read_with(cx, |app, cx| {
+        crate::model::snapshot::session_title(app.test_snapshot(cx).any_session(k).unwrap())
+    })
+}
+
+fn open_tree(env: &Env, cx: &mut VisualTestContext) {
+    env.app.update(cx, |app, cx| app.set_tree_view(true, cx));
+    draw(cx);
+}
+
+/// Right-click the row of a thread in the tree.
+fn right_click_thread(cx: &mut VisualTestContext, title: &str) {
+    let selector: &'static str = Box::leak(format!("tree-thread-{title}").into_boxed_str());
+    let at = cx.debug_bounds(selector).expect("the row").center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    draw(cx);
+}
+
+fn confirm(env: &Env, cx: &mut VisualTestContext) {
+    let view = env
+        .app
+        .read_with(cx, |app, _| app.test_modal_view())
+        .expect("a confirm dialog");
+    let dialog = view
+        .downcast::<crate::views::dialogs::ConfirmDialog>()
+        .expect("a confirm dialog");
+    dialog.update(cx, |_, cx| {
+        cx.emit(crate::views::dialogs::DialogEvent::Confirmed)
+    });
+    draw(cx);
+}
+
+#[gpui::test]
+async fn the_settle_button_sits_inside_its_row_at_the_place_of_the_age(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let k = key(&env, 0, 12);
+    env.app
+        .update_in(cx, |app, window, cx| app.set_settled(k, true, window, cx));
+    let st = env.store.clone();
+    wait_for(cx, "the settle", move |_| {
+        st.marks_of(k).is_some_and(|m| m.settled_rev.is_some())
+    });
+    env.app.update(cx, |app, cx| {
+        app.set_shelf_open(perry_client_core::MailboxGroup::Settled, true, cx)
+    });
+    draw(cx);
+    // The Unsettle button is fully inside the settled row.
+    let row = cx.debug_bounds("row-settled-0").expect("the settled row");
+    let button = cx.debug_bounds("unsettle-settled-0").expect("the button");
+    assert!(row.contains(&button.origin) && row.contains(&button.bottom_right()));
+    // The Settle button of a card is inside the first line of the card (24 px from the
+    // padding), so it is at the place of the age or "Done" text.
+    let card = cx.debug_bounds("row-active-0").expect("the card");
+    let settle = cx.debug_bounds("settle-active-0").expect("the button");
+    assert!(card.contains(&settle.origin) && card.contains(&settle.bottom_right()));
+    assert!(settle.top() - card.top() <= gpui::px(20.));
+}
+
+#[gpui::test]
+async fn a_workspace_switch_clears_the_open_thread_and_shows_only_its_projects(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 2);
+    draw(cx);
+    let k = key(&env, 0, 10);
+    env.app
+        .update_in(cx, |app, window, cx| app.open_session(k, window, cx));
+    draw(cx);
+    assert_eq!(env.app.read_with(cx, |app, _| app.selected), Some(k));
+    let target = ws_key(&env, 1);
+    env.app
+        .update_in(cx, |app, window, cx| app.pick_workspace(target, window, cx));
+    draw(cx);
+    assert_eq!(env.app.read_with(cx, |app, _| app.selected), None);
+    assert_eq!(env.app.read_with(cx, |app, cx| app.main_view(cx)), None);
+    // A new draft lists the projects of the new workspace only.
+    env.app
+        .update_in(cx, |app, window, cx| app.new_draft(window, cx));
+    draw(cx);
+    let draft = env
+        .app
+        .read_with(cx, |app, _| app.draft_pane().cloned())
+        .expect("the draft");
+    assert_eq!(
+        draft.read_with(cx, |d, _| d.project()).map(|(s, _)| s),
+        Some(env.servers[1])
+    );
+    // The projects of the sidebar and the tree come from the new workspace only.
+    let snap = env.app.read_with(cx, |app, cx| app.test_snapshot(cx));
+    let names: Vec<String> = crate::model::mailbox::workspace_projects(&snap, target)
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    assert_eq!(names, ["app", "docs"]);
+    let tree = env.app.read_with(cx, |app, cx| app.current_tree(cx));
+    assert!(
+        tree.iter()
+            .all(|p| p.threads.iter().all(|t| t.key.server == env.servers[1]))
+    );
+}
+
+#[gpui::test]
+async fn a_draft_after_a_switch_does_not_take_the_project_of_the_old_thread(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 2);
+    draw(cx);
+    let k = key(&env, 0, 10);
+    env.app
+        .update_in(cx, |app, window, cx| app.open_session(k, window, cx));
+    draw(cx);
+    // `follow_session` keeps the thread (the app opens a thread of another workspace). A
+    // draft from here starts in the workspace that the sidebar shows.
+    let target = ws_key(&env, 1);
+    env.app.update(cx, |app, cx| app.set_workspace(target, cx));
+    env.app
+        .update_in(cx, |app, window, cx| app.open_draft(None, window, cx));
+    draw(cx);
+    let draft = env
+        .app
+        .read_with(cx, |app, _| app.draft_pane().cloned())
+        .expect("the draft");
+    assert_eq!(
+        draft.read_with(cx, |d, _| d.project()).map(|(s, _)| s),
+        Some(env.servers[1])
+    );
+}
+
+#[gpui::test]
+async fn the_view_toggle_switches_the_view_and_keeps_the_choice(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    assert!(!env.app.read_with(cx, |app, _| app.test_tree_view()));
+    assert!(cx.debug_bounds("tree-project-app").is_none());
+    click(cx, "sidebar-view-toggle");
+    draw(cx);
+    assert!(env.app.read_with(cx, |app, _| app.test_tree_view()));
+    assert!(cx.debug_bounds("tree-project-app").is_some());
+    assert!(cx.update(|_, cx| local_settings(cx).get::<crate::model::mailbox::TreeViewSetting>()));
+    click(cx, "sidebar-view-toggle");
+    draw(cx);
+    assert!(!env.app.read_with(cx, |app, _| app.test_tree_view()));
+    assert!(!cx.update(|_, cx| local_settings(cx).get::<crate::model::mailbox::TreeViewSetting>()));
+}
+
+#[gpui::test]
+async fn the_tree_expands_and_collapses_projects_and_threads(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let parent = key(&env, 0, 10);
+    let child = rt
+        .block_on(env.store.create_side_chat(
+            parent,
+            perry_protocol::rest::CreateSideChatRequest::default(),
+        ))
+        .unwrap()
+        .session
+        .id;
+    let child_key = SessionKey::new(parent.server, child);
+    wait_for(cx, "the child count", |cx| {
+        env.app.read_with(cx, |app, cx| {
+            app.test_snapshot(cx)
+                .session(parent)
+                .is_some_and(|s| s.child_count == 1)
+        })
+    });
+    open_tree(&env, cx);
+    let parent_title = title_of(&env, cx, parent);
+    let child_title = title_of(&env, cx, child_key);
+    let child_selector: &'static str =
+        Box::leak(format!("tree-thread-{child_title}").into_boxed_str());
+    // The parent has a chevron and its child is hidden.
+    assert!(cx.debug_bounds(child_selector).is_none());
+    let chevron: &'static str = Box::leak(format!("tree-chevron-{parent_title}").into_boxed_str());
+    click(cx, chevron);
+    draw(cx);
+    assert!(cx.debug_bounds(child_selector).is_some());
+    let rows_open = env.app.read_with(cx, |app, _| app.test_tree_open_count());
+    assert_eq!(rows_open, 1);
+    click(cx, chevron);
+    draw(cx);
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_tree_open_count()),
+        0
+    );
+    // A click on a project node closes it, and the threads leave the tree view.
+    let thread_selector: &'static str =
+        Box::leak(format!("tree-thread-{parent_title}").into_boxed_str());
+    assert!(cx.debug_bounds(thread_selector).is_some());
+    click(cx, "tree-project-app");
+    draw(cx);
+    assert!(cx.debug_bounds(thread_selector).is_none());
+    click(cx, "tree-project-app");
+    draw(cx);
+    assert!(cx.debug_bounds(thread_selector).is_some());
+}
+
+#[gpui::test]
+async fn the_search_works_in_the_tree_and_a_thread_opens_on_click(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    open_tree(&env, cx);
+    let all = titles(&env, cx);
+    assert!(all.len() >= 3);
+    let input = env.app.read_with(cx, |app, _| app.test_search_input());
+    input.update_in(cx, |i, window, cx| i.set_text("long", window, cx));
+    draw(cx);
+    assert_eq!(titles(&env, cx), ["Long session"]);
+    // A click on the row opens the thread.
+    click(cx, "tree-thread-Long session");
+    draw(cx);
+    let k = key(&env, 0, 11);
+    assert_eq!(env.app.read_with(cx, |app, _| app.selected), Some(k));
+}
+
+#[gpui::test]
+async fn the_thread_menu_renames_filters_and_settles(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    open_tree(&env, cx);
+    let k = key(&env, 0, 11);
+    let title = title_of(&env, cx, k);
+    // Rename opens the rename dialog.
+    right_click_thread(cx, &title);
+    assert!(env.app.read_with(cx, |app, _| app.context_menu.is_some()));
+    click(cx, "context-menu-item-0");
+    draw(cx);
+    assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
+    env.app
+        .update_in(cx, |app, window, cx| app.test_close_modal(window, cx));
+    draw(cx);
+    // Filter sets the project filter to the project of the thread.
+    let project = env.app.read_with(cx, |app, cx| {
+        app.test_snapshot(cx)
+            .session(k)
+            .unwrap()
+            .project_id
+            .unwrap()
+    });
+    right_click_thread(cx, &title);
+    click(cx, "context-menu-item-1");
+    draw(cx);
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_filter()),
+        vec![project]
+    );
+    env.app.update(cx, |app, cx| app.set_filter(Vec::new(), cx));
+    draw(cx);
+    // Settle writes the mark, and the menu then offers Unsettle.
+    right_click_thread(cx, &title);
+    click(cx, "context-menu-item-2");
+    let st = env.store.clone();
+    wait_for(cx, "the settle", move |_| {
+        st.marks_of(k).is_some_and(|m| m.settled_rev.is_some())
+    });
+    draw(cx);
+    right_click_thread(cx, &title);
+    click(cx, "context-menu-item-2");
+    let st = env.store.clone();
+    wait_for(cx, "the unsettle", move |_| {
+        st.marks_of(k).is_some_and(|m| m.settled_rev.is_none())
+    });
+}
+
+#[gpui::test]
+async fn the_thread_menu_archives_and_deletes_after_a_confirm(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    open_tree(&env, cx);
+    let (k_archive, k_delete) = (key(&env, 0, 11), key(&env, 0, 12));
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_session(k_archive, window, cx)
+    });
+    draw(cx);
+    // Archive asks first. A close of the dialog keeps the thread.
+    let title = title_of(&env, cx, k_archive);
+    right_click_thread(cx, &title);
+    click(cx, "context-menu-item-4");
+    draw(cx);
+    assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
+    env.app
+        .update_in(cx, |app, window, cx| app.test_close_modal(window, cx));
+    draw(cx);
+    assert!(
+        env.store
+            .server_sessions(k_archive.server)
+            .iter()
+            .all(|s| s.archived_at.is_none())
+    );
+    // The confirm archives the thread. The open view closes and the row leaves the tree.
+    right_click_thread(cx, &title);
+    click(cx, "context-menu-item-4");
+    draw(cx);
+    confirm(&env, cx);
+    let st = env.store.clone();
+    wait_for(cx, "the archive", move |_| {
+        st.server_sessions(k_archive.server)
+            .iter()
+            .any(|s| s.id == k_archive.id && s.archived_at.is_some())
+    });
+    draw(cx);
+    assert!(!titles(&env, cx).contains(&title));
+    assert_eq!(env.app.read_with(cx, |app, _| app.selected), None);
+    // Delete asks first too, and removes the thread for good.
+    let fixture_before = env._fixtures[0].session_count();
+    let title = title_of(&env, cx, k_delete);
+    right_click_thread(cx, &title);
+    click(cx, "context-menu-item-5");
+    draw(cx);
+    confirm(&env, cx);
+    let st = env.store.clone();
+    wait_for(cx, "the delete", move |_| {
+        st.server_sessions(k_delete.server)
+            .iter()
+            .all(|s| s.id != k_delete.id)
+    });
+    assert_eq!(env._fixtures[0].session_count(), fixture_before - 1);
+}
+
+#[gpui::test]
+async fn manage_projects_opens_the_project_settings(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    env.app.update_in(cx, |app, window, cx| {
+        app.open_popover(Popover::ProjectFilter, window, cx)
+    });
+    draw(cx);
+    click(cx, "filter-manage");
+    draw(cx);
+    let ws = ws_key(&env, 0);
+    assert_eq!(
+        env.app.read_with(cx, |app, cx| app.main_view(cx)),
+        Some(MainView::Settings {
+            target: crate::views::settings::SettingsTarget::Workspace(ws.server, ws.workspace),
+            section: Some(crate::views::settings::Section::Projects),
+        })
+    );
+    assert_eq!(env.app.read_with(cx, |app, _| app.test_popover()), None);
+}

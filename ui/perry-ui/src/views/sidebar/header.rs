@@ -83,6 +83,7 @@ impl PerryApp {
             .child(filter_button)
             .child(
                 icon_button("sidebar-view-toggle", &t)
+                    .debug_selector(|| "sidebar-view-toggle".to_owned())
                     .child(icon(if tree { "list" } else { "list-tree" }, t.secondary))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_tree_view(!tree, cx))),
             )

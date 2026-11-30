@@ -198,12 +198,16 @@ impl PerryApp {
         // `display`, because GPUI reads the hover state in prepaint and again in paint, and a
         // child that is skipped in prepaint but drawn in paint panics.
         let touch = crate::host::touch_device(cx);
-        let settle = action_button(("settle", id.1), "Settle", &t).on_click(cx.listener(
-            move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.set_settled(key, true, window, cx);
-            },
-        ));
+        let settle = action_button(
+            ("settle", id.1),
+            "Settle",
+            format!("settle-{}-{}", id.0, id.1),
+            &t,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.set_settled(key, true, window, cx);
+        }));
         let mut meta = div()
             .flex()
             .flex_row()
@@ -259,6 +263,10 @@ impl PerryApp {
             );
         }
         let row = div()
+            .debug_selector({
+                let name = format!("row-{}-{}", id.0, id.1);
+                move || name.clone()
+            })
             .id(id)
             .group(group.clone())
             .relative()
@@ -333,6 +341,10 @@ impl PerryApp {
         let time = crate::model::mailbox::relative_time(now, row.state.sort_ms);
         let touch = crate::host::touch_device(cx);
         let row = div()
+            .debug_selector({
+                let name = format!("row-{}-{}", id.0, id.1);
+                move || name.clone()
+            })
             .id(id)
             .group(group.clone())
             .relative()
@@ -364,12 +376,16 @@ impl PerryApp {
                 group,
                 touch,
                 div().text_size(px(12.)).text_color(t.muted).child(time),
-                action_button(("unsettle", id.1), "Unsettle", &t).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.set_settled(key, false, window, cx);
-                    },
-                )),
+                action_button(
+                    ("unsettle", id.1),
+                    "Unsettle",
+                    format!("unsettle-{}-{}", id.0, id.1),
+                    &t,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.set_settled(key, false, window, cx);
+                })),
             ))
             .on_click(cx.listener(move |this, _, window, cx| this.open_session(key, window, cx)));
         self.with_thread_menu(row, key, cx)
@@ -384,9 +400,11 @@ const SLOT_HEIGHT: f32 = 20.;
 pub(super) fn action_button(
     id: impl Into<gpui::ElementId>,
     label: &'static str,
+    selector: String,
     t: &crate::theme::Theme,
 ) -> gpui::Stateful<gpui::Div> {
     div()
+        .debug_selector(move || selector.clone())
         .id(id)
         .absolute()
         .top_0()
