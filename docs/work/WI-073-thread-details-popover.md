@@ -46,6 +46,8 @@ Not done: "Linked threads" (WI-072 is not in `main`); an in-place rename (the po
 
 How I checked: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` in `ui/perry-ui`, then `scripts/check-all.sh`. I did not check in Chrome (the orchestrator does this at desktop width and 390 px). `views::settings::tests::manage_servers_keeps_the_workspace_and_instance_groups` and `parity_tests::alt_enter_steers_and_clear_brings_the_queue_back` failed once each in a full run and passed alone (timing, not related to this item).
 
+Fix after the Chrome check (branch `ssttevee/details-popover-fix`): the popover was a child of the main column before the transcript, so the transcript painted over it. `PerryApp::render` now adds the popover after the main view and wraps it in `deferred(..).with_priority(1)`. It paints last and, with `occlude`, takes the mouse and scroll events. A GPUI test cannot read pixels, so there is no paint-order test. The existing tests check the layer and the click paths. Check by eye: open the popover on a long thread at 1280 px and at 390 px, and scroll the wheel over the popover (the transcript must not move).
+
 ## Follow-ups
 
 - Show "Linked threads" in the popover when WI-072 is in `main` (a `Session` link list or `GET /sessions/{s}/links`).

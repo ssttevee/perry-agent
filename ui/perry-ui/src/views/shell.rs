@@ -1159,9 +1159,6 @@ impl Render for PerryApp {
                     .flex()
                     .flex_col()
                     .child(self.render_top_bar(narrow, cx))
-                    .when(!in_settings, |d| {
-                        d.children(self.render_details(narrow, window, cx))
-                    })
                     .when_some(notice, |d, (text, color)| {
                         d.child(
                             div()
@@ -1190,7 +1187,15 @@ impl Render for PerryApp {
                                 ),
                         )
                     })
-                    .child(div().flex_1().min_h_0().flex().flex_col().child(main)),
+                    .child(div().flex_1().min_h_0().flex().flex_col().child(main))
+                    // The popover comes last and is deferred, so it paints over the
+                    // transcript and takes its mouse and scroll events.
+                    .when(!in_settings, |d| {
+                        d.children(
+                            self.render_details(narrow, window, cx)
+                                .map(|el| gpui::deferred(el).with_priority(1)),
+                        )
+                    }),
             )
             .children(docked)
             .when_some(sheet, |d, panel| {
