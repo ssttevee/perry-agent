@@ -219,6 +219,7 @@ impl PerryApp {
         let selected = self.selected == Some(key);
         let group: SharedString = format!("tree-{}", key.id).into();
         let touch = crate::host::touch_device(cx);
+        let narrow = self.narrow_layout();
         let settled = thread.settled;
         let age = relative_time(now, thread.activity_ms());
         // The nesting lines: one thin line for each level above the row.
@@ -307,6 +308,7 @@ impl PerryApp {
             .child(action_slot(
                 group,
                 touch,
+                narrow,
                 div().text_size(px(11.)).text_color(t.muted).child(age),
                 action,
             ))

@@ -477,6 +477,12 @@ impl PerryApp {
         }
     }
 
+    /// `true` if the window of the last render used the narrow layout (a phone). The sidebar
+    /// rows use it.
+    pub(super) fn narrow_layout(&self) -> bool {
+        is_narrow(self.viewport_width)
+    }
+
     /// Open a session in the main view. The unsaved-text guard of the settings applies.
     pub fn open_session(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate(MainView::Session(key), window, cx);

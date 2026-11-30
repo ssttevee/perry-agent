@@ -1707,3 +1707,51 @@ async fn the_tree_hides_settled_threads_until_show_settled_is_on(cx: &mut TestAp
         !cx.update(|_, cx| local_settings(cx).get::<crate::model::mailbox::ShowSettledSetting>())
     );
 }
+
+#[gpui::test]
+async fn the_narrow_layout_shows_the_age_and_no_settle_button_and_the_menu_settles(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let k = key(&env, 0, 12);
+    env.app
+        .update_in(cx, |app, window, cx| app.set_settled(k, true, window, cx));
+    let st = env.store.clone();
+    wait_for(cx, "the settle", move |_| {
+        st.marks_of(k).is_some_and(|m| m.settled_rev.is_some())
+    });
+    env.app.update(cx, |app, cx| {
+        app.set_shelf_open(perry_client_core::MailboxGroup::Settled, true, cx)
+    });
+    // The desktop layout has the buttons (hidden until a hover, but in the layout).
+    draw(cx);
+    assert!(cx.debug_bounds("unsettle-settled-0").is_some());
+    assert!(cx.debug_bounds("settle-active-0").is_some());
+    // The narrow layout (390 px) has none, in the mailbox and in the tree.
+    cx.simulate_resize(gpui::size(gpui::px(390.), gpui::px(800.)));
+    env.app.update(cx, |app, cx| app.test_toggle_sidebar(cx));
+    draw(cx);
+    assert!(cx.debug_bounds("row-settled-0").is_some());
+    assert!(cx.debug_bounds("row-active-0").is_some());
+    assert!(cx.debug_bounds("unsettle-settled-0").is_none());
+    assert!(cx.debug_bounds("settle-active-0").is_none());
+    open_tree(&env, cx);
+    env.app.update(cx, |app, cx| app.set_show_settled(true, cx));
+    draw(cx);
+    let title = title_of(&env, cx, k);
+    let other = title_of(&env, cx, key(&env, 0, 11));
+    for t in [&title, &other] {
+        assert!(cx.debug_bounds(row_selector(t)).is_some());
+        let selector: &'static str = Box::leak(format!("tree-action-{t}").into_boxed_str());
+        assert!(cx.debug_bounds(selector).is_none());
+    }
+    // The menu (a right-click here, a long press on a phone) keeps Settle and Unsettle.
+    right_click_thread(cx, &title);
+    assert!(menu_labels(&env, cx).contains(&"Unsettle".to_owned()));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    right_click_thread(cx, &other);
+    assert!(menu_labels(&env, cx).contains(&"Settle".to_owned()));
+}
