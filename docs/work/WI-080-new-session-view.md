@@ -1,10 +1,10 @@
 # WI-080: New session view and message actions
 
-- Status: todo
+- Status: in-progress
 - Wave: 21
 - Depends on: —
 - Path: `ui/perry-ui/src/views/draft.rs`, `ui/perry-ui/src/views/session/` (`prompt_box.rs`, `fork.rs`, `find.rs`, `attachments.rs`), `ui/vendor/gpui_web` (drop path, if needed), `crates/perry-server` and `crates/perry-client-core` (only for a create request with files and no text)
-- Branch: —
+- Branch: `ssttevee/new-session-message-actions`
 
 ## Goal
 
