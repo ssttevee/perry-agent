@@ -1185,3 +1185,64 @@ async fn a_switch_from_the_settings_drops_the_view_to_go_back_to(cx: &mut TestAp
     // The old thread does not come back in the new workspace.
     assert_eq!(env.app.read_with(cx, |app, _| app.selected), None);
 }
+
+// ---------------------------------------------------------------------------------------------
+// WI-078: the toggle place, expand all, resize and multi-select
+
+#[gpui::test]
+async fn the_view_toggle_is_at_the_bottom_right_on_the_settings_line(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (_env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let toggle = cx.debug_bounds("sidebar-view-toggle").unwrap();
+    let sidebar = cx.debug_bounds("sidebar").unwrap();
+    let settings = cx.debug_bounds("sidebar-settings");
+    assert!(toggle.right() <= sidebar.right());
+    assert!(toggle.bottom() <= sidebar.bottom());
+    assert!(toggle.top() > sidebar.top() + sidebar.size.height / 2.);
+    // The Settings button has no debug selector: the toggle is on its line, at the right.
+    assert!(settings.is_none() || settings.unwrap().right() <= toggle.left());
+}
+
+#[gpui::test]
+async fn the_project_count_counts_only_top_level_threads(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let parent = key(&env, 0, 10);
+    rt.block_on(env.store.create_side_chat(
+        parent,
+        perry_protocol::rest::CreateSideChatRequest::default(),
+    ))
+    .unwrap();
+    wait_for(cx, "the child count", |cx| {
+        env.app.read_with(cx, |app, cx| {
+            app.test_snapshot(cx)
+                .session(parent)
+                .is_some_and(|s| s.child_count == 1)
+        })
+    });
+    open_tree(&env, cx);
+    let count = |env: &Env, cx: &mut VisualTestContext| {
+        env.app.read_with(cx, |app, cx| {
+            app.current_tree(cx)
+                .iter()
+                .map(|p| p.threads.len())
+                .sum::<usize>()
+        })
+    };
+    let before = count(&env, cx);
+    let parent_title = title_of(&env, cx, parent);
+    let chevron: &'static str = Box::leak(format!("tree-chevron-{parent_title}").into_boxed_str());
+    click(cx, chevron);
+    draw(cx);
+    assert_eq!(count(&env, cx), before);
+    assert_eq!(
+        env.app.read_with(cx, |app, cx| app.test_project_counts(cx)),
+        env.app.read_with(cx, |app, cx| app
+            .current_tree(cx)
+            .iter()
+            .map(|p| p.threads.len())
+            .collect::<Vec<_>>())
+    );
+}

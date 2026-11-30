@@ -50,6 +50,15 @@ impl PerryApp {
         )
     }
 
+    /// The numbers that the project rows show (a test helper).
+    #[cfg(test)]
+    pub(crate) fn test_project_counts(&self, cx: &gpui::App) -> Vec<usize> {
+        self.current_tree(cx)
+            .iter()
+            .map(|p| p.threads.len())
+            .collect()
+    }
+
     /// The list area of the tree view.
     pub(super) fn render_tree(&self, searching: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
@@ -108,7 +117,8 @@ impl PerryApp {
     ) -> AnyElement {
         let t = theme(cx).clone();
         let id = project.filter_id();
-        let count: usize = project.threads.iter().map(TreeThread::count).sum();
+        // Only top-level threads count: an expanded child must not change the number.
+        let count = project.threads.len();
         let name = project.name.clone();
         div()
             .id(SharedString::from(format!("tree-project-{id}")))

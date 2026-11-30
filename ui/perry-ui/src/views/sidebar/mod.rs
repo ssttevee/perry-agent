@@ -241,6 +241,10 @@ impl PerryApp {
                     .p_2()
                     .border_t_1()
                     .border_color(t.border)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
                     .child(
                         div()
                             .id("sidebar-settings")
@@ -255,10 +259,26 @@ impl PerryApp {
                             .text_size(px(13.))
                             .text_color(t.secondary)
                             .hover(|d| d.bg(t.hover))
+                            .flex_1()
                             .child(icon("settings", t.secondary))
                             .child("Settings")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_default_settings(window, cx)
+                            })),
+                    )
+                    .child(
+                        icon_button("sidebar-view-toggle", &t)
+                            .debug_selector(|| "sidebar-view-toggle".to_owned())
+                            .child(icon(
+                                if self.sidebar.tree_view {
+                                    "list"
+                                } else {
+                                    "list-tree"
+                                },
+                                t.secondary,
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_tree_view(!this.sidebar.tree_view, cx)
                             })),
                     ),
             )
