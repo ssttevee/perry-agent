@@ -1,10 +1,10 @@
 # WI-100: Shared terminal size and sizes in the replay
 
-- Status: todo
+- Status: in-progress
 - Wave: 29
 - Depends on: —
 - Path: `crates/perry-protocol`, `crates/perry-runner/src/terminal.rs` and its daemon code, `crates/perry-executor/src/terminal.rs`, `crates/perry-server/src/api/terminals.rs` and the WebSocket relay, `ui/perry-ui/src/views/panel/terminal.rs`, `ui/perry-ui/src/views/panel/terminal/`, `ui/terminal/src/`, the UI fixture
-- Branch:
+- Branch: ssttevee/shared-terminal-size
 
 ## Goal
 
