@@ -121,7 +121,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-081](WI-081-file-view-wrap.md) | File view word wrap | 21 | — | done |
 | [WI-082](WI-082-sidebar-round-3.md) | Sidebar: menu, select mode, settled in tree, phone rows | 22 | — | done |
 | [WI-083](WI-083-title-bar-more-menu.md) | Title bar More menu and panel buttons | 22 | — | done |
-| [WI-084](WI-084-new-session-selectors.md) | New session view selectors as dialogs | 22 | — | todo |
+| [WI-084](WI-084-new-session-selectors.md) | New session view selectors as dialogs | 22 | — | done |
 | [WI-085](WI-085-phone-navigation.md) | Phone navigation and long press | 22 | — | done |
 
 ## Backlog (not yet in a wave)
