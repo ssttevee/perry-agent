@@ -275,8 +275,8 @@ fn runner_requests_and_responses() {
 
 #[test]
 fn constants() {
-    assert_eq!(PROTOCOL_VERSION, 4);
-    assert_eq!(RUNNER_PROTOCOL_VERSION, 4);
+    assert_eq!(PROTOCOL_VERSION, 5);
+    assert_eq!(RUNNER_PROTOCOL_VERSION, 5);
 }
 
 // ---- client WebSocket ----

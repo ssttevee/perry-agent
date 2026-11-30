@@ -25,10 +25,10 @@ pub use model::*;
 pub use parity::*;
 
 /// Version of the REST API and the client WebSocket protocol.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// Version of the runner protocol (server to runner).
-pub const RUNNER_PROTOCOL_VERSION: u32 = 4;
+pub const RUNNER_PROTOCOL_VERSION: u32 = 5;
 
 /// A UTC time in RFC 3339 text, for example `2026-11-28T10:00:00Z`.
 pub type Timestamp = String;
