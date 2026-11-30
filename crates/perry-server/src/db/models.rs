@@ -323,6 +323,32 @@ pub struct SessionPrompt {
     pub sent_at: String,
 }
 
+/// A file that a user uploaded for prompts (WI-071).
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct Attachment {
+    pub id: String,
+    pub workspace_id: String,
+    pub name: String,
+    pub size: i64,
+    pub mime: String,
+    /// The absolute path in the runner.
+    pub path: String,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+/// Input to store an [`Attachment`].
+#[derive(Debug, Clone)]
+pub struct NewAttachment {
+    pub id: String,
+    pub workspace_id: String,
+    pub name: String,
+    pub size: i64,
+    pub mime: String,
+    pub path: String,
+    pub created_by: String,
+}
+
 /// A schedule.
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct Schedule {

@@ -25,6 +25,8 @@ secrets_key_file = "./secrets.key"
 # ws_queue = 1024
 # Most live messages that wait for one resync.
 # ws_resync_buffer = 4096
+# The largest file of an upload to a prompt, in bytes (25 MiB).
+# max_attachment_bytes = 26214400
 
 [auth]
 # Dev mode: the header `X-Perry-Dev-User: <name>` selects the user.

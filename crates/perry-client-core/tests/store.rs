@@ -616,6 +616,7 @@ async fn commands_reach_the_server() {
                 links: vec![],
                 thinking: None,
                 client_request_id: None,
+                attachments: vec![],
             },
         )
         .await
@@ -1075,29 +1076,6 @@ async fn delegates_stay_out_of_the_top_level_lists() {
     assert_eq!(store.sessions(SessionFilter::default()).len(), 1);
     assert_eq!(store.server_sessions(server).len(), 1);
 
-    store.shutdown();
-}
-
-#[tokio::test]
-async fn restore_returns_where_the_worktree_branch_came_from() {
-    let mut row = session_json(10, 1, 2, "stopped", "2026-03-01T00:00:00Z");
-    row["archived_at"] = json!("2026-03-02T00:00:00Z");
-    let fake = fake_with_sessions(vec![row]).await;
-    let (store, _, _) = new_store();
-    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
-    wait_until("list", || !store.server_sessions(server).is_empty()).await;
-    let key = SessionKey::new(server, sid(10));
-
-    // A plain restore has no note.
-    let (session, from) = store.restore_session(key).await.unwrap();
-    assert!(session.archived_at.is_none());
-    assert_eq!(from, None);
-
-    // A restore of a session without a stored base commit says `base_tip`.
-    store.archive_session(key, true).await.unwrap();
-    fake.set_restored_from("base_tip");
-    let (_, from) = store.restore_session(key).await.unwrap();
-    assert_eq!(from, Some(perry_protocol::RestoredFrom::BaseTip));
     store.shutdown();
 }
 

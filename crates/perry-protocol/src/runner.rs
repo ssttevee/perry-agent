@@ -157,6 +157,8 @@ pub enum ServerToRunner {
     Git { id: RequestId, op: GitOp },
     /// Make or remove the directory of a chat (WI-046). Response: `ack`.
     ChatDir { id: RequestId, op: ChatDirOp },
+    /// Store or remove an uploaded file of a workspace (WI-071). Response: `ack`.
+    Attachment { id: RequestId, op: AttachmentOp },
     /// Read the file system of a session `cwd` (design-v2 section 8.2). Response: `fs_result`.
     ///
     /// `cwd` is the working directory of the session. The runner needs no pi process.
@@ -525,6 +527,29 @@ pub enum ChatDirOp {
     Remove { slug: String },
 }
 
+/// An operation on an uploaded file (WI-071). The runner keeps the files in
+/// `<ws_root>/.perry/attachments/<attachment_id>/<name>`, outside all worktrees.
+///
+/// The server sends a file in chunks. The first chunk has `offset` 0. Each next chunk has the
+/// offset where the last one ended; else the runner answers `bad_offset`. The runner writes
+/// to a temporary file and moves it to `name` when it gets the chunk with `last` set. The
+/// runner rejects a name with a path separator or a control character (`invalid_name`) and an
+/// id that is not a UUID (`invalid_id`). It never takes a path from the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum AttachmentOp {
+    Put {
+        attachment_id: String,
+        name: String,
+        offset: u64,
+        /// The bytes of this chunk, in base64.
+        data: String,
+        last: bool,
+    },
+    /// Remove the directory of the file. A missing directory is a success.
+    Remove { attachment_id: String },
+}
+
 /// A git operation for the runner. The `op` field selects the operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -582,6 +607,14 @@ pub enum GitOp {
     /// `origin` has is fetched and tracked. The runner refuses a dirty tree and a branch
     /// of another worktree.
     Checkout { repo_path: String, branch: String },
+    /// List the local and remote-tracking branches of the repository (no fetch). `query` keeps
+    /// the names that contain the text. The answer has at most `limit` entries.
+    ListBranches {
+        repo_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        limit: u32,
+    },
 }
 
 /// A file system operation inside a session `cwd`. Paths are relative to the `cwd`.
@@ -649,6 +682,9 @@ pub enum GitResult {
     /// `commit` is the commit at HEAD after the checkout.
     Checkout {
         commit: String,
+    },
+    Branches {
+        items: Vec<crate::rest::BranchItem>,
     },
 }
 

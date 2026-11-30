@@ -30,8 +30,14 @@ pub(crate) fn routes() -> Router<Arc<Shared>> {
 }
 
 fn model(provider: &str, id: &str, name: &str, levels: &[&str]) -> Value {
+    // `fast` models take text only; the others take text and images.
+    let input = if provider == "fast" {
+        json!(["text"])
+    } else {
+        json!(["text", "image"])
+    };
     json!({"provider": provider, "id": id, "name": name, "reasoning": levels.len() > 1,
-           "thinking_levels": levels})
+           "thinking_levels": levels, "input": input})
 }
 
 async fn list_models(State(sh): St, h: HeaderMap, Path(_ws): Path<String>) -> Response {

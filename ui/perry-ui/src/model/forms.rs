@@ -104,6 +104,7 @@ pub fn build_session_request(fields: &DraftFields) -> CreateSessionRequest {
         links: Vec::new(),
         thinking: fields.thinking.map(str::to_owned),
         client_request_id: Some(fields.client_request_id.to_owned()),
+        attachments: Vec::new(),
     }
 }
 
@@ -116,6 +117,7 @@ pub fn build_chat_request(fields: &DraftFields) -> CreateChatRequest {
         links: Vec::new(),
         thinking: fields.thinking.map(str::to_owned),
         client_request_id: Some(fields.client_request_id.to_owned()),
+        attachments: Vec::new(),
     }
 }
 

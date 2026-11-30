@@ -3,15 +3,16 @@
 use crate::error::{Error, Result};
 use crate::settings::{ConfigTarget, ConfigWrite, SyncState, Synced, encode_path};
 use perry_protocol::rest::{
-    AddMemberRequest, ApiError, ChangesResponse, CreateChatRequest, CreateProjectRequest,
-    CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse, CreateSideChatRequest,
-    CreateTerminalRequest, CreateWorkspaceRequest, Empty, EntriesQuery, EntriesResponse,
-    FileContent, FileDiff, FilePathQuery, FilesQuery, FilesResponse, InitialCommitResponse, List,
-    ListChildrenQuery, MeResponse, ModelsResponse, PiGlobalSettingsResponse, PiSettingsResponse,
-    PiSettingsSchemaResponse, PromptRequest, PutConfigFileRequest, PutSecretRequest,
-    PutSessionMarks, RunScheduleResponse, SessionPromptItem, SetModelRequest, UiResponseRequest,
-    UpdateMemberRequest, UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest,
-    UpdateWorkspaceRequest, VersionResponse,
+    AddMemberRequest, ApiError, BranchesQuery, ChangesResponse, CreateChatRequest,
+    CreateProjectRequest, CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse,
+    CreateSideChatRequest, CreateTerminalRequest, CreateWorkspaceRequest, Empty, EntriesQuery,
+    EntriesResponse, FileContent, FileDiff, FilePathQuery, FilesQuery, FilesResponse,
+    InitialCommitResponse, List, ListChildrenQuery, MeResponse, ModelsResponse,
+    PiGlobalSettingsResponse, PiSettingsResponse, PiSettingsSchemaResponse, PromptRequest,
+    PutConfigFileRequest, PutSecretRequest, PutSessionMarks, RunScheduleResponse,
+    SessionPromptItem, SetModelRequest, UiResponseRequest, UpdateMemberRequest,
+    UpdateProjectRequest, UpdateScheduleRequest, UpdateSessionRequest, UpdateWorkspaceRequest,
+    VersionResponse,
 };
 use perry_protocol::{
     ConfigFile, Member, Project, ProjectId, Schedule, ScheduleId, ScheduleRun, SecretInfo, Session,
@@ -289,6 +290,22 @@ impl Api {
             .await
     }
 
+    /// `GET /projects/{p}/branches`: the local and remote-tracking branches, filtered by `q`.
+    pub async fn branches(
+        &self,
+        project: ProjectId,
+        q: &str,
+        limit: Option<u32>,
+    ) -> Result<List<perry_protocol::rest::BranchItem>> {
+        let rb = self
+            .request(Method::GET, &format!("/projects/{project}/branches"))
+            .query(&BranchesQuery {
+                q: (!q.is_empty()).then(|| q.to_owned()),
+                limit,
+            });
+        self.send(rb).await
+    }
+
     pub async fn entries(
         &self,
         session: SessionId,
@@ -338,6 +355,29 @@ impl Api {
             .query(&FilePathQuery {
                 path: path.to_owned(),
             });
+        self.send(rb).await
+    }
+
+    /// `POST /workspaces/{ws}/attachments`: upload a file. The answer has the id for the
+    /// `attachments` of a prompt or a create request.
+    pub async fn upload_attachment(
+        &self,
+        workspace: WorkspaceId,
+        name: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<perry_protocol::rest::AttachmentInfo> {
+        let rb = self
+            .request(
+                Method::POST,
+                &format!("/workspaces/{workspace}/attachments"),
+            )
+            .query(&perry_protocol::rest::UploadAttachmentQuery {
+                name: name.to_owned(),
+                mime: (!mime.is_empty()).then(|| mime.to_owned()),
+            })
+            .header("content-type", "application/octet-stream")
+            .body(bytes);
         self.send(rb).await
     }
 

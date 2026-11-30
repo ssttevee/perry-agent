@@ -380,6 +380,17 @@ pub struct ModelInfo {
     pub reasoning: bool,
     /// The thinking levels of the model. A model without reasoning has `["off"]`.
     pub thinking_levels: Vec<String>,
+    /// The input types of the model: `"text"` and `"image"` (from pi). An empty list means
+    /// that the runner did not say (an older runner): the UI treats it as text and image.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input: Vec<String>,
+}
+
+impl ModelInfo {
+    /// Can the model read images? Unknown (`input` empty) counts as yes.
+    pub fn accepts_images(&self) -> bool {
+        self.input.is_empty() || self.input.iter().any(|i| i == "image")
+    }
 }
 
 /// The prompts that pi holds in its queue: steering messages and follow-up messages.

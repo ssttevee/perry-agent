@@ -153,6 +153,7 @@ mod tests {
             name: name.to_owned(),
             reasoning: levels.len() > 1,
             thinking_levels: levels.iter().map(|s| (*s).to_owned()).collect(),
+            input: Vec::new(),
         }
     }
 

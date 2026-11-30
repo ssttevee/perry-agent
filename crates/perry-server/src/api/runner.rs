@@ -294,6 +294,18 @@ pub trait RunnerClient: Send + Sync + 'static {
         ))
     }
 
+    /// Store a chunk of an uploaded file, or remove an uploaded file (WI-071). The default body
+    /// fails, so an adapter without this method still builds.
+    async fn attachment(
+        &self,
+        _workspace: WorkspaceId,
+        _op: perry_protocol::runner::AttachmentOp,
+    ) -> Result<(), RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot store files".to_owned(),
+        ))
+    }
+
     /// List the models of pi in `cwd` with the thinking levels of each model (design-v3
     /// section 3). The runner uses a short pi process, never a live session. The default body
     /// fails, so an adapter without this method still builds.

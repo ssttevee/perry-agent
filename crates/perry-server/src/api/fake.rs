@@ -59,6 +59,10 @@ pub enum Call {
         workspace: WorkspaceId,
         op: perry_protocol::runner::ChatDirOp,
     },
+    Attachment {
+        workspace: WorkspaceId,
+        op: perry_protocol::runner::AttachmentOp,
+    },
     Models {
         workspace: WorkspaceId,
         cwd: String,
@@ -137,6 +141,8 @@ struct Inner {
     rpc_replies: HashMap<String, Value>,
     fail_ui: Option<RunnerError>,
     fail_git: Option<RunnerError>,
+    /// The branch names that a `ListBranches` git operation lists.
+    branches: Vec<String>,
     /// The answer to a `Status` git operation (default: branch `main`, all counts 0).
     git_status: Option<perry_protocol::runner::WorktreeStatus>,
     fail_fs: Option<RunnerError>,
@@ -145,6 +151,7 @@ struct Inner {
     fail_pi_schemas: Option<RunnerError>,
     pi_schemas_reply: Option<perry_protocol::runner::PiSchemas>,
     fail_chat_dir: Option<RunnerError>,
+    fail_attachment: Option<RunnerError>,
     models_reply: Option<Vec<perry_protocol::ModelInfo>>,
     fail_commands: Option<RunnerError>,
     commands_reply: Option<Vec<perry_protocol::SlashCommand>>,
@@ -260,6 +267,16 @@ impl FakeRunner {
     /// Make the next `ui_response` call fail.
     pub fn fail_next_ui_response(&self, error: RunnerError) {
         self.lock().fail_ui = Some(error);
+    }
+
+    /// Set the branch names that the fake lists (a name that starts with `origin/` counts as remote).
+    pub fn set_branches(&self, names: &[&str]) {
+        self.lock().branches = names.iter().map(|n| (*n).to_owned()).collect();
+    }
+
+    /// Make the next attachment call fail.
+    pub fn fail_next_attachment(&self, error: RunnerError) {
+        self.lock().fail_attachment = Some(error);
     }
 
     /// Make the next git call fail.
@@ -573,6 +590,24 @@ impl RunnerClient for FakeRunner {
             GitOp::Checkout { .. } => GitResult::Checkout {
                 commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
             },
+            GitOp::ListBranches { query, limit, .. } => {
+                let names = self.lock().branches.clone();
+                GitResult::Branches {
+                    items: names
+                        .into_iter()
+                        .filter(|n| {
+                            query
+                                .as_deref()
+                                .is_none_or(|q| n.to_lowercase().contains(&q.to_lowercase()))
+                        })
+                        .take(limit as usize)
+                        .map(|name| perry_protocol::rest::BranchItem {
+                            remote: name.starts_with("origin/"),
+                            name,
+                        })
+                        .collect(),
+                }
+            }
             GitOp::Status { .. } => GitResult::Status {
                 status: self.lock().git_status.clone().unwrap_or(
                     perry_protocol::runner::WorktreeStatus {
@@ -593,6 +628,18 @@ impl RunnerClient for FakeRunner {
     ) -> Result<(), RunnerError> {
         self.record(Call::ChatDir { workspace, op })?;
         match self.lock().fail_chat_dir.take() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
+    async fn attachment(
+        &self,
+        workspace: WorkspaceId,
+        op: perry_protocol::runner::AttachmentOp,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::Attachment { workspace, op })?;
+        match self.lock().fail_attachment.take() {
             Some(err) => Err(err),
             None => Ok(()),
         }
@@ -756,6 +803,11 @@ impl RunnerClient for FakeRunner {
                 ["off", "low", "high"].map(str::to_owned).to_vec()
             } else {
                 vec!["off".to_owned()]
+            },
+            input: if provider == "fast" {
+                vec!["text".to_owned()]
+            } else {
+                vec!["text".to_owned(), "image".to_owned()]
             },
         };
         Ok(vec![

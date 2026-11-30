@@ -211,8 +211,8 @@ async fn a_side_chat_forks_the_transcript_and_the_children_list_has_both_kinds()
     .await;
     assert_eq!(c["items"].as_array().unwrap().len(), 1);
 
-    // Archive of the side chat lowers the count. The parent archive cascades. A child does not
-    // come back under an archived parent.
+    // Archive of the side chat lowers the count. The parent archive cascades. No archive can
+    // come back: an archive is final.
     http(
         &server,
         "PATCH",
@@ -249,7 +249,7 @@ async fn a_side_chat_forks_the_transcript_and_the_children_list_has_both_kinds()
         Some(json!({"archived": false})),
     )
     .await;
-    assert_eq!(blocked["code"], "conflict", "{blocked}");
+    assert_eq!(blocked["code"], "archived_final", "{blocked}");
     let c = http(
         &server,
         "GET",
