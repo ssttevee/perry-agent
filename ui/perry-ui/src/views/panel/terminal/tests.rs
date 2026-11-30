@@ -26,14 +26,14 @@ impl Host for NoHost {
     fn open_url(&self, _: &str) {}
 }
 
-struct Env {
-    fixture: FixtureServer,
-    app: Entity<PerryApp>,
-    session: SessionKey,
+pub(in crate::views::panel) struct Env {
+    pub(in crate::views::panel) fixture: FixtureServer,
+    pub(in crate::views::panel) app: Entity<PerryApp>,
+    pub(in crate::views::panel) session: SessionKey,
 }
 
 /// A tokio runtime that lives to the end of the process (see the settings tests).
-fn runtime() -> &'static tokio::runtime::Runtime {
+pub(in crate::views::panel) fn runtime() -> &'static tokio::runtime::Runtime {
     let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -45,7 +45,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     rt
 }
 
-fn wait_for(
+pub(in crate::views::panel) fn wait_for(
     cx: &mut VisualTestContext,
     what: &str,
     mut cond: impl FnMut(&mut VisualTestContext) -> bool,
@@ -64,7 +64,7 @@ fn wait_for(
 }
 
 /// Start a fixture, open the app, open the first session and the panel.
-fn start(
+pub(in crate::views::panel) fn start(
     cx: &mut TestAppContext,
     setup: impl FnOnce(&FixtureServer),
 ) -> (Env, &mut VisualTestContext) {
@@ -121,13 +121,17 @@ fn start(
     )
 }
 
-fn keys(env: &Env, cx: &mut VisualTestContext) -> Vec<TerminalKey> {
+pub(in crate::views::panel) fn keys(env: &Env, cx: &mut VisualTestContext) -> Vec<TerminalKey> {
     env.app.read_with(cx, |app, _| {
         app.panel_ui.terminals.entries.keys().copied().collect()
     })
 }
 
-fn view(env: &Env, key: TerminalKey, cx: &mut VisualTestContext) -> Entity<TerminalView> {
+pub(in crate::views::panel) fn view(
+    env: &Env,
+    key: TerminalKey,
+    cx: &mut VisualTestContext,
+) -> Entity<TerminalView> {
     env.app.read_with(cx, |app, _| {
         app.panel_ui.terminals.entries[&key].view.clone()
     })
@@ -137,7 +141,7 @@ fn screen(v: &Entity<TerminalView>, cx: &mut VisualTestContext) -> String {
     v.read_with(cx, |v, _| v.model().screen_text().unwrap_or_default())
 }
 
-fn tabs(env: &Env, cx: &mut VisualTestContext) -> Vec<PanelTab> {
+pub(in crate::views::panel) fn tabs(env: &Env, cx: &mut VisualTestContext) -> Vec<PanelTab> {
     env.app.read_with(cx, |app, _| {
         app.panel()
             .session(env.session)
@@ -147,7 +151,7 @@ fn tabs(env: &Env, cx: &mut VisualTestContext) -> Vec<PanelTab> {
 }
 
 /// Make a terminal and wait for its first prompt.
-fn open_terminal(env: &Env, cx: &mut VisualTestContext) -> TerminalKey {
+pub(in crate::views::panel) fn open_terminal(env: &Env, cx: &mut VisualTestContext) -> TerminalKey {
     let before = keys(env, cx).len();
     env.app
         .update_in(cx, |app, window, cx| app.new_terminal(window, cx));

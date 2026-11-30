@@ -986,4 +986,4 @@ impl PerryApp {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::views::panel) mod tests;

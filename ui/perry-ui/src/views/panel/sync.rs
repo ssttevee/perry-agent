@@ -76,6 +76,7 @@ impl PerryApp {
         {
             self.refresh_terminals(key, cx);
         }
+        self.prune_dead_panel_tabs(cx);
         self.flush_panel_tabs(key, cx);
         cx.notify();
     }
@@ -106,6 +107,43 @@ impl PerryApp {
             });
         })
         .detach();
+    }
+
+    /// Remove the tabs of the open session that point to an archived side chat or delegate.
+    /// The removal is a normal change, so it goes to all users. A session that the lists do
+    /// not have (yet) keeps its tab: the lists of side chats load later than the tabs.
+    pub(crate) fn prune_dead_panel_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.panel_session(cx) else {
+            return;
+        };
+        if !self.panel().is_synced(key) {
+            return;
+        }
+        let dead: Vec<crate::model::panel::PanelTab> = {
+            let snap = &self.model.read(cx).snapshot;
+            let archived = |k: SessionKey| {
+                snap.child(k)
+                    .or_else(|| snap.session(k))
+                    .is_some_and(|s| s.archived_at.is_some())
+            };
+            self.panel()
+                .session(key)
+                .map(|s| {
+                    s.tabs
+                        .iter()
+                        .filter(|t| match t {
+                            crate::model::panel::PanelTab::Chat(k)
+                            | crate::model::panel::PanelTab::Delegate(k) => archived(*k),
+                            _ => false,
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        for tab in dead {
+            self.panel_mut().close_tab(key, &tab);
+        }
     }
 
     /// Send the local changes of all sessions again (a write failed before).

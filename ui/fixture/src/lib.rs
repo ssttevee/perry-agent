@@ -346,6 +346,18 @@ impl FixtureServer {
         }
     }
 
+    /// Like [`FixtureServer::set_panel_tabs`], but no event goes out. A client that does not
+    /// know the new revision gets a conflict at its next write.
+    pub fn set_panel_tabs_quiet(&self, session: &str, tabs: Vec<perry_protocol::PanelTab>) {
+        let _ = self
+            .shared
+            .state
+            .lock()
+            .unwrap()
+            .panel_tabs
+            .set(session, tabs);
+    }
+
     /// The writes of the panel tabs that the fixture took: the session ID and the body.
     pub fn panel_tab_puts(&self) -> Vec<(String, perry_protocol::rest::PutPanelTabs)> {
         self.shared.state.lock().unwrap().panel_tabs.puts.clone()

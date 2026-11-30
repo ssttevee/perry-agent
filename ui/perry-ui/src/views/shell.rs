@@ -148,6 +148,7 @@ impl PerryApp {
                     this.sync_sidebar(cx);
                     this.mark_open_seen(cx);
                     this.on_terminal_lists(cx);
+                    this.prune_dead_panel_tabs(cx);
                     this.flush_all_panel_tabs(cx);
                 }
                 if let ModelEvent::Terminal(key) = event {
