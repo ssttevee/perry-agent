@@ -1,10 +1,10 @@
 # WI-091: UI: Runners settings, run_on rows, executor terminals
 
-- Status: todo
+- Status: in-progress
 - Wave: 24
 - Depends on: 087
 - Path: `ui/`, the UI fixture, `crates/perry-client-core`
-- Branch: —
+- Branch: `ssttevee/ui-runner-settings-terminals`
 
 ## Goal
 
