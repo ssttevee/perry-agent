@@ -1486,6 +1486,8 @@ impl Conn<'_> {
         };
         match msg {
             RunnerToServer::HelloAck { .. } => {}
+            // TODO(WI-090): the exec messages of design-v6 are not used yet.
+            RunnerToServer::ExecBundleChunk { .. } | RunnerToServer::ExecCancel { .. } => {}
             RunnerToServer::SessionEvent {
                 session_id,
                 epoch,

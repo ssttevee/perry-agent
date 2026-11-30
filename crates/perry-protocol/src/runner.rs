@@ -10,6 +10,71 @@
 //! - `error` has an optional `id`. It is set when the error answers a request.
 //!
 //! Pi commands, pi events and pi UI requests are raw JSON ([`serde_json::Value`]).
+//!
+//! # Remote commands and executors (protocol 6, design-v6)
+//!
+//! The home runner (this protocol's runner) sends remote commands to *executors* through the
+//! server. The executor protocol is in [`crate::executor`]. The ids of the runner side are
+//! these: the runner makes an `exec_id` (any text, unique for the runner connection, for
+//! example a UUID). The server makes its own [`RequestId`] for the executor and keeps the map.
+//!
+//! ## Targets
+//!
+//! `ExecStart.target` has one of three forms. The server tries them in this order:
+//!
+//! 1. `id:<executor id>`: the executor with this id. The runner uses it for `executor_sync`.
+//! 2. A selector with `=`, for example `os=linux,arch=arm64`: the first online match that the
+//!    workspace can use, sorted by name (see [`crate::executor::selector_matches`]).
+//! 3. A name: the executor with exactly this name.
+//!
+//! ## A command (`run_on`)
+//!
+//! 1. The runner sends `request {rid, body: exec_start {...}}` and then `bundle_chunks`
+//!    messages `exec_bundle_chunk {exec_id, index, data}` (index from 0, no gap, at most
+//!    [`crate::executor::CHUNK_SIZE`] decoded bytes each). It sends the chunks right after the
+//!    request, and it does not wait for the response.
+//! 2. The server checks the target. It answers `response {rid, result: exec_accepted}` with the
+//!    chosen executor, or `response {rid, result: error}` with the code `no_match`, `offline`,
+//!    `forbidden` or `invalid_input`. After an error the server ignores the chunks of that
+//!    `exec_id`. After `exec_accepted` the server relays the exec to the executor.
+//! 3. The server sends `exec_output {exec_id, seq, data}` messages, then one `exec_exit`, and
+//!    then `exec_result_chunk` messages when the exit has `result_chunks`.
+//! 4. `exec_failed {exec_id, code, message}` is the other way to end: the exec failed in the
+//!    server (code `executor_lost`, `bundle_incomplete`, `internal`). It is the last message of
+//!    the `exec_id`. No `exec_exit` follows it.
+//! 5. `exec_cancel {exec_id}` from the runner makes the server send `exec_cancel` to the
+//!    executor. The exec still ends with an `exec_exit` (with `error: "cancelled"`). A cancel
+//!    before `exec_accepted` ends the exec with `exec_failed` code `cancelled`.
+//!
+//! `exec_exit.snapshot_applied` tells that the executor has the snapshot. The runner keeps the
+//! snapshot as the base of the next bundle for (session, executor). The runner never uses a
+//! base that the executor did not acknowledge. When an exec fails with `bundle_incomplete` or
+//! an `error` that tells a missing base, the runner sends the call again with a full bundle.
+//!
+//! The server closes the exec of a runner connection that closes: it sends `exec_cancel` to the
+//! executors. Messages for an unknown `exec_id` are ignored.
+//!
+//! ## Terminals on executors
+//!
+//! A terminal on an executor needs a checkout with the code of the session. The server asks
+//! the home runner for it:
+//!
+//! 1. A user opens a terminal with an `executor` (`POST /sessions/{s}/terminals`).
+//! 2. The server sends `executor_sync {id, session_id, executor_id}` to the home runner.
+//! 3. The runner makes a snapshot of the session (no forced files). It sends its own
+//!    `request exec_start` with `target: "id:<executor id>"`, `command: null` and
+//!    `sync_back: false`, and the bundle chunks. It waits for `exec_exit`.
+//! 4. The runner answers the `executor_sync` with `ack {id}` when `exec_exit` has
+//!    `snapshot_applied: true`. Else it answers `error {id, code, message}`. The codes of the
+//!    server (`offline`, `forbidden`, `executor_lost`) pass through, and the runner adds
+//!    `snapshot_failed` (git failed in the runner) and `sync_failed` (the executor could not
+//!    apply the bundle).
+//! 5. On `ack` the server sends `terminal_open` to the executor and relays the terminal
+//!    messages. On `error` it answers the REST call with the error. The server needs no
+//!    `executor_sync` for a terminal that exists: the executor keeps the checkout.
+//!
+//! The server sends `executor_sync` to the runner only. A runner that does not know the request
+//! answers `error` with the code `unsupported`.
 
 use crate::Timestamp;
 use crate::ids::*;
@@ -232,6 +297,59 @@ pub enum ServerToRunner {
     PiSchemas { id: RequestId },
     /// Response: `pong`.
     Ping { id: RequestId },
+    /// Make the home runner sync a snapshot of a session to an executor, so that the server can
+    /// open a terminal there (design-v6 section 6.2). The runner makes a snapshot, sends it
+    /// with a sync-only `exec_start` (see the module docs) and answers when the executor has
+    /// applied it. Response: `ack`, or `error` with the code of the failure.
+    ExecutorSync {
+        id: RequestId,
+        session_id: SessionId,
+        executor_id: ExecutorId,
+    },
+    /// Not a response. The exec was refused or failed in the server (see the module docs).
+    /// It is the last message of the `exec_id`.
+    ExecFailed {
+        exec_id: String,
+        /// `executor_lost`, `bundle_incomplete`, `cancelled` or `internal`.
+        code: String,
+        message: String,
+    },
+    /// Not a response. Output of a command. `seq` is the byte offset of the first byte of
+    /// `data` in the combined stdout and stderr stream. `data` is base64.
+    ExecOutput {
+        exec_id: String,
+        seq: u64,
+        data: String,
+    },
+    /// Not a response. The end of an exec. `exec_result_chunk` messages follow when
+    /// `result_chunks` is set.
+    ExecExit {
+        exec_id: String,
+        /// The exit status of the command. `null` after a signal, a timeout or a cancel, when
+        /// there was no command, and when `error` is set.
+        #[serde(default)]
+        code: Option<i32>,
+        duration_ms: u64,
+        /// `true` when the executor checked out the snapshot.
+        #[serde(default)]
+        snapshot_applied: bool,
+        /// The commit of the changed tracked files (a child of the snapshot).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result_commit: Option<String>,
+        /// The number of `exec_result_chunk` messages that follow.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result_chunks: Option<u32>,
+        /// `timeout`, `cancelled` or another text of the executor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Not a response. One chunk of the result bundle (base64, at most
+    /// [`crate::executor::CHUNK_SIZE`] decoded bytes). `index` counts from 0.
+    ExecResultChunk {
+        exec_id: String,
+        index: u32,
+        data: String,
+    },
     /// Start a shell on a PTY in `cwd`. The runner keeps the output. Response: `ack`.
     /// The `session_id` ties the terminal to a session: `remove_session` ends it.
     TerminalOpen {
@@ -471,6 +589,19 @@ pub enum RunnerToServer {
         code: Option<i32>,
         reason: TerminalExitReason,
     },
+    /// Not a response. One chunk of the bundle of an exec. It follows the `exec_start` request
+    /// with the same `exec_id`. `data` is base64 of at most [`crate::executor::CHUNK_SIZE`]
+    /// bytes. `index` counts from 0, with no gap.
+    ExecBundleChunk {
+        exec_id: String,
+        index: u32,
+        data: String,
+    },
+    /// Not a response. Cancel an exec (an abort of pi, or a timeout of the runner). Safe to
+    /// repeat. An unknown or ended `exec_id` is ignored.
+    ExecCancel {
+        exec_id: String,
+    },
     /// A request from the runner to the server (design-v2 section 7.2.1). The server answers
     /// with `response` and the same `rid`. `rid` has the prefix `r-`, so it cannot clash with
     /// the numeric ids of the server requests.
@@ -502,15 +633,61 @@ pub enum RunnerRequest {
     /// 7.2). The runner asks at each call of the tool, so the answer is never old.
     /// Response: `readable_threads`.
     ReadableThreads { session_id: SessionId },
+    /// The executors that the workspace of `session_id` can use (design-v6 section 6.2). The
+    /// answer has no revoked executors, and shows offline ones. Response: `executors`.
+    ListExecutors { session_id: SessionId },
+    /// Start a command, or a sync only, on an executor. `bundle_chunks` `exec_bundle_chunk`
+    /// messages follow the request. See the module docs. Response: `exec_accepted`, or `error`
+    /// with the code `no_match`, `offline`, `forbidden` or `invalid_input`.
+    ExecStart {
+        session_id: SessionId,
+        /// Chosen by the runner. It names the exec in all later messages.
+        exec_id: String,
+        /// `id:<executor id>`, a label selector or an executor name (see the module docs).
+        target: String,
+        /// The snapshot commit to check out.
+        snapshot: String,
+        /// The snapshot that the executor acknowledged before, which the bundle builds on.
+        /// For information only: the executor needs only the bundle.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        /// The number of `exec_bundle_chunk` messages that follow.
+        bundle_chunks: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        forced_files: Vec<crate::executor::ForcedFile>,
+        /// The shell command line. `null` means a sync only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        /// Seconds. 0 means the default. The maximum is [`crate::executor::MAX_TIMEOUT_SECS`].
+        timeout_s: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sync_back: bool,
+    },
 }
 
 /// The result of a runner request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RunnerResponse {
-    DelegateCreated { session_id: SessionId },
-    ReadableThreads { threads: Vec<ThreadInfo> },
-    Error { code: String, message: String },
+    DelegateCreated {
+        session_id: SessionId,
+    },
+    ReadableThreads {
+        threads: Vec<ThreadInfo>,
+    },
+    /// The answer to `list_executors`.
+    Executors {
+        executors: Vec<crate::executor::ExecutorInfo>,
+    },
+    /// The answer to `exec_start`: the server accepted the exec and chose this executor. The
+    /// command runs on. Output and exit come as `exec_output` and `exec_exit`.
+    ExecAccepted {
+        executor: crate::executor::ExecutorInfo,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
 }
 
 /// An operation on a chat directory `<ws_root>/chats/<slug>/`. Both operations are idempotent.

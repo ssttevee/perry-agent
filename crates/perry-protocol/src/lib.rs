@@ -1,15 +1,19 @@
 //! Shared serde types for Perry.
 //!
-//! This crate has three groups of types. See `docs/design.md`, sections 5, 9 and 14.
+//! This crate has four groups of types. See `docs/design.md`, sections 5, 9 and 14, and
+//! `docs/design-v6.md`, section 6.
 //!
 //! - [`rest`]: request and response bodies of the REST API.
 //! - [`client_ws`]: messages on the client WebSocket (`GET /api/v1/ws`).
 //! - [`runner`]: messages on the server to runner WebSocket.
+//! - [`executor`]: messages on the server to executor WebSocket (`GET /executor/connect`), and
+//!   the types that the REST API and the runner protocol share for executors.
 //!
 //! The crate does no I/O and has no async runtime. It compiles for `wasm32-unknown-unknown`.
 //! Pi events and pi commands are raw [`serde_json::Value`]. This crate does not parse them.
 
 pub mod client_ws;
+pub mod executor;
 pub mod extensions;
 pub mod ids;
 pub mod model;
@@ -25,10 +29,10 @@ pub use model::*;
 pub use parity::*;
 
 /// Version of the REST API and the client WebSocket protocol.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// Version of the runner protocol (server to runner).
-pub const RUNNER_PROTOCOL_VERSION: u32 = 5;
+pub const RUNNER_PROTOCOL_VERSION: u32 = 6;
 
 /// A UTC time in RFC 3339 text, for example `2026-11-28T10:00:00Z`.
 pub type Timestamp = String;

@@ -744,7 +744,11 @@ impl Delegates {
                     format!("{code}: {message}"),
                 ))
             }
-            Ok(RunnerResponse::ReadableThreads { .. }) => Err(HttpError(
+            Ok(
+                RunnerResponse::ReadableThreads { .. }
+                | RunnerResponse::Executors { .. }
+                | RunnerResponse::ExecAccepted { .. },
+            ) => Err(HttpError(
                 StatusCode::BAD_GATEWAY,
                 "server_error",
                 "the server answered with the wrong response".into(),

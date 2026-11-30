@@ -9,10 +9,11 @@ Modules:
 - `rest`: REST request and response bodies (design section 14).
 - `client_ws`: `ClientMsg` and `ServerMsg` for `GET /api/v1/ws`.
 - `runner`: `ServerToRunner` and `RunnerToServer` for the runner WebSocket.
+- `executor`: messages of the executor WebSocket (`GET /executor/connect`), and the types that the REST API and the runner protocol share for executors (design-v6). The module docs describe the full flows.
 - `terminal`: limits and base64 helpers for terminal messages.
 - `patch`: helper for `PATCH` bodies.
 
-Constants: `PROTOCOL_VERSION` and `RUNNER_PROTOCOL_VERSION` (both `1`).
+Constants: `PROTOCOL_VERSION` and `RUNNER_PROTOCOL_VERSION` (both `6`).
 
 Feature `generate`: adds `new()` to the ID types (UUID v7 from the system clock and a random source). Do not use it in wasm builds.
 
@@ -141,7 +142,7 @@ The server opens the WebSocket. The first message is `hello`. Each request has a
 Server to runner:
 
 ```json
-{"type": "hello", "token": "secret", "protocol": 5}
+{"type": "hello", "token": "secret", "protocol": 6}
 {"type": "start_session", "id": 1, "session_id": "…", "cwd": "/ws/projects/app", "pi_session_file": "/ws/sessions/a.jsonl", "model": "m", "env": {"KEY": "v"}}
 {"type": "stop_session", "id": 3, "session_id": "…"}
 {"type": "rpc", "id": 4, "session_id": "…", "command": {"type": "prompt", "message": "hi"}}
@@ -189,7 +190,7 @@ A `prompt` command in `rpc` can have the key `perry_thread_links` (`THREAD_LINKS
 Runner to server:
 
 ```json
-{"type": "hello_ack", "runner_version": "0.1.0", "protocol": 5, "boot_id": "18c3f-1a2b"}
+{"type": "hello_ack", "runner_version": "0.1.0", "protocol": 6, "boot_id": "18c3f-1a2b"}
 {"type": "session_started", "id": 1, "session_id": "…", "pi_session_id": "pi-1", "pi_session_file": "/ws/sessions/a.jsonl", "epoch": "k3j9x", "last_seq": 0}
 {"type": "ack", "id": 3}
 {"type": "rpc_result", "id": 4, "session_id": "…", "response": {"type": "response", "success": true}, "epoch": "k3j9x", "last_seq": 9}
@@ -240,6 +241,22 @@ Response map:
 | `terminal_list` | `terminal_list_result` (the open terminals with title, creator and time; the runner forgets an ended terminal) |
 | `terminal_input`, `terminal_resize` | none |
 | any | `error` with the same `id` |
+
+## Executors (protocol 6)
+
+An executor (`perry-executor`) is a machine that runs commands for sessions. Read the module docs of `perry_protocol::executor` (handshake, execs, terminals, lost connections) and of `perry_protocol::runner` (targets, `run_on` and the sync for terminals).
+
+- Executor messages: `ServerToExecutor` and `ExecutorToServer`, one JSON text frame with a `type` field. Binary data is base64.
+- Runner additions: `RunnerRequest::{ListExecutors, ExecStart}`, `RunnerResponse::{Executors, ExecAccepted}`, `RunnerToServer::{ExecBundleChunk, ExecCancel}`, `ServerToRunner::{ExecutorSync, ExecFailed, ExecOutput, ExecExit, ExecResultChunk}`.
+- REST: `ExecutorInfo`, `CreateEnrollmentRequest`, `Enrollment`, `EnrollExecutorRequest`, `EnrollExecutorResponse`, `UpdateExecutorRequest`, and `executor` in `CreateTerminalRequest`.
+- Client event: `executor_status`.
+- Signing: `executor::signing_payload(nonce, executor_id)` gives the bytes that the executor signs with ed25519.
+
+```json
+{"type": "exec_start", "id": 7, "workspace_id": "...", "session_id": "...", "bundle_chunks": 1,
+ "snapshot": "abc123", "command": "cargo test", "timeout_s": 600, "sync_back": true}
+{"type": "exec_exit", "id": 7, "code": 0, "duration_ms": 1500, "snapshot_applied": true}
+```
 
 ## Files
 
@@ -296,7 +313,7 @@ Rules:
 `GET /api/v1/version`:
 
 ```json
-{"service": "perry", "version": "0.1.0", "protocol": 5}
+{"service": "perry", "version": "0.1.0", "protocol": 6}
 ```
 
 `GET /api/v1/sessions/{s}/entries`:

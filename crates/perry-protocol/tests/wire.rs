@@ -2,6 +2,7 @@
 //! the value serializes to the fixture, and the fixture parses back to the value.
 
 use perry_protocol::client_ws::*;
+use perry_protocol::executor;
 use perry_protocol::rest::*;
 use perry_protocol::runner::*;
 use perry_protocol::*;
@@ -275,8 +276,8 @@ fn runner_requests_and_responses() {
 
 #[test]
 fn constants() {
-    assert_eq!(PROTOCOL_VERSION, 5);
-    assert_eq!(RUNNER_PROTOCOL_VERSION, 5);
+    assert_eq!(PROTOCOL_VERSION, 6);
+    assert_eq!(RUNNER_PROTOCOL_VERSION, 6);
 }
 
 // ---- client WebSocket ----
@@ -1395,6 +1396,8 @@ fn terminal_runner_messages_and_rest_types() {
                 created_by: Some(user()),
                 created_at: "2026-11-29T10:00:00Z".into(),
                 exited: false,
+                executor_id: None,
+                executor_name: None,
             }],
         },
         json!({"type": "terminal_list_result", "id": 2, "terminals": [{
@@ -1464,7 +1467,11 @@ fn terminal_runner_messages_and_rest_types() {
         json!({"type": "terminal_exited", "terminal_id": TERMINAL, "code": 3, "reason": "exited"}),
     );
     check(
-        CreateTerminalRequest { cols: 80, rows: 24 },
+        CreateTerminalRequest {
+            cols: 80,
+            rows: 24,
+            executor: None,
+        },
         json!({"cols": 80, "rows": 24}),
     );
     check(
@@ -1475,6 +1482,8 @@ fn terminal_runner_messages_and_rest_types() {
             created_by: Some(user()),
             created_at: "2026-11-28T10:00:00Z".into(),
             exited: false,
+            executor_id: None,
+            executor_name: None,
         },
         json!({"id": TERMINAL, "session_id": SESSION, "title": "Terminal 1",
                "created_by": USER, "created_at": "2026-11-28T10:00:00Z", "exited": false}),
@@ -2026,4 +2035,598 @@ fn extension_messages() {
         serde_json::from_value(json!({"extensions": [{"path": "p"}], "packages": []})).unwrap();
     assert!(short.errors.is_empty() && !short.extensions[0].bundled);
     assert_eq!(EXTENSION_FLAGS_KEY, "perryExtensionFlags");
+}
+
+// ---- executors (design-v6) ----
+
+const EXECUTOR: &str = "018f6b2e-7c3c-7000-8000-0000000000e1";
+
+fn executor_id() -> ExecutorId {
+    EXECUTOR.parse().unwrap()
+}
+
+fn caps() -> executor::ExecutorCapabilities {
+    executor::ExecutorCapabilities {
+        os: "macos".into(),
+        arch: "aarch64".into(),
+        hostname: "mac-mini".into(),
+        shell: Some("/bin/zsh".into()),
+        git_version: Some("2.47.1".into()),
+        docker: true,
+        mise: false,
+    }
+}
+
+fn caps_json() -> Value {
+    json!({"os": "macos", "arch": "aarch64", "hostname": "mac-mini", "shell": "/bin/zsh",
+           "git_version": "2.47.1", "docker": true, "mise": false})
+}
+
+fn executor_info() -> executor::ExecutorInfo {
+    executor::ExecutorInfo {
+        id: executor_id(),
+        name: "mac-mini".into(),
+        labels: [("os", "macos"), ("team", "ios")]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .into(),
+        user_labels: [("team".to_owned(), "ios".to_owned())].into(),
+        workspaces: Some(vec![ws()]),
+        status: executor::ExecutorStatus::Online,
+        capabilities: Some(caps()),
+        created_at: "2026-11-30T10:00:00Z".into(),
+        last_seen_at: Some("2026-11-30T11:00:00Z".into()),
+        last_address: Some("192.168.1.20:51000".into()),
+        version: Some("0.1.0".into()),
+        revoked_at: None,
+    }
+}
+
+fn executor_info_json() -> Value {
+    json!({"id": EXECUTOR, "name": "mac-mini", "labels": {"os": "macos", "team": "ios"},
+           "user_labels": {"team": "ios"}, "workspaces": [WS], "status": "online",
+           "capabilities": caps_json(), "created_at": "2026-11-30T10:00:00Z",
+           "last_seen_at": "2026-11-30T11:00:00Z", "last_address": "192.168.1.20:51000",
+           "version": "0.1.0"})
+}
+
+#[test]
+fn executor_types() {
+    check(caps(), caps_json());
+    // Optional capability fields can be missing.
+    let min: executor::ExecutorCapabilities =
+        serde_json::from_value(json!({"os": "linux", "arch": "x86_64", "hostname": "h"})).unwrap();
+    assert!(!min.docker && !min.mise && min.shell.is_none());
+    check(executor_info(), executor_info_json());
+    // `workspaces` missing or null means all workspaces.
+    let all: executor::ExecutorInfo = serde_json::from_value(json!({
+        "id": EXECUTOR, "name": "n", "labels": {}, "status": "offline",
+        "created_at": "2026-11-30T10:00:00Z"}))
+    .unwrap();
+    assert!(all.workspaces.is_none() && all.capabilities.is_none());
+    check(
+        executor::ForcedFile {
+            path: ".env".into(),
+            data_base64: "QT0x".into(),
+        },
+        json!({"path": ".env", "data_base64": "QT0x"}),
+    );
+    assert_eq!(executor::EXECUTOR_PROTOCOL_VERSION, 1);
+    assert_eq!(executor::CHUNK_SIZE, 524288);
+}
+
+#[test]
+fn server_to_executor_messages() {
+    use executor::ServerToExecutor as S;
+    check(
+        S::Challenge {
+            nonce: "AAEC".into(),
+        },
+        json!({"type": "challenge", "nonce": "AAEC"}),
+    );
+    check(
+        S::HelloAck {
+            executor_id: executor_id(),
+            name: "mac-mini".into(),
+        },
+        json!({"type": "hello_ack", "executor_id": EXECUTOR, "name": "mac-mini"}),
+    );
+    check(
+        S::ExecStart {
+            id: RequestId(7),
+            workspace_id: ws(),
+            session_id: session(),
+            bundle_chunks: 2,
+            snapshot: "abc123".into(),
+            forced_files: vec![executor::ForcedFile {
+                path: ".env".into(),
+                data_base64: "QT0x".into(),
+            }],
+            command: Some("cargo test".into()),
+            timeout_s: 600,
+            sync_back: true,
+        },
+        json!({"type": "exec_start", "id": 7, "workspace_id": WS, "session_id": SESSION,
+               "bundle_chunks": 2, "snapshot": "abc123",
+               "forced_files": [{"path": ".env", "data_base64": "QT0x"}],
+               "command": "cargo test", "timeout_s": 600, "sync_back": true}),
+    );
+    // A sync only: no command, no forced files, no sync_back.
+    check(
+        S::ExecStart {
+            id: RequestId(8),
+            workspace_id: ws(),
+            session_id: session(),
+            bundle_chunks: 0,
+            snapshot: "abc123".into(),
+            forced_files: vec![],
+            command: None,
+            timeout_s: 0,
+            sync_back: false,
+        },
+        json!({"type": "exec_start", "id": 8, "workspace_id": WS, "session_id": SESSION,
+               "bundle_chunks": 0, "snapshot": "abc123", "timeout_s": 0}),
+    );
+    check(
+        S::BundleChunk {
+            id: RequestId(7),
+            index: 1,
+            data: "AAEC".into(),
+        },
+        json!({"type": "bundle_chunk", "id": 7, "index": 1, "data": "AAEC"}),
+    );
+    check(
+        S::ExecCancel { id: RequestId(7) },
+        json!({"type": "exec_cancel", "id": 7}),
+    );
+    check(
+        S::CheckoutRemove {
+            id: RequestId(9),
+            workspace_id: ws(),
+            session_id: session(),
+        },
+        json!({"type": "checkout_remove", "id": 9, "workspace_id": WS, "session_id": SESSION}),
+    );
+    check(
+        S::Ping { id: RequestId(3) },
+        json!({"type": "ping", "id": 3}),
+    );
+    check(
+        S::TerminalOpen {
+            id: RequestId(4),
+            terminal_id: terminal(),
+            workspace_id: ws(),
+            session_id: session(),
+            cols: 80,
+            rows: 24,
+            title: Some("Terminal 1".into()),
+            created_by: Some(user()),
+            created_at: Some("2026-11-30T10:00:00Z".into()),
+        },
+        json!({"type": "terminal_open", "id": 4, "terminal_id": TERMINAL, "workspace_id": WS,
+               "session_id": SESSION, "cols": 80, "rows": 24, "title": "Terminal 1",
+               "created_by": USER, "created_at": "2026-11-30T10:00:00Z"}),
+    );
+    check(
+        S::TerminalOpen {
+            id: RequestId(4),
+            terminal_id: terminal(),
+            workspace_id: ws(),
+            session_id: session(),
+            cols: 80,
+            rows: 24,
+            title: None,
+            created_by: None,
+            created_at: None,
+        },
+        json!({"type": "terminal_open", "id": 4, "terminal_id": TERMINAL, "workspace_id": WS,
+               "session_id": SESSION, "cols": 80, "rows": 24}),
+    );
+    check(
+        S::TerminalList { id: RequestId(5) },
+        json!({"type": "terminal_list", "id": 5}),
+    );
+    check(
+        S::TerminalInput {
+            terminal_id: terminal(),
+            data: "bHMK".into(),
+        },
+        json!({"type": "terminal_input", "terminal_id": TERMINAL, "data": "bHMK"}),
+    );
+    check(
+        S::TerminalResize {
+            terminal_id: terminal(),
+            cols: 100,
+            rows: 30,
+        },
+        json!({"type": "terminal_resize", "terminal_id": TERMINAL, "cols": 100, "rows": 30}),
+    );
+    check(
+        S::TerminalClose {
+            id: RequestId(6),
+            terminal_id: terminal(),
+        },
+        json!({"type": "terminal_close", "id": 6, "terminal_id": TERMINAL}),
+    );
+    check(
+        S::TerminalSubscribe {
+            id: RequestId(6),
+            terminal_id: terminal(),
+        },
+        json!({"type": "terminal_subscribe", "id": 6, "terminal_id": TERMINAL}),
+    );
+    check(
+        S::TerminalUnsubscribe {
+            id: RequestId(6),
+            terminal_id: terminal(),
+        },
+        json!({"type": "terminal_unsubscribe", "id": 6, "terminal_id": TERMINAL}),
+    );
+}
+
+#[test]
+fn executor_to_server_messages() {
+    use executor::ExecutorToServer as E;
+    check(
+        E::Hello {
+            executor_id: executor_id(),
+            signature: "c2ln".into(),
+            protocol: 1,
+            version: "0.1.0".into(),
+            capabilities: caps(),
+        },
+        json!({"type": "hello", "executor_id": EXECUTOR, "signature": "c2ln", "protocol": 1,
+               "version": "0.1.0", "capabilities": caps_json()}),
+    );
+    check(
+        E::ExecOutput {
+            id: RequestId(7),
+            seq: 12,
+            data: "b2sK".into(),
+        },
+        json!({"type": "exec_output", "id": 7, "seq": 12, "data": "b2sK"}),
+    );
+    check(
+        E::ExecExit {
+            id: RequestId(7),
+            code: Some(0),
+            duration_ms: 1500,
+            snapshot_applied: true,
+            result_bundle_chunks: Some(1),
+            result_commit: Some("def456".into()),
+            error: None,
+        },
+        json!({"type": "exec_exit", "id": 7, "code": 0, "duration_ms": 1500,
+               "snapshot_applied": true, "result_bundle_chunks": 1, "result_commit": "def456"}),
+    );
+    check(
+        E::ExecExit {
+            id: RequestId(7),
+            code: None,
+            duration_ms: 600000,
+            snapshot_applied: true,
+            result_bundle_chunks: None,
+            result_commit: None,
+            error: Some("timeout".into()),
+        },
+        json!({"type": "exec_exit", "id": 7, "code": null, "duration_ms": 600000,
+               "snapshot_applied": true, "error": "timeout"}),
+    );
+    check(
+        E::ResultChunk {
+            id: RequestId(7),
+            index: 0,
+            data: "AAEC".into(),
+        },
+        json!({"type": "result_chunk", "id": 7, "index": 0, "data": "AAEC"}),
+    );
+    check(
+        E::Pong { id: RequestId(3) },
+        json!({"type": "pong", "id": 3}),
+    );
+    check(E::Ack { id: RequestId(4) }, json!({"type": "ack", "id": 4}));
+    check(
+        E::Error {
+            id: Some(RequestId(4)),
+            code: "no_checkout".into(),
+            message: "no checkout".into(),
+        },
+        json!({"type": "error", "id": 4, "code": "no_checkout", "message": "no checkout"}),
+    );
+    check(
+        E::TerminalReplay {
+            id: RequestId(6),
+            terminal_id: terminal(),
+            offset: 0,
+            data: "".into(),
+        },
+        json!({"type": "terminal_replay", "id": 6, "terminal_id": TERMINAL, "offset": 0, "data": ""}),
+    );
+    check(
+        E::TerminalListResult {
+            id: RequestId(5),
+            terminals: vec![executor::ExecutorTerminal {
+                id: terminal(),
+                workspace_id: ws(),
+                session_id: session(),
+            }],
+        },
+        json!({"type": "terminal_list_result", "id": 5, "terminals": [
+            {"id": TERMINAL, "workspace_id": WS, "session_id": SESSION}]}),
+    );
+    check(
+        E::TerminalOutput {
+            terminal_id: terminal(),
+            offset: 5,
+            data: "aGkK".into(),
+        },
+        json!({"type": "terminal_output", "terminal_id": TERMINAL, "offset": 5, "data": "aGkK"}),
+    );
+    check(
+        E::TerminalExited {
+            terminal_id: terminal(),
+            code: None,
+            reason: TerminalExitReason::ExecutorLost,
+        },
+        json!({"type": "terminal_exited", "terminal_id": TERMINAL, "code": null,
+               "reason": "executor_lost"}),
+    );
+}
+
+#[test]
+fn runner_executor_messages() {
+    check(
+        RunnerToServer::Request {
+            rid: "r-1".into(),
+            body: RunnerRequest::ListExecutors {
+                session_id: session(),
+            },
+        },
+        json!({"type": "request", "rid": "r-1",
+               "body": {"type": "list_executors", "session_id": SESSION}}),
+    );
+    check(
+        ServerToRunner::Response {
+            rid: "r-1".into(),
+            result: RunnerResponse::Executors {
+                executors: vec![executor_info()],
+            },
+        },
+        json!({"type": "response", "rid": "r-1",
+               "result": {"type": "executors", "executors": [executor_info_json()]}}),
+    );
+    check(
+        RunnerToServer::Request {
+            rid: "r-2".into(),
+            body: RunnerRequest::ExecStart {
+                session_id: session(),
+                exec_id: "x-1".into(),
+                target: "os=linux".into(),
+                snapshot: "abc123".into(),
+                base: Some("aaa111".into()),
+                bundle_chunks: 1,
+                forced_files: vec![executor::ForcedFile {
+                    path: ".env".into(),
+                    data_base64: "QT0x".into(),
+                }],
+                command: Some("uname -a".into()),
+                timeout_s: 60,
+                sync_back: true,
+            },
+        },
+        json!({"type": "request", "rid": "r-2", "body": {"type": "exec_start",
+               "session_id": SESSION, "exec_id": "x-1", "target": "os=linux",
+               "snapshot": "abc123", "base": "aaa111", "bundle_chunks": 1,
+               "forced_files": [{"path": ".env", "data_base64": "QT0x"}],
+               "command": "uname -a", "timeout_s": 60, "sync_back": true}}),
+    );
+    // A sync only, as the home runner sends it for `executor_sync`.
+    check(
+        RunnerRequest::ExecStart {
+            session_id: session(),
+            exec_id: "x-2".into(),
+            target: format!("id:{EXECUTOR}"),
+            snapshot: "abc123".into(),
+            base: None,
+            bundle_chunks: 0,
+            forced_files: vec![],
+            command: None,
+            timeout_s: 0,
+            sync_back: false,
+        },
+        json!({"type": "exec_start", "session_id": SESSION, "exec_id": "x-2",
+               "target": format!("id:{EXECUTOR}"), "snapshot": "abc123", "bundle_chunks": 0,
+               "timeout_s": 0}),
+    );
+    check(
+        ServerToRunner::Response {
+            rid: "r-2".into(),
+            result: RunnerResponse::ExecAccepted {
+                executor: executor_info(),
+            },
+        },
+        json!({"type": "response", "rid": "r-2",
+               "result": {"type": "exec_accepted", "executor": executor_info_json()}}),
+    );
+    check(
+        ServerToRunner::Response {
+            rid: "r-2".into(),
+            result: RunnerResponse::Error {
+                code: "no_match".into(),
+                message: "no executor matches".into(),
+            },
+        },
+        json!({"type": "response", "rid": "r-2",
+               "result": {"type": "error", "code": "no_match", "message": "no executor matches"}}),
+    );
+    check(
+        RunnerToServer::ExecBundleChunk {
+            exec_id: "x-1".into(),
+            index: 0,
+            data: "AAEC".into(),
+        },
+        json!({"type": "exec_bundle_chunk", "exec_id": "x-1", "index": 0, "data": "AAEC"}),
+    );
+    check(
+        RunnerToServer::ExecCancel {
+            exec_id: "x-1".into(),
+        },
+        json!({"type": "exec_cancel", "exec_id": "x-1"}),
+    );
+    check(
+        ServerToRunner::ExecutorSync {
+            id: RequestId(11),
+            session_id: session(),
+            executor_id: executor_id(),
+        },
+        json!({"type": "executor_sync", "id": 11, "session_id": SESSION,
+               "executor_id": EXECUTOR}),
+    );
+    check(
+        ServerToRunner::ExecFailed {
+            exec_id: "x-1".into(),
+            code: "executor_lost".into(),
+            message: "the executor disconnected".into(),
+        },
+        json!({"type": "exec_failed", "exec_id": "x-1", "code": "executor_lost",
+               "message": "the executor disconnected"}),
+    );
+    check(
+        ServerToRunner::ExecOutput {
+            exec_id: "x-1".into(),
+            seq: 0,
+            data: "b2sK".into(),
+        },
+        json!({"type": "exec_output", "exec_id": "x-1", "seq": 0, "data": "b2sK"}),
+    );
+    check(
+        ServerToRunner::ExecExit {
+            exec_id: "x-1".into(),
+            code: Some(2),
+            duration_ms: 900,
+            snapshot_applied: true,
+            result_commit: Some("def456".into()),
+            result_chunks: Some(1),
+            error: None,
+        },
+        json!({"type": "exec_exit", "exec_id": "x-1", "code": 2, "duration_ms": 900,
+               "snapshot_applied": true, "result_commit": "def456", "result_chunks": 1}),
+    );
+    check(
+        ServerToRunner::ExecExit {
+            exec_id: "x-1".into(),
+            code: None,
+            duration_ms: 10,
+            snapshot_applied: false,
+            result_commit: None,
+            result_chunks: None,
+            error: Some("cancelled".into()),
+        },
+        json!({"type": "exec_exit", "exec_id": "x-1", "code": null, "duration_ms": 10,
+               "snapshot_applied": false, "error": "cancelled"}),
+    );
+    check(
+        ServerToRunner::ExecResultChunk {
+            exec_id: "x-1".into(),
+            index: 0,
+            data: "AAEC".into(),
+        },
+        json!({"type": "exec_result_chunk", "exec_id": "x-1", "index": 0, "data": "AAEC"}),
+    );
+}
+
+#[test]
+fn executor_rest_and_events() {
+    check(
+        CreateTerminalRequest {
+            cols: 80,
+            rows: 24,
+            executor: Some(executor_id()),
+        },
+        json!({"cols": 80, "rows": 24, "executor": EXECUTOR}),
+    );
+    check(
+        Terminal {
+            id: terminal(),
+            session_id: session(),
+            title: "Terminal on mac-mini".into(),
+            created_by: None,
+            created_at: "2026-11-30T10:00:00Z".into(),
+            exited: false,
+            executor_id: Some(executor_id()),
+            executor_name: Some("mac-mini".into()),
+        },
+        json!({"id": TERMINAL, "session_id": SESSION, "title": "Terminal on mac-mini",
+               "created_by": null, "created_at": "2026-11-30T10:00:00Z", "exited": false,
+               "executor_id": EXECUTOR, "executor_name": "mac-mini"}),
+    );
+    check(
+        CreateEnrollmentRequest {
+            name: "mac-mini".into(),
+        },
+        json!({"name": "mac-mini"}),
+    );
+    check(
+        Enrollment {
+            token: "tok".into(),
+            expires_at: "2026-11-30T11:00:00Z".into(),
+            commands: EnrollmentCommands {
+                macos: "perry-executor enroll https://p --token tok".into(),
+                linux: "perry-executor enroll https://p --token tok".into(),
+                windows: "perry-executor.exe enroll https://p --token tok".into(),
+            },
+        },
+        json!({"token": "tok", "expires_at": "2026-11-30T11:00:00Z", "commands": {
+            "macos": "perry-executor enroll https://p --token tok",
+            "linux": "perry-executor enroll https://p --token tok",
+            "windows": "perry-executor.exe enroll https://p --token tok"}}),
+    );
+    check(
+        EnrollExecutorRequest {
+            token: "tok".into(),
+            public_key: "a2V5".into(),
+            name: None,
+            capabilities: caps(),
+        },
+        json!({"token": "tok", "public_key": "a2V5", "capabilities": caps_json()}),
+    );
+    check(
+        EnrollExecutorResponse {
+            executor_id: executor_id(),
+            name: "mac-mini".into(),
+        },
+        json!({"executor_id": EXECUTOR, "name": "mac-mini"}),
+    );
+    check(
+        ExecutorList {
+            items: vec![executor_info()],
+        },
+        json!({"items": [executor_info_json()]}),
+    );
+    // The patch body: missing, `null` and a list for `workspaces`.
+    check(UpdateExecutorRequest::default(), json!({}));
+    check(
+        UpdateExecutorRequest {
+            name: Some("new".into()),
+            labels: Some([("team".to_owned(), "ios".to_owned())].into()),
+            workspaces: Some(None),
+        },
+        json!({"name": "new", "labels": {"team": "ios"}, "workspaces": null}),
+    );
+    check(
+        UpdateExecutorRequest {
+            name: None,
+            labels: None,
+            workspaces: Some(Some(vec![ws()])),
+        },
+        json!({"workspaces": [WS]}),
+    );
+    check(
+        ServerMsg::ExecutorStatus {
+            id: executor_id(),
+            status: executor::ExecutorStatus::Offline,
+            last_seen_at: Some("2026-11-30T11:00:00Z".into()),
+        },
+        json!({"type": "executor_status", "id": EXECUTOR, "status": "offline",
+               "last_seen_at": "2026-11-30T11:00:00Z"}),
+    );
 }
