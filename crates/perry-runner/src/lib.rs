@@ -19,6 +19,7 @@ pub mod commands;
 pub mod daemon;
 pub mod delegates;
 pub mod error;
+pub mod exec;
 pub mod extensions;
 pub mod links;
 pub mod models;
