@@ -1,10 +1,10 @@
 # WI-072: Backend: thread links, read_thread, merge back as a link
 
-- Status: todo
+- Status: in-progress
 - Wave: 19
 - Depends on: —
 - Path: `crates/perry-server`, `crates/perry-runner`, `crates/perry-protocol`, `crates/perry-client-core`, `docker/runner/pi/perry/`, `ui/fixture`, small UI changes (the merge back chip)
-- Branch: —
+- Branch: ssttevee/thread-links-read-thread
 
 ## Goal
 
