@@ -252,6 +252,115 @@ pub fn queued_cards(
     Some(col.into_any_element())
 }
 
+/// The title of a thread for a chip. A thread that the client does not know has "Thread" and
+/// the end of its id.
+pub(crate) fn thread_title(
+    snap: &crate::model::snapshot::Snapshot,
+    server: perry_client_core::ServerId,
+    id: SessionId,
+) -> String {
+    snap.any_session(SessionKey::new(server, id))
+        .map(session_title)
+        .unwrap_or_else(|| {
+            let text = id.to_string();
+            format!("Thread {}", &text[text.len().saturating_sub(6)..])
+        })
+}
+
+/// The "Link thread" button of a prompt card. `active` shows that the popover is open.
+pub(crate) fn link_button<T: 'static>(
+    active: bool,
+    cx: &mut Context<T>,
+    on_click: fn(&mut T, &mut Window, &mut Context<T>),
+) -> AnyElement {
+    let t = theme(cx).clone();
+    div()
+        .id("link-thread")
+        .debug_selector(|| "link-thread".to_owned())
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(28.))
+        .rounded_lg()
+        .cursor_pointer()
+        .hover(|d| d.bg(t.hover))
+        .when(active, |d| d.bg(t.active))
+        .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
+        .child(icon("link", t.muted).size(px(16.)))
+        .tooltip(tip("Link a thread"))
+        .into_any_element()
+}
+
+/// The chips of linked threads. Each has an "x" that calls `remove`.
+pub(crate) fn link_chips<T: 'static>(
+    items: Vec<(SessionId, String)>,
+    cx: &mut Context<T>,
+    remove: fn(&mut T, SessionId, &mut Context<T>),
+) -> Option<AnyElement> {
+    if items.is_empty() {
+        return None;
+    }
+    let t = theme(cx).clone();
+    let chips: Vec<AnyElement> = items
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, title))| {
+            let selector = format!("link-chip-{id}");
+            let remove_selector = format!("link-remove-{id}");
+            div()
+                .id(("link-chip", i))
+                .debug_selector(move || selector)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .h(px(28.))
+                .pl_2()
+                .pr_1()
+                .max_w(px(260.))
+                .rounded_lg()
+                .border_1()
+                .border_color(t.border)
+                .bg(t.card)
+                .text_size(px(12.))
+                .child(icon("link", t.muted).size(px(14.)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(t.text)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .id(("link-remove", i))
+                        .debug_selector(move || remove_selector)
+                        .flex_none()
+                        .p_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(t.hover))
+                        .child(icon("x", t.muted).size(px(12.)))
+                        .tooltip(tip("Remove the link"))
+                        .on_click(cx.listener(move |this, _, _, cx| remove(this, id, cx))),
+                )
+                .into_any_element()
+        })
+        .collect();
+    Some(
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_2()
+            .pb_2()
+            .children(chips)
+            .into_any_element(),
+    )
+}
+
 /// The note that a viewer sees in place of the prompt box.
 pub const VIEWER_NOTE: &str =
     "You have read-only access to this workspace. You cannot send prompts.";
@@ -332,98 +441,25 @@ impl SessionPane {
 
     /// The "Link thread" button of the footer.
     fn link_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx).clone();
-        let on = self.popovers.links_open;
-        div()
-            .id("link-thread")
-            .debug_selector(|| "link-thread".to_owned())
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(28.))
-            .rounded_lg()
-            .cursor_pointer()
-            .hover(|d| d.bg(t.hover))
-            .when(on, |d| d.bg(t.active))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_links_popover(window, cx)))
-            .child(icon("link", t.muted).size(px(16.)))
-            .tooltip(tip("Link a thread"))
-            .into_any_element()
+        link_button(
+            self.popovers.links_open,
+            cx,
+            |this: &mut Self, window, cx| this.toggle_links_popover(window, cx),
+        )
     }
 
     /// The chips of the linked threads, above the card. Each has an "x".
     pub(super) fn links_slot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let ids = self.link_ids(cx);
-        if ids.is_empty() {
-            return None;
-        }
-        let t = theme(cx).clone();
-        let chips = ids.into_iter().enumerate().map(|(i, id)| {
-            let title = self
-                .model
-                .read(cx)
-                .snapshot
-                .any_session(SessionKey::new(self.key.server, id))
-                .map(session_title)
-                .unwrap_or_else(|| {
-                    let text = id.to_string();
-                    format!("Thread {}", &text[text.len().saturating_sub(6)..])
-                });
-            let selector = format!("link-chip-{id}");
-            let remove = format!("link-remove-{id}");
-            div()
-                .id(("link-chip", i))
-                .debug_selector(move || selector)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .h(px(28.))
-                .pl_2()
-                .pr_1()
-                .max_w(px(260.))
-                .rounded_lg()
-                .border_1()
-                .border_color(t.border)
-                .bg(t.card)
-                .text_size(px(12.))
-                .child(icon("link", t.muted).size(px(14.)))
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_color(t.text)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .id(("link-remove", i))
-                        .debug_selector(move || remove)
-                        .flex_none()
-                        .p_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|d| d.bg(t.hover))
-                        .child(icon("x", t.muted).size(px(12.)))
-                        .tooltip(tip("Remove the link"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.model.read(cx).store.remove_pending_link(this.key, id);
-                            cx.notify();
-                        })),
-                )
-        });
-        Some(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap_2()
-                .pb_2()
-                .children(chips)
-                .into_any_element(),
-        )
+        let snap = &self.model.read(cx).snapshot;
+        let items: Vec<(SessionId, String)> = self
+            .link_ids(cx)
+            .into_iter()
+            .map(|id| (id, thread_title(snap, self.key.server, id)))
+            .collect();
+        link_chips(items, cx, |this: &mut Self, id, cx| {
+            this.model.read(cx).store.remove_pending_link(this.key, id);
+            cx.notify();
+        })
     }
 
     /// `true` when the user is a viewer in the workspace of the session. When the client does

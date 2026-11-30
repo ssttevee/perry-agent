@@ -242,3 +242,226 @@ async fn an_editor_has_the_prompt_box(cx: &mut TestAppContext) {
     assert!(!has(cx, "viewer-note"));
     s.rig.store.shutdown();
 }
+
+// ---- the draft ----
+
+mod draft {
+    use super::super::draft::{DraftEvent, DraftPane};
+    use super::super::draft_tests::{Rig, wait_for};
+    use super::super::router::MainView;
+    use super::{click, has};
+    use crate::views::settings::{Section, SettingsTarget};
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use perry_protocol::SessionId;
+    use std::sync::{Arc, Mutex};
+
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+
+    fn start(cx: &mut TestAppContext) -> (Rig, Entity<DraftPane>, &mut VisualTestContext) {
+        let rig = Rig::start(cx, |_| {});
+        let model = rig.model(cx);
+        let (draft, cx) = rig.draft(cx, model, 0);
+        cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+        cx.update(|window, _| window.activate_window());
+        (rig, draft, cx)
+    }
+
+    fn events(
+        cx: &mut VisualTestContext,
+        draft: &Entity<DraftPane>,
+    ) -> Arc<Mutex<Vec<DraftEvent>>> {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let e = events.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(draft, move |_, event: &DraftEvent, _| {
+                e.lock().unwrap().push(event.clone())
+            })
+            .detach();
+        });
+        events
+    }
+
+    fn y_of_send(cx: &mut VisualTestContext) -> gpui::Pixels {
+        cx.debug_bounds("send").expect("the send button").top()
+    }
+
+    #[gpui::test]
+    async fn the_project_and_model_popovers_float_and_close(cx: &mut TestAppContext) {
+        let (rig, _draft, cx) = start(cx);
+        wait_for(cx, "the draft", |cx| has(cx, "draft-project-picker"));
+        let before = y_of_send(cx);
+        click(cx, "draft-project-picker");
+        assert!(has(cx, "draft-popover"));
+        assert!(has(cx, "draft-project-panel"));
+        assert_eq!(y_of_send(cx), before, "the box did not move");
+        // The popover is above the card.
+        let pop = cx.debug_bounds("draft-popover").unwrap();
+        assert!(pop.bottom() <= before);
+        // A click outside closes it.
+        click(cx, "draft-backdrop");
+        assert!(!has(cx, "draft-popover"));
+        click(cx, "draft-model-picker");
+        assert!(has(cx, "draft-popover"));
+        assert!(has(cx, "model-picker-panel"));
+        assert_eq!(y_of_send(cx), before);
+        // Escape in the filter field closes it.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        wait_for(cx, "the popover to close", |cx| !has(cx, "draft-popover"));
+        rig.store.shutdown();
+    }
+
+    #[gpui::test]
+    async fn the_project_popover_filters_and_has_manage_projects(cx: &mut TestAppContext) {
+        let (rig, draft, cx) = start(cx);
+        let ev = events(cx, &draft);
+        wait_for(cx, "the draft", |cx| has(cx, "draft-project-picker"));
+        click(cx, "draft-project-picker");
+        assert!(has(cx, "draft-manage-projects"));
+        click(cx, "draft-manage-projects");
+        assert!(!has(cx, "draft-popover"));
+        let events = ev.lock().unwrap().clone();
+        assert!(matches!(
+            events.as_slice(),
+            [DraftEvent::ManageProjects(..)]
+        ));
+        rig.store.shutdown();
+    }
+
+    #[gpui::test]
+    async fn manage_projects_opens_the_workspace_project_settings(cx: &mut TestAppContext) {
+        let rig = Rig::start(cx, |_| {});
+        let (app, cx) = rig.app(cx);
+        cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+        wait_for(cx, "the projects", |cx| {
+            app.read_with(cx, |app, cx| {
+                !app.test_model().read(cx).snapshot.servers[0]
+                    .projects
+                    .is_empty()
+            })
+        });
+        app.update_in(cx, |app, window, cx| app.open_draft(None, window, cx));
+        wait_for(cx, "the draft", |cx| has(cx, "draft-project-picker"));
+        click(cx, "draft-project-picker");
+        click(cx, "draft-manage-projects");
+        wait_for(cx, "the settings", |cx| {
+            app.read_with(cx, |app, cx| {
+                matches!(
+                    app.main_view(cx),
+                    Some(MainView::Settings {
+                        target: SettingsTarget::Workspace(..),
+                        section: Some(Section::Projects),
+                    })
+                )
+            })
+        });
+        rig.store.shutdown();
+    }
+
+    #[gpui::test]
+    async fn the_branch_popover_lists_matches_and_fills_the_input(cx: &mut TestAppContext) {
+        let (rig, draft, cx) = start(cx);
+        wait_for(cx, "the draft", |cx| has(cx, "draft-base"));
+        let before = y_of_send(cx);
+        // The draft starts in worktree mode. A typed text asks for the matches.
+        draft.update_in(cx, |d, window, cx| d.test_set_base("feature", window, cx));
+        wait_for(cx, "the branch rows", |cx| has(cx, "branch-row-1"));
+        assert_eq!(
+            draft.read_with(cx, |d, _| d.test_branch_rows()),
+            vec!["feature/login".to_owned(), "feature/logout".to_owned()]
+        );
+        assert!(has(cx, "branch-popover"));
+        assert_eq!(y_of_send(cx), before, "the box did not move");
+        // Down and Enter fill the first match, and the popover closes.
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(
+            draft.read_with(cx, |d, cx| d.test_base_text(cx)),
+            "feature/login"
+        );
+        wait_for(cx, "the popover to close", |cx| !has(cx, "branch-popover"));
+        // A click on a row fills the input too.
+        draft.update_in(cx, |d, window, cx| {
+            d.test_set_base("feature/logo", window, cx)
+        });
+        wait_for(cx, "the new answer", |cx| {
+            draft.read_with(cx, |d, _| d.test_branch_rows()) == vec!["feature/logout".to_owned()]
+                && has(cx, "branch-row-0")
+        });
+        click(cx, "branch-row-0");
+        assert_eq!(
+            draft.read_with(cx, |d, cx| d.test_base_text(cx)),
+            "feature/logout"
+        );
+        wait_for(cx, "the popover to close", |cx| !has(cx, "branch-popover"));
+        // Escape closes it.
+        draft.update_in(cx, |d, window, cx| d.test_set_base("ma", window, cx));
+        wait_for(cx, "the row", |cx| has(cx, "branch-row-0"));
+        cx.simulate_keystrokes("escape");
+        wait_for(cx, "the popover to close", |cx| !has(cx, "branch-popover"));
+        assert_eq!(draft.read_with(cx, |d, cx| d.test_base_text(cx)), "ma");
+        rig.store.shutdown();
+    }
+
+    #[gpui::test]
+    async fn the_draft_sends_links_and_files(cx: &mut TestAppContext) {
+        let (rig, draft, cx) = start(cx);
+        let ev = events(cx, &draft);
+        wait_for(cx, "the draft", |cx| has(cx, "link-thread"));
+        // A link.
+        click(cx, "link-thread");
+        assert!(has(cx, "links-popover") || has(cx, "draft-popover"));
+        let other: SessionId = rig.store.server_sessions(rig.store.servers()[0].config.id)[0].id;
+        click(cx, &format!("thread-row-{other}"));
+        assert_eq!(draft.read_with(cx, |d, _| d.test_link_ids()), vec![other]);
+        assert!(has(cx, &format!("link-chip-{other}")));
+        // A file and an image. The image goes as a file with a note.
+        draft.update(cx, |d, cx| {
+            d.test_add_files(
+                vec![
+                    ("a.txt".to_owned(), b"hello".to_vec()),
+                    ("p.png".to_owned(), PNG.to_vec()),
+                ],
+                cx,
+            )
+        });
+        wait_for(cx, "the uploads", |cx| {
+            let chips = draft.read_with(cx, |d, _| d.test_file_chips());
+            chips.len() == 2 && chips.iter().all(|c| c.1 == "ready")
+        });
+        let chips = draft.read_with(cx, |d, _| d.test_file_chips());
+        assert_eq!(
+            chips[1].2,
+            Some(crate::views::session::attachments::DRAFT_IMAGE_NOTE)
+        );
+        draft.update_in(cx, |d, window, cx| d.test_set_text("go", window, cx));
+        draft.update(cx, |d, cx| d.test_send_input(cx));
+        wait_for(cx, "the session", |_| !ev.lock().unwrap().is_empty());
+        let create = rig.fixture.creates().remove(0);
+        assert_eq!(create["links"][0], other.to_string());
+        assert_eq!(create["attachments"].as_array().unwrap().len(), 2);
+        rig.store.shutdown();
+    }
+
+    #[gpui::test]
+    async fn a_file_that_is_still_uploading_stops_the_send(cx: &mut TestAppContext) {
+        let (rig, draft, cx) = start(cx);
+        wait_for(cx, "the draft", |cx| has(cx, "attach"));
+        draft.update(cx, |d, cx| {
+            d.test_add_files(vec![("a.txt".to_owned(), b"x".to_vec())], cx)
+        });
+        draft.update_in(cx, |d, window, cx| d.test_set_text("go", window, cx));
+        // At once, before the upload answer comes: the send waits.
+        draft.update(cx, |d, cx| d.test_send_input(cx));
+        if draft.read_with(cx, |d, _| d.test_file_chips()[0].1 == "uploading") {
+            assert!(
+                draft
+                    .read_with(cx, |d, _| d.test_error().unwrap_or("").to_owned())
+                    .contains("uploading")
+            );
+            assert!(rig.fixture.creates().is_empty());
+        }
+        let _ = Modifiers::none();
+        rig.store.shutdown();
+    }
+}

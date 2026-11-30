@@ -14,16 +14,17 @@
 use super::SessionPane;
 use crate::host;
 use crate::model::attachments::{
-    self, Attachments, BLOCKED_NOTE, FileState, ImageMode, Intake, MAX_FILE_BYTES, NO_IMAGE_NOTE,
-    UploadJob,
+    self, Attachments, BLOCKED_NOTE, FileState, ImageMode, Intake, NO_IMAGE_NOTE, UploadJob,
 };
 use crate::model::models::{self, Effective};
 use crate::theme::theme;
 use crate::widgets::{icon, tip};
+#[cfg(not(target_family = "wasm"))]
+use gpui::AppContext as _;
 use gpui::{
     AnyElement, App, Context, ImageFormat, InteractiveElement as _, IntoElement, MouseButton,
     ObjectFit, ParentElement as _, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    div, img, prelude::*, px,
+    div, img, px,
 };
 use perry_client_core::ClientStore;
 use perry_client_core::ServerId;
@@ -87,11 +88,11 @@ pub(crate) fn read_paths(
             continue;
         }
         let size = meta.map(|m| m.len()).unwrap_or(0);
-        if size > MAX_FILE_BYTES as u64 {
+        if size > attachments::MAX_FILE_BYTES as u64 {
             error.get_or_insert(format!(
                 "{name} is {}. A file can have {} at most.",
                 attachments::size_label(size as usize),
-                attachments::size_label(MAX_FILE_BYTES)
+                attachments::size_label(attachments::MAX_FILE_BYTES)
             ));
             continue;
         }
@@ -142,8 +143,7 @@ pub(crate) fn image_mode(blocked: bool, accepts_images: bool, draft: bool) -> Im
 }
 
 /// The note on the chip of an image in the draft (the create request has no image field).
-pub(crate) const DRAFT_IMAGE_NOTE: &str =
-    "A new session sends the first images as files. The file goes as a file.";
+pub(crate) const DRAFT_IMAGE_NOTE: &str = "A new session sends images as files.";
 
 /// Start the uploads. Each job runs on its own. The result goes to the `AttachUi` that `get`
 /// finds in the owner, and the owner repaints.
@@ -277,7 +277,7 @@ impl SessionPane {
     /// The model cannot see images (or pi blocks them), but the box holds images: send them as
     /// files. Call it when the model or the setting changes, and before a send.
     pub(super) fn reclassify_images(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.attach.items.len() == 0 {
+        if self.attach.items.image_count() == 0 {
             return false;
         }
         let ImageMode::File(note) = self.current_image_mode(cx) else {
@@ -316,93 +316,33 @@ impl SessionPane {
         paths: Vec<std::path::PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            self.add_paths(paths, cx);
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = paths;
-            let mut files = Vec::new();
-            let mut error = None;
-            for (name, bytes) in host::host(cx).take_dropped_files() {
-                match bytes {
-                    Ok(bytes) => files.push((name, bytes)),
-                    Err(e) => {
-                        error.get_or_insert(e);
-                    }
-                }
-            }
-            self.add_files(files, cx);
-            if let Some(e) = error {
-                self.error = Some(e);
-                cx.notify();
-            }
-        }
+        read_dropped(self, paths, cx, Self::add_files_and_error);
     }
 
     /// The attach button: the host chooser (web) or the GPUI path prompt (desktop).
     pub(super) fn attach_clicked(&mut self, cx: &mut Context<Self>) {
         self.load_block_images(cx);
-        if let Some(pick) = host::host(cx).pick_files() {
-            cx.spawn(async move |this, cx| {
-                let result = pick.await;
-                let _ = this.update(cx, |this, cx| match result {
-                    Ok(files) => this.add_files(files, cx),
-                    Err(e) => {
-                        this.error = Some(e);
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-            return;
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: true,
-                prompt: Some("Attach files".into()),
-            });
-            cx.spawn(async move |this, cx| {
-                let paths = match rx.await {
-                    Ok(Ok(Some(paths))) => paths,
-                    Ok(Ok(None)) | Err(_) => return,
-                    Ok(Err(e)) => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.error = Some(format!("Cannot open the file chooser: {e}"));
-                            cx.notify();
-                        });
-                        return;
-                    }
-                };
-                this.update(cx, |this, cx| this.add_paths(paths, cx)).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            self.error = Some("This app cannot open a file chooser.".to_owned());
+        choose_files(cx, Self::add_files_and_error);
+    }
+
+    /// Add the files and show the error of a read, if any.
+    pub(super) fn add_files_and_error(
+        &mut self,
+        files: Vec<host::PickedFile>,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_files(files, cx);
+        if let Some(e) = error {
+            self.error = Some(e);
             cx.notify();
         }
     }
 
-    /// Add the files at these paths (a drop on the desktop, or the path prompt).
+    /// Add the files at these paths (a drop on the desktop).
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn add_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let (files, error) = cx.background_spawn(async move { read_paths(paths) }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.add_files(files, cx);
-                if let Some(e) = error {
-                    this.error = Some(e);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        read_paths_async(paths, cx, Self::add_files_and_error);
     }
 
     pub(super) fn remove_attachment(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -544,6 +484,102 @@ impl SessionPane {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+/// What a file source tells its owner: the files that it read, and the first error.
+pub(crate) type FilesDone<T> = fn(&mut T, Vec<host::PickedFile>, Option<String>, &mut Context<T>);
+
+/// Read the files at `paths` in the background (the desktop).
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn read_paths_async<T: 'static>(
+    paths: Vec<std::path::PathBuf>,
+    cx: &mut Context<T>,
+    done: FilesDone<T>,
+) {
+    cx.spawn(async move |this, cx| {
+        let (files, error) = cx.background_spawn(async move { read_paths(paths) }).await;
+        let _ = this.update(cx, |this, cx| done(this, files, error, cx));
+    })
+    .detach();
+}
+
+/// Files of a paste or a drop. The desktop has real paths. The web has file names, and the
+/// host has the names and the bytes.
+pub(crate) fn read_dropped<T: 'static>(
+    this: &mut T,
+    paths: Vec<std::path::PathBuf>,
+    cx: &mut Context<T>,
+    done: FilesDone<T>,
+) {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let _ = this;
+        read_paths_async(paths, cx, done);
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = paths;
+        let mut files = Vec::new();
+        let mut error = None;
+        for (name, bytes) in host::host(cx).take_dropped_files() {
+            match bytes {
+                Ok(bytes) => files.push((name, bytes)),
+                Err(e) => {
+                    error.get_or_insert(e);
+                }
+            }
+        }
+        done(this, files, error, cx);
+    }
+}
+
+/// The file chooser: the host chooser (web) or the GPUI path prompt (desktop).
+pub(crate) fn choose_files<T: 'static>(cx: &mut Context<T>, done: FilesDone<T>) {
+    if let Some(pick) = host::host(cx).pick_files() {
+        cx.spawn(async move |this, cx| {
+            let result = pick.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(files) => done(this, files, None, cx),
+                Err(e) => done(this, Vec::new(), Some(e), cx),
+            });
+        })
+        .detach();
+        return;
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach files".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let paths = match rx.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(e)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        done(
+                            this,
+                            Vec::new(),
+                            Some(format!("Cannot open the file chooser: {e}")),
+                            cx,
+                        )
+                    });
+                    return;
+                }
+            };
+            let (files, error) = cx.background_spawn(async move { read_paths(paths) }).await;
+            let _ = this.update(cx, |this, cx| done(this, files, error, cx));
+        })
+        .detach();
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = done;
+        let _ = cx;
     }
 }
 

@@ -164,7 +164,9 @@ async fn a_send_in_the_draft_makes_a_session_with_the_chosen_fields(cx: &mut Tes
     assert_eq!(creates[0]["prompt"], "Please look");
     assert!(creates[0]["client_request_id"].as_str().unwrap().len() >= 32);
     assert_eq!(rig.fixture.session_count(), before + 1);
-    let DraftEvent::Created { restore, .. } = events.lock().unwrap()[0].clone();
+    let DraftEvent::Created { restore, .. } = events.lock().unwrap()[0].clone() else {
+        panic!("the draft made no session")
+    };
     assert!(restore.is_none());
     rig.store.shutdown();
 }
@@ -301,7 +303,9 @@ async fn an_edit_during_the_request_goes_to_the_new_session(cx: &mut TestAppCont
         d.test_set_text("first and more", window, cx)
     });
     wait_for(cx, "the session", |_| !events.lock().unwrap().is_empty());
-    let DraftEvent::Created { restore, .. } = events.lock().unwrap()[0].clone();
+    let DraftEvent::Created { restore, .. } = events.lock().unwrap()[0].clone() else {
+        panic!("the draft made no session")
+    };
     assert_eq!(restore, Some(("first and more".to_owned(), None)));
     assert_eq!(rig.fixture.creates()[0]["prompt"], "first");
     rig.store.shutdown();
@@ -615,7 +619,9 @@ async fn the_draft_starts_a_chat_from_the_project_list(cx: &mut TestAppContext) 
     assert!(creates[0].get("mode").is_none(), "{}", creates[0]);
     assert!(creates[0]["client_request_id"].as_str().unwrap().len() >= 32);
     assert_eq!(rig.fixture.session_count(), before + 1);
-    let DraftEvent::Created { key, restore } = events.lock().unwrap()[0].clone();
+    let DraftEvent::Created { key, restore } = events.lock().unwrap()[0].clone() else {
+        panic!("the draft made no session")
+    };
     assert!(restore.is_none());
     let session = rig.store.server_sessions(key.server);
     let chat = session

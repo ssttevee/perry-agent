@@ -32,6 +32,7 @@ mod side_chat;
 mod transcript;
 
 pub use prompt_box::{chip, menu_chip, prompt_card, send_button, stop_button};
+pub(crate) use prompt_box::{link_button, link_chips, thread_title};
 pub use transcript::column;
 
 /// The prompt field grows to this height, then it scrolls.
