@@ -1246,3 +1246,53 @@ async fn the_project_count_counts_only_top_level_threads(cx: &mut TestAppContext
             .collect::<Vec<_>>())
     );
 }
+
+#[gpui::test]
+async fn the_tree_has_an_expand_all_toggle_in_place_of_the_filter(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let parent = key(&env, 0, 10);
+    let child = rt
+        .block_on(env.store.create_side_chat(
+            parent,
+            perry_protocol::rest::CreateSideChatRequest::default(),
+        ))
+        .unwrap()
+        .session
+        .id;
+    wait_for(cx, "the child count", |cx| {
+        env.app.read_with(cx, |app, cx| {
+            app.test_snapshot(cx)
+                .session(parent)
+                .is_some_and(|s| s.child_count == 1)
+        })
+    });
+    // The mailbox view keeps the filter.
+    assert!(cx.debug_bounds("project-filter").is_some());
+    assert!(cx.debug_bounds("tree-expand-all").is_none());
+    open_tree(&env, cx);
+    assert!(cx.debug_bounds("project-filter").is_none());
+    assert!(cx.debug_bounds("tree-expand-all").is_some());
+    let child_title = title_of(&env, cx, SessionKey::new(parent.server, child));
+    let child_selector: &'static str =
+        Box::leak(format!("tree-thread-{child_title}").into_boxed_str());
+    assert!(cx.debug_bounds(child_selector).is_none());
+    // Expand all opens the thread with a child.
+    click(cx, "tree-expand-all");
+    draw(cx);
+    assert!(env.app.read_with(cx, |app, cx| app.tree_all_expanded(cx)));
+    wait_for(cx, "the child row", |cx| {
+        cx.debug_bounds(child_selector).is_some()
+    });
+    // Collapse all closes the threads and the projects.
+    click(cx, "tree-expand-all");
+    draw(cx);
+    assert!(cx.debug_bounds(child_selector).is_none());
+    assert!(cx.debug_bounds("tree-project-app").is_some());
+    assert!(cx.debug_bounds("tree-thread-Long session").is_none());
+    assert!(!env.app.read_with(cx, |app, cx| app.tree_all_expanded(cx)));
+    click(cx, "tree-expand-all");
+    draw(cx);
+    assert!(cx.debug_bounds("tree-thread-Long session").is_some());
+}

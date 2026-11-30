@@ -43,7 +43,20 @@ impl PerryApp {
                 .child(b.to_string())
                 .into_any_element(),
         };
+        let expanded = self.tree_all_expanded(cx);
+        let expand_button = icon_button("tree-expand-all", &t)
+            .debug_selector(|| "tree-expand-all".to_owned())
+            .child(icon(
+                if expanded {
+                    "chevrons-down-up"
+                } else {
+                    "chevrons-up-down"
+                },
+                t.secondary,
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_tree_expanded(!expanded, cx)));
         let filter_button = icon_button("project-filter", &t)
+            .debug_selector(|| "project-filter".to_owned())
             .when(filter_open || filtered, |d| d.bg(t.active))
             .child(content)
             .on_click(cx.listener(|this, _, window, cx| {
@@ -79,7 +92,11 @@ impl PerryApp {
                     }))
                     .child(self.sidebar.search.clone()),
             )
-            .child(filter_button)
+            .child(if self.sidebar.tree_view {
+                expand_button.into_any_element()
+            } else {
+                filter_button.into_any_element()
+            })
             .child(
                 icon_button("new-session", &t)
                     .child(icon("plus", t.secondary))

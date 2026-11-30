@@ -59,6 +59,42 @@ impl PerryApp {
             .collect()
     }
 
+    /// Every project of the tree is open and every thread with children is open.
+    pub(crate) fn tree_all_expanded(&self, cx: &gpui::App) -> bool {
+        let tree = self.current_tree(cx);
+        !tree.is_empty()
+            && tree.iter().all(|p| {
+                !self.sidebar.tree_closed.contains(&p.filter_id())
+                    && crate::model::tree::flatten(&p.threads)
+                        .iter()
+                        .filter(|t| t.expandable())
+                        .all(|t| self.sidebar.tree_open.contains(&t.key))
+            })
+    }
+
+    /// Open all projects and threads, or close them all. An open loads the children that the
+    /// client does not have yet.
+    pub(crate) fn set_tree_expanded(&mut self, expand: bool, cx: &mut Context<Self>) {
+        let tree = self.current_tree(cx);
+        if expand {
+            self.sidebar.tree_closed.clear();
+            for project in &tree {
+                for t in crate::model::tree::flatten(&project.threads) {
+                    if t.expandable() {
+                        self.sidebar.tree_open.insert(t.key);
+                    }
+                }
+            }
+            self.load_missing_children(cx);
+        } else {
+            self.sidebar.tree_open.clear();
+            for project in &tree {
+                self.sidebar.tree_closed.insert(project.filter_id());
+            }
+        }
+        cx.notify();
+    }
+
     /// The list area of the tree view.
     pub(super) fn render_tree(&self, searching: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
