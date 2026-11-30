@@ -101,7 +101,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-065](WI-065-side-chats-v2-ui.md) | Side chats v2 UI | 17 | 061, 066 | done |
 | [WI-062](WI-062-prompt-images.md) | Prompt images (UI) | 18 | 061, 065 | done |
 
-### Iteration 5 (`docs/design-v5.md`)
+**Iteration 5** (plan: [`docs/design-v5.md`](../design-v5.md)):
 
 | Item | Title | Wave | Depends on | Status |
 |---|---|---|---|---|
