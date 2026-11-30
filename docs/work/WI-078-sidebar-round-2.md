@@ -1,10 +1,10 @@
 # WI-078: Sidebar: toggle place, expand all, resize, multi-select
 
-- Status: todo
+- Status: in-progress
 - Wave: 21
 - Depends on: —
 - Path: `ui/perry-ui/src/views/sidebar/`, `ui/perry-ui/src/model/` (tree and mailbox models), the sidebar width code in `ui/perry-ui/src/views/shell.rs`, local settings
-- Branch: —
+- Branch: ssttevee/sidebar-resize-multiselect
 
 ## Goal
 
