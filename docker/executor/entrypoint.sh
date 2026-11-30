@@ -1,0 +1,24 @@
+#!/bin/sh
+# Perry executor entrypoint.
+# Enroll once when PERRY_EXECUTOR_TOKEN is set and no key exists, then run the command
+# (by default `run`). The key and the config live in $PERRY_EXECUTOR_HOME (the volume /data).
+set -eu
+
+home="${PERRY_EXECUTOR_HOME:-/data}"
+
+if [ ! -f "$home/key" ]; then
+    if [ -n "${PERRY_EXECUTOR_TOKEN:-}" ]; then
+        if [ -z "${PERRY_EXECUTOR_URL:-}" ]; then
+            echo "perry-executor-entrypoint: PERRY_EXECUTOR_URL is not set" >&2
+            exit 2
+        fi
+        echo "perry-executor-entrypoint: enrolling at $PERRY_EXECUTOR_URL" >&2
+        # The token comes from the environment (PERRY_EXECUTOR_TOKEN), not from the arguments.
+        perry-executor enroll "$PERRY_EXECUTOR_URL"
+    elif [ "${1:-run}" = run ]; then
+        echo "perry-executor-entrypoint: no key and no PERRY_EXECUTOR_TOKEN. Set the token." >&2
+        exit 2
+    fi
+fi
+
+exec perry-executor "$@"

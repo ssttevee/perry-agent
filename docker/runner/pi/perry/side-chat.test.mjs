@@ -53,14 +53,14 @@ test("only a side chat gets the hook and the tool", () => {
   const seen = { tools: [], hooks: [] };
   const pi = { registerTool: (t) => seen.tools.push(t.name), on: (name) => seen.hooks.push(name) };
   withEnv({ ...sideEnv, PERRY_SESSION_KIND: undefined }, () => register(pi));
-  // A session that is not a side chat has the links hook and the read tool only.
-  assert.deepEqual(seen, { tools: ["read_thread"], hooks: ["before_agent_start", "agent_settled"] });
+  // A session that is not a side chat has the links hook, the read tool and the runner tools.
+  assert.deepEqual(seen, { tools: ["read_thread", "list_runners", "run_on"], hooks: ["before_agent_start", "agent_settled"] });
   seen.tools.length = 0;
   seen.hooks.length = 0;
   withEnv(sideEnv, () => register(pi));
   // A side chat has depth 1, so it has no delegate tool. It has the alias and read_thread once.
   assert.deepEqual(seen, {
-    tools: ["read_main_session", "read_thread"],
+    tools: ["read_main_session", "read_thread", "list_runners", "run_on"],
     hooks: ["before_agent_start", "before_agent_start", "agent_settled"],
   });
 });

@@ -228,6 +228,8 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
     tracing::info!(%peer, "server disconnected");
     // The open runner requests of this connection fail with `disconnected`.
     state.delegates.requests().detach(my_generation);
+    // The server cancels the execs of this connection, so the open remote commands fail.
+    state.delegates.execs().connection_lost(my_generation);
     // The workers end when their queues close. Then the forwarders end.
     drop(workers);
     core.watched.stop_all();
@@ -298,6 +300,19 @@ impl Core {
         msg: ServerToRunner,
         workers: &mut HashMap<SessionId, mpsc::UnboundedSender<ServerToRunner>>,
     ) {
+        // The runner needs the directory of a session for snapshots (remote commands).
+        if let ServerToRunner::StartSession {
+            session_id, cwd, ..
+        }
+        | ServerToRunner::ForkSession {
+            session_id, cwd, ..
+        } = &msg
+        {
+            self.state
+                .delegates
+                .execs()
+                .set_cwd(*session_id, std::path::Path::new(cwd));
+        }
         if let Some(sid) = session_of(&msg) {
             let worker = workers
                 .entry(sid)
@@ -317,6 +332,32 @@ impl Core {
             }
             ServerToRunner::Ping { id } => {
                 let _ = self.out.send(RunnerToServer::Pong { id }).await;
+            }
+            ServerToRunner::ExecOutput { .. }
+            | ServerToRunner::ExecExit { .. }
+            | ServerToRunner::ExecResultChunk { .. }
+            | ServerToRunner::ExecFailed { .. } => {
+                // The reader only passes the message on. It never waits.
+                self.state.delegates.execs().on_message(msg);
+            }
+            ServerToRunner::ExecutorSync {
+                id,
+                session_id,
+                executor_id,
+            } => {
+                // A terminal on an executor: sync a snapshot, then answer.
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let result = core
+                        .state
+                        .delegates
+                        .execs()
+                        .sync_executor(session_id, &executor_id.to_string())
+                        .await
+                        .map(|()| RunnerToServer::Ack { id })
+                        .map_err(|e| OpError::new(e.code, e.message));
+                    core.reply(id, result).await;
+                });
             }
             ServerToRunner::Response { rid, result } => {
                 // The reader only passes the answer on. It never waits.
@@ -832,6 +873,7 @@ impl Core {
                 {
                     Ok(()) | Err(Error::UnknownSession(_)) => {
                         self.state.delegates.forget_session(session_id);
+                        self.state.delegates.execs().remove_session(session_id);
                         Ok(RunnerToServer::Ack { id })
                     }
                     Err(e) => Err(OpError::from(e)),
