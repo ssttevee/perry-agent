@@ -20,6 +20,9 @@
 	# Caddy keeps the Host header and sets X-Forwarded-For, -Proto and -Host.
 	# WebSocket upgrades work with no extra setting.
 	# Limit the rate of /api/v1/auth/login here (needs a rate limit module). See README.
+	# Authelia is the OIDC provider and not a forward-auth gate here. So /executor/connect
+	# and POST /api/v1/executors/enroll pass with no extra rule: an executor has no browser
+	# sign-in. The server checks its signature (connect) or the token (enroll) itself.
 	reverse_proxy perry-server:8080
 }
 

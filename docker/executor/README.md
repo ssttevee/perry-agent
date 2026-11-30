@@ -17,6 +17,7 @@ The entrypoint enrolls once when `PERRY_EXECUTOR_TOKEN` is set and the volume ha
 | `PERRY_EXECUTOR_URL` | The server URL. Needed for the first start. |
 | `PERRY_EXECUTOR_TOKEN` | The one-time enrollment token. Needed for the first start. |
 | `PERRY_EXECUTOR_NAME` | The name of the runner (optional). |
+| `PERRY_EXECUTOR_CONNECT_URL` | A second server URL for `run`, for example `http://perry-server:7443` (the private listener). The entrypoint writes it to `config.toml` at each start (optional). |
 | `PERRY_EXECUTOR_CA_CERT` | A PEM file with an extra CA to trust (optional). Mount the file in the container. |
 
 The volume `/data` holds the key, `config.toml` and the checkouts. Keep it between restarts. Without the volume, the executor enrolls again and the server gets a second runner.
