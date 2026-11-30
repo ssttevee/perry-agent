@@ -5,7 +5,7 @@
 use super::{PaneEvent, SessionPane};
 use crate::model::transcript::Row;
 use crate::theme::theme;
-use crate::widgets::icon;
+use crate::widgets::{icon, tip};
 use gpui::{AnyElement, App, Context, IntoElement, SharedString, div, prelude::*, px};
 
 /// The label of the plain fork.
@@ -61,7 +61,7 @@ impl SessionPane {
                 .cursor_pointer()
                 .hover(|d| d.bg(t.hover).text_color(t.text))
                 .child(icon(glyph, t.muted).size(px(13.)))
-                .child(label)
+                .tooltip(tip(label))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.request_fork(entry.clone(), edit, cx);
                 }))
