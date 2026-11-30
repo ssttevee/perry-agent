@@ -7,9 +7,13 @@
 //! The views of the panel are in `views/panel/`. Each [`PanelTab`] kind has one render entry in
 //! its own file there.
 
-use crate::model::local_settings::SettingKey;
+use crate::model::local_settings::{LocalSettings, SettingKey};
 use perry_client_core::SessionKey;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+/// The most sessions whose open tabs the app keeps on this device (local setting `panel.tabs`).
+pub const MAX_KEPT_SESSIONS: usize = 20;
 
 /// The width of the panel when the user has not changed it.
 pub const DEFAULT_WIDTH: f32 = 540.;
@@ -42,6 +46,62 @@ impl SettingKey for PanelOpenSetting {
     fn default_value() -> bool {
         false
     }
+}
+
+/// The local setting that keeps the open tabs of the latest sessions (WI-068). The newest
+/// session is last.
+pub struct PanelTabsSetting;
+
+impl SettingKey for PanelTabsSetting {
+    type Value = Vec<StoredSession>;
+    const KEY: &'static str = "panel.tabs";
+    fn default_value() -> Vec<StoredSession> {
+        Vec::new()
+    }
+}
+
+/// A tab as it is stored. Terminal tabs are not kept: the server owns the terminals, and the
+/// panel must not show a terminal that it cannot confirm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+pub enum StoredTab {
+    Files,
+    File(String),
+    Delegate(SessionKey),
+    Chat(SessionKey),
+    Children,
+}
+
+impl StoredTab {
+    fn from_tab(tab: &PanelTab) -> Option<Self> {
+        Some(match tab {
+            PanelTab::Files => Self::Files,
+            PanelTab::File(p) => Self::File(p.clone()),
+            PanelTab::Delegate(k) => Self::Delegate(*k),
+            PanelTab::Chat(k) => Self::Chat(*k),
+            PanelTab::Children => Self::Children,
+            PanelTab::Terminal(_) => return None,
+        })
+    }
+
+    fn to_tab(&self) -> PanelTab {
+        match self {
+            Self::Files => PanelTab::Files,
+            Self::File(p) => PanelTab::File(p.clone()),
+            Self::Delegate(k) => PanelTab::Delegate(*k),
+            Self::Chat(k) => PanelTab::Chat(*k),
+            Self::Children => PanelTab::Children,
+        }
+    }
+}
+
+/// The stored tabs of one session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredSession {
+    pub session: SessionKey,
+    pub tabs: Vec<StoredTab>,
+    /// The active tab, if it is one of `tabs`.
+    pub active: Option<StoredTab>,
 }
 
 /// How the panel shows in a window of a given width.
@@ -139,6 +199,48 @@ impl SessionTabs {
                 .cloned();
         }
     }
+
+    /// Remove all tabs except one. That tab becomes active. Nothing changes if it is not open.
+    pub fn close_others(&mut self, keep: &PanelTab) {
+        if self.tabs.contains(keep) {
+            self.tabs = vec![keep.clone()];
+            self.active = Some(keep.clone());
+        }
+    }
+
+    /// Remove all tabs after one. If the active tab was removed, the tab that stays at the end
+    /// becomes active.
+    pub fn close_to_the_right(&mut self, of: &PanelTab) {
+        let Some(ix) = self.tabs.iter().position(|t| t == of) else {
+            return;
+        };
+        self.tabs.truncate(ix + 1);
+        if self.active.as_ref().is_some_and(|a| !self.tabs.contains(a)) {
+            self.active = Some(of.clone());
+        }
+    }
+
+    /// The tabs that a "Close" command removes: all tabs, `others` or `to_the_right` of one.
+    pub fn tabs_closed_by(&self, scope: CloseScope, tab: &PanelTab) -> Vec<PanelTab> {
+        let Some(ix) = self.tabs.iter().position(|t| t == tab) else {
+            return Vec::new();
+        };
+        match scope {
+            CloseScope::This => vec![tab.clone()],
+            CloseScope::Others => self.tabs.iter().filter(|t| *t != tab).cloned().collect(),
+            CloseScope::ToTheRight => self.tabs[ix + 1..].to_vec(),
+            CloseScope::All => self.tabs.clone(),
+        }
+    }
+}
+
+/// Which tabs a "Close" command of the tab menu removes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseScope {
+    This,
+    Others,
+    ToTheRight,
+    All,
 }
 
 /// The tab lists of all sessions and the "panel is open" state.
@@ -146,9 +248,81 @@ impl SessionTabs {
 pub struct PanelModel {
     sessions: HashMap<SessionKey, SessionTabs>,
     open: bool,
+    /// The sessions with kept tabs, the newest last. At most [`MAX_KEPT_SESSIONS`].
+    order: Vec<SessionKey>,
+    settings: Option<LocalSettings>,
 }
 
 impl PanelModel {
+    /// A model that keeps the tabs of the latest sessions in the local settings. It loads the
+    /// stored tabs now. A bad or too long stored list is cleaned (duplicates and the oldest
+    /// sessions beyond the limit are dropped; an active tab that is not open is dropped).
+    pub fn with_settings(settings: LocalSettings) -> Self {
+        let mut model = Self::default();
+        for stored in settings.get::<PanelTabsSetting>() {
+            if model.sessions.contains_key(&stored.session) {
+                continue;
+            }
+            let mut tabs = SessionTabs::default();
+            for tab in &stored.tabs {
+                let tab = tab.to_tab();
+                if !tabs.tabs.contains(&tab) {
+                    tabs.tabs.push(tab);
+                }
+            }
+            tabs.active = stored
+                .active
+                .map(|t| t.to_tab())
+                .filter(|t| tabs.tabs.contains(t));
+            model.order.push(stored.session);
+            model.sessions.insert(stored.session, tabs);
+        }
+        let extra = model.order.len().saturating_sub(MAX_KEPT_SESSIONS);
+        for key in model.order.drain(..extra) {
+            model.sessions.remove(&key);
+        }
+        model.settings = Some(settings);
+        model
+    }
+
+    /// Write the kept tabs. A session with no storable tab is not kept.
+    fn save(&mut self, key: SessionKey) {
+        if self.settings.is_none() {
+            return;
+        }
+        self.order.retain(|k| *k != key);
+        self.order.push(key);
+        let extra = self.order.len().saturating_sub(MAX_KEPT_SESSIONS);
+        for old in self.order.drain(..extra) {
+            self.sessions.remove(&old);
+        }
+        self.write();
+    }
+
+    fn write(&self) {
+        let Some(settings) = &self.settings else {
+            return;
+        };
+        let stored: Vec<StoredSession> = self
+            .order
+            .iter()
+            .filter_map(|k| {
+                let tabs = self.sessions.get(k)?;
+                let list: Vec<StoredTab> =
+                    tabs.tabs.iter().filter_map(StoredTab::from_tab).collect();
+                if list.is_empty() {
+                    return None;
+                }
+                Some(StoredSession {
+                    session: *k,
+                    tabs: list,
+                    active: tabs.active.as_ref().and_then(StoredTab::from_tab),
+                })
+            })
+            .collect();
+        settings.set::<PanelTabsSetting>(&stored);
+    }
+
     /// The panel is open (it shows the tabs of the open session).
     pub fn is_open(&self) -> bool {
         self.open
@@ -166,25 +340,58 @@ impl PanelModel {
     /// Open a tab of a session and make it active.
     pub fn open_tab(&mut self, key: SessionKey, tab: PanelTab) {
         self.sessions.entry(key).or_default().open(tab);
+        self.save(key);
     }
 
     /// Make an existing tab of a session active. It returns `false` if there is no such tab.
     pub fn activate(&mut self, key: SessionKey, tab: &PanelTab) -> bool {
-        self.sessions
+        let found = self
+            .sessions
             .get_mut(&key)
-            .is_some_and(|tabs| tabs.activate(tab))
+            .is_some_and(|tabs| tabs.activate(tab));
+        if found {
+            self.save(key);
+        }
+        found
     }
 
     /// Close a tab of a session.
     pub fn close_tab(&mut self, key: SessionKey, tab: &PanelTab) {
         if let Some(tabs) = self.sessions.get_mut(&key) {
             tabs.close(tab);
+            self.save(key);
         }
+    }
+
+    /// Close the tabs that `scope` selects for `tab`. It returns the tabs that it removed.
+    pub fn close_scope(
+        &mut self,
+        key: SessionKey,
+        scope: CloseScope,
+        tab: &PanelTab,
+    ) -> Vec<PanelTab> {
+        let Some(tabs) = self.sessions.get_mut(&key) else {
+            return Vec::new();
+        };
+        if !tabs.tabs.contains(tab) {
+            return Vec::new();
+        }
+        let closed = tabs.tabs_closed_by(scope, tab);
+        match scope {
+            CloseScope::This => tabs.close(tab),
+            CloseScope::Others => tabs.close_others(tab),
+            CloseScope::ToTheRight => tabs.close_to_the_right(tab),
+            CloseScope::All => *tabs = SessionTabs::default(),
+        }
+        self.save(key);
+        closed
     }
 
     /// Forget the tabs of a session (for example when the session is gone).
     pub fn forget(&mut self, key: SessionKey) {
         self.sessions.remove(&key);
+        self.order.retain(|k| *k != key);
+        self.write();
     }
 }
 
@@ -316,5 +523,133 @@ mod tests {
         m.forget(a);
         assert!(m.session(a).is_none());
         assert!(m.session(b).is_some());
+    }
+
+    fn abc(m: &mut PanelModel, k: SessionKey) {
+        for t in [file("a"), file("b"), file("c"), file("d")] {
+            m.open_tab(k, t);
+        }
+    }
+
+    #[test]
+    fn close_others_keeps_one_tab_and_makes_it_active() {
+        let (mut m, k) = (PanelModel::default(), key(1));
+        abc(&mut m, k);
+        let closed = m.close_scope(k, CloseScope::Others, &file("b"));
+        assert_eq!(closed, vec![file("a"), file("c"), file("d")]);
+        let s = m.session(k).unwrap();
+        assert_eq!(s.tabs, vec![file("b")]);
+        assert_eq!(s.active, Some(file("b")));
+    }
+
+    #[test]
+    fn close_to_the_right_keeps_the_active_tab_when_it_stays() {
+        let (mut m, k) = (PanelModel::default(), key(1));
+        abc(&mut m, k);
+        m.activate(k, &file("a"));
+        let closed = m.close_scope(k, CloseScope::ToTheRight, &file("b"));
+        assert_eq!(closed, vec![file("c"), file("d")]);
+        let s = m.session(k).unwrap();
+        assert_eq!(s.tabs, vec![file("a"), file("b")]);
+        assert_eq!(s.active, Some(file("a")));
+    }
+
+    #[test]
+    fn close_to_the_right_selects_the_menu_tab_when_the_active_tab_goes() {
+        let (mut m, k) = (PanelModel::default(), key(1));
+        abc(&mut m, k);
+        // "d" is active.
+        m.close_scope(k, CloseScope::ToTheRight, &file("b"));
+        assert_eq!(m.session(k).unwrap().active, Some(file("b")));
+        // The last tab has nothing on its right.
+        assert!(
+            m.close_scope(k, CloseScope::ToTheRight, &file("b"))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn close_all_and_close_of_an_unknown_tab() {
+        let (mut m, k) = (PanelModel::default(), key(1));
+        abc(&mut m, k);
+        assert!(m.close_scope(k, CloseScope::All, &file("zzz")).is_empty());
+        assert_eq!(m.session(k).unwrap().tabs.len(), 4);
+        let closed = m.close_scope(k, CloseScope::All, &file("b"));
+        assert_eq!(closed.len(), 4);
+        let s = m.session(k).unwrap();
+        assert!(s.tabs.is_empty());
+        assert_eq!(s.active, None);
+    }
+
+    fn settings() -> LocalSettings {
+        LocalSettings::in_memory()
+    }
+
+    #[test]
+    fn the_tabs_stay_after_a_new_window() {
+        let (store, a, b) = (settings(), key_n(1, 1), key_n(1, 2));
+        let mut m = PanelModel::with_settings(store.clone());
+        m.open_tab(a, PanelTab::Files);
+        m.open_tab(a, file("src/a.rs"));
+        m.open_tab(a, PanelTab::Chat(b));
+        m.open_tab(a, PanelTab::Terminal("t1".into()));
+        m.activate(a, &file("src/a.rs"));
+        m.open_tab(b, PanelTab::Children);
+        // A new window reads the same store.
+        let m2 = PanelModel::with_settings(store.clone());
+        let s = m2.session(a).unwrap();
+        // A terminal is not kept.
+        assert_eq!(
+            s.tabs,
+            vec![PanelTab::Files, file("src/a.rs"), PanelTab::Chat(b)]
+        );
+        assert_eq!(s.active, Some(file("src/a.rs")));
+        assert_eq!(m2.session(b).unwrap().tabs, vec![PanelTab::Children]);
+        // A close is kept too.
+        m.close_tab(a, &PanelTab::Files);
+        let m3 = PanelModel::with_settings(store);
+        assert_eq!(m3.session(a).unwrap().tabs.len(), 2);
+    }
+
+    #[test]
+    fn at_most_20_sessions_are_kept_and_the_oldest_go_first() {
+        let store = settings();
+        let mut m = PanelModel::with_settings(store.clone());
+        for n in 1..=25 {
+            m.open_tab(key_n(1, n), PanelTab::Files);
+        }
+        let m2 = PanelModel::with_settings(store);
+        assert!(m2.session(key_n(1, 5)).is_none());
+        assert!(m2.session(key_n(1, 6)).is_some());
+        assert!(m2.session(key_n(1, 25)).is_some());
+    }
+
+    #[test]
+    fn a_bad_or_odd_stored_list_is_cleaned() {
+        let store = settings();
+        let a = key_n(1, 1);
+        // Duplicate tabs, an active tab that is not open, and a duplicate session.
+        let entry = StoredSession {
+            session: a,
+            tabs: vec![StoredTab::Files, StoredTab::Files],
+            active: Some(StoredTab::Children),
+        };
+        store.set::<PanelTabsSetting>(&vec![entry.clone(), entry]);
+        let m = PanelModel::with_settings(store.clone());
+        let s = m.session(a).unwrap();
+        assert_eq!(s.tabs, vec![PanelTab::Files]);
+        assert_eq!(s.active, None);
+        // A value of the wrong shape gives an empty model.
+        store.set::<PanelTabsSetting>(&Vec::new());
+        assert!(PanelModel::with_settings(store).session(a).is_none());
+    }
+
+    #[test]
+    fn a_session_that_is_forgotten_is_not_kept() {
+        let (store, a) = (settings(), key_n(1, 1));
+        let mut m = PanelModel::with_settings(store.clone());
+        m.open_tab(a, PanelTab::Files);
+        m.forget(a);
+        assert!(PanelModel::with_settings(store).session(a).is_none());
     }
 }
