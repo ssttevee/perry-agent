@@ -23,6 +23,7 @@ use std::collections::HashSet;
 
 mod attachments;
 pub(crate) mod details;
+mod find;
 mod fork;
 mod parity;
 mod parity_view;
@@ -30,7 +31,10 @@ mod prompt_box;
 mod side_chat;
 mod transcript;
 
+pub use find::OpenFind;
 pub use prompt_box::{chip, menu_chip, prompt_card, send_button, stop_button};
+#[cfg(test)]
+pub(crate) use transcript::USER_ACTIONS_GAP;
 pub use transcript::column;
 
 /// The prompt field grows to this height, then it scrolls.
@@ -130,6 +134,8 @@ pub struct SessionPane {
     in_panel: bool,
     /// The images of the prompt box and the large view (WI-062).
     attach: attachments::AttachUi,
+    /// The find bar (WI-076).
+    find: find::FindState,
     _subscriptions: Vec<Subscription>,
     /// Stops the live updates of the session when the last view of it goes away. It is the
     /// last field, so the store closes the session after the pane has dropped the rest.
@@ -228,6 +234,8 @@ impl SessionPane {
             ),
         ];
         subs.push(cx.observe(&selection, |_, _, cx| cx.notify()));
+        let find = find::FindState::new(cx);
+        subs.extend(find::subscribe(&find.input, window, cx));
         let mut pane = Self {
             key,
             model: model.clone(),
@@ -261,6 +269,7 @@ impl SessionPane {
             read_only,
             in_panel,
             attach: Default::default(),
+            find,
             _subscriptions: subs,
             _hold: model.read(cx).hold_session(key),
         };
@@ -447,6 +456,7 @@ impl SessionPane {
             });
         }
         self.transcript = new;
+        self.refresh_find(false, cx);
         self.sync_senders(cx);
         self.sync_entry_ids(cx);
         self.sync_ticker(cx);
@@ -947,7 +957,12 @@ impl Render for SessionPane {
             .min_w_0()
             .h_full()
             .flex()
-            .flex_col();
+            .flex_col()
+            // The find key works in the whole pane, also with the focus in the prompt box.
+            .key_context("SessionRoot")
+            .on_action(
+                cx.listener(|this, _: &find::OpenFind, window, cx| this.open_find(window, cx)),
+            );
         // A drop of files on the pane attaches images. The web has no paths: gpui_web gives a
         // drop as a paste instead.
         #[cfg(not(target_family = "wasm"))]
@@ -980,6 +995,7 @@ impl Render for SessionPane {
                     .child(n),
             )
         })
+        .children(self.render_find_bar(cx))
         .child(
             // The transcript takes the focus on a mouse down, so the copy key reaches
             // this action. The prompt input is outside this element and keeps its own
