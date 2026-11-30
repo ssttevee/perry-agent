@@ -62,5 +62,11 @@ Chrome, local stack, 1280x800: Source and Diff wrap long lines with one line num
 
 ## Follow-ups
 
+### Fix: font of wrapped rows (branch `ssttevee/file-wrap-font`)
+
+- Bug found in the Chrome check: with wrap on, the text used the UI font. `List` of GPUI has no text style of its own, so `font_family` and `text_size` on it did nothing. The fix sets the code font, size and line height on the row (so the measure and the paint use it) and on a parent `div`.
+- No GPUI test: the test platform has a fake text system with no font difference, and a test that I wrote passed also without the fix. The check is Chrome: wrap on and off must show the same font.
+
+
 - Redraw other windows when the Wrap setting changes.
 - A single line of 1 MiB is slow to lay out the first time. A cap for the wrapped length of one line can help.
