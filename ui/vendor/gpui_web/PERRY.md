@@ -40,11 +40,14 @@ Keep the changes small, so that they can go upstream.
      mirror has no text and the page gives no proof that the keyboard is open
      (`keyboard_height >= 1`). A closed keyboard keeps the focus on the mirror, so a tap did nothing.
 6. `src/events.rs` and `src/window.rs`, touch hover (WI-099). GPUI draws hover styles from the
-   mouse position, and a touch does not move it. The first touch that starts sends a synthetic
-   `MouseMove` (no button) to the touch position, and then the `Touch` start event. The mouse moves
-   to an off-canvas position when the touch ends (after the `Touch` end event, so that a tap still
-   works), is cancelled, or travels beyond the touch slop (after each `Touch` move, because GPUI
-   sets the mouse position at each scroll step). `TouchHover` holds the owner touch. A second
-   touch does not take the hover.
+   mouse position, and only when the last input was not a touch. A touch does not move the mouse.
+   After the `Touch` start event of the first touch, a synthetic `MouseMove` (no button) goes to the
+   touch position. This shows the hover and makes the last input a mouse move. A move of the touch
+   inside the touch slop sends the `Touch` move event and then the synthetic move again.
+   - The hover clears (a `MouseMove` to an off-canvas position, then a `Touch` cancel with an
+     unused id that sets the touch modality again) when the touch ends (after the `Touch` end
+     event, so that a tap still works), is cancelled, or travels beyond the touch slop (at each move,
+     because GPUI sets the mouse position at each scroll step).
+   - `TouchHover` holds the owner touch. A second touch does not take the hover.
    - Known limit: the momentum of a fling after a pan sets the mouse position inside GPUI, and
      this backend cannot see it.
