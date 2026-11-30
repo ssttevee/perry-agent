@@ -1,10 +1,10 @@
 # WI-083: Title bar More menu and panel buttons
 
-- Status: todo
+- Status: in-progress
 - Wave: 22
 - Depends on: —
 - Path: title bar in `ui/perry-ui/src/views/shell.rs`, `views/session/details.rs`, the panel tab bar in `views/panel/`
-- Branch: —
+- Branch: ssttevee/title-bar-more-menu
 
 ## Goal
 
