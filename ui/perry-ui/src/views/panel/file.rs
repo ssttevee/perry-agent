@@ -654,10 +654,12 @@ impl FilesPanel {
         state: &gpui::ListState,
         render: impl Fn(usize, &mut gpui::Window, &mut App) -> AnyElement + 'static,
     ) -> AnyElement {
-        list(state.clone(), render)
+        // `List` has no text style of its own, so the font is set on a parent and on each row.
+        div()
             .size_full()
             .font_family(CODE_FONT)
             .text_size(px(12.))
+            .child(list(state.clone(), render).size_full())
             .into_any_element()
     }
 
@@ -685,6 +687,10 @@ impl FilesPanel {
                 if wrap {
                     d.w_full()
                         .min_h(px(LINE_HEIGHT))
+                        // The `list` does not pass its text style to the rows it measures, so
+                        // the row sets the code font itself (the measure uses it too).
+                        .font_family(CODE_FONT)
+                        .text_size(px(12.))
                         .line_height(px(LINE_HEIGHT))
                 } else {
                     d.h(px(LINE_HEIGHT)).min_w_full().items_center()
