@@ -19,6 +19,8 @@ pub enum Target {
     ToolArgs(String),
     /// The output of the tool row with this id.
     ToolOutput(String),
+    /// One line of the diff of the tool row with this id.
+    ToolDiff(String, usize),
     /// The text of the thinking row with this id.
     Thinking(String),
 }
@@ -147,7 +149,16 @@ fn push(out: &mut Vec<Match>, row: usize, target: Target, text: &str, query: &st
 /// The matches in the open body of a tool row. The view draws the arguments only when the tool
 /// has no diff and the arguments are not empty, and the output only when it has no diff.
 fn tool_matches(out: &mut Vec<Match>, row: usize, tool: &ToolRow, query: &str) {
-    if tool.diff.is_some() {
+    if let Some(diff) = &tool.diff {
+        for (n, line) in diff.iter().enumerate() {
+            push(
+                out,
+                row,
+                Target::ToolDiff(tool.id.clone(), n),
+                &line.text,
+                query,
+            );
+        }
         return;
     }
     if !tool.args.is_empty() && tool.args != "{}" {
@@ -302,6 +313,27 @@ mod tests {
             find_matches(&t, &open, "cmd")[0].target,
             Target::ToolArgs("t1".to_owned())
         );
+    }
+
+    #[test]
+    fn the_lines_of_an_open_diff_are_searched() {
+        use crate::model::transcript::{DiffKind, DiffLine};
+        let mut edit = tool("t1", "{}", "");
+        edit.diff = Some(vec![
+            DiffLine {
+                kind: DiffKind::Removed,
+                text: "-let old = 1;".to_owned(),
+            },
+            DiffLine {
+                kind: DiffKind::Added,
+                text: "+let new = 1;".to_owned(),
+            },
+        ]);
+        let t = Transcript::from_rows(vec![work("turn:1", vec![WorkItem::Tool(edit)])]);
+        let open: HashSet<String> = ["turn:1".to_owned(), "t1".to_owned()].into();
+        let m = find_matches(&t, &open, "let");
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[1].target, Target::ToolDiff("t1".to_owned(), 1));
     }
 
     #[test]

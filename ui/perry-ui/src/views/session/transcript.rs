@@ -852,7 +852,9 @@ impl SessionPane {
                 .flex_col()
                 .font_family(CODE_FONT)
                 .text_size(px(11.));
-            for DiffLine { kind, text } in diff {
+            for (n, DiffLine { kind, text }) in diff.iter().enumerate() {
+                let marks =
+                    super::find::highlights(&self.find, &Target::ToolDiff(tool.id.clone(), n), cx);
                 let (fg, bg) = match kind {
                     DiffKind::Added => (t.ok, Some(t.ok)),
                     DiffKind::Removed => (t.error, Some(t.error)),
@@ -864,7 +866,7 @@ impl SessionPane {
                         .text_color(fg)
                         .whitespace_nowrap()
                         .when_some(bg, |d, c| d.bg(gpui::Rgba { a: 0.12, ..c }))
-                        .child(text.clone()),
+                        .child(gpui::StyledText::new(text.clone()).with_highlights(marks)),
                 );
             }
             body = body.child(panel(format!("diff:{}", tool.id).into()).child(lines));
