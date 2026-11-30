@@ -129,7 +129,7 @@ async fn migrations_0003_and_0004_keep_existing_data() {
             .unwrap();
     assert_eq!(
         versions,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     );
     let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
         .fetch_one(db.pool())
@@ -1885,7 +1885,7 @@ async fn migration_0008_applies_after_0009() {
             .unwrap();
     assert_eq!(
         versions,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     );
     let counts: Vec<(String, i64)> =
         sqlx::query_as("SELECT id, child_count FROM sessions ORDER BY id")
@@ -2280,4 +2280,34 @@ async fn migration_0012_adds_forked_from_and_keeps_the_rows() {
     );
     let row = db.update_session("s1", set(Some(None))).await.unwrap();
     assert_eq!(row.forked_from, None);
+}
+
+#[tokio::test]
+async fn panel_tabs_write_with_a_revision_and_go_with_the_session() {
+    use super::PanelTabsWrite::{Conflict, Saved};
+    let db = db().await;
+    let alice = user(&db, "alice", false).await;
+    let ws = workspace(&db, "home", &alice).await;
+    let p = project(&db, &ws, "one").await;
+    let s = db.create_session(new_session(&p, &alice)).await.unwrap();
+    // A session with no row has the empty list and revision 0.
+    let first = db.get_panel_tabs(&s.id).await.unwrap();
+    assert_eq!((first.tabs.as_str(), first.rev), ("[]", 0));
+    // Two writers with revision 0: the first wins, the second gets the stored list.
+    assert_eq!(db.put_panel_tabs(&s.id, "[1]", 0).await.unwrap(), Saved(1));
+    match db.put_panel_tabs(&s.id, "[2]", 0).await.unwrap() {
+        Conflict(stored) => assert_eq!((stored.tabs.as_str(), stored.rev), ("[1]", 1)),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(db.put_panel_tabs(&s.id, "[3]", 1).await.unwrap(), Saved(2));
+    assert!(matches!(
+        db.put_panel_tabs(&s.id, "[4]", 1).await.unwrap(),
+        Conflict(_)
+    ));
+    // A session that does not exist cannot get a list.
+    assert!(db.put_panel_tabs("none", "[]", 0).await.is_err());
+    // The list goes with the session.
+    db.delete_session(&s.id).await.unwrap();
+    let gone = db.get_panel_tabs(&s.id).await.unwrap();
+    assert_eq!(gone.rev, 0);
 }
