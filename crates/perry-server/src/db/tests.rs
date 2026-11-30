@@ -2167,7 +2167,9 @@ async fn migration_0014_adds_session_links_and_the_link_rules() {
     assert!(db.undelivered_links("b").await.unwrap().is_empty());
 
     // A repeated link keeps one row, takes the new delivery id and is not delivered again yet.
-    db.put_links("b", &["a".into()], "u", "d2").await.unwrap();
+    let previous = db.put_links("b", &["a".into()], "u", "d2").await.unwrap();
+    assert_eq!(previous.len(), 1, "put_links returns the old row");
+    assert_eq!(previous[0].delivery_id, "d1");
     let links = db.list_links("b").await.unwrap();
     assert_eq!(links.len(), 2);
     let again = links.iter().find(|l| l.target_session_id == "a").unwrap();
@@ -2179,10 +2181,28 @@ async fn migration_0014_adds_session_links_and_the_link_rules() {
         "the other link stays delivered"
     );
 
-    // A refused delivery drops its rows only.
-    assert_eq!(db.drop_links_of_delivery("b", "d2").await.unwrap(), 1);
-    assert_eq!(db.drop_links_of_delivery("b", "d2").await.unwrap(), 0);
-    assert_eq!(db.list_links("b").await.unwrap().len(), 1);
+    // A refused delivery drops its rows and puts the old row back.
+    assert_eq!(
+        db.drop_links_of_delivery("b", "d2", &previous)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(db.drop_links_of_delivery("b", "d2", &[]).await.unwrap(), 0);
+    let links = db.list_links("b").await.unwrap();
+    assert_eq!(links.len(), 2);
+    let back = links.iter().find(|l| l.target_session_id == "a").unwrap();
+    assert_eq!(back.delivery_id, "d1");
+    assert!(back.delivered_at.is_some(), "the old link is as it was");
+    // A first-time link that is refused leaves nothing.
+    let none = db.put_links("b", &["c".into()], "u", "d3").await;
+    assert!(none.is_ok());
+    let fresh = db.put_links("b", &["a".into()], "u", "d4").await.unwrap();
+    assert_eq!(
+        db.drop_links_of_delivery("b", "d4", &fresh).await.unwrap(),
+        1
+    );
+    assert_eq!(db.list_links("b").await.unwrap().len(), 2);
 
     // Children: all of them, archived or not.
     db.archive_session("c").await.unwrap();

@@ -639,3 +639,53 @@ async fn the_readable_set_is_parent_children_links_and_parents_of_linked_side_ch
         perry_protocol::runner::RunnerResponse::Error { .. }
     ));
 }
+
+#[tokio::test]
+async fn a_refused_repeat_link_keeps_the_link_that_was_accepted_before() {
+    let h = H::new().await;
+    let a = h.chat(json!({})).await;
+    let b = h.chat(json!({})).await;
+    let (a_id, b_id) = (a["id"].as_str().unwrap(), b["id"].as_str().unwrap());
+    h.prompt_with(&h.editor, b_id, json!([a_id])).await;
+    let first = h.prompt_links(b_id).unwrap()["delivery_id"].clone();
+    h.emit(
+        b_id,
+        json!({"type": "message_end", "message": {"role": "custom",
+            "customType": "perry-thread-links", "details": {"delivery_id": first}}}),
+    );
+    h.wait_delivered(b_id).await;
+    // The same link again, and pi refuses the prompt: the old link stays, delivered.
+    h.runner.set_rpc_reply(
+        "prompt",
+        json!({"type": "response", "success": false, "error": "busy"}),
+    );
+    let (st, _) = h.prompt_with(&h.editor, b_id, json!([a_id])).await;
+    assert_ne!(st, StatusCode::OK);
+    let rows = h.db.list_links(b_id).await.unwrap();
+    assert_eq!(rows.len(), 1, "the earlier link stays");
+    assert_eq!(rows[0].delivery_id, first.as_str().unwrap());
+    assert!(rows[0].delivered_at.is_some());
+}
+
+#[tokio::test]
+async fn a_start_that_fails_leaves_no_links() {
+    let h = H::new().await;
+    let a = h.chat(json!({})).await;
+    let b = h.chat(json!({})).await;
+    let (a_id, b_id) = (a["id"].as_str().unwrap(), b["id"].as_str().unwrap());
+    // The session is stopped and the runner is down: the start fails before pi sees the prompt.
+    h.db.update_session(
+        b_id,
+        perry_server::db::UpdateSession {
+            status: Some(perry_server::db::SessionStatus::Stopped),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    h.runner.set_unavailable(true);
+    let (st, _) = h.prompt_with(&h.editor, b_id, json!([a_id])).await;
+    assert_ne!(st, StatusCode::OK);
+    h.runner.set_unavailable(false);
+    assert!(h.db.list_links(b_id).await.unwrap().is_empty());
+}

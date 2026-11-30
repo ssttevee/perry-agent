@@ -105,38 +105,56 @@ fn info(row: &db::Session, relation: &str) -> ThreadInfo {
     }
 }
 
-/// Store the links of a prompt under a new delivery id. Returns the context for the runner, or
-/// `None` for no links. The caller holds the lock of the session.
+/// The links of one prompt that the server stored before the send.
+pub(crate) struct LinkDelivery {
+    /// What goes to the runner with the prompt.
+    pub context: ThreadLinksContext,
+    /// The rows that existed before for the same targets. A refused prompt puts them back.
+    previous: Vec<db::SessionLinkRow>,
+}
+
+/// Store the links of a prompt under a new delivery id. Returns the delivery, or `None` for no
+/// links. The caller holds the lock of the session.
 pub(crate) async fn begin_delivery(
     st: &AppState,
     user_id: &str,
     session_id: &str,
     targets: &[db::Session],
-) -> ApiResult<Option<ThreadLinksContext>> {
+) -> ApiResult<Option<LinkDelivery>> {
     if targets.is_empty() {
         return Ok(None);
     }
     let delivery_id = db::new_id();
     let ids: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
-    st.db
+    let previous = st
+        .db
         .put_links(session_id, &ids, user_id, &delivery_id)
         .await?;
-    Ok(Some(ThreadLinksContext {
-        delivery_id,
-        links: targets
-            .iter()
-            .map(|t| ThreadInfo {
-                session_file: None,
-                relation: String::new(),
-                ..info(t, "")
-            })
-            .collect(),
+    Ok(Some(LinkDelivery {
+        context: ThreadLinksContext {
+            delivery_id,
+            links: targets
+                .iter()
+                .map(|t| ThreadInfo {
+                    session_file: None,
+                    relation: String::new(),
+                    ..info(t, "")
+                })
+                .collect(),
+        },
+        previous,
     }))
 }
 
-/// The prompt that carried a delivery is refused. The links of the delivery go away.
-pub(crate) async fn abandon_delivery(st: &AppState, session_id: &str, delivery_id: &str) {
-    match st.db.drop_links_of_delivery(session_id, delivery_id).await {
+/// The prompt that carried a delivery did not reach pi (a refusal, or a start that failed). The
+/// links of the delivery go away, and a link that existed before comes back as it was.
+pub(crate) async fn abandon_delivery(st: &AppState, session_id: &str, delivery: &LinkDelivery) {
+    let delivery_id = &delivery.context.delivery_id;
+    match st
+        .db
+        .drop_links_of_delivery(session_id, delivery_id, &delivery.previous)
+        .await
+    {
         Ok(0) => {}
         Ok(_) => publish(st, session_id).await,
         Err(err) => tracing::error!(%err, session = session_id, "cannot drop refused links"),

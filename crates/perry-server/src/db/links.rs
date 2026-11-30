@@ -25,16 +25,30 @@ pub struct SessionLinkRow {
 impl Db {
     /// Store the links of one delivery. A link that exists already gets the new delivery id and
     /// is not delivered until the new message shows. Raises `rev` of the session.
+    ///
+    /// Returns the rows that existed before for these targets, so that a refused prompt can put
+    /// them back ([`Db::drop_links_of_delivery`]).
     pub async fn put_links(
         &self,
         session_id: &str,
         targets: &[String],
         created_by: &str,
         delivery_id: &str,
-    ) -> Result<()> {
+    ) -> Result<Vec<SessionLinkRow>> {
         let mut tx = self.pool.begin().await?;
         let now = now();
+        let mut previous = Vec::new();
         for target in targets {
+            if let Some(old) = sqlx::query_as::<_, SessionLinkRow>(
+                "SELECT * FROM session_links WHERE session_id = ? AND target_session_id = ?",
+            )
+            .bind(session_id)
+            .bind(target)
+            .fetch_optional(&mut *tx)
+            .await?
+            {
+                previous.push(old);
+            }
             sqlx::query(
                 "INSERT INTO session_links
                      (session_id, target_session_id, created_by, created_at, delivery_id)
@@ -57,7 +71,7 @@ impl Db {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(previous)
     }
 
     /// Remember the prompt that carried a delivery.
@@ -94,9 +108,15 @@ impl Db {
         Ok(done > 0)
     }
 
-    /// Drop the links of a delivery that pi refused. Rows that an older delivery made and that
-    /// this delivery replaced go too (the pair has one row). Returns the number of rows.
-    pub async fn drop_links_of_delivery(&self, session_id: &str, delivery_id: &str) -> Result<u64> {
+    /// Drop the links of a delivery that pi refused. A link that existed before the delivery
+    /// (`previous`, from [`Db::put_links`]) comes back as it was. Returns the number of rows that
+    /// the delivery had.
+    pub async fn drop_links_of_delivery(
+        &self,
+        session_id: &str,
+        delivery_id: &str,
+        previous: &[SessionLinkRow],
+    ) -> Result<u64> {
         let mut tx = self.pool.begin().await?;
         let done =
             sqlx::query("DELETE FROM session_links WHERE session_id = ? AND delivery_id = ?")
@@ -105,6 +125,23 @@ impl Db {
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
+        for old in previous {
+            sqlx::query(
+                "INSERT OR REPLACE INTO session_links
+                     (session_id, target_session_id, created_by, created_at, prompt_id,
+                      delivery_id, delivered_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&old.session_id)
+            .bind(&old.target_session_id)
+            .bind(&old.created_by)
+            .bind(&old.created_at)
+            .bind(&old.prompt_id)
+            .bind(&old.delivery_id)
+            .bind(&old.delivered_at)
+            .execute(&mut *tx)
+            .await?;
+        }
         if done > 0 {
             sqlx::query("UPDATE sessions SET rev = rev + 1 WHERE id = ?")
                 .bind(session_id)

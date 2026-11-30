@@ -755,9 +755,18 @@ pub(crate) async fn send_prompt_with(
     text: &str,
     behavior: p::PromptBehavior,
     images: &[ImageInput],
-    links: Option<&perry_protocol::runner::ThreadLinksContext>,
+    links: Option<&super::links::LinkDelivery>,
 ) -> ApiResult<()> {
-    let row = ensure_started(st, row).await?;
+    // A start that fails means that the prompt never reached pi: the links go away.
+    let row = match ensure_started(st, row).await {
+        Ok(row) => row,
+        Err(err) => {
+            if let Some(links) = links {
+                super::links::abandon_delivery(st, &row.id, links).await;
+            }
+            return Err(err);
+        }
+    };
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
     let sid: SessionId = mapping::id(&row.id)?;
     let mut command = json!({"type": "prompt", "message": text});
@@ -773,14 +782,14 @@ pub(crate) async fn send_prompt_with(
             .collect();
     }
     if let Some(links) = links {
-        command[perry_protocol::runner::THREAD_LINKS_COMMAND_KEY] = json!(links);
+        command[perry_protocol::runner::THREAD_LINKS_COMMAND_KEY] = json!(&links.context);
     }
     // A refused prompt (an error answer) drops the links. A lost answer keeps them: pi can
     // have the prompt, and the message in the transcript marks them later.
     let response = st.runner.rpc(ws, sid, command).await?;
     if let Err(err) = check_rpc(response) {
         if let Some(links) = links {
-            super::links::abandon_delivery(st, &row.id, &links.delivery_id).await;
+            super::links::abandon_delivery(st, &row.id, links).await;
         }
         return Err(err);
     }
@@ -794,7 +803,7 @@ pub(crate) async fn send_prompt_with(
     {
         Ok(prompt) => {
             if let Some(links) = links {
-                super::links::record_prompt(st, &links.delivery_id, &prompt.id).await;
+                super::links::record_prompt(st, &links.context.delivery_id, &prompt.id).await;
             }
         }
         Err(err) => {
