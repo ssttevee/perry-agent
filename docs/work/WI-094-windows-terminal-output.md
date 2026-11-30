@@ -98,5 +98,3 @@ How to read the result of step 1:
 
 - Run the Windows test above. If `pty-check` still shows no output, the next steps are: try `PSEUDOCONSOLE_INHERIT_CURSOR` off with a patch of portable-pty (a local `[patch]` needs a root `Cargo.toml` change), and compare a clean environment without `TERM` and `COLORTERM`.
 - Add a CI-like Windows build check when a Windows target or runner is available.
-
-## Follow-ups
