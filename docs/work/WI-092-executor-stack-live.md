@@ -57,6 +57,7 @@ Put executors into the stack, write the docs, and check the whole flow live with
   - The panel "+" menu has "Terminal on linux" and "Terminal on mac". `uname -sm; pwd` gave `Darwin arm64` and `Linux aarch64` in the runner checkouts.
   - WI-086: a search for "588ec8" (a settled session) shows "No session matches" while "Show settled" is off. It shows the session when the toggle is on.
 - Chrome, phone 390 px with touch: the Runners page, the Add runner form and the `run_on` rows show correctly. The Edit buttons go below the runner details.
+- Windows (the user installed it by hand, 2026-11-30): Windows 11 build 26200, x86_64, shell `cmd`, Git for Windows 2.54. The first enroll failed because the machine did not trust the private CA (see WI-093). With `--ca-cert` it enrolled and connected. Parallel `run_on` on `windows` and `linux` passed: `ver`, `cd`, `type hello.c`, and `sync_back` brought `built-windows.txt` back. "Terminal on windows" opened, but no output came back (see WI-094).
 - Found: Escape in the Add runner form closes the whole Settings page, not only the form.
 
 ## Follow-ups

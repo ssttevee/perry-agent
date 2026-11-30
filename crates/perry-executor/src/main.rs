@@ -7,7 +7,9 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use perry_executor::config::{self, Config};
 use perry_executor::enroll::{EnrollOptions, enroll};
+use perry_executor::exec::ShellSpec;
 use perry_executor::prune::{RunLock, prune};
+use perry_executor::pty_check;
 use perry_executor::runtime::Runtime;
 use perry_executor::tls::TlsOptions;
 
@@ -67,6 +69,13 @@ enum Command {
         #[command(flatten)]
         tls: TlsArgs,
     },
+    /// Start the terminal shell here and show its output. For a problem with terminals.
+    #[command(hide = true)]
+    PtyCheck {
+        /// How many seconds the check runs.
+        #[arg(long, default_value_t = 5)]
+        seconds: u64,
+    },
     /// Remove old checkouts. Stop `run` first.
     Prune {
         /// Remove the checkouts that nobody used for this many days.
@@ -90,8 +99,20 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
     let cli = Cli::parse();
+    if let Command::PtyCheck { seconds } = cli.command {
+        // No config and no server: use the shell of the config if there is one.
+        let dir = config::config_dir().ok();
+        let configured = dir
+            .and_then(|d| Config::load(&d).ok())
+            .and_then(|c| c.shell);
+        let shell = ShellSpec::from_config(configured.as_deref());
+        let cwd = std::env::current_dir()?;
+        pty_check::run(&shell, &cwd, seconds)?;
+        return Ok(());
+    }
     let dir = config::config_dir()?;
     match cli.command {
+        Command::PtyCheck { .. } => unreachable!("handled above"),
         Command::Enroll {
             url,
             token,
