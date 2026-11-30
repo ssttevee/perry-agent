@@ -204,3 +204,52 @@ An executor runs the execs of one checkout one at a time. An exec is complete af
 | WI-092 | Stack, Linux executor image, docs and live checks | 25 | 088, 089, 090, 091 |
 
 Owners in wave 24: WI-088 owns `crates/perry-server`. WI-089 owns `crates/perry-executor` and `docker/executor/`. WI-090 owns `crates/perry-runner` and the Perry pi extension (`docker/runner/pi/perry/`). WI-091 owns `ui/` and the UI fixture. WI-087 also adds an empty `crates/perry-executor` crate to the root `Cargo.toml`, so that WI-089 does not change that file. Only WI-087 changes `crates/perry-protocol`; a wave 24 item that needs a protocol change writes it in its log, makes the smallest change, and tells the orchestrator.
+
+## 11. Round 4: user feedback (2026-11-30)
+
+The user tested iteration 6 on the desktop, on a Windows executor and on a Pixel phone. The back gesture works, and a long press no longer turns the screen blue. These are the new requests.
+
+### 11.1 Settings (WI-095)
+
+- **Escape:** in Settings, Escape closes the open form or dialog first (for example "Add runner" or "Edit runner"). Escape closes the Settings page only when no form or dialog is open.
+- **Delete a revoked runner:** a revoked runner row has a "Delete" button with a confirm. It removes the runner record forever. A runner that is not revoked has no Delete button; the server refuses to delete it (409). Old terminals and `run_on` rows that point to the runner keep working: they show the stored name.
+
+### 11.2 Terminal tabs (WI-096)
+
+- **Close kills the shell:** a close of a terminal tab ends the shell (`DELETE /terminals/{id}`), on the home runner and on executors. There are no background terminals.
+- **Exit closes the tab:** when the shell exits (for example after Ctrl-D), its tab closes on every client that shows it.
+- **"+" menu:** Files, then the terminal group ("Terminal", then "Terminal on <runner>" for each online runner), then Side chat. The menu does not list terminals that have no tab.
+- Terminals that run without a tab (made before this change) end when the runner is recreated or the session is archived. No migration is necessary.
+
+### 11.3 Synced panel tabs (WI-097, after WI-096)
+
+- The tab list of the right panel for each session (the tabs and their order) is stored on the server for each user, and syncs to all clients of that user. Other users do not see a change in their tabs.
+- The active tab, the panel width and the "panel is open" flag stay local to each client.
+- The server keeps one row for each user and session, with a revision. A client sends the full list with the revision that it knows. On a conflict the server answers 409 with the current list, and the client applies its change to that list again.
+- A WebSocket event `panel_tabs {session_id, tabs, rev}` goes to the clients of that user.
+- A tab that points to a thing that is gone (a closed terminal, a removed file, an archived side chat) is removed from the list.
+
+### 11.4 Phone terminal (WI-098)
+
+The user found these problems on the Pixel (Chrome on Android) with a home runner terminal:
+
+- The prompt (`root@295033ad90e8:/ws/worktrees/hello/s-4734dca3# `) fills the width of the terminal exactly. Typed text then shows on wrong lines: `pwd` shows as `...#`, then `p`, then `wd`. The terminal size that the client sends and the size that it draws are most likely different.
+- In this state, a close of the panel or a switch of tabs, and then a return to the terminal, adds an extra prompt line.
+- When the Android keyboard hides (the keyboard button, or the back gesture), the terminal does not know that it lost focus. A tap on the terminal then does not open the keyboard again.
+
+### 11.5 Touch press feedback (WI-099)
+
+On touch screens, a press on a row (sidebar sessions and folders, menu items, list rows in Settings, the panel "+" menu) shows the same highlight as a mouse hover, from the touch start to the touch end or the start of a scroll. A long press keeps the highlight until the context menu opens.
+
+### 11.6 Work items
+
+| Item | Title | Wave | Depends on |
+|---|---|---|---|
+| WI-095 | Settings: Escape closes forms; delete revoked runners | 27 | — |
+| WI-096 | Terminal tabs: close kills, exit closes, "+" menu groups | 27 | — |
+| WI-097 | Panel tabs synced for each user | 28 | 096 |
+| WI-098 | Phone terminal: width, extra prompt, keyboard focus | 27 | — |
+| WI-099 | Touch press feedback | 27 | — |
+
+Owners in wave 27: WI-095 owns `ui/perry-ui/src/views/settings/` and the executor parts of `crates/perry-server`. WI-096 owns `ui/perry-ui/src/views/panel/` (but not `panel/terminal/` input and size code) and `ui/perry-ui/src/model/panel.rs`. WI-098 owns the terminal view (`ui/perry-ui/src/views/panel/terminal.rs`, `panel/terminal/`) and the web host. WI-099 owns the sidebar and menu row styles. When an item must change a file that another item owns, it makes the smallest change and writes it in its log.
+
