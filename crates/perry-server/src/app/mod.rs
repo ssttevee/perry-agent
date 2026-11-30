@@ -192,12 +192,14 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
     if api_config.public_url.is_empty() {
         api_config.public_url = config.base_url.clone();
     }
-    // The environment replaces the config value. An empty value turns the setting off.
+    // A non-empty environment value replaces the config value.
     for (name, slot) in [
         ("PERRY_EXECUTOR_CA_URL", &mut api_config.executor_ca_url),
         ("PERRY_EXECUTOR_CA_FILE", &mut api_config.executor_ca_file),
     ] {
-        if let Ok(value) = std::env::var(name) {
+        if let Ok(value) = std::env::var(name)
+            && !value.trim().is_empty()
+        {
             *slot = Some(value);
         }
     }

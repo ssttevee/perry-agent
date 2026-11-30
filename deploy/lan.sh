@@ -234,8 +234,11 @@ identity_issuer = \"$local_auth_url\"|" \
         -e "/^PERRY_BIND_ADDR=/d" -e "/^PERRY_CA_HOST_PORT=/d" -e "/^PERRY_EXECUTOR_CA_URL=/d" \
         "$ENVF.local" > "$ENVF.tmp"
     # Executors download the CA from the plain HTTP port. The enrollment commands use this URL.
+    # The port listens on the bind address. With 0.0.0.0 it also listens on the LAN address.
+    local ca_host="$bind"
+    [ "$ca_host" != "0.0.0.0" ] || ca_host="$ip"
     printf 'PERRY_BIND_ADDR=%s\nPERRY_CA_HOST_PORT=%s\nPERRY_EXECUTOR_CA_URL=http://%s:%s/perry-ca.crt\n' \
-        "$bind" "$ca_port" "$ip" "$ca_port" >> "$ENVF.tmp"
+        "$bind" "$ca_port" "$ca_host" "$ca_port" >> "$ENVF.tmp"
     cat "$ENVF.tmp" > "$ENVF"
     rm -f "$ENVF.tmp"
     printf 'mode=on\nip=%s\ndomain=%s\nbind=%s\nca_port=%s\nport=%s\n' \

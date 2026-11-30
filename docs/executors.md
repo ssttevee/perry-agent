@@ -26,24 +26,24 @@ A server with a private CA (for example the local stack) has a certificate that 
 
 The Runners page makes this step for you when the server knows how to get the CA:
 
-- `PERRY_EXECUTOR_CA_URL` (the `[api] executor_ca_url` setting) is a URL for the CA file. Each command first downloads the file to `~/.perry-executor/ca.crt` (`%USERPROFILE%\.perry-executor\ca.crt` on Windows). Then it runs `enroll --ca-cert` with this file. A failed download stops the command. `deploy/lan.sh on` sets the variable to `http://<ip>:<ca port>/perry-ca.crt`. `deploy/lan.sh off` clears it.
+- `PERRY_EXECUTOR_CA_URL` (the `[api] executor_ca_url` setting) is a URL for the CA file. Each command first downloads the file to `~/.perry-executor/<server host>/ca.crt` (`%USERPROFILE%\.perry-executor\<server host>\ca.crt` on Windows). `<server host>` is the host and the port of the server URL, with `_` in place of each other character, for example `perry.example.com_9443`. Each server has its own directory, so two servers do not replace the CA file of each other. Then it runs `enroll --ca-cert` with this file. A failed download stops the command. `deploy/lan.sh on` sets the variable to `http://<ip>:<ca port>/perry-ca.crt`. `deploy/lan.sh off` clears it.
 - `PERRY_EXECUTOR_CA_FILE` (`executor_ca_file`) is the path of the CA file on the server host. Use it when there is no download URL. The commands then expect the file at the same path as above, without a download. The page shows a note that tells the administrator to copy the file to the machine first.
-- When both are set, the URL wins. An empty value means not set. Without them, the commands have no CA step.
+- When both are set, the URL wins. An empty variable is ignored. Without them, the commands have no CA step.
 
 The manual steps are:
 
 ```sh
 # macOS and Linux
-mkdir -p ~/.perry-executor
-curl -fsSLo ~/.perry-executor/ca.crt http://<ip>:9080/perry-ca.crt
-perry-executor enroll https://<server> --token <token> --ca-cert ~/.perry-executor/ca.crt
+mkdir -p ~/.perry-executor/<server host>
+curl -fsSLo ~/.perry-executor/<server host>/ca.crt http://<ip>:9080/perry-ca.crt
+perry-executor enroll https://<server> --token <token> --ca-cert ~/.perry-executor/<server host>/ca.crt
 ```
 
 ```powershell
 # Windows
-New-Item -ItemType Directory -Force "$env:USERPROFILE\.perry-executor" | Out-Null
-Invoke-WebRequest -Uri http://<ip>:9080/perry-ca.crt -OutFile "$env:USERPROFILE\.perry-executor\ca.crt"
-perry-executor.exe enroll https://<server> --token <token> --ca-cert "$env:USERPROFILE\.perry-executor\ca.crt"
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.perry-executor\<server host>" | Out-Null
+Invoke-WebRequest -Uri http://<ip>:9080/perry-ca.crt -OutFile "$env:USERPROFILE\.perry-executor\<server host>\ca.crt"
+perry-executor.exe enroll https://<server> --token <token> --ca-cert "$env:USERPROFILE\.perry-executor\<server host>\ca.crt"
 ```
 
 The CA download uses plain HTTP. An attacker on the network can replace the file. Compare the SHA-256 fingerprint with the value that `deploy/lan.sh on` prints, through a channel that you trust: `openssl x509 -in ca.crt -noout -fingerprint -sha256`. When the CA changes, download the file again to the same path and restart the executor.

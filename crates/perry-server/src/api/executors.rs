@@ -425,9 +425,32 @@ fn ps_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
-/// Where the executor keeps the CA file. `enroll` stores this path in its config, so the file
-/// must stay there.
-const CA_PATH_UNIX: &str = "$HOME/.perry-executor/ca.crt";
+/// The directory name for the CA file of one server: its host and port, with only safe
+/// characters. `enroll` stores the path of the file in its config, so the file must stay there.
+/// One directory for each server keeps the CA files of two servers apart.
+fn ca_dir_name(public_url: &str) -> String {
+    let authority = public_url
+        .split_once("://")
+        .map_or(public_url, |(_, rest)| rest)
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    let name: String = authority
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.is_empty() {
+        "server".to_owned()
+    } else {
+        name
+    }
+}
 
 /// The enrollment commands for each OS, and a note for the administrator.
 fn enrollment_commands(
@@ -436,7 +459,9 @@ fn enrollment_commands(
     ca: &ExecutorCa,
 ) -> (EnrollmentCommands, Option<String>) {
     let url = public_url.trim_end_matches('/');
-    let unix_ca = format!("\"{CA_PATH_UNIX}\"");
+    let dir = ca_dir_name(url);
+    let unix_dir = format!("\"$HOME/.perry-executor/{dir}\"");
+    let unix_ca = format!("\"$HOME/.perry-executor/{dir}/ca.crt\"");
     let (unix, windows) = match ca {
         ExecutorCa::None => (
             format!(
@@ -466,12 +491,12 @@ fn enrollment_commands(
             };
             (
                 format!(
-                    "mkdir -p \"$HOME/.perry-executor\" && {download_unix}perry-executor enroll {} --token {} --ca-cert {unix_ca} && perry-executor run",
+                    "mkdir -p {unix_dir} && {download_unix}perry-executor enroll {} --token {} --ca-cert {unix_ca} && perry-executor run",
                     sh_quote(url),
                     sh_quote(token)
                 ),
                 format!(
-                    "$ErrorActionPreference = 'Stop'; $dir = Join-Path $env:USERPROFILE '.perry-executor'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $ca = Join-Path $dir 'ca.crt'; {download_windows}$ErrorActionPreference = 'Continue'; perry-executor.exe enroll {} --token {} --ca-cert $ca; if ($LASTEXITCODE -eq 0) {{ perry-executor.exe run }}",
+                    "$ErrorActionPreference = 'Stop'; $dir = Join-Path $env:USERPROFILE '.perry-executor\\{dir}'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $ca = Join-Path $dir 'ca.crt'; {download_windows}$ErrorActionPreference = 'Continue'; perry-executor.exe enroll {} --token {} --ca-cert $ca; if ($LASTEXITCODE -eq 0) {{ perry-executor.exe run }}",
                     ps_quote(url),
                     ps_quote(token)
                 ),
@@ -481,8 +506,8 @@ fn enrollment_commands(
     let note = match ca {
         ExecutorCa::File(path) => Some(format!(
             "The server uses a private CA. Copy the file {path} from the server host to \
-             ~/.perry-executor/ca.crt (Windows: %USERPROFILE%\\.perry-executor\\ca.crt) on the \
-             machine. Then run the command."
+             ~/.perry-executor/{dir}/ca.crt (Windows: %USERPROFILE%\\.perry-executor\\{dir}\\ca.crt) \
+             on the machine. Create the directory first. Then run the command."
         )),
         _ => None,
     };
@@ -1168,7 +1193,7 @@ mod command_tests {
         );
         assert!(
             c.macos
-                .contains("--ca-cert \"$HOME/.perry-executor/ca.crt\"")
+                .contains("--ca-cert \"$HOME/.perry-executor/perry.example/ca.crt\"")
         );
         assert!(c.macos.ends_with("&& perry-executor run"));
         assert_eq!(c.linux, c.macos);
@@ -1191,6 +1216,24 @@ mod command_tests {
         assert!(c.macos.contains("--ca-cert"));
         let note = note.unwrap();
         assert!(note.contains("/etc/perry/ca.crt"), "{note}");
+    }
+
+    #[test]
+    fn each_server_has_its_own_ca_directory() {
+        assert_eq!(
+            ca_dir_name("https://perry.example:9443/"),
+            "perry.example_9443"
+        );
+        assert_eq!(ca_dir_name("https://a'b$(x)"), "a_b__x_");
+        assert_eq!(ca_dir_name(""), "server");
+        let ca = ExecutorCa::File("/ca".into());
+        let (c, note) = enrollment_commands("https://perry.example:9443", "t", &ca);
+        assert!(
+            c.macos
+                .contains("mkdir -p \"$HOME/.perry-executor/perry.example_9443\"")
+        );
+        assert!(c.windows.contains("'.perry-executor\\perry.example_9443'"));
+        assert!(note.unwrap().contains("perry.example_9443"));
     }
 
     #[test]

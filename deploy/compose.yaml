@@ -23,7 +23,7 @@ services:
       # service use it. See docs/executors.md.
       PERRY_EXECUTOR_LISTEN: ${PERRY_EXECUTOR_LISTEN-0.0.0.0:7443}
       # A URL where an executor downloads the CA certificate. The enrollment commands on the
-      # Runners page use it. deploy/lan.sh sets it in LAN mode. Empty means no download step.
+      # Runners page use it. deploy/lan.sh sets it in LAN mode. An empty value is ignored.
       PERRY_EXECUTOR_CA_URL: ${PERRY_EXECUTOR_CA_URL:-}
     ports:
       # The host side stays on loopback until you set PERRY_EXECUTOR_BIND_ADDR to a LAN or

@@ -34,11 +34,11 @@ pub struct ApiConfig {
     /// sets it from `base_url`.
     pub public_url: String,
     /// A URL where executors download the CA certificate of the server. The environment
-    /// variable `PERRY_EXECUTOR_CA_URL` replaces it. An empty value means no URL.
+    /// variable `PERRY_EXECUTOR_CA_URL` replaces it when it is not empty.
     pub executor_ca_url: Option<String>,
     /// The path of the CA file on the server host. The enrollment answer tells the
     /// administrator to copy it. Used only when no CA URL is set. The environment variable
-    /// `PERRY_EXECUTOR_CA_FILE` replaces it.
+    /// `PERRY_EXECUTOR_CA_FILE` replaces it when it is not empty.
     pub executor_ca_file: Option<String>,
 }
 
