@@ -1,6 +1,6 @@
 # WI-094: Windows executor terminal shows no output
 
-- Status: review
+- Status: done
 - Wave: 26
 - Depends on: 092
 - Path: `crates/perry-executor`, `docs/executors.md`
@@ -93,6 +93,13 @@ How to read the result of step 1:
 - `answered a cursor query` and `perry-pty-ok found: yes`: the fix works.
 - `0 byte(s) read` and no `answered a cursor query`: the cause is something else (see the follow-ups).
 - `perry-pty-ok found: no` with bytes: the shell starts but it does not read the input.
+
+### Orchestrator check (2026-11-30)
+
+- The user ran the new build on Windows 11 (build 26200). `pty-check` printed `answered a cursor query`, then the cmd banner, the prompt and `perry-pty-ok`. So the ConPTY cursor query was the cause, and the fix works.
+- The result line said `perry-pty-ok found: no`. ConPTY writes `\x1b[?25lperry-pty-ok\x1b[7;1H<prompt>`: a cursor move, not `\r\n`, ends the line. I changed `marker_on_own_line` so that an escape sequence counts as a line break, and added this output as a test.
+- Chrome: "Terminal on windows" shows the banner and the prompt. `ver & cd & dir /b` gave the right output in the checkout.
+- In PowerShell 5, `2>&1` shows each log line as a `NativeCommandError`. `docs/executors.md` now uses `cmd /c "... 2>&1"`.
 
 ## Follow-ups
 

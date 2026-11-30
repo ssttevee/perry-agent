@@ -48,7 +48,8 @@ pub fn escape(bytes: &[u8]) -> String {
 }
 
 /// `true` when a line of the output is the marker alone. The echo of the typed command is on a
-/// line with the prompt and the word `echo`, so it does not count.
+/// line with the prompt and the word `echo`, so it does not count. An escape sequence counts as
+/// a line break, because ConPTY often moves the cursor (`ESC [ 7 ; 1 H`) in place of `\r\n`.
 pub fn marker_on_own_line(output: &[u8]) -> bool {
     let text = String::from_utf8_lossy(output);
     let mut plain = String::new();
@@ -56,6 +57,7 @@ pub fn marker_on_own_line(output: &[u8]) -> bool {
     while let Some(c) = chars.next() {
         if c == '\x1b' {
             // Skip a CSI sequence (`ESC [ ... final`) or a two-character escape.
+            plain.push('\n');
             if chars.peek() == Some(&'[') {
                 chars.next();
                 for n in chars.by_ref() {
@@ -172,6 +174,10 @@ mod tests {
         assert!(!marker_on_own_line(b"C:\\x>echo perry-pty-ok\r\n"));
         assert!(marker_on_own_line(
             b"echo perry-pty-ok\r\n\x1b[0mperry-pty-ok\r\n"
+        ));
+        // ConPTY on Windows: a cursor move in place of the line break after the marker.
+        assert!(marker_on_own_line(
+            b"echo perry-pty-ok\r\n\x1b[?25lperry-pty-ok\x1b[7;1HE:\\x>\x1b[?25h"
         ));
     }
 

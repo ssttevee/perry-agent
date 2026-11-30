@@ -181,3 +181,10 @@ perry-executor pty-check --seconds 8
 ### Debug logs
 
 Set `RUST_LOG=perry_executor=debug` before `perry-executor run`. The executor then logs the start of each terminal (program, arguments, directory, size), the first output of the shell, each input write, the end of the output, and the exit of the shell.
+
+The executor writes its logs to stderr. In Windows PowerShell 5, `2>&1` shows each log line as a `NativeCommandError`. The lines are correct, but to keep the output clean, let `cmd` do the redirect:
+
+```powershell
+$env:RUST_LOG = "perry_executor=debug"
+cmd /c ".\target\release\perry-executor.exe run 2>&1" | Tee-Object -FilePath perry-executor.log
+```
