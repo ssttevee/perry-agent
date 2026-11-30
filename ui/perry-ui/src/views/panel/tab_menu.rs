@@ -54,8 +54,19 @@ impl PerryApp {
             return;
         };
         let closing = tabs.tabs_closed_by(scope, &tab);
-        // The active tab first, so that the tab that the user sees changes once.
+        let several = closing.len() > 1;
         for tab in closing {
+            // A close of one tab asks before it ends a running terminal. A close of several
+            // tabs does not ask: it only removes the terminal tabs, and the server keeps the
+            // terminals (the "+" menu opens them again). One question for many terminals
+            // would not be clear.
+            if several
+                && let PanelTab::Terminal(id) = &tab
+                && let Some(terminal) = self.panel_ui.terminals.find(id)
+            {
+                self.drop_terminal_tab(terminal, cx);
+                continue;
+            }
             self.close_tab_request(tab, cx);
         }
         // A tab that the scope keeps and that is not active becomes active when it is the

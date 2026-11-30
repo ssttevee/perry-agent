@@ -292,10 +292,6 @@ impl PanelModel {
         }
         self.order.retain(|k| *k != key);
         self.order.push(key);
-        let extra = self.order.len().saturating_sub(MAX_KEPT_SESSIONS);
-        for old in self.order.drain(..extra) {
-            self.sessions.remove(&old);
-        }
         self.write();
     }
 
@@ -303,7 +299,9 @@ impl PanelModel {
         let Some(settings) = &self.settings else {
             return;
         };
-        let stored: Vec<StoredSession> = self
+        // The live model keeps all sessions. The store keeps the newest sessions that have a
+        // tab that can be stored.
+        let mut stored: Vec<StoredSession> = self
             .order
             .iter()
             .filter_map(|k| {
@@ -315,11 +313,18 @@ impl PanelModel {
                 }
                 Some(StoredSession {
                     session: *k,
+                    // A terminal is not stored: the last stored tab is active then.
+                    active: tabs
+                        .active
+                        .as_ref()
+                        .and_then(StoredTab::from_tab)
+                        .or_else(|| list.last().cloned()),
                     tabs: list,
-                    active: tabs.active.as_ref().and_then(StoredTab::from_tab),
                 })
             })
             .collect();
+        let extra = stored.len().saturating_sub(MAX_KEPT_SESSIONS);
+        stored.drain(..extra);
         settings.set::<PanelTabsSetting>(&stored);
     }
 
@@ -618,6 +623,8 @@ mod tests {
         for n in 1..=25 {
             m.open_tab(key_n(1, n), PanelTab::Files);
         }
+        // The live model keeps all sessions.
+        assert!(m.session(key_n(1, 1)).is_some());
         let m2 = PanelModel::with_settings(store);
         assert!(m2.session(key_n(1, 5)).is_none());
         assert!(m2.session(key_n(1, 6)).is_some());
@@ -651,5 +658,19 @@ mod tests {
         m.open_tab(a, PanelTab::Files);
         m.forget(a);
         assert!(PanelModel::with_settings(store).session(a).is_none());
+    }
+
+    #[test]
+    fn a_terminal_is_not_kept_and_the_last_kept_tab_becomes_active() {
+        let (store, a) = (settings(), key_n(1, 1));
+        let mut m = PanelModel::with_settings(store.clone());
+        m.open_tab(a, PanelTab::Files);
+        m.open_tab(a, file("x"));
+        m.open_tab(a, PanelTab::Terminal("t".into()));
+        // A session with only a terminal takes no slot.
+        m.open_tab(key_n(1, 2), PanelTab::Terminal("u".into()));
+        let m2 = PanelModel::with_settings(store);
+        assert_eq!(m2.session(a).unwrap().active, Some(file("x")));
+        assert!(m2.session(key_n(1, 2)).is_none());
     }
 }
