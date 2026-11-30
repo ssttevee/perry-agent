@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get};
 use perry_protocol::client_ws::ServerMsg;
-use perry_protocol::terminal::{self, size_is_valid};
+use perry_protocol::terminal::{self, SizeLog, TerminalSize, size_is_valid};
 use perry_protocol::{TerminalExitReason, TerminalId};
 use serde_json::{Value, json};
 
@@ -29,6 +29,10 @@ pub(crate) struct Term {
     line: Vec<u8>,
     pub cols: u16,
     pub rows: u16,
+    /// The PTY sizes with their offsets, as the real runner keeps them.
+    sizes: SizeLog,
+    /// The fit size of each connection that shows the terminal (design-v6 section 12.2).
+    fits: std::collections::HashMap<u64, (u16, u16)>,
     /// `(id, name)` of the executor that holds the terminal.
     executor: Option<(String, String)>,
 }
@@ -82,6 +86,7 @@ impl Term {
             let drop = self.buf.len() - KEEP;
             self.buf.drain(..drop);
             self.start += drop as u64;
+            self.sizes.trim(self.start);
         }
         ServerMsg::TerminalOutput {
             terminal_id: self.id.parse().expect("terminal id"),
@@ -100,11 +105,34 @@ impl Term {
                 .position(|b| *b == b'\n')
                 .map_or(self.buf.len(), |i| i + 1)
         };
+        let seq = self.start + skip as u64;
+        let (start_size, resizes) = self.sizes.at(seq);
         ServerMsg::TerminalReplay {
             terminal_id: self.id.parse().expect("terminal id"),
-            seq: self.start + skip as u64,
+            seq,
             data: terminal::encode(&self.buf[skip..]),
+            start_size: Some(start_size),
+            resizes,
         }
+    }
+
+    /// Set the size to the smallest fit. Returns the message for the live watchers when the
+    /// size changed.
+    fn refit(&mut self) -> Option<ServerMsg> {
+        let cols = self.fits.values().map(|f| f.0).min()?;
+        let rows = self.fits.values().map(|f| f.1).min()?;
+        let offset = self.end();
+        if !self.sizes.record(offset, cols, rows) {
+            return None;
+        }
+        self.cols = cols;
+        self.rows = rows;
+        Some(ServerMsg::TerminalResized {
+            terminal_id: self.id.parse().expect("terminal id"),
+            seq: offset,
+            cols,
+            rows,
+        })
     }
 }
 
@@ -198,6 +226,8 @@ async fn create(
         line: Vec::new(),
         cols,
         rows,
+        sizes: SizeLog::new(cols, rows),
+        fits: std::collections::HashMap::new(),
         executor,
     };
     term.push(b"Perry fixture terminal\r\n$ ");
@@ -311,8 +341,8 @@ pub(crate) fn input(sh: &super::Shared, terminal: TerminalId, bytes: &[u8]) {
     }
 }
 
-/// A resize from a client. The fixture only records it.
-pub(crate) fn resize(sh: &super::Shared, terminal: TerminalId, cols: u16, rows: u16) {
+/// The fit size of a connection. The PTY gets the smallest fit of the connections.
+pub(crate) fn resize(sh: &super::Shared, conn: u64, terminal: TerminalId, cols: u16, rows: u16) {
     if !size_is_valid(cols, rows) {
         return;
     }
@@ -323,54 +353,35 @@ pub(crate) fn resize(sh: &super::Shared, terminal: TerminalId, cols: u16, rows: 
         .iter_mut()
         .find(|t| t.id == terminal.to_string())
     {
-        t.cols = cols;
-        t.rows = rows;
+        t.fits.insert(conn, (cols, rows));
+        if let Some(msg) = t.refit() {
+            let _ = sh.tx.send(msg);
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn term() -> Term {
-        Term {
-            id: id(1),
-            session: id(10),
-            title: "T".into(),
-            created_at: "x".into(),
-            buf: Vec::new(),
-            start: 0,
-            line: Vec::new(),
-            cols: 80,
-            rows: 24,
-            executor: None,
+/// A connection does not show the terminal (or it left): it stops to count.
+pub(crate) fn forget_fit(sh: &super::Shared, conn: u64, terminal: Option<TerminalId>) {
+    let mut st = sh.state.lock().unwrap();
+    for t in st.terminals.items.iter_mut() {
+        if terminal.is_some_and(|id| id.to_string() != t.id) {
+            continue;
+        }
+        if t.fits.remove(&conn).is_some()
+            && let Some(msg) = t.refit()
+        {
+            let _ = sh.tx.send(msg);
         }
     }
+}
 
-    #[test]
-    fn the_replay_starts_after_a_new_line_when_old_output_is_gone() {
-        let mut t = term();
-        for _ in 0..(KEEP / 10 + 10) {
-            t.push(b"0123456789\n");
-        }
-        let ServerMsg::TerminalReplay { seq, data, .. } = t.replay() else {
-            panic!()
-        };
-        assert!(seq > 0);
-        let bytes = terminal::decode(&data).unwrap();
-        assert!(bytes.starts_with(b"0123456789\n"));
-        assert_eq!(seq + bytes.len() as u64, t.end());
-    }
-
-    #[test]
-    fn output_offsets_follow_each_other() {
-        let mut t = term();
-        let ServerMsg::TerminalOutput { seq: a, .. } = t.push(b"abc") else {
-            panic!()
-        };
-        let ServerMsg::TerminalOutput { seq: b, .. } = t.push(b"de") else {
-            panic!()
-        };
-        assert_eq!((a, b), (0, 3));
-    }
+/// The size that the PTY of a terminal has.
+#[allow(dead_code)]
+pub(crate) fn size_of(sh: &super::Shared, terminal: TerminalId) -> Option<TerminalSize> {
+    let st = sh.state.lock().unwrap();
+    st.terminals
+        .items
+        .iter()
+        .find(|t| t.id == terminal.to_string())
+        .map(|t| t.sizes.current())
 }

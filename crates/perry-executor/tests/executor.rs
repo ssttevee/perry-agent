@@ -569,9 +569,17 @@ async fn terminal_open_input_replay_and_close() {
         terminal_id: tid,
         data: STANDARD.encode("echo perry-$((20+22)); pwd\n"),
     });
+    let mut resized_at = None;
     let wait = async {
         loop {
             match s.conn.recv().await {
+                ExecutorToServer::TerminalResized {
+                    offset, cols, rows, ..
+                } => {
+                    assert_eq!((cols, rows), (100, 30));
+                    assert_eq!(offset, seen.len() as u64, "the resize is in order");
+                    resized_at = Some(offset);
+                }
                 ExecutorToServer::TerminalOutput { offset, data, .. } => {
                     assert_eq!(
                         offset,
@@ -603,15 +611,39 @@ async fn terminal_open_input_replay_and_close() {
                 id: i,
                 offset,
                 data,
+                start_size,
+                resizes,
                 ..
             } if i == sub => {
                 assert_eq!(offset, 0);
+                // A resize at the replay offset is part of the start size.
+                let at = resized_at.expect("a live resize event");
+                let (start, rest) = if at == 0 {
+                    ((100, 30), Vec::new())
+                } else {
+                    (
+                        (80, 24),
+                        vec![perry_protocol::terminal::TerminalResizeAt {
+                            offset: at,
+                            cols: 100,
+                            rows: 30,
+                        }],
+                    )
+                };
+                assert_eq!(
+                    start_size,
+                    Some(perry_protocol::terminal::TerminalSize {
+                        cols: start.0,
+                        rows: start.1
+                    })
+                );
+                assert_eq!(resizes, rest);
                 assert!(
                     String::from_utf8_lossy(&STANDARD.decode(data).unwrap()).contains("perry-42")
                 );
                 break;
             }
-            ExecutorToServer::TerminalOutput { .. } => {}
+            ExecutorToServer::TerminalOutput { .. } | ExecutorToServer::TerminalResized { .. } => {}
             other => panic!("unexpected {other:?}"),
         }
     }

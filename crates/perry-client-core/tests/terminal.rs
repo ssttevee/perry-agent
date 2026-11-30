@@ -17,6 +17,8 @@ fn replay(seq: u64, data: &[u8]) -> ServerMsg {
         terminal_id: terminal_id(),
         seq,
         data: encode(data),
+        start_size: None,
+        resizes: Vec::new(),
     }
 }
 
@@ -74,7 +76,9 @@ async fn watch_replay_output_input_resize_and_exit() {
         events,
         vec![
             TerminalEvent::Replay {
-                data: b"abc".to_vec()
+                data: b"abc".to_vec(),
+                start_size: None,
+                resizes: Vec::new(),
             },
             TerminalEvent::Output {
                 data: b"def".to_vec()
@@ -153,6 +157,8 @@ async fn a_hole_or_a_gap_subscribes_again_and_the_new_replay_resets_the_view() {
         if last.last()
             == Some(&TerminalEvent::Replay {
                 data: b"abcdefghij".to_vec(),
+                start_size: None,
+                resizes: Vec::new(),
             })
         {
             break;
@@ -162,7 +168,9 @@ async fn a_hole_or_a_gap_subscribes_again_and_the_new_replay_resets_the_view() {
     assert_eq!(
         last.last(),
         Some(&TerminalEvent::Replay {
-            data: b"abcdefghij".to_vec()
+            data: b"abcdefghij".to_vec(),
+            start_size: None,
+            resizes: Vec::new(),
         })
     );
     store.shutdown();
@@ -194,7 +202,9 @@ async fn a_reconnect_subscribes_again() {
         events,
         vec![
             TerminalEvent::Replay {
-                data: b"abcdef".to_vec()
+                data: b"abcdef".to_vec(),
+                start_size: None,
+                resizes: Vec::new(),
             },
             TerminalEvent::Output {
                 data: b"g".to_vec()

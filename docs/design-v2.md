@@ -285,7 +285,7 @@ For each delegate, the runner keeps `starting → running → done | failed | ab
 - Gaps: a client that sees an offset that is not the next expected offset subscribes again (new replay). The server does not queue without limit: when a client connection is too slow, the server drops its terminal output and sends `terminal_gap {terminal_id}`; the client subscribes again.
 - After a runner restart, the server sends `terminal_exited {terminal_id, code: null, reason: "runner_restarted"}` for the terminals it knew.
 - Activity guard: a terminal with at least one watcher holds an activity guard for its runner (with the same cap as the session guard). A terminal without a watcher holds no guard; the idle stop can stop the runner, and that ends the terminal.
-- Size: only a client with the `Edit` right and a visible terminal tab sends sizes. The server applies the last size that such a client sent. The limits are 2 to 500 columns and 1 to 200 rows; other values get an error.
+- Size: only a client with the `Edit` right that shows the terminal now sends its fit size. The server sets the PTY to the smallest fit size of all such clients. The last size no longer wins. See design-v6 section 12. The limits are 2 to 500 columns and 1 to 200 rows; other values get an error.
 - PTY crate: `portable-pty` 0.9. It builds on Linux and macOS and it has no `unsafe` code in Perry (the workspace forbids `unsafe_code`). The runner image needs no extra package.
 - Implementation notes (WI-039):
   - `seq` in the client messages and `offset` in the runner messages are the same number: the byte offset of the first byte of `data`.

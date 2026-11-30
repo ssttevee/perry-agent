@@ -66,6 +66,7 @@ pub(crate) enum ActorCmd {
     /// Input and resize go to the server at once. They are lost when the connection is down.
     TerminalInput(TerminalId, Vec<u8>),
     TerminalResize(TerminalId, u16, u16),
+    TerminalHidden(TerminalId),
     Stop,
 }
 
@@ -252,7 +253,8 @@ async fn run(inner: Arc<Inner>, server: ServerId, mut rx: UnboundedReceiver<Acto
                             | ActorCmd::WatchWorkspace(_)
                             | ActorCmd::UnwatchTerminal(_)
                             | ActorCmd::TerminalInput(..)
-                            | ActorCmd::TerminalResize(..),
+                            | ActorCmd::TerminalResize(..)
+                            | ActorCmd::TerminalHidden(..),
                         ) => {}
                     }
                 }
@@ -293,7 +295,8 @@ async fn wait(rx: &mut UnboundedReceiver<ActorCmd>, syncs: &mut Syncs, delay: Du
                     | ActorCmd::WatchWorkspace(_)
                     | ActorCmd::UnwatchTerminal(_)
                     | ActorCmd::TerminalInput(..)
-                    | ActorCmd::TerminalResize(..),
+                    | ActorCmd::TerminalResize(..)
+                            | ActorCmd::TerminalHidden(..),
                 ) => {}
             },
             _ = sleep => return true,
@@ -704,6 +707,12 @@ impl Conn<'_> {
                             return Exit::from_error(e, true);
                         }
                     }
+                    Some(ActorCmd::TerminalHidden(id)) => {
+                        let msg = ClientMsg::TerminalHidden { terminal_id: id };
+                        if let Err(e) = self.tx.send(&msg).await {
+                            return Exit::from_error(e, true);
+                        }
+                    }
                     Some(ActorCmd::Close(id)) => {
                         self.syncs.remove(&id);
                         let topics = vec![Topic::Session(id)];
@@ -788,11 +797,16 @@ impl Conn<'_> {
                 terminal_id,
                 seq,
                 data,
+                start_size,
+                resizes,
             } => match perry_protocol::terminal::decode(&data) {
-                Some(bytes) => {
-                    self.inner
-                        .terminal_replay(self.terminal_key(terminal_id), seq, bytes)
-                }
+                Some(bytes) => self.inner.terminal_replay(
+                    self.terminal_key(terminal_id),
+                    seq,
+                    bytes,
+                    start_size,
+                    resizes,
+                ),
                 None => tracing::warn!("a terminal replay is not base64"),
             },
             ServerMsg::TerminalOutput {
@@ -808,6 +822,17 @@ impl Conn<'_> {
                 }
                 None => tracing::warn!("terminal output is not base64"),
             },
+            ServerMsg::TerminalResized {
+                terminal_id,
+                seq,
+                cols,
+                rows,
+            } => {
+                let action =
+                    self.inner
+                        .terminal_resized(self.terminal_key(terminal_id), seq, cols, rows);
+                self.do_terminal(terminal_id, action).await?;
+            }
             ServerMsg::TerminalGap { terminal_id } => {
                 let action = self.inner.terminal_gap(self.terminal_key(terminal_id));
                 self.do_terminal(terminal_id, action).await?;

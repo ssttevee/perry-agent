@@ -464,6 +464,19 @@ impl AppState {
                         .output(&self.hub, workspace_id, terminal_id, offset, &data);
                 self.release_terminals(idle);
             }
+            RunnerEvent::TerminalResized {
+                workspace_id,
+                terminal_id,
+                offset,
+                cols,
+                rows,
+            } => self.terminals.resized(
+                &self.hub,
+                workspace_id,
+                terminal_id,
+                offset,
+                perry_protocol::terminal::TerminalSize { cols, rows },
+            ),
             RunnerEvent::TerminalExited {
                 workspace_id,
                 terminal_id,

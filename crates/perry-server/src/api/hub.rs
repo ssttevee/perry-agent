@@ -356,7 +356,7 @@ impl Hub {
             return TerminalSend::Gone;
         }
         let result = match msg {
-            ServerMsg::TerminalOutput { .. } => {
+            ServerMsg::TerminalOutput { .. } | ServerMsg::TerminalResized { .. } => {
                 if conn.queued.load(Ordering::Acquire) >= self.limits.queue {
                     let _ = conn.push(
                         ServerMsg::TerminalGap {

@@ -70,6 +70,17 @@ pub struct WebHost {
     run: f64,
     pops: Rc<RefCell<Option<mpsc::UnboundedReceiver<usize>>>>,
     _on_pop: Option<Closure<dyn FnMut(web_sys::PopStateEvent)>>,
+    visibility: Rc<RefCell<Option<mpsc::UnboundedReceiver<bool>>>>,
+    _on_visibility: Option<Closure<dyn FnMut(web_sys::Event)>>,
+}
+
+/// Is the page visible? Reads `document.hidden`, with no extra web-sys feature.
+fn page_is_visible() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| js_sys::Reflect::get(&d, &"hidden".into()).ok())
+        .and_then(|v| v.as_bool())
+        .is_none_or(|hidden| !hidden)
 }
 
 /// The key of the depth in the state of a history entry.
@@ -166,6 +177,19 @@ impl WebHost {
                 .add_event_listener_with_callback("popstate", closure.as_ref().unchecked_ref());
             on_pop = Some(closure);
         }
+        // The terminal counts for the shared size only while the page is visible.
+        let (vtx, vrx) = mpsc::unbounded();
+        let mut on_visibility = None;
+        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+            let closure = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
+                let _ = vtx.unbounded_send(page_is_visible());
+            });
+            let _ = document.add_event_listener_with_callback(
+                "visibilitychange",
+                closure.as_ref().unchecked_ref(),
+            );
+            on_visibility = Some(closure);
+        }
         Self {
             depth,
             expected,
@@ -173,6 +197,8 @@ impl WebHost {
             run,
             pops: Rc::new(RefCell::new(Some(rx))),
             _on_pop: on_pop,
+            visibility: Rc::new(RefCell::new(Some(vrx))),
+            _on_visibility: on_visibility,
         }
     }
 }
@@ -197,6 +223,14 @@ impl perry_ui::Host for WebHost {
 
     fn nav_pops(&self) -> Option<mpsc::UnboundedReceiver<usize>> {
         self.pops.borrow_mut().take()
+    }
+
+    fn page_visible(&self) -> bool {
+        page_is_visible()
+    }
+
+    fn visibility_changes(&self) -> Option<mpsc::UnboundedReceiver<bool>> {
+        self.visibility.borrow_mut().take()
     }
 
     fn sign_in(

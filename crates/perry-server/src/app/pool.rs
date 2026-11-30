@@ -1274,6 +1274,18 @@ async fn pump(
                     data,
                 })
             }
+            ClientEvent::TerminalResized {
+                terminal_id,
+                offset,
+                cols,
+                rows,
+            } => Some(RunnerEvent::TerminalResized {
+                workspace_id: ws,
+                terminal_id,
+                offset,
+                cols,
+                rows,
+            }),
             ClientEvent::TerminalExited {
                 terminal_id,
                 code,
@@ -1545,6 +1557,8 @@ impl RunnerClient for RunnerPool {
         Ok(TerminalReplay {
             offset: replay.offset,
             data: replay.data,
+            start_size: replay.start_size,
+            resizes: replay.resizes,
         })
     }
 

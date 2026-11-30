@@ -8,9 +8,11 @@
 //! [`ClientStore::take_terminal_events`](crate::ClientStore::take_terminal_events). It gets
 //! the events in order:
 //!
-//! - [`TerminalEvent::Replay`]: reset the terminal, then feed `data`. It comes first after
-//!   each subscribe, and after each new subscribe that the client core makes.
+//! - [`TerminalEvent::Replay`]: reset the terminal, set the start size, then feed `data` and
+//!   apply each resize at its position. It comes first after each subscribe, and after each
+//!   new subscribe that the client core makes.
 //! - [`TerminalEvent::Output`]: feed `data`.
+//! - [`TerminalEvent::Resize`]: the PTY size changed. Apply it before the next output.
 //! - [`TerminalEvent::Exited`]: the terminal ended. It is the last event.
 //!
 //! The client core tracks the byte offset of the stream. It subscribes again (and the UI gets
@@ -31,15 +33,31 @@ pub const QUEUE_LIMIT: usize = 8 * 1024 * 1024;
 /// One event for a terminal view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalEvent {
-    /// Reset the terminal, then feed `data`.
-    Replay { data: Vec<u8> },
+    /// Reset the terminal, set the size to `start_size` (when there is one), then feed `data`.
+    /// Each entry of `resizes` applies before the byte at its `at` index of `data`.
+    Replay {
+        data: Vec<u8>,
+        start_size: Option<(u16, u16)>,
+        resizes: Vec<ReplayResize>,
+    },
     /// Feed `data`.
     Output { data: Vec<u8> },
+    /// The PTY size changed (design-v6 section 12.2). Set the grid to this size.
+    Resize { cols: u16, rows: u16 },
     /// The terminal ended. `code` is the exit status of the shell, or `None`.
     Exited {
         code: Option<i32>,
         reason: TerminalExitReason,
     },
+}
+
+/// A resize inside a replay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayResize {
+    /// The index in the replay `data`. The new size applies before this byte.
+    pub at: usize,
+    pub cols: u16,
+    pub rows: u16,
 }
 
 /// What the actor must do after a message.
@@ -67,14 +85,49 @@ impl TerminalState {
     }
 
     /// A replay arrived. It replaces everything that is queued.
-    pub fn on_replay(&mut self, offset: u64, data: Vec<u8>) {
+    pub fn on_replay(
+        &mut self,
+        offset: u64,
+        data: Vec<u8>,
+        start_size: Option<perry_protocol::terminal::TerminalSize>,
+        resizes: Vec<perry_protocol::terminal::TerminalResizeAt>,
+    ) {
         if self.ended {
             return;
         }
+        let resizes = resizes
+            .into_iter()
+            .map(|r| ReplayResize {
+                at: usize::try_from(r.offset.saturating_sub(offset))
+                    .map_or(data.len(), |n| n.min(data.len())),
+                cols: r.cols,
+                rows: r.rows,
+            })
+            .collect();
         self.events.clear();
         self.next = Some(offset + data.len() as u64);
         self.bytes = data.len();
-        self.events.push_back(TerminalEvent::Replay { data });
+        self.events.push_back(TerminalEvent::Replay {
+            data,
+            start_size: start_size.map(|s| (s.cols, s.rows)),
+            resizes,
+        });
+    }
+
+    /// A live resize arrived. It applies before the byte at `offset`.
+    pub fn on_resize(&mut self, offset: u64, cols: u16, rows: u16) -> Action {
+        let Some(next) = self.next.filter(|_| !self.ended) else {
+            return Action::None;
+        };
+        if offset < next {
+            return Action::None; // The replay or an earlier chunk holds this resize.
+        }
+        if offset > next {
+            self.next = None;
+            return Action::Resubscribe;
+        }
+        self.events.push_back(TerminalEvent::Resize { cols, rows });
+        Action::None
     }
 
     /// Output arrived.
@@ -163,14 +216,16 @@ mod tests {
             Action::None,
             "no replay yet"
         );
-        t.on_replay(10, b"abc".to_vec());
+        t.on_replay(10, b"abc".to_vec(), None, Vec::new());
         assert_eq!(t.on_output(13, b"def".to_vec()), Action::None);
         assert_eq!(t.on_output(16, b"g".to_vec()), Action::None);
         assert_eq!(
             t.take(),
             vec![
                 TerminalEvent::Replay {
-                    data: b"abc".to_vec()
+                    data: b"abc".to_vec(),
+                    start_size: None,
+                    resizes: Vec::new(),
                 },
                 out(b"defg")
             ]
@@ -181,14 +236,16 @@ mod tests {
     #[test]
     fn overlap_is_trimmed_and_duplicates_are_dropped() {
         let mut t = TerminalState::default();
-        t.on_replay(0, b"abcd".to_vec());
+        t.on_replay(0, b"abcd".to_vec(), None, Vec::new());
         assert_eq!(t.on_output(2, b"cdef".to_vec()), Action::None);
         assert_eq!(t.on_output(0, b"abcd".to_vec()), Action::None);
         assert_eq!(
             t.take(),
             vec![
                 TerminalEvent::Replay {
-                    data: b"abcd".to_vec()
+                    data: b"abcd".to_vec(),
+                    start_size: None,
+                    resizes: Vec::new(),
                 },
                 out(b"ef")
             ]
@@ -198,18 +255,20 @@ mod tests {
     #[test]
     fn a_jump_in_the_offsets_asks_for_a_new_replay_and_waits_for_it() {
         let mut t = TerminalState::default();
-        t.on_replay(0, b"ab".to_vec());
+        t.on_replay(0, b"ab".to_vec(), None, Vec::new());
         assert_eq!(t.on_output(5, b"zz".to_vec()), Action::Resubscribe);
         // Until the replay comes, output is dropped.
         assert_eq!(t.on_output(7, b"yy".to_vec()), Action::None);
-        t.on_replay(0, b"abcdefghi".to_vec());
+        t.on_replay(0, b"abcdefghi".to_vec(), None, Vec::new());
         t.on_output(9, b"!".to_vec());
         let events = t.take();
         assert_eq!(
             events,
             vec![
                 TerminalEvent::Replay {
-                    data: b"abcdefghi".to_vec()
+                    data: b"abcdefghi".to_vec(),
+                    start_size: None,
+                    resizes: Vec::new(),
                 },
                 out(b"!")
             ],
@@ -218,9 +277,46 @@ mod tests {
     }
 
     #[test]
+    fn replay_resizes_use_data_indexes_and_live_resizes_keep_order() {
+        use perry_protocol::terminal::{TerminalResizeAt, TerminalSize};
+        let mut t = TerminalState::default();
+        t.on_replay(
+            100,
+            b"abcd".to_vec(),
+            Some(TerminalSize { cols: 47, rows: 20 }),
+            vec![TerminalResizeAt {
+                offset: 102,
+                cols: 30,
+                rows: 10,
+            }],
+        );
+        assert_eq!(t.on_resize(90, 5, 5), Action::None, "older than the replay");
+        assert_eq!(t.on_resize(104, 20, 10), Action::None);
+        assert_eq!(t.on_output(104, b"ef".to_vec()), Action::None);
+        assert_eq!(t.on_resize(110, 9, 9), Action::Resubscribe, "a hole");
+        let events = t.take();
+        assert_eq!(
+            events,
+            vec![
+                TerminalEvent::Replay {
+                    data: b"abcd".to_vec(),
+                    start_size: Some((47, 20)),
+                    resizes: vec![ReplayResize {
+                        at: 2,
+                        cols: 30,
+                        rows: 10
+                    }],
+                },
+                TerminalEvent::Resize { cols: 20, rows: 10 },
+                out(b"ef"),
+            ]
+        );
+    }
+
+    #[test]
     fn a_gap_message_asks_for_a_new_replay() {
         let mut t = TerminalState::default();
-        t.on_replay(0, b"ab".to_vec());
+        t.on_replay(0, b"ab".to_vec(), None, Vec::new());
         assert_eq!(t.on_gap(), Action::Resubscribe);
         assert_eq!(t.on_output(2, b"c".to_vec()), Action::None);
         assert_eq!(t.take().len(), 1, "only the first replay is queued");
@@ -229,7 +325,7 @@ mod tests {
     #[test]
     fn a_reader_that_never_reads_cannot_grow_the_queue_without_limit() {
         let mut t = TerminalState::default();
-        t.on_replay(0, Vec::new());
+        t.on_replay(0, Vec::new(), None, Vec::new());
         let chunk = vec![b'x'; 1024 * 1024];
         let mut offset = 0u64;
         let mut action = Action::None;
@@ -247,10 +343,10 @@ mod tests {
     #[test]
     fn exit_is_the_last_event() {
         let mut t = TerminalState::default();
-        t.on_replay(0, b"a".to_vec());
+        t.on_replay(0, b"a".to_vec(), None, Vec::new());
         t.on_exited(Some(0), TerminalExitReason::Exited);
         t.on_output(1, b"late".to_vec());
-        t.on_replay(0, b"late".to_vec());
+        t.on_replay(0, b"late".to_vec(), None, Vec::new());
         assert_eq!(t.on_gap(), Action::None);
         let events = t.take();
         assert_eq!(events.len(), 2);

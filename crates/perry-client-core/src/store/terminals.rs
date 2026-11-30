@@ -42,8 +42,20 @@ impl Inner {
         self.with_terminal(key, TerminalState::restart);
     }
 
-    pub fn terminal_replay(&self, key: TerminalKey, offset: u64, data: Vec<u8>) {
-        self.with_terminal(key, |t| t.on_replay(offset, data));
+    pub fn terminal_replay(
+        &self,
+        key: TerminalKey,
+        offset: u64,
+        data: Vec<u8>,
+        start_size: Option<perry_protocol::terminal::TerminalSize>,
+        resizes: Vec<perry_protocol::terminal::TerminalResizeAt>,
+    ) {
+        self.with_terminal(key, |t| t.on_replay(offset, data, start_size, resizes));
+    }
+
+    pub fn terminal_resized(&self, key: TerminalKey, offset: u64, cols: u16, rows: u16) -> Action {
+        self.with_terminal(key, |t| t.on_resize(offset, cols, rows))
+            .unwrap_or(Action::None)
     }
 
     pub fn terminal_output(&self, key: TerminalKey, offset: u64, data: Vec<u8>) -> Action {
@@ -143,8 +155,16 @@ impl ClientStore {
         self.terminal_cmd(key.server, ActorCmd::TerminalInput(key.id, data.to_vec()))
     }
 
-    /// Tell the server the size of the visible terminal view in cells. Only a client with the
-    /// `Edit` right and a visible terminal tab should send this. The limits are 2 to 500
+    /// Tell the server that this client does not show the terminal now (hidden tab, closed
+    /// panel, hidden page). The server stops to count the fit size of this client.
+    pub fn terminal_hidden(&self, key: TerminalKey) -> Result<()> {
+        self.terminal_cmd(key.server, ActorCmd::TerminalHidden(key.id))
+    }
+
+    /// Tell the server the fit size of the terminal view in cells (design-v6 section 12.2).
+    /// The server sets the PTY to the smallest fit size of all clients that show the
+    /// terminal. Only a client with the `Edit` right that shows the terminal now should send
+    /// this. The limits are 2 to 500
     /// columns and 1 to 200 rows.
     pub fn terminal_resize(&self, key: TerminalKey, cols: u16, rows: u16) -> Result<()> {
         check_size(cols, rows)?;

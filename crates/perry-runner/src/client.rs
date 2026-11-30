@@ -179,6 +179,14 @@ pub enum ClientEvent {
         offset: u64,
         data: Vec<u8>,
     },
+    /// The PTY size of a terminal changed. It is in order with `TerminalOutput`. The new size
+    /// applies before the output byte at `offset`.
+    TerminalResized {
+        terminal_id: TerminalId,
+        offset: u64,
+        cols: u16,
+        rows: u16,
+    },
     /// A terminal ended. It is the last event of this terminal.
     TerminalExited {
         terminal_id: TerminalId,
@@ -210,6 +218,10 @@ pub struct TerminalReplay {
     /// The byte offset of the first byte of `data`.
     pub offset: u64,
     pub data: Vec<u8>,
+    /// The PTY size at `offset`. `None` when the runner does not send sizes.
+    pub start_size: Option<perry_protocol::terminal::TerminalSize>,
+    /// The resizes inside the replay.
+    pub resizes: Vec<perry_protocol::terminal::TerminalResizeAt>,
 }
 
 /// Parameters of [`RunnerClient::start_session`].
@@ -827,10 +839,21 @@ impl RunnerClient {
             )
             .await?;
         match r {
-            RunnerToServer::TerminalReplay { offset, data, .. } => {
+            RunnerToServer::TerminalReplay {
+                offset,
+                data,
+                start_size,
+                resizes,
+                ..
+            } => {
                 let data = perry_protocol::terminal::decode(&data)
                     .ok_or(ClientError::UnexpectedResponse)?;
-                Ok(TerminalReplay { offset, data })
+                Ok(TerminalReplay {
+                    offset,
+                    data,
+                    start_size,
+                    resizes,
+                })
             }
             _ => Err(ClientError::UnexpectedResponse),
         }
@@ -1700,6 +1723,17 @@ impl Conn<'_> {
                 }),
                 None => tracing::warn!("the runner sent terminal output that is not base64"),
             },
+            RunnerToServer::TerminalResized {
+                terminal_id,
+                offset,
+                cols,
+                rows,
+            } => self.emit_control(ClientEvent::TerminalResized {
+                terminal_id,
+                offset,
+                cols,
+                rows,
+            }),
             RunnerToServer::TerminalExited {
                 terminal_id,
                 code,

@@ -150,6 +150,9 @@ async fn handle(st: &AppState, user: &AuthenticatedUser, conn: ConnId, msg: Clie
             cols,
             rows,
         } => super::terminals::resize(st, user, conn, terminal_id, cols, rows).await,
+        ClientMsg::TerminalHidden { terminal_id } => {
+            super::terminals::hidden(st, conn, terminal_id);
+        }
     }
 }
 

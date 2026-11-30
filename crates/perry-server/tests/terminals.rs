@@ -141,11 +141,11 @@ impl H {
         req.headers_mut()
             .insert("x-test-user", who.id.parse().unwrap());
         let (stream, _) = tokio_tungstenite::connect_async(req).await.unwrap();
-        Ws(stream)
+        Ws(stream, Vec::new())
     }
 }
 
-struct Ws(WebSocketStream<MaybeTlsStream<TcpStream>>);
+struct Ws(WebSocketStream<MaybeTlsStream<TcpStream>>, Vec<ServerMsg>);
 
 impl Ws {
     async fn send(&mut self, msg: ClientMsg) {
@@ -156,6 +156,13 @@ impl Ws {
     }
 
     async fn next(&mut self) -> ServerMsg {
+        if !self.1.is_empty() {
+            return self.1.remove(0);
+        }
+        self.next_raw().await
+    }
+
+    async fn next_raw(&mut self) -> ServerMsg {
         loop {
             let frame = tokio::time::timeout(Duration::from_secs(3), self.0.next())
                 .await
@@ -178,10 +185,18 @@ impl Ws {
     async fn sync(&mut self, msg: ClientMsg) {
         self.send(msg).await;
         self.send(ClientMsg::Ping).await;
-        match self.next().await {
-            ServerMsg::Pong => {}
-            other => panic!("unexpected message: {other:?}"),
+        // A replay or a size message can come before the pong. Keep it for `next`.
+        let mut kept = Vec::new();
+        loop {
+            match self.next_raw().await {
+                ServerMsg::Pong => break,
+                m @ (ServerMsg::TerminalReplay { .. } | ServerMsg::TerminalResized { .. }) => {
+                    kept.push(m)
+                }
+                other => panic!("unexpected message: {other:?}"),
+            }
         }
+        self.1.extend(kept);
     }
 
     async fn subscribe(&mut self, id: &str) {
@@ -530,6 +545,7 @@ async fn only_the_edit_right_types_and_resizes() {
         0
     );
 
+    editor.subscribe(&id).await;
     editor
         .send(ClientMsg::TerminalInput {
             terminal_id,
@@ -551,9 +567,15 @@ async fn only_the_edit_right_types_and_resizes() {
             rows: 20,
         })
         .await;
-    match editor.next().await {
-        ServerMsg::Error { code, .. } => assert_eq!(code, "invalid_request"),
-        other => panic!("{other:?}"),
+    loop {
+        match editor.next().await {
+            ServerMsg::TerminalReplay { .. } | ServerMsg::TerminalResized { .. } => {}
+            ServerMsg::Error { code, .. } => {
+                assert_eq!(code, "invalid_request");
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
     }
     editor
         .send(ClientMsg::TerminalInput {
@@ -561,10 +583,17 @@ async fn only_the_edit_right_types_and_resizes() {
             data: "***".into(),
         })
         .await;
-    match editor.next().await {
-        ServerMsg::Error { code, .. } => assert_eq!(code, "invalid_request"),
-        other => panic!("{other:?}"),
+    loop {
+        match editor.next().await {
+            ServerMsg::TerminalResized { .. } => {}
+            ServerMsg::Error { code, .. } => {
+                assert_eq!(code, "invalid_request");
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
     }
+    wait_resizes(&w, 1).await;
     let calls = w.h.runner.calls();
     assert!(calls.contains(&Call::TerminalInput {
         workspace: w.wid(),
@@ -1033,4 +1062,140 @@ async fn terminal_input_over_the_rate_limit_gets_an_error_and_is_dropped() {
     assert_eq!(relayed + limited, 40);
     assert!(relayed >= 16, "the burst passes: {relayed}");
     assert!(relayed < 40);
+}
+
+/// Wait until the runner got `count` resize calls. Returns their sizes.
+async fn wait_resizes(w: &World, count: usize) -> Vec<(u16, u16)> {
+    for _ in 0..100 {
+        let sizes = resizes(w);
+        if sizes.len() >= count {
+            // Give a wrong extra call time to arrive.
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            return resizes(w);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the runner got {:?}, not {count} resizes", resizes(w));
+}
+
+fn resizes(w: &World) -> Vec<(u16, u16)> {
+    w.h.runner
+        .calls()
+        .iter()
+        .filter_map(|c| match c {
+            Call::TerminalResize { cols, rows, .. } => Some((*cols, *rows)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn fit(id: &str, cols: u16, rows: u16) -> ClientMsg {
+    ClientMsg::TerminalResize {
+        terminal_id: tid(id),
+        cols,
+        rows,
+    }
+}
+
+#[tokio::test]
+async fn the_pty_gets_the_smallest_fit_and_grows_back_when_the_small_client_stops_to_count() {
+    let w = world().await;
+    let id = w.terminal().await;
+    let mut big = w.h.ws(&w.editor).await;
+    let mut small = w.h.ws(&w.owner).await;
+    // A fit before the subscribe does not count.
+    big.send(fit(&id, 120, 40)).await;
+    big.subscribe(&id).await;
+    assert!(resizes(&w).is_empty());
+    big.sync(fit(&id, 120, 40)).await;
+    assert_eq!(wait_resizes(&w, 1).await, [(120, 40)]);
+    small.subscribe(&id).await;
+    small.sync(fit(&id, 47, 30)).await;
+    assert_eq!(wait_resizes(&w, 2).await, [(120, 40), (47, 30)]);
+    // Columns and rows are the smallest each.
+    big.sync(fit(&id, 100, 20)).await;
+    assert_eq!(wait_resizes(&w, 3).await[2], (47, 20));
+    // The same result sends nothing.
+    big.sync(fit(&id, 100, 20)).await;
+    small.sync(fit(&id, 47, 30)).await;
+    assert_eq!(wait_resizes(&w, 3).await.len(), 3);
+    // The small client hides: the size grows back.
+    small
+        .sync(ClientMsg::TerminalHidden {
+            terminal_id: tid(&id),
+        })
+        .await;
+    assert_eq!(wait_resizes(&w, 4).await[3], (100, 20));
+    // It shows again, and then it unsubscribes.
+    small.sync(fit(&id, 50, 10)).await;
+    assert_eq!(wait_resizes(&w, 5).await[4], (50, 10));
+    small.unsubscribe(&id).await;
+    assert_eq!(wait_resizes(&w, 6).await[5], (100, 20));
+    // It shows again, and then its connection ends.
+    small.subscribe(&id).await;
+    small.sync(fit(&id, 30, 10)).await;
+    assert_eq!(wait_resizes(&w, 7).await[6], (30, 10));
+    drop(small);
+    assert_eq!(wait_resizes(&w, 8).await[7], (100, 20));
+    // When no client counts, the PTY keeps its size.
+    big.sync(ClientMsg::TerminalHidden {
+        terminal_id: tid(&id),
+    })
+    .await;
+    assert_eq!(wait_resizes(&w, 8).await.len(), 8);
+}
+
+#[tokio::test]
+async fn a_viewer_does_not_count_and_a_client_that_loses_the_edit_right_stops_to_count() {
+    let w = world().await;
+    let id = w.terminal().await;
+    let mut viewer = w.h.ws(&w.viewer).await;
+    let mut editor = w.h.ws(&w.editor).await;
+    viewer.subscribe(&id).await;
+    editor.subscribe(&id).await;
+    viewer.send(fit(&id, 20, 5)).await;
+    loop {
+        match viewer.next().await {
+            ServerMsg::TerminalReplay { .. } => {}
+            ServerMsg::Error { code, .. } => {
+                assert_eq!(code, "forbidden");
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(resizes(&w).is_empty(), "a viewer does not resize the PTY");
+    editor.sync(fit(&id, 100, 30)).await;
+    assert_eq!(wait_resizes(&w, 1).await, [(100, 30)]);
+    // The viewer still gets the size changes.
+    let mut seen = false;
+    while !seen {
+        match viewer.next().await {
+            ServerMsg::TerminalResized { cols, rows, .. } => {
+                assert_eq!((cols, rows), (100, 30));
+                seen = true;
+            }
+            ServerMsg::TerminalReplay { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    // The editor becomes a viewer: it stops to count, so a client with a larger fit
+    // gives the size. (The owner keeps the `Edit` right.)
+    let mut owner = w.h.ws(&w.owner).await;
+    owner.subscribe(&id).await;
+    owner.sync(fit(&id, 150, 50)).await;
+    assert_eq!(
+        wait_resizes(&w, 1).await.len(),
+        1,
+        "the editor still gives the size"
+    );
+    let (st, _) =
+        w.h.patch(
+            &w.owner,
+            &format!("/workspaces/{}/members/{}", w.ws, w.editor.id),
+            json!({"role": "viewer"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(wait_resizes(&w, 2).await[1], (150, 50));
 }

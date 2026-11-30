@@ -424,6 +424,8 @@ impl FakeRunner {
         self.lock().terminal_replay = Some(TerminalReplay {
             offset,
             data: data.to_vec(),
+            start_size: None,
+            resizes: Vec::new(),
         });
     }
 
@@ -1024,6 +1026,8 @@ impl RunnerClient for FakeRunner {
         Ok(inner.terminal_replay.clone().unwrap_or(TerminalReplay {
             offset: 0,
             data: Vec::new(),
+            start_size: None,
+            resizes: Vec::new(),
         }))
     }
 

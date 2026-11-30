@@ -92,7 +92,10 @@ pub const DEFAULT_FONT_FACES: [&[u8]; 4] = [
 pub enum TerminalEvent {
     /// Bytes for the program: keys, pastes, and replies of the terminal.
     Input(Vec<u8>),
-    /// The size in cells changed. Tell the program (`TIOCSWINSZ` or `terminal_resize`).
+    /// The size in cells that fits the view changed. In the default mode the model has this
+    /// size too: tell the program (`TIOCSWINSZ` or `terminal_resize`). With
+    /// [`TerminalView::set_shared_size`] the model keeps the size of the program, and this is
+    /// only the fit size of the view.
     Resize {
         /// The columns.
         cols: u16,
@@ -125,6 +128,12 @@ pub struct TerminalView {
     title: String,
     /// The last size sent in a `Resize` event.
     last_size: (u16, u16),
+    /// The model has the size of the program, not the size of the view (design-v6 section
+    /// 12.2). The host sets it with `set_grid` and the replay. The view draws the grid at the
+    /// top left and clips it.
+    shared: bool,
+    /// The size in cells that fits the view, as measured at the last paint.
+    fit: Option<(u16, u16)>,
     /// The colors. The host changes them with `set_palette`.
     palette: Palette,
     /// The composition of an input method. Its text is shown at the cursor, not sent.
@@ -159,6 +168,8 @@ impl TerminalView {
             scroll_remainder: Pixels::ZERO,
             title: String::new(),
             last_size: (cols, rows),
+            shared: false,
+            fit: None,
             palette,
             text: TextInput::new(),
             bar: KeyBar::default(),
@@ -246,6 +257,41 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Let the host decide the size of the model (design-v6 section 12.2). The view then
+    /// reports only its fit size in `Resize` events, and `fit_size` gives it. The model keeps
+    /// the size that the host gave with `set_grid` or `replay_sized`. The default is off: the
+    /// model has the size of the view.
+    pub fn set_shared_size(&mut self, shared: bool) {
+        self.shared = shared;
+    }
+
+    /// The size in cells that fits the view, as measured at the last paint. `None` before the
+    /// first paint.
+    pub fn fit_size(&self) -> Option<(u16, u16)> {
+        self.fit
+    }
+
+    /// Set the size of the model (a resize of the PTY). The host calls it for a live resize.
+    pub fn set_grid(&mut self, cols: u16, rows: u16, cx: &mut Context<Self>) {
+        let (w, h) = self.cell_px();
+        if let Err(e) = self.model.resize(cols, rows, w, h) {
+            tracing::warn!("cannot resize the terminal: {e}");
+            return;
+        }
+        cx.notify();
+    }
+
+    fn cell_px(&self) -> (u32, u32) {
+        self.metrics
+            .map(|m| {
+                (
+                    f32::from(m.cell.width) as u32,
+                    f32::from(m.cell.height) as u32,
+                )
+            })
+            .unwrap_or((8, 16))
+    }
+
     /// The model, for reads (screen text, modes).
     pub fn model(&self) -> &TerminalModel {
         &self.model
@@ -274,6 +320,38 @@ impl TerminalView {
     pub fn replay(&mut self, data: &[u8], cx: &mut Context<Self>) {
         self.model.reset();
         self.model.feed(data);
+        let _ = self.model.take_output();
+        self.after_feed(cx);
+    }
+
+    /// Reset the terminal, set the start size, and feed a replay with its resizes. Each
+    /// entry of `resizes` is an index in `data` and a size: the size applies before the byte at
+    /// that index. The replies of the terminal are dropped, as in [`TerminalView::replay`].
+    /// A client that does this shows the same screen as a client that watched from the start.
+    pub fn replay_sized(
+        &mut self,
+        data: &[u8],
+        start_size: Option<(u16, u16)>,
+        resizes: &[(usize, u16, u16)],
+        cx: &mut Context<Self>,
+    ) {
+        self.model.reset();
+        let (w, h) = self.cell_px();
+        if let Some((cols, rows)) = start_size
+            && let Err(e) = self.model.resize(cols, rows, w, h)
+        {
+            tracing::warn!("cannot resize the terminal: {e}");
+        }
+        let mut at = 0;
+        for &(index, cols, rows) in resizes {
+            let index = index.clamp(at, data.len());
+            self.model.feed(&data[at..index]);
+            at = index;
+            if let Err(e) = self.model.resize(cols, rows, w, h) {
+                tracing::warn!("cannot resize the terminal: {e}");
+            }
+        }
+        self.model.feed(&data[at..]);
         let _ = self.model.take_output();
         self.after_feed(cx);
     }
@@ -309,11 +387,24 @@ impl TerminalView {
 
     fn set_cells(&mut self, cols: u16, rows: u16, cell: Size<Pixels>, cx: &mut Context<Self>) {
         let (w, h) = (f32::from(cell.width) as u32, f32::from(cell.height) as u32);
+        if self.shared {
+            // The model keeps the size of the program. Only the cell size in pixels changes.
+            let (mc, mr) = self.model.size();
+            if let Err(e) = self.model.resize(mc, mr, w, h) {
+                tracing::warn!("cannot resize the terminal: {e}");
+            }
+            if self.fit != Some((cols, rows)) {
+                self.fit = Some((cols, rows));
+                cx.emit(TerminalEvent::Resize { cols, rows });
+            }
+            return;
+        }
         if let Err(e) = self.model.resize(cols, rows, w, h) {
             tracing::warn!("cannot resize the terminal: {e}");
             return;
         }
         let size = self.model.size();
+        self.fit = Some(size);
         if size != self.last_size {
             self.last_size = size;
             cx.emit(TerminalEvent::Resize {
@@ -910,6 +1001,8 @@ struct Painted {
     cell: Size<Pixels>,
     line_height: Pixels,
     backgrounds: Vec<PaintQuad>,
+    /// The lines at the edge of a grid that is smaller than the view.
+    edges: Vec<PaintQuad>,
     selections: Vec<PaintQuad>,
     /// Box-drawing and block characters as rectangles that fill their cells.
     shapes: Vec<PaintQuad>,
@@ -1004,10 +1097,27 @@ impl gpui::Element for TerminalElement {
         let (cols, rows) = grid_for(bounds.size, cell);
         let focused = self.view.read(cx).focus_handle.is_focused(window);
         self.watch_keyboard(focused, window, cx);
-        let frame = self.view.update(cx, |view, cx| {
+        let (frame, grid, shared) = self.view.update(cx, |view, cx| {
             view.set_cells(cols, rows, cell, cx);
-            view.metrics = Some(Metrics { cell, bounds });
-            view.model.frame()
+            let frame = view.model.frame();
+            let (mc, mr) = view.model.size();
+            // The grid is at the top left of the view. When it is taller than the view, move
+            // it up so that the row of the cursor stays visible.
+            let grid_size = size(cell.width * f32::from(mc), cell.height * f32::from(mr));
+            let mut grid = Bounds::new(bounds.origin, grid_size);
+            if view.shared && grid_size.height > bounds.size.height {
+                let cursor_row = frame
+                    .as_ref()
+                    .ok()
+                    .and_then(|f| f.cursor.map(|c| c.row))
+                    .unwrap_or(mr.saturating_sub(1));
+                let need = cell.height * f32::from(cursor_row + 1) - bounds.size.height;
+                let most = grid_size.height - bounds.size.height;
+                let shift = need.max(Pixels::ZERO).min(most);
+                grid.origin.y -= shift;
+            }
+            view.metrics = Some(Metrics { cell, bounds: grid });
+            (frame, grid, view.shared)
         });
         let frame = match frame {
             Ok(f) => f,
@@ -1020,7 +1130,8 @@ impl gpui::Element for TerminalElement {
         let preedit = self.view.read(cx).text.preedit().map(str::to_owned);
         build_painted(
             &frame,
-            bounds,
+            grid,
+            shared.then_some(bounds),
             cell,
             line_height,
             font_size,
@@ -1051,6 +1162,9 @@ impl gpui::Element for TerminalElement {
         );
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             for q in painted.backgrounds.drain(..) {
+                window.paint_quad(q);
+            }
+            for q in painted.edges.drain(..) {
                 window.paint_quad(q);
             }
             for q in painted.selections.drain(..) {
@@ -1105,6 +1219,7 @@ impl Painted {
             cell,
             line_height,
             backgrounds: Vec::new(),
+            edges: Vec::new(),
             selections: Vec::new(),
             shapes: Vec::new(),
             strokes: Vec::new(),
@@ -1179,6 +1294,7 @@ fn paint_box_char(
 fn build_painted(
     frame: &Frame,
     bounds: Bounds<Pixels>,
+    view_bounds: Option<Bounds<Pixels>>,
     cell: Size<Pixels>,
     line_height: Pixels,
     font_size: Pixels,
@@ -1196,6 +1312,35 @@ fn build_painted(
     };
     // The window background behind the grid.
     out.backgrounds.push(fill(bounds, hsla(frame.bg)));
+    // A grid smaller than the view has a thin line at its right and bottom edge. The free
+    // area stays empty.
+    if let Some(view) = view_bounds {
+        let line = hsla(mix(frame.bg, frame.fg, 0.3));
+        let thin = px(1.);
+        let right = bounds.origin.x + bounds.size.width;
+        let bottom = bounds.origin.y + bounds.size.height;
+        let top = bounds.origin.y.max(view.origin.y);
+        let view_right = view.origin.x + view.size.width;
+        let view_bottom = view.origin.y + view.size.height;
+        if right < view_right {
+            out.edges.push(fill(
+                Bounds::new(
+                    point(right, top),
+                    size(thin, (bottom.min(view_bottom)) - top),
+                ),
+                line,
+            ));
+        }
+        if bottom < view_bottom {
+            out.edges.push(fill(
+                Bounds::new(
+                    point(bounds.origin.x, bottom),
+                    size(right.min(view_right) - bounds.origin.x, thin),
+                ),
+                line,
+            ));
+        }
+    }
 
     for row in 0..usize::from(frame.rows) {
         let cells = frame.row(row as u16);

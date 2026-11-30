@@ -140,6 +140,10 @@ pub struct TerminalReplay {
     /// The byte offset of the first byte of `data`.
     pub offset: u64,
     pub data: Vec<u8>,
+    /// The PTY size at `offset`. `None` when the runner or executor does not send sizes.
+    pub start_size: Option<perry_protocol::terminal::TerminalSize>,
+    /// The resizes inside the replay. The new size applies before the byte at the offset.
+    pub resizes: Vec<perry_protocol::terminal::TerminalResizeAt>,
 }
 
 /// A live message from a runner. It is not an answer to a request.
@@ -176,6 +180,15 @@ pub enum RunnerEvent {
         terminal_id: TerminalId,
         offset: u64,
         data: Vec<u8>,
+    },
+    /// The PTY size of a terminal changed. It is in order with `TerminalOutput`. The new size
+    /// applies before the byte at `offset`.
+    TerminalResized {
+        workspace_id: WorkspaceId,
+        terminal_id: TerminalId,
+        offset: u64,
+        cols: u16,
+        rows: u16,
     },
     /// A terminal ended. It is the last event of the terminal.
     TerminalExited {

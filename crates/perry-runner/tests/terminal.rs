@@ -62,6 +62,7 @@ impl Stream {
                     assert_eq!(offset, self.start + self.bytes.len() as u64, "offset jump");
                     self.bytes.extend_from_slice(&data);
                 }
+                Ok(Ok(TerminalEvent::Resize { .. })) => {}
                 Ok(Ok(TerminalEvent::Exited { code, reason })) => {
                     self.exit = Some((code, reason));
                     return;
@@ -405,4 +406,113 @@ async fn a_non_ascii_character_reaches_the_shell_whole() {
     terminals.input(id, "日本".as_bytes()).unwrap();
     terminals.input(id, "😀\n".as_bytes()).unwrap();
     s.until(|t| t.contains("\r\nx│y日本😀\r\n")).await;
+}
+
+/// Read events until the output holds `text`. Returns the resizes with their offsets.
+async fn events_until(sub: &mut Subscription, start: u64, text: &str) -> Vec<(u64, u16, u16)> {
+    let mut bytes = Vec::new();
+    let mut resizes = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !String::from_utf8_lossy(&bytes).contains(text) {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, sub.events.recv())
+            .await
+            .expect("timeout")
+            .expect("event")
+        {
+            TerminalEvent::Output { offset, data } => {
+                assert_eq!(offset, start + bytes.len() as u64);
+                bytes.extend_from_slice(&data);
+            }
+            TerminalEvent::Resize { offset, cols, rows } => {
+                assert_eq!(offset, start + bytes.len() as u64, "in order with output");
+                resizes.push((offset, cols, rows));
+            }
+            TerminalEvent::Exited { .. } => panic!("exit"),
+        }
+    }
+    resizes
+}
+
+#[tokio::test]
+async fn the_replay_has_the_start_size_and_the_resizes_at_their_offsets() {
+    let terminals = Terminals::new(config());
+    let id = open(&terminals, 80, 24).unwrap();
+    let (replay, mut sub) = terminals.subscribe(id).unwrap();
+    assert_eq!((replay.start_size.cols, replay.start_size.rows), (80, 24));
+    assert!(replay.resizes.is_empty());
+    terminals.input(id, b"echo one-$((6*7))\n").unwrap();
+    let mut seen = Vec::new();
+    // Wait for the output of the first command, then resize.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !String::from_utf8_lossy(&seen).contains("one-42\r\n") {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if let TerminalEvent::Output { data, .. } = tokio::time::timeout(left, sub.events.recv())
+            .await
+            .expect("timeout")
+            .expect("event")
+        {
+            seen.extend_from_slice(&data);
+        }
+    }
+    terminals.resize(id, 100, 30).unwrap();
+    // The same size again changes nothing.
+    terminals.resize(id, 100, 30).unwrap();
+    terminals.input(id, b"echo two-$((6*7))\n").unwrap();
+    let mut resizes = Vec::new();
+    let mut total = seen.len() as u64;
+    while !String::from_utf8_lossy(&seen).contains("two-42\r\n") {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, sub.events.recv())
+            .await
+            .expect("timeout")
+            .expect("event")
+        {
+            TerminalEvent::Output { data, .. } => {
+                total += data.len() as u64;
+                seen.extend_from_slice(&data);
+            }
+            TerminalEvent::Resize { offset, cols, rows } => resizes.push((offset, cols, rows)),
+            TerminalEvent::Exited { .. } => panic!("exit"),
+        }
+    }
+    assert_eq!(resizes.len(), 1, "one event for one change");
+    assert_eq!((resizes[0].1, resizes[0].2), (100, 30));
+    assert!(resizes[0].0 <= total);
+    let (late, _sub) = terminals.subscribe(id).unwrap();
+    assert_eq!((late.start_size.cols, late.start_size.rows), (80, 24));
+    assert_eq!(
+        late.resizes
+            .iter()
+            .map(|r| (r.offset, r.cols, r.rows))
+            .collect::<Vec<_>>(),
+        resizes
+    );
+    terminals.close(id, TerminalExitReason::Closed);
+}
+
+#[tokio::test]
+async fn the_ring_trim_keeps_the_size_at_the_replay_start() {
+    let mut c = config();
+    c.replay_bytes = 1024;
+    let terminals = Terminals::new(c);
+    let id = open(&terminals, 80, 24).unwrap();
+    let (replay, mut sub) = terminals.subscribe(id).unwrap();
+    terminals.resize(id, 100, 30).unwrap();
+    terminals
+        .input(
+            id,
+            b"i=0; while [ $i -lt 400 ]; do echo line-$i; i=$((i+1)); done; echo done-$((6*7))\n",
+        )
+        .unwrap();
+    let resizes = events_until(&mut sub, replay.offset, "done-42\r\n").await;
+    assert_eq!(resizes.len(), 1);
+    let (late, _sub) = terminals.subscribe(id).unwrap();
+    assert!(
+        late.offset > resizes[0].0,
+        "the ring dropped the resize point"
+    );
+    assert_eq!((late.start_size.cols, late.start_size.rows), (100, 30));
+    assert!(late.resizes.is_empty());
+    terminals.close(id, TerminalExitReason::Closed);
 }

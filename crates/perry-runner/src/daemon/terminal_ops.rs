@@ -85,6 +85,8 @@ pub(super) fn replay_msg(
         terminal_id,
         offset: replay.offset,
         data: encode(&replay.data),
+        start_size: Some(replay.start_size),
+        resizes: replay.resizes.clone(),
     }
 }
 
@@ -108,6 +110,12 @@ async fn forward(
                 terminal_id,
                 offset,
                 data: encode(&data),
+            },
+            Ok(TerminalEvent::Resize { offset, cols, rows }) => RunnerToServer::TerminalResized {
+                terminal_id,
+                offset,
+                cols,
+                rows,
             },
             Ok(TerminalEvent::Exited { code, reason }) => {
                 let _ = out
