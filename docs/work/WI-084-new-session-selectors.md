@@ -1,10 +1,10 @@
 # WI-084: New session view selectors as dialogs
 
-- Status: todo
+- Status: in-progress
 - Wave: 22
 - Depends on: —
 - Path: `ui/perry-ui/src/views/draft.rs`, the project and branch pickers
-- Branch: —
+- Branch: `ssttevee/new-session-selector-dialogs`
 
 ## Goal
 
