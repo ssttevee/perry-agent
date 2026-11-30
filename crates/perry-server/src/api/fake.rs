@@ -804,6 +804,11 @@ impl RunnerClient for FakeRunner {
             } else {
                 vec!["off".to_owned()]
             },
+            input: if provider == "fast" {
+                vec!["text".to_owned()]
+            } else {
+                vec!["text".to_owned(), "image".to_owned()]
+            },
         };
         Ok(vec![
             model("fast", "f1", false),

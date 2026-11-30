@@ -1492,9 +1492,10 @@ fn models_messages() {
         name: "IQ3 S".to_owned(),
         reasoning: true,
         thinking_levels: vec!["off".to_owned(), "high".to_owned()],
+        input: vec!["text".to_owned(), "image".to_owned()],
     };
     let model_json = json!({"provider": "strata", "id": "iq3_s", "name": "IQ3 S",
-        "reasoning": true, "thinking_levels": ["off", "high"]});
+        "reasoning": true, "thinking_levels": ["off", "high"], "input": ["text", "image"]});
     check(
         RunnerToServer::ModelsResult {
             id: RequestId(4),

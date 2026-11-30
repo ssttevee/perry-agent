@@ -64,6 +64,10 @@ struct State_ {
     prompts: Vec<(String, String)>,
     /// The full bodies of the prompt calls, with the session ID as `session` (WI-062).
     prompt_bodies: Vec<Value>,
+    /// The files that `POST /workspaces/{ws}/attachments` stored (the answer objects).
+    attachments: Vec<Value>,
+    /// The files of the prompts: the session, the text and the files (WI-071).
+    prompt_files: Vec<(String, String, Vec<Value>)>,
     /// IDs of projects without a first commit. A worktree session there gets `409`.
     unborn: HashSet<String>,
     /// The bodies of the create calls that made or found a session, in order.
@@ -221,6 +225,10 @@ impl FixtureServer {
             .route("/api/v1/projects/{p}/sessions", post(create_session))
             .route("/api/v1/projects/{p}/initial-commit", post(initial_commit))
             .route("/api/v1/projects/{p}/branches", get(branches))
+            .route(
+                "/api/v1/workspaces/{ws}/attachments",
+                post(upload_attachment),
+            )
             .route("/api/v1/sessions/{s}/delegates", get(delegates::delegates))
             .route("/api/v1/sessions/{s}/children", get(children::children))
             .route(
@@ -942,9 +950,43 @@ async fn prompt(
     axum::Json(req): axum::Json<Value>,
 ) -> Response {
     auth!(h);
-    let text = req["text"].as_str().unwrap_or("").to_owned();
+    let mut text = req["text"].as_str().unwrap_or("").to_owned();
     if let Some(refused) = merge::before_prompt(&sh, &s, &req) {
         return refused;
+    }
+    // The files of the prompt: the text gets the block of the server.
+    let files: Vec<Value> = {
+        let st = sh.state.lock().unwrap();
+        req["attachments"]
+            .as_array()
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|id| st.attachments.iter().find(|a| a["id"] == *id).cloned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if !files.is_empty() {
+        let mut out = String::new();
+        if !text.trim().is_empty() {
+            out = format!("{}\n\n", text.trim_end());
+        }
+        out.push_str("Attached files:");
+        for f in &files {
+            out.push_str(&format!(
+                "\n- {} (name: {}, {} bytes, {})",
+                f["path"].as_str().unwrap_or(""),
+                f["name"].as_str().unwrap_or(""),
+                f["size"],
+                f["mime"].as_str().unwrap_or("")
+            ));
+        }
+        text = out;
+        sh.state
+            .lock()
+            .unwrap()
+            .prompt_files
+            .push((s.clone(), text.clone(), files));
     }
     children::name_side_chat(&sh, &s, &text);
     let running = {
@@ -992,8 +1034,18 @@ async fn session_prompts(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> 
         .iter()
         .filter(|(sid, _)| *sid == s)
         .map(|(_, text)| {
-            json!({"user_id": id(900), "display_name": "Fixture user", "kind": "prompt",
-                   "sent_at": "2026-01-01T00:00:00Z", "text": text})
+            let files: Vec<Value> = st
+                .prompt_files
+                .iter()
+                .filter(|(sid, t, _)| *sid == s && t == text)
+                .flat_map(|(_, _, f)| f.clone())
+                .collect();
+            let mut item = json!({"user_id": id(900), "display_name": "Fixture user",
+                   "kind": "prompt", "sent_at": "2026-01-01T00:00:00Z", "text": text});
+            if !files.is_empty() {
+                item["attachments"] = json!(files);
+            }
+            item
         })
         .collect();
     list(items)
@@ -1225,6 +1277,37 @@ async fn create(sh: Arc<Shared>, project: Option<String>, req: Value) -> Respons
         ));
     }
     axum::Json(session).into_response()
+}
+
+/// `POST /workspaces/{ws}/attachments?name=&mime=`: keep the file data of the answer.
+async fn upload_attachment(
+    State(sh): St,
+    h: HeaderMap,
+    Path(ws): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> Response {
+    auth!(h);
+    let Some(name) = q.get("name").filter(|n| !n.is_empty()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            [("content-type", "application/json")],
+            r#"{"code":"invalid_request","message":"name is required"}"#,
+        )
+            .into_response();
+    };
+    let mut st = sh.state.lock().unwrap();
+    let id = format!("00000000-0000-7000-8000-{:012}", st.attachments.len() + 1);
+    let info = json!({
+        "id": id,
+        "name": name,
+        "size": body.len(),
+        "mime": q.get("mime").cloned().unwrap_or_else(|| "application/octet-stream".to_owned()),
+        "path": format!("/ws/.perry/attachments/{id}/{name}"),
+    });
+    let _ = ws;
+    st.attachments.push(info.clone());
+    (StatusCode::CREATED, axum::Json(info)).into_response()
 }
 
 /// The branches of a project: `main`, two feature branches and one remote branch. `q` filters.
