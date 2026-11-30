@@ -1,10 +1,10 @@
 # WI-085: Phone navigation and long press
 
-- Status: todo
+- Status: in-progress
 - Wave: 22
 - Depends on: —
 - Path: narrow layout in `ui/perry-ui/src/views/shell.rs`, `views/router.rs`, `ui/vendor/gpui_web` or `ui/web`, `ui/web/web/index.html`
-- Branch: —
+- Branch: ssttevee/phone-navigation-long-press
 
 ## Goal
 
