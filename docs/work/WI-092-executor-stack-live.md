@@ -46,7 +46,7 @@ Put executors into the stack, write the docs, and check the whole flow live with
   - Windows: `rustup target list --installed` has no `x86_64-pc-windows-msvc` (I did not install it). The `cfg(windows)` code is still not compiled.
 - State left: the stack runs with the new server and runner images (the workspace runner was recreated). The Linux executor runs as the container `perry-executor-linux-1` (volume `executor-linux-data`). The macOS executor runs with `nohup`: PID in `~/Library/Application Support/perry-executor-test/pid` (PID 16669 at the end), log `<scratch dir>`, root `~/Library/Application Support/perry-executor-test`. The test session is `<executor id>` ("WI-092 executors live check").
 - Not done: Windows (target missing, user installs by hand). No launchd plist test (the doc has an untested plist). The `executor.sh token` path with a real admin cookie was only tried with a bad cookie (403); I made the live tokens in the Chrome page. The local server restart because of `PERRY_EXECUTOR_BIND_ADDR`: a later `compose up` without this variable publishes the listener on loopback only (the Linux executor is not affected, it uses the stack network).
-- Checks: `scripts/check-all.sh` passed (before the review fixes and after the merge of `main`, see the last commit).
+- Checks: `main` merged (already up to date). `scripts/check-all.sh` passed after the review fixes.
 
 ## Follow-ups
 

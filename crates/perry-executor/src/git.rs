@@ -165,7 +165,9 @@ impl Git {
             return Ok(());
         }
         let exclude = self.dir.join(".git").join("info").join("exclude");
-        let mut text = tokio::fs::read_to_string(&exclude).await.unwrap_or_default();
+        let mut text = tokio::fs::read_to_string(&exclude)
+            .await
+            .unwrap_or_default();
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
