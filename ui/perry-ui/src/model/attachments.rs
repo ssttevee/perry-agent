@@ -207,7 +207,11 @@ impl Attachments {
     pub fn intake(&mut self, files: Vec<(String, Vec<u8>)>, mode: ImageMode) -> Intake {
         let mut out = Intake::default();
         for (name, bytes) in files {
-            let name = if name.is_empty() { "file".to_owned() } else { name };
+            let name = if name.is_empty() {
+                "file".to_owned()
+            } else {
+                name
+            };
             let as_image = sniff_mime(&bytes).is_some() && mode == ImageMode::Image;
             if as_image {
                 if let Err(e) = self.add(&name, bytes) {

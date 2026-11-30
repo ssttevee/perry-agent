@@ -1,15 +1,23 @@
-//! Images in the prompt box and in the transcript (WI-062, design-v4 section 7.3).
+//! Files in the prompt box and images in the transcript (WI-062, WI-075, design-v5 section 8).
 //!
-//! - Sources: paste (`PastedImages` of the input; on the web a drop gives the same event, see
-//!   `ui/vendor/gpui_web/PERRY.md`), a drop of files (desktop) and the attach button.
-//! - All sources go through `Attachments::add`, which checks the type, the count and the size.
-//! - The chips show a small preview with an "x". The send is in `mod.rs` (`send_prompt`).
+//! - Sources: paste (`PastedImages` and `PastedFiles` of the input; on the web a drop gives the
+//!   same events, see `ui/vendor/gpui_web/PERRY.md`), a drop of files (desktop) and the attach
+//!   button. Any file type is allowed.
+//! - All sources go through `Attachments::intake` (`model::attachments`). An image goes to the
+//!   model as an image. Any other file, and an image for a model with no image input (or when
+//!   pi blocks images), goes as an uploaded file with a note on its chip.
+//! - The chips show a small preview with an "x" for an image, and an icon with the name and the
+//!   size for a file. The send is in `mod.rs` (`send_prompt`).
 //! - The transcript shows the images of a user message as small previews. A click opens a
 //!   larger view over the pane.
 
 use super::SessionPane;
 use crate::host;
-use crate::model::attachments::{self, Attachments, MAX_IMAGES};
+use crate::model::attachments::{
+    self, Attachments, BLOCKED_NOTE, FileState, ImageMode, Intake, MAX_FILE_BYTES, NO_IMAGE_NOTE,
+    UploadJob,
+};
+use crate::model::models::{self, Effective};
 use crate::theme::theme;
 use crate::widgets::{icon, tip};
 use gpui::{
@@ -17,7 +25,10 @@ use gpui::{
     ObjectFit, ParentElement as _, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
     div, img, prelude::*, px,
 };
+use perry_client_core::ClientStore;
+use perry_client_core::ServerId;
 use perry_client_core::session::UserImage;
+use perry_protocol::WorkspaceId;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -29,11 +40,9 @@ const ROW_PREVIEW: f32 = 96.;
 /// The most decoded transcript images that a pane keeps.
 const DECODED_LIMIT: usize = 32;
 
-pub(super) const BLOCKED: &str = "Images are blocked in the pi settings (images.blockImages).";
-
-/// The state of the images of one pane.
+/// The state of the attachments of one pane or draft.
 #[derive(Default)]
-pub(super) struct AttachUi {
+pub(crate) struct AttachUi {
     pub items: Attachments,
     /// The decoded preview of each attachment, by id.
     previews: HashMap<u64, Arc<gpui::Image>>,
@@ -60,23 +69,29 @@ fn extension(format: ImageFormat) -> &'static str {
     }
 }
 
-/// Read image files. A file that is too large is not read. Returns the files and the first
-/// error.
+/// Read files. A file that is too large is not read. Returns the files and the first error.
 #[cfg(not(target_family = "wasm"))]
-fn read_paths(paths: Vec<std::path::PathBuf>) -> (Vec<host::PickedFile>, Option<String>) {
+pub(crate) fn read_paths(
+    paths: Vec<std::path::PathBuf>,
+) -> (Vec<host::PickedFile>, Option<String>) {
     let mut files = Vec::new();
     let mut error = None;
     for path in paths {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "image".to_owned());
-        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        if size > attachments::MAX_IMAGE_BYTES as u64 {
+            .unwrap_or_else(|| "file".to_owned());
+        let meta = std::fs::metadata(&path);
+        if meta.as_ref().is_ok_and(|m| m.is_dir()) {
+            error.get_or_insert(format!("{name} is a folder. Attach files, not folders."));
+            continue;
+        }
+        let size = meta.map(|m| m.len()).unwrap_or(0);
+        if size > MAX_FILE_BYTES as u64 {
             error.get_or_insert(format!(
-                "{name} is {}. An image can have {} at most.",
+                "{name} is {}. A file can have {} at most.",
                 attachments::size_label(size as usize),
-                attachments::size_label(attachments::MAX_IMAGE_BYTES)
+                attachments::size_label(MAX_FILE_BYTES)
             ));
             continue;
         }
@@ -88,6 +103,76 @@ fn read_paths(paths: Vec<std::path::PathBuf>) -> (Vec<host::PickedFile>, Option<
         }
     }
     (files, error)
+}
+
+impl AttachUi {
+    /// Make the previews of the new images and drop the ones of removed images.
+    pub(crate) fn sync_previews(&mut self) {
+        let ids = self.items.ids();
+        self.previews.retain(|id, _| ids.contains(id));
+        for a in self.items.items() {
+            self.previews.entry(a.id).or_insert_with(|| {
+                Arc::new(gpui::Image::from_bytes(
+                    format_of(a.mime_type),
+                    a.bytes.to_vec(),
+                ))
+            });
+        }
+    }
+
+    /// Add files and keep the previews right. Returns the uploads that the owner must start.
+    pub(crate) fn add(&mut self, files: Vec<host::PickedFile>, mode: ImageMode) -> Intake {
+        let intake = self.items.intake(files, mode);
+        self.sync_previews();
+        intake
+    }
+}
+
+/// How an image goes to the model of a session: as an image, or as a file with a note.
+pub(crate) fn image_mode(blocked: bool, accepts_images: bool, draft: bool) -> ImageMode {
+    if draft {
+        ImageMode::File(DRAFT_IMAGE_NOTE)
+    } else if blocked {
+        ImageMode::File(BLOCKED_NOTE)
+    } else if !accepts_images {
+        ImageMode::File(NO_IMAGE_NOTE)
+    } else {
+        ImageMode::Image
+    }
+}
+
+/// The note on the chip of an image in the draft (the create request has no image field).
+pub(crate) const DRAFT_IMAGE_NOTE: &str =
+    "A new session sends the first images as files. The file goes as a file.";
+
+/// Start the uploads. Each job runs on its own. The result goes to the `AttachUi` that `get`
+/// finds in the owner, and the owner repaints.
+pub(crate) fn start_uploads<T: 'static>(
+    jobs: Vec<UploadJob>,
+    store: ClientStore,
+    target: Option<(ServerId, WorkspaceId)>,
+    get: fn(&mut T) -> &mut AttachUi,
+    cx: &mut Context<T>,
+) {
+    for job in jobs {
+        let store = store.clone();
+        let id = job.id;
+        cx.spawn(async move |this, cx| {
+            let result = match target {
+                Some((server, ws)) => store
+                    .upload_attachment(server, ws, &job.name, job.mime, job.bytes)
+                    .await
+                    .map(|a| a.id)
+                    .map_err(|e| e.to_string()),
+                None => Err("There is no workspace for the file.".to_owned()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                get(this).items.finish_upload(id, result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 impl SessionPane {
@@ -109,6 +194,35 @@ impl SessionPane {
             .snapshot
             .any_session(self.key)
             .map(|s| s.workspace_id)
+    }
+
+    /// `true` when the model of the session can read images. An unknown model (the list is not
+    /// loaded) counts as yes: the server and pi decide then.
+    pub(super) fn model_accepts_images(&self, cx: &App) -> bool {
+        let Some(ws) = self.workspace_id(cx) else {
+            return true;
+        };
+        let Some(list) = self.model.read(cx).store.cached_models(self.key.server, ws) else {
+            return true;
+        };
+        let current = self
+            .model
+            .read(cx)
+            .snapshot
+            .any_session(self.key)
+            .and_then(|s| s.model.clone());
+        match models::effective(&list.items, list.default.as_ref(), None, current.as_deref()) {
+            Effective::Model(m) => m.accepts_images(),
+            _ => true,
+        }
+    }
+
+    fn current_image_mode(&self, cx: &App) -> ImageMode {
+        image_mode(
+            self.images_blocked(cx),
+            self.model_accepts_images(cx),
+            false,
+        )
     }
 
     /// Read `images.blockImages` from the server. A failure (for example a viewer has no right
@@ -135,40 +249,48 @@ impl SessionPane {
         .detach();
     }
 
-    /// Add image files from any source. The error of the first bad file shows in the pane.
-    pub(super) fn add_images(&mut self, files: Vec<host::PickedFile>, cx: &mut Context<Self>) {
+    fn upload_target(&self, cx: &App) -> Option<(ServerId, WorkspaceId)> {
+        self.workspace_id(cx).map(|ws| (self.key.server, ws))
+    }
+
+    fn begin_uploads(&mut self, jobs: Vec<UploadJob>, cx: &mut Context<Self>) {
+        if jobs.is_empty() {
+            return;
+        }
+        let store = self.model.read(cx).store.clone();
+        let target = self.upload_target(cx);
+        start_uploads(jobs, store, target, |this: &mut Self| &mut this.attach, cx);
+    }
+
+    /// Add files from any source. The error of the first bad file shows in the pane.
+    pub(super) fn add_files(&mut self, files: Vec<host::PickedFile>, cx: &mut Context<Self>) {
         if files.is_empty() {
             return;
         }
-        if self.images_blocked(cx) {
-            self.error = Some(BLOCKED.to_owned());
-            cx.notify();
-            return;
-        }
-        if let Some(e) = self.attach.items.add_all(files) {
-            self.error = Some(e);
-        } else {
-            self.error = None;
-        }
-        self.sync_previews();
+        let mode = self.current_image_mode(cx);
+        let intake = self.attach.add(files, mode);
+        self.error = intake.error;
+        self.begin_uploads(intake.jobs, cx);
         cx.notify();
     }
 
-    /// Make the previews of the new attachments and drop the ones of removed attachments.
-    pub(super) fn sync_previews(&mut self) {
-        let ids = self.attach.items.ids();
-        self.attach.previews.retain(|id, _| ids.contains(id));
-        for a in self.attach.items.items() {
-            self.attach.previews.entry(a.id).or_insert_with(|| {
-                Arc::new(gpui::Image::from_bytes(
-                    format_of(a.mime_type),
-                    a.bytes.to_vec(),
-                ))
-            });
+    /// The model cannot see images (or pi blocks them), but the box holds images: send them as
+    /// files. Call it when the model or the setting changes, and before a send.
+    pub(super) fn reclassify_images(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.attach.items.len() == 0 {
+            return false;
         }
+        let ImageMode::File(note) = self.current_image_mode(cx) else {
+            return false;
+        };
+        let intake = self.attach.items.images_to_files(note);
+        self.attach.sync_previews();
+        self.begin_uploads(intake.jobs, cx);
+        cx.notify();
+        true
     }
 
-    /// Images from the clipboard (or a drop on the web).
+    /// Images from the clipboard. A clipboard image has no name, so it gets "pasted-N".
     pub(super) fn on_pasted_images(&mut self, images: &[Arc<gpui::Image>], cx: &mut Context<Self>) {
         let files = images
             .iter()
@@ -184,22 +306,49 @@ impl SessionPane {
                 )
             })
             .collect();
-        self.add_images(files, cx);
+        self.add_files(files, cx);
+    }
+
+    /// Files from a paste or a drop. The desktop has real paths. The web has the names and the
+    /// host has the bytes (`Host::take_dropped_files`): the file keeps its real name.
+    pub(super) fn on_pasted_files(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.add_paths(paths, cx);
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = paths;
+            let mut files = Vec::new();
+            let mut error = None;
+            for (name, bytes) in host::host(cx).take_dropped_files() {
+                match bytes {
+                    Ok(bytes) => files.push((name, bytes)),
+                    Err(e) => {
+                        error.get_or_insert(e);
+                    }
+                }
+            }
+            self.add_files(files, cx);
+            if let Some(e) = error {
+                self.error = Some(e);
+                cx.notify();
+            }
+        }
     }
 
     /// The attach button: the host chooser (web) or the GPUI path prompt (desktop).
     pub(super) fn attach_clicked(&mut self, cx: &mut Context<Self>) {
-        if self.images_blocked(cx) {
-            self.error = Some(BLOCKED.to_owned());
-            cx.notify();
-            return;
-        }
         self.load_block_images(cx);
-        if let Some(pick) = host::host(cx).pick_images() {
+        if let Some(pick) = host::host(cx).pick_files() {
             cx.spawn(async move |this, cx| {
                 let result = pick.await;
                 let _ = this.update(cx, |this, cx| match result {
-                    Ok(files) => this.add_images(files, cx),
+                    Ok(files) => this.add_files(files, cx),
                     Err(e) => {
                         this.error = Some(e);
                         cx.notify();
@@ -215,7 +364,7 @@ impl SessionPane {
                 files: true,
                 directories: false,
                 multiple: true,
-                prompt: Some("Attach images".into()),
+                prompt: Some("Attach files".into()),
             });
             cx.spawn(async move |this, cx| {
                 let paths = match rx.await {
@@ -243,15 +392,10 @@ impl SessionPane {
     /// Add the files at these paths (a drop on the desktop, or the path prompt).
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn add_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
-        if self.images_blocked(cx) {
-            self.error = Some(BLOCKED.to_owned());
-            cx.notify();
-            return;
-        }
         cx.spawn(async move |this, cx| {
             let (files, error) = cx.background_spawn(async move { read_paths(paths) }).await;
             let _ = this.update(cx, |this, cx| {
-                this.add_images(files, cx);
+                this.add_files(files, cx);
                 if let Some(e) = error {
                     this.error = Some(e);
                     cx.notify();
@@ -263,7 +407,7 @@ impl SessionPane {
 
     pub(super) fn remove_attachment(&mut self, id: u64, cx: &mut Context<Self>) {
         self.attach.items.remove(id);
-        self.sync_previews();
+        self.attach.sync_previews();
         cx.notify();
     }
 
@@ -273,122 +417,19 @@ impl SessionPane {
         cx.notify();
     }
 
-    /// The chips above the prompt card.
+    /// The chips above the prompt card: the images and the files.
     pub(super) fn attachment_slot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.attach.items.is_empty() {
-            return None;
-        }
-        let t = theme(cx).clone();
-        let chips = self.attach.items.items().iter().filter_map(|a| {
-            let preview = self.attach.previews.get(&a.id)?.clone();
-            let id = a.id;
-            let zoom_image = preview.clone();
-            Some(
-                div()
-                    .id(("attachment", id))
-                    .debug_selector(move || format!("attachment-{id}"))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .p_1()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.card)
-                    .child(
-                        div()
-                            .id(("attachment-preview", id))
-                            .debug_selector(move || format!("attachment-preview-{id}"))
-                            .flex_none()
-                            .size(px(CHIP_PREVIEW))
-                            .rounded_md()
-                            .overflow_hidden()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_zoom(zoom_image.clone(), cx)
-                            }))
-                            .child(img(preview).size_full().object_fit(ObjectFit::Cover)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .max_w(px(140.))
-                            .text_size(px(11.))
-                            .child(
-                                div()
-                                    .text_color(t.text)
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(a.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_color(t.muted)
-                                    .child(attachments::size_label(a.bytes.len())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(("attachment-remove", id))
-                            .debug_selector(move || format!("attachment-remove-{id}"))
-                            .flex_none()
-                            .p_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|d| d.bg(t.hover))
-                            .child(icon("x", t.muted).size(px(12.)))
-                            .tooltip(tip("Remove the image"))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.remove_attachment(id, cx)),
-                            ),
-                    )
-                    .into_any_element(),
-            )
-        });
-        Some(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap_2()
-                .pb_2()
-                .children(chips)
-                .into_any_element(),
+        attachment_chips(
+            &self.attach,
+            cx,
+            |this: &mut Self, id, cx| this.remove_attachment(id, cx),
+            |this: &mut Self, image, cx| this.open_zoom(image, cx),
         )
     }
 
     /// The attach button for the footer of the prompt card.
     pub(super) fn attach_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx).clone();
-        let blocked = self.images_blocked(cx);
-        let full = self.attach.items.len() >= MAX_IMAGES;
-        let off = blocked || full;
-        let tip_text = if blocked {
-            BLOCKED.to_owned()
-        } else if full {
-            format!("A prompt can have {MAX_IMAGES} images at most.")
-        } else {
-            "Attach images".to_owned()
-        };
-        div()
-            .id("attach")
-            .debug_selector(|| "attach".to_owned())
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(28.))
-            .rounded_lg()
-            .when(!off, |d| {
-                d.cursor_pointer()
-                    .hover(|d| d.bg(t.hover))
-                    .on_click(cx.listener(|this, _, _, cx| this.attach_clicked(cx)))
-            })
-            .child(icon("paperclip", if off { t.border } else { t.muted }).size(px(16.)))
-            .tooltip(tip(tip_text))
-            .into_any_element()
+        attach_button(cx, |this: &mut Self, cx| this.attach_clicked(cx))
     }
 
     /// The images of a user message in the transcript.
@@ -506,6 +547,184 @@ impl SessionPane {
     }
 }
 
+/// The attach button of a prompt card. `on_click` starts the chooser.
+pub(crate) fn attach_button<T: 'static>(
+    cx: &mut Context<T>,
+    on_click: fn(&mut T, &mut Context<T>),
+) -> AnyElement {
+    let t = theme(cx).clone();
+    div()
+        .id("attach")
+        .debug_selector(|| "attach".to_owned())
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(28.))
+        .rounded_lg()
+        .cursor_pointer()
+        .hover(|d| d.bg(t.hover))
+        .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+        .child(icon("paperclip", t.muted).size(px(16.)))
+        .tooltip(tip("Attach files"))
+        .into_any_element()
+}
+
+/// The chips of the images and the files of `attach`. `remove` removes an item by its number.
+/// `zoom` opens the large view of an image.
+pub(crate) fn attachment_chips<T: 'static>(
+    attach: &AttachUi,
+    cx: &mut Context<T>,
+    remove: fn(&mut T, u64, &mut Context<T>),
+    zoom: fn(&mut T, Arc<gpui::Image>, &mut Context<T>),
+) -> Option<AnyElement> {
+    if attach.items.is_empty() {
+        return None;
+    }
+    let t = theme(cx).clone();
+    let remove_button = |id: u64, label: &'static str, cx: &mut Context<T>| {
+        div()
+            .id(("attachment-remove", id))
+            .debug_selector(move || format!("attachment-remove-{id}"))
+            .flex_none()
+            .p_1()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|d| d.bg(t.hover))
+            .child(icon("x", t.muted).size(px(12.)))
+            .tooltip(tip(label))
+            .on_click(cx.listener(move |this, _, _, cx| remove(this, id, cx)))
+    };
+    let image_chips = attach.items.items().iter().filter_map(|a| {
+        let preview = attach.previews.get(&a.id)?.clone();
+        let id = a.id;
+        let zoom_image = preview.clone();
+        Some(
+            div()
+                .id(("attachment", id))
+                .debug_selector(move || format!("attachment-{id}"))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .p_1()
+                .rounded_lg()
+                .border_1()
+                .border_color(t.border)
+                .bg(t.card)
+                .child(
+                    div()
+                        .id(("attachment-preview", id))
+                        .debug_selector(move || format!("attachment-preview-{id}"))
+                        .flex_none()
+                        .size(px(CHIP_PREVIEW))
+                        .rounded_md()
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| zoom(this, zoom_image.clone(), cx)),
+                        )
+                        .child(img(preview).size_full().object_fit(ObjectFit::Cover)),
+                )
+                .child(name_and_size(&a.name, a.bytes.len(), &t))
+                .child(remove_button(id, "Remove the image", cx))
+                .into_any_element(),
+        )
+    });
+    let image_chips: Vec<AnyElement> = image_chips.collect();
+    let file_chips = attach.items.files().iter().map(|f| {
+        let id = f.id;
+        let state = match &f.state {
+            FileState::Uploading => Some((t.muted, "Uploading…".to_owned())),
+            FileState::Failed(e) => Some((t.error, format!("Not uploaded: {e}"))),
+            FileState::Ready(_) => None,
+        };
+        let note = f.note;
+        div()
+            .id(("attachment", id))
+            .debug_selector(move || format!("attachment-{id}"))
+            .flex()
+            .flex_col()
+            .max_w(px(260.))
+            .p_1()
+            .rounded_lg()
+            .border_1()
+            .border_color(if matches!(f.state, FileState::Failed(_)) {
+                t.error
+            } else {
+                t.border
+            })
+            .bg(t.card)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(CHIP_PREVIEW))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon("file", t.muted).size(px(20.))),
+                    )
+                    .child(name_and_size(&f.name, f.size, &t))
+                    .child(remove_button(id, "Remove the file", cx)),
+            )
+            .children(state.map(|(color, text)| {
+                div()
+                    .debug_selector(move || format!("attachment-state-{id}"))
+                    .px_1()
+                    .text_size(px(11.))
+                    .text_color(color)
+                    .child(text)
+            }))
+            .children(note.map(|n| {
+                div()
+                    .debug_selector(move || format!("attachment-note-{id}"))
+                    .px_1()
+                    .text_size(px(11.))
+                    .text_color(t.muted)
+                    .child(n)
+            }))
+            .into_any_element()
+    });
+    Some(
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_2()
+            .pb_2()
+            .children(image_chips)
+            .children(file_chips)
+            .into_any_element(),
+    )
+}
+
+/// The name (one line, cut) and the size of an attachment.
+fn name_and_size(name: &str, size: usize, t: &crate::theme::Theme) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .max_w(px(140.))
+        .text_size(px(11.))
+        .child(
+            div()
+                .text_color(t.text)
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(name.to_owned()),
+        )
+        .child(
+            div()
+                .text_color(t.muted)
+                .child(attachments::size_label(size)),
+        )
+}
+
 #[cfg(test)]
 impl SessionPane {
     pub(crate) fn test_attachment_names(&self) -> Vec<String> {
@@ -515,6 +734,31 @@ impl SessionPane {
             .iter()
             .map(|a| a.name.clone())
             .collect()
+    }
+
+    /// The files of the box: the name, and `ready`, `uploading` or the error.
+    pub(crate) fn test_file_chips(&self) -> Vec<(String, String)> {
+        self.attach
+            .items
+            .files()
+            .iter()
+            .map(|f| {
+                let state = match &f.state {
+                    FileState::Uploading => "uploading".to_owned(),
+                    FileState::Ready(_) => "ready".to_owned(),
+                    FileState::Failed(e) => e.clone(),
+                };
+                (f.name.clone(), state)
+            })
+            .collect()
+    }
+
+    pub(crate) fn test_pasted_files(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_pasted_files(paths, cx);
     }
 
     pub(crate) fn test_paste(
@@ -528,7 +772,11 @@ impl SessionPane {
     }
 
     pub(crate) fn test_add_images(&mut self, files: Vec<host::PickedFile>, cx: &mut Context<Self>) {
-        self.add_images(files, cx);
+        self.add_files(files, cx);
+    }
+
+    pub(crate) fn test_model_accepts_images(&self, cx: &App) -> bool {
+        self.model_accepts_images(cx)
     }
 
     pub(crate) fn test_images_blocked(&self, cx: &App) -> bool {

@@ -4,7 +4,7 @@ use crate::LOGIN_PATH;
 use futures::FutureExt as _;
 use futures::future::LocalBoxFuture;
 use perry_client_core::{ClientStore, ServerId};
-use perry_ui::model::attachments::{MAX_IMAGE_BYTES, MAX_IMAGES, size_label};
+use perry_ui::model::attachments::{MAX_FILE_BYTES, MAX_FILES, size_label};
 use perry_ui::model::local_settings::LocalSettingsBackend;
 use std::rc::Rc;
 
@@ -133,7 +133,7 @@ impl perry_ui::Host for WebHost {
         Ok(format!("The browser downloads {file_name}."))
     }
 
-    fn pick_images(
+    fn pick_files(
         &self,
     ) -> Option<LocalBoxFuture<'static, Result<Vec<perry_ui::host::PickedFile>, String>>> {
         use wasm_bindgen::JsCast as _;
@@ -145,7 +145,6 @@ impl perry_ui::Host for WebHost {
             .dyn_into::<web_sys::HtmlInputElement>()
             .ok()?;
         input.set_type("file");
-        input.set_accept("image/png,image/jpeg,image/gif,image/webp");
         input.set_multiple(true);
         let (tx, rx) = futures::channel::oneshot::channel::<Vec<web_sys::File>>();
         let tx = Rc::new(std::cell::RefCell::new(Some(tx)));
@@ -182,15 +181,15 @@ impl perry_ui::Host for WebHost {
                     .await
                     .map_err(|_| "The file chooser closed.".to_owned())?;
                 // Check the count and the sizes before reading any file into memory.
-                if files.len() > MAX_IMAGES {
-                    return Err(format!("A prompt can have {MAX_IMAGES} images at most."));
+                if files.len() > MAX_FILES {
+                    return Err(format!("A prompt can have {MAX_FILES} files at most."));
                 }
-                if let Some(big) = files.iter().find(|f| f.size() > MAX_IMAGE_BYTES as f64) {
+                if let Some(big) = files.iter().find(|f| f.size() > MAX_FILE_BYTES as f64) {
                     return Err(format!(
-                        "{} is {}. An image can have {} at most.",
+                        "{} is {}. A file can have {} at most.",
                         big.name(),
                         size_label(big.size() as usize),
-                        size_label(MAX_IMAGE_BYTES)
+                        size_label(MAX_FILE_BYTES)
                     ));
                 }
                 let mut out = Vec::new();
@@ -204,6 +203,10 @@ impl perry_ui::Host for WebHost {
             }
             .boxed_local(),
         )
+    }
+
+    fn take_dropped_files(&self) -> Vec<(String, Result<Vec<u8>, String>)> {
+        gpui_web::take_dropped_files()
     }
 
     fn local_settings(&self) -> Rc<dyn LocalSettingsBackend> {

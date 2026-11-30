@@ -15,6 +15,6 @@ pub use button::{Kind, button};
 pub use chevron::chevron;
 pub use context_menu::{ContextMenu, MenuEntry, MenuItem};
 pub use icon::icon;
-pub use input::{Changed, Nav, NavKey, PastedImages, Submitted, TextInput};
+pub use input::{Changed, Nav, NavKey, PastedFiles, PastedImages, Submitted, TextInput};
 pub use text::{SelectableText, SelectionModel};
 pub use tooltip::tip;
