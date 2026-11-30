@@ -1404,7 +1404,15 @@ impl Render for PerryApp {
                     }),
                 )
             }))
-            .children(self.modal.as_ref().map(|m| m.view.clone()));
+            .children(self.modal.as_ref().map(|m| m.view.clone()))
+            // The selector dialogs of the new session view are centered over the whole window,
+            // like the rename dialog. The draft makes the element, so its keys and picks stay
+            // in the draft.
+            .children(
+                self.draft_pane
+                    .as_ref()
+                    .and_then(|(pane, _)| pane.update(cx, |d, cx| d.render_dialog(cx))),
+            );
         // The wrapper keeps the full window size. `content` follows the visible part of it, so
         // that a software keyboard does not cover the prompt box.
         div().relative().size_full().child(content)

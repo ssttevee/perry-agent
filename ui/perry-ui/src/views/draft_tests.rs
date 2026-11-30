@@ -117,7 +117,12 @@ impl Rig {
     ) -> (Entity<DraftPane>, &'a mut VisualTestContext) {
         let choices = crate::model::forms::project_choices(&Snapshot::read(&self.store));
         let project = (choices[index].server, choices[index].project.id);
-        cx.add_window_view(move |window, cx| DraftPane::new(model, Some(project), window, cx))
+        let (host, cx) = cx.add_window_view(move |window, cx| {
+            let draft = cx.new(|cx| DraftPane::new(model, Some(project), window, cx));
+            DraftHost { draft }
+        });
+        let draft = host.read_with(cx, |h, _| h.draft.clone());
+        (draft, cx)
     }
 
     pub fn app<'a>(
@@ -129,6 +134,28 @@ impl Rig {
             let model = cx.new(|cx| StoreModel::new(store, cx));
             PerryApp::new(model, window, cx)
         })
+    }
+}
+
+/// The shell draws the selector dialogs of the draft over the whole window. This host does the
+/// same for a draft that has no shell.
+struct DraftHost {
+    draft: Entity<DraftPane>,
+}
+
+impl gpui::Render for DraftHost {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{ParentElement as _, Styled as _};
+        let dialog = self.draft.update(cx, |d, cx| d.render_dialog(cx));
+        gpui::div()
+            .relative()
+            .size_full()
+            .child(self.draft.clone())
+            .children(dialog)
     }
 }
 

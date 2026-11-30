@@ -1731,7 +1731,6 @@ async fn the_narrow_layout_shows_the_age_and_no_settle_button_and_the_menu_settl
     assert!(cx.debug_bounds("settle-active-0").is_some());
     // The narrow layout (390 px) has none, in the mailbox and in the tree.
     cx.simulate_resize(gpui::size(gpui::px(390.), gpui::px(800.)));
-    env.app.update(cx, |app, cx| app.test_toggle_sidebar(cx));
     draw(cx);
     assert!(cx.debug_bounds("row-settled-0").is_some());
     assert!(cx.debug_bounds("row-active-0").is_some());

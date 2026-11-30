@@ -177,3 +177,107 @@ async fn a_draft_with_only_a_file_sends_the_default_text(cx: &mut TestAppContext
     assert_eq!(create["attachments"].as_array().unwrap().len(), 1);
     rig.store.shutdown();
 }
+
+/// The shell with an open draft, at the given window size.
+fn start_shell(
+    cx: &mut TestAppContext,
+    width: f32,
+) -> (Rig, Entity<DraftPane>, &mut VisualTestContext) {
+    let rig = Rig::start(cx, |_| {});
+    let (app, cx) = rig.app(cx);
+    cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(900.)));
+    cx.update(|window, _| window.activate_window());
+    wait_for(cx, "the sessions", |cx| {
+        app.read_with(cx, |app, cx| {
+            !app.test_model().read(cx).snapshot.servers.is_empty()
+        })
+    });
+    app.update_in(cx, |app, window, cx| app.open_draft(None, window, cx));
+    wait_for(cx, "the draft", |cx| has(cx, "draft-project-picker"));
+    let draft = app.read_with(cx, |app, _| app.draft_pane().cloned().expect("the draft"));
+    (rig, draft, cx)
+}
+
+#[gpui::test]
+async fn the_dialogs_center_over_the_whole_window_with_the_sidebar_open(cx: &mut TestAppContext) {
+    let (rig, draft, cx) = start_shell(cx, 1400.);
+    let window = cx.update(|window, _| window.viewport_size());
+    // The draft pane is narrower than the window (the sidebar is beside it).
+    let setup = bounds(cx, "draft-setup");
+    assert!((setup.center().x - window.width / 2.).abs() > gpui::px(20.));
+    for (button, dialog) in [
+        ("draft-project-picker", "draft-project-dialog"),
+        ("draft-branch-picker", "draft-branch-dialog"),
+    ] {
+        click(cx, button);
+        wait_for(cx, "the dialog", |cx| has(cx, dialog));
+        let b = bounds(cx, dialog);
+        assert!((b.center().x - window.width / 2.).abs() < gpui::px(2.));
+        assert!((b.center().y - window.height / 2.).abs() < gpui::px(2.));
+        assert!(
+            draft.update_in(cx, |d, window, cx| d.test_dialog_focused(window)
+                && !d.test_search_focused(window, cx))
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!has(cx, dialog));
+    }
+    rig.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_dialogs_work_in_the_narrow_layout(cx: &mut TestAppContext) {
+    let (rig, draft, cx) = start_shell(cx, 390.);
+    let window = cx.update(|window, _| window.viewport_size());
+    click(cx, "draft-project-picker");
+    wait_for(cx, "the dialog", |cx| has(cx, "draft-project-dialog"));
+    let b = bounds(cx, "draft-project-dialog");
+    assert!(
+        b.left() >= gpui::px(0.) && b.right() <= window.width,
+        "{b:?}"
+    );
+    assert!((b.center().x - window.width / 2.).abs() < gpui::px(2.));
+    // Down and Enter pick the first row (the chat row is first, then the projects).
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    assert!(!has(cx, "draft-project-dialog"));
+    assert!(!draft.read_with(cx, |d, _| d.is_chat()));
+    click(cx, "draft-branch-picker");
+    wait_for(cx, "the rows", |cx| has(cx, "branch-row-0"));
+    let b = bounds(cx, "draft-branch-dialog");
+    assert!(
+        b.left() >= gpui::px(0.) && b.right() <= window.width,
+        "{b:?}"
+    );
+    click(cx, "branch-row-0");
+    assert!(!has(cx, "draft-branch-dialog"));
+    assert!(!draft.read_with(cx, |d, _| d.test_base_text()).is_empty());
+    rig.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_project_dialog_has_keyboard_selection(cx: &mut TestAppContext) {
+    let (rig, draft, cx) = start(cx);
+    wait_for(cx, "the draft", |cx| has(cx, "draft-project-picker"));
+    // Up and Down from the dialog focus. The chat row is first. Enter picks it.
+    click(cx, "draft-project-picker");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert!(draft.read_with(cx, |d, _| d.is_chat()));
+    // The filter narrows the rows. Enter picks the chosen row.
+    click(cx, "draft-project-picker");
+    draft.update_in(cx, |d, window, cx| {
+        d.test_set_project_filter("zzz", window, cx)
+    });
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert!(has(cx, "draft-project-dialog"), "no row, no pick");
+    draft.update_in(cx, |d, window, cx| {
+        d.test_set_project_filter("", window, cx)
+    });
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    assert!(!has(cx, "draft-project-dialog"));
+    assert!(!draft.read_with(cx, |d, _| d.is_chat()));
+    rig.store.shutdown();
+}
