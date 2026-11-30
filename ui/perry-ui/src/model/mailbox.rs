@@ -86,6 +86,18 @@ impl SettingKey for SettledShelfOpenSetting {
     }
 }
 
+/// The sidebar shows the tree view (projects, threads, children) and not the mailbox. The
+/// default is the mailbox.
+pub struct TreeViewSetting;
+
+impl SettingKey for TreeViewSetting {
+    type Value = bool;
+    const KEY: &'static str = "sidebar.tree_view";
+    fn default_value() -> bool {
+        false
+    }
+}
+
 /// The filter that is stored for a workspace.
 pub fn stored_filter(
     all: &BTreeMap<String, Vec<ProjectId>>,

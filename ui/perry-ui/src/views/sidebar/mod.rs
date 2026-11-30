@@ -18,13 +18,17 @@
 
 mod header;
 mod mailbox;
+mod menu;
 mod switcher;
+mod tree;
+
+pub(crate) use menu::ThreadAction;
 
 use crate::host::host;
 use crate::model::mailbox::{
     CurrentWorkspaceSetting, Mailbox, ProjectFilterSetting, SettledShelfOpenSetting,
-    WorkingShelfOpenSetting, WorkspaceKey, build_mailbox, next_after_settle, prune_selection,
-    resolve_workspace, store_filter, stored_filter, workspace_projects,
+    TreeViewSetting, WorkingShelfOpenSetting, WorkspaceKey, build_mailbox, next_after_settle,
+    prune_selection, resolve_workspace, store_filter, stored_filter, workspace_projects,
 };
 use crate::theme::theme;
 use crate::views::local_settings;
@@ -40,6 +44,7 @@ use perry_client_core::{MailboxGroup, ServerId, SessionKey, mailbox_state};
 use perry_protocol::ProjectId;
 use perry_protocol::rest::PutSessionMarks;
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::time::Duration;
 
 /// The height of one card row.
@@ -83,6 +88,14 @@ pub(crate) struct SidebarState {
     fast_tick: Cell<bool>,
     /// The last "seen" write: the session and its `activity_rev`. It stops repeated writes.
     seen_requested: Option<(SessionKey, u64)>,
+    /// The sidebar shows the tree view. It is the local setting `sidebar.tree_view`.
+    tree_view: bool,
+    /// The threads that are open in the tree. A thread is closed until the user opens it.
+    tree_open: HashSet<SessionKey>,
+    /// The project nodes that are closed in the tree (the filter ID of the node).
+    tree_closed: HashSet<ProjectId>,
+    /// Archive or Delete that waits for the confirm.
+    pending_action: Option<ThreadAction>,
     /// The server whose "Remove" button waits for the second click.
     pub(super) confirm_remove: Option<ServerId>,
     _tick: Task<()>,
@@ -147,6 +160,10 @@ impl SidebarState {
             list_scroll: ScrollHandle::new(),
             fast_tick: Cell::new(false),
             seen_requested: None,
+            tree_view: settings.get::<TreeViewSetting>(),
+            tree_open: HashSet::new(),
+            tree_closed: HashSet::new(),
+            pending_action: None,
             confirm_remove: None,
             _tick: tick,
         };
@@ -174,12 +191,13 @@ impl PerryApp {
         let t = theme(cx).clone();
         let no_servers = self.model.read(cx).snapshot.servers.is_empty();
         let searching = !self.sidebar.search.read(cx).text().trim().is_empty();
-        let mut body = div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(self.render_mailbox(searching, no_servers, cx));
+        let mut body = div().flex_1().min_h_0().flex().flex_col().child(
+            if self.sidebar.tree_view && !no_servers {
+                self.render_tree(searching, cx)
+            } else {
+                self.render_mailbox(searching, no_servers, cx)
+            },
+        );
         if no_servers {
             body = div().flex_1().min_h_0().flex().flex_col().child(
                 div()
@@ -387,6 +405,14 @@ impl PerryApp {
         if self.sidebar.popover.take().is_some() {
             cx.notify();
         }
+    }
+
+    /// Switch between the mailbox view and the tree view, and keep the choice.
+    pub(super) fn set_tree_view(&mut self, tree: bool, cx: &mut Context<Self>) {
+        self.sidebar.tree_view = tree;
+        local_settings(cx).set::<TreeViewSetting>(&tree);
+        self.sidebar.highlight = None;
+        cx.notify();
     }
 
     /// Change the project filter of the current workspace and store it.
@@ -621,11 +647,30 @@ impl PerryApp {
 
     /// Open the highlighted search result (Enter).
     fn open_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar.tree_view {
+            // The tree has no highlight. Enter opens the first thread that matches.
+            let needle = self.sidebar.search.read(cx).text().trim().to_lowercase();
+            let tree = self.current_tree(cx);
+            let first = tree
+                .iter()
+                .flat_map(|p| crate::model::tree::flatten(&p.threads))
+                .find(|t| !needle.is_empty() && t.title.to_lowercase().contains(&needle))
+                .map(|t| t.key);
+            if let Some(key) = first {
+                self.open_session(key, window, cx);
+            }
+            return;
+        }
         let rows = self.search_rows(cx);
         let Some(row) = self.sidebar.highlight.and_then(|i| rows.get(i)) else {
             return;
         };
         self.open_session(row.key, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_tree_view(&self) -> bool {
+        self.sidebar.tree_view
     }
 
     #[cfg(test)]

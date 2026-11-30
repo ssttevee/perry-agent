@@ -258,9 +258,10 @@ impl PerryApp {
                     .child(model.clone()),
             );
         }
-        div()
+        let row = div()
             .id(id)
             .group(group.clone())
+            .relative()
             .h(px(CARD_HEIGHT))
             .flex_none()
             .px(px(12.))
@@ -312,8 +313,8 @@ impl PerryApp {
                     .child(row.title.clone()),
             )
             .child(meta)
-            .on_click(cx.listener(move |this, _, window, cx| this.open_session(key, window, cx)))
-            .into_any_element()
+            .on_click(cx.listener(move |this, _, window, cx| this.open_session(key, window, cx)));
+        self.with_thread_menu(row, key, cx)
     }
 
     /// A slim row (36 px): Settled.
@@ -331,9 +332,10 @@ impl PerryApp {
         let selected = self.selected == Some(key);
         let time = crate::model::mailbox::relative_time(now, row.state.sort_ms);
         let touch = crate::host::touch_device(cx);
-        div()
+        let row = div()
             .id(id)
             .group(group.clone())
+            .relative()
             .h(px(SLIM_HEIGHT))
             .flex_none()
             .px(px(12.))
@@ -369,8 +371,8 @@ impl PerryApp {
                     },
                 )),
             ))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_session(key, window, cx)))
-            .into_any_element()
+            .on_click(cx.listener(move |this, _, window, cx| this.open_session(key, window, cx)));
+        self.with_thread_menu(row, key, cx)
     }
 }
 
@@ -380,7 +382,7 @@ const SLOT_HEIGHT: f32 = 20.;
 
 /// The "Settle" or "Unsettle" button. It fills the slot (`action_slot`).
 pub(super) fn action_button(
-    id: (&'static str, usize),
+    id: impl Into<gpui::ElementId>,
     label: &'static str,
     t: &crate::theme::Theme,
 ) -> gpui::Stateful<gpui::Div> {

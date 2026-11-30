@@ -374,6 +374,7 @@ impl PerryApp {
         }
         if self.modal.is_some() {
             self.modal = None;
+            self.cancel_thread_action();
             self.pending_nav = None;
             self.pending_close = false;
             self.focus_root(window, cx);
@@ -744,8 +745,12 @@ impl PerryApp {
         cx.notify();
     }
 
-    fn show_dialog<D>(&mut self, dialog: Entity<D>, window: &mut Window, cx: &mut Context<Self>)
-    where
+    pub(crate) fn show_dialog<D>(
+        &mut self,
+        dialog: Entity<D>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) where
         D: Render + EventEmitter<DialogEvent>,
     {
         let sub = cx.subscribe_in(&dialog, window, Self::on_dialog);
@@ -767,11 +772,14 @@ impl PerryApp {
         self.focus_root(window, cx);
         match event {
             DialogEvent::Close => {
+                self.cancel_thread_action();
                 self.pending_nav = None;
                 self.pending_close = false;
             }
             DialogEvent::Confirmed => {
-                if let Some(nav) = self.pending_nav.take() {
+                if self.has_thread_action() {
+                    self.run_thread_action(window, cx);
+                } else if let Some(nav) = self.pending_nav.take() {
                     // The user chose to discard the text. Close the pane at once.
                     self.settings = None;
                     self.go(nav, window, cx);
@@ -826,7 +834,12 @@ impl PerryApp {
         self.show_dialog(dialog, window, cx);
     }
 
-    fn open_rename(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_rename(
+        &mut self,
+        key: SessionKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = self.model.read(cx).snapshot.any_session(key).cloned() else {
             return;
         };

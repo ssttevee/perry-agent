@@ -71,6 +71,11 @@ impl TreeThread {
         self.child_count > 0 || !self.children.is_empty()
     }
 
+    /// The time of the latest activity, in milliseconds.
+    pub fn activity_ms(&self) -> i64 {
+        self.activity_ms
+    }
+
     /// The number of threads in this subtree, this one included.
     pub fn count(&self) -> usize {
         1 + self.children.iter().map(TreeThread::count).sum::<usize>()
@@ -268,12 +273,12 @@ pub fn build_tree(
     out
 }
 
-/// The keys of all threads in a list of subtrees, in display order.
-pub fn flatten_keys(threads: &[TreeThread]) -> Vec<SessionKey> {
+/// All threads in a list of subtrees, in display order.
+pub fn flatten(threads: &[TreeThread]) -> Vec<&TreeThread> {
     let mut out = Vec::new();
     for t in threads {
-        out.push(t.key);
-        out.extend(flatten_keys(&t.children));
+        out.push(t);
+        out.extend(flatten(&t.children));
     }
     out
 }

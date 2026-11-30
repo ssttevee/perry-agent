@@ -20,6 +20,7 @@ impl PerryApp {
             .map(|ws| workspace_projects(snap, ws))
             .unwrap_or_default();
         let badge_kind = filter_badge(&self.sidebar.filter, &projects);
+        let tree = self.sidebar.tree_view;
         let filter_open = self.sidebar.popover == Some(Popover::ProjectFilter);
         let filtered = badge_kind != FilterBadge::All;
         let content: AnyElement = match badge_kind {
@@ -80,6 +81,11 @@ impl PerryApp {
                     .child(self.sidebar.search.clone()),
             )
             .child(filter_button)
+            .child(
+                icon_button("sidebar-view-toggle", &t)
+                    .child(icon(if tree { "list" } else { "list-tree" }, t.secondary))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_tree_view(!tree, cx))),
+            )
             .child(
                 icon_button("new-session", &t)
                     .child(icon("plus", t.secondary))
