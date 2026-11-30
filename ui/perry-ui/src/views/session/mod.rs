@@ -132,8 +132,6 @@ pub struct SessionPane {
     /// The pane shows in a panel tab (a delegate or a side chat). It has no header and it has
     /// the bottom bar with "Open in main view". A side chat tab keeps its prompt box.
     in_panel: bool,
-    /// The state of "Merge back" and of the merge chip (WI-065).
-    merge: side_chat::MergeUi,
     /// The images of the prompt box and the large view (WI-062).
     attach: attachments::AttachUi,
     _subscriptions: Vec<Subscription>,
@@ -228,10 +226,7 @@ impl SessionPane {
                     ModelEvent::UiRequests(k) if *k == this.key && !this.read_only => {
                         this.sync_dialog(window, cx)
                     }
-                    ModelEvent::Lists => {
-                        this.sync_merge_notice(cx);
-                        cx.notify()
-                    }
+                    ModelEvent::Lists => cx.notify(),
                     _ => {}
                 },
             ),
@@ -269,7 +264,6 @@ impl SessionPane {
             row_senders: Default::default(),
             read_only,
             in_panel,
-            merge: Default::default(),
             attach: Default::default(),
             _subscriptions: subs,
             _hold: model.read(cx).hold_session(key),
@@ -431,7 +425,6 @@ impl SessionPane {
 
     /// Build the rows again and tell the list what changed.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.sync_merge_notice(cx);
         let Some(view) = self.view(cx) else {
             return;
         };
@@ -608,13 +601,6 @@ impl SessionPane {
             Some(b) if running => b,
             _ => prompt::normalize(self.behavior, running),
         };
-        // A pending merge goes only with a normal prompt. Keep the draft and show the rule.
-        if let Some(rule) = self.merge_blocks(behavior, cx) {
-            self.sending = false;
-            self.error = Some(rule.to_owned());
-            cx.notify();
-            return;
-        }
         let store = self.model.read(cx).store.clone();
         let key = self.key;
         // The images that this send takes. A new image that the user adds during the request
@@ -622,7 +608,9 @@ impl SessionPane {
         let sent_ids = self.attach.items.ids();
         let images = self.attach.items.to_inputs();
         cx.spawn_in(window, async move |this, cx| {
-            let result = store.send_prompt(key, &text, behavior, images).await;
+            let result = store
+                .send_prompt_with_pending_links(key, &text, behavior, images)
+                .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.sending = false;
                 match result {

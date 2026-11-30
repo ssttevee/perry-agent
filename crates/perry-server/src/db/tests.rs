@@ -118,7 +118,7 @@ async fn migrations_0003_and_0004_keep_existing_data() {
             .fetch_all(db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14]);
     let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
         .fetch_one(db.pool())
         .await
@@ -1827,7 +1827,7 @@ async fn migration_0008_applies_after_0009() {
     assert!(all.iter().any(|m| m.version == 8));
     old.migrations = std::borrow::Cow::Owned(
         all.into_iter()
-            .filter(|m| m.version != 8 && !(10..=12).contains(&m.version))
+            .filter(|m| m.version != 8 && m.version < 10)
             .collect(),
     );
     old.run(db.pool()).await.unwrap();
@@ -1869,7 +1869,7 @@ async fn migration_0008_applies_after_0009() {
             .fetch_all(db.pool())
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14]);
     let counts: Vec<(String, i64)> =
         sqlx::query_as("SELECT id, child_count FROM sessions ORDER BY id")
             .fetch_all(db.pool())

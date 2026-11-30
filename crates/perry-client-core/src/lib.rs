@@ -30,6 +30,7 @@ pub mod credentials;
 pub mod error;
 pub mod http;
 pub mod ids;
+mod links;
 pub mod mailbox;
 pub mod pi_parity;
 mod pi_settings;

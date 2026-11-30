@@ -239,7 +239,6 @@ impl FixtureServer {
             .merge(settings_routes())
             .merge(files_routes())
             .merge(marks::routes())
-            .merge(merge::routes())
             .merge(models::routes())
             .merge(parity::routes())
             .merge(pi_settings::routes())
@@ -649,8 +648,8 @@ mod delegates;
 mod extensions;
 mod files;
 mod fork;
+mod links;
 mod marks;
-mod merge;
 mod models;
 mod parity;
 mod pi_settings;
@@ -782,7 +781,7 @@ async fn run_turn_with(sh: Arc<Shared>, sid: String, text: String, images: Vec<V
         "message": {"role": "user", "content": user_content(&text, &images), "timestamp": clock()}}),
     );
     // Real pi lists the custom messages of the run in `agent_end`.
-    let customs = merge::after_user_message(&sh, &sid);
+    let customs = links::after_user_message(&sh, &sid);
     let wants_tool = text.contains("tool");
     let wants_ask = text.contains("ask");
     let wants_delegate = text.contains("delegate");
@@ -942,7 +941,7 @@ async fn prompt(
 ) -> Response {
     auth!(h);
     let text = req["text"].as_str().unwrap_or("").to_owned();
-    if let Some(refused) = merge::before_prompt(&sh, &s, &req) {
+    if let Some(refused) = links::before_prompt(&sh, &s, &req) {
         return refused;
     }
     children::name_side_chat(&sh, &s, &text);
