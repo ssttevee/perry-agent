@@ -211,6 +211,8 @@ mod fork_tests;
 #[cfg(test)]
 mod images_tests;
 #[cfg(test)]
+mod new_session_tests;
+#[cfg(test)]
 mod parity_tests;
 #[cfg(test)]
 mod phone_tests;

@@ -1243,6 +1243,16 @@ impl DraftPane {
     pub(crate) fn test_branch_rows(&self) -> Vec<String> {
         self.branches.items.iter().map(|b| b.name.clone()).collect()
     }
+    pub(crate) fn test_paste(
+        &mut self,
+        item: gpui::ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.input
+            .update(cx, |i, cx| i.paste_item(item, window, cx));
+    }
+
     pub(crate) fn test_send_input(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().to_owned();
         self.send(text, cx);

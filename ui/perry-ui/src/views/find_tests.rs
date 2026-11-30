@@ -151,3 +151,29 @@ async fn a_message_with_files_shows_chips_and_not_the_files_block(cx: &mut TestA
     assert_eq!(find_state(&app, cx).1, 0);
     rig.store.shutdown();
 }
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+async fn ctrl_f_also_opens_the_bar_on_macos(cx: &mut TestAppContext) {
+    let (_rig, app, cx) = start(cx);
+    pane(&app, cx).update_in(cx, |p, window, cx| p.test_focus_input(window, cx));
+    cx.simulate_keystrokes("ctrl-f");
+    assert!(find_state(&app, cx).0, "Ctrl-F opens the bar");
+}
+
+#[gpui::test]
+async fn a_click_in_the_transcript_gives_the_pane_the_focus_for_the_find_key(
+    cx: &mut TestAppContext,
+) {
+    let (_rig, app, cx) = start(cx);
+    // The focus is not in the pane: it is in the prompt box.
+    pane(&app, cx).update_in(cx, |p, window, cx| p.test_focus_input(window, cx));
+    let area = cx.debug_bounds("transcript-area").expect("the transcript");
+    cx.simulate_click(area.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let pane_entity = pane(&app, cx);
+    let (pane_focus, _) = cx.update(|window, cx| pane_entity.read(cx).focus_for_test(window, cx));
+    assert!(pane_focus, "the click focuses the transcript");
+    cx.simulate_keystrokes("secondary-f");
+    assert!(find_state(&app, cx).0, "the find key opens the bar");
+}

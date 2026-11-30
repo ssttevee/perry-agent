@@ -26,4 +26,11 @@ The new session view and message action changes. See `docs/design-v5.md` section
 
 ## Log
 
+### Plan (codex gpt-6.1-terra, high, role design)
+
+- Move the project, mode and base input into a centered row in the empty state. Their popovers float above that row. The model and link popovers stay on the prompt card.
+- Drop bug: `ClipboardItem::text()` of GPUI falls back to the file paths when the item has no string entry. `TextInput::paste_item` used it, so the web drop typed the names. Fix: take only the string entries.
+- Files only: the client sends a default text (no server change, no protocol change).
+- Tests: layout, popover place, drop, files-only send, Ctrl-F, click then find key, icon-only buttons.
+
 ## Follow-ups
