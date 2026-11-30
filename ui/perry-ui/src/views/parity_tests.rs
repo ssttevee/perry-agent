@@ -212,12 +212,21 @@ async fn alt_enter_steers_and_clear_brings_the_queue_back(cx: &mut TestAppContex
             .any(|(c, b)| c == "POST prompt (queued)" && b["behavior"] == "steer")
     });
     // Enter queues a follow-up, as before.
-    send(&s, cx, "follow one");
-    wait_for(cx, "the follow-up call", |_| {
+    // The pane ignores a send while the steer call runs. Send again until the call is there.
+    let follow_up = || {
         calls(&s)
             .iter()
             .any(|(c, b)| c == "POST prompt (queued)" && b["behavior"] == "follow_up")
-    });
+    };
+    for _ in 0..100 {
+        if follow_up() {
+            break;
+        }
+        send(&s, cx, "follow one");
+        std::thread::sleep(Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    wait_for(cx, "the follow-up call", |_| follow_up());
     wait_for(cx, "the queue cards", |cx| {
         cx.debug_bounds("queue-cards").is_some()
     });

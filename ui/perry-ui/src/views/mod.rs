@@ -93,6 +93,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     perry_terminal::bind_keys(cx);
     // `load` resolves `secondary-` with the host OS: Cmd on macOS, Ctrl elsewhere.
     let pane = Rc::new(KeyBindingContextPredicate::parse("SessionPane").unwrap());
+    let root = Rc::new(KeyBindingContextPredicate::parse("SessionRoot").unwrap());
     let app = Rc::new(KeyBindingContextPredicate::parse("PerryApp").unwrap());
     let modal = Rc::new(KeyBindingContextPredicate::parse("Modal").unwrap());
     let bindings = [
@@ -100,6 +101,14 @@ pub(crate) fn bind_keys(cx: &mut App) {
             "secondary-c",
             Box::new(session::CopySelection),
             Some(pane),
+            false,
+            None,
+            cx,
+        ),
+        KeyBinding::load(
+            "secondary-f",
+            Box::new(session::OpenFind),
+            Some(root),
             false,
             None,
             cx,
@@ -181,6 +190,8 @@ mod delegate_tests;
 mod details_tests;
 #[cfg(test)]
 mod draft_tests;
+#[cfg(test)]
+mod find_tests;
 #[cfg(test)]
 mod first_commit_tests;
 #[cfg(test)]

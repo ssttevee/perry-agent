@@ -738,6 +738,7 @@ impl PerryApp {
                     PaneEvent::Rename(key) => this.open_rename(*key, window, cx),
                     PaneEvent::OpenInMain(key) => this.open_session(*key, window, cx),
                     PaneEvent::OpenDelegate(key) => this.open_delegate_tab(*key, cx),
+                    PaneEvent::OpenThread(key, kind) => this.open_thread(*key, *kind, window, cx),
                     PaneEvent::StartSideChat(key) => this.start_side_chat_action(*key, cx),
                     PaneEvent::Fork {
                         key,
@@ -1165,9 +1166,6 @@ impl Render for PerryApp {
                     .flex()
                     .flex_col()
                     .child(self.render_top_bar(narrow, cx))
-                    .when(!in_settings, |d| {
-                        d.children(self.render_details(narrow, window, cx))
-                    })
                     .when_some(notice, |d, (text, color)| {
                         d.child(
                             div()
@@ -1196,7 +1194,15 @@ impl Render for PerryApp {
                                 ),
                         )
                     })
-                    .child(div().flex_1().min_h_0().flex().flex_col().child(main)),
+                    .child(div().flex_1().min_h_0().flex().flex_col().child(main))
+                    // The popover comes last and is deferred, so it paints over the
+                    // transcript and takes its mouse and scroll events.
+                    .when(!in_settings, |d| {
+                        d.children(
+                            self.render_details(narrow, window, cx)
+                                .map(|el| gpui::deferred(el).with_priority(1)),
+                        )
+                    }),
             )
             .children(docked)
             .when_some(sheet, |d, panel| {

@@ -161,6 +161,7 @@ impl SessionPane {
                     self.pick(&item, window, cx);
                 }
             }
+            NavKey::ShiftEnter => {}
             NavKey::AltEnter => {
                 let text = self.input.read(cx).text().to_owned();
                 self.send_with(text, Some(PromptBehavior::Steer), window, cx);
