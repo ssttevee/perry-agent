@@ -38,6 +38,11 @@ pub(crate) fn dot(state: DotState, pulse: bool, t: &Theme) -> gpui::Div {
 impl PerryApp {
     /// The tree of the current workspace, with the project filter and the search applied.
     pub(crate) fn current_tree(&self, cx: &gpui::App) -> Vec<TreeProject> {
+        self.tree_with_settled(self.sidebar.show_settled, cx)
+    }
+
+    /// The tree with or without the settled threads, whatever the toggle says.
+    fn tree_with_settled(&self, show_settled: bool, cx: &gpui::App) -> Vec<TreeProject> {
         let Some(ws) = self.sidebar.current else {
             return Vec::new();
         };
@@ -47,7 +52,7 @@ impl PerryApp {
             ws,
             &self.sidebar.filter,
             &query,
-            self.sidebar.show_settled,
+            show_settled,
             self.now_ms(cx),
         )
     }
@@ -373,7 +378,8 @@ impl PerryApp {
         if self.sidebar.tree_expand_all {
             // Keep the other threads open and close this one.
             self.sidebar.tree_expand_all = false;
-            let tree = self.current_tree(cx);
+            // Use the full tree: the rows that the toggle hides keep their state.
+            let tree = self.tree_with_settled(true, cx);
             for project in &tree {
                 for t in crate::model::tree::flatten(&project.threads) {
                     if t.expandable() && t.key != key {
