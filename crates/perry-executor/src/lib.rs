@@ -1,6 +1,27 @@
 //! The Perry executor: a machine that runs commands for Perry sessions.
 //!
-//! This crate is empty for now. WI-089 fills it. See `docs/design-v6.md`.
+//! An executor connects out to the Perry server with a WebSocket, proves its identity with an
+//! ed25519 key, and then runs what the server sends: it applies git bundles to a checkout for
+//! each session, writes forced files, runs commands, sends changes back, and opens terminals.
+//! See `docs/design-v6.md` sections 4 and 6.
+
+pub mod caps;
+pub mod checkouts;
+pub mod config;
+pub mod conn;
+pub mod enroll;
+pub mod error;
+pub mod exec;
+pub mod forced_files;
+pub mod git;
+pub mod job;
+pub mod prune;
+pub mod runtime;
+pub mod terminal;
+pub mod tls;
+pub mod urls;
+
+pub use error::{Error, Result};
 
 /// The version of this crate, as the bin prints it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
