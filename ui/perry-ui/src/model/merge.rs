@@ -3,7 +3,50 @@
 //! prompt of the parent, so the rules are small: the server checks the links when the prompt
 //! goes. It does not use GPUI.
 
-use perry_protocol::Session;
+use perry_protocol::{Session, SessionId, SessionTrigger};
+use serde_json::Value;
+
+/// One link of a `perry-thread-links` message (design-v5 section 7.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadLink {
+    pub id: SessionId,
+    /// The title when the message was made. The view uses the live title when it knows it.
+    pub title: String,
+    pub kind: SessionTrigger,
+    pub archived: bool,
+}
+
+/// The links in `details.links` of a `perry-thread-links` message. An entry with no valid id is
+/// dropped. A missing kind is a normal thread.
+pub fn parse_thread_links(details: Option<&Value>) -> Vec<ThreadLink> {
+    details
+        .and_then(|d| d.get("links"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|l| {
+            let id = l.get("id")?.as_str()?.parse().ok()?;
+            let title = l
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .unwrap_or("Untitled")
+                .to_owned();
+            let kind = l
+                .get("kind")
+                .and_then(|k| serde_json::from_value(k.clone()).ok())
+                .unwrap_or(SessionTrigger::Manual);
+            let archived = l.get("archived").and_then(Value::as_bool).unwrap_or(false);
+            Some(ThreadLink {
+                id,
+                title,
+                kind,
+                archived,
+            })
+        })
+        .collect()
+}
 
 /// Why "Merge back" is off, or `None` when it is allowed. `parent` is `None` while the client
 /// does not know the parent.
@@ -50,6 +93,24 @@ mod tests {
     use super::*;
     use crate::model::testutil::*;
     use serde_json::json;
+
+    #[test]
+    fn thread_links_are_read_from_the_details() {
+        let details = json!({"links": [
+            {"id": id(20), "title": " Plan ", "kind": "side_chat", "archived": true},
+            {"id": "not an id", "title": "x"},
+            {"id": id(21)},
+        ]});
+        let links = parse_thread_links(Some(&details));
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].title, "Plan");
+        assert_eq!(links[0].kind, SessionTrigger::SideChat);
+        assert!(links[0].archived);
+        assert_eq!(links[1].title, "Untitled");
+        assert_eq!(links[1].kind, SessionTrigger::Manual);
+        assert!(parse_thread_links(None).is_empty());
+        assert!(parse_thread_links(Some(&json!({"links": 3}))).is_empty());
+    }
 
     fn side(archived: bool) -> Session {
         let mut v = session_value(20, 1, 1, "idle", "2026-11-01T00:00:00Z");

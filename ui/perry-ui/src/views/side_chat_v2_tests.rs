@@ -167,6 +167,90 @@ async fn a_prompt_of_the_parent_sends_the_pending_link_and_the_session_shows_it(
     rig.store.shutdown();
 }
 
+/// Send a prompt in the main pane of `parent` with a link to `target`, and wait for the links
+/// row. Returns the index of the row.
+fn send_with_link(
+    rig: &Rig,
+    app: &Entity<PerryApp>,
+    cx: &mut VisualTestContext,
+    parent: SessionKey,
+    target: SessionKey,
+) -> usize {
+    rig.store.add_pending_link(parent, target.id);
+    app.update_in(cx, |app, window, cx| app.open_session(parent, window, cx));
+    wait_for(cx, "the parent pane", |cx| {
+        app.read_with(cx, |app, cx| app.pane().map(|p| p.read(cx).key())) == Some(parent)
+    });
+    let pane = app.read_with(cx, |app, _| app.pane().cloned()).unwrap();
+    pane.update_in(cx, |p, window, cx| {
+        p.test_set_text("Look at the link.", window, cx);
+        p.test_send(window, cx);
+    });
+    wait_for(cx, "the links row", |cx| {
+        custom_row(app, cx, parent, "perry-thread-links").is_some()
+    });
+    let ix = custom_row(app, cx, parent, "perry-thread-links").unwrap();
+    let selector: &'static str = Box::leak(format!("link-chip-{ix}-0").into_boxed_str());
+    wait_for(cx, "the chip", |cx| cx.debug_bounds(selector).is_some());
+    ix
+}
+
+#[gpui::test]
+async fn a_chip_of_a_top_level_thread_opens_it_in_the_main_view(cx: &mut TestAppContext) {
+    let (rig, app, cx, parent, _chat) = start(cx);
+    // Another top-level thread of the same workspace.
+    let other = app.read_with(cx, |app, cx| {
+        let snap = &app.test_model().read(cx).snapshot;
+        let server = &snap.servers[0];
+        let s = server
+            .sessions
+            .iter()
+            .find(|s| {
+                s.id != parent.id && s.workspace_id == snap.session(parent).unwrap().workspace_id
+            })
+            .expect("a second session");
+        SessionKey::new(server.id, s.id)
+    });
+    let ix = send_with_link(&rig, &app, cx, parent, other);
+    click(cx, Box::leak(format!("link-chip-{ix}-0").into_boxed_str()));
+    wait_for(cx, "the linked thread in the main view", |cx| {
+        app.read_with(cx, |app, cx| app.pane().map(|p| p.read(cx).key())) == Some(other)
+    });
+    rig.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_chip_of_a_side_chat_asks_for_a_tab(cx: &mut TestAppContext) {
+    let (rig, app, cx, parent, chat) = start(cx);
+    ask_in_side_chat(&app, cx, chat);
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pane = app.read_with(cx, |app, _| app.pane().cloned()).unwrap();
+    let e = events.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(
+            &pane,
+            move |_, event: &crate::views::session::PaneEvent, _| {
+                e.lock().unwrap().push(event.clone());
+            },
+        )
+        .detach();
+    });
+    let ix = send_with_link(&rig, &app, cx, parent, chat);
+    click(cx, Box::leak(format!("link-chip-{ix}-0").into_boxed_str()));
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .contains(&crate::views::session::PaneEvent::OpenThread(
+                chat,
+                SessionTrigger::SideChat
+            ))
+    );
+    // The chat has a tab.
+    assert!(app.read_with(cx, |app, _| app.panel_ui.chats.get(chat).is_some()));
+    rig.store.shutdown();
+}
+
 #[gpui::test]
 async fn the_side_chat_shows_its_context_row(cx: &mut TestAppContext) {
     let (rig, app, cx, _parent, chat) = start(cx);

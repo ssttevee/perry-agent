@@ -61,6 +61,9 @@ pub enum PaneEvent {
     OpenInMain(SessionKey),
     /// The "Open" button of a `delegate` row: show the delegate in a panel tab.
     OpenDelegate(SessionKey),
+    /// A link chip of a `perry-thread-links` row (WI-076): open that thread. A top-level thread
+    /// opens in the main view, a child in a panel tab.
+    OpenThread(SessionKey, perry_protocol::SessionTrigger),
     /// The `/side` action: start a side chat of this session.
     StartSideChat(SessionKey),
     /// "Fork from here" (`edit: false`) or "Edit and resend" (`edit: true`) on a user message.

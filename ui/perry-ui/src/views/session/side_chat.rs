@@ -8,10 +8,10 @@
 
 use super::parity_view::CustomMessage;
 use super::{PaneEvent, SessionPane};
-use crate::model::merge::{merge_back_reason, row_title};
+use crate::model::merge::{ThreadLink, merge_back_reason, parse_thread_links, row_title};
 use crate::model::snapshot::session_title;
 use crate::theme::theme;
-use crate::widgets::{chevron, tip};
+use crate::widgets::{chevron, icon, tip};
 use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px};
 use perry_client_core::SessionKey;
 
@@ -73,12 +73,96 @@ impl SessionPane {
         Some(button.into_any_element())
     }
 
+    /// The row of a `perry-thread-links` message: a chip for each linked thread. A click on a
+    /// chip opens the thread. The chip shows the live title when the client knows the thread.
+    fn render_links_row(
+        &mut self,
+        ix: usize,
+        links: &[ThreadLink],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = theme(cx).clone();
+        let server = self.key.server;
+        let mut chips = Vec::new();
+        for (n, link) in links.iter().enumerate() {
+            let key = SessionKey::new(server, link.id);
+            let snap = &self.model.read(cx).snapshot;
+            let title = snap
+                .any_session(key)
+                .map_or_else(|| link.title.clone(), session_title);
+            let glyph = match link.kind {
+                perry_protocol::SessionTrigger::SideChat => "messages-square",
+                perry_protocol::SessionTrigger::Delegate => "bot",
+                _ => "message-circle",
+            };
+            let kind = link.kind;
+            chips.push(
+                div()
+                    .debug_selector(move || format!("link-chip-{ix}-{n}"))
+                    .id(gpui::SharedString::from(format!("link-chip:{ix}:{n}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .max_w(px(280.))
+                    .h(px(24.))
+                    .px_2()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(t.border)
+                    .text_size(px(12.))
+                    .text_color(t.text)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(t.hover))
+                    .when(link.archived, |d| d.opacity(0.6))
+                    .child(icon(glyph, t.muted).size(px(13.)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(title),
+                    )
+                    .tooltip(tip(if link.archived {
+                        "Open the thread (archived)"
+                    } else {
+                        "Open the thread"
+                    }))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(PaneEvent::OpenThread(key, kind));
+                    })),
+            );
+        }
+        div()
+            .debug_selector(move || format!("custom-row-{ix}"))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child("Linked threads"),
+            )
+            .children(chips)
+            .into_any_element()
+    }
+
     /// A row for a custom message of the two side chat types. `None` for other types.
     pub(super) fn render_side_chat_row(
         &mut self,
         message: &CustomMessage<'_>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if message.custom_type == "perry-thread-links" {
+            let links = parse_thread_links(message.details);
+            if !links.is_empty() {
+                return Some(self.render_links_row(message.ix, &links, cx));
+            }
+        }
         let snap = &self.model.read(cx).snapshot;
         let parent_title = self
             .parent_key(cx)

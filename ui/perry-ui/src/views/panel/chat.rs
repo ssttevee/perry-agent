@@ -22,6 +22,31 @@ impl PerryApp {
         self.open_panel_tab(PanelTab::Chat(chat), cx);
     }
 
+    /// Open a linked thread (a chip of a `perry-thread-links` row). A thread with no parent
+    /// opens in the main view. A side chat opens in a chat tab and a delegate in a delegate tab.
+    /// The kind of the link decides when the client has not loaded the thread.
+    pub(crate) fn open_thread(
+        &mut self,
+        key: SessionKey,
+        kind: perry_protocol::SessionTrigger,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use perry_protocol::SessionTrigger::*;
+        let known = self.model.read(cx).snapshot.any_session(key).cloned();
+        let child = known
+            .as_ref()
+            .map_or(matches!(kind, SideChat | Delegate), |s| {
+                s.parent_session_id.is_some()
+            });
+        let kind = known.map_or(kind, |s| s.trigger);
+        match (child, kind) {
+            (false, _) => self.open_session(key, window, cx),
+            (true, SideChat) => self.open_chat_tab(key, cx),
+            (true, _) => self.open_delegate_tab(key, cx),
+        }
+    }
+
     /// Make a side chat of a session (the "Side chat" button) and show it in a tab. One call
     /// runs at a time. The tab goes to the tab list of the parent, also when the user opened
     /// another session meanwhile.
@@ -92,11 +117,16 @@ impl PerryApp {
         }
         let model = self.model.clone();
         let pane = cx.new(|cx| SessionPane::new_side_chat(chat, model, window, cx));
-        let sub = cx.subscribe_in(&pane, window, |this, _, event: &PaneEvent, window, cx| {
-            if let PaneEvent::OpenInMain(key) = event {
-                this.move_chat_to_main(*key, window, cx);
-            }
-        });
+        let sub =
+            cx.subscribe_in(
+                &pane,
+                window,
+                |this, _, event: &PaneEvent, window, cx| match event {
+                    PaneEvent::OpenInMain(key) => this.move_chat_to_main(*key, window, cx),
+                    PaneEvent::OpenThread(key, kind) => this.open_thread(*key, *kind, window, cx),
+                    _ => {}
+                },
+            );
         self.panel_ui.chats.insert(chat, pane, sub);
     }
 
