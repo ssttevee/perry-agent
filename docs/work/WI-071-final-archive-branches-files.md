@@ -70,7 +70,7 @@ Make an archive final, add a branch list API and add file attachments for any fi
 ### How I checked
 
 - Tests: archive final, cascade at depth 2, shared worktree (one after the other, and in parallel), branch list (git, runner, server, access), upload in chunks (9 MiB), prompt with files (text block, record, first prompt of a create), files of another workspace, 413, runner store tests (chunks, offset, bad names, links), model `input`.
-- `scripts/check-all.sh`: see the last lines of this log.
+- `GIT_CONFIG_GLOBAL=/dev/null CARGO_NET_GIT_FETCH_WITH_CLI=true scripts/check-all.sh` passes (root and `ui/` workspaces, after the merge of `main`). The fixture test `delegates` needed an update for the final archive.
 
 ### Live check for the orchestrator (after the merge, on the local stack)
 
