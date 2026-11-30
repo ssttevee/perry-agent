@@ -1,10 +1,10 @@
 # WI-095: Settings: Escape closes forms; delete revoked runners
 
-- Status: todo
+- Status: in-progress
 - Wave: 27
 - Depends on: —
 - Path: `ui/perry-ui/src/views/settings/`, `crates/perry-server` (executor API and DB), `crates/perry-client-core`
-- Branch:
+- Branch: ssttevee/settings-runner-delete-escape
 
 ## Goal
 
