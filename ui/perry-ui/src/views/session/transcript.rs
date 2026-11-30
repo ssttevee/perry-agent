@@ -29,6 +29,8 @@ pub const COLUMN_WIDTH: f32 = 736.;
 const USER_CLIP: f32 = 176.;
 /// A tool output is at most this tall. A longer output scrolls.
 const OUTPUT_MAX: f32 = 320.;
+/// The space between a user bubble and the action row under it, in pixels.
+pub(super) const USER_ACTIONS_GAP: f32 = 6.;
 /// How long the copy button shows its check mark.
 const COPIED_FOR: Duration = Duration::from_millis(1500);
 
@@ -378,7 +380,7 @@ impl SessionPane {
                                     })),
                             )
                         })
-                        .child(hover)
+                        .child(div().mt(px(USER_ACTIONS_GAP)).child(hover))
                         .into_any_element(),
                 )
             }
