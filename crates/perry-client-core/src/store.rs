@@ -425,6 +425,34 @@ impl Inner {
         self.notify(Change::Sessions(server));
     }
 
+    /// Remove a session and its children from the state and the cache.
+    pub fn remove_session(&self, key: SessionKey) {
+        self.with(key.server, |s| {
+            let workspace = s
+                .sessions
+                .iter()
+                .find(|x| x.id == key.id)
+                .map(|x| x.workspace_id);
+            s.sessions
+                .retain(|x| x.id != key.id && x.parent_session_id != Some(key.id));
+            s.session_marks.remove(&key.id);
+            s.views.remove(&key.id);
+            if let Some(ws) = workspace {
+                let top: Vec<Session> = s
+                    .sessions
+                    .iter()
+                    .filter(|x| x.workspace_id == ws && x.parent_session_id.is_none())
+                    .cloned()
+                    .collect();
+                warn_cache(
+                    "sessions",
+                    self.cache.replace_sessions(key.server, ws, &top),
+                );
+            }
+        });
+        self.notify(Change::Sessions(key.server));
+    }
+
     /// Apply the marks of one workspace after a load.
     ///
     /// Marks never go away on the server, so a row that the store has and the list does not
@@ -1206,6 +1234,27 @@ impl ClientStore {
             },
         )
         .await
+    }
+
+    /// Delete a session for good. The server needs the session to be archived first, so this
+    /// call archives it when it is not. The session leaves the state when the call succeeds.
+    pub async fn delete_session(&self, key: SessionKey) -> Result<()> {
+        let api = self.inner.require_api(key.server)?;
+        let archived = self
+            .inner
+            .with(key.server, |s| {
+                s.sessions
+                    .iter()
+                    .find(|x| x.id == key.id)
+                    .is_some_and(|x| x.archived_at.is_some())
+            })
+            .unwrap_or(false);
+        if !archived {
+            self.archive_session(key, true).await?;
+        }
+        api.delete_session(key.id).await?;
+        self.inner.remove_session(key);
+        Ok(())
     }
 
     /// Restore an archived session. A worktree session gets its worktree again. The second
