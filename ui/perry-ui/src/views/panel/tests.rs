@@ -104,6 +104,9 @@ fn start<'a>(
     cx.update(|cx| {
         cx.set_global(Theme::light());
         cx.set_global(HostGlobal(Rc::new(NoHost)));
+        cx.set_global(crate::host::LocalSettingsGlobal(
+            crate::model::local_settings::LocalSettings::in_memory(),
+        ));
         crate::views::bind_keys(cx);
     });
     let s = store.clone();
@@ -715,5 +718,164 @@ async fn a_link_with_an_anchor_scrolls_when_the_file_has_loaded(cx: &mut TestApp
                 .is_some_and(|p| p.list.logical_scroll_top().item_ix > 0)
         })
     });
+    env.store.shutdown();
+}
+
+/// Open `src/main.rs` in file mode and replace its loaded text, so that a test has long lines.
+fn open_with_text(env: &Env, cx: &mut VisualTestContext, lines: Vec<String>) -> Entity<FilesPanel> {
+    let f = files(env, cx);
+    f.update(cx, |f, cx| {
+        f.open_file(env.key, "src/main.rs", FileMode::File, cx);
+        f.set_file_mode(env.key, "src/main.rs", FileMode::File, cx);
+    });
+    wait_for(cx, "the content", |cx| {
+        f.read_with(cx, |f, _| body(f, env, "src/main.rs").is_some())
+    });
+    f.update(cx, |f, cx| {
+        let tab = f.existing_tab(env.key, "src/main.rs").unwrap();
+        tab.file_list.reset(lines.len());
+        tab.content.value = Some(FileBody::Text(lines));
+        cx.notify();
+    });
+    draw(cx);
+    f
+}
+
+fn height_of(cx: &mut VisualTestContext, selector: &str) -> f32 {
+    let selector: &'static str = Box::leak(selector.to_owned().into_boxed_str());
+    f32::from(cx.debug_bounds(selector).unwrap().size.height)
+}
+
+#[gpui::test]
+async fn a_long_line_wraps_into_rows_and_the_toggle_turns_wrap_off(cx: &mut TestAppContext) {
+    use super::file::FileWrapSetting;
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    let long = "word ".repeat(300);
+    open_with_text(&env, cx, vec![long.clone(), "short".to_owned()]);
+    // Wrap is on by default: the long line is many rows high, the short line is one row.
+    assert!(height_of(cx, "line-0") > 60.);
+    assert_eq!(height_of(cx, "line-1"), 20.);
+    // Turn wrap off: one row for each line, and the choice is in the local settings.
+    click(cx, "file-wrap");
+    assert_eq!(height_of(cx, "line-0"), 20.);
+    assert!(!cx.update(|_, cx| crate::host::local_settings(cx).get::<FileWrapSetting>()));
+    // The choice lives in the local settings, so a new window reads it from there. Turn it on.
+    click(cx, "file-wrap");
+    assert!(cx.update(|_, cx| crate::host::local_settings(cx).get::<FileWrapSetting>()));
+    assert!(height_of(cx, "line-0") > 60.);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_selection_in_a_wrapped_line_copies_the_original_text(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    let long = "abcdefghij ".repeat(200);
+    let f = open_with_text(&env, cx, vec![long.clone(), "tail".to_owned()]);
+    let selection = f.read_with(cx, |f, _| {
+        f.sessions[&env.key].tabs["src/main.rs"]
+            .file_selection
+            .clone()
+    });
+    selection.update(cx, |m, _| {
+        m.selection = Some(Selection {
+            anchor: Pos {
+                block: 0,
+                offset: 5,
+            },
+            head: Pos {
+                block: 1,
+                offset: 2,
+            },
+        });
+    });
+    f.update(cx, |f, cx| f.copy_to_clipboard(env.key, "src/main.rs", cx));
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert_eq!(copied, format!("{}\nta", &long[5..]));
+    assert_eq!(copied.matches('\n').count(), 1);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_long_diff_line_wraps_with_one_row_background(cx: &mut TestAppContext) {
+    use super::files::ParsedDiff;
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    let f = files(&env, cx);
+    f.update(cx, |f, cx| {
+        f.open_file(env.key, "src/main.rs", FileMode::Diff, cx);
+    });
+    wait_for(cx, "the diff", |cx| {
+        f.read_with(cx, |f, _| !diff_kinds(f, &env, "src/main.rs").is_empty())
+    });
+    let text = format!(
+        "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,1 +1,2 @@\n ctx\n+{}\n",
+        "added ".repeat(300)
+    );
+    f.update(cx, |f, cx| {
+        let tab = f.existing_tab(env.key, "src/main.rs").unwrap();
+        let parsed = ParsedDiff::new(&text, false);
+        tab.diff_list.reset(parsed.lines.len());
+        tab.diff.value = Some(parsed);
+        cx.notify();
+    });
+    draw(cx);
+    let added = f.read_with(cx, |f, _| {
+        diff_kinds(f, &env, "src/main.rs")
+            .iter()
+            .position(|k| *k == LineKind::Add)
+            .unwrap()
+    });
+    // The row of the added line is high, and the row is one element with the background.
+    assert!(height_of(cx, &format!("line-{added}")) > 60.);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_one_mebibyte_file_opens_and_scrolls_in_wrap_mode(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    // About 1 MiB in many lines of 60 to 120 characters.
+    let lines: Vec<String> = (0..16_000)
+        .map(|i| format!("{i:05} {}", "text ".repeat(8 + i % 8)))
+        .collect();
+    let total: usize = lines.iter().map(|l| l.len() + 1).sum();
+    assert!(total > 900_000, "{total}");
+    let start_time = std::time::Instant::now();
+    let f = open_with_text(&env, cx, lines);
+    let open = start_time.elapsed();
+    let mut worst = Duration::ZERO;
+    for step in 1..=20 {
+        f.update(cx, |f, cx| {
+            let tab = f.existing_tab(env.key, "src/main.rs").unwrap();
+            tab.file_list.scroll_to(gpui::ListOffset {
+                item_ix: step * 500,
+                offset_in_item: gpui::px(0.),
+            });
+            cx.notify();
+        });
+        let t = std::time::Instant::now();
+        draw(cx);
+        worst = worst.max(t.elapsed());
+    }
+    eprintln!("1 MiB wrap: open {open:?}, worst scroll frame {worst:?}");
+    assert!(worst < Duration::from_millis(500), "{worst:?}");
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_one_mebibyte_single_line_draws_in_wrap_mode(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx);
+    let line = "word ".repeat(200_000);
+    let t = std::time::Instant::now();
+    open_with_text(&env, cx, vec![line]);
+    let first = t.elapsed();
+    let t = std::time::Instant::now();
+    draw(cx);
+    let next = t.elapsed();
+    eprintln!("1 MiB in one line: first draw {first:?}, next frame {next:?}");
+    assert!(next < Duration::from_millis(500), "{next:?}");
     env.store.shutdown();
 }

@@ -54,7 +54,7 @@ pub(super) struct ParsedDiff {
 }
 
 impl ParsedDiff {
-    fn new(diff: &str, truncated: bool) -> Self {
+    pub(super) fn new(diff: &str, truncated: bool) -> Self {
         let lines = parse_diff(diff);
         let top = lines
             .iter()
@@ -103,6 +103,10 @@ pub(super) struct FileTab {
     /// A heading to scroll to when the preview is there (from a link with an anchor).
     pub(super) pending_anchor: Option<String>,
     pub(super) scroll: UniformListScrollHandle,
+    /// The variable height lists of the source and the diff, for wrap mode (WI-081). The
+    /// item count is the line count. Each accepted load that changes the text resets them.
+    pub(super) file_list: ListState,
+    pub(super) diff_list: ListState,
     _observe: [Subscription; 3],
 }
 
@@ -323,6 +327,10 @@ impl FilesPanel {
                 _ => None,
             };
             let ok = result.is_ok();
+            let line_count = match &result {
+                Ok(FileBody::Text(lines)) => lines.len(),
+                _ => 0,
+            };
             let _ = this.update(cx, |this, cx| {
                 if let Some(tab) = this.existing_tab(key, &path) {
                     let changed = match (&tab.content.value, &result) {
@@ -335,6 +343,7 @@ impl FilesPanel {
                             selection.update(cx, |m, _| m.selection = None);
                         }
                         if ok {
+                            tab.file_list.reset(line_count);
                             tab.preview = doc.map(Preview::new);
                         }
                     }
@@ -359,6 +368,7 @@ impl FilesPanel {
                 .await
                 .map(|d| ParsedDiff::new(&d.diff, d.truncated))
                 .map_err(|e| e.to_string());
+            let line_count = result.as_ref().ok().map(|d| d.lines.len());
             let _ = this.update(cx, |this, cx| {
                 if let Some(tab) = this.existing_tab(key, &path) {
                     let changed = match (&tab.diff.value, &result) {
@@ -368,6 +378,9 @@ impl FilesPanel {
                     let selection = tab.diff_selection.clone();
                     if tab.diff.finish(generation, result) && changed {
                         selection.update(cx, |m, _| m.selection = None);
+                        if let Some(count) = line_count {
+                            tab.diff_list.reset(count);
+                        }
                     }
                 }
                 cx.notify();
@@ -422,6 +435,8 @@ impl FilesPanel {
                     preview: None,
                     pending_anchor: None,
                     scroll: UniformListScrollHandle::new(),
+                    file_list: ListState::new(0, ListAlignment::Top, px(800.)),
+                    diff_list: ListState::new(0, ListAlignment::Top, px(800.)),
                     _observe: observe,
                 },
             );
