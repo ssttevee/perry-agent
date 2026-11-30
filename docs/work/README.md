@@ -118,6 +118,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-078](WI-078-sidebar-round-2.md) | Sidebar: toggle place, expand all, resize, multi-select | 21 | — | todo |
 | [WI-079](WI-079-panel-title-bars.md) | Right panel and title bars | 21 | — | todo |
 | [WI-080](WI-080-new-session-view.md) | New session view and message actions | 21 | — | todo |
+| [WI-081](WI-081-file-view-wrap.md) | File view word wrap | 21 | — | todo |
 
 ## Backlog (not yet in a wave)
 
