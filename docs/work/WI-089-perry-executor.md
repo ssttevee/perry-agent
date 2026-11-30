@@ -1,10 +1,10 @@
 # WI-089: perry-executor: enroll, connect, sync, exec, terminals
 
-- Status: todo
+- Status: in-progress
 - Wave: 24
 - Depends on: 087
 - Path: `crates/perry-executor`, `docker/executor/`
-- Branch: —
+- Branch: `ssttevee/implement-perry-executor`
 
 ## Goal
 
@@ -29,3 +29,5 @@ The executor program. See `docs/design-v6.md` sections 4.2 to 4.4 and 6.1.
 - `scripts/check-all.sh` passes.
 
 ## Log
+
+- Plan (codex design child): modules `config`, `enroll`, `connection`, `checkout`, `forced_files`, `exec`, `terminal`, `cleanup`. One lock for each checkout. Bundle apply: `git bundle verify`, `git fetch`, `git reset --hard`, `git clean -fd` (ignored files stay), `git checkout --detach`. Forced files: `openat` with `NOFOLLOW` through each parent (rustix). Sync back: a temporary index, `commit-tree`, `git bundle create`. A new process group for each exec. Hooks off with `core.hooksPath`. I took all of it.
