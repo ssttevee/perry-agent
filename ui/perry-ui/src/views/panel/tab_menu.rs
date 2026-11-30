@@ -1,0 +1,68 @@
+//! The tab menu of the right panel (WI-068): Close, Close others, Close to the right and Close
+//! all. A right-click or a long press on a tab opens it. The model logic is in
+//! `model::panel::CloseScope`.
+
+use super::PerryApp;
+use crate::model::panel::{CloseScope, PanelTab};
+use crate::widgets::context_menu::{ContextMenu, MenuEntry, MenuItem};
+use gpui::{Context, Pixels, Point};
+
+impl PerryApp {
+    /// Open the tab menu for `tab` at `position` (window coordinates).
+    pub(crate) fn open_tab_menu(
+        &mut self,
+        tab: PanelTab,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.panel_session(cx) else {
+            return;
+        };
+        let Some(tabs) = self.panel().session(key).cloned() else {
+            return;
+        };
+        let app = cx.entity();
+        let item = |label: &'static str, icon: &'static str, scope: CloseScope| {
+            let app = app.clone();
+            let target = tab.clone();
+            MenuItem::new(label, move |_, cx| {
+                let target = target.clone();
+                app.update(cx, |this, cx| this.close_tabs(scope, target, cx));
+            })
+            .icon(icon)
+            .enabled(!tabs.tabs_closed_by(scope, &tab).is_empty())
+        };
+        // "Close" is always on: the menu tab is open.
+        let entries = vec![
+            MenuEntry::Item(item("Close", "x", CloseScope::This)),
+            MenuEntry::Item(item("Close others", "x", CloseScope::Others)),
+            MenuEntry::Item(item("Close to the right", "x", CloseScope::ToTheRight)),
+            MenuEntry::Separator,
+            MenuEntry::Item(item("Close all", "x", CloseScope::All)),
+        ];
+        self.panel_ui.menu_open = false;
+        self.open_context_menu(ContextMenu::new(position, entries), cx);
+    }
+
+    /// Close the tabs of a session that `scope` selects for `tab`. A running terminal asks
+    /// first, as a close with the "x" does.
+    pub(crate) fn close_tabs(&mut self, scope: CloseScope, tab: PanelTab, cx: &mut Context<Self>) {
+        let Some(key) = self.panel_session(cx) else {
+            return;
+        };
+        let Some(tabs) = self.panel().session(key) else {
+            return;
+        };
+        let closing = tabs.tabs_closed_by(scope, &tab);
+        // The active tab first, so that the tab that the user sees changes once.
+        for tab in closing {
+            self.close_tab_request(tab, cx);
+        }
+        // A tab that the scope keeps and that is not active becomes active when it is the
+        // target of the command.
+        if scope != CloseScope::This {
+            self.panel_mut().activate(key, &tab);
+        }
+        cx.notify();
+    }
+}

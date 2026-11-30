@@ -95,6 +95,8 @@ pub struct PerryApp {
     /// The width of the window at the last render. A drag of the panel uses it.
     viewport_width: f32,
     focus: FocusHandle,
+    /// The open context menu (right-click or long press), if any.
+    pub(super) context_menu: Option<crate::widgets::ContextMenu>,
     modal: Option<ModalState>,
     notice: Option<Notice>,
     pub(super) signing_in: HashSet<ServerId>,
@@ -183,6 +185,7 @@ impl PerryApp {
             notice: None,
             signing_in: HashSet::new(),
             fork_pending: false,
+            context_menu: None,
             sidebar_open: false,
             _subscriptions: subscriptions,
         };
@@ -349,7 +352,26 @@ impl PerryApp {
     /// request dialog of the agent, the terminal question, a popover of the sidebar, the "+" menu
     /// of the panel, a list of the draft, the sidebar sheet of a narrow window, and last the
     /// settings. Returns `false` when nothing was open.
+    /// Open a context menu. It replaces an open one.
+    pub fn open_context_menu(&mut self, menu: crate::widgets::ContextMenu, cx: &mut Context<Self>) {
+        self.context_menu = Some(menu);
+        cx.notify();
+    }
+
+    /// Close the context menu (`Escape`, a pick or a click outside). Returns `true` if one was
+    /// open.
+    pub fn close_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.context_menu.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.close_context_menu(cx) {
+            return true;
+        }
         if self.modal.is_some() {
             self.modal = None;
             self.pending_nav = None;
@@ -1216,8 +1238,12 @@ impl Render for PerryApp {
             .when(narrow && self.sidebar_open && !in_settings, |d| {
                 d.child(
                     div()
+                        .id("sidebar-drawer")
                         .absolute()
                         .inset_0()
+                        // The drawer takes every mouse, touch and scroll event. Without this, a
+                        // drag on the scrim scrolls the transcript below it.
+                        .occlude()
                         .flex()
                         .flex_row()
                         .child(sidebar::render(self, sidebar_width, cx))
@@ -1250,6 +1276,22 @@ impl Render for PerryApp {
                 )
             })
             .children(sidebar::render_overlay(self, cx))
+            .children(self.context_menu.as_ref().map(|menu| {
+                // The menu coordinates are window coordinates. `content` starts at `area`.
+                let mut menu = menu.clone();
+                menu.anchor = menu.anchor - area.origin;
+                let app = cx.entity();
+                crate::widgets::context_menu::render(
+                    &menu,
+                    gpui::Bounds::new(gpui::point(px(0.), px(0.)), area.size),
+                    &t,
+                    std::rc::Rc::new(move |_, cx| {
+                        app.update(cx, |this, cx| {
+                            this.close_context_menu(cx);
+                        })
+                    }),
+                )
+            }))
             .children(self.modal.as_ref().map(|m| m.view.clone()));
         // The wrapper keeps the full window size. `content` follows the visible part of it, so
         // that a software keyboard does not cover the prompt box.
