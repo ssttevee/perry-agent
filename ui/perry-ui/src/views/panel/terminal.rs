@@ -381,7 +381,15 @@ impl PerryApp {
                 this.panel_ui.terminals.listed.insert(session, list);
                 // A terminal that ended while the client was away closes its tab.
                 for key in known {
-                    if !alive.contains(&key.id) {
+                    // An exit event can come first: it sets the reason, so keep that tab.
+                    if !alive.contains(&key.id)
+                        && this
+                            .panel_ui
+                            .terminals
+                            .entries
+                            .get(&key)
+                            .is_some_and(|e| e.ended.is_none())
+                    {
                         this.drop_terminal_tab(key, cx);
                     }
                 }
