@@ -4053,6 +4053,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "js-sys",
  "libghostty-vt",
  "portable-pty",
  "thiserror 2.0.21",
