@@ -12,7 +12,7 @@ use crate::caps;
 use crate::checkouts::Checkouts;
 use crate::config::Config;
 use crate::conn;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, format_error_chain};
 use crate::exec::ShellSpec;
 use crate::tls::{TlsOptions, client_config};
 use crate::urls;
@@ -77,7 +77,12 @@ impl Runtime {
         )
         .await
         .map_err(|_| Error::Connection("timeout while connecting".into()))?
-        .map_err(|e| Error::Connection(format!("cannot connect to {url}: {e}")))?;
+        .map_err(|e| {
+            Error::Connection(format!(
+                "cannot connect to {url}: {}",
+                format_error_chain(&e)
+            ))
+        })?;
         let capabilities = caps::detect(&self.shell).await;
         conn::handshake(self, &mut ws, capabilities).await?;
         conn::serve(Arc::clone(self), ws).await

@@ -9,7 +9,7 @@ use perry_protocol::rest::{EnrollExecutorRequest, EnrollExecutorResponse};
 
 use crate::caps;
 use crate::config::{self, Config};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, format_error_chain};
 use crate::exec::ShellSpec;
 use crate::tls::{TlsOptions, read_pem_certs};
 use crate::urls;
@@ -85,7 +85,12 @@ async fn request(
         .json(&body)
         .send()
         .await
-        .map_err(|e| Error::Enroll(format!("cannot reach the server: {e}")))?;
+        .map_err(|e| {
+            Error::Enroll(format!(
+                "cannot reach the server: {}",
+                format_error_chain(&e)
+            ))
+        })?;
     let status = response.status();
     if !status.is_success() {
         let text = response.text().await.unwrap_or_default();
@@ -93,10 +98,12 @@ async fn request(
             "the server answered {status}: {text}"
         )));
     }
-    response
-        .json()
-        .await
-        .map_err(|e| Error::Enroll(format!("bad answer of the server: {e}")))
+    response.json().await.map_err(|e| {
+        Error::Enroll(format!(
+            "bad answer of the server: {}",
+            format_error_chain(&e)
+        ))
+    })
 }
 
 /// The HTTP client for the enroll call.
