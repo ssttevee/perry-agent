@@ -1,10 +1,10 @@
 # WI-071: Backend: final archive, branch list, file attachments
 
-- Status: todo
+- Status: in-progress
 - Wave: 19
 - Depends on: —
 - Path: `crates/perry-server`, `crates/perry-runner`, `crates/perry-git`, `crates/perry-protocol`, `crates/perry-client-core`, `ui/fixture`, small UI changes (remove "Restore")
-- Branch: —
+- Branch: ssttevee/archive-branches-files
 
 ## Goal
 
