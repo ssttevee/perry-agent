@@ -1,10 +1,10 @@
 # WI-076: Transcript: spacing, icons, find bar, link rows
 
-- Status: todo
+- Status: in-progress
 - Wave: 20
 - Depends on: WI-071, WI-072
 - Path: `ui/perry-ui/src/views/session/transcript.rs`, `session/fork.rs`, new `session/find.rs`, `model/transcript.rs`, `ui/perry-ui/src/assets.rs` (icons), one mount point in `session/mod.rs`
-- Branch: —
+- Branch: `ssttevee/transcript-find-link-chips`
 
 ## Goal
 
