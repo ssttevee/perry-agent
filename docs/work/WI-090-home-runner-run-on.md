@@ -1,10 +1,10 @@
 # WI-090: Home runner: snapshots, run_on, list_runners, sync back
 
-- Status: todo
+- Status: in-progress
 - Wave: 24
 - Depends on: 087
 - Path: `crates/perry-runner`, `docker/runner/pi/perry/`
-- Branch: —
+- Branch: `ssttevee/runner-snapshots-run-on`
 
 ## Goal
 
