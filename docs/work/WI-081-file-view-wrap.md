@@ -60,6 +60,10 @@ Wrap long lines in the file Source and Diff views. See `docs/design-v5.md` secti
 
 Chrome, local stack, 1280x800: Source and Diff wrap long lines with one line number each, and the diff color covers the wrapped rows. The toggle turns wrap off. Bug: with wrap on, the text uses the UI font, not the code font. Sent back to the child.
 
+### Orchestrator check of the font fix (2026-11-30)
+
+Chrome, local stack, `main` 9ddd9ad: with Wrap on, the Diff view of `hamlet_gen_z.md` uses the monospace code font and wraps long lines with one line number each. Pass.
+
 ## Follow-ups
 
 ### Fix: font of wrapped rows (branch `ssttevee/file-wrap-font`)
