@@ -15,7 +15,7 @@ use perry_protocol::{RequestId, SessionId, WorkspaceId};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{OwnedMutexGuard, mpsc, watch};
 
-use crate::checkouts::Checkouts;
+use crate::checkouts::{Checkouts, Turn};
 use crate::conn::Tx;
 use crate::error::Error;
 use crate::exec::{Outcome, ShellSpec, cancelled, run_command};
@@ -80,12 +80,13 @@ impl Drop for TempFile {
 pub async fn run_job(
     ctx: JobCtx,
     req: StartReq,
+    turn: Turn,
     chunks: mpsc::UnboundedReceiver<BundleChunk>,
     cancel: watch::Receiver<bool>,
 ) {
     let started = Instant::now();
     let mut guard = None;
-    let finished = job(&ctx, &req, chunks, cancel, &mut guard, started).await;
+    let finished = job(&ctx, &req, turn, chunks, cancel, &mut guard).await;
     let duration_ms = started.elapsed().as_millis() as u64;
     let (result_commit, result_bundle_chunks, bundle) = match finished.result {
         Some(r) => {
@@ -116,10 +117,10 @@ pub async fn run_job(
 async fn job(
     ctx: &JobCtx,
     req: &StartReq,
+    turn: Turn,
     mut chunks: mpsc::UnboundedReceiver<BundleChunk>,
     mut cancel: watch::Receiver<bool>,
     guard: &mut Option<OwnedMutexGuard<()>>,
-    _started: Instant,
 ) -> Finished {
     if !is_object_id(&req.snapshot) {
         return Finished::failed("invalid_snapshot");
@@ -176,10 +177,10 @@ async fn job(
         }
     }
 
-    // One exec at a time in a checkout.
+    // One exec at a time in a checkout, in the order of arrival.
     let held = tokio::select! {
         () = cancelled(&mut cancel) => return Finished::failed("cancelled"),
-        held = ctx.checkouts.lock(req.workspace_id, req.session_id) => held,
+        held = turn.wait() => held,
     };
     *guard = Some(held);
 

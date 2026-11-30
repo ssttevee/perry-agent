@@ -32,6 +32,16 @@ pub struct Runtime {
 impl Runtime {
     pub fn new(config: Config, key: SigningKey, tls: TlsOptions) -> Arc<Self> {
         let shell = ShellSpec::from_config(config.shell.as_deref());
+        Self::with_shell(config, key, tls, shell)
+    }
+
+    /// Like [`Runtime::new`], with the shell given. Tests use it for a fixed shell.
+    pub fn with_shell(
+        config: Config,
+        key: SigningKey,
+        tls: TlsOptions,
+        shell: ShellSpec,
+    ) -> Arc<Self> {
         let checkouts = Arc::new(Checkouts::new(config.checkouts_dir()));
         Arc::new(Self {
             config,

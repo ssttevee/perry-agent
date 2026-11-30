@@ -77,3 +77,50 @@ pub fn prune(root: &Path, older_than: Duration, all: bool, dry_run: bool) -> Res
     }
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checkouts::{USED_MARKER, touch};
+    use crate::git::CONTROL_DIR;
+
+    fn make(root: &Path, ws: &str, session: &str, age: Duration) -> PathBuf {
+        let path = root.join("checkouts").join(ws).join(session);
+        std::fs::create_dir_all(&path).unwrap();
+        touch(&path);
+        let marker = path.join(CONTROL_DIR).join(USED_MARKER);
+        let file = std::fs::File::options().write(true).open(marker).unwrap();
+        file.set_modified(SystemTime::now() - age).unwrap();
+        path
+    }
+
+    #[test]
+    fn removes_only_old_checkouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = Duration::from_secs(24 * 3600);
+        let old = make(dir.path(), "w1", "old", day * 30);
+        let fresh = make(dir.path(), "w1", "fresh", Duration::from_secs(5));
+        let lonely = make(dir.path(), "w2", "old", day * 30);
+        let list = prune(dir.path(), day * 14, false, true).unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(old.exists(), "a dry run removes nothing");
+        let list = prune(dir.path(), day * 14, false, false).unwrap();
+        assert!(list.iter().all(|p| p.removed));
+        assert!(!old.exists() && !lonely.exists());
+        assert!(
+            !lonely.parent().unwrap().exists(),
+            "an empty workspace directory goes"
+        );
+        assert!(fresh.exists());
+        prune(dir.path(), day * 14, true, false).unwrap();
+        assert!(!fresh.exists());
+    }
+
+    #[test]
+    fn prune_fails_while_the_executor_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let _lock = RunLock::acquire(dir.path()).unwrap();
+        assert!(prune(dir.path(), Duration::ZERO, true, false).is_err());
+        assert!(RunLock::acquire(dir.path()).is_err());
+    }
+}

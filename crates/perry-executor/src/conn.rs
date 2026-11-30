@@ -353,9 +353,10 @@ impl Connection {
             shell: self.rt.shell.clone(),
             tmp_dir: self.rt.tmp_dir(),
         };
+        let turn = self.rt.checkouts.enqueue(req.workspace_id, req.session_id);
         let execs = Arc::clone(&self.execs);
         self.tasks.spawn(async move {
-            run_job(ctx, req, chunk_rx, cancel_rx).await;
+            run_job(ctx, req, turn, chunk_rx, cancel_rx).await;
             execs.lock().expect("exec map").remove(&id);
         });
     }
@@ -369,8 +370,9 @@ impl Connection {
         }
         let tx = self.tx.clone();
         let checkouts = Arc::clone(&self.rt.checkouts);
+        let turn = checkouts.enqueue(ws, session);
         self.tasks.spawn(async move {
-            let _guard = checkouts.lock(ws, session).await;
+            let _guard = turn.wait().await;
             match checkouts.remove(ws, session) {
                 Ok(()) => tx.send(ExecutorToServer::Ack { id }),
                 Err(e) => tx.error(Some(id), "remove_failed", e.to_string()),
