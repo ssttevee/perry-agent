@@ -3,7 +3,7 @@
 use sqlx::QueryBuilder;
 
 use super::enums::PromptKind;
-use super::enums::SessionTrigger;
+use super::enums::{SessionStatus, SessionTrigger};
 use super::error::{DbError, Result};
 use super::models::{
     DelegateFilter, NewDelegateSession, NewSession, NewSideChatSession, Session, SessionFilter,
@@ -451,7 +451,9 @@ impl Db {
         .ok_or(DbError::NotFound)
     }
 
-    /// The number of sessions that are not archived, other than `except`, with this worktree.
+    /// The number of sessions, other than `except`, that still use this worktree: those that
+    /// are not archived, and those that are archived but not `stopped` yet (the last step of
+    /// the archive).
     pub async fn count_open_sessions_on_worktree(
         &self,
         worktree_id: &str,
@@ -459,10 +461,11 @@ impl Db {
     ) -> Result<i64> {
         Ok(sqlx::query_scalar(
             "SELECT COUNT(*) FROM sessions
-             WHERE worktree_id = ? AND id != ? AND archived_at IS NULL",
+             WHERE worktree_id = ? AND id != ? AND (archived_at IS NULL OR status != ?)",
         )
         .bind(worktree_id)
         .bind(except)
+        .bind(SessionStatus::Stopped)
         .fetch_one(&self.pool)
         .await?)
     }

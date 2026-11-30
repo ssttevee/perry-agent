@@ -1380,3 +1380,61 @@ async fn row_wt(h: &H, id: &str) -> String {
         .worktree_id
         .unwrap()
 }
+
+/// Two threads on one worktree archive at the same time: the worktree goes once, after both
+/// threads have stopped.
+#[tokio::test]
+async fn parallel_archives_of_two_threads_on_one_worktree_remove_it_once() {
+    use perry_server::db::{NewSession, SessionTrigger};
+    let h = Arc::new(H::new().await);
+    let first = h.session("worktree").await;
+    let a = first["id"].as_str().unwrap().to_owned();
+    let row = h.db.get_session(&a).await.unwrap().unwrap();
+    let b =
+        h.db.create_session(NewSession {
+            workspace_id: row.workspace_id.clone(),
+            project_id: row.project_id.clone(),
+            title: None,
+            cwd: row.cwd.clone(),
+            worktree_id: row.worktree_id.clone(),
+            model: None,
+            trigger: SessionTrigger::Manual,
+            schedule_run_id: None,
+            created_by: h.owner.clone(),
+            client_request_id: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let (ra, rb) = {
+        let (h1, a) = (h.clone(), a.clone());
+        let (h2, b) = (h.clone(), b.clone());
+        (
+            tokio::spawn(async move { h1.set_archived(&a, true).await.0 }),
+            tokio::spawn(async move { h2.set_archived(&b, true).await.0 }),
+        )
+    };
+    assert_eq!(ra.await.unwrap(), StatusCode::OK);
+    assert_eq!(rb.await.unwrap(), StatusCode::OK);
+    let removes = h
+        .runner
+        .calls()
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                Call::Git {
+                    op: GitOp::WorktreeRemove { .. },
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(removes, 1);
+    let wt =
+        h.db.get_worktree(&row_wt(&h, &a).await)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(wt.removed_at.is_some());
+}

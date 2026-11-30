@@ -6,6 +6,7 @@
 //! pi (which reads any path) can read it.
 
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -48,6 +49,41 @@ pub fn check_name(name: &str) -> Result<(), OpError> {
     }
 }
 
+/// Make sure that `dir` is a real directory (not a symbolic link): make it if it is missing.
+/// A process of the workspace could replace a directory with a link and so point a write at
+/// another place.
+fn ensure_dir(dir: &Path, create: bool) -> Result<bool, OpError> {
+    let io = |e: std::io::Error| OpError::new("io_error", e.to_string());
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => Err(OpError::new(
+            "unsafe_path",
+            "the attachment path has a link or a file where a directory belongs",
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if create {
+                std::fs::create_dir(dir).map_err(io)?;
+            }
+            Ok(create)
+        }
+        Err(e) => Err(io(e)),
+    }
+}
+
+/// Check (and make) the directories above `<id>`, then `<id>` itself when `create` is set.
+/// Returns `false` when the directory of the upload does not exist and `create` is not set.
+fn upload_dir(ws_root: &Path, id: &str, create: bool) -> Result<Option<PathBuf>, OpError> {
+    let perry = ws_root.join(".perry");
+    let base = perry.join("attachments");
+    let dir = base.join(id);
+    for d in [&perry, &base, &dir] {
+        if !ensure_dir(d, create)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(dir))
+}
+
 /// Run one operation. It is blocking: call it in `spawn_blocking`.
 pub fn run(ws_root: &Path, op: AttachmentOp) -> Result<(), OpError> {
     let io = |e: std::io::Error| OpError::new("io_error", e.to_string());
@@ -64,11 +100,14 @@ pub fn run(ws_root: &Path, op: AttachmentOp) -> Result<(), OpError> {
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(data)
                 .map_err(|_| OpError::new("invalid_data", "the chunk is not base64"))?;
-            let dir = root(ws_root).join(&attachment_id);
-            std::fs::create_dir_all(&dir).map_err(io)?;
+            let dir = upload_dir(ws_root, &attachment_id, true)?.expect("made above");
             let temp = dir.join(TEMP);
             let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true);
+            // Never follow a link at the temporary file.
+            options
+                .write(true)
+                .create(true)
+                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
             if offset == 0 {
                 options.truncate(true);
             }
@@ -92,7 +131,10 @@ pub fn run(ws_root: &Path, op: AttachmentOp) -> Result<(), OpError> {
         }
         AttachmentOp::Remove { attachment_id } => {
             check_id(&attachment_id)?;
-            match std::fs::remove_dir_all(root(ws_root).join(attachment_id)) {
+            let Some(dir) = upload_dir(ws_root, &attachment_id, false)? else {
+                return Ok(());
+            };
+            match std::fs::remove_dir_all(dir) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(e)),
                 _ => Ok(()),
             }
@@ -154,6 +196,36 @@ mod tests {
             std::fs::read(root(ws.path()).join(ID).join("f.bin")).unwrap(),
             b"z"
         );
+    }
+
+    #[test]
+    fn a_link_in_the_store_is_never_followed() {
+        let ws = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        // The directory of the store is a link.
+        std::fs::create_dir(ws.path().join(".perry")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), ws.path().join(".perry/attachments")).unwrap();
+        let e = run(ws.path(), put("a.txt", 0, b"x", true)).unwrap_err();
+        assert_eq!(e.code, "unsafe_path");
+        let remove = AttachmentOp::Remove {
+            attachment_id: ID.into(),
+        };
+        assert_eq!(run(ws.path(), remove).unwrap_err().code, "unsafe_path");
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        // The directory of an upload is a link.
+        std::fs::remove_file(ws.path().join(".perry/attachments")).unwrap();
+        std::fs::create_dir(ws.path().join(".perry/attachments")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root(ws.path()).join(ID)).unwrap();
+        let e = run(ws.path(), put("a.txt", 0, b"x", true)).unwrap_err();
+        assert_eq!(e.code, "unsafe_path");
+        // The temporary file is a link to a file outside.
+        std::fs::remove_file(root(ws.path()).join(ID)).unwrap();
+        std::fs::create_dir(root(ws.path()).join(ID)).unwrap();
+        let target = outside.path().join("victim");
+        std::fs::write(&target, "keep").unwrap();
+        std::os::unix::fs::symlink(&target, root(ws.path()).join(ID).join(TEMP)).unwrap();
+        assert!(run(ws.path(), put("a.txt", 0, b"x", true)).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
     }
 
     #[test]

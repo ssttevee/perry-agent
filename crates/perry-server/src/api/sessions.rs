@@ -1167,6 +1167,7 @@ async fn archive_locked(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
             },
         )
         .await?;
+    remove_worktree_if_unused(st, &row).await?;
     Ok(st.db.archive_session(&row.id).await?)
 }
 
@@ -1223,7 +1224,38 @@ async fn open_children(st: &AppState, row: &db::Session) -> ApiResult<Vec<db::Se
     Ok(out)
 }
 
-/// Remove the session in the runner and its worktree.
+/// Remove the worktree of an archived session when no other session needs it. The caller has
+/// set the state of the session to `stopped`. A session that is not archived, or that is
+/// archived but not `stopped` yet (its process or its children can still run), keeps the
+/// worktree. Whoever finishes last removes it: one lock makes the check and the removal one
+/// step. A failure is logged; a repeat of the archive tries again.
+async fn remove_worktree_if_unused(st: &AppState, row: &db::Session) -> ApiResult<()> {
+    let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
+    let _removal = WORKTREE_REMOVAL.lock().await;
+    if let Some(worktree_id) = &row.worktree_id
+        && let Some(wt) = st.db.get_worktree(worktree_id).await?
+        && wt.removed_at.is_none()
+        && !worktree_in_use(st, worktree_id, &row.id).await?
+        && let Some(project_id) = &row.project_id
+        && let Some(project) = st.db.get_project(project_id).await?
+    {
+        let op = perry_protocol::runner::GitOp::WorktreeRemove {
+            repo_path: project.path,
+            worktree_path: wt.path.clone(),
+            branch: wt.branch.clone(),
+            base_branch: wt.base_branch.clone(),
+        };
+        match st.runner.git(ws, op).await {
+            Ok(_) => {
+                st.db.mark_worktree_removed(&wt.id).await?;
+            }
+            Err(err) => tracing::warn!(%err, session = %row.id, "cannot remove the worktree"),
+        }
+    }
+    Ok(())
+}
+
+/// Stop the session in the runner and drop its terminals and its pending UI requests.
 async fn stop_and_remove(st: &AppState, row: &db::Session) -> ApiResult<()> {
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
     let sid: SessionId = mapping::id(&row.id)?;
@@ -1250,27 +1282,6 @@ async fn stop_and_remove(st: &AppState, row: &db::Session) -> ApiResult<()> {
                 request_id,
             },
         );
-    }
-    let _removal = WORKTREE_REMOVAL.lock().await;
-    if let Some(worktree_id) = &row.worktree_id
-        && let Some(wt) = st.db.get_worktree(worktree_id).await?
-        && wt.removed_at.is_none()
-        && !worktree_in_use(st, worktree_id, &row.id).await?
-        && let Some(project_id) = &row.project_id
-        && let Some(project) = st.db.get_project(project_id).await?
-    {
-        let op = perry_protocol::runner::GitOp::WorktreeRemove {
-            repo_path: project.path,
-            worktree_path: wt.path.clone(),
-            branch: wt.branch.clone(),
-            base_branch: wt.base_branch.clone(),
-        };
-        match st.runner.git(ws, op).await {
-            Ok(_) => {
-                st.db.mark_worktree_removed(&wt.id).await?;
-            }
-            Err(err) => tracing::warn!(%err, session = %row.id, "cannot remove the worktree"),
-        }
     }
     Ok(())
 }
