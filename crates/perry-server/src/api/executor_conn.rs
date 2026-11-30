@@ -200,6 +200,17 @@ async fn run(st: AppState, mut socket: WebSocket, address: Option<String>) {
     });
     let connected = st.executors.connect(id, tx);
     let generation = connected.generation;
+    // A revoke between the check of the handshake and `connect` found no connection to close.
+    // The revoke writes the row first, so this read sees it (or the revoke sees the connection).
+    let revoked = match st.db.get_executor(&row.id).await {
+        Ok(Some(fresh)) => fresh.revoked_at.is_some(),
+        Ok(None) => true,
+        Err(_) => false,
+    };
+    if revoked {
+        st.executors.disconnect(id, generation);
+        return close(&mut socket, CLOSE_POLICY, "authentication failed").await;
+    }
     if connected.replaced {
         // The old connection fails its execs in the hub. Its terminals end here.
         st.terminals.executor_gone(&st.hub, id);

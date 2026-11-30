@@ -94,9 +94,41 @@ impl Reservation<'_> {
 
     /// The runner opened the terminal. Add it and use the slot. When the exit of the terminal
     /// came before this call, the terminal is not added, and the result has `exited` set.
-    pub fn commit(self, workspace: WorkspaceId, mut terminal: Terminal) -> Terminal {
+    pub fn commit(self, workspace: WorkspaceId, terminal: Terminal) -> Terminal {
+        self.commit_checked(workspace, terminal, None)
+    }
+
+    /// Like [`Reservation::commit`], for a terminal on an executor. `epoch` is what
+    /// [`Registry::executor_epoch`] gave before the open. When the connection of the executor
+    /// was lost since then, the terminal is gone: it is not added, and `exited` is set.
+    pub fn commit_on_executor(
+        self,
+        workspace: WorkspaceId,
+        terminal: Terminal,
+        epoch: u64,
+    ) -> Terminal {
+        self.commit_checked(workspace, terminal, Some(epoch))
+    }
+
+    fn commit_checked(
+        self,
+        workspace: WorkspaceId,
+        mut terminal: Terminal,
+        epoch: Option<u64>,
+    ) -> Terminal {
         let registry = self.registry;
         let mut inner = registry.lock();
+        let lost = match (epoch, terminal.executor_id) {
+            (Some(epoch), Some(executor)) => {
+                inner.executor_epochs.get(&executor).copied().unwrap_or(0) != epoch
+            }
+            _ => false,
+        };
+        if lost {
+            inner.ended.add(terminal.id);
+            terminal.exited = true;
+            return terminal;
+        }
         // `self` drops at the end of the call and frees the slot, so add the entry first.
         let id = terminal.id;
         if inner.ended.contains(&id) {
@@ -192,6 +224,8 @@ struct Inner {
     counters: HashMap<SessionId, u32>,
     /// Numbers the subscribe attempts.
     attempts: u64,
+    /// Counts the losses of the connection of each executor (see [`Registry::executor_gone`]).
+    executor_epochs: HashMap<perry_protocol::ExecutorId, u64>,
 }
 
 /// A terminal that has lost its last watcher. The caller tells the runner.
@@ -626,6 +660,7 @@ impl Registry {
     /// The connection of an executor ended (or it was replaced). Its terminals end at once.
     pub fn executor_gone(&self, hub: &Hub, executor: perry_protocol::ExecutorId) {
         let mut inner = self.lock();
+        *inner.executor_epochs.entry(executor).or_insert(0) += 1;
         let ids: Vec<TerminalId> = inner
             .entries
             .values()
@@ -640,7 +675,17 @@ impl Registry {
         }
     }
 
-    /// The executor that holds a terminal, and the terminal workspace.
+    /// The number of losses of the connection of an executor so far. Read it before a
+    /// `terminal_open` and give it to [`Reservation::commit_on_executor`].
+    pub fn executor_epoch(&self, executor: perry_protocol::ExecutorId) -> u64 {
+        self.lock()
+            .executor_epochs
+            .get(&executor)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The executor that holds a terminal.
     pub fn executor_of(&self, id: TerminalId) -> Option<perry_protocol::ExecutorId> {
         self.lock()
             .entries
@@ -963,6 +1008,7 @@ pub async fn create(
     let created_at = crate::db::now();
     if let Some(executor) = req.executor {
         // The reservation frees its slot when this call fails (it drops).
+        let epoch = st.terminals.executor_epoch(executor);
         let name = st
             .open_executor_terminal(
                 ws,
@@ -975,7 +1021,7 @@ pub async fn create(
                 &created_at,
             )
             .await?;
-        return Ok(Json(reservation.commit(
+        return Ok(Json(reservation.commit_on_executor(
             ws,
             Terminal {
                 id,
@@ -987,6 +1033,7 @@ pub async fn create(
                 executor_id: Some(executor),
                 executor_name: Some(name),
             },
+            epoch,
         )));
     }
     // The reservation frees its slot when this call fails or is cancelled (it drops).
@@ -1202,6 +1249,39 @@ mod tests {
             queue,
             resync_buffer: queue,
         })
+    }
+
+    #[test]
+    fn a_terminal_whose_executor_was_lost_before_the_commit_is_not_added() {
+        let reg = Registry::default();
+        let hub = hub(8);
+        let (ws, session, id) = ids();
+        let executor = perry_protocol::ExecutorId::from_uuid(uuid::Uuid::now_v7()).unwrap();
+        let make = |id| Terminal {
+            id,
+            session_id: session,
+            title: "t".into(),
+            created_by: None,
+            created_at: "now".into(),
+            exited: false,
+            executor_id: Some(executor),
+            executor_name: Some("mac".into()),
+        };
+        // The connection is still the same at the commit: the terminal is added.
+        let epoch = reg.executor_epoch(executor);
+        let slot = reg.reserve(session).unwrap();
+        assert!(!slot.commit_on_executor(ws, make(id), epoch).exited);
+        assert_eq!(reg.list(session).len(), 1);
+        // The loss ends it.
+        reg.executor_gone(&hub, executor);
+        assert!(reg.list(session).is_empty());
+        // The executor acked the open and the connection broke before the commit.
+        let epoch = reg.executor_epoch(executor) - 1;
+        let id2 = TerminalId::from_uuid(uuid::Uuid::now_v7()).unwrap();
+        let slot = reg.reserve(session).unwrap();
+        let t = slot.commit_on_executor(ws, make(id2), epoch);
+        assert!(t.exited);
+        assert!(reg.list(session).is_empty());
     }
 
     /// A connection that watches `id`. It is live after the replay.

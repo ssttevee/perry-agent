@@ -464,7 +464,13 @@ impl ExecutorHub {
         if inner.index.contains_key(&key) {
             return Err(AcceptError::Invalid("the exec id is in use".to_owned()));
         }
-        let pending = inner.pending.remove(&key).unwrap_or_default();
+        // `begin` made the record when the request arrived. A missing record means that the
+        // runner connection ended since then: the exec has no runner to serve.
+        let Some(pending) = inner.pending.remove(&key) else {
+            return Err(AcceptError::Invalid(
+                "the runner connection ended before the exec started".to_owned(),
+            ));
+        };
         if let Some(why) = pending.broken {
             return Err(AcceptError::Invalid(why));
         }

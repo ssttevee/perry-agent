@@ -1091,6 +1091,13 @@ async fn bad_bundles_and_bad_requests_are_refused() {
     for body in cases {
         assert_eq!(code(h.run_start(ws, body).await), "invalid_input");
     }
+    // The runner connection ends between the request and its handler: the exec is refused.
+    let body = w.start("late", "mac", 0, Some("x"));
+    h.handler.request_begin(ws, &body);
+    h.handler.runner_disconnected(ws);
+    assert_eq!(code(h.handler.handle(ws, body).await), "invalid_input");
+    assert!(ex.quiet().await, "the executor never got the exec");
+    assert_eq!(h.state.executors.exec_count(), 0);
     // A repeated exec id.
     assert!(matches!(
         h.run_start(ws, w.start("dup", "mac", 0, Some("x"))).await,
