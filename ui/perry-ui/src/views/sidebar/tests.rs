@@ -1099,7 +1099,7 @@ async fn the_thread_menu_archives_and_deletes_after_a_confirm(cx: &mut TestAppCo
     // Archive asks first. A close of the dialog keeps the thread.
     let title = title_of(&env, cx, k_archive);
     right_click_thread(cx, &title);
-    click(cx, "context-menu-item-4");
+    click(cx, "context-menu-item-5");
     draw(cx);
     assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
     env.app
@@ -1113,7 +1113,7 @@ async fn the_thread_menu_archives_and_deletes_after_a_confirm(cx: &mut TestAppCo
     );
     // The confirm archives the thread. The open view closes and the row leaves the tree.
     right_click_thread(cx, &title);
-    click(cx, "context-menu-item-4");
+    click(cx, "context-menu-item-5");
     draw(cx);
     confirm(&env, cx);
     let st = env.store.clone();
@@ -1129,7 +1129,7 @@ async fn the_thread_menu_archives_and_deletes_after_a_confirm(cx: &mut TestAppCo
     let fixture_before = env._fixtures[0].session_count();
     let title = title_of(&env, cx, k_delete);
     right_click_thread(cx, &title);
-    click(cx, "context-menu-item-5");
+    click(cx, "context-menu-item-6");
     draw(cx);
     confirm(&env, cx);
     let st = env.store.clone();
@@ -1184,4 +1184,376 @@ async fn a_switch_from_the_settings_drops_the_view_to_go_back_to(cx: &mut TestAp
     draw(cx);
     // The old thread does not come back in the new workspace.
     assert_eq!(env.app.read_with(cx, |app, _| app.selected), None);
+}
+
+// ---------------------------------------------------------------------------------------------
+// WI-078: the toggle place, expand all, resize and multi-select
+
+#[gpui::test]
+async fn the_view_toggle_is_at_the_bottom_right_on_the_settings_line(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (_env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let toggle = cx.debug_bounds("sidebar-view-toggle").unwrap();
+    let sidebar = cx.debug_bounds("sidebar").unwrap();
+    let settings = cx.debug_bounds("sidebar-settings");
+    assert!(toggle.right() <= sidebar.right());
+    assert!(toggle.bottom() <= sidebar.bottom());
+    assert!(toggle.top() > sidebar.top() + sidebar.size.height / 2.);
+    // The Settings button has no debug selector: the toggle is on its line, at the right.
+    assert!(settings.is_none() || settings.unwrap().right() <= toggle.left());
+}
+
+#[gpui::test]
+async fn the_project_count_counts_only_top_level_threads(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let parent = key(&env, 0, 10);
+    rt.block_on(env.store.create_side_chat(
+        parent,
+        perry_protocol::rest::CreateSideChatRequest::default(),
+    ))
+    .unwrap();
+    wait_for(cx, "the child count", |cx| {
+        env.app.read_with(cx, |app, cx| {
+            app.test_snapshot(cx)
+                .session(parent)
+                .is_some_and(|s| s.child_count == 1)
+        })
+    });
+    open_tree(&env, cx);
+    let count = |env: &Env, cx: &mut VisualTestContext| {
+        env.app.read_with(cx, |app, cx| {
+            app.current_tree(cx)
+                .iter()
+                .map(|p| p.threads.len())
+                .sum::<usize>()
+        })
+    };
+    let before = count(&env, cx);
+    let parent_title = title_of(&env, cx, parent);
+    let chevron: &'static str = Box::leak(format!("tree-chevron-{parent_title}").into_boxed_str());
+    click(cx, chevron);
+    draw(cx);
+    assert_eq!(count(&env, cx), before);
+    assert_eq!(
+        env.app.read_with(cx, |app, cx| app.test_project_counts(cx)),
+        env.app.read_with(cx, |app, cx| app
+            .current_tree(cx)
+            .iter()
+            .map(|p| p.threads.len())
+            .collect::<Vec<_>>())
+    );
+}
+
+#[gpui::test]
+async fn the_tree_has_an_expand_all_toggle_in_place_of_the_filter(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    let parent = key(&env, 0, 10);
+    let child = rt
+        .block_on(env.store.create_side_chat(
+            parent,
+            perry_protocol::rest::CreateSideChatRequest::default(),
+        ))
+        .unwrap()
+        .session
+        .id;
+    wait_for(cx, "the child count", |cx| {
+        env.app.read_with(cx, |app, cx| {
+            app.test_snapshot(cx)
+                .session(parent)
+                .is_some_and(|s| s.child_count == 1)
+        })
+    });
+    // The mailbox view keeps the filter.
+    assert!(cx.debug_bounds("project-filter").is_some());
+    assert!(cx.debug_bounds("tree-expand-all").is_none());
+    open_tree(&env, cx);
+    assert!(cx.debug_bounds("project-filter").is_none());
+    assert!(cx.debug_bounds("tree-expand-all").is_some());
+    let child_title = title_of(&env, cx, SessionKey::new(parent.server, child));
+    let child_selector: &'static str =
+        Box::leak(format!("tree-thread-{child_title}").into_boxed_str());
+    assert!(cx.debug_bounds(child_selector).is_none());
+    // Expand all opens the thread with a child.
+    click(cx, "tree-expand-all");
+    draw(cx);
+    assert!(env.app.read_with(cx, |app, cx| app.tree_all_expanded(cx)));
+    wait_for(cx, "the child row", |cx| {
+        cx.debug_bounds(child_selector).is_some()
+    });
+    // Collapse all closes the threads and the projects.
+    click(cx, "tree-expand-all");
+    draw(cx);
+    assert!(cx.debug_bounds(child_selector).is_none());
+    assert!(cx.debug_bounds("tree-project-app").is_some());
+    assert!(cx.debug_bounds("tree-thread-Long session").is_none());
+    assert!(!env.app.read_with(cx, |app, cx| app.tree_all_expanded(cx)));
+    click(cx, "tree-expand-all");
+    draw(cx);
+    assert!(cx.debug_bounds("tree-thread-Long session").is_some());
+}
+
+#[gpui::test]
+async fn the_sidebar_width_changes_with_a_drag_of_its_edge_and_is_kept(cx: &mut TestAppContext) {
+    use crate::model::mailbox::SidebarWidthSetting;
+    use gpui::{Modifiers, MouseButton, point, px, size};
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    draw(cx);
+    let width =
+        |cx: &mut VisualTestContext| f32::from(cx.debug_bounds("sidebar").unwrap().size.width);
+    assert_eq!(width(cx), 256.);
+    let handle = cx.debug_bounds("sidebar-handle").unwrap().center();
+    cx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        point(handle.x + px(100.), handle.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    draw(cx);
+    assert_eq!(width(cx), 356.);
+    // The limits: 480 px at most, 200 px at least.
+    cx.simulate_mouse_move(
+        point(px(1200.), handle.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    draw(cx);
+    assert_eq!(width(cx), 480.);
+    cx.simulate_mouse_move(
+        point(px(0.), handle.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    draw(cx);
+    assert_eq!(width(cx), 200.);
+    let settings = cx.update(|_, cx| local_settings(cx));
+    assert_eq!(
+        settings.get::<SidebarWidthSetting>(),
+        256.,
+        "kept at the end"
+    );
+    cx.simulate_mouse_up(
+        point(px(0.), handle.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    assert_eq!(settings.get::<SidebarWidthSetting>(), 200.);
+    assert!(!env.app.read_with(cx, |app, _| app.is_resizing_sidebar()));
+    // A move after the release changes nothing.
+    cx.simulate_mouse_move(point(px(500.), handle.y), None, Modifiers::none());
+    draw(cx);
+    assert_eq!(width(cx), 200.);
+    // A new window reads the kept width.
+    let model = env.app.read_with(cx, |app, _| app.model.clone());
+    let (app2, cx2) = cx.add_window_view(|window, cx| PerryApp::new(model, window, cx));
+    assert_eq!(app2.read_with(cx2, |app, _| app.sidebar_width(1280.)), 200.);
+    // A double click on the edge goes back to the default width.
+    let handle = cx.debug_bounds("sidebar-handle").unwrap().center();
+    cx.simulate_event(gpui::MouseDownEvent {
+        position: handle,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    draw(cx);
+    assert_eq!(width(cx), 256.);
+    assert_eq!(settings.get::<SidebarWidthSetting>(), 256.);
+}
+
+fn select_titles(env: &Env, cx: &mut VisualTestContext) -> Vec<(SessionKey, String)> {
+    [10, 11, 12]
+        .iter()
+        .map(|n| {
+            let k = key(env, 0, *n);
+            (k, title_of(env, cx, k))
+        })
+        .collect()
+}
+
+fn click_with(cx: &mut VisualTestContext, selector: &'static str, modifiers: gpui::Modifiers) {
+    let at = cx.debug_bounds(selector).expect(selector).center();
+    cx.simulate_click(at, modifiers);
+    draw(cx);
+}
+
+fn row_selector(title: &str) -> &'static str {
+    Box::leak(format!("tree-thread-{title}").into_boxed_str())
+}
+
+#[gpui::test]
+async fn the_thread_menu_starts_select_mode_and_click_and_shift_click_choose_rows(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    open_tree(&env, cx);
+    let order = titles(&env, cx);
+    assert!(order.len() >= 3);
+    assert!(cx.debug_bounds("select-bar").is_none());
+    // "Select" is the item after Settle.
+    right_click_thread(cx, &order[0]);
+    click(cx, "context-menu-item-3");
+    draw(cx);
+    assert!(cx.debug_bounds("select-bar").is_some());
+    let selected = |env: &Env, cx: &mut VisualTestContext| {
+        env.app
+            .read_with(cx, |app, _| app.test_selected_keys().len())
+    };
+    assert_eq!(selected(&env, cx), 1);
+    // A click toggles a row and does not open the thread.
+    click(cx, row_selector(&order[1]));
+    assert_eq!(selected(&env, cx), 2);
+    assert_eq!(env.app.read_with(cx, |app, _| app.selected), None);
+    click(cx, row_selector(&order[1]));
+    assert_eq!(selected(&env, cx), 1);
+    // Shift-click selects the range from the anchor (the last plain click).
+    click_with(cx, row_selector(&order[0]), gpui::Modifiers::none());
+    click_with(cx, row_selector(&order[0]), gpui::Modifiers::none());
+    assert_eq!(selected(&env, cx), 1);
+    click_with(cx, row_selector(&order[2]), gpui::Modifiers::shift());
+    assert_eq!(selected(&env, cx), 3);
+    // Cancel ends the mode.
+    click(cx, "bulk-cancel");
+    assert!(cx.debug_bounds("select-bar").is_none());
+    assert_eq!(selected(&env, cx), 0);
+    // Escape ends it too, and a click opens a thread again.
+    right_click_thread(cx, &order[0]);
+    click(cx, "context-menu-item-3");
+    draw(cx);
+    assert!(cx.debug_bounds("select-bar").is_some());
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("select-bar").is_none());
+    click(cx, row_selector(&order[0]));
+    assert!(env.app.read_with(cx, |app, _| app.selected.is_some()));
+}
+
+#[gpui::test]
+async fn select_mode_works_in_the_mailbox_view_and_a_switch_ends_it(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 2);
+    draw(cx);
+    let k = key(&env, 0, 10);
+    env.app.update(cx, |app, cx| {
+        app.open_thread_menu(k, gpui::point(gpui::px(50.), gpui::px(50.)), cx)
+    });
+    draw(cx);
+    click(cx, "context-menu-item-3");
+    draw(cx);
+    assert!(cx.debug_bounds("select-bar").is_some());
+    let keys = env.app.read_with(cx, |app, cx| app.test_visible_keys(cx));
+    assert!(keys.len() >= 2);
+    let other = keys.iter().find(|x| **x != k).copied().unwrap();
+    env.app.update_in(cx, |app, window, cx| {
+        app.test_click_row(other, gpui::Modifiers::none(), window, cx)
+    });
+    assert_eq!(
+        env.app.read_with(cx, |app, _| app.test_selected_keys()),
+        [k, other].into_iter().collect()
+    );
+    // A workspace change ends the mode.
+    let ws = ws_key(&env, 1);
+    env.app.update(cx, |app, cx| app.set_workspace(ws, cx));
+    draw(cx);
+    assert!(cx.debug_bounds("select-bar").is_none());
+    assert!(
+        env.app
+            .read_with(cx, |app, _| app.test_selected_keys().is_empty())
+    );
+}
+
+#[gpui::test]
+async fn each_bulk_action_calls_the_store_and_archive_and_delete_ask_once(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    draw(cx);
+    open_tree(&env, cx);
+    let all = select_titles(&env, cx);
+    let (k0, k1, k2) = (all[0].0, all[1].0, all[2].0);
+    let settled = |env: &Env, k: SessionKey| {
+        env.store
+            .marks_of(k)
+            .is_some_and(|m| m.settled_rev.is_some())
+    };
+    let select = |env: &Env, cx: &mut VisualTestContext, keys: &[SessionKey]| {
+        env.app.update(cx, |app, cx| {
+            for k in keys {
+                app.start_select(*k, cx);
+            }
+        });
+        draw(cx);
+    };
+    // Settle and Unsettle.
+    select(&env, cx, &[k0, k1]);
+    click(cx, "bulk-settle");
+    let st = env.store.clone();
+    wait_for(cx, "the settle", move |_| {
+        [k0, k1]
+            .iter()
+            .all(|k| st.marks_of(*k).is_some_and(|m| m.settled_rev.is_some()))
+    });
+    assert!(!settled(&env, k2));
+    wait_for(cx, "the mode ends", |cx| {
+        cx.debug_bounds("select-bar").is_none()
+    });
+    select(&env, cx, &[k0, k1]);
+    click(cx, "bulk-unsettle");
+    let st = env.store.clone();
+    wait_for(cx, "the unsettle", move |_| {
+        [k0, k1]
+            .iter()
+            .all(|k| st.marks_of(*k).is_some_and(|m| m.settled_rev.is_none()))
+    });
+    wait_for(cx, "the mode ends", |cx| {
+        cx.debug_bounds("select-bar").is_none()
+    });
+    // Archive asks once. A close of the dialog keeps the threads and the selection.
+    select(&env, cx, &[k0, k1]);
+    click(cx, "bulk-archive");
+    assert!(env.app.read_with(cx, |app, _| app.test_has_modal()));
+    env.app
+        .update_in(cx, |app, window, cx| app.test_close_modal(window, cx));
+    draw(cx);
+    assert!(
+        env.store
+            .server_sessions(k0.server)
+            .iter()
+            .all(|s| s.archived_at.is_none())
+    );
+    assert_eq!(
+        env.app
+            .read_with(cx, |app, _| app.test_selected_keys().len()),
+        2
+    );
+    click(cx, "bulk-archive");
+    confirm(&env, cx);
+    let st = env.store.clone();
+    wait_for(cx, "the archive", move |_| {
+        st.server_sessions(k0.server)
+            .iter()
+            .filter(|s| (s.id == k0.id || s.id == k1.id) && s.archived_at.is_some())
+            .count()
+            == 2
+    });
+    wait_for(cx, "the mode ends", |cx| {
+        cx.debug_bounds("select-bar").is_none()
+    });
+    // Delete asks once for the rest.
+    let before = env._fixtures[0].session_count();
+    select(&env, cx, &[k2]);
+    click(cx, "bulk-delete");
+    confirm(&env, cx);
+    let st = env.store.clone();
+    wait_for(cx, "the delete", move |_| {
+        st.server_sessions(k2.server).iter().all(|s| s.id != k2.id)
+    });
+    assert_eq!(env._fixtures[0].session_count(), before - 1);
 }

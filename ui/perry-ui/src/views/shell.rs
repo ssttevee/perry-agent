@@ -405,6 +405,9 @@ impl PerryApp {
             self.close_popover(cx);
             return true;
         }
+        if self.end_select(cx) {
+            return true;
+        }
         if let Some((pane, _)) = &self.settings
             && pane.update(cx, |p, cx| p.close_switcher(cx))
         {
@@ -1145,18 +1148,27 @@ impl Render for PerryApp {
                 }
             }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
-                this.on_panel_drag(e, f32::from(window.viewport_size().width), cx)
+                this.on_panel_drag(e, f32::from(window.viewport_size().width), cx);
+                this.on_sidebar_drag(e, f32::from(window.viewport_size().width), cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.end_panel_resize(cx)),
+                cx.listener(|this, _, _, cx| {
+                    this.end_panel_resize(cx);
+                    this.end_sidebar_resize(cx);
+                }),
             )
             .font_family(crate::theme::UI_FONT)
             .text_size(px(crate::theme::size::TEXT))
             .text_color(t.text)
             .bg(t.bg)
             .when(!narrow && !in_settings, |d| {
-                d.child(sidebar::render(self, px(SIDEBAR_WIDTH), cx))
+                d.child(sidebar::render(
+                    self,
+                    px(self.sidebar_width(window_width)),
+                    true,
+                    cx,
+                ))
             })
             .child(
                 div()
@@ -1242,7 +1254,7 @@ impl Render for PerryApp {
                         .occlude()
                         .flex()
                         .flex_row()
-                        .child(sidebar::render(self, sidebar_width, cx))
+                        .child(sidebar::render(self, sidebar_width, false, cx))
                         .child(
                             div()
                                 .id("sidebar-scrim")
@@ -1255,22 +1267,33 @@ impl Render for PerryApp {
             })
             // While the user drags the handle, a layer over the window gets the mouse events.
             // The panel hides the parts of the window under it from the root otherwise.
-            .when(self.is_resizing_panel(), |d| {
-                d.child(
-                    div()
-                        .id("panel-drag-layer")
-                        .absolute()
-                        .inset_0()
-                        .cursor(gpui::CursorStyle::ResizeLeftRight)
-                        .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
-                            this.on_panel_drag(e, f32::from(window.viewport_size().width), cx)
-                        }))
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| this.end_panel_resize(cx)),
-                        ),
-                )
-            })
+            .when(
+                self.is_resizing_panel() || self.is_resizing_sidebar(),
+                |d| {
+                    d.child(
+                        div()
+                            .id("panel-drag-layer")
+                            .absolute()
+                            .inset_0()
+                            .cursor(gpui::CursorStyle::ResizeLeftRight)
+                            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
+                                this.on_panel_drag(e, f32::from(window.viewport_size().width), cx);
+                                this.on_sidebar_drag(
+                                    e,
+                                    f32::from(window.viewport_size().width),
+                                    cx,
+                                );
+                            }))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.end_panel_resize(cx);
+                                    this.end_sidebar_resize(cx);
+                                }),
+                            ),
+                    )
+                },
+            )
             .children(sidebar::render_overlay(self, cx))
             .children(self.context_menu.as_ref().map(|menu| {
                 // The menu coordinates are window coordinates. `content` starts at `area`.

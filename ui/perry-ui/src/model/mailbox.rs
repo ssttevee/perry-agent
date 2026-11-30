@@ -98,6 +98,37 @@ impl SettingKey for TreeViewSetting {
     }
 }
 
+/// The default width of the sidebar in logical pixels.
+pub const SIDEBAR_DEFAULT_WIDTH: f32 = 256.;
+/// The smallest width of the sidebar.
+pub const SIDEBAR_MIN_WIDTH: f32 = 200.;
+/// The largest width of the sidebar, and its largest part of the window.
+pub const SIDEBAR_MAX_WIDTH: f32 = 480.;
+const SIDEBAR_MAX_FRACTION: f32 = 0.5;
+
+/// The local setting for the width of the sidebar.
+pub struct SidebarWidthSetting;
+
+impl SettingKey for SidebarWidthSetting {
+    type Value = f32;
+    const KEY: &'static str = "sidebar.width";
+    fn default_value() -> f32 {
+        SIDEBAR_DEFAULT_WIDTH
+    }
+}
+
+/// Keep the width of the sidebar between the limits. A value that is not a number gives the
+/// default width.
+pub fn clamp_sidebar_width(width: f32, window_width: f32) -> f32 {
+    let width = if width.is_finite() {
+        width
+    } else {
+        SIDEBAR_DEFAULT_WIDTH
+    };
+    let max = (window_width * SIDEBAR_MAX_FRACTION).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+    width.clamp(SIDEBAR_MIN_WIDTH, max)
+}
+
 /// The filter that is stored for a workspace.
 pub fn stored_filter(
     all: &BTreeMap<String, Vec<ProjectId>>,
@@ -628,6 +659,17 @@ mod tests {
     use crate::model::testutil::*;
     use perry_protocol::SessionMarks;
     use serde_json::json;
+
+    #[test]
+    fn the_sidebar_width_stays_between_the_limits() {
+        assert_eq!(clamp_sidebar_width(300., 1280.), 300.);
+        assert_eq!(clamp_sidebar_width(10., 1280.), SIDEBAR_MIN_WIDTH);
+        assert_eq!(clamp_sidebar_width(900., 1280.), SIDEBAR_MAX_WIDTH);
+        // A small window: half of it, but never below the minimum.
+        assert_eq!(clamp_sidebar_width(900., 800.), 400.);
+        assert_eq!(clamp_sidebar_width(900., 300.), SIDEBAR_MIN_WIDTH);
+        assert_eq!(clamp_sidebar_width(f32::NAN, 1280.), SIDEBAR_DEFAULT_WIDTH);
+    }
 
     const DAY: i64 = 86_400_000;
 

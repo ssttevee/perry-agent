@@ -3,6 +3,7 @@
 //! the nesting, a chevron expands and collapses, and a dot shows the activity state.
 
 use super::mailbox::{action_button, action_slot};
+use super::select::checkbox;
 use crate::model::mailbox::relative_time;
 use crate::model::tree::{DotState, TreeProject, TreeThread, build_tree};
 use crate::theme::{Theme, theme};
@@ -48,6 +49,52 @@ impl PerryApp {
             &query,
             self.now_ms(cx),
         )
+    }
+
+    /// The numbers that the project rows show (a test helper).
+    #[cfg(test)]
+    pub(crate) fn test_project_counts(&self, cx: &gpui::App) -> Vec<usize> {
+        self.current_tree(cx)
+            .iter()
+            .map(|p| p.threads.len())
+            .collect()
+    }
+
+    /// A thread is open: a search opens all, so does "Expand all".
+    pub(super) fn thread_open(&self, key: SessionKey, searching: bool) -> bool {
+        searching || self.sidebar.tree_expand_all || self.sidebar.tree_open.contains(&key)
+    }
+
+    /// Every project of the tree is open and every thread with children is open.
+    pub(crate) fn tree_all_expanded(&self, cx: &gpui::App) -> bool {
+        let tree = self.current_tree(cx);
+        !tree.is_empty()
+            && tree.iter().all(|p| {
+                !self.sidebar.tree_closed.contains(&p.filter_id())
+                    && crate::model::tree::flatten(&p.threads)
+                        .iter()
+                        .filter(|t| t.expandable())
+                        .all(|t| self.thread_open(t.key, false))
+            })
+    }
+
+    /// Open all projects and threads, or close them all. An open loads the children that the
+    /// client does not have yet.
+    pub(crate) fn set_tree_expanded(&mut self, expand: bool, cx: &mut Context<Self>) {
+        let tree = self.current_tree(cx);
+        if expand {
+            self.sidebar.tree_closed.clear();
+            self.sidebar.tree_expand_all = true;
+            self.sidebar.tree_open.clear();
+            self.load_missing_children(cx);
+        } else {
+            self.sidebar.tree_expand_all = false;
+            self.sidebar.tree_open.clear();
+            for project in &tree {
+                self.sidebar.tree_closed.insert(project.filter_id());
+            }
+        }
+        cx.notify();
     }
 
     /// The list area of the tree view.
@@ -108,7 +155,8 @@ impl PerryApp {
     ) -> AnyElement {
         let t = theme(cx).clone();
         let id = project.filter_id();
-        let count: usize = project.threads.iter().map(TreeThread::count).sum();
+        // Only top-level threads count: an expanded child must not change the number.
+        let count = project.threads.len();
         let name = project.name.clone();
         div()
             .id(SharedString::from(format!("tree-project-{id}")))
@@ -166,7 +214,7 @@ impl PerryApp {
     ) -> AnyElement {
         let t = theme(cx).clone();
         let key = thread.key;
-        let open = (searching || self.sidebar.tree_open.contains(&key)) && thread.expandable();
+        let open = self.thread_open(key, searching) && thread.expandable();
         let selected = self.selected == Some(key);
         let group: SharedString = format!("tree-{}", key.id).into();
         let touch = crate::host::touch_device(cx);
@@ -238,9 +286,13 @@ impl PerryApp {
             .text_size(px(13.))
             .text_color(if settled { t.muted } else { t.text })
             .when(selected, |d| d.bg(t.selected))
+            .when(self.is_row_selected(key), |d| d.bg(t.active))
             .hover(|d| d.bg(t.hover))
             .child(guides)
             .child(chevron_slot)
+            .when(self.in_select_mode(), |d| {
+                d.child(checkbox(self.is_row_selected(key), &t))
+            })
             .child(dot(thread.dot, pulse, &t))
             .child(
                 div()
@@ -257,7 +309,9 @@ impl PerryApp {
                 div().text_size(px(11.)).text_color(t.muted).child(age),
                 action,
             ))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_session(key, window, cx)));
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                this.row_clicked(key, e, window, cx)
+            }));
         let row = self.with_thread_menu(row, key, cx);
         let mut block = div().flex().flex_col().child(row);
         if open {
@@ -313,6 +367,20 @@ impl PerryApp {
 
     /// Expand or collapse a thread. An expand loads the children that the client does not have.
     pub(super) fn toggle_tree_thread(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        if self.sidebar.tree_expand_all {
+            // Keep the other threads open and close this one.
+            self.sidebar.tree_expand_all = false;
+            let tree = self.current_tree(cx);
+            for project in &tree {
+                for t in crate::model::tree::flatten(&project.threads) {
+                    if t.expandable() && t.key != key {
+                        self.sidebar.tree_open.insert(t.key);
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
         if self.sidebar.tree_open.remove(&key) {
             cx.notify();
             return;

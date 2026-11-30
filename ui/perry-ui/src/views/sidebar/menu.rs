@@ -85,6 +85,9 @@ impl PerryApp {
             })),
             MenuEntry::Item(filter),
             MenuEntry::Item(settle),
+            MenuEntry::Item(item("Select", "square-check", |this, key, _, cx| {
+                this.start_select(key, cx)
+            })),
             MenuEntry::Separator,
             MenuEntry::Item(item("Archive", "archive", |this, key, window, cx| {
                 this.ask_thread_action(ThreadAction::Archive(key), window, cx)
@@ -134,16 +137,21 @@ impl PerryApp {
 
     /// `true` while a confirm of a thread command is open.
     pub(crate) fn has_thread_action(&self) -> bool {
-        self.sidebar.pending_action.is_some()
+        self.sidebar.pending_action.is_some() || self.sidebar.select.pending.is_some()
     }
 
     /// The user closed the confirm.
     pub(crate) fn cancel_thread_action(&mut self) {
         self.sidebar.pending_action = None;
+        self.sidebar.select.pending = None;
     }
 
     /// The user confirmed: do the command. The open view closes if it shows the thread.
-    pub(crate) fn run_thread_action(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_thread_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar.select.pending.is_some() {
+            self.run_bulk_action(window, cx);
+            return;
+        }
         let Some(action) = self.sidebar.pending_action.take() else {
             return;
         };

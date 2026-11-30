@@ -20,7 +20,6 @@ impl PerryApp {
             .map(|ws| workspace_projects(snap, ws))
             .unwrap_or_default();
         let badge_kind = filter_badge(&self.sidebar.filter, &projects);
-        let tree = self.sidebar.tree_view;
         let filter_open = self.sidebar.popover == Some(Popover::ProjectFilter);
         let filtered = badge_kind != FilterBadge::All;
         let content: AnyElement = match badge_kind {
@@ -44,7 +43,20 @@ impl PerryApp {
                 .child(b.to_string())
                 .into_any_element(),
         };
+        let expanded = self.tree_all_expanded(cx);
+        let expand_button = icon_button("tree-expand-all", &t)
+            .debug_selector(|| "tree-expand-all".to_owned())
+            .child(icon(
+                if expanded {
+                    "chevrons-down-up"
+                } else {
+                    "chevrons-up-down"
+                },
+                t.secondary,
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_tree_expanded(!expanded, cx)));
         let filter_button = icon_button("project-filter", &t)
+            .debug_selector(|| "project-filter".to_owned())
             .when(filter_open || filtered, |d| d.bg(t.active))
             .child(content)
             .on_click(cx.listener(|this, _, window, cx| {
@@ -80,13 +92,11 @@ impl PerryApp {
                     }))
                     .child(self.sidebar.search.clone()),
             )
-            .child(filter_button)
-            .child(
-                icon_button("sidebar-view-toggle", &t)
-                    .debug_selector(|| "sidebar-view-toggle".to_owned())
-                    .child(icon(if tree { "list" } else { "list-tree" }, t.secondary))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_tree_view(!tree, cx))),
-            )
+            .child(if self.sidebar.tree_view {
+                expand_button.into_any_element()
+            } else {
+                filter_button.into_any_element()
+            })
             .child(
                 icon_button("new-session", &t)
                     .child(icon("plus", t.secondary))

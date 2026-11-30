@@ -19,6 +19,8 @@
 mod header;
 mod mailbox;
 mod menu;
+mod resize;
+mod select;
 mod switcher;
 mod tree;
 
@@ -27,8 +29,9 @@ pub(crate) use menu::ThreadAction;
 use crate::host::host;
 use crate::model::mailbox::{
     CurrentWorkspaceSetting, Mailbox, ProjectFilterSetting, SettledShelfOpenSetting,
-    TreeViewSetting, WorkingShelfOpenSetting, WorkspaceKey, build_mailbox, next_after_settle,
-    prune_selection, resolve_workspace, store_filter, stored_filter, workspace_projects,
+    SidebarWidthSetting, TreeViewSetting, WorkingShelfOpenSetting, WorkspaceKey, build_mailbox,
+    next_after_settle, prune_selection, resolve_workspace, store_filter, stored_filter,
+    workspace_projects,
 };
 use crate::theme::theme;
 use crate::views::local_settings;
@@ -94,10 +97,18 @@ pub(crate) struct SidebarState {
     tree_open: HashSet<SessionKey>,
     /// The project nodes that are closed in the tree (the filter ID of the node).
     tree_closed: HashSet<ProjectId>,
+    /// "Expand all" is on: every thread with children is open, also the ones that load later.
+    tree_expand_all: bool,
     /// The threads whose children the sidebar asked for (the search needs them in the tree).
     children_requested: HashSet<SessionKey>,
     /// Archive or Delete that waits for the confirm.
     pending_action: Option<ThreadAction>,
+    /// The select mode (multi-select) and its state.
+    select: select::SelectState,
+    /// The width of the docked sidebar. It is the local setting `sidebar.width`.
+    width: f32,
+    /// A drag of the right edge: the x position and the width at the start.
+    resize_drag: Option<(f32, f32)>,
     /// The server whose "Remove" button waits for the second click.
     pub(super) confirm_remove: Option<ServerId>,
     _tick: Task<()>,
@@ -165,8 +176,12 @@ impl SidebarState {
             tree_view: settings.get::<TreeViewSetting>(),
             tree_open: HashSet::new(),
             tree_closed: HashSet::new(),
+            tree_expand_all: false,
             pending_action: None,
             children_requested: HashSet::new(),
+            select: select::SelectState::default(),
+            width: settings.get::<SidebarWidthSetting>(),
+            resize_drag: None,
             confirm_remove: None,
             _tick: tick,
         };
@@ -178,9 +193,10 @@ impl SidebarState {
 pub(crate) fn render(
     app: &PerryApp,
     width: gpui::Pixels,
+    resizable: bool,
     cx: &mut Context<PerryApp>,
 ) -> AnyElement {
-    app.render_sidebar(width, cx)
+    app.render_sidebar(width, resizable, cx)
 }
 
 /// The popovers of the sidebar. The shell draws them over the whole window, so that a click
@@ -190,7 +206,12 @@ pub(crate) fn render_overlay(app: &PerryApp, cx: &mut Context<PerryApp>) -> Opti
 }
 
 impl PerryApp {
-    fn render_sidebar(&self, width: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sidebar(
+        &self,
+        width: gpui::Pixels,
+        resizable: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx).clone();
         let no_servers = self.model.read(cx).snapshot.servers.is_empty();
         let searching = !self.sidebar.search.read(cx).text().trim().is_empty();
@@ -224,6 +245,7 @@ impl PerryApp {
         }
         div()
             .debug_selector(|| "sidebar".to_owned())
+            .relative()
             .w(width)
             .h_full()
             .flex_none()
@@ -235,12 +257,17 @@ impl PerryApp {
             .child(self.render_switcher_button(cx))
             .child(self.render_header(cx))
             .child(body)
+            .children(self.render_select_bar(cx))
             .child(
                 div()
                     .flex_none()
                     .p_2()
                     .border_t_1()
                     .border_color(t.border)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
                     .child(
                         div()
                             .id("sidebar-settings")
@@ -255,13 +282,30 @@ impl PerryApp {
                             .text_size(px(13.))
                             .text_color(t.secondary)
                             .hover(|d| d.bg(t.hover))
+                            .flex_1()
                             .child(icon("settings", t.secondary))
                             .child("Settings")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_default_settings(window, cx)
                             })),
+                    )
+                    .child(
+                        icon_button("sidebar-view-toggle", &t)
+                            .debug_selector(|| "sidebar-view-toggle".to_owned())
+                            .child(icon(
+                                if self.sidebar.tree_view {
+                                    "list"
+                                } else {
+                                    "list-tree"
+                                },
+                                t.secondary,
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_tree_view(!this.sidebar.tree_view, cx)
+                            })),
                     ),
             )
+            .when(resizable, |d| d.child(self.render_resize_handle(cx)))
             .into_any_element()
     }
 
@@ -333,6 +377,9 @@ impl PerryApp {
         if changed {
             self.sidebar.current = resolved;
             self.sidebar.settled_more = 0;
+            self.sidebar.select.clear();
+        } else {
+            self.prune_selection_keys(cx);
         }
     }
 
