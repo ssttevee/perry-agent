@@ -24,12 +24,12 @@ fn text(events: &[TerminalEvent]) -> String {
     let mut out = String::new();
     for e in events {
         match e {
-            TerminalEvent::Replay { data } => {
+            TerminalEvent::Replay { data, .. } => {
                 out.clear();
                 out.push_str(&String::from_utf8_lossy(data));
             }
             TerminalEvent::Output { data } => out.push_str(&String::from_utf8_lossy(data)),
-            TerminalEvent::Exited { .. } => {}
+            TerminalEvent::Resize { .. } | TerminalEvent::Exited { .. } => {}
         }
     }
     out
@@ -140,4 +140,92 @@ async fn a_closed_terminal_is_gone_and_a_late_watcher_gets_the_replay() {
     assert!(closed.exited);
     assert!(store.terminals(session).await.unwrap().is_empty());
     store.shutdown();
+}
+
+#[tokio::test]
+async fn the_fixture_sizes_the_terminal_by_the_smallest_fit_and_replays_the_sizes() {
+    let server = FixtureServer::start("A", 0).await;
+    let url = format!("http://{}", server.addr);
+    let mk = || {
+        ClientStore::new(
+            Arc::new(MemoryCache::new()),
+            Arc::new(MemoryCredentials::new()),
+            Options::default(),
+        )
+        .unwrap()
+    };
+    let (a, b) = (mk(), mk());
+    let ida = a.add_server("A", &url, Some(TOKEN)).await.unwrap();
+    let idb = b.add_server("A", &url, Some(TOKEN)).await.unwrap();
+    let session = until("sessions", || a.server_sessions(ida).first().map(|s| s.id)).await;
+    let terminal = a
+        .create_terminal(SessionKey::new(ida, session), 80, 24)
+        .await
+        .unwrap();
+    let (ka, kb) = (
+        TerminalKey::new(ida, terminal.id),
+        TerminalKey::new(idb, terminal.id),
+    );
+    a.watch_terminal(ka).unwrap();
+    b.watch_terminal(kb).unwrap();
+    let mut events = Vec::new();
+    until("the replay of a", || {
+        events.extend(a.take_terminal_events(ka));
+        (!events.is_empty()).then_some(())
+    })
+    .await;
+    until("b is watching", || {
+        (server.terminals().len() == 1).then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    a.terminal_resize(ka, 120, 40).unwrap();
+    b.terminal_resize(kb, 47, 30).unwrap();
+    until("the smallest size", || {
+        (server.terminals()[0].1, server.terminals()[0].2)
+            .eq(&(47, 30))
+            .then_some(())
+    })
+    .await;
+    // The live resize reaches the client in order.
+    until("the live resize", || {
+        events.extend(a.take_terminal_events(ka));
+        events
+            .iter()
+            .any(|e| matches!(e, TerminalEvent::Resize { cols: 47, rows: 30 }))
+            .then_some(())
+    })
+    .await;
+    // The small client hides: the size grows back.
+    b.terminal_hidden(kb).unwrap();
+    until("the size grows back", || {
+        ((server.terminals()[0].1, server.terminals()[0].2) == (120, 40)).then_some(())
+    })
+    .await;
+    // A new watcher gets the start size and the resizes in the replay.
+    let c = mk();
+    let idc = c.add_server("A", &url, Some(TOKEN)).await.unwrap();
+    let kc = TerminalKey::new(idc, terminal.id);
+    c.watch_terminal(kc).unwrap();
+    let mut late = Vec::new();
+    until("the late replay", || {
+        late.extend(c.take_terminal_events(kc));
+        (!late.is_empty()).then_some(())
+    })
+    .await;
+    match &late[0] {
+        TerminalEvent::Replay {
+            start_size,
+            resizes,
+            ..
+        } => {
+            assert_eq!(*start_size, Some((80, 24)));
+            let sizes: Vec<_> = resizes.iter().map(|r| (r.cols, r.rows)).collect();
+            assert_eq!(sizes, [(120, 40), (47, 30), (120, 40)]);
+        }
+        other => panic!("{other:?}"),
+    }
+    a.shutdown();
+    b.shutdown();
+    c.shutdown();
 }

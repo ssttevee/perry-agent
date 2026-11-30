@@ -7,8 +7,12 @@
 //! - `Change::Terminal` becomes `ModelEvent::Terminal`. `on_terminal_change` takes the events
 //!   and feeds the view (`Replay` resets first, `Output` appends, `Exited` shows the end).
 //! - The view sends `Input` and `Resize`. Input needs the `Edit` right and a running terminal.
-//!   A size goes only from the visible tab (the active tab of the open session, in an open
-//!   panel).
+//!   The `Resize` event is the fit size of the view. It goes to the server only while the view
+//!   counts: the tab is the active tab of the open session, the panel is open, the page is
+//!   visible and the user has the `Edit` right. When it stops to count, the client sends
+//!   `terminal_hidden` (design-v6 section 12.2).
+//! - The size of the model comes from the server: the start size and the resizes of a replay,
+//!   and the live `Resize` events. The view never sets it.
 //! - The list of the open terminals of the session (for the "+" menu) loads on a menu open, on
 //!   `mod+j` and after a reconnect. A terminal that is not in the list has ended.
 
@@ -77,7 +81,8 @@ struct Entry {
     view: Entity<TerminalView>,
     /// A text for an ended terminal.
     ended: Option<String>,
-    /// The last size sent to the server while the tab was visible.
+    /// The fit size that the server counts for this client. `None` while the view does not
+    /// count (or has not sent a size yet).
     sent: Option<(u16, u16)>,
     _subscription: Subscription,
 }
@@ -97,6 +102,8 @@ pub(crate) struct Terminals {
     visible: Option<TerminalKey>,
     /// A create call runs.
     creating: bool,
+    /// The page is visible (the web host tells; the desktop is always visible).
+    hidden_page: bool,
 }
 
 impl std::fmt::Debug for Terminals {
@@ -124,9 +131,9 @@ impl Terminals {
             .collect()
     }
 
-    /// The panel is hidden or closed. The next time that a tab shows, it sends its size again.
-    pub(crate) fn hide(&mut self) {
-        self.visible = None;
+    /// Set the page visibility at start.
+    pub(crate) fn set_page_visible(&mut self, visible: bool) {
+        self.hidden_page = !visible;
     }
 
     /// The label of a terminal tab.
@@ -322,11 +329,16 @@ pub(super) fn forget_keyboards(app: &PerryApp, cx: &mut App) {
 }
 
 impl Terminals {
-    /// The size of the view is not the size that the server has.
+    /// The fit size of the view is not the size that the server counts for this client.
     fn needs_size(&self, key: TerminalKey, cx: &App) -> bool {
-        self.entries
-            .get(&key)
-            .is_some_and(|e| e.ended.is_none() && e.sent != Some(e.view.read(cx).model().size()))
+        !self.hidden_page
+            && self.entries.get(&key).is_some_and(|e| {
+                e.ended.is_none()
+                    && e.view
+                        .read(cx)
+                        .fit_size()
+                        .is_some_and(|fit| e.sent != Some(fit))
+            })
     }
 }
 
@@ -526,6 +538,8 @@ impl PerryApp {
                 px(perry_terminal::FONT_SIZE),
                 cx,
             );
+            // The server decides the size of the grid (design-v6 section 12.2).
+            view.set_shared_size(true);
             view
         });
         let sub = cx.subscribe(&view, move |this, _, event: &TerminalEvent, cx| {
@@ -922,12 +936,31 @@ impl PerryApp {
             return;
         };
         let mut close_tab = false;
+        let mut resend_fit = false;
         for event in events {
             match event {
-                StoreEvent::Replay { data } => {
-                    entry.view.update(cx, |v, cx| v.replay(&data, cx));
+                StoreEvent::Replay {
+                    data,
+                    start_size,
+                    resizes,
+                } => {
+                    // A server that sends no sizes: the view keeps the old behavior and
+                    // follows its own size.
+                    let sized = start_size.is_some();
+                    let resizes: Vec<(usize, u16, u16)> =
+                        resizes.iter().map(|r| (r.at, r.cols, r.rows)).collect();
+                    entry.view.update(cx, |v, cx| {
+                        v.set_shared_size(sized);
+                        v.replay_sized(&data, start_size, &resizes, cx)
+                    });
                     // A shell that ran before is running again for the replay: no end state.
                     entry.ended = None;
+                    // A new subscribe has no fit size at the server. Send it again.
+                    entry.sent = None;
+                    resend_fit = true;
+                }
+                StoreEvent::Resize { cols, rows } => {
+                    entry.view.update(cx, |v, cx| v.set_grid(cols, rows, cx));
                 }
                 StoreEvent::Output { data } => entry.view.update(cx, |v, cx| v.feed(&data, cx)),
                 StoreEvent::Exited { code, reason } => {
@@ -948,6 +981,8 @@ impl PerryApp {
         }
         if close_tab {
             self.drop_terminal_tab(key, cx);
+        } else if resend_fit {
+            self.sync_terminal_fits(cx);
         }
         cx.notify();
     }
@@ -986,7 +1021,10 @@ impl PerryApp {
                 }
             }
             TerminalEvent::Resize { cols, rows } => {
-                if self.panel_ui.terminals.visible == Some(key) {
+                // The fit size of the view changed. The model keeps the size of the PTY.
+                if self.panel_ui.terminals.visible == Some(key)
+                    && !self.panel_ui.terminals.hidden_page
+                {
                     self.send_size(key, (*cols, *rows), cx);
                 }
             }
@@ -1006,26 +1044,55 @@ impl PerryApp {
         }
     }
 
-    /// The terminal tab that shows changed. Send the size of the tab that shows now.
-    fn set_visible_terminal(&mut self, key: Option<TerminalKey>, cx: &mut Context<Self>) {
-        let changed = self.panel_ui.terminals.visible != key;
-        self.panel_ui.terminals.visible = key;
-        let Some(key) = key else {
+    /// Make the server count the fit size of the one view that shows now, and only that one.
+    /// A view that stopped to count tells the server with `terminal_hidden`.
+    pub(crate) fn sync_terminal_fits(&mut self, cx: &mut Context<Self>) {
+        let showing = self
+            .panel_ui
+            .terminals
+            .visible
+            .filter(|_| !self.panel_ui.terminals.hidden_page);
+        let store = self.store(cx);
+        for (key, entry) in self.panel_ui.terminals.entries.iter_mut() {
+            if Some(*key) != showing && entry.sent.take().is_some() {
+                let _ = store.terminal_hidden(*key);
+            }
+        }
+        let Some(key) = showing else {
             return;
         };
-        if changed && let Some(entry) = self.panel_ui.terminals.entries.get_mut(&key) {
-            entry.sent = None;
-        }
         let Some(entry) = self.panel_ui.terminals.entries.get(&key) else {
             return;
         };
         if entry.ended.is_some() || !self.can_edit_terminal(entry.session, cx) {
             return;
         }
-        let size = entry.view.read(cx).model().size();
-        if entry.sent != Some(size) {
-            self.send_size(key, size, cx);
+        if let Some(fit) = entry.view.read(cx).fit_size()
+            && entry.sent != Some(fit)
+        {
+            self.send_size(key, fit, cx);
         }
+    }
+
+    /// The panel is hidden or closed: no terminal view counts now.
+    pub(crate) fn hide_terminals(&mut self, cx: &mut Context<Self>) {
+        self.panel_ui.terminals.visible = None;
+        self.sync_terminal_fits(cx);
+    }
+
+    /// The page became visible or hidden (the web host tells).
+    pub(crate) fn on_page_visibility(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.panel_ui.terminals.hidden_page == !visible {
+            return;
+        }
+        self.panel_ui.terminals.hidden_page = !visible;
+        self.sync_terminal_fits(cx);
+    }
+
+    /// The terminal tab that shows changed. Count the view of the tab that shows now.
+    fn set_visible_terminal(&mut self, key: Option<TerminalKey>, cx: &mut Context<Self>) {
+        self.panel_ui.terminals.visible = key;
+        self.sync_terminal_fits(cx);
     }
 }
 

@@ -186,7 +186,7 @@ impl PerryApp {
         self.panel_ui.menu_open = false;
         self.panel_ui.drag = None;
         if !open {
-            self.panel_ui.terminals.hide();
+            self.hide_terminals(cx);
         }
         local_settings(cx).set::<PanelOpenSetting>(&open);
         cx.notify();
@@ -201,7 +201,7 @@ impl PerryApp {
         self.panel_mut().set_open(false);
         self.panel_ui.menu_open = false;
         self.panel_ui.drag = None;
-        self.panel_ui.terminals.hide();
+        self.hide_terminals(cx);
         cx.notify();
     }
 

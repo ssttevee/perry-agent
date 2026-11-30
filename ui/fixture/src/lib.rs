@@ -1462,10 +1462,28 @@ async fn ws_handler(State(sh): St, h: HeaderMap, ws: WebSocketUpgrade) -> Respon
     ws.on_upgrade(move |socket| serve_ws(sh, socket))
 }
 
+/// Removes the fit sizes of a connection when it ends.
+struct FitGuard {
+    shared: Arc<Shared>,
+    conn: u64,
+}
+
+impl Drop for FitGuard {
+    fn drop(&mut self) {
+        terminal::forget_fit(&self.shared, self.conn, None);
+    }
+}
+
 async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
     tracing::debug!("{}: client connected", sh.name);
     let mut rx = sh.tx.subscribe();
     let mut topics: HashSet<String> = HashSet::new();
+    static CONNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let conn = CONNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _fits = FitGuard {
+        shared: sh.clone(),
+        conn,
+    };
     loop {
         let mut out: Vec<ServerMsg> = Vec::new();
         tokio::select! {
@@ -1490,10 +1508,20 @@ async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
                         }
                     }
                     ClientMsg::TerminalResize { terminal_id, cols, rows } => {
-                        terminal::resize(&sh, terminal_id, cols, rows);
+                        if topics.contains(&format!("terminal:{terminal_id}")) {
+                            terminal::resize(&sh, conn, terminal_id, cols, rows);
+                        }
+                    }
+                    ClientMsg::TerminalHidden { terminal_id } => {
+                        terminal::forget_fit(&sh, conn, Some(terminal_id));
                     }
                     ClientMsg::Unsubscribe { topics: t } => {
-                        for t in t { topics.remove(&t.to_string()); }
+                        for t in t {
+                            topics.remove(&t.to_string());
+                            if let perry_protocol::Topic::Terminal(id) = &t {
+                                terminal::forget_fit(&sh, conn, Some(*id));
+                            }
+                        }
                     }
                     ClientMsg::Ping => out.push(ServerMsg::Pong),
                     ClientMsg::Resync { session_id, last_seq, .. } => {
@@ -1517,7 +1545,9 @@ async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
                 Err(_) => continue,
                 Ok(ServerMsg::SessionEvent { session_id, .. })
                     if !topics.contains(&format!("session:{session_id}")) => {}
-                Ok(ServerMsg::TerminalOutput { terminal_id, .. } | ServerMsg::TerminalExited { terminal_id, .. })
+                Ok(ServerMsg::TerminalOutput { terminal_id, .. }
+                    | ServerMsg::TerminalResized { terminal_id, .. }
+                    | ServerMsg::TerminalExited { terminal_id, .. })
                     if !topics.contains(&format!("terminal:{terminal_id}")) => {}
                 Ok(other) => out.push(other),
             },

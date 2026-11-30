@@ -220,7 +220,30 @@ impl PerryApp {
         };
         app.sync_sidebar(cx);
         app.listen_for_nav_pops(window, cx);
+        app.listen_for_page_visibility(window, cx);
         app
+    }
+
+    /// Follow the visibility of the page: a hidden page does not count for the terminal size.
+    fn listen_for_page_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use futures::StreamExt as _;
+        self.panel_ui
+            .terminals
+            .set_page_visible(crate::host::page_visible(cx));
+        let Some(mut changes) = crate::host::visibility_changes(cx) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(visible) = changes.next().await {
+                if this
+                    .update(cx, |this, cx| this.on_page_visibility(visible, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Follow the back steps of the host (the browser history on the web, WI-085).

@@ -100,6 +100,19 @@ pub trait Host: 'static {
         None
     }
 
+    /// Is the page visible? The terminal counts for the shared size only while it is
+    /// (design-v6 section 12.2). The web host reads `document.hidden`. The desktop is always
+    /// visible.
+    fn page_visible(&self) -> bool {
+        true
+    }
+
+    /// The channel of the visibility changes of the page: `true` when it becomes visible. The
+    /// app asks once, when it starts. The default has no channel.
+    fn visibility_changes(&self) -> Option<futures::channel::mpsc::UnboundedReceiver<bool>> {
+        None
+    }
+
     /// The storage for the local settings (see `model::local_settings`). The app asks once, in
     /// `views::install`. The desktop keeps them in the client cache and the web app in
     /// `localStorage`. The default keeps them in memory only.
@@ -132,6 +145,18 @@ pub fn set_nav_depth(cx: &App, depth: usize) {
 /// Take the channel of the back steps of the host (see `Host::nav_pops`).
 pub fn nav_pops(cx: &App) -> Option<futures::channel::mpsc::UnboundedReceiver<usize>> {
     cx.try_global::<HostGlobal>().and_then(|h| h.0.nav_pops())
+}
+
+/// Is the page visible (see `Host::page_visible`)?
+pub fn page_visible(cx: &App) -> bool {
+    cx.try_global::<HostGlobal>()
+        .is_none_or(|h| h.0.page_visible())
+}
+
+/// Take the channel of the visibility changes of the host (see `Host::visibility_changes`).
+pub fn visibility_changes(cx: &App) -> Option<futures::channel::mpsc::UnboundedReceiver<bool>> {
+    cx.try_global::<HostGlobal>()
+        .and_then(|h| h.0.visibility_changes())
 }
 
 /// Does the host run on a device with a touch screen as the main pointer?

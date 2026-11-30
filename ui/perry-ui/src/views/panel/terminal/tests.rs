@@ -248,6 +248,156 @@ async fn a_size_goes_to_the_server_only_from_the_visible_tab(cx: &mut TestAppCon
     wait_for(cx, "the size again", |_| server_size(&env) == size);
 }
 
+/// The bytes that bash writes for a prompt that fills a line of 47 columns (WI-098), and then
+/// the typed `ls`. A line that has the prompt and `space CR` shows `ls` on the line below at
+/// 47 columns, and on top of the prompt at 120 columns.
+fn exact_width_prompt() -> Vec<u8> {
+    let mut prompt = b"root@295033ad90e8:/ws/worktrees/hello/s-4734dca3# ".to_vec();
+    assert_eq!(prompt.len(), 50, "the text of the prompt");
+    prompt.truncate(47);
+    let mut bytes = b"\x1b[?2004h".to_vec();
+    bytes.extend_from_slice(&prompt);
+    bytes.extend_from_slice(b" \r");
+    bytes.extend_from_slice(b"ls");
+    bytes
+}
+
+fn new_view(cx: &mut VisualTestContext, cols: u16, rows: u16) -> Entity<TerminalView> {
+    cx.update(|_, cx| {
+        cx.new(|cx| {
+            let mut v = TerminalView::new(cols, rows, cx).expect("a model");
+            v.set_shared_size(true);
+            v
+        })
+    })
+}
+
+#[gpui::test]
+async fn a_replay_with_sizes_gives_the_screen_of_the_live_stream(cx: &mut TestAppContext) {
+    let (_env, cx) = start(cx, |_| {});
+    let bytes = exact_width_prompt();
+    // The client that watched from the start: the PTY has 47 columns all the time.
+    let live = new_view(cx, 120, 20);
+    live.update(cx, |v, cx| {
+        v.set_grid(47, 20, cx);
+        v.feed(&bytes, cx);
+    });
+    let live_screen = screen(&live, cx);
+    assert!(
+        live_screen.contains("\nls"),
+        "ls is on the line below: {live_screen:?}"
+    );
+    // A client at 120 columns that feeds the bytes without the size shows a broken line.
+    let broken = new_view(cx, 120, 20);
+    broken.update(cx, |v, cx| v.feed(&bytes, cx));
+    assert!(screen(&broken, cx).starts_with("lsot@"));
+    // The replay has the start size: the same screen as the live client.
+    let late = new_view(cx, 120, 20);
+    late.update(cx, |v, cx| v.replay_sized(&bytes, Some((47, 20)), &[], cx));
+    assert_eq!(screen(&late, cx), live_screen);
+    assert_eq!(late.read_with(cx, |v, _| v.model().size()), (47, 20));
+    // A resize inside the replay: the terminal had 120 columns for the first bytes and 47
+    // for the rest. The late client applies it at the same place as the live client.
+    let split = 9;
+    let live2 = new_view(cx, 80, 20);
+    live2.update(cx, |v, cx| {
+        v.set_grid(120, 20, cx);
+        v.feed(&bytes[..split], cx);
+        v.set_grid(47, 20, cx);
+        v.feed(&bytes[split..], cx);
+    });
+    let late2 = new_view(cx, 80, 20);
+    late2.update(cx, |v, cx| {
+        v.replay_sized(&bytes, Some((120, 20)), &[(split, 47, 20)], cx)
+    });
+    assert_eq!(screen(&late2, cx), screen(&live2, cx));
+    assert_eq!(late2.read_with(cx, |v, _| v.model().size()), (47, 20));
+}
+
+#[gpui::test]
+async fn the_grid_follows_the_pty_size_and_not_the_size_of_the_view(cx: &mut TestAppContext) {
+    let (env, cx) = start(cx, |_| {});
+    let key = open_terminal(&env, cx);
+    let v = view(&env, key, cx);
+    let fit = v.read_with(cx, |v, _| v.fit_size()).expect("a fit size");
+    wait_for(cx, "the size of the view", |_| {
+        env.fixture.terminals()[0].1 == fit.0 && env.fixture.terminals()[0].2 == fit.1
+    });
+    // A second client with a small view shows the terminal. The PTY gets the smallest size.
+    let store2 = ClientStore::new(
+        Arc::new(MemoryCache::new()),
+        Arc::new(MemoryCredentials::new()),
+        Options::default(),
+    )
+    .unwrap();
+    let server2 = runtime()
+        .block_on(store2.add_server("T", &env.fixture.url(), Some(TOKEN)))
+        .unwrap();
+    let key2 = TerminalKey::new(server2, key.id);
+    store2.watch_terminal(key2).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let small = (fit.0.min(30) - 1, fit.1.min(8) - 1);
+    store2.terminal_resize(key2, small.0, small.1).unwrap();
+    wait_for(cx, "the grid has the small size", |cx| {
+        v.read_with(cx, |v, _| v.model().size()) == small
+    });
+    // The view is larger than the grid, and the fit size of the view did not change.
+    assert_eq!(v.read_with(cx, |v, _| v.fit_size()), Some(fit));
+    // The small client hides: the grid grows back to the size of this view.
+    store2.terminal_hidden(key2).unwrap();
+    wait_for(cx, "the grid grows back", |cx| {
+        v.read_with(cx, |v, _| v.model().size()) == fit
+    });
+    store2.shutdown();
+}
+
+#[gpui::test]
+async fn a_hidden_page_or_a_closed_panel_stops_to_count_and_a_new_show_counts_again(
+    cx: &mut TestAppContext,
+) {
+    let (env, cx) = start(cx, |_| {});
+    let key = open_terminal(&env, cx);
+    let v = view(&env, key, cx);
+    let fit = v.read_with(cx, |v, _| v.fit_size()).expect("a fit size");
+    let server_size = |env: &Env| {
+        let (_, c, r) = env.fixture.terminals().remove(0);
+        (c, r)
+    };
+    wait_for(cx, "the fit", |_| server_size(&env) == fit);
+    // A second client with a small fit: the PTY is small.
+    let store2 = ClientStore::new(
+        Arc::new(MemoryCache::new()),
+        Arc::new(MemoryCredentials::new()),
+        Options::default(),
+    )
+    .unwrap();
+    let server2 = runtime()
+        .block_on(store2.add_server("T", &env.fixture.url(), Some(TOKEN)))
+        .unwrap();
+    let key2 = TerminalKey::new(server2, key.id);
+    store2.watch_terminal(key2).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let big = (fit.0 + 40, fit.1 + 10);
+    store2.terminal_resize(key2, big.0, big.1).unwrap();
+    // This view is smaller, so it keeps deciding.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(server_size(&env), fit);
+    // The page is hidden: this view does not count, so the other client decides.
+    env.app
+        .update(cx, |app, cx| app.on_page_visibility(false, cx));
+    wait_for(cx, "the other size", |_| server_size(&env) == big);
+    // The page shows again: the view counts again and the size is small again.
+    env.app
+        .update(cx, |app, cx| app.on_page_visibility(true, cx));
+    wait_for(cx, "the fit again", |_| server_size(&env) == fit);
+    // The same for a closed panel.
+    env.app.update(cx, |app, cx| app.set_panel_open(false, cx));
+    wait_for(cx, "the other size again", |_| server_size(&env) == big);
+    env.app.update(cx, |app, cx| app.set_panel_open(true, cx));
+    wait_for(cx, "the fit once more", |_| server_size(&env) == fit);
+    store2.shutdown();
+}
+
 #[gpui::test]
 async fn a_viewer_cannot_make_type_or_close_on_the_server(cx: &mut TestAppContext) {
     let (env, cx) = start(cx, |f| f.set_role(Some("viewer")));
