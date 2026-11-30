@@ -188,7 +188,11 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
     };
 
     let hooks = Arc::new(RuntimeHooks::new(deps.host.clone(), pool.clone()));
-    let state = AppState::with_hooks(db, pool.clone(), hooks, &config.api);
+    let mut api_config = config.api.clone();
+    if api_config.public_url.is_empty() {
+        api_config.public_url = config.base_url.clone();
+    }
+    let state = AppState::with_hooks(db, pool.clone(), hooks, &api_config);
     pool.set_request_handler(state.request_handler());
 
     let (restored_tx, restored_rx) = tokio::sync::oneshot::channel::<()>();
@@ -227,9 +231,17 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
 /// The path that needs no credentials.
 const PUBLIC_VERSION_PATH: &str = "/api/v1/version";
 
-/// The auth layer for the API router. `GET /api/v1/version` passes without credentials.
+/// The enrollment of an executor needs no session: its one-time token is the credential
+/// (WI-088).
+const PUBLIC_ENROLL_PATH: &str = "/api/v1/executors/enroll";
+
+/// The auth layer for the API router. `GET /api/v1/version` and `POST /api/v1/executors/enroll`
+/// pass without credentials.
 async fn gate(State(auth): State<AuthService>, req: Request, next: Next) -> Response {
     if req.method() == axum::http::Method::GET && req.uri().path() == PUBLIC_VERSION_PATH {
+        return next.run(req).await;
+    }
+    if req.method() == axum::http::Method::POST && req.uri().path() == PUBLIC_ENROLL_PATH {
         return next.run(req).await;
     }
     auth::authenticate(State(auth), req, next).await
@@ -275,13 +287,17 @@ pub fn router(
     proxy: Option<ProxyService>,
     web: web::Web,
 ) -> Router {
+    let executor = api::executor_router(state.clone());
     let mut api = api::router(state);
     if let Some(proxy) = &proxy {
         api = api.merge(proxy.authorize_router());
     }
+    // The executor WebSocket has no user session. The signature of the executor is the
+    // credential (see `api::executor_conn`).
     let protected = api.layer(middleware::from_fn_with_state(auth.clone(), gate));
     let router = Router::new()
         .merge(auth::router(auth.clone()))
+        .merge(executor)
         .merge(protected)
         .fallback_service(
             web::router(web, auth.clone()).layer(middleware::from_fn_with_state(auth, api_gate)),

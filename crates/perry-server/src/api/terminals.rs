@@ -94,9 +94,41 @@ impl Reservation<'_> {
 
     /// The runner opened the terminal. Add it and use the slot. When the exit of the terminal
     /// came before this call, the terminal is not added, and the result has `exited` set.
-    pub fn commit(self, workspace: WorkspaceId, mut terminal: Terminal) -> Terminal {
+    pub fn commit(self, workspace: WorkspaceId, terminal: Terminal) -> Terminal {
+        self.commit_checked(workspace, terminal, None)
+    }
+
+    /// Like [`Reservation::commit`], for a terminal on an executor. `epoch` is what
+    /// [`Registry::executor_epoch`] gave before the open. When the connection of the executor
+    /// was lost since then, the terminal is gone: it is not added, and `exited` is set.
+    pub fn commit_on_executor(
+        self,
+        workspace: WorkspaceId,
+        terminal: Terminal,
+        epoch: u64,
+    ) -> Terminal {
+        self.commit_checked(workspace, terminal, Some(epoch))
+    }
+
+    fn commit_checked(
+        self,
+        workspace: WorkspaceId,
+        mut terminal: Terminal,
+        epoch: Option<u64>,
+    ) -> Terminal {
         let registry = self.registry;
         let mut inner = registry.lock();
+        let lost = match (epoch, terminal.executor_id) {
+            (Some(epoch), Some(executor)) => {
+                inner.executor_epochs.get(&executor).copied().unwrap_or(0) != epoch
+            }
+            _ => false,
+        };
+        if lost {
+            inner.ended.add(terminal.id);
+            terminal.exited = true;
+            return terminal;
+        }
         // `self` drops at the end of the call and frees the slot, so add the entry first.
         let id = terminal.id;
         if inner.ended.contains(&id) {
@@ -192,6 +224,8 @@ struct Inner {
     counters: HashMap<SessionId, u32>,
     /// Numbers the subscribe attempts.
     attempts: u64,
+    /// Counts the losses of the connection of each executor (see [`Registry::executor_gone`]).
+    executor_epochs: HashMap<perry_protocol::ExecutorId, u64>,
 }
 
 /// A terminal that has lost its last watcher. The caller tells the runner.
@@ -623,6 +657,65 @@ impl Registry {
         }
     }
 
+    /// The connection of an executor ended (or it was replaced). Its terminals end at once.
+    pub fn executor_gone(&self, hub: &Hub, executor: perry_protocol::ExecutorId) {
+        let mut inner = self.lock();
+        *inner.executor_epochs.entry(executor).or_insert(0) += 1;
+        let ids: Vec<TerminalId> = inner
+            .entries
+            .values()
+            .filter(|e| e.terminal.executor_id == Some(executor))
+            .map(|e| e.terminal.id)
+            .collect();
+        for id in ids {
+            inner.ended.add(id);
+            if let Some(entry) = inner.entries.remove(&id) {
+                finish(hub, entry, None, TerminalExitReason::ExecutorLost);
+            }
+        }
+    }
+
+    /// The number of losses of the connection of an executor so far. Read it before a
+    /// `terminal_open` and give it to [`Reservation::commit_on_executor`].
+    pub fn executor_epoch(&self, executor: perry_protocol::ExecutorId) -> u64 {
+        self.lock()
+            .executor_epochs
+            .get(&executor)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The executor that holds a terminal.
+    pub fn executor_of(&self, id: TerminalId) -> Option<perry_protocol::ExecutorId> {
+        self.lock()
+            .entries
+            .get(&id)
+            .and_then(|e| e.terminal.executor_id)
+    }
+
+    /// An executor says that a terminal ended. A terminal of another executor is ignored. An
+    /// unknown terminal is remembered (a create can be on its way).
+    pub fn executor_exited(
+        &self,
+        hub: &Hub,
+        executor: perry_protocol::ExecutorId,
+        id: TerminalId,
+        code: Option<i32>,
+        reason: TerminalExitReason,
+    ) {
+        let mut inner = self.lock();
+        match inner.entries.get(&id) {
+            Some(entry) if entry.terminal.executor_id != Some(executor) => {}
+            Some(_) => {
+                inner.ended.add(id);
+                if let Some(entry) = inner.entries.remove(&id) {
+                    finish(hub, entry, code, reason);
+                }
+            }
+            None => inner.ended.add(id),
+        }
+    }
+
     /// The server connected to the runner of a workspace.
     pub fn runner_connected(&self, hub: &Hub, workspace: WorkspaceId, restarted: bool) {
         let mut inner = self.lock();
@@ -715,6 +808,44 @@ fn finish(hub: &Hub, mut entry: Entry, code: Option<i32>, reason: TerminalExitRe
 // ---- helpers on the app state ----
 
 impl AppState {
+    /// Live output of a terminal on an executor (base64 `data`).
+    pub(crate) fn executor_terminal_output(
+        &self,
+        executor: perry_protocol::ExecutorId,
+        id: TerminalId,
+        offset: u64,
+        data: &str,
+    ) {
+        let Some(bytes) = terminal::decode(data) else {
+            tracing::warn!(%executor, terminal = %id, "an executor sent terminal output that is not base64");
+            return;
+        };
+        let Some((terminal, workspace)) = self.terminals.get(id) else {
+            return;
+        };
+        if terminal.executor_id != Some(executor) {
+            return;
+        }
+        let idle = self
+            .terminals
+            .output(&self.hub, workspace, id, offset, &bytes);
+        self.release_terminals(idle);
+    }
+
+    /// An executor says that a terminal ended.
+    pub(crate) fn executor_terminal_exited(
+        &self,
+        executor: perry_protocol::ExecutorId,
+        id: TerminalId,
+        code: Option<i32>,
+        reason: TerminalExitReason,
+    ) {
+        self.terminals
+            .executor_exited(&self.hub, executor, id, code, reason);
+    }
+}
+
+impl AppState {
     /// Tell the runner that terminals have no watcher any more. The runner then stops the
     /// live output and no longer holds itself for them.
     pub fn release_terminals(&self, idle: Vec<Idle>) {
@@ -730,7 +861,11 @@ impl AppState {
                 if st.terminals.watchers(id) > 0 {
                     return;
                 }
-                if let Err(err) = st.runner.terminal_unsubscribe(workspace, id).await {
+                let result = match st.terminals.executor_of(id) {
+                    Some(executor) => st.executor_terminal_unsubscribe(executor, id).await,
+                    None => st.runner.terminal_unsubscribe(workspace, id).await,
+                };
+                if let Err(err) = result {
                     tracing::debug!(%err, terminal = %id, "cannot unsubscribe from a terminal");
                 }
             });
@@ -859,6 +994,10 @@ pub async fn create(
     check_size(req.cols, req.rows)?;
     let ws: WorkspaceId = mapping::id(&workspace.id)?;
     let id = TerminalId::from_uuid(uuid::Uuid::now_v7()).map_err(ApiErr::internal)?;
+    if let Some(executor) = req.executor {
+        // A refusal (404, 403, 409) must not use a slot or a title number.
+        st.executor_for_terminal(ws, executor).await?;
+    }
     let reservation = st.terminals.reserve(sid).ok_or_else(|| {
         ApiErr::conflict(format!(
             "a session has at most {MAX_TERMINALS_PER_SESSION} terminals"
@@ -867,6 +1006,36 @@ pub async fn create(
     let title = reservation.title().to_owned();
     let created_by: Option<UserId> = user.user_id.parse().ok();
     let created_at = crate::db::now();
+    if let Some(executor) = req.executor {
+        // The reservation frees its slot when this call fails (it drops).
+        let epoch = st.terminals.executor_epoch(executor);
+        let name = st
+            .open_executor_terminal(
+                ws,
+                &row,
+                executor,
+                id,
+                &req,
+                &title,
+                created_by,
+                &created_at,
+            )
+            .await?;
+        return Ok(Json(reservation.commit_on_executor(
+            ws,
+            Terminal {
+                id,
+                session_id: sid,
+                title,
+                created_by,
+                created_at,
+                exited: false,
+                executor_id: Some(executor),
+                executor_name: Some(name),
+            },
+            epoch,
+        )));
+    }
     // The reservation frees its slot when this call fails or is cancelled (it drops).
     st.runner
         .terminal_open(
@@ -918,7 +1087,10 @@ pub async fn close(
     Path(id): Path<TerminalId>,
 ) -> ApiResult<Json<Terminal>> {
     let (terminal, workspace) = authorize_edit(&st, &user, id).await?;
-    st.runner.terminal_close(workspace, id).await?;
+    match terminal.executor_id {
+        Some(executor) => st.executor_terminal_close(executor, id).await?,
+        None => st.runner.terminal_close(workspace, id).await?,
+    }
     let ended = st
         .terminals
         .exited(&st.hub, id, None, TerminalExitReason::Closed);
@@ -942,8 +1114,8 @@ fn send_error(st: &AppState, conn: ConnId, err: &ApiErr) {
 
 /// `subscribe` to `terminal:<id>`: ask the runner for a replay and send it first.
 pub async fn watch(st: &AppState, user: &AuthenticatedUser, conn: ConnId, id: TerminalId) {
-    let workspace = match authorize_view(st, user, id).await {
-        Ok((_, workspace)) => workspace,
+    let (executor, workspace) = match authorize_view(st, user, id).await {
+        Ok((terminal, workspace)) => (terminal.executor_id, workspace),
         Err(err) => return send_error(st, conn, &err),
     };
     st.hub.subscribe(conn, Topic::Terminal(id), workspace);
@@ -957,7 +1129,11 @@ pub async fn watch(st: &AppState, user: &AuthenticatedUser, conn: ConnId, id: Te
     let st = st.clone();
     tokio::spawn(async move {
         let _ordered = ops.lock().await;
-        match st.runner.terminal_subscribe(workspace, id).await {
+        let subscribed = match executor {
+            Some(executor) => st.executor_terminal_subscribe(executor, id).await,
+            None => st.runner.terminal_subscribe(workspace, id).await,
+        };
+        match subscribed {
             Ok(replay) => {
                 let idle = st
                     .terminals
@@ -967,8 +1143,12 @@ pub async fn watch(st: &AppState, user: &AuthenticatedUser, conn: ConnId, id: Te
             Err(RunnerError::Rejected { code, .. }) if code == "unknown_terminal" => {
                 // The runner does not have the terminal (it restarted, or it ended while
                 // the server was not connected).
-                st.terminals
-                    .exited(&st.hub, id, None, TerminalExitReason::RunnerRestarted);
+                let reason = if executor.is_some() {
+                    TerminalExitReason::ExecutorLost
+                } else {
+                    TerminalExitReason::RunnerRestarted
+                };
+                st.terminals.exited(&st.hub, id, None, reason);
             }
             Err(err) => {
                 // A newer attempt of this connection keeps its subscription.
@@ -1006,7 +1186,7 @@ pub async fn input(
         let bytes = terminal::decode(data)
             .filter(|b| b.len() <= MAX_INPUT_BYTES)
             .ok_or_else(|| ApiErr::bad_request("data must be base64 text of at most 64 KiB"))?;
-        let (_, workspace) = authorize_edit(st, user, id).await?;
+        let (terminal, workspace) = authorize_edit(st, user, id).await?;
         if !st.terminals.take_input(id, bytes.len(), Instant::now()) {
             return Err(ApiErr::new(
                 axum::http::StatusCode::TOO_MANY_REQUESTS,
@@ -1014,7 +1194,10 @@ pub async fn input(
                 "the terminal input is over the limit of 1 MiB per second; the bytes were dropped",
             ));
         }
-        st.runner.terminal_input(workspace, id, bytes).await?;
+        match terminal.executor_id {
+            Some(executor) => st.executor_terminal_input(executor, id, &bytes)?,
+            None => st.runner.terminal_input(workspace, id, bytes).await?,
+        }
         Ok::<(), ApiErr>(())
     }
     .await;
@@ -1034,8 +1217,11 @@ pub async fn resize(
 ) {
     let result = async {
         check_size(cols, rows)?;
-        let (_, workspace) = authorize_edit(st, user, id).await?;
-        st.runner.terminal_resize(workspace, id, cols, rows).await?;
+        let (terminal, workspace) = authorize_edit(st, user, id).await?;
+        match terminal.executor_id {
+            Some(executor) => st.executor_terminal_resize(executor, id, cols, rows)?,
+            None => st.runner.terminal_resize(workspace, id, cols, rows).await?,
+        }
         Ok::<(), ApiErr>(())
     }
     .await;
@@ -1063,6 +1249,39 @@ mod tests {
             queue,
             resync_buffer: queue,
         })
+    }
+
+    #[test]
+    fn a_terminal_whose_executor_was_lost_before_the_commit_is_not_added() {
+        let reg = Registry::default();
+        let hub = hub(8);
+        let (ws, session, id) = ids();
+        let executor = perry_protocol::ExecutorId::from_uuid(uuid::Uuid::now_v7()).unwrap();
+        let make = |id| Terminal {
+            id,
+            session_id: session,
+            title: "t".into(),
+            created_by: None,
+            created_at: "now".into(),
+            exited: false,
+            executor_id: Some(executor),
+            executor_name: Some("mac".into()),
+        };
+        // The connection is still the same at the commit: the terminal is added.
+        let epoch = reg.executor_epoch(executor);
+        let slot = reg.reserve(session).unwrap();
+        assert!(!slot.commit_on_executor(ws, make(id), epoch).exited);
+        assert_eq!(reg.list(session).len(), 1);
+        // The loss ends it.
+        reg.executor_gone(&hub, executor);
+        assert!(reg.list(session).is_empty());
+        // The executor acked the open and the connection broke before the commit.
+        let epoch = reg.executor_epoch(executor) - 1;
+        let id2 = TerminalId::from_uuid(uuid::Uuid::now_v7()).unwrap();
+        let slot = reg.reserve(session).unwrap();
+        let t = slot.commit_on_executor(ws, make(id2), epoch);
+        assert!(t.exited);
+        assert!(reg.list(session).is_empty());
     }
 
     /// A connection that watches `id`. It is live after the replay.

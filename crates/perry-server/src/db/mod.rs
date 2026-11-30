@@ -27,6 +27,7 @@ mod config;
 mod crypto;
 mod enums;
 mod error;
+mod executors;
 mod links;
 mod marks;
 mod models;
@@ -47,6 +48,7 @@ pub use access::{Action, role_allows};
 pub use crypto::SecretsKey;
 pub use enums::*;
 pub use error::{DbError, Result};
+pub use executors::{Executor, ExecutorCheckout, UpdateExecutor};
 pub use links::SessionLinkRow;
 pub use models::*;
 

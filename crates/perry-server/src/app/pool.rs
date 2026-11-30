@@ -37,7 +37,8 @@ use async_trait::async_trait;
 use perry_protocol::client_ws::ResyncStatus;
 use perry_protocol::rest::UiResponse;
 use perry_protocol::runner::{
-    FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerResponse, RunnerSecrets,
+    FsOp, FsResult, GitOp, GitResult, LayerFile, RunnerRequest, RunnerResponse, RunnerSecrets,
+    ServerToRunner,
 };
 use perry_protocol::{SessionId, SessionStatus, TerminalId, WorkspaceId};
 use perry_runner::client::{
@@ -399,6 +400,9 @@ pub struct RunnerPool {
     host: Arc<dyn WorkspaceHost>,
     db: Db,
     slots: Mutex<HashMap<WorkspaceId, Slot>>,
+    /// The current client of each workspace, for the calls that cannot wait on the slot lock
+    /// (`exec_send`).
+    senders: Mutex<HashMap<WorkspaceId, Client>>,
     events: broadcast::Sender<RunnerEvent>,
     tweak: Option<ClientTweak>,
     connect_timeout: Duration,
@@ -459,6 +463,7 @@ impl RunnerPool {
             host,
             db,
             slots: Mutex::new(HashMap::new()),
+            senders: Mutex::new(HashMap::new()),
             events: broadcast::channel(EVENT_CHANNEL).0,
             tweak,
             connect_timeout: Duration::from_secs(10),
@@ -569,6 +574,10 @@ impl RunnerPool {
                         self.boots.clone(),
                         self.request_handler.clone(),
                     ));
+                    self.senders
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(ws, client.clone());
                     *guard = Some(Entry {
                         client: client.clone(),
                         endpoint,
@@ -631,6 +640,10 @@ impl RunnerPool {
     /// Call it when the runner stops or goes away.
     pub async fn evict(&self, ws: WorkspaceId) {
         let slot = self.slot(ws);
+        self.senders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&ws);
         if let Some(entry) = slot.lock().await.take() {
             entry.guards.clear();
             entry.client.shutdown().await;
@@ -880,6 +893,10 @@ impl RunnerPool {
         let Some(entry) = guard.take() else {
             return;
         };
+        self.senders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&ws);
         // Read the sessions while we hold the slot lock. A request that starts the runner
         // again needs this lock. So no session of the new connection is in the list.
         let rows = self.live_sessions(&ws.to_string()).await;
@@ -1162,6 +1179,9 @@ async fn pump(
             }
             ClientEvent::Disconnected => {
                 tracing::warn!(workspace = %ws, "runner connection lost");
+                if let Some(handler) = handler.get() {
+                    handler.runner_disconnected(ws);
+                }
                 // A session can end while the connection is down, and its "idle" event is
                 // lost. So release all guards. The next state event holds the runner again.
                 guards.clear();
@@ -1282,8 +1302,16 @@ async fn pump(
                 // The pump goes on and the connection reader never waits for the handler.
                 let client = client.clone();
                 let handler = handler.get().cloned();
+                if let Some(handler) = &handler {
+                    // In the order of the frames: the bundle chunks come next.
+                    handler.request_begin(ws, &body);
+                }
+                let exec_id = match &body {
+                    RunnerRequest::ExecStart { exec_id, .. } => Some(exec_id.clone()),
+                    _ => None,
+                };
                 tokio::spawn(async move {
-                    let result = match handler {
+                    let result = match &handler {
                         Some(handler) => handler.handle(ws, body).await,
                         None => RunnerResponse::Error {
                             code: "unavailable".to_owned(),
@@ -1291,7 +1319,26 @@ async fn pump(
                         },
                     };
                     client.respond(rid, result);
+                    if let (Some(handler), Some(exec_id)) = (&handler, exec_id) {
+                        handler.exec_responded(ws, &exec_id);
+                    }
                 });
+                None
+            }
+            ClientEvent::ExecBundleChunk {
+                exec_id,
+                index,
+                data,
+            } => {
+                if let Some(handler) = handler.get() {
+                    handler.exec_chunk(ws, exec_id, index, data);
+                }
+                None
+            }
+            ClientEvent::ExecCancel { exec_id } => {
+                if let Some(handler) = handler.get() {
+                    handler.exec_cancel(ws, exec_id);
+                }
                 None
             }
         };
@@ -1700,6 +1747,31 @@ impl RunnerClient for RunnerPool {
         self.client(workspace)
             .await?
             .models(cwd)
+            .await
+            .map_err(map_err)
+    }
+
+    fn exec_send(&self, workspace: WorkspaceId, msg: ServerToRunner) -> bool {
+        let client = self
+            .senders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&workspace)
+            .cloned();
+        client.is_some_and(|client| client.send(msg))
+    }
+
+    async fn executor_sync(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        executor: perry_protocol::ExecutorId,
+        timeout: Duration,
+    ) -> Result<(), RunnerError> {
+        // Never start a runner for this: the session has a runner when a terminal opens.
+        self.existing(workspace)
+            .await?
+            .executor_sync(session, executor, timeout)
             .await
             .map_err(map_err)
     }

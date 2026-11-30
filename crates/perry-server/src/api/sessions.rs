@@ -1328,6 +1328,8 @@ async fn stop_and_remove(st: &AppState, row: &db::Session) -> ApiResult<()> {
         Err(err) => return Err(err.into()),
     }
     st.terminals.session_gone(&st.hub, sid);
+    // Executors drop their checkout of the session (WI-088).
+    st.queue_checkout_removals(&row.id).await;
     for request_id in st.hub.take_session_pending_ui(sid) {
         st.hub.publish(
             ws,
@@ -1409,6 +1411,8 @@ async fn children_of(st: &AppState, row: &db::Session) -> ApiResult<Vec<db::Sess
 
 /// Remove a session in the runner. A failure is only logged.
 async fn remove_in_runner_best_effort(st: &AppState, row: &db::Session) {
+    // A checkout that an executor still holds goes too (a retry of the archive).
+    st.queue_checkout_removals(&row.id).await;
     if let (Ok(ws), Ok(sid)) = (
         mapping::id::<WorkspaceId>(&row.workspace_id),
         mapping::id::<SessionId>(&row.id),

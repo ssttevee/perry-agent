@@ -163,6 +163,31 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("cannot listen on {}", config.listen))?;
     tracing::info!(listen = %config.listen, "perry-server started");
+    // The private listener serves only the executor connect path (design-v6 section 4.3).
+    let executor_listen = config
+        .executor
+        .effective_listen(
+            std::env::var(perry_server::config::EXECUTOR_LISTEN_ENV)
+                .ok()
+                .as_deref(),
+        )
+        .map_err(anyhow::Error::msg)?;
+    let executor_server = match executor_listen {
+        Some(addr) => {
+            let listener = tokio::net::TcpListener::bind(addr)
+                .await
+                .with_context(|| format!("cannot listen on {addr} for executors"))?;
+            tracing::info!(listen = %addr, "executor listener started");
+            let router = perry_server::api::executor_router(app.state.clone())
+                .into_make_service_with_connect_info::<std::net::SocketAddr>();
+            Some(tokio::spawn(async move {
+                if let Err(err) = axum::serve(listener, router).await {
+                    tracing::error!(%err, "the executor listener stopped");
+                }
+            }))
+        }
+        None => None,
+    };
     // Open WebSocket connections keep a graceful shutdown open. Give them a short time.
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     // Connect info gives the peer address to the proxy (`X-Forwarded-For`).
@@ -184,6 +209,10 @@ async fn main() -> anyhow::Result<()> {
                 Err(_) => tracing::warn!("open connections did not close in 10 s"),
             }
         }
+    }
+    if let Some(task) = executor_server {
+        // Its WebSocket connections would keep a graceful stop open.
+        task.abort();
     }
     tracing::info!("perry-server stops");
     app.shutdown().await;

@@ -394,6 +394,15 @@ impl Hub {
         }
     }
 
+    /// All connections with their user ids (for the messages that go to users, not to topics).
+    pub fn connections(&self) -> Vec<(ConnId, String)> {
+        self.lock()
+            .conns
+            .iter()
+            .map(|(id, conn)| (*id, conn.user_id.clone()))
+            .collect()
+    }
+
     /// The connections that are subscribed to one of `topics` in `workspace`.
     pub fn recipients(&self, workspace: WorkspaceId, topics: &[Topic]) -> Vec<(ConnId, String)> {
         self.lock()
