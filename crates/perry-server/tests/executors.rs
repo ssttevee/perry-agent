@@ -1644,3 +1644,144 @@ async fn archiving_a_session_sends_checkout_remove_to_an_online_executor() {
     assert!(ex2.quiet().await);
     let _ = (&w.member, &w.stranger);
 }
+
+// ---- the real executor ----
+
+/// The real `perry-executor` library enrolls over HTTP, connects with its own signature and runs
+/// a command in a checkout that it builds from a real git bundle.
+#[tokio::test]
+async fn the_real_executor_enrolls_connects_and_runs_a_command() {
+    use perry_executor::config::{self, Config};
+    use perry_executor::enroll::{EnrollOptions, enroll};
+    use perry_executor::runtime::Runtime;
+    use perry_executor::tls::TlsOptions;
+
+    let w = world().await;
+    let h = &w.h;
+    let (st, v) = h
+        .post(&w.admin, "/executors/enrollments", json!({"name": "real"}))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let token = v["token"].as_str().unwrap().to_owned();
+
+    // The public router lets the enroll call and the connect path pass without a session.
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_dir = dir.path().join("cfg");
+    let cfg: Config = enroll(
+        &cfg_dir,
+        &EnrollOptions {
+            url: format!("http://{}", h.addr),
+            token,
+            name: None,
+            root: Some(dir.path().join("root")),
+            tls: TlsOptions::default(),
+            shell: None,
+        },
+    )
+    .await
+    .expect("the enrollment works");
+    assert_eq!(cfg.name, "real");
+    let key = config::load_key(&cfg_dir).unwrap();
+    let runtime = Runtime::new(cfg.clone(), key, TlsOptions::default());
+    let task = {
+        let runtime = runtime.clone();
+        tokio::spawn(async move {
+            let _ = runtime.connect_once().await;
+        })
+    };
+    let eid = cfg.executor_id;
+    eventually("online", || h.state.executors.is_online(eid)).await;
+    let (_, v) = h.get(&w.admin, "/executors").await;
+    assert_eq!(v["items"][0]["status"], "online");
+    assert!(v["items"][0]["labels"]["os"].is_string());
+
+    // A repository with one file and a bundle of it.
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "hello from the bundle\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "one"]);
+    let sha = String::from_utf8(git(&["rev-parse", "HEAD"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let bundle = git(&["bundle", "create", "-", "HEAD"]);
+    let chunks: Vec<&[u8]> = perry_protocol::executor::split_chunks(&bundle).collect();
+
+    let ws = w.wid();
+    let body = RunnerRequest::ExecStart {
+        session_id: w.session.parse().unwrap(),
+        exec_id: "real-1".into(),
+        target: format!("id:{eid}"),
+        snapshot: sha,
+        base: None,
+        bundle_chunks: chunks.len() as u32,
+        forced_files: vec![],
+        command: Some("cat a.txt".into()),
+        timeout_s: 60,
+        sync_back: false,
+    };
+    h.handler.request_begin(ws, &body);
+    for (i, c) in chunks.iter().enumerate() {
+        h.handler.exec_chunk(ws, "real-1".into(), i as u32, b64(c));
+    }
+    let r = h.handler.handle(ws, body).await;
+    assert!(matches!(r, RunnerResponse::ExecAccepted { .. }), "{r:?}");
+    h.handler.exec_responded(ws, "real-1");
+    eventually("exec exit", || {
+        h.runner
+            .exec_messages()
+            .iter()
+            .any(|(_, m)| matches!(m, ServerToRunner::ExecExit { .. }))
+    })
+    .await;
+    let msgs = h.runner.exec_messages();
+    let mut out = Vec::new();
+    for (_, m) in &msgs {
+        if let ServerToRunner::ExecOutput { data, .. } = m {
+            out.extend(B64.decode(data).unwrap());
+        }
+    }
+    assert_eq!(String::from_utf8_lossy(&out), "hello from the bundle\n");
+    let Some((
+        _,
+        ServerToRunner::ExecExit {
+            code,
+            snapshot_applied,
+            error,
+            ..
+        },
+    )) = msgs
+        .iter()
+        .find(|(_, m)| matches!(m, ServerToRunner::ExecExit { .. }))
+    else {
+        panic!("no exit");
+    };
+    assert_eq!(
+        (*code, *snapshot_applied, error.clone()),
+        (Some(0), true, None)
+    );
+    task.abort();
+}
