@@ -31,7 +31,7 @@ Small transcript changes, the find bar, and the rows for thread links and file a
 
 - Model: `model/find.rs` with `find_matches(transcript, expanded, query)`. Pane state in `session/find.rs`. Highlights go through `SelectableText` with `gpui::combine_highlights`. Scroll with `ListState::scroll_to_reveal_item`.
 - Key: one `OpenFind` action on a `SessionRoot` context on the pane root, so each pane handles it when it holds the focus.
-- Link chips from `details.links`. File chips wait for WI-071.
+- Link chips from `details.links`. File chips from the prompt attachments.
 
 ### What I did
 
