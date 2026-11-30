@@ -22,6 +22,7 @@ pub const MAX_NAME: usize = 200;
 const TEMP: &str = ".upload";
 
 /// The directory that holds all uploads of the workspace.
+#[cfg(test)]
 pub fn root(ws_root: &Path) -> PathBuf {
     ws_root.join(".perry").join("attachments")
 }
