@@ -19,6 +19,7 @@
 mod header;
 mod mailbox;
 mod menu;
+mod resize;
 mod switcher;
 mod tree;
 
@@ -27,8 +28,9 @@ pub(crate) use menu::ThreadAction;
 use crate::host::host;
 use crate::model::mailbox::{
     CurrentWorkspaceSetting, Mailbox, ProjectFilterSetting, SettledShelfOpenSetting,
-    TreeViewSetting, WorkingShelfOpenSetting, WorkspaceKey, build_mailbox, next_after_settle,
-    prune_selection, resolve_workspace, store_filter, stored_filter, workspace_projects,
+    SidebarWidthSetting, TreeViewSetting, WorkingShelfOpenSetting, WorkspaceKey, build_mailbox,
+    next_after_settle, prune_selection, resolve_workspace, store_filter, stored_filter,
+    workspace_projects,
 };
 use crate::theme::theme;
 use crate::views::local_settings;
@@ -98,6 +100,10 @@ pub(crate) struct SidebarState {
     children_requested: HashSet<SessionKey>,
     /// Archive or Delete that waits for the confirm.
     pending_action: Option<ThreadAction>,
+    /// The width of the docked sidebar. It is the local setting `sidebar.width`.
+    width: f32,
+    /// A drag of the right edge: the x position and the width at the start.
+    resize_drag: Option<(f32, f32)>,
     /// The server whose "Remove" button waits for the second click.
     pub(super) confirm_remove: Option<ServerId>,
     _tick: Task<()>,
@@ -167,6 +173,8 @@ impl SidebarState {
             tree_closed: HashSet::new(),
             pending_action: None,
             children_requested: HashSet::new(),
+            width: settings.get::<SidebarWidthSetting>(),
+            resize_drag: None,
             confirm_remove: None,
             _tick: tick,
         };
@@ -178,9 +186,10 @@ impl SidebarState {
 pub(crate) fn render(
     app: &PerryApp,
     width: gpui::Pixels,
+    resizable: bool,
     cx: &mut Context<PerryApp>,
 ) -> AnyElement {
-    app.render_sidebar(width, cx)
+    app.render_sidebar(width, resizable, cx)
 }
 
 /// The popovers of the sidebar. The shell draws them over the whole window, so that a click
@@ -190,7 +199,12 @@ pub(crate) fn render_overlay(app: &PerryApp, cx: &mut Context<PerryApp>) -> Opti
 }
 
 impl PerryApp {
-    fn render_sidebar(&self, width: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sidebar(
+        &self,
+        width: gpui::Pixels,
+        resizable: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx).clone();
         let no_servers = self.model.read(cx).snapshot.servers.is_empty();
         let searching = !self.sidebar.search.read(cx).text().trim().is_empty();
@@ -224,6 +238,7 @@ impl PerryApp {
         }
         div()
             .debug_selector(|| "sidebar".to_owned())
+            .relative()
             .w(width)
             .h_full()
             .flex_none()
@@ -282,6 +297,7 @@ impl PerryApp {
                             })),
                     ),
             )
+            .when(resizable, |d| d.child(self.render_resize_handle(cx)))
             .into_any_element()
     }
 

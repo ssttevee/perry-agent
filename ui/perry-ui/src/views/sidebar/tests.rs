@@ -1296,3 +1296,73 @@ async fn the_tree_has_an_expand_all_toggle_in_place_of_the_filter(cx: &mut TestA
     draw(cx);
     assert!(cx.debug_bounds("tree-thread-Long session").is_some());
 }
+
+#[gpui::test]
+async fn the_sidebar_width_changes_with_a_drag_of_its_edge_and_is_kept(cx: &mut TestAppContext) {
+    use crate::model::mailbox::SidebarWidthSetting;
+    use gpui::{Modifiers, MouseButton, point, px, size};
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, 1);
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    draw(cx);
+    let width =
+        |cx: &mut VisualTestContext| f32::from(cx.debug_bounds("sidebar").unwrap().size.width);
+    assert_eq!(width(cx), 256.);
+    let handle = cx.debug_bounds("sidebar-handle").unwrap().center();
+    cx.simulate_mouse_down(handle, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        point(handle.x + px(100.), handle.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    draw(cx);
+    assert_eq!(width(cx), 356.);
+    // The limits: 480 px at most, 200 px at least.
+    cx.simulate_mouse_move(
+        point(px(1200.), handle.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    draw(cx);
+    assert_eq!(width(cx), 480.);
+    cx.simulate_mouse_move(
+        point(px(0.), handle.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    draw(cx);
+    assert_eq!(width(cx), 200.);
+    let settings = cx.update(|_, cx| local_settings(cx));
+    assert_eq!(
+        settings.get::<SidebarWidthSetting>(),
+        256.,
+        "kept at the end"
+    );
+    cx.simulate_mouse_up(
+        point(px(0.), handle.y),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    assert_eq!(settings.get::<SidebarWidthSetting>(), 200.);
+    assert!(!env.app.read_with(cx, |app, _| app.is_resizing_sidebar()));
+    // A move after the release changes nothing.
+    cx.simulate_mouse_move(point(px(500.), handle.y), None, Modifiers::none());
+    draw(cx);
+    assert_eq!(width(cx), 200.);
+    // A new window reads the kept width.
+    let model = env.app.read_with(cx, |app, _| app.model.clone());
+    let (app2, cx2) = cx.add_window_view(|window, cx| PerryApp::new(model, window, cx));
+    assert_eq!(app2.read_with(cx2, |app, _| app.sidebar_width(1280.)), 200.);
+    // A double click on the edge goes back to the default width.
+    let handle = cx.debug_bounds("sidebar-handle").unwrap().center();
+    cx.simulate_event(gpui::MouseDownEvent {
+        position: handle,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    draw(cx);
+    assert_eq!(width(cx), 256.);
+    assert_eq!(settings.get::<SidebarWidthSetting>(), 256.);
+}
