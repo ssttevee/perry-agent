@@ -129,6 +129,11 @@ pub enum Call {
         workspace: WorkspaceId,
         terminal: TerminalId,
     },
+    ExecutorSync {
+        workspace: WorkspaceId,
+        session: SessionId,
+        executor: perry_protocol::ExecutorId,
+    },
 }
 
 #[derive(Default)]
@@ -177,6 +182,11 @@ struct Inner {
     fail_terminal_list: Option<RunnerError>,
     fail_terminal_subscribe: Option<RunnerError>,
     terminal_subscribe_delay: std::time::Duration,
+    /// The exec messages that the server sent to the home runner (`exec_send`).
+    exec_messages: Vec<(WorkspaceId, perry_protocol::runner::ServerToRunner)>,
+    /// The answers of the next `executor_sync` calls. Without one, the call succeeds.
+    sync_results: std::collections::VecDeque<Result<(), RunnerError>>,
+    executor_sync_delay: std::time::Duration,
 }
 
 /// The fake runner.
@@ -215,6 +225,21 @@ impl FakeRunner {
     /// All calls so far.
     pub fn calls(&self) -> Vec<Call> {
         self.lock().calls.clone()
+    }
+
+    /// The exec messages that the server sent to the home runner, in order.
+    pub fn exec_messages(&self) -> Vec<(WorkspaceId, perry_protocol::runner::ServerToRunner)> {
+        self.lock().exec_messages.clone()
+    }
+
+    /// Queue the answer of the next `executor_sync` call.
+    pub fn push_executor_sync_result(&self, result: Result<(), RunnerError>) {
+        self.lock().sync_results.push_back(result);
+    }
+
+    /// Make `executor_sync` wait before it answers.
+    pub fn set_executor_sync_delay(&self, delay: std::time::Duration) {
+        self.lock().executor_sync_delay = delay;
     }
 
     /// Make every call fail with `Unavailable`.
@@ -886,6 +911,34 @@ impl RunnerClient for FakeRunner {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+
+    fn exec_send(
+        &self,
+        workspace: WorkspaceId,
+        msg: perry_protocol::runner::ServerToRunner,
+    ) -> bool {
+        self.lock().exec_messages.push((workspace, msg));
+        true
+    }
+
+    async fn executor_sync(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        executor: perry_protocol::ExecutorId,
+        _timeout: std::time::Duration,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::ExecutorSync {
+            workspace,
+            session,
+            executor,
+        })?;
+        let delay = self.lock().executor_sync_delay;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        self.lock().sync_results.pop_front().unwrap_or(Ok(()))
     }
 
     async fn terminal_open(

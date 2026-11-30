@@ -486,6 +486,35 @@ pub trait RunnerClient: Send + Sync + 'static {
         unavailable_terminal()
     }
 
+    /// Send an exec message to the home runner of a workspace: `exec_output`, `exec_exit`,
+    /// `exec_result_chunk` or `exec_failed` (design-v6 section 6.2). The call does not wait.
+    /// Returns `false` when the message could not be queued. A message for a connection that
+    /// is down is lost, and the runner has failed its execs already. The default body drops
+    /// the message.
+    fn exec_send(
+        &self,
+        _workspace: WorkspaceId,
+        _msg: perry_protocol::runner::ServerToRunner,
+    ) -> bool {
+        false
+    }
+
+    /// Make the home runner sync a snapshot of a session to an executor, so that a terminal
+    /// can open there (`executor_sync`). Waits up to `timeout`. The runner answers `Rejected`
+    /// with the code `offline`, `forbidden`, `executor_lost`, `snapshot_failed`, `sync_failed`
+    /// or `unsupported`. The default body fails.
+    async fn executor_sync(
+        &self,
+        _workspace: WorkspaceId,
+        _session: SessionId,
+        _executor: perry_protocol::ExecutorId,
+        _timeout: std::time::Duration,
+    ) -> Result<(), RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot sync executors".to_owned(),
+        ))
+    }
+
     /// Subscribe to the live messages of all runners. A slow receiver can lose messages
     /// (`RecvError::Lagged`). Clients find the gap with the `seq` numbers.
     fn events(&self) -> broadcast::Receiver<RunnerEvent>;
@@ -504,6 +533,22 @@ fn unavailable_terminal<T>() -> Result<T, RunnerError> {
 #[async_trait]
 pub trait RunnerRequestHandler: Send + Sync + 'static {
     async fn handle(&self, workspace: WorkspaceId, body: RunnerRequest) -> RunnerResponse;
+
+    /// The exec hooks below run in the pump of the runner connection, in the order of the
+    /// frames, before the handler task starts. They must not block. The default bodies do
+    /// nothing.
+    ///
+    /// A request arrived. Called before `handle` runs.
+    fn request_begin(&self, _workspace: WorkspaceId, _body: &RunnerRequest) {}
+    /// The answer to the `exec_start` request of `exec_id` was queued for the runner. Output of
+    /// the exec can follow now.
+    fn exec_responded(&self, _workspace: WorkspaceId, _exec_id: &str) {}
+    /// A bundle chunk of an exec arrived from the runner.
+    fn exec_chunk(&self, _workspace: WorkspaceId, _exec_id: String, _index: u32, _data: String) {}
+    /// The runner cancels an exec.
+    fn exec_cancel(&self, _workspace: WorkspaceId, _exec_id: String) {}
+    /// The connection to the runner of a workspace ended. Its execs are over.
+    fn runner_disconnected(&self, _workspace: WorkspaceId) {}
 }
 
 /// A runner client that fails every call. The server uses it until the real client exists.

@@ -185,6 +185,15 @@ pub enum ClientEvent {
         code: Option<i32>,
         reason: TerminalExitReason,
     },
+    /// One chunk of the bundle of an `exec_start` request (WI-088). It comes after the
+    /// `Request` event of the same `exec_id`, in order.
+    ExecBundleChunk {
+        exec_id: String,
+        index: u32,
+        data: String,
+    },
+    /// The runner cancels an exec (WI-088).
+    ExecCancel { exec_id: String },
 }
 
 /// The title, creator and time of a terminal that the runner keeps.
@@ -1145,6 +1154,37 @@ impl RunnerClient {
         let _ = self.cmds.send(Cmd::Send(msg));
     }
 
+    /// Send a message that has no response (the exec messages of design-v6: `exec_output`,
+    /// `exec_exit`, `exec_result_chunk` and `exec_failed`). The message is dropped when the
+    /// connection is down. Returns `false` when the client task is gone.
+    pub fn send(&self, msg: ServerToRunner) -> bool {
+        self.cmds.send(Cmd::Send(msg)).is_ok()
+    }
+
+    /// Make the runner sync a snapshot of a session to an executor (`executor_sync`,
+    /// design-v6 section 6.2). The call waits for the answer up to `timeout`. A failure of the
+    /// runner is `ClientError::Rejected` with its code (for example `offline`, `forbidden`,
+    /// `executor_lost`, `snapshot_failed`, `sync_failed` or `unsupported`).
+    pub async fn executor_sync(
+        &self,
+        session_id: SessionId,
+        executor_id: perry_protocol::ExecutorId,
+        timeout: Duration,
+    ) -> Result<(), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::ExecutorSync {
+                    id,
+                    session_id,
+                    executor_id,
+                },
+                timeout,
+                None,
+            )
+            .await?;
+        expect_ack(r)
+    }
+
     /// Check the connection.
     pub async fn ping(&self) -> Result<(), ClientError> {
         let r = self
@@ -1486,8 +1526,18 @@ impl Conn<'_> {
         };
         match msg {
             RunnerToServer::HelloAck { .. } => {}
-            // TODO(WI-090): the exec messages of design-v6 are not used yet.
-            RunnerToServer::ExecBundleChunk { .. } | RunnerToServer::ExecCancel { .. } => {}
+            RunnerToServer::ExecBundleChunk {
+                exec_id,
+                index,
+                data,
+            } => self.emit_control(ClientEvent::ExecBundleChunk {
+                exec_id,
+                index,
+                data,
+            }),
+            RunnerToServer::ExecCancel { exec_id } => {
+                self.emit_control(ClientEvent::ExecCancel { exec_id })
+            }
             RunnerToServer::SessionEvent {
                 session_id,
                 epoch,
