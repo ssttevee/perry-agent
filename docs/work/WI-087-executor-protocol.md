@@ -1,10 +1,10 @@
 # WI-087: Protocol for executors and remote commands
 
-- Status: todo
+- Status: in-progress
 - Wave: 23
 - Depends on: —
 - Path: `crates/perry-protocol`, a new empty `crates/perry-executor`, the root `Cargo.toml`
-- Branch: —
+- Branch: `ssttevee/executor-protocol-types`
 
 ## Goal
 
