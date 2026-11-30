@@ -672,16 +672,21 @@ impl SchemaForm {
     ) {
         let base = slot_key(&field.key(), path);
         let nested = format!("{base}/");
-        let mut keys: Vec<&String> = self
-            .slots
-            .keys()
-            .filter(|k| **k == base || k.starts_with(&nested))
+        let new_key = format!("{base}@new");
+        // The inputs of the field in the order of the layout. The input of the value comes
+        // first. The "new key" inputs of a map come after the inputs of its entries.
+        let keys: Vec<String> = self
+            .collect(field)
+            .into_iter()
+            .map(|n| n.key)
+            .filter(|k| *k == base || *k == new_key || k.starts_with(&nested))
             .collect();
-        // The input of the value itself first, then the other inputs in key order. The "new key"
-        // inputs of nested maps come last.
-        keys.sort_by_key(|k| (k.ends_with("@new"), k.len(), (*k).clone()));
-        if let Some(key) = keys.first() {
-            let handle = self.slots[*key].input.read(cx).focus_handle.clone();
+        let key = keys
+            .iter()
+            .find(|k| !k.ends_with("@new"))
+            .or_else(|| keys.first());
+        if let Some(slot) = key.and_then(|k| self.slots.get(k)) {
+            let handle = slot.input.read(cx).focus_handle.clone();
             window.focus(&handle, cx);
         }
     }

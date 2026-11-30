@@ -517,6 +517,7 @@ impl PerryApp {
         if self.can_edit_terminal(key, cx) {
             menu = menu.child(
                 item(("panel-menu-item", 1), "terminal", "Terminal".into())
+                    .debug_selector(|| "panel-menu-item-terminal".to_owned())
                     .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
             );
         }

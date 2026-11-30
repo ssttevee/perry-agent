@@ -752,6 +752,19 @@ async fn an_empty_panel_shows_the_actions_as_buttons(cx: &mut TestAppContext) {
     });
     draw(cx);
     assert!(cx.debug_bounds("panel-empty-files").is_some());
+    // The buttons follow the same capability checks as the "+" menu.
+    let empty_terminal = cx.debug_bounds("panel-empty-terminal").is_some();
+    let empty_chat = cx.debug_bounds("panel-empty-side-chat").is_some();
+    click(cx, "panel-add");
+    assert_eq!(
+        cx.debug_bounds("panel-menu-side-chat").is_some(),
+        empty_chat
+    );
+    assert_eq!(
+        cx.debug_bounds("panel-menu-item-terminal").is_some(),
+        empty_terminal
+    );
+    click(cx, "panel-add");
     let panel = cx.debug_bounds("right-panel").unwrap();
     let files = cx.debug_bounds("panel-empty-files").unwrap();
     assert!((files.center().x - panel.center().x).abs() < gpui::px(1.));
