@@ -21,6 +21,7 @@ References:
 - Add thread links: a user can link other threads to a prompt, and pi reads them with one general tool. Merge back becomes a link (section 7).
 - Make the prompt box popovers float, and let users attach any file (section 8).
 - Smaller transcript changes and a find bar (section 9).
+- A markdown preview for files (section 9a).
 - Right-click menus and clearable search fields (section 10).
 
 ## 2. Phone problems (Pixel 9a, Chrome)
@@ -160,6 +161,13 @@ Notes for the cause (the items must confirm them):
 - Link rows: a `perry-thread-links` custom message shows as a row of link chips. A click opens the thread (the main view for a top-level thread, a panel tab for a child).
 - File attachments show as file chips in the user message.
 
+## 9a. Markdown preview for files (WI-077)
+
+- The file tab shows a rendered preview of a markdown file (`.md`, `.markdown`, `.mdx`), with a "Preview" and "Source" toggle. Preview is the default.
+- The renderer covers CommonMark and the GitHub extensions (tables, task lists, strikethrough, autolinks). It uses a parser crate, not the small transcript subset.
+- Relative links open other files of the session in new file tabs. Anchor links scroll to the heading. Relative images load through the session files API.
+- The transcript keeps its renderer in this iteration. A later item can move it to the new renderer.
+
 ## 10. Shared widgets (WI-068 and WI-070)
 
 - Context menu (WI-068): `widgets/context_menu.rs`. Right-click on the desktop and web, long press (about 500 ms with no move) on touch. Items with an icon, a label, an optional key hint, a separator and an off state. It closes on a pick, Escape or a click outside. It stays in the window bounds.
@@ -187,6 +195,7 @@ Notes for the cause (the items must confirm them):
 | WI-074 | Sidebar: fixes, tree view, thread menu | 20 | 068, 071 |
 | WI-075 | Prompt box: popovers, links, files, branches | 20 | 070, 071, 072 |
 | WI-076 | Transcript: spacing, icons, find bar, link rows | 20 | 071, 072 |
+| WI-077 | Markdown preview for files | 20 | — |
 
 Owners of shared code:
 
@@ -196,6 +205,7 @@ Owners of shared code:
 - Server: WI-071 owns `api/sessions.rs` (archive), the new `api/attachments.rs` and the branch route. WI-072 owns the new `api/links.rs`, `api/merge_back.rs` and the pi extension (`docker/runner/pi/perry/`). In the shared files (the router, the protocol enums, the client core store and HTTP, the fixture) each item adds only new routes, variants and arms. The orchestrator merges WI-071 first, then WI-072.
 - Session view: WI-073 owns the header and `session/mod.rs` layout. WI-076 puts the find bar in its own module and adds only one mount point in `session/mod.rs`. WI-075 owns `session/prompt_box.rs`, `session/attachments.rs`, `views/draft.rs` and `views/model_picker.rs`.
 - Sidebar (`views/sidebar/`): WI-074.
+- File tab (`views/panel/file.rs`), `model/markdown.rs` and the new `widgets/markdown.rs`: WI-077.
 
 Rules:
 
