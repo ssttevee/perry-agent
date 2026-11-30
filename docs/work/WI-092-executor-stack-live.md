@@ -1,10 +1,10 @@
 # WI-092: Stack, Linux executor image, docs and live checks
 
-- Status: todo
+- Status: in-progress
 - Wave: 25
 - Depends on: 088, 089, 090, 091
 - Path: `deploy/`, `docs/executors.md`, `README.md`
-- Branch: —
+- Branch: ssttevee/executor-stack-live-checks
 
 ## Goal
 
