@@ -137,7 +137,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-097](WI-097-panel-tabs-sync.md) | Panel tabs shared by all users of a session | 28 | 096 | done |
 | [WI-098](WI-098-phone-terminal.md) | Phone terminal: width, extra prompt, keyboard focus | 27 | — | done |
 | [WI-099](WI-099-touch-press-feedback.md) | Touch press feedback | 27 | — | done |
-| [WI-100](WI-100-shared-terminal-size.md) | Shared terminal size and sizes in the replay | 29 | — | in-progress |
+| [WI-100](WI-100-shared-terminal-size.md) | Shared terminal size and sizes in the replay | 29 | — | done |
 
 ## Backlog (not yet in a wave)
 
