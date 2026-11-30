@@ -79,15 +79,7 @@ fn start(cx: &mut TestAppContext, width: f32) -> (Setup, Entity<PerryApp>, &mut 
         .read_with(cx, |app, _| app.pane().cloned())
         .expect("the pane");
     pane.update_in(cx, |p, window, cx| p.test_focus_input(window, cx));
-    (
-        Setup {
-            rig,
-            pane,
-            host,
-        },
-        app,
-        cx,
-    )
+    (Setup { rig, pane, host }, app, cx)
 }
 
 fn set_text(s: &Setup, cx: &mut VisualTestContext, text: &str) {
