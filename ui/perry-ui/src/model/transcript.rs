@@ -55,6 +55,9 @@ pub struct ToolRow {
     pub diff: Option<Vec<DiffLine>>,
     /// The link to the delegate session of a `delegate` call.
     pub delegate: Option<DelegateLink>,
+    /// What a `run_on` call shows (WI-091). `None` for other tools, and for a `run_on` call
+    /// whose arguments the parser does not know: the normal tool row shows it then.
+    pub run_on: Option<super::runners::RunOn>,
 }
 
 /// The state of a delegate, from the `details.status` of its tool events.
@@ -468,6 +471,16 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
             .filter(|d| !d.is_null());
         let result_details = result.and_then(|(_, _, d)| *d);
         let details = live_details.or(result_details);
+        let run_on = if name == "run_on" {
+            super::runners::run_on_info(
+                args,
+                details,
+                &output,
+                matches!(state, ToolState::Done | ToolState::Failed),
+            )
+        } else {
+            None
+        };
         WorkItem::Tool(ToolRow {
             id: id.to_owned(),
             name: name.to_owned(),
@@ -492,6 +505,7 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
                 }
                 link
             }),
+            run_on,
         })
     };
     let mut pieces: Vec<Piece> = Vec::new();
@@ -600,6 +614,7 @@ fn build_rows(view: &SessionView, md: &mut MarkdownCache) -> (Vec<Row>, Option<f
                                 },
                             )
                         }),
+                        run_on: None,
                     })));
                 }
             }
@@ -1276,6 +1291,7 @@ mod tests {
                 output: String::new(),
                 diff: None,
                 delegate: None,
+                run_on: None,
             })
         };
         let items = vec![

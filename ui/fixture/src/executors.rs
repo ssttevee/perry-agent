@@ -345,3 +345,61 @@ impl FixtureServer {
         self.shared.state.lock().unwrap().executors.items.clone()
     }
 }
+
+/// The fake `run_on` tool calls of one turn (a prompt with the word `run_on`). The first runs
+/// `cargo test` on `mac-mini` and ends with exit code 0. The second runs on the selector
+/// `os=linux` and ends with exit code 2. The result text has the header lines that
+/// `model::runners::parse_run_on_result` reads: `Target`, `Exit code`, `Duration` and `Output:`.
+pub(crate) async fn run_tool_calls(sh: &Arc<Shared>, session: &str) {
+    use super::{clock, emit, pause};
+    let calls = [
+        (
+            "call-run-on-1",
+            json!({"target": "mac-mini", "command": "cargo test", "timeout_s": 600}),
+            "mac-mini",
+            0,
+            "12.3s",
+            "running 2 tests\ntest a ... ok\ntest b ... ok\n\ntest result: ok. 2 passed\n",
+        ),
+        (
+            "call-run-on-2",
+            json!({"target": "os=linux", "command": "make check", "sync_back": true}),
+            "linux-box",
+            2,
+            "3.1s",
+            "make: *** [check] Error 2\n",
+        ),
+    ];
+    for (call, args, target, code, duration, output) in calls {
+        emit(
+            sh,
+            session,
+            json!({"type": "message_end", "message": {"role": "assistant",
+            "content": [{"type": "toolCall", "id": call, "name": "run_on", "arguments": args}],
+            "model": "fixture-model", "stopReason": "toolUse", "timestamp": clock()}}),
+        );
+        emit(
+            sh,
+            session,
+            json!({"type": "tool_execution_start", "toolCallId": call,
+            "toolName": "run_on", "args": args}),
+        );
+        pause(150).await;
+        let text =
+            format!("Target: {target}\nExit code: {code}\nDuration: {duration}\nOutput:\n{output}");
+        let result = json!({"content": [{"type": "text", "text": text}]});
+        emit(
+            sh,
+            session,
+            json!({"type": "tool_execution_end", "toolCallId": call, "toolName": "run_on",
+            "result": result, "isError": code != 0}),
+        );
+        emit(
+            sh,
+            session,
+            json!({"type": "message_end", "message": {"role": "toolResult",
+            "toolCallId": call, "toolName": "run_on", "content": result["content"],
+            "isError": code != 0, "timestamp": clock()}}),
+        );
+    }
+}

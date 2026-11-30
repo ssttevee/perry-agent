@@ -846,6 +846,10 @@ async fn run_turn_with(sh: Arc<Shared>, sid: String, text: String, images: Vec<V
         );
         reply = String::new();
     }
+    if text.contains("run_on") && !is_aborted(&sh, &sid) {
+        executors::run_tool_calls(&sh, &sid).await;
+        reply = String::new();
+    }
     if wants_delegate && !is_aborted(&sh, &sid) {
         delegates::run_tool_call(&sh, &sid, "Check the build logs and report.").await;
         reply = String::new();
