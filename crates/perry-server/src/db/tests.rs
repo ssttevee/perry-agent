@@ -369,7 +369,8 @@ async fn workspaces_and_members() {
             UpdateWorkspace {
                 name: Some("Home".into()),
                 runner_state: Some("running".into()),
-                runner_container_id: Some(Some("c1".into())),
+                runner_image: Some(Some("img:1".into())),
+                ..Default::default()
                 runner_image: Some(Some("img:1".into())),
             },
         )

@@ -604,6 +604,7 @@ async fn container_with_foreign_labels_is_not_adopted_or_removed() {
             binds: vec![],
             privileged: false,
             stop_timeout_secs: 1,
+            limits: Default::default(),
         })
         .await
         .unwrap();
@@ -1308,6 +1309,7 @@ async fn recreate_does_not_touch_a_foreign_container() {
             binds: vec![],
             privileged: false,
             stop_timeout_secs: 1,
+            limits: Default::default(),
         };
         s.containers.insert(name.clone(), (info, spec));
     }
@@ -1345,6 +1347,7 @@ impl FakeDocker {
             binds: vec![],
             privileged: true,
             stop_timeout_secs: 45,
+            limits: Default::default(),
         };
         let id = self.create_container(&spec).await.unwrap();
         if running {
@@ -1749,4 +1752,124 @@ async fn startup_survives_a_failed_pull() {
         h.abort();
     }
     assert_eq!(e.docker.count("pull_image"), 1);
+}
+
+// ---- WI-111: resource limits and the image of a workspace ----
+
+#[tokio::test]
+async fn no_limit_by_default() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    let (_, spec) = e.docker.container(&container_name(&id)).unwrap();
+    assert_eq!(spec.limits, crate::docker::ResourceLimits::default());
+}
+
+#[tokio::test]
+async fn the_instance_limits_reach_the_container_spec() {
+    let e = env_with(DockerConfig {
+        cpus: Some(3.5),
+        memory: Some("12g".into()),
+        ..config()
+    })
+    .await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    let (_, spec) = e.docker.container(&container_name(&id)).unwrap();
+    assert_eq!(spec.limits.nano_cpus, Some(3_500_000_000));
+    assert_eq!(spec.limits.memory_bytes, Some(12 << 30));
+}
+
+#[tokio::test]
+async fn a_workspace_override_wins_and_clearing_it_goes_back_to_the_instance_value() {
+    let e = env_with(DockerConfig {
+        cpus: Some(4.0),
+        memory: Some("8g".into()),
+        ..config()
+    })
+    .await;
+    let id = e.workspace("a").await;
+    e.db.update_workspace(
+        &id,
+        UpdateWorkspace {
+            cpus_override: Some(Some(2.0)),
+            memory_override: Some(Some("2g".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    e.rt.ensure_running(&id).await.unwrap();
+    let (_, spec) = e.docker.container(&container_name(&id)).unwrap();
+    assert_eq!(spec.limits.nano_cpus, Some(2_000_000_000));
+    assert_eq!(spec.limits.memory_bytes, Some(2 << 30));
+
+    // A change takes effect at the next create. Clear the overrides and recreate.
+    e.db.update_workspace(
+        &id,
+        UpdateWorkspace {
+            cpus_override: Some(None),
+            memory_override: Some(None),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (_, unchanged) = e.docker.container(&container_name(&id)).unwrap();
+    assert_eq!(unchanged.limits.nano_cpus, Some(2_000_000_000));
+    e.rt.recreate(&id).await.unwrap();
+    let (_, spec) = e.docker.container(&container_name(&id)).unwrap();
+    assert_eq!(spec.limits.nano_cpus, Some(4_000_000_000));
+    assert_eq!(spec.limits.memory_bytes, Some(8 << 30));
+}
+
+#[test]
+fn a_bad_limit_in_the_config_is_refused() {
+    for cfg in [
+        DockerConfig {
+            cpus: Some(0.0),
+            ..config()
+        },
+        DockerConfig {
+            memory: Some("lots".into()),
+            ..config()
+        },
+    ] {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let db = rt.block_on(async {
+            Db::open_memory(SecretsKey::from_slice(&[7u8; 32]).unwrap())
+                .await
+                .unwrap()
+        });
+        let err = WorkspaceRuntime::new(
+            db,
+            Arc::new(FakeDocker::default()),
+            Arc::new(FakeHealth::default()),
+            cfg,
+        )
+        .err()
+        .expect("must fail");
+        assert!(matches!(err, RuntimeError::InvalidConfig(_)), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn the_image_override_picks_the_image_and_is_kept() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.db.update_workspace(
+        &id,
+        UpdateWorkspace {
+            image_override: Some(Some("perry-workspace-dev:dev".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    e.rt.ensure_running(&id).await.unwrap();
+    let (info, _) = e.docker.container(&container_name(&id)).unwrap();
+    assert_eq!(info.image, "perry-workspace-dev:dev");
+    let w = e.db.get_workspace(&id).await.unwrap().unwrap();
+    assert_eq!(w.image_override.as_deref(), Some("perry-workspace-dev:dev"));
+    assert_eq!(w.runner_image.as_deref(), Some("perry-workspace-dev:dev"));
 }

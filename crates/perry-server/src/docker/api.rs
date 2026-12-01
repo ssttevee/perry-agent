@@ -56,6 +56,8 @@ pub struct ContainerSpec {
     pub binds: Vec<String>,
     pub privileged: bool,
     pub stop_timeout_secs: u64,
+    /// The CPU and memory limits. The default is no limit.
+    pub limits: super::ResourceLimits,
 }
 
 impl std::fmt::Debug for ContainerSpec {
@@ -68,6 +70,7 @@ impl std::fmt::Debug for ContainerSpec {
             .field("network", &self.network)
             .field("binds", &self.binds)
             .field("privileged", &self.privileged)
+            .field("limits", &self.limits)
             .finish_non_exhaustive()
     }
 }

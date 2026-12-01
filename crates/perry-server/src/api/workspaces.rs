@@ -109,14 +109,35 @@ pub async fn update(
     };
     let mut row = st.authorize(&user, &ws_id, action).await?;
     let restoring = req.archived == Some(false);
-    if (req.name.is_some() || req.runner_image.is_some()) && row.archived_at.is_some() && !restoring
+    let changes_overrides = req.image_override.is_some()
+        || req.cpus_override.is_some()
+        || req.memory_override.is_some();
+    if (req.name.is_some() || req.runner_image.is_some() || changes_overrides)
+        && row.archived_at.is_some()
+        && !restoring
     {
         return Err(ApiErr::conflict("the workspace is archived"));
     }
     if req.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
         return Err(ApiErr::bad_request("name must not be empty"));
     }
-    if req.name.is_some() || req.runner_image.is_some() {
+    // The image and the limits decide what runs on the host. Only an instance admin changes them.
+    let overrides = if changes_overrides {
+        if !st
+            .db
+            .can(&user.user_id, Action::EditGlobalConfig, None)
+            .await?
+        {
+            return Err(ApiErr::forbidden(
+                "only an instance admin can change the image or the resource limits",
+            ));
+        }
+        Some(parse_overrides(&req)?)
+    } else {
+        None
+    };
+    if req.name.is_some() || req.runner_image.is_some() || overrides.is_some() {
+        let (image_override, cpus_override, memory_override) = overrides.unwrap_or_default();
         row = st
             .db
             .update_workspace(
@@ -124,6 +145,9 @@ pub async fn update(
                 UpdateWorkspace {
                     name: req.name,
                     runner_image: req.runner_image.map(Some),
+                    image_override,
+                    cpus_override,
+                    memory_override,
                     ..Default::default()
                 },
             )
@@ -149,6 +173,45 @@ pub async fn update(
     st.publish_workspace_updated(&row).await;
     let role = st.db.member_role(&user.user_id, &row.id).await?;
     Ok(Json(mapping::workspace(&row, role)?))
+}
+
+type Overrides = (
+    Option<Option<String>>,
+    Option<Option<f64>>,
+    Option<Option<String>>,
+);
+
+/// Check the image and the limits of a PATCH request. A field that is not set stays as it is.
+/// An empty string clears the override.
+fn parse_overrides(req: &UpdateWorkspaceRequest) -> ApiResult<Overrides> {
+    let image = match req.image_override.as_deref().map(str::trim) {
+        None => None,
+        Some("") => Some(None),
+        Some(i) if i.chars().any(char::is_whitespace) => {
+            return Err(ApiErr::bad_request("image must not contain spaces"));
+        }
+        Some(i) => Some(Some(i.to_owned())),
+    };
+    let cpus = match req.cpus_override.as_deref().map(str::trim) {
+        None => None,
+        Some("") => Some(None),
+        Some(c) => {
+            let value: f64 = c
+                .parse()
+                .map_err(|_| ApiErr::bad_request("cpus must be a number, for example 3.5"))?;
+            crate::docker::parse_cpus(value).map_err(|e| ApiErr::bad_request(e.to_string()))?;
+            Some(Some(value))
+        }
+    };
+    let memory = match req.memory_override.as_deref().map(str::trim) {
+        None => None,
+        Some("") => Some(None),
+        Some(m) => {
+            crate::docker::parse_memory(m).map_err(|e| ApiErr::bad_request(e.to_string()))?;
+            Some(Some(m.to_owned()))
+        }
+    };
+    Ok((image, cpus, memory))
 }
 
 /// `DELETE` removes the workspace and everything in it. Use `PATCH` with `archived: true` to

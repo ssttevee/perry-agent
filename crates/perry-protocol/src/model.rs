@@ -129,6 +129,15 @@ pub struct Workspace {
     pub owner_id: UserId,
     pub runner_state: RunnerState,
     pub runner_image: Option<String>,
+    /// The image of this workspace. Missing: the workspace uses `[docker] workspace_image`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_override: Option<String>,
+    /// The CPU limit of this workspace, for example `"3.5"`. Missing: it uses `[docker] cpus`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus_override: Option<String>,
+    /// The memory limit of this workspace, for example `"12g"`. Missing: it uses `[docker] memory`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_override: Option<String>,
     pub created_at: Timestamp,
     pub archived_at: Option<Timestamp>,
     /// The role of the calling user in this workspace. `None` for an instance admin who is not a member.

@@ -15,6 +15,7 @@ mod api;
 mod bollard_api;
 mod cleanup;
 mod health;
+mod limits;
 #[cfg(test)]
 mod live_tests;
 mod runtime;
@@ -29,6 +30,7 @@ pub use api::{
 pub use bollard_api::BollardDocker;
 pub use cleanup::{CleanupItem, CleanupOutcome, CleanupReport, ResourceKind, cleanup_orphans};
 pub use health::{RunnerHealth, TcpHealth};
+pub use limits::{LimitError, ResourceLimits, parse_cpus, parse_memory};
 pub use runtime::{
     ActivityGuard, ReconcileReport, RunnerEndpoint, RunnerState, RuntimeError, WorkspaceRuntime,
     container_name, data_volume_name, docker_volume_name,
@@ -66,6 +68,13 @@ pub struct DockerConfig {
     /// How often the server checks whether a runner uses an old image, in seconds. An idle
     /// runner with an old image is created again. `0` turns the check off. Default: 300.
     pub image_check_interval_secs: u64,
+    /// The CPU limit of a workspace container, for example `3.5`. `None` (the default) is
+    /// no limit. A workspace can have its own value. A change takes effect when the
+    /// container is created again.
+    pub cpus: Option<f64>,
+    /// The memory limit of a workspace container, for example `"12g"` (binary units).
+    /// `None` (the default) is no limit. A workspace can have its own value.
+    pub memory: Option<String>,
 }
 
 /// The local workspace image of a development build.
@@ -108,6 +117,8 @@ impl Default for DockerConfig {
             idle_timeout_secs: None,
             session_guard_max_quiet_secs: DEFAULT_SESSION_GUARD_MAX_QUIET_SECS,
             image_check_interval_secs: 300,
+            cpus: None,
+            memory: None,
         }
     }
 }

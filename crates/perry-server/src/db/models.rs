@@ -71,7 +71,14 @@ pub struct Workspace {
     /// `stopped`, `removing` and `error` (`docker::RunnerState`). The default is `none`.
     pub runner_state: String,
     pub runner_container_id: Option<String>,
+    /// The image of the last container that was created. It is not an override.
     pub runner_image: Option<String>,
+    /// The image of this workspace. `None` uses `[docker] workspace_image`.
+    pub image_override: Option<String>,
+    /// The CPU limit of this workspace. `None` uses `[docker] cpus`.
+    pub cpus_override: Option<f64>,
+    /// The memory limit of this workspace, for example `"12g"`. `None` uses `[docker] memory`.
+    pub memory_override: Option<String>,
     pub created_at: String,
     pub archived_at: Option<String>,
 }
@@ -92,6 +99,9 @@ pub struct UpdateWorkspace {
     pub runner_state: Option<String>,
     pub runner_container_id: Option<Option<String>>,
     pub runner_image: Option<Option<String>>,
+    pub image_override: Option<Option<String>>,
+    pub cpus_override: Option<Option<f64>>,
+    pub memory_override: Option<Option<String>>,
 }
 
 /// Filter for workspace lists.
