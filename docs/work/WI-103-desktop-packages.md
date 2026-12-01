@@ -1,6 +1,6 @@
 # WI-103: Desktop packages for macOS, Windows and Linux
 
-- Status: in-progress
+- Status: done
 - Wave: 30
 - Depends on: —
 - Path: `ui/desktop/` packaging files, `assets/icon/`, `scripts/release/desktop-*`, `.github/workflows/desktop.yml`
