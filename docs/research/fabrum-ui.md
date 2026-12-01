@@ -223,3 +223,17 @@ Use fabrum **in Perry for a part only?** Not now, for the embedding reason in se
 - I did not run GTK, Win32 or any GUI example. I did not measure startup time, memory or real-font frame time.
 - Claims about Perry's transcript list (virtual or not) are a guess. I found no `ListState`, `uniform_list` or `gpui::list` in `ui/perry-ui/src`, but the file has one `overflow_y_scroll` at `views/session/transcript.rs:991`; the main scroll may live in another file.
 - The probe and benchmark programs live in the session scratch directory, not in either repository. Their core is small: a root component with `ui.open`, `ui.print` and `widgets.button`, run with `app.Runtime(.{})`, and `rt.frame(...)` plus `rt.damage()`. Rebuild them from `fabrum:examples/headless.zig` with a `std_options.logFn` that does nothing for wasm.
+
+## 11. Decisions of the user (2026-12-01)
+
+1. A native look on desktop is worth the loss of pixel parity with the web and phone clients.
+2. The web client (wasm and PWA) is a hard requirement.
+3. fabrum on the web uses DOM-backed controls.
+4. The client goes all Zig. The client logic (`client-core`) moves to Zig, so there is no FFI in the client. The server, the workspace runner and the executor stay in Rust, unless a specific need appears.
+5. Spend as much time on fabrum as necessary.
+6. Native Android and iOS apps are a stretch goal. The PWA is the phone client for now.
+
+Plan:
+
+- A separate orchestrator thread in the fabrum repository implements the fabrum features of section 9 first.
+- The Perry migration starts after the self-hosting work items (WI-111 to WI-117, `docs/design-v8.md`).
