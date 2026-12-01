@@ -1,10 +1,10 @@
 # WI-124: Run the server as one container
 
-- Status: todo
+- Status: in-progress
 - Wave: 38
 - Depends on: 123
 - Path: `crates/perry-server` (`main.rs`, `config.rs`, the `auth`, `docker` and `web` config types), `docker/server/Dockerfile`, `deploy/README.md`, a new guide `docs/install-manual.md`, `docs/authelia.md`
-- Branch:
+- Branch: ssttevee/single-container-server
 
 ## Goal
 
