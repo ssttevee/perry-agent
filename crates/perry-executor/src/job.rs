@@ -30,6 +30,9 @@ pub struct JobCtx {
     pub shell: ShellSpec,
     /// A directory for bundle files in transit.
     pub tmp_dir: PathBuf,
+    /// The directory of the caches: `<root>/cache`. A command gets `<cache_root>/<workspace id>`
+    /// as `PERRY_CACHE_DIR`. All sessions of a workspace share it.
+    pub cache_root: PathBuf,
 }
 
 /// The fields of `exec_start`.
@@ -223,6 +226,13 @@ async fn job(
         0 => DEFAULT_TIMEOUT_SECS,
         n => n.min(MAX_TIMEOUT_SECS),
     };
+    let cache_dir = ctx.cache_root.join(req.workspace_id.to_string());
+    if let Err(e) = tokio::fs::create_dir_all(&cache_dir).await {
+        fin.error = Some(format!(
+            "spawn_failed: cannot make the cache directory: {e}"
+        ));
+        return fin;
+    }
     let (otx, mut orx) = mpsc::channel(64);
     let out_tx = ctx.tx.clone();
     let id = req.id;
@@ -239,6 +249,7 @@ async fn job(
         &ctx.shell,
         &path,
         command,
+        Some(&cache_dir),
         Duration::from_secs(u64::from(timeout_s)),
         cancel.clone(),
         otx,

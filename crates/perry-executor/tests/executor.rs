@@ -778,3 +778,37 @@ async fn a_control_directory_link_in_a_snapshot_is_not_followed() {
     );
     assert_eq!(read(s.checkout().join(".perry-exec/last.log")), "hi\n");
 }
+
+#[tokio::test]
+async fn a_command_gets_the_cache_directory_of_its_workspace() {
+    let mut s = setup().await;
+    s.home.write("a", "1");
+    let want = |s: &Setup| s.root.join("cache").join(s.ws.to_string());
+
+    let snap = s.home.snapshot(None);
+    let r = s
+        .exec(Exec::new(&snap, "printf %s \"$PERRY_CACHE_DIR\""))
+        .await;
+    assert_eq!(r.error, None, "{r:?}");
+    let first = want(&s);
+    assert_eq!(r.output, first.to_str().unwrap());
+    assert!(first.is_dir(), "the executor makes the directory");
+    std::fs::write(first.join("warm"), "x").unwrap();
+
+    // Another session of the same workspace gets the same directory.
+    s.session = perry_protocol::SessionId::new();
+    let snap = s.home.snapshot(None);
+    let r = s
+        .exec(Exec::new(&snap, "cat \"$PERRY_CACHE_DIR/warm\""))
+        .await;
+    assert_eq!(r.output, "x");
+
+    // Another workspace gets another directory.
+    s.ws = perry_protocol::WorkspaceId::new();
+    let snap = s.home.snapshot(None);
+    let r = s
+        .exec(Exec::new(&snap, "printf %s \"$PERRY_CACHE_DIR\""))
+        .await;
+    assert_eq!(r.output, want(&s).to_str().unwrap());
+    assert_ne!(want(&s), first);
+}

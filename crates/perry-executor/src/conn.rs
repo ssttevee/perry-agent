@@ -9,8 +9,8 @@ use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::Signer as _;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use perry_protocol::executor::{
-    EXECUTOR_PROTOCOL_VERSION, ExecutorCapabilities, ExecutorToServer, OFFLINE_AFTER_SECS,
-    ServerToExecutor, signing_payload,
+    EXECUTOR_PROTOCOL_MIN, EXECUTOR_PROTOCOL_VERSION, ExecutorCapabilities, ExecutorToServer,
+    OFFLINE_AFTER_SECS, ServerToExecutor, protocol_supported, signing_payload,
 };
 use perry_protocol::terminal::MAX_INPUT_BYTES;
 use perry_protocol::{RequestId, SessionId, WorkspaceId};
@@ -123,13 +123,28 @@ where
         .await
         .map_err(|e| Error::Connection(format_error_chain(&e)))?;
     match parse(&next_text(ws).await?)? {
-        ServerToExecutor::HelloAck { name, .. } => {
-            tracing::info!("connected to the server as {name}");
+        ServerToExecutor::HelloAck { name, protocol, .. } => {
+            let server = check_server_protocol(protocol)?;
+            tracing::info!("connected to the server as {name} (protocol {server})");
             Ok(())
         }
         other => Err(Error::Connection(format!(
             "expected hello_ack, got {other:?}"
         ))),
+    }
+}
+
+/// Check the protocol version of the server. An old server does not send it: it speaks
+/// version 1.
+pub fn check_server_protocol(protocol: Option<u32>) -> Result<u32> {
+    let server = protocol.unwrap_or(1);
+    if protocol_supported(server) {
+        Ok(server)
+    } else {
+        Err(Error::Connection(format!(
+            "the server speaks executor protocol {server}, but this executor accepts \
+             {EXECUTOR_PROTOCOL_MIN} to {EXECUTOR_PROTOCOL_VERSION}. Upgrade the executor."
+        )))
     }
 }
 
@@ -328,6 +343,15 @@ impl Connection {
 
     fn exec_start(&mut self, req: StartReq) {
         let id = req.id;
+        // An upgrade waits for the running execs, and it admits no new one.
+        let Some(permit) = self.rt.gate.enter() else {
+            self.tx.error(
+                Some(id),
+                "executor_upgrading",
+                "the executor waits to upgrade itself; try again in a moment",
+            );
+            return;
+        };
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (chunk_tx, chunk_rx) = mpsc::unbounded_channel();
         {
@@ -352,12 +376,14 @@ impl Connection {
             checkouts: Arc::clone(&self.rt.checkouts),
             shell: self.rt.shell.clone(),
             tmp_dir: self.rt.tmp_dir(),
+            cache_root: self.rt.config.cache_root(),
         };
         let turn = self.rt.checkouts.enqueue(req.workspace_id, req.session_id);
         let execs = Arc::clone(&self.execs);
         self.tasks.spawn(async move {
             run_job(ctx, req, turn, chunk_rx, cancel_rx).await;
             execs.lock().expect("exec map").remove(&id);
+            drop(permit);
         });
     }
 
@@ -386,5 +412,25 @@ impl Connection {
             let _ = h.cancel.send(true);
         }
         while self.tasks.join_next().await.is_some() {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_protocol_must_be_in_the_range() {
+        assert_eq!(check_server_protocol(None).unwrap(), 1);
+        assert_eq!(
+            check_server_protocol(Some(EXECUTOR_PROTOCOL_MIN)).unwrap(),
+            EXECUTOR_PROTOCOL_MIN
+        );
+        assert_eq!(
+            check_server_protocol(Some(EXECUTOR_PROTOCOL_VERSION)).unwrap(),
+            EXECUTOR_PROTOCOL_VERSION
+        );
+        assert!(check_server_protocol(Some(EXECUTOR_PROTOCOL_VERSION + 1)).is_err());
+        assert!(check_server_protocol(Some(EXECUTOR_PROTOCOL_MIN - 1)).is_err());
     }
 }

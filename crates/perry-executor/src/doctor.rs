@@ -104,6 +104,50 @@ pub fn check_dir(name: &'static str, dir: &Path) -> Check {
     }
 }
 
+/// The total size in bytes of the files in a directory tree. A missing directory has size 0.
+/// Links are not followed.
+pub fn dir_size(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&entry.path()),
+            Ok(t) if t.is_file() => entry.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// A size as text, for example `1.5 GiB`.
+pub fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// The size of the warm caches. It is information: this check does not fail.
+pub fn check_cache(dir: &Path) -> Check {
+    let size = format_size(dir_size(dir));
+    Check::ok(
+        "cache",
+        format!(
+            "{size} in {}. `perry-executor uninstall --purge` removes it.",
+            dir.display()
+        ),
+    )
+}
+
 pub fn check_url(url: &str) -> Check {
     match urls::http_base(url) {
         Ok(base) => Check::ok("server URL", base),
@@ -162,6 +206,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
     checks.push(check_dir("data directory", dir));
     if let Some(cfg) = &cfg {
         checks.push(check_dir("checkout directory", &cfg.checkouts_dir()));
+        checks.push(check_cache(&cfg.cache_root()));
     }
     checks.push(check_key(dir));
     let Some(cfg) = cfg else {
@@ -256,6 +301,24 @@ mod tests {
         let file = tmp.path().join("f");
         std::fs::write(&file, "x").unwrap();
         assert!(!check_dir("data directory", &file.join("sub")).is_ok());
+    }
+
+    #[test]
+    fn cache_size_is_counted_and_shown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        assert_eq!(dir_size(&cache), 0, "a missing directory is empty");
+        std::fs::create_dir_all(cache.join("ws1/target")).unwrap();
+        std::fs::write(cache.join("ws1/target/a"), vec![0u8; 1500]).unwrap();
+        std::fs::write(cache.join("ws1/b"), vec![0u8; 548]).unwrap();
+        assert_eq!(dir_size(&cache), 2048);
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(1023), "1023 B");
+        assert_eq!(format_size(2048), "2.0 KiB");
+        assert_eq!(format_size(3 * 1024 * 1024 * 1024), "3.0 GiB");
+        let check = check_cache(&cache);
+        assert!(check.is_ok());
+        assert!(check.line().contains("2.0 KiB"), "{}", check.line());
     }
 
     #[test]
