@@ -1,6 +1,6 @@
 # WI-112: Continue the turns that a restart stopped; keep the queue
 
-- Status: in-progress
+- Status: done
 - Wave: 33
 - Depends on: —
 - Path: `crates/perry-server` (pool, db, sessions API), `crates/perry-runner` (supervisor, queue), `crates/perry-protocol` (if a field is needed), `ui/perry-ui` (session status, workspace setting), `docker/runner/entrypoint.sh` (not expected)
@@ -89,8 +89,27 @@ Do not redeploy the shared stack; use the stack after the item is merged and dep
 
 ### Checks
 
+- `GIT_CONFIG_GLOBAL=/dev/null CARGO_NET_GIT_FETCH_WITH_CLI=true scripts/check-all.sh`: "All checks passed." (root fmt, clippy, tests; ui fmt, clippy, tests; wasm check). No flaky test failed in the last run.
+- One test needed a change: `activity_rev_changes_only_for_meaningful_activity` (`tests/marks.rs`). A busy session whose process ends is now stopped and continued, not `error`. The test makes the session idle before the `error` event.
+- The live pi test and the live stack check did not run (no LLM key, and the stack is for the orchestrator).
+
+### Review (codex child, gpt-6.1-terra, high)
+
+Five findings. Fixed:
+
+- A failed continue erased the record (the start or a state event cleared it first). Now the record stays (`keep_interruption`, `clear_interruption`, `release_continue`) until pi accepts the prompt. A failed send leaves the state `manual`, and the UI shows the button also for an `idle` session. Test: `a_continue_that_pi_refuses_keeps_the_record_for_the_button`.
+- The queue file lost the saved prompts that pi did not have yet when the runner exited during the replay. The file now has the queue of pi plus the saved prompts that were not sent. The replay sends one prompt at a time. Test: `the_file_keeps_the_prompts_that_pi_does_not_have_yet`.
+- A continue of a side chat did not take the lock of the parent. It now uses `lock_side_chat`, as a user prompt does.
+- A manual claim of `sent` could send twice: the session lock and the cleared record after a successful send stop that. I kept `sent` as claimable for the case of a server crash.
+
+Not fixed:
+
+- A stop (abort) and a loss that overlap: the abort cancels the record, the lock is free, and a restart before the abort takes effect records a new loss and continues the turn. The window is very small, and the turn was stopped by a restart too. Add to follow-ups if it shows in use.
+
 
 ## Follow-ups
+
+- A user stop that overlaps a runner loss can still start a continue (see the review notes). Record the stop intent under the session lock if this shows in use.
 
 - Add an idempotency key for the continue prompt (session id and turn id) with a durable list in the runner, if a lost continue after a server crash shows up in real use.
 - Give each queued prompt an id, so that a second restart cannot send a restored prompt twice.
