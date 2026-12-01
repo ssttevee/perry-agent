@@ -2,7 +2,7 @@
 //!
 //! `cargo run -p perry-fixture -- 7701 7702` starts two servers on 127.0.0.1. With no argument
 //! it starts two servers on random ports. Add the printed URLs in the app and sign in. The
-//! sign-in needs no password.
+//! sign-in needs no password. Set `PERRY_FIXTURE_ADMIN=1` to make the user an instance admin.
 
 use perry_fixture::FixtureServer;
 
@@ -19,6 +19,7 @@ async fn main() {
         let port = ports.get(i).copied().unwrap_or(0);
         let server = FixtureServer::start(name, port).await;
         server.set_auto_connect(true);
+        server.set_admin(std::env::var_os("PERRY_FIXTURE_ADMIN").is_some());
         println!("{name}: {}", server.url());
         servers.push(server);
     }

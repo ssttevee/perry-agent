@@ -334,3 +334,25 @@ async fn a_revoked_runner_can_be_deleted_after_a_confirm(cx: &mut TestAppContext
     draw(cx);
     env.store.shutdown();
 }
+
+#[gpui::test]
+async fn runners_draws_after_servers(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_admin(true));
+    let pane = open(&env, ws_target(&env), cx);
+    wait_for(cx, "me", |cx| {
+        pane.read_with(cx, |p, _| p.test_admin() == Some(true))
+    });
+    show(&pane, Section::Servers, cx);
+    draw(cx);
+    show(&pane, Section::GlobalRunners, cx);
+    draw(cx);
+    let page = pane
+        .read_with(cx, |p, _| p.test_runners())
+        .expect("the page");
+    wait_for(cx, "the list", |cx| {
+        page.read_with(cx, |p, _| p.test_names().len() == 2)
+    });
+    draw(cx);
+    env.store.shutdown();
+}
