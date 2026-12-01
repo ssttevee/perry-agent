@@ -502,7 +502,10 @@ mod tests {
     fn the_hosted_origin_is_trusted_by_default_and_the_list_can_be_empty() {
         let c: WebConfig = toml::from_str("").unwrap();
         assert_eq!(c.trusted_client_origins, vec![DEFAULT_HOSTED_ORIGIN]);
-        assert_eq!(WebConfig::default().trusted_client_origins, c.trusted_client_origins);
+        assert_eq!(
+            WebConfig::default().trusted_client_origins,
+            c.trusted_client_origins
+        );
         let c: WebConfig = toml::from_str("trusted_client_origins = []").unwrap();
         assert!(c.trusted_client_origins.is_empty());
     }

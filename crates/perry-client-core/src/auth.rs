@@ -83,7 +83,8 @@ pub async fn desktop_sign_in(
         code,
         name: None,
         code_verifier: None,
-    }).await
+    })
+    .await
 }
 
 /// Accept connections until one has the callback. Other requests get `404`.
