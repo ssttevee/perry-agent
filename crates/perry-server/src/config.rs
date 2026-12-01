@@ -130,7 +130,9 @@ pub fn load_config(
     let mut root: Map<String, Value> = match file {
         Some(text) => text
             .parse::<toml::Table>()
-            .map_err(|e| ConfigError::File(e.to_string()))?,
+            // Only the message: the full error quotes the source line, and that line can hold
+            // a client secret.
+            .map_err(|e| ConfigError::File(e.message().to_owned()))?,
         None => Map::new(),
     };
     fn section<'a>(
@@ -317,6 +319,14 @@ mod tests {
         assert_eq!(config.docker.workspace_image, "old:1");
         // The debug output hides the secret.
         assert!(!format!("{config:?}").contains("s3cret"));
+    }
+
+    #[test]
+    fn a_syntax_error_does_not_quote_the_line() {
+        let err = load_config(Some("client_secret = \"topsecret\" oops\n"), &env_of(&[]))
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("topsecret"), "{err}");
     }
 
     #[test]

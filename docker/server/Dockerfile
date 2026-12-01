@@ -80,8 +80,9 @@ COPY --from=build /out/perry-server /usr/local/bin/perry-server
 # server headless, without the web client (design-v7 section 2).
 COPY --from=web /out/web /usr/share/perry/web
 ENV PERRY_WEB_DIR=/usr/share/perry/web
-# The data directory. The server keeps perry.db and the secrets key (secrets.key) here.
-ENV PERRY_DATA_DIR=/data
+# Without a config file, the data directory is /data. The server keeps perry.db and the
+# secrets key (secrets.key) there. The image does not set PERRY_DATA_DIR, because a variable
+# would replace the data_dir of a mounted config file.
 
 # OCI labels. These build arguments change on each build, so keep them at the end of the
 # runtime stage. A change then does not invalidate the layers above.

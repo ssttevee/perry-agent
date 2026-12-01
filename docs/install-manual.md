@@ -20,10 +20,12 @@ docker run -d --name perry-server --restart unless-stopped \
   -p 8080:8080 \
   -e PERRY_BASE_URL=https://perry.example.org \
   -e PERRY_AUTH_ISSUER=https://auth.example.org \
-  -e PERRY_AUTH_CLIENT_SECRET=<secret> \
+  -e PERRY_AUTH_CLIENT_SECRET='change-me' \
   -e PERRY_AUTH_ADMIN_GROUP=perry-admins \
-  ghcr.io/ssttevee/perry-server:<version>
+  ghcr.io/ssttevee/perry-server:0.1.0
 ```
+
+Change the client secret and the version (the example values are `change-me` and `0.1.0`).
 
 What the server does at the first start:
 
@@ -78,7 +80,7 @@ An empty value counts as not set. A variable replaces the same value of a config
 |---|---|---|
 | `PERRY_BASE_URL` | none (needed) | The public URL, for example `https://perry.example.org`. |
 | `PERRY_LISTEN` | `0.0.0.0:8080` | The address of the HTTP listener in the container. |
-| `PERRY_DATA_DIR` | `/data` | The directory of `perry.db` and `secrets.key`. |
+| `PERRY_DATA_DIR` | `/data` (no config file) | The directory of `perry.db` and `secrets.key`. |
 | `PERRY_SECRETS_KEY_FILE` | `<data dir>/secrets.key` | A key file that you made. It must exist. |
 | `PERRY_AUTH_ISSUER` | none (needed) | The issuer URL of the OIDC provider. |
 | `PERRY_AUTH_IDENTITY_ISSUER` | the issuer of the ID token | The issuer value in the user key. Use it only when the provider has two names. |

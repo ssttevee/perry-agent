@@ -80,11 +80,19 @@ async fn database_has_secrets(db_path: &Path) -> Result<bool, KeyError> {
     Ok(row.is_some())
 }
 
-/// Make the key file with `create_new`. `Ok(false)` means that another process made it first.
+/// Make the key file. `Ok(false)` means that another process made it first.
+///
+/// The key goes to a temporary file first. A hard link then gives it the final name. The link
+/// fails when the name exists, so it never overwrites a key. A reader never sees an empty or
+/// a partial key file.
 fn create_key_file(path: &Path) -> std::io::Result<bool> {
     let mut key = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut key);
     let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    let mut tmp_name = path.as_os_str().to_owned();
+    tmp_name.push(format!(".tmp{}", std::process::id()));
+    let tmp = PathBuf::from(tmp_name);
+    let _ = std::fs::remove_file(&tmp);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -92,22 +100,20 @@ fn create_key_file(path: &Path) -> std::io::Result<bool> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = match options.open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(e) => return Err(e),
-    };
-    let written = file
-        .write_all(hex.as_bytes())
-        .and_then(|()| file.write_all(b"\n"))
-        .and_then(|()| file.sync_all());
-    if let Err(e) = written {
-        // Do not leave a partial key behind.
+    let result = (|| {
+        let mut file = options.open(&tmp)?;
+        file.write_all(hex.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
         drop(file);
-        let _ = std::fs::remove_file(path);
-        return Err(e);
-    }
-    Ok(true)
+        match std::fs::hard_link(&tmp, path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e),
+        }
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    result
 }
 
 /// Find the key of the server.
