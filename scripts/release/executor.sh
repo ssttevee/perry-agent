@@ -98,7 +98,10 @@ case "$target" in
         src=$(cygpath -w "$src")
         dst=$(cygpath -w "$dst")
       fi
-      powershell -NoProfile -Command "Compress-Archive -Path '$src' -DestinationPath '$dst'"
+      # Windows PowerShell 5.1 writes backslashes in the entry names. PowerShell 7 (pwsh) does not.
+      ps=powershell
+      command -v pwsh >/dev/null 2>&1 && ps=pwsh
+      "$ps" -NoProfile -Command "Compress-Archive -Path '$src' -DestinationPath '$dst'"
     fi
     ;;
   *)
