@@ -13,6 +13,7 @@ ARG CACHE_SUFFIX=main
 FROM rust:${RUST_VERSION}-${DEBIAN_VERSION} AS build
 ARG RUST_VERSION
 ARG CACHE_SUFFIX
+ARG TARGETARCH
 # Use the toolchain of the base image. This stops rustup from reading
 # rust-toolchain.toml and from downloading the wasm32 target.
 ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
@@ -20,7 +21,7 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,id=perry-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=perry-cargo-git,target=/usr/local/cargo/git \
-    --mount=type=cache,id=perry-server-target-${CACHE_SUFFIX},target=/src/target \
+    --mount=type=cache,id=perry-server-target-${CACHE_SUFFIX}-${TARGETARCH},target=/src/target \
     cargo build --locked --release -p perry-server \
     && install -D target/release/perry-server /out/perry-server
 
@@ -57,8 +58,8 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,id=perry-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=perry-cargo-git,target=/usr/local/cargo/git \
-    --mount=type=cache,id=perry-ui-target-${CACHE_SUFFIX},target=/src/ui/target \
-    --mount=type=cache,id=perry-ui-tools-${CACHE_SUFFIX},target=/src/ui/web/.tools \
+    --mount=type=cache,id=perry-ui-target-${CACHE_SUFFIX}-${TARGETARCH},target=/src/ui/target \
+    --mount=type=cache,id=perry-ui-tools-${CACHE_SUFFIX}-${TARGETARCH},target=/src/ui/web/.tools \
     ui/web/build-web.sh release \
     && mkdir -p /out && cp -r ui/web/dist /out/web
 
@@ -71,8 +72,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl tini \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/perry-server /usr/local/bin/perry-server
-# The web app. Set `[web] dir = "/usr/share/perry/web"` in the server config.
+# The web app. The server serves it by default. Set `PERRY_WEB_DIR=` (empty) to run the
+# server headless, without the web client (design-v7 section 2).
 COPY --from=web /out/web /usr/share/perry/web
+ENV PERRY_WEB_DIR=/usr/share/perry/web
+
+# OCI labels. These build arguments change on each build, so keep them at the end of the
+# runtime stage. A change then does not invalidate the layers above.
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG CREATED=unknown
+LABEL org.opencontainers.image.title="perry-server" \
+      org.opencontainers.image.description="The Perry server: the API, the web client, the sign-in and the database." \
+      org.opencontainers.image.source="https://github.com/ssttevee/perry-agent" \
+      org.opencontainers.image.licenses="MIT OR Apache-2.0" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${CREATED}"
 
 # The config file, the secrets key and the data directory come from the
 # deployment. The server needs the Docker socket to manage runner containers.

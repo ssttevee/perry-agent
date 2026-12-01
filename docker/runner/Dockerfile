@@ -13,6 +13,7 @@ ARG CACHE_SUFFIX=main
 FROM rust:${RUST_VERSION}-bookworm AS build
 ARG RUST_VERSION
 ARG CACHE_SUFFIX
+ARG TARGETARCH
 # Use the toolchain of the base image. This stops rustup from reading
 # rust-toolchain.toml and from downloading the wasm32 target.
 ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
@@ -20,7 +21,7 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,id=perry-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=perry-cargo-git,target=/usr/local/cargo/git \
-    --mount=type=cache,id=perry-runner-target-${CACHE_SUFFIX},target=/src/target \
+    --mount=type=cache,id=perry-runner-target-${CACHE_SUFFIX}-${TARGETARCH},target=/src/target \
     cargo build --locked --release -p perry-runner --features client \
     && install -D target/release/perry-runner /out/perry-runner
 
@@ -65,6 +66,19 @@ RUN chmod 0755 /usr/local/bin/perry-entrypoint
 ENV PI_CODING_AGENT_DIR=/ws/.agent \
     PERRY_WS_ROOT=/ws \
     PERRY_RUNNER_LISTEN=0.0.0.0:7070
+
+# OCI labels. These build arguments change on each build, so keep them at the end of the
+# runtime stage. A change then does not invalidate the layers above.
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG CREATED=unknown
+LABEL org.opencontainers.image.title="perry-runner" \
+      org.opencontainers.image.description="The Perry workspace runner: pi, git worktrees, terminals and Docker for one workspace." \
+      org.opencontainers.image.source="https://github.com/ssttevee/perry-agent" \
+      org.opencontainers.image.licenses="MIT OR Apache-2.0" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${CREATED}"
 
 VOLUME ["/ws", "/var/lib/docker"]
 WORKDIR /ws
