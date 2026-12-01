@@ -1,0 +1,81 @@
+name: pages
+
+# Deploy the hosted client (the web client) to GitHub Pages:
+# https://ssttevee.github.io/perry-agent/
+#
+# The workflow does not build the client. It takes the web archive and SHA256SUMS of a
+# published release, checks the checksum and deploys the files. It runs when the maintainer
+# publishes a release, and by hand (to deploy again, or to deploy an older release).
+# Set the Pages source of the repository to "GitHub Actions" once. See docs/release.md.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, for example v0.0.1. Empty: the latest published release."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: get the web archive
+    # A pre-release does not replace the hosted client.
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.release.prerelease }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download and check the archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${EVENT_TAG:-$INPUT_TAG}"
+          if [ -z "$tag" ]; then
+            tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          fi
+          case "$tag" in
+            v[0-9]*) ;;
+            *) echo "The tag '$tag' must look like v1.2.3" >&2; exit 1 ;;
+          esac
+          version="${tag#v}"
+          archive="perry-web-${version}.tar.gz"
+          mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/site"
+          cd "$RUNNER_TEMP/dl"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$archive" --pattern SHA256SUMS
+          grep -F "  ${archive}" SHA256SUMS > one.sum || { echo "SHA256SUMS has no entry for $archive" >&2; exit 1; }
+          sha256sum -c one.sum
+          tar -xzf "$archive" -C "$RUNNER_TEMP/site"
+          test -f "$RUNNER_TEMP/site/perry-web-${version}/index.html" || { echo "The archive has no index.html" >&2; exit 1; }
+          echo "SITE_DIR=$RUNNER_TEMP/site/perry-web-${version}" >> "$GITHUB_ENV"
+          echo "Deploy $tag to GitHub Pages" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/configure-pages@v5
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ env.SITE_DIR }}
+
+  deploy:
+    name: deploy to GitHub Pages
+    needs: prepare
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

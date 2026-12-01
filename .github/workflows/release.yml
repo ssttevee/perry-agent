@@ -1,0 +1,178 @@
+name: release
+
+# Build all release assets and make a DRAFT GitHub release.
+#
+# A push of a tag "v*" runs the full release: it builds the assets, pushes the images to ghcr.io
+# and makes a draft release with SHA256SUMS. The maintainer publishes the draft by hand. The
+# publish starts pages.yml, which deploys the hosted client.
+#
+# A manual run (workflow_dispatch) is a dry run: it builds everything, does not push images and
+# does not make a release. It uploads the release files as the artifact "release-files".
+#
+# The build logic is in scripts/release/. See docs/release.md.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: check the version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag and the Cargo versions are equal
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = tag ]; then
+            version="$(scripts/release/check-version.sh "$REF_NAME")"
+            publish=true
+          else
+            version="$(scripts/release/check-version.sh)"
+            publish=false
+          fi
+          # The release notes must exist before the long builds start.
+          scripts/release/changelog-notes.sh "$version" >/dev/null
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Release version: $version (publish: $publish)" >> "$GITHUB_STEP_SUMMARY"
+
+  images:
+    name: images
+    needs: check
+    uses: ./.github/workflows/images.yml
+    # A reusable workflow cannot get more rights than its caller grants.
+    permissions:
+      contents: read
+      packages: write
+    with:
+      version: ${{ needs.check.outputs.version }}
+      push: ${{ needs.check.outputs.publish == 'true' }}
+
+  desktop:
+    name: desktop
+    needs: check
+    uses: ./.github/workflows/desktop.yml
+    permissions:
+      contents: read
+
+  executor:
+    name: executor
+    needs: check
+    uses: ./.github/workflows/executor.yml
+    permissions:
+      contents: read
+
+  web:
+    name: web
+    needs: check
+    uses: ./.github/workflows/web.yml
+    permissions:
+      contents: read
+    with:
+      version: ${{ needs.check.outputs.version }}
+
+  deploy-archive:
+    name: deploy archive
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make the archive
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: scripts/release/deploy-archive.sh "$VERSION" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perry-deploy
+          path: ${{ runner.temp }}/out/perry-deploy-*.tar.gz
+          if-no-files-found: error
+
+  draft:
+    name: draft release
+    needs: [check, images, desktop, executor, web, deploy-archive]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # The artifact names are fixed in the reusable workflows. The digest-* artifacts of the
+      # images and the perry-web-site artifact are not release files.
+      - name: Download the desktop packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: perry-desktop-*
+          path: ${{ runner.temp }}/assets
+          merge-multiple: true
+      - name: Download the executor archives and the install scripts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: perry-executor-*
+          path: ${{ runner.temp }}/assets
+          merge-multiple: true
+      - name: Download the web archive
+        uses: actions/download-artifact@v4
+        with:
+          name: perry-web
+          path: ${{ runner.temp }}/assets
+      - name: Download the deploy archive
+        uses: actions/download-artifact@v4
+        with:
+          name: perry-deploy
+          path: ${{ runner.temp }}/assets
+
+      - name: Make SHA256SUMS
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          scripts/release/checksums.sh "$VERSION" "$RUNNER_TEMP/assets"
+          ls -l "$RUNNER_TEMP/assets"
+
+      - name: Upload the release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/assets/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Make the draft release
+        if: ${{ needs.check.outputs.publish == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.check.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          scripts/release/changelog-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md"
+          flags=()
+          case "$VERSION" in
+            *-*) flags+=(--prerelease) ;;
+          esac
+          # gh fails when the release exists already. That is on purpose.
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --verify-tag \
+            --title "Perry $VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "${flags[@]}" \
+            "$RUNNER_TEMP"/assets/*
+          echo "Draft release $TAG is ready. Check it, then publish it by hand." >> "$GITHUB_STEP_SUMMARY"
