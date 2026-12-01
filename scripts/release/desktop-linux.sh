@@ -85,7 +85,8 @@ Install:  ./install.sh   (copies the program, the icon and the menu entry to ~/.
 Log:      \$XDG_DATA_HOME/perry/desktop.log (default ~/.local/share/perry/desktop.log)
 
 Needs a glibc Linux (Ubuntu 24.04 or newer, or a distribution of the same age), with X11 or
-Wayland. These shared libraries must be installed:
+Wayland. These shared libraries must be installed (the app links some of them, and loads the others
+when it starts):
 
   libxkbcommon, libxkbcommon-x11, libwayland-client (for Wayland), libxcb (for X11),
   libfontconfig, libvulkan (the Vulkan loader) with a working Vulkan driver (Mesa
