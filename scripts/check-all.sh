@@ -3,7 +3,7 @@
 #
 #   scripts/check-all.sh            fmt, clippy and tests for the root and ui/ workspaces,
 #                                   and the wasm check of perry-web
-#   scripts/check-all.sh --docker   also build the images of docker/server and docker/runner.
+#   scripts/check-all.sh --docker   also build the images of docker/server and the workspace image in docker/runner.
 #                                   The builds get the build arg CACHE_SUFFIX (the branch name,
 #                                   made safe for a cache id), so that two branches do not share
 #                                   a stale BuildKit target cache. PERRY_CACHE_SUFFIX sets it.
@@ -82,8 +82,8 @@ if [ "$docker" = 1 ]; then
   suffix="$(printf '%s' "$suffix" | tr -c 'A-Za-z0-9_.\n-' '-' | cut -c1-48)"
   step "docker: server image (cache suffix $suffix)"
   docker build --build-arg "CACHE_SUFFIX=$suffix" -f docker/server/Dockerfile -t perry-server:check .
-  step "docker: runner image (cache suffix $suffix)"
-  docker build --build-arg "CACHE_SUFFIX=$suffix" -f docker/runner/Dockerfile -t perry-runner:check .
+  step "docker: workspace image (cache suffix $suffix)"
+  docker build --build-arg "CACHE_SUFFIX=$suffix" -f docker/runner/Dockerfile -t perry-workspace:check .
 fi
 
 printf '\nAll checks passed.\n'

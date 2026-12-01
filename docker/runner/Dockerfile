@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
-# Perry workspace runner image (design section 8).
+# Perry workspace image (design section 8).
 # Build from the repository root:
-#   docker build -f docker/runner/Dockerfile -t perry-runner:dev .
+#   docker build -f docker/runner/Dockerfile -t perry-workspace:dev .
 
 ARG RUST_VERSION=1.100.0
 ARG NODE_VERSION=22.23.5
@@ -72,8 +72,8 @@ ENV PI_CODING_AGENT_DIR=/ws/.agent \
 ARG VERSION=dev
 ARG REVISION=unknown
 ARG CREATED=unknown
-LABEL org.opencontainers.image.title="perry-runner" \
-      org.opencontainers.image.description="The Perry workspace runner: pi, git worktrees, terminals and Docker for one workspace." \
+LABEL org.opencontainers.image.title="perry-workspace" \
+      org.opencontainers.image.description="The Perry workspace container: pi, git worktrees, terminals and Docker for one workspace." \
       org.opencontainers.image.source="https://github.com/ssttevee/perry-agent" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
       org.opencontainers.image.version="${VERSION}" \

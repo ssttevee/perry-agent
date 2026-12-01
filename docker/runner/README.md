@@ -1,6 +1,6 @@
-# Runner image
+# Workspace image
 
-This image runs one Perry workspace. Design section 8 describes it.
+This image is the workspace container of one Perry workspace. The published name is `ghcr.io/ssttevee/perry-workspace`. The directory and the binary keep the name `runner`. Design section 8 describes it.
 It holds Node 22, pi, git, build tools, Docker Engine (`dockerd`, CLI, buildx, compose plugin) and `perry-runner`.
 
 ## Build
@@ -8,7 +8,7 @@ It holds Node 22, pi, git, build tools, Docker Engine (`dockerd`, CLI, buildx, c
 Run the build from the repository root. The build context is the whole Cargo workspace.
 
 ```sh
-docker build -f docker/runner/Dockerfile -t perry-runner:dev .
+docker build -f docker/runner/Dockerfile -t perry-workspace:dev .
 ```
 
 Build args:
@@ -31,7 +31,7 @@ docker run -d --privileged --name perry-ws-dev \
   -e PERRY_RUNNER_TOKEN=change-me \
   -v perry-ws-dev-data:/ws \
   -v perry-ws-dev-docker:/var/lib/docker \
-  perry-runner:dev
+  perry-workspace:dev
 docker exec perry-ws-dev docker run --rm hello-world
 docker exec perry-ws-dev pi --version
 docker exec perry-ws-dev perry-runner hello-probe
@@ -91,7 +91,7 @@ The image does not set `PERRY_RUNNER_STUB`. The runner daemon runs by default.
 docker/runner/smoke-test.sh
 ```
 
-The script builds the image (skip with `PERRY_SKIP_BUILD=1`), starts it with two new volumes, and runs `docker run hello-world` and `pi --version` inside it. It also checks that the runner daemon answers `GET /healthz` and a WebSocket `hello` (`perry-runner hello-probe`), and that a wrong token fails. It then kills and starts the container to test stale file cleanup, and repeats the checks. It stops the container, checks the exit code, and removes the container and volumes. It needs network access.
+The script builds the image (skip with `PERRY_SKIP_BUILD=1`), starts it with two new volumes, and runs `docker run hello-world` and `pi --version` inside it. It also checks that the `perry-runner` daemon answers `GET /healthz` and a WebSocket `hello` (`perry-runner hello-probe`), and that a wrong token fails. It then kills and starts the container to test stale file cleanup, and repeats the checks. It stops the container, checks the exit code, and removes the container and volumes. It needs network access.
 
 ## Multi-arch (arm64 and amd64)
 
@@ -100,7 +100,7 @@ The script builds the image (skip with `PERRY_SKIP_BUILD=1`), starts it with two
 
   ```sh
   docker buildx build --platform linux/amd64,linux/arm64 \
-    -f docker/runner/Dockerfile -t <registry>/perry-runner:dev --push .
+    -f docker/runner/Dockerfile -t <registry>/perry-workspace:dev --push .
   ```
 
 - Cross builds of the Rust stage use QEMU and are slow. Prefer native builders for release images.

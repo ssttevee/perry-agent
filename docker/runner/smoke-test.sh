@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke test for the runner image. Run from any directory:
+# Smoke test for the workspace image. Run from any directory:
 #   docker/runner/smoke-test.sh
 # Starts the runner daemon with a test token and probes it over WebSocket.
 # Needs a Docker host that allows --privileged and network access
@@ -7,9 +7,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-IMAGE="${PERRY_RUNNER_IMAGE:-perry-runner:dev}"
+IMAGE="${PERRY_WORKSPACE_IMAGE:-${PERRY_RUNNER_IMAGE:-perry-workspace:dev}}"
 SUFFIX="smoke-$$"
-NAME="perry-runner-$SUFFIX"
+NAME="perry-workspace-$SUFFIX"
 VOL_WS="perry-$SUFFIX-ws"
 VOL_DOCKER="perry-$SUFFIX-docker"
 TOKEN="smoke-token-$$"
