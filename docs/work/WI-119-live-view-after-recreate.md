@@ -1,10 +1,10 @@
 # WI-119: The open session page after a recreate
 
-- Status: todo
+- Status: in-progress
 - Wave: 35
 - Depends on: 118
 - Path: `ui/client-core` (actor, epoch and gap handling), `crates/perry-server` (what a subscribed client gets when the runner of a workspace changes), tests
-- Branch:
+- Branch: ssttevee/fix-live-view-after-recreate
 
 ## Goal
 
