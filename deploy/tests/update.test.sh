@@ -264,5 +264,29 @@ sh "$SCRIPT" nope > /dev/null 2>&1
 check "a missing parameter file is an error" "$([ $? -eq 2 ]; echo $?)"
 rm -rf "$SB"
 
+# 12. The external mode (WI-123): the mode lines stay in compose.env, after an update and after
+# a rollback. update.sh has no branch for the mode: compose.yaml includes the mode file.
+new_sandbox
+printf 'PERRY_MODE=external\nPERRY_PUBLIC_URL=https://perry.home.example\nPERRY_HTTP_BIND_ADDR=192.0.2.10\n' \
+    >> "$SB/deploy/.generated/compose.env"
+run_update u1
+check "external mode: success" "$(head -n 1 "$UPD/u1.result" | grep -qx done; echo $?)"
+check "external mode: PERRY_MODE stays" "$(contains "$SB/deploy/.generated/compose.env" '^PERRY_MODE=external$'; echo $?)"
+check "external mode: the bind address stays" "$(contains "$SB/deploy/.generated/compose.env" '^PERRY_HTTP_BIND_ADDR=192.0.2.10$'; echo $?)"
+check "external mode: only compose.yaml is used" "$(! grep -- '-f ' "$SB/calls.log" | grep -v -- "-f $SB/deploy/compose.yaml --env-file" | grep -q compose; echo $?)"
+rm -rf "$SB"
+new_sandbox
+printf 'PERRY_MODE=external\nPERRY_PUBLIC_URL=https://perry.home.example\n' >> "$SB/deploy/.generated/compose.env"
+BAD_IMAGE=reg/perry-server:new run_update u1
+check "external mode rollback: result is rolled_back" "$(head -n 1 "$UPD/u1.result" | grep -qx rolled_back; echo $?)"
+check "external mode rollback: compose.env is back" "$(cmp -s "$SB/deploy/.generated/compose.env" "$UPD/u1.env.prev"; echo $?)"
+check "external mode rollback: PERRY_MODE is back" "$(contains "$SB/deploy/.generated/compose.env" '^PERRY_MODE=external$'; echo $?)"
+rm -rf "$SB"
+# An old compose.env has no PERRY_MODE. The update does not add it.
+new_sandbox
+run_update u1
+check "old env: no PERRY_MODE is added" "$(! contains "$SB/deploy/.generated/compose.env" 'PERRY_MODE'; echo $?)"
+rm -rf "$SB"
+
 echo "update.test.sh: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
