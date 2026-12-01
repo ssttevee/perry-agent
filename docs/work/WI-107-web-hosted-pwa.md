@@ -77,6 +77,21 @@ See `docs/design-v7.md` sections 2, 7 and 8. One web bundle works when a Perry s
 4. Switch off the network and start the app: the shell must start, and the server must show "not connected".
 5. Check that the keyboard and the touch input work in the installed app as in the browser.
 
+### Orchestrator check (2026-11-30)
+
+The orchestrator redeployed the live stack with WI-103, WI-104, WI-106 and WI-107, and added `http://localhost:8095` to `[web] trusted_client_origins`. The bundle (`WASM_OPT=0 scripts/release/web.sh`) was served by `python3 -m http.server` under `/perry-agent/`. Chrome at 1280x800:
+
+- Hosted mode: "No server yet", then Add server with the live stack URL and "Add and sign in". The redirect went to Authelia. After the sign-in as `alice`, the client came back and showed the sessions of the Demo workspace. A session transcript loaded.
+- The WebSocket opened with status 101 and the subprotocol `perry.v1` (CDP network events).
+- Sign out removed `perry.token.1` from `localStorage`, and the old token then got 401 from the server.
+- Served mode: App > Servers shows the own server with no Remove and no Sign out.
+- Not checked: the PWA install prompt and the icons, a second build and the cache cleanup.
+
+Problems found:
+
+- A blank page after App > Servers, then Instance > Runners, in the served mode. This is WI-109.
+- The served mode shows "Sign in" for the own server while it is connected (in WI-109).
+
 ## Follow-ups
 
 - A hosted server that needs a sign-in shows no hint in the sidebar (the user must open the server switcher to find "Sign in"). Add a visible "Sign in" state on the empty sidebar.
