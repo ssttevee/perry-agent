@@ -190,6 +190,7 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
             runner_version: env!("CARGO_PKG_VERSION").to_owned(),
             protocol: RUNNER_PROTOCOL_VERSION,
             boot_id: Some(state.boot_id.clone()),
+            build: Some(crate::BUILD_ID.to_owned()),
         })
         .await;
     // Live sessions: send state and pending dialog requests.

@@ -75,6 +75,25 @@ pub struct DockerConfig {
     /// The memory limit of a workspace container, for example `"12g"` (binary units).
     /// `None` (the default) is no limit. A workspace can have its own value.
     pub memory: Option<String>,
+    /// The `host:port` of the local dev registry (WI-113), for example `perry-registry:5000`.
+    /// The server gives it to the workspace containers as `PERRY_DEV_REGISTRY`. `None` (the
+    /// default) is no registry. The environment variable `PERRY_DEV_REGISTRY` of the server
+    /// sets it (see [`DockerConfig::apply_env_dev_registry`]).
+    pub dev_registry: Option<String>,
+}
+
+/// The name of the environment variable with the dev registry, for the server and for the
+/// workspace containers.
+pub const DEV_REGISTRY_ENV: &str = "PERRY_DEV_REGISTRY";
+
+impl DockerConfig {
+    /// A non-empty value of `PERRY_DEV_REGISTRY` replaces `dev_registry`. An empty value is
+    /// ignored.
+    pub fn apply_env_dev_registry(&mut self, value: Option<&str>) {
+        if let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) {
+            self.dev_registry = Some(v.to_owned());
+        }
+    }
 }
 
 /// The local workspace image of a development build.
@@ -119,6 +138,7 @@ impl Default for DockerConfig {
             image_check_interval_secs: 300,
             cpus: None,
             memory: None,
+            dev_registry: None,
         }
     }
 }

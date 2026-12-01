@@ -149,6 +149,12 @@ async fn main() -> anyhow::Result<()> {
             .as_deref(),
     );
 
+    config.docker.apply_env_dev_registry(
+        std::env::var(perry_server::docker::DEV_REGISTRY_ENV)
+            .ok()
+            .as_deref(),
+    );
+
     if let Some(Command::CleanupOrphans {
         apply,
         allow_empty_database,

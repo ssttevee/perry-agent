@@ -1949,3 +1949,50 @@ async fn a_failed_pull_of_an_image_override_is_an_error() {
         RuntimeError::ImagePull { .. }
     ));
 }
+
+#[tokio::test]
+async fn the_dev_registry_reaches_the_container_env_and_the_stack_network() {
+    let e = env_with(DockerConfig {
+        dev_registry: Some("perry-registry:5000".into()),
+        network: "stack-net".into(),
+        ..config()
+    })
+    .await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    let (_, spec) = e.docker.container(&container_name(&id)).unwrap();
+    assert!(
+        spec.env
+            .contains(&"PERRY_DEV_REGISTRY=perry-registry:5000".to_owned()),
+        "{:?}",
+        spec.env
+    );
+    // The container joins the network of the stack, where `perry-registry` resolves.
+    assert_eq!(spec.network, "stack-net");
+}
+
+#[tokio::test]
+async fn without_a_dev_registry_the_container_env_has_no_registry() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    let (_, spec) = e.docker.container(&container_name(&id)).unwrap();
+    assert!(
+        !spec.env.iter().any(|v| v.starts_with("PERRY_DEV_REGISTRY=")),
+        "{:?}",
+        spec.env
+    );
+}
+
+#[test]
+fn the_registry_env_of_the_server_replaces_the_config_and_an_empty_value_does_not() {
+    let mut c = DockerConfig::default();
+    c.apply_env_dev_registry(Some("  "));
+    assert_eq!(c.dev_registry, None);
+    c.apply_env_dev_registry(None);
+    assert_eq!(c.dev_registry, None);
+    c.apply_env_dev_registry(Some("perry-registry:5000"));
+    assert_eq!(c.dev_registry.as_deref(), Some("perry-registry:5000"));
+    c.apply_env_dev_registry(Some(""));
+    assert_eq!(c.dev_registry.as_deref(), Some("perry-registry:5000"));
+}

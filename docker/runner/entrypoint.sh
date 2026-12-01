@@ -68,8 +68,15 @@ trap on_signal TERM INT
 setup_cgroups
 clean_stale
 
+# The local dev registry (WI-113) uses plain HTTP. Trust it in the dockerd of this container.
+dockerd_args=("$@")
+if [ -n "${PERRY_DEV_REGISTRY:-}" ]; then
+    log "dev registry $PERRY_DEV_REGISTRY: dockerd trusts it as an insecure registry"
+    dockerd_args+=(--insecure-registry "$PERRY_DEV_REGISTRY")
+fi
+
 log "starting dockerd"
-dockerd --host=unix:///var/run/docker.sock "$@" &
+dockerd --host=unix:///var/run/docker.sock "${dockerd_args[@]}" &
 dockerd_pid=$!
 
 log "waiting for dockerd (timeout ${DOCKERD_TIMEOUT}s)"

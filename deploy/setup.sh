@@ -8,6 +8,9 @@
 #   deploy/setup.sh --skip-pull   do not pull images (use images that are already local)
 #   deploy/setup.sh --build       use the dev images (perry-server:dev, perry-workspace:dev,
 #                                 perry-executor:dev) that you build from a checkout
+#   deploy/setup.sh --dev         turn on the compose profile "dev": a local image registry
+#                                 (perry-registry:5000 on the stack, localhost:5050 on the host).
+#                                 For the dev workspace. See deploy/README.md, "Dev registry".
 #
 # The host checks: Docker, Compose v2, openssl, curl, free ports, privileged containers,
 # free disk space. Each failed check prints one line with the fix.
@@ -25,6 +28,8 @@
 #   PERRY_SERVER_IMAGE  server image.              Default: ghcr.io/ssttevee/perry-server:<version>
 #   PERRY_EXECUTOR_IMAGE executor image.           Default: ghcr.io/ssttevee/perry-executor:<version>
 #   PERRY_EXECUTOR_PORT host port of the private executor listener. Default: 7443
+#   PERRY_REGISTRY_PORT host port of the dev registry (loopback only). Default: 5050
+#   PERRY_REGISTRY_IMAGE registry image of the dev profile. Default: registry:3.0.0
 #   PERRY_MIN_DISK_GB   least free disk space (GB). Default: 10 (the advice is 20)
 #   AUTHELIA_IMAGE      Authelia image.
 #
@@ -41,13 +46,14 @@ NETWORK="${PERRY_NETWORK:-perry-net}"
 PROJECT="${PERRY_PROJECT:-perry}"
 AUTHELIA_IMAGE="${AUTHELIA_IMAGE:-authelia/authelia:4.39.28}"
 CADDY_IMAGE="${CADDY_IMAGE:-caddy:2.11}"
-force=0 check_only=0 skip_pull=0 dev_build=0
+force=0 check_only=0 skip_pull=0 dev_build=0 dev_profile=0
 for arg in "$@"; do
     case "$arg" in
         --force) force=1;;
         --check) check_only=1;;
         --skip-pull) skip_pull=1;;
         --build) dev_build=1;;
+        --dev) dev_profile=1;;
         -h|--help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0;;
         *) echo "setup: unknown option $arg (try --help)" >&2; exit 2;;
     esac
@@ -74,6 +80,8 @@ SERVER_IMAGE="${PERRY_SERVER_IMAGE:-$DEF_SERVER}"
 WORKSPACE_IMAGE="${PERRY_WORKSPACE_IMAGE:-${PERRY_RUNNER_IMAGE:-$DEF_WORKSPACE}}"
 EXECUTOR_IMAGE="${PERRY_EXECUTOR_IMAGE:-$DEF_EXECUTOR}"
 EXECUTOR_PORT="${PERRY_EXECUTOR_PORT:-7443}"
+REGISTRY_PORT="${PERRY_REGISTRY_PORT:-5050}"
+REGISTRY_IMAGE="${PERRY_REGISTRY_IMAGE:-registry:3.0.0}"
 MIN_DISK_GB="${PERRY_MIN_DISK_GB:-10}"
 
 MAIN_HOST="$DOMAIN"
@@ -131,6 +139,11 @@ host_checks() {
     if port_in_use "$EXECUTOR_PORT"; then
         fail "the executor port $EXECUTOR_PORT is in use" "stop the program that uses it, or choose another port: PERRY_EXECUTOR_PORT=7444 ./setup.sh"
     else ok "the executor port $EXECUTOR_PORT is free"; fi
+    if [ "$dev_profile" -eq 1 ]; then
+        if port_in_use "$REGISTRY_PORT"; then
+            fail "the dev registry port $REGISTRY_PORT is in use" "stop the program that uses it, or choose another port: PERRY_REGISTRY_PORT=5051 ./setup.sh --dev"
+        else ok "the dev registry port $REGISTRY_PORT is free"; fi
+    fi
     # The workspace container runs Docker inside. It needs a privileged container.
     if docker run --rm --privileged "$PRIV_IMAGE" true >/dev/null 2>&1; then
         ok "privileged containers work"
@@ -172,7 +185,9 @@ host_checks
 # An image that is already local is not pulled again (a local dev image has no registry).
 pull_images() {
     local img
-    for img in "$SERVER_IMAGE" "$WORKSPACE_IMAGE" "$AUTHELIA_IMAGE" "$CADDY_IMAGE"; do
+    local images=("$SERVER_IMAGE" "$WORKSPACE_IMAGE" "$AUTHELIA_IMAGE" "$CADDY_IMAGE")
+    [ "$dev_profile" -eq 1 ] && images+=("$REGISTRY_IMAGE")
+    for img in "${images[@]}"; do
         # A dev image has no registry. The developer builds it (README, section 1a).
         if [ "$dev_build" -eq 1 ] && [ "$img" = "$DEF_SERVER" -o "$img" = "$DEF_WORKSPACE" ]; then
             log "dev image $img: build it yourself, no pull"
@@ -329,6 +344,18 @@ CADDY_IMAGE=$CADDY_IMAGE
 PERRY_GEN_DIR=$GEN
 PERRY_EXECUTOR_PORT=$EXECUTOR_PORT
 ENV
+if [ "$dev_profile" -eq 1 ]; then
+    # PERRY_DEPLOY_DIR is the absolute deploy directory on the host. The updater of the
+    # self-update (WI-114) mounts it at the same path.
+    cat >> "$GEN/compose.env" <<ENV
+COMPOSE_PROFILES=dev
+PERRY_REGISTRY_IMAGE=$REGISTRY_IMAGE
+PERRY_REGISTRY_PORT=$REGISTRY_PORT
+PERRY_DEV_REGISTRY=perry-registry:5000
+PERRY_DEPLOY_DIR=$HERE
+ENV
+    log "dev profile is on: registry perry-registry:5000 (host: localhost:$REGISTRY_PORT)"
+fi
 log "done. Files are in $GEN"
 log "sample users: alice (admin) and bob. Passwords: $GEN/passwords.txt"
 log "open $PERRY_URL after you start the stack"

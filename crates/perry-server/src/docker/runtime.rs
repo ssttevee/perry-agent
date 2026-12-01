@@ -812,14 +812,20 @@ impl WorkspaceRuntime {
                 })
                 .await?;
         }
+        let mut env = vec![
+            format!("PERRY_RUNNER_TOKEN={token}"),
+            format!("PERRY_RUNNER_LISTEN=0.0.0.0:{}", self.config.runner_port),
+            format!("PERRY_WORKSPACE_ID={id}"),
+        ];
+        // The dev registry (WI-113). `entrypoint.sh` trusts it as an insecure registry. The
+        // container joins the stack network, where the name `perry-registry` resolves.
+        if let Some(registry) = self.config.dev_registry.as_deref().filter(|r| !r.is_empty()) {
+            env.push(format!("{}={registry}", super::DEV_REGISTRY_ENV));
+        }
         let spec = ContainerSpec {
             name: container_name(id),
             image: image.to_owned(),
-            env: vec![
-                format!("PERRY_RUNNER_TOKEN={token}"),
-                format!("PERRY_RUNNER_LISTEN=0.0.0.0:{}", self.config.runner_port),
-                format!("PERRY_WORKSPACE_ID={id}"),
-            ],
+            env,
             labels: labels(id, "runner"),
             network: self.config.network.clone(),
             network_alias: container_name(id),
