@@ -79,6 +79,8 @@ struct FakeState {
     /// The epoch of the event stream of a session. A session without an epoch behaves like
     /// a server from before the epoch change: no epoch and no watermark anywhere.
     epochs: HashMap<SessionId, String>,
+    /// Answer each resync like a server whose runner does not know the session.
+    resync_unknown: bool,
     /// The `restored_from` value that a restore (`archived: false`) answers with.
     restored_from: Option<String>,
     /// The pi queue that `GET /sessions/{s}/entries` returns (none: the field is missing).
@@ -299,6 +301,12 @@ impl Fake {
         self.with(|s| {
             s.entries.insert(session, entries);
         });
+    }
+
+    /// Answer each resync with a gap and no epoch, like a server whose runner restarted and
+    /// does not know the session (`unknown_session`).
+    pub fn set_resync_unknown(&self, on: bool) {
+        self.with(|s| s.resync_unknown = on);
     }
 
     /// Set the epoch of a session. The fake then sends it with events, entries and results.
@@ -1001,13 +1009,16 @@ async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
                     | ClientMsg::TerminalHidden { .. } => {}
                     ClientMsg::Resync { session_id, last_seq, epoch } => {
                         let st = sh.state.lock().unwrap();
+                        let unknown = st.resync_unknown;
                         let log = st.events.get(&session_id).cloned().unwrap_or_default();
                         let newest = log.last().map(|(s, _)| *s).unwrap_or(0);
                         let oldest = log.first().map(|(s, _)| *s).unwrap_or(1);
                         let current = st.epochs.get(&session_id).cloned();
                         // A foreign epoch is a gap. So is an epoch that the client lacks.
                         let foreign = current.is_some() && epoch != current;
-                        if !foreign && oldest <= last_seq + 1 {
+                        if unknown {
+                            out.push(ServerMsg::ResyncResult { session_id, status: ResyncStatus::Gap, last_seq: 0, epoch: None });
+                        } else if !foreign && oldest <= last_seq + 1 {
                             for (seq, event) in log.into_iter().filter(|(s, _)| *s > last_seq) {
                                 out.push(ServerMsg::SessionEvent { session_id, epoch: current.clone(), seq, event });
                             }
