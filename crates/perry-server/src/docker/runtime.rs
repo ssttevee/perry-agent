@@ -796,6 +796,9 @@ impl WorkspaceRuntime {
             ],
             privileged: true,
             stop_timeout_secs: self.config.stop_timeout_secs,
+            // The runner comes back after a crash or a restart of the host. The reconcile
+            // and the continue of the sessions find it ready.
+            restart_unless_stopped: true,
         };
         let container_id = self.docker.create_container(&spec).await?;
         let image_id = self

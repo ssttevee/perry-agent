@@ -56,6 +56,9 @@ pub struct ContainerSpec {
     pub binds: Vec<String>,
     pub privileged: bool,
     pub stop_timeout_secs: u64,
+    /// Docker starts the container again after a crash, a Docker restart or a host restart,
+    /// unless someone stopped it (`unless-stopped`). WI-112.
+    pub restart_unless_stopped: bool,
 }
 
 impl std::fmt::Debug for ContainerSpec {

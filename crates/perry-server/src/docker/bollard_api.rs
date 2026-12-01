@@ -7,7 +7,8 @@ use bollard::Docker;
 use bollard::errors::Error;
 use bollard::models::{
     ContainerCreateBody, ContainerInspectResponse, ContainerSummary, EndpointSettings, HostConfig,
-    NetworkCreateRequest, NetworkingConfig, VolumeCreateRequest,
+    NetworkCreateRequest, NetworkingConfig, RestartPolicy, RestartPolicyNameEnum,
+    VolumeCreateRequest,
 };
 use bollard::query_parameters::{
     CreateImageOptions, ListContainersOptions, ListVolumesOptions, RemoveContainerOptions,
@@ -222,6 +223,10 @@ impl DockerApi for BollardDocker {
             privileged: Some(spec.privileged),
             binds: Some(spec.binds.clone()),
             network_mode: Some(spec.network.clone()),
+            restart_policy: spec.restart_unless_stopped.then(|| RestartPolicy {
+                name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
+                maximum_retry_count: None,
+            }),
             ..Default::default()
         };
         let networking = NetworkingConfig {

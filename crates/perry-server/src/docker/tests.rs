@@ -604,6 +604,7 @@ async fn container_with_foreign_labels_is_not_adopted_or_removed() {
             binds: vec![],
             privileged: false,
             stop_timeout_secs: 1,
+            restart_unless_stopped: false,
         })
         .await
         .unwrap();
@@ -1308,6 +1309,7 @@ async fn recreate_does_not_touch_a_foreign_container() {
             binds: vec![],
             privileged: false,
             stop_timeout_secs: 1,
+            restart_unless_stopped: false,
         };
         s.containers.insert(name.clone(), (info, spec));
     }
@@ -1345,6 +1347,7 @@ impl FakeDocker {
             binds: vec![],
             privileged: true,
             stop_timeout_secs: 45,
+            restart_unless_stopped: false,
         };
         let id = self.create_container(&spec).await.unwrap();
         if running {
@@ -1749,4 +1752,30 @@ async fn startup_survives_a_failed_pull() {
         h.abort();
     }
     assert_eq!(e.docker.count("pull_image"), 1);
+}
+
+#[tokio::test]
+async fn a_workspace_container_gets_the_restart_policy_unless_stopped() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    let state = e.docker.state.lock().unwrap();
+    let (_, spec) = state.containers.get(&format!("perry-ws-{id}")).unwrap();
+    assert!(spec.restart_unless_stopped);
+}
+
+#[tokio::test]
+async fn reconcile_starts_a_container_that_stopped_on_its_own() {
+    // A crash with no restart policy at work, or a stop that the server did not ask for: the
+    // state in the database still says `running`, so the reconcile starts the container.
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    for (info, _) in e.docker.state.lock().unwrap().containers.values_mut() {
+        info.running = false;
+    }
+    let report = e.restarted().reconcile().await.unwrap();
+    assert_eq!(report.running, vec![id.clone()]);
+    assert_eq!(e.docker.count("start_container"), 2);
+    assert_eq!(e.state(&id).await.0, "running");
 }
