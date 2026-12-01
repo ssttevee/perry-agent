@@ -91,7 +91,14 @@ case "$target" in
     if command -v zip >/dev/null 2>&1; then
       (cd "$stage" && zip -qr "$dist/$archive" "$name")
     else
-      powershell -NoProfile -Command "Compress-Archive -Path '$stage/$name' -DestinationPath '$dist/$archive'"
+      # PowerShell needs Windows paths. Git Bash gives paths such as /d/a/...
+      src="$stage/$name"
+      dst="$dist/$archive"
+      if command -v cygpath >/dev/null 2>&1; then
+        src=$(cygpath -w "$src")
+        dst=$(cygpath -w "$dst")
+      fi
+      powershell -NoProfile -Command "Compress-Archive -Path '$src' -DestinationPath '$dst'"
     fi
     ;;
   *)
