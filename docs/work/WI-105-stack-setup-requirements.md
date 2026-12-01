@@ -28,4 +28,50 @@ See `docs/design-v7.md` sections 3 and 6. A new user must be able to start the s
 
 ## Log
 
+### What I did
+
+- Server (`crates/perry-server/src/docker`): `DockerApi::pull_image` (bollard `create_image`, it reads the full stream and reports errors inside the stream). `WorkspaceRuntime::ensure_image` pulls `[docker] runner_image` only when it is not local. It runs at `startup` (a failure is only logged) and at the start of `create` (a failure gives `RuntimeError::ImagePull`, the workspace state `error` and an error log line). The next start tries again.
+- Default runner image rule (`default_runner_image`): a release build (no debug assertions) with a version without `-` uses `ghcr.io/ssttevee/perry-runner:<CARGO_PKG_VERSION>`. A debug build, or a version with a `-` suffix, uses `perry-runner:dev`. An explicit `runner_image` always wins. Tests cover the rule, the pull, the pull failure, the retry and the start with a failed pull.
+- `deploy/setup.sh`: the host checks (Docker, Docker Engine 24+, Compose v2, `openssl`, `curl`, HTTPS port, executor port, privileged container, free disk). Each failed check prints one `fix:` line. Options: `--check` (checks only), `--skip-pull`, `--build` (dev images), `--force`. It pulls the server, runner, Authelia and Caddy images that are not local. It writes `PERRY_VERSION`, `PERRY_SERVER_IMAGE`, `PERRY_EXECUTOR_IMAGE` and `PERRY_EXECUTOR_PORT` to `compose.env`, and the runner image to `perry-server.toml`. The version comes from `PERRY_VERSION`, then `deploy/VERSION` (the archive), then the root `Cargo.toml`.
+- `deploy/compose.yaml` uses the release images. The build sections moved to `deploy/compose.build.yaml` (dev only, not in the archive). `executor.sh` pulls the release executor image, and builds only for a `:dev` image. `lan.sh` clears the new variables from its environment.
+- `scripts/release/deploy-archive.sh [version] [dir]` makes `perry-deploy-<version>.tar.gz` (same bytes on each run). It leaves out `e2e/`, `e2e.sh`, `.generated`, `compose.build.yaml`, and it adds `VERSION`.
+- Docs: new `docs/concepts.md` (names, picture, requirements). `docs/executors.md` intro uses the same names. `deploy/README.md` has the "First run (release archive)" section, and the old section 1 is now 1a "Build from a checkout".
+- Checks I ran on this Mac (arm64, OrbStack): `setup.sh --check` passes with free ports and fails with the fix line for a used port (9443 of the live stack, 7443). The archive unpacked in a temp directory, `setup.sh` ran there with other ports (18643, 17643), a temp `PERRY_GEN_DIR`, project `perry105` and local images; the stack started healthy, `/api/v1/version` answered through Caddy, and I removed it with `down -v` (no `perry105` network or volume is left). The pull of an image that does not exist prints the error and the fix.
+
+### What I did not do
+
+- I did not pull real `ghcr.io` images. They are not published yet, so the default pull path is tested only with a name that does not exist.
+- The startup pull failure is only in the log. The workspace has no error text field, so the UI sees the failure only as the runner state `error` after a start. A field in the DB and API needs a schema change (see Follow-ups).
+- I did not change UI strings (WI-104 owns them), the root README (WI-108), or `docs/executors.md` install section.
+- Not tested: `executor.sh linux` with the release image, and the macOS bash 3.2 path of `executor.sh` after the review fix (checked with `bash -n` only; `setup.sh` ran on the macOS bash 3.2).
+
+### Settings UI names that differ from `docs/concepts.md`
+
+The UI uses "Runner" for two things:
+
+- `ui/perry-ui/src/views/settings/mod.rs:1284` "Runner", `:1316` "Recreate runner", `:1632` "Runner image is out of date", `views/fork.rs:20`, `pi_settings.rs`, `extensions.rs`: all name the home runner (the workspace container). Concepts name it "Home runner".
+- `views/settings/runners.rs` ("Runners", "Add runner", "Waiting for the runner"): name the executor machine. Concepts name it "Runner (executor)". This is the same word.
+- `views/dialogs.rs:420` "Runner image (optional)": the home runner image.
+- `views/panel/terminal.rs:167` "The runner restarted." (home runner) and `:168` "The runner lost its connection." (executor).
+
+Suggestion for WI-104: use "Home runner" in the workspace settings and terminal messages, and keep "Runners" for the instance page.
+
+### What the orchestrator must check
+
+- The live stack: its `compose.env` has no `PERRY_VERSION` or `PERRY_EXECUTOR_IMAGE`. `compose.yaml` now defaults the executor image to `ghcr.io/ssttevee/perry-executor:latest`. Before the next `executor.sh linux` on the live stack, add `PERRY_EXECUTOR_IMAGE=perry-executor:dev` to its `compose.env`. Its `PERRY_SERVER_IMAGE` is already set, so the server is not affected. After the merge, `up -d --build` on the live stack builds nothing, because the build sections are in `compose.build.yaml`: use `-f deploy/compose.yaml -f deploy/compose.build.yaml`.
+- `deploy/e2e.sh` was not changed. It passes explicit local images, so no pull happens. I did not run it (it starts a stack). Run it once.
+- WI-102 must publish images with the tags `<version>` (`0.0.1`) for `perry-server`, `perry-runner` and `perry-executor`, so that the defaults match. The Docker server image builds a release binary, so a dev server image would default to the `ghcr.io` runner. `setup.sh` always writes `runner_image` into the config, so the stack is not affected.
+- `scripts/release/deploy-archive.sh` is for the release workflow (WI-108): `scripts/release/deploy-archive.sh "$VERSION" dist`.
+
+### What the user must test (Windows or Linux)
+
+- Linux host with native Docker Engine: `./setup.sh --check`, then the First run steps. Check the disk check (it reads `DockerRootDir`), the port checks (`lsof` or `nc` may be missing: then the check only uses `docker ps`) and the privileged check on a rootless Docker (it must fail with the fix line).
+- Windows: the server host needs WSL2 or Linux. `setup.sh` is a bash script. Test it in WSL2 with Docker Desktop (the Docker root dir is then in the VM, and the disk check reads the WSL disk).
+- After the images are published: `./setup.sh` from the real archive, with the pull from `ghcr.io`, on amd64 and arm64.
+
 ## Follow-ups
+
+- Show the runner image pull error in the UI: add an `runner_error` text field to the workspace row and the API (schema change), and show it in the workspace settings. Today only the state `error` and the log show it.
+- Show a server-level warning (instance health or Settings) when the startup pull fails.
+- `setup.sh` has no Windows (PowerShell) version. Add a note or a script if Windows hosts for the server become a goal.
+- A `deploy/upgrade.sh` could do the upgrade steps of section 1 (edit `compose.env` and the config).
