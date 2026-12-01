@@ -77,6 +77,15 @@ A codex review found four points. I fixed one: `registry-gc.sh` now reads the re
 - The text "Server build ..." under the header of Settings > Instance, in the desktop app and in the web app (I tested it in a unit test only).
 - A full `scripts/dev/images.sh --push` run in the dev workspace: time, disk use and the cache on the second run.
 
+### Orchestrator live check (2026-12-01)
+
+1. `compose.env` of the live stack got `COMPOSE_PROFILES=dev`, `PERRY_DEV_REGISTRY=perry-registry:5000` and `PERRY_DEPLOY_DIR`. `docker compose ... up -d --build perry-server registry` started `perry-registry-1` on `127.0.0.1:5050`.
+2. `/api/v1/version` has `build`. It was `0.0.1+unknown`, because `deploy/compose.build.yaml` did not pass `PERRY_BUILD_ID`. Fixed in `dced907` (the overlay passes `PERRY_BUILD_ID` when it is set).
+3. After a recreate, the Demo workspace container had `PERRY_DEV_REGISTRY`, but its dockerd did not trust the registry: the workspace image was older than this item. After a rebuild of `perry-workspace:dev` from `main` and a second recreate, `docker info` lists `perry-registry:5000` as an insecure registry.
+4. In the workspace container (a clone of `main` at `dced907` in `/ws/tmp/perry-dev-1`), `scripts/dev/images.sh --push` built and pushed `perry-workspace`, `perry-server`, `perry-executor` and `perry-workspace-dev` with the tag `dev-dced907`. Cold run: 1344 s (22 min). The Docker volume of the workspace grew by about 20 GB (36 GB to 56 GB).
+5. On the host, `curl localhost:5050/v2/_catalog` lists the four repositories, and `docker pull localhost:5050/perry-server:dev-dced907` works (156 MB).
+6. Not done: the warm second run, and `registry-gc.sh`.
+
 ## Follow-ups
 
 - Compare `PERRY_DEV_REGISTRY` of an existing workspace container in the image check, and recreate an idle container when it differs.
