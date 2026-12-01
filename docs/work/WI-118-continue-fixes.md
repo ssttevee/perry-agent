@@ -1,6 +1,6 @@
 # WI-118: Fixes from the live check of the continue after a restart
 
-- Status: review
+- Status: done
 - Wave: 34
 - Depends on: 112
 - Path: `crates/perry-server` (pool, sessions, docker runtime), `ui/client-core` and `ui/perry-ui` (session view after a new runner epoch), `docs/design-v8.md` section 4 and 9
@@ -54,6 +54,16 @@ Fix the three findings of the orchestrator live check in `docs/work/WI-112-conti
 
 - The same as 2 and 3 on the real stack, with the session page open in a browser and in the desktop app.
 
+
+### Orchestrator live check (2026-12-01, build 0.0.1+e1205d2)
+
+Session in the Demo workspace with one bash call `sleep 300`, the session page open the whole time (the recreate came from a `fetch` in the page, not from Settings).
+
+1. **Recreate:** one continue prompt with the reason "the workspace container restarted (it was created again)". The server log says "the session stopped with the container" with the cause, and no `process_exit`. The agent ran the `sleep` again. **The open page showed the continue prompt without a reload, but not the new turn** ("Worked for 0s", no running tool call, no "Working"). Still partly stale.
+2. **`docker kill`:** the server log says "the workspace container was dead; it is started again", and the container was back after 2 s. One continue prompt ("the runner lost the session"). **The open page showed the new turn without a reload** ("Running sleep 300 ...", "Working for 17 s").
+3. **Admin stop:** not checked live. The UI has no admin stop other than Archive, and the server tests cover it.
+
+Result: findings 1 and 2 are fixed. Finding 3 is fixed for a crash, but not for a recreate. Follow-up: WI-119.
 
 ## Follow-ups
 
