@@ -12,7 +12,7 @@
 #                      and latest. The platform list can have more than one platform.
 #   --digest-file DIR  With --push: push by digest only (no tag) and write the digest of each
 #                      image to DIR/<image>-<arch>. CI uses this. Then see --merge.
-#   --merge DIR        Make the manifest list for each image from the digest files in DIR
+#   --merge DIR        Needs <image>-amd64 and <image>-arm64 in DIR. Make the manifest list for each image from the digest files in DIR
 #                      and push the tags. It builds nothing.
 #   --tag-suffix S     Add S to the local tag of --load (for example "-test"). Default: none.
 #   --cache-from/--cache-to SPEC  Pass a BuildKit cache setting on to buildx.
@@ -70,7 +70,8 @@ if [ -z "$version" ]; then
   version="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p;}' Cargo.toml | head -n1)"
 fi
 [ -n "$version" ] || die "cannot find the version. Use --version."
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+].+)?$ ]] || die "bad version: $version"
+version="${version#v}"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "bad version: $version (build metadata with + is not a valid Docker tag)"
 major_minor="${version%%.*}.$(echo "$version" | cut -d. -f2)"
 # A pre-release version (for example 0.1.0-rc.1) gets no short tag and no latest tag.
 prerelease=0
@@ -94,12 +95,10 @@ tags_for() { # print the tag list for an image
 if [ -n "$merge_dir" ]; then
   for i in "${images[@]}"; do
     refs=()
-    shopt -s nullglob
-    for f in "$merge_dir/$i"-*; do
-      refs+=("$registry/perry-$i@$(cat "$f")")
+    for a in amd64 arm64; do
+      [ -s "$merge_dir/$i-$a" ] || die "missing digest file $merge_dir/$i-$a"
+      refs+=("$registry/perry-$i@$(cat "$merge_dir/$i-$a")")
     done
-    shopt -u nullglob
-    [ ${#refs[@]} -gt 0 ] || die "no digest files for $i in $merge_dir"
     targs=()
     while IFS= read -r t; do targs+=(-t "$t"); done < <(tags_for "$i")
     run docker buildx imagetools create "${targs[@]}" "${refs[@]}"
