@@ -1,10 +1,10 @@
 # WI-121: The environment of the executor service
 
-- Status: todo
+- Status: in-progress
 - Wave: 36
 - Depends on: 115
 - Path: `crates/perry-executor` (`service.rs`, `install.rs`, `config.rs`, `exec.rs`, `doctor.rs`), `docs/executors.md`
-- Branch:
+- Branch: ssttevee/executor-service-env
 
 ## Goal
 

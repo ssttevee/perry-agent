@@ -158,7 +158,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-118](WI-118-continue-fixes.md) | Fixes from the live check of the continue after a restart | 34 | 112 | done |
 | [WI-119](WI-119-live-view-after-recreate.md) | The open session page after a recreate | 35 | 118 | done |
 | [WI-120](WI-120-gh-in-workspace.md) | The GitHub CLI in the workspace image, sign-in kept on /ws | 36 | 111 | todo |
-| [WI-121](WI-121-executor-service-env.md) | The environment of the executor service (`[env]`, captured PATH) | 36 | 115 | todo |
+| [WI-121](WI-121-executor-service-env.md) | The environment of the executor service (`[env]`, captured PATH) | 36 | 115 | in-progress |
 
 ## Backlog (not yet in a wave)
 
