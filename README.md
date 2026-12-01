@@ -2,7 +2,7 @@
 
 Perry is a self-hosted, multi-user manager for the [pi](https://github.com/badlogic/pi-mono) coding agent. It is for home labs and small teams.
 
-You run the Perry server on one host with Docker. Each workspace gets its own container, the home runner. The agent (pi) runs in that container. You open your sessions from the desktop app, from a browser, from a phone (PWA) or from the hosted client. You can add other machines as runners, so that the agent can run commands on a Mac or on Windows.
+You run the Perry server on one host with Docker. Each workspace gets its own container, the workspace container. The agent (pi) runs in that container. You open your sessions from the desktop app, from a browser, from a phone (PWA) or from the hosted client. You can add other machines as executors, so that the agent can run commands on a Mac or on Windows.
 
 <!-- Screenshot placeholder: add docs/images/perry-desktop.png and show it here. -->
 
@@ -15,13 +15,13 @@ The names below are the names that the docs and the UI use. [docs/concepts.md](d
 | Part | What it is | Requirements |
 |---|---|---|
 | Server | `perry-server`: the API, the web client, the sign-in and the database. | One host with Docker Engine 24 or newer and Compose v2. 2 CPUs, 4 GB RAM, 20 GB disk. Access to the Docker socket. Permission to run privileged containers. An OIDC provider (the stack includes Authelia). |
-| Home runner | One container for each workspace. It runs pi, the git worktrees and the terminals. The server makes it. | Nothing more. The server pulls the image. |
-| Runner (executor) | `perry-executor` on another machine. It runs commands and terminals for the agent. | Linux, macOS or Windows. git 2.30 or newer, a shell, outbound HTTPS to the server. No Node, no pi, no model key. |
+| Workspace container | One container for each workspace. It runs pi, the git worktrees and the terminals. The server makes it. | Nothing more. The server pulls the image. |
+| Executor | `perry-executor` on another machine. It runs commands and terminals for the agent. | Linux, macOS or Windows. git 2.30 or newer, a shell, outbound HTTPS to the server. No Node, no pi, no model key. |
 | Client | The desktop app, the web client (also a PWA) or the hosted client. | A browser with WebAssembly, or the desktop app. |
 
 ## Quick start
 
-You need the server first. Then you pick one client. A runner is optional.
+You need the server first. Then you pick one client. An executor is optional.
 
 ### 1. Start the server stack
 
@@ -37,7 +37,7 @@ docker compose --env-file .generated/compose.env up -d
 
 `./setup.sh` checks the host, pulls the images from `ghcr.io/ssttevee`, and makes the keys and the config. It prints one fix for each failed check.
 
-Open `https://perry.localhost:8443`. The browser warns about the certificate, because a local CA signed it. Sign in as `alice`. The password is in `.generated/passwords.txt`. Then make a workspace. The server starts its home runner.
+Open `https://perry.localhost:8443`. The browser warns about the certificate, because a local CA signed it. Sign in as `alice`. The password is in `.generated/passwords.txt`. Then make a workspace. The server starts its workspace container.
 
 To reach the stack from a phone, or to use a real domain, read [deploy/README.md](deploy/README.md).
 
@@ -57,9 +57,9 @@ Pick one of these. You can use more than one, and each can have more than one se
 
 **The PWA (phone, tablet or desktop).** Open the web client or the hosted client in Chrome. Use "Install app" (or "Add to Home screen" on Android). The installed app opens without the browser bar, and it starts without a network. It shows "not connected" until the server is reachable.
 
-### 3. Add a runner (optional)
+### 3. Add an executor (optional)
 
-A runner lets the agent run commands on another machine. In the client, open Settings > Instance > Runners and click "Add runner". Copy the command for the system of the machine and run it there. [docs/executors.md](docs/executors.md) explains the steps, the service and the private CA.
+An executor lets the agent run commands on another machine. In the client, open Settings > Instance > Executors and click "Add executor". Copy the command for the system of the machine and run it there. [docs/executors.md](docs/executors.md) explains the steps, the service and the private CA.
 
 For a Linux or macOS machine, the command looks like this:
 
@@ -79,8 +79,8 @@ All files are on the [releases page](https://github.com/ssttevee/perry-agent/rel
 | `perry-desktop-0.0.1-macos-x86_64.dmg` | macOS 13 or newer, Intel |
 | `perry-desktop-0.0.1-windows-x86_64.zip` | Windows 10 or newer |
 | `perry-desktop-0.0.1-linux-x86_64.tar.gz`, `perry-desktop-0.0.1-linux-aarch64.tar.gz` | Linux with glibc (Ubuntu 24.04 or newer), X11 or Wayland |
-| `perry-executor-0.0.1-<target>.tar.gz` (`.zip` on Windows) | The runner program. Targets: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` |
-| `install-executor.sh`, `install-executor.ps1` | One-command install of a runner (Linux and macOS; Windows) |
+| `perry-executor-0.0.1-<target>.tar.gz` (`.zip` on Windows) | The executor program. Targets: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` |
+| `install-executor.sh`, `install-executor.ps1` | One-command install of an executor (Linux and macOS; Windows) |
 | `perry-web-0.0.1.tar.gz` | The web client. A server can serve it. A static host can serve it under any path. |
 | `perry-deploy-0.0.1.tar.gz` | The compose stack for the server |
 | `SHA256SUMS` | The SHA-256 checksum of each file above |
@@ -88,7 +88,7 @@ All files are on the [releases page](https://github.com/ssttevee/perry-agent/rel
 The container images are on GitHub Packages for `linux/amd64` and `linux/arm64`:
 
 - `ghcr.io/ssttevee/perry-server`
-- `ghcr.io/ssttevee/perry-runner`
+- `ghcr.io/ssttevee/perry-workspace`
 - `ghcr.io/ssttevee/perry-executor`
 
 Each has the tags `0.0.1`, `0.0` and `latest`.
@@ -157,7 +157,7 @@ Tools that you need:
 | Install scripts | `scripts/release/executor.sh --installers` | `dist/install-executor.sh`, `dist/install-executor.ps1` | — |
 | Web client | `scripts/release/web.sh` | `dist/perry-web-<version>.tar.gz` | The `wasm32-unknown-unknown` target (rustup installs it). The script installs `wasm-bindgen-cli` and `wasm-opt` in `ui/web/.tools`. |
 | Deploy archive | `scripts/release/deploy-archive.sh` | `dist/perry-deploy-<version>.tar.gz` | — |
-| Container images | `scripts/release/images.sh [--image server\|runner\|executor] [--platform linux/arm64]` | Images in the local Docker. Use `--push` to publish them. | Docker with buildx. |
+| Container images | `scripts/release/images.sh [--image server\|workspace\|executor] [--platform linux/arm64]` | Images in the local Docker. Use `--push` to publish them. | Docker with buildx. |
 
 The Linux desktop build needs these Ubuntu packages:
 
@@ -175,7 +175,7 @@ For a release, see [docs/release.md](docs/release.md). The changes of each versi
 
 - [docs/concepts.md](docs/concepts.md): the names and the requirements.
 - [deploy/README.md](deploy/README.md): deploy the stack.
-- [docs/executors.md](docs/executors.md): runners on other machines.
+- [docs/executors.md](docs/executors.md): executors on other machines.
 - [docs/design.md](docs/design.md): the design.
 - [docs/work/README.md](docs/work/README.md): the work items.
 

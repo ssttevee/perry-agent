@@ -1,12 +1,12 @@
-# Executors (runners on other machines)
+# Executors (other machines)
 
-A *runner* is a machine that runs commands for Perry sessions. The program on it is the *executor* (`perry-executor`). The UI calls the machine a *Runner*. Use it when a command needs another operating system (for example `xcodebuild` on a Mac) or when you want to move heavy work off the Perry host. [concepts.md](concepts.md) has all the names.
+An *executor* is a machine that runs commands for Perry sessions. The program on it is `perry-executor`. Use it when a command needs another operating system (for example `xcodebuild` on a Mac) or when you want to move heavy work off the Perry host. [concepts.md](concepts.md) has all the names.
 
-The agent (pi) always stays in the workspace container, the *home runner*. A runner only runs commands. It needs the `perry-executor` program and git 2.30 or newer. It needs no Node, no pi and no model key. It needs outbound HTTPS to the server, and the server CA file if the CA is private.
+The agent (pi) always stays in the workspace container. An executor only runs commands. It needs the `perry-executor` program and git 2.30 or newer. It needs no Node, no pi and no model key. It needs outbound HTTPS to the server, and the server CA file if the CA is private.
 
 ## Quick install
 
-Open Settings > Instance > Runners and click "Add runner". Give a name. Copy the command for the OS of the machine and run it there. The token works once and expires after 1 hour.
+Open Settings > Instance > Executors and click "Add executor". Give a name. Copy the command for the OS of the machine and run it there. The token works once and expires after 1 hour.
 
 - **Linux and macOS:** the command downloads `install-executor.sh` of the release that matches the server.
 - **Windows (PowerShell):** the command downloads `install-executor.ps1` of the same release.
@@ -35,26 +35,26 @@ The options of `perry-executor install` are:
 - `--ca-url <url>` downloads the CA file of a private CA to `~/.perry-executor/<server host>/ca.crt` and trusts it. `--ca-cert <file>` uses a file that you have.
 - `--service-name <name>`, `--service-kind <kind>` and `--no-service` for special cases.
 
-A repeat of the command is safe. It replaces the service and keeps the key. With a new `--token`, it enrolls the machine again, and the old entry in the Runners list stays until you revoke it.
+A repeat of the command is safe. It replaces the service and keeps the key. With a new `--token`, it enrolls the machine again, and the old entry in the Executors list stays until you revoke it.
 
 Other commands:
 
 - `perry-executor doctor` checks git, the shell, the directories, the key, the CA file, TLS and the connection to the server. Each line starts with `OK` or `FIX` and a one-line fix. The exit code is 1 when one check fails.
-- `perry-executor uninstall` removes the service. `perry-executor uninstall --purge` also deletes the key, the config, the log and the checkouts. It keeps other files in the config directory. Revoke the runner in the Runners page too.
+- `perry-executor uninstall` removes the service. `perry-executor uninstall --purge` also deletes the key, the config, the log and the checkouts. It keeps other files in the config directory. Revoke the executor in the Executors page too.
 
 To test the install without a release, set `PERRY_EXECUTOR_ARCHIVE=<archive>` and `PERRY_EXECUTOR_SHA256SUMS=<file>`, and run `scripts/install-executor.sh` (or `.ps1`). Build the archive with `scripts/release/executor.sh <target>`. The manual steps follow.
 
 ## 1. How it works
 
 - The executor connects out to the Perry server with a WebSocket. The server needs no SSH key and no route into the machine.
-- Before a remote command, the home runner makes a snapshot commit of the worktree (with uncommitted and new files) and sends it as a git bundle. The executor keeps one checkout for each session. Build output (`target/`, `node_modules/`) stays there between commands.
+- Before a remote command, the workspace container makes a snapshot commit of the worktree (with uncommitted and new files) and sends it as a git bundle. The executor keeps one checkout for each session. Build output (`target/`, `node_modules/`) stays there between commands.
 - Files that git ignores (`.env`) stay home. A call to `run_on` can force them with `include`. They go on a side channel and the executor writes them with mode `0600`.
 - With `sync_back`, changed, deleted and new files (not ignored by git) come back and merge into the worktree. A file that changed on both sides is a conflict. It stays as it is, and the result lists it.
 - The agent has two tools: `list_runners` and `run_on`. The design is in [design-v6.md](design-v6.md).
 
 ## 2. Enroll an executor
 
-1. In Perry, open Settings > Instance > Runners (you must be an instance admin) and click "Add runner". Give a name. The dialog shows a one-time token (valid for 1 hour) and the commands.
+1. In Perry, open Settings > Instance > Executors (you must be an instance admin) and click "Add executor". Give a name. The dialog shows a one-time token (valid for 1 hour) and the commands.
 2. On the machine, run `perry-executor enroll <server url> --token <token> --name <name>`. The executor makes an ed25519 key pair, keeps the private key in its config directory (mode `0600`) and sends the public key with the token.
 3. Run `perry-executor run`. It connects and stays connected. It connects again after a loss, with a back-off.
 
@@ -64,7 +64,7 @@ The config directory is `$PERRY_EXECUTOR_HOME`, else `~/.config/perry-executor` 
 
 A server with a private CA (for example the local stack) has a certificate that the machine does not trust. Then `enroll` fails with `invalid peer certificate: UnknownIssuer` and the hint `pass --ca-cert <file>`. Give the executor the CA file with `--ca-cert <ca.crt>` at `enroll`. The executor saves the absolute path in `config.toml` and uses it in later runs. Keep the file at that path. Use one path for each server.
 
-The Runners page makes this step for you when the server knows how to get the CA:
+The Executors page makes this step for you when the server knows how to get the CA:
 
 - `PERRY_EXECUTOR_CA_URL` (the `[api] executor_ca_url` setting) is a URL for the CA file. Each command first downloads the file to `~/.perry-executor/<server host>/ca.crt` (`%USERPROFILE%\.perry-executor\<server host>\ca.crt` on Windows). `<server host>` is the host and the port of the server URL, with `_` in place of each other character, for example `perry.example.com_9443`. Each server has its own directory, so two servers do not replace the CA file of each other. Then it runs `enroll --ca-cert` with this file. A failed download stops the command. `deploy/lan.sh on` sets the variable to `http://<ip>:<ca port>/perry-ca.crt`. `deploy/lan.sh off` clears it.
 - `PERRY_EXECUTOR_CA_FILE` (`executor_ca_file`) is the path of the CA file on the server host. Use it when there is no download URL. The commands then expect the file at the same path as above, without a download. The page shows a note that tells the administrator to copy the file to the machine first.
@@ -137,7 +137,7 @@ The image is `docker/executor/Dockerfile` (see `docker/executor/README.md`). The
 deploy/executor.sh linux            # uses PERRY_EXECUTOR_TOKEN, or PERRY_SESSION to make a token
 ```
 
-The service enrolls on its first start through the public URL, then connects through the private listener (`http://perry-server:7443`) on the stack network. The key and the checkouts are in the volume `executor-linux-data`. Keep the volume, or the executor enrolls again as a second runner.
+The service enrolls on its first start through the public URL, then connects through the private listener (`http://perry-server:7443`) on the stack network. The key and the checkouts are in the volume `executor-linux-data`. Keep the volume, or the executor enrolls again as a second executor.
 
 On another host, run the image with `docker run -v executor-data:/data -e PERRY_EXECUTOR_URL=... -e PERRY_EXECUTOR_TOKEN=... perry-executor:dev`.
 
@@ -198,10 +198,10 @@ For a LAN or a Tailscale network you can use a second, plain listener. It serves
 
 - An executor runs the commands of agents with the rights of its user. Use a user account with only the files that a build needs. Do not give an executor your main account on a machine with secrets that agents must not read.
 - Only an instance admin makes enrollment tokens. A token works once and expires after 1 hour.
-- The private key is in the config directory with mode `0600`. Anyone with the key can connect as the executor. Revoke the executor in Settings > Instance > Runners if the key leaks or the machine goes away. The server then closes the connection.
-- A workspace can use all executors, or only those that an admin allows (the "Workspaces" setting of the runner).
+- The private key is in the config directory with mode `0600`. Anyone with the key can connect as the executor. Revoke the executor in Settings > Instance > Executors if the key leaks or the machine goes away. The server then closes the connection.
+- A workspace can use all executors, or only those that an admin allows (the "Workspaces" setting of the executor).
 - The listener has no TLS. Keep it on a trusted network. An agent in a workspace container can reach it, but it needs a valid key to connect.
-- Forced files (`include`) leave the home runner. Use them only for files that the command needs.
+- Forced files (`include`) leave the workspace container. Use them only for files that the command needs.
 - `perry-executor prune` removes old checkouts. Stop `run` first.
 
 ## 8. Troubleshooting

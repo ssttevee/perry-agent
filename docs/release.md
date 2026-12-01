@@ -23,7 +23,7 @@ Do these steps once, before the first release.
 2. **Pages environment.** Open Settings > Environments > `github-pages` (GitHub makes it at the first deploy, or you can make it now). Under "Deployment branches and tags", add the tag rule `v*` and the branch rule `main`. A deploy that starts from a release runs on a tag, and a manual run runs on a branch. GitHub refuses a deploy from a ref that no rule allows.
 3. **Workflow permissions.** Open Settings > Actions > General > "Workflow permissions". Select "Read repository contents and packages permissions". The workflows ask for the extra rights they need (`packages: write` for the images, `contents: write` for the draft, `pages: write` for Pages).
 4. **Actions.** Check that Actions are enabled and that the workflows may run (Settings > Actions > General).
-5. **Images.** The first push of an image makes a *private* package. After the first release, open each package (`perry-server`, `perry-runner`, `perry-executor`) on the profile page of the owner > Packages. Open "Package settings". Set the visibility to "Public". Check that the package is linked to the repository `ssttevee/perry-agent` (the image label `org.opencontainers.image.source` does this). Check that "Manage Actions access" lets this repository write. A user can pull a public package without a login. Test it with `docker logout ghcr.io` and `docker pull ghcr.io/ssttevee/perry-runner:<version>`.
+5. **Images.** The first push of an image makes a *private* package. After the first release, open each package (`perry-server`, `perry-workspace`, `perry-executor`) on the profile page of the owner > Packages. Open "Package settings". Set the visibility to "Public". Check that the package is linked to the repository `ssttevee/perry-agent` (the image label `org.opencontainers.image.source` does this). Check that "Manage Actions access" lets this repository write. A user can pull a public package without a login. Test it with `docker logout ghcr.io` and `docker pull ghcr.io/ssttevee/perry-workspace:<version>`.
 
 ## Make a release
 
@@ -43,9 +43,9 @@ Do these steps once, before the first release.
 7. **Check the draft.** Open the draft release in GitHub. Check these items:
    - It has 15 files and `SHA256SUMS` (the list is in `design-v7.md` section 4).
    - The notes are the text of `CHANGELOG.md`.
-   - The images exist: `docker buildx imagetools inspect ghcr.io/ssttevee/perry-server:0.0.1` shows `linux/amd64` and `linux/arm64`. Do the same for `perry-runner` and `perry-executor`.
+   - The images exist: `docker buildx imagetools inspect ghcr.io/ssttevee/perry-server:0.0.1` shows `linux/amd64` and `linux/arm64`. Do the same for `perry-workspace` and `perry-executor`.
    - Download a file and check it against `SHA256SUMS`.
-   - Test the files that a CI run cannot test: start the stack from `perry-deploy-<version>.tar.gz`, start the desktop app, and install a runner with `install-executor.sh`. See the logs of WI-103 to WI-105 for the manual checks.
+   - Test the files that a CI run cannot test: start the stack from `perry-deploy-<version>.tar.gz`, start the desktop app, and install an executor with `install-executor.sh`. See the logs of WI-103 to WI-105 for the manual checks.
 8. **Publish.** Click "Publish release". This starts `pages.yml`. Check that the run is green, and open <https://ssttevee.github.io/perry-agent/>.
 9. **Make the images public** (the first release only). See "One-time setup", step 5.
 

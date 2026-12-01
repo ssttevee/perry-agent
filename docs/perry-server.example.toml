@@ -19,7 +19,7 @@ data_dir = "./data"
 secrets_key_file = "./secrets.key"
 
 [api]
-# The workspace root inside the runner. It must match PERRY_WS_ROOT of the runner.
+# The workspace root inside the workspace container. It must match PERRY_WS_ROOT there.
 # ws_root = "/ws"
 # Most queued messages for one WebSocket client. A slower client is disconnected.
 # ws_queue = 1024
@@ -43,28 +43,30 @@ mode = "dev"
 # admin_group = "perry-admins"
 
 [docker]
-# The server needs Docker only when a workspace starts its runner. Without Docker the
-# server still starts. Requests that need a runner answer 503 `runner_unavailable`.
-# The server must run on the Docker network below to reach the runners (see design 8.1).
-# runner_image = "perry-runner:dev"
+# The server needs Docker only when a workspace starts its workspace container. Without Docker the
+# server still starts. Requests that need a workspace container answer 503 `runner_unavailable`.
+# The server must run on the Docker network below to reach the workspace containers (see design 8.1).
+# The image of the workspace container. The old key `runner_image` still works, but the
+# server logs a warning for it. Do not set both keys.
+# workspace_image = "perry-workspace:dev"
 # network = "perry-net"
 # stop_timeout_secs = 45
 # runner_port = 7070
 # health_timeout_secs = 120
 # health_interval_ms = 500
-# idle_timeout_secs = 3600   # stop idle runners. Off by default.
+# idle_timeout_secs = 3600   # stop idle workspace containers. Off by default.
 # session_guard_max_quiet_secs = 21600   # a running session or a watched terminal holds its
-#                                        # runner against the idle stop. The hold ends after
+#                                        # workspace container against the idle stop. The hold ends after
 #                                        # this many seconds without an event. At least 1.
-# image_check_interval_secs = 300   # check if a runner uses an old image. An idle runner is
-#                                   # created again; a busy one shows "Runner image is out
+# image_check_interval_secs = 300   # check if a workspace container uses an old image. An idle one is
+#                                   # created again; a busy one shows "Workspace image is out
 #                                   # of date" in the settings. 0 turns the check off.
 
 [proxy]
 # The workspace port proxy (design section 8.3). It is off until you set base_domain.
 # A member opens https://<port>--<workspace-slug>.<base_domain>. You need a wildcard DNS
 # name and a wildcard TLS certificate for *.<base_domain>. The domain must not be the main
-# host or a parent of it. The server must be on the Docker network of the runners.
+# host or a parent of it. The server must be on the Docker network of the workspace containers.
 # base_domain = "ws.perry.example"
 # session_ttl_secs = 3600
 # grant_ttl_secs = 30
