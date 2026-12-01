@@ -185,10 +185,10 @@ impl AddServerDialog {
             // On a host with a connection help (the web), check the server first. Then a
             // failure shows the reason at once, with the help.
             let checked = match help {
-                Some(help) => perry_client_core::probe_version(&url)
+                Some(_) => perry_client_core::probe_version(&url)
                     .await
                     .map(|_| ())
-                    .map_err(|e| format!("Cannot connect to {url}: {e}.\n\n{help}")),
+                    .map_err(|e| format!("Cannot connect to {url}: {e}.")),
                 None => Ok(()),
             };
             let result = match checked {

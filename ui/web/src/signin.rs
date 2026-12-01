@@ -84,7 +84,7 @@ pub(crate) fn finish_if_callback(store: &ClientStore, now_ms: f64) {
     let code = match pkce::accept_callback(&pending, &callback, now_ms) {
         Ok(code) => code,
         Err(e) => {
-            show_error(&format!("Sign-in failed. {e}."));
+            show_error(&format!("{e}."));
             return;
         }
     };
@@ -94,9 +94,13 @@ pub(crate) fn finish_if_callback(store: &ClientStore, now_ms: f64) {
             .finish_hosted_sign_in(pending.server, &code, &pending.verifier)
             .await
         {
-            show_error(&format!(
-                "Sign-in failed. {e}. The server must list this page in trusted_client_origins."
-            ));
+            // A network error here is often a CORS refusal: the browser hides the reason.
+            let hint = if matches!(e, Error::Network(_)) {
+                " The server must list this page in trusted_client_origins, and its CA must be trusted."
+            } else {
+                ""
+            };
+            show_error(&format!("Sign-in failed: {e}.{hint}"));
         }
     });
 }
