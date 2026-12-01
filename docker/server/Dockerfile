@@ -72,8 +72,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl tini \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/perry-server /usr/local/bin/perry-server
-# The web app. Set `[web] dir = "/usr/share/perry/web"` in the server config.
+# The web app. The server serves it by default. Set `PERRY_WEB_DIR=` (empty) to run the
+# server headless, without the web client (design-v7 section 2).
 COPY --from=web /out/web /usr/share/perry/web
+ENV PERRY_WEB_DIR=/usr/share/perry/web
 
 # OCI labels. These build arguments change on each build, so keep them at the end of the
 # runtime stage. A change then does not invalidate the layers above.
