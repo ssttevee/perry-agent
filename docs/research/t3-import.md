@@ -405,7 +405,7 @@ The split follows option B of section 5.2. The bundle is the only contract betwe
   - The server route, the runner request `import_session`, the rows, the idempotency column and the cleanup stay as in section 5.3.
   - A fixture bundle in the Perry tests replaces the T3 fixtures.
   - An "Import" action in the new session view uploads a bundle file. It comes with the new client (fabrum), not in the GPUI client.
-- **The converter** (separate repository) reads T3 and writes a bundle.
+- **The converter** (`ssttevee/perry-agent-importer-t3`, TypeScript on Bun) reads T3 and writes a bundle.
   - It owns the T3 reader, the schema gate, the mapping of section 4, the pre-compaction, the mask step and the picker.
   - It writes a bundle file. An optional `upload` command sends the bundle to the documented Perry route with a Perry token.
   - Its tests use synthetic T3 fixtures and check the bundle against the schema of `docs/import-format.md`.
@@ -423,8 +423,14 @@ The split follows option B of section 5.2. The bundle is the only contract betwe
 
 I1 comes first, because both sides use it. After I1, I2 and I4 can run in parallel.
 
-### 9.3 Open points
+### 9.3 Repository and language
 
-- The name of the converter repository. Proposal: `ssttevee/t3-to-perry`.
-- The language of the converter. Proposal: Zig, the language that the user prefers. SQLite is a C library, so Zig can use it directly. The converter does not share code with Perry, so the language is free.
+- Repository: `ssttevee/perry-agent-importer-t3` (decision of the user).
+- Language: TypeScript on Bun (decision of the user). The reasons:
+  - T3 Code and pi are TypeScript. The converter can use the T3 contract types (`packages/contracts/src/orchestrationV2.ts`) and the pi session types as references, or import them.
+  - `bun:sqlite` is built in. The converter can make a consistent copy with `VACUUM INTO` on a read-only connection, so the live T3 database is not touched.
+  - The work is mostly JSON mapping. TypeScript is a good fit.
+  - `bun build --compile` makes one executable for Linux, macOS and Windows, so the user does not need Bun to run it.
+  - The cost: the executable is large (about 50 to 100 MB). This is accepted for a tool that runs one time for each import.
+- The converter checks its output against the JSON Schema of `docs/import-format.md` in its tests.
 - The time to start: after WI-117, before the fabrum migration (unchanged).
