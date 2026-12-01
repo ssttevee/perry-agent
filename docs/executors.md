@@ -39,10 +39,41 @@ A repeat of the command is safe. It replaces the service and keeps the key. With
 
 Other commands:
 
-- `perry-executor doctor` checks git, the shell, the directories, the key, the CA file, TLS and the connection to the server. Each line starts with `OK` or `FIX` and a one-line fix. The exit code is 1 when one check fails.
-- `perry-executor uninstall` removes the service. `perry-executor uninstall --purge` also deletes the key, the config, the log and the checkouts. It keeps other files in the config directory. Revoke the executor in the Executors page too.
+- `perry-executor upgrade` replaces the program with a new one. See "Upgrade an executor" below.
+- `perry-executor doctor` checks git, the shell, the directories, the key, the CA file, TLS and the connection to the server. It also shows the size of the caches. Each line starts with `OK` or `FIX` and a one-line fix. The exit code is 1 when one check fails.
+- `perry-executor uninstall` removes the service. `perry-executor uninstall --purge` also deletes the key, the config, the log, the checkouts and the caches. It keeps other files in the config directory. Revoke the executor in the Executors page too.
 
 To test the install without a release, set `PERRY_EXECUTOR_ARCHIVE=<archive>` and `PERRY_EXECUTOR_SHA256SUMS=<file>`, and run `scripts/install-executor.sh` (or `.ps1`). Build the archive with `scripts/release/executor.sh <target>`. The manual steps follow.
+
+## Upgrade an executor
+
+`perry-executor upgrade` replaces the program of an installed executor. The service keeps its settings.
+
+```
+perry-executor upgrade --release 0.0.2          # download from the GitHub release
+perry-executor upgrade --binary ./perry-executor  # use a file that you built
+```
+
+- `--release <version>` downloads `perry-executor-<version>-<target>.tar.gz` (`.zip` on Windows) and `SHA256SUMS` from the release `v<version>` of the project. It checks the digest of the archive before it unpacks anything. It needs `tar` (Windows 10 and later has it).
+- `--binary <path>` uses a file that you built, for example with `cargo build -p perry-executor --release`.
+- The command copies the new program next to the installed one, and runs `<new program> --version`. When that fails, the command prints the reason and changes nothing. The old program stays.
+- When an executor runs, `upgrade` returns at once and leaves a request. The executor refuses new commands (with the error `executor_upgrading`), waits for the commands that run, and then swaps. So an agent can run `upgrade` inside a `run_on` command. The command ends first, and then the swap happens.
+- Open terminals end at the swap, like at any restart. The executor connects again with the new program.
+- When no executor runs, `upgrade` swaps the files at once.
+- `--target <path>` names the installed program. The default is the program of the running executor, so a copy of the program in a build directory can run `upgrade` too.
+
+How the swap works:
+
+- Linux and macOS: the new file replaces the old one with a rename, and the process runs `exec` on it with the same arguments. The process id stays the same, so systemd and launchd keep working.
+- Windows: the running `perry-executor.exe` is renamed to `perry-executor.exe.old`, the new file moves in, the new program starts, and the old process exits. The next start deletes the `.old` file. If a step fails, the old program comes back.
+- A change of the protocol (the numbers `EXECUTOR_PROTOCOL_MIN` and `EXECUTOR_PROTOCOL_VERSION`) always uses two releases. So it does not matter if you upgrade the executors or the server first. See `perry-protocol`.
+- The executor in the Docker stack is updated with its image, not with `upgrade`.
+
+For a development build, build the program on the executor with `run_on` and then run `upgrade --binary` in a second step.
+
+## Caches
+
+Each command gets the environment variable `PERRY_CACHE_DIR=<root>/cache/<workspace id>`. All sessions of one workspace share the directory. Build tools can keep their output there (for example `CARGO_TARGET_DIR=$PERRY_CACHE_DIR/target`). `perry-executor prune` does not touch it. `perry-executor doctor` shows its size, and `uninstall --purge` deletes it.
 
 ## 1. How it works
 
