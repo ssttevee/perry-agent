@@ -86,7 +86,7 @@ Run `perry-executor doctor --dev` on each machine. It does the normal checks, an
 | rustup | both Rust toolchains | `rustup --version` runs |
 | Toolchains `stable` and `1.100.0` | the root workspace (`rust-toolchain.toml`) and `ui/` (`ui/rust-toolchain.toml`) | listed by `rustup toolchain list` |
 | Zig 0.17 | `ui/terminal` builds libghostty-vt | `zig version` (or `$ZIG`) starts with `0.17.` |
-| Node 20 or later | the web and pi tests, and the tools in `scripts/` | `node --version` |
+| Node 20 or later | not needed by `scripts/check-all.sh`. The scripts in `ui/web/scripts` and a local pi need it (Node 22 for the mobile check). | `node --version` |
 | Git Bash (Windows only) | `scripts/check-all.sh` is a bash script | the `shell` in `config.toml` is `bash.exe` |
 
 ### macOS
