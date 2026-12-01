@@ -62,3 +62,16 @@ What the user must test:
 - Split `last_use`: passive reads must not set it.
 - A test harness for `RunnerPool` with a fake runner connection, to test `busy_reason` end to end.
 - Check workspaces that have no pool slot or no connection in the image check (a running idle container with no connection stays busy).
+
+### 2026-12-01, orchestrator live check (update to dev-8d9e47d)
+
+- The server swap worked: build `0.0.1+8d9e47d84fc0`, state `done`.
+- The new server pulled the new override image `localhost:5050/perry-workspace-dev:dev-8d9e47d` in the rollout. (The pull phase ran in the old server, which did not have the fix yet.)
+- No workspace moved in 8 minutes. No browser tab was open on them. The new log names the cause for all three workspaces (Demo, Perry dev, Work):
+  `the busy reason of the runner changed ... kind="no_connection" reason=there is no connection to the runner`
+- Cause: after a server restart, the pool has no connection to an idle runner. Nothing makes one until a user opens the workspace. The image check counts "no connection" as busy, so an idle workspace never moves. This also explains the old "Work" workspace.
+- Status stays `review`. The fix is the next step (see Follow-ups).
+
+## Follow-ups (orchestrator)
+
+- The image check must handle a runner with no connection. For example: connect to the runner for the check without setting `last_use`, then use the normal rules (sessions, guards). Or: when there is no connection and the index has no `running` or `waiting_ui` session, the runner is idle. Keep the "connection came up a short time ago" rule for a new connection.
