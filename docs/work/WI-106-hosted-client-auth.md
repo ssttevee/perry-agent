@@ -1,10 +1,10 @@
 # WI-106: Server: hosted client sign-in, CORS and headless mode
 
-- Status: todo
+- Status: in-progress
 - Wave: 30
 - Depends on: —
 - Path: `crates/perry-server/src/auth/`, `crates/perry-server/src/web.rs`, the WebSocket upgrade auth, the `[web]` config, `docs/perry-server.example.toml`
-- Branch:
+- Branch: ssttevee/hosted-client-auth
 
 ## Goal
 
