@@ -26,6 +26,9 @@ services:
       # A URL where an executor downloads the CA certificate. The enrollment commands on the
       # Executors page use it. deploy/lan.sh sets it in LAN mode. An empty value is ignored.
       PERRY_EXECUTOR_CA_URL: ${PERRY_EXECUTOR_CA_URL:-}
+      # The dev registry (dev profile). The server gives it to the workspace containers.
+      # Empty means no registry.
+      PERRY_DEV_REGISTRY: ${PERRY_DEV_REGISTRY:-}
     ports:
       # The host side stays on loopback until you set PERRY_EXECUTOR_BIND_ADDR to a LAN or
       # Tailscale address. Do not publish it on an untrusted network.
@@ -88,6 +91,26 @@ services:
           - ${PERRY_AUTH_HOST}
           - ${PERRY_HOST}
 
+  # The local image registry of the dev profile (design-v8 section 5). `deploy/setup.sh --dev`
+  # turns the profile on (COMPOSE_PROFILES=dev in compose.env). A workspace container pushes
+  # to `perry-registry:5000` on the stack network. The host pulls from `localhost:5050`.
+  # There is no authentication: the port is on the loopback only.
+  registry:
+    profiles: ["dev"]
+    image: ${PERRY_REGISTRY_IMAGE:-registry:3.0.0}
+    restart: unless-stopped
+    environment:
+      # `registry-gc.sh` deletes tags and then runs the garbage collection.
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
+    ports:
+      - "127.0.0.1:${PERRY_REGISTRY_PORT:-5050}:5000"
+    volumes:
+      - perry-registry:/var/lib/registry
+    networks:
+      perry-net:
+        aliases:
+          - perry-registry
+
   # A Linux executor in a container. Start it with the profile `executors`:
   #   deploy/executor.sh linux
   # PERRY_EXECUTOR_TOKEN is the one-time enrollment token. It is needed on the first start only.
@@ -122,6 +145,7 @@ volumes:
   authelia-data:
   caddy-data:
   executor-linux-data:
+  perry-registry:
 
 secrets:
   perry_secrets_key:

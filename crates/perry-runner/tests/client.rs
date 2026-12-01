@@ -59,6 +59,7 @@ impl Server {
             runner_version: "test".into(),
             protocol: RUNNER_PROTOCOL_VERSION,
             boot_id: None,
+            build: None,
         })
         .await;
         peer

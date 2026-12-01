@@ -1411,6 +1411,11 @@ impl ClientStore {
         self.inner.require_api(server)?.me().await
     }
 
+    /// The build id of a server (`GET /version`, field `build`). `None` for an old server.
+    pub async fn server_build(&self, server: ServerId) -> Result<Option<String>> {
+        Ok(self.inner.require_api(server)?.version().await?.build)
+    }
+
     /// Replace the runner container of a workspace (`POST /workspaces/{ws}/recreate`, instance
     /// admins only). The live sessions of the runner end. The answer updates the cache.
     pub async fn recreate_runner(

@@ -132,6 +132,8 @@ pub enum ClientEvent {
         runner_version: String,
         /// The ID of the runner process (see `hello_ack`). It changes after a restart.
         boot_id: Option<String>,
+        /// The build id of the runner (see `hello_ack`). `None` for an old runner.
+        build: Option<String>,
     },
     /// The connection ended. The client reconnects.
     Disconnected,
@@ -1271,7 +1273,7 @@ fn jitter(base: Duration) -> Duration {
     base.mul_f64(factor as f64 / 1000.0)
 }
 
-type Hello = (Ws, String, Option<String>);
+type Hello = (Ws, String, Option<String>, Option<String>);
 
 async fn connect_and_hello(config: &ClientConfig) -> Result<Hello, (String, String)> {
     let fail = |code: &str, message: String| (code.to_owned(), message);
@@ -1295,9 +1297,10 @@ async fn connect_and_hello(config: &ClientConfig) -> Result<Hello, (String, Stri
                             runner_version,
                             protocol,
                             boot_id,
+                            build,
                         }) => {
                             if protocol == RUNNER_PROTOCOL_VERSION {
-                                Ok((ws, runner_version, boot_id))
+                                Ok((ws, runner_version, boot_id, build))
                             } else {
                                 Err(fail(
                                     "protocol_mismatch",
@@ -1352,7 +1355,7 @@ async fn actor(
             }
         };
         match result {
-            Ok((ws, runner_version, boot_id)) => {
+            Ok((ws, runner_version, boot_id, build)) => {
                 backoff = config.backoff_min;
                 shared.generation.fetch_add(1, Ordering::SeqCst);
                 shared.state.send_replace(ConnectionState::Connected {
@@ -1362,6 +1365,7 @@ async fn actor(
                     .send(ClientEvent::Connected {
                         runner_version,
                         boot_id,
+                        build,
                     })
                     .await;
                 let exit = run_connection(ws, &config, &mut cmds, &shared, &events).await;

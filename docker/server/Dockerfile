@@ -14,6 +14,10 @@ FROM rust:${RUST_VERSION}-${DEBIAN_VERSION} AS build
 ARG RUST_VERSION
 ARG CACHE_SUFFIX
 ARG TARGETARCH
+# The build id. `.git` is not in the build context, so the caller gives it. Without it,
+# the binary reports `<version>+unknown`. See build/build_id.rs.
+ARG PERRY_BUILD_ID=
+ENV PERRY_BUILD_ID=${PERRY_BUILD_ID}
 # Use the toolchain of the base image. This stops rustup from reading
 # rust-toolchain.toml and from downloading the wasm32 target.
 ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}

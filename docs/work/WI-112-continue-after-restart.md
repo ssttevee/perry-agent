@@ -115,7 +115,8 @@ Live stack redeployed from `main` (WI-111, WI-112, WI-115, WI-116). Session in t
 2. **Queue file** (new runner image): a queued follow-up gave `<session>.jsonl.queue.json` with the prompt.
 3. **`docker kill` of the workspace container**: Docker did not start it again. Docker treats `kill` as a manual stop, and `unless-stopped` does not restart it. The server only tried to connect again every few seconds. It did not start the container.
 4. **`docker start`** (as a Docker restart): one continue prompt with the reason "the workspace container restarted (the runner lost the session)", the queued follow-up was back in the queue, and the agent ran the `sleep` again.
-5. **UI**: after the restart the open session page did not show the new turn (the tool call and "Working") until a reload of the page.
+5. **Queue after the restart**: the `sleep` ended (the result `SLEPT`), the agent replied DONE, then the restored queued follow-up ran and the agent replied QUEUED-OK. The queue file was removed after that.
+6. **UI**: after the restart the open session page did not show the new turn (the tool call and "Working") until a reload of the page.
 
 Findings (follow-ups below): the reason text for a recreate, no restart of a dead workspace container while the server runs, and the stale live view after a new runner epoch.
 

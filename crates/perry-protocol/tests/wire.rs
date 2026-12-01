@@ -594,6 +594,7 @@ fn runner_to_server_all_variants() {
             runner_version: "0.1.0".into(),
             protocol: 1,
             boot_id: None,
+            build: None,
         },
         json!({"type": "hello_ack", "runner_version": "0.1.0", "protocol": 1}),
     );
@@ -602,8 +603,9 @@ fn runner_to_server_all_variants() {
             runner_version: "0.1.0".into(),
             protocol: 1,
             boot_id: Some("b1".into()),
+            build: Some("0.1.0+abc123".into()),
         },
-        json!({"type": "hello_ack", "runner_version": "0.1.0", "protocol": 1, "boot_id": "b1"}),
+        json!({"type": "hello_ack", "runner_version": "0.1.0", "protocol": 1, "boot_id": "b1", "build": "0.1.0+abc123"}),
     );
     check(
         RunnerToServer::Ack { id: RequestId(3) },
@@ -1051,6 +1053,27 @@ fn rest_responses() {
         VersionResponse::new("0.1.0"),
         json!({"service": "perry", "version": "0.1.0", "protocol": PROTOCOL_VERSION, "web_client": false}),
     );
+    check(
+        VersionResponse {
+            build: Some("0.1.0+abc123.dirty".into()),
+            ..VersionResponse::new("0.1.0")
+        },
+        json!({"service": "perry", "version": "0.1.0", "protocol": PROTOCOL_VERSION, "web_client": false, "build": "0.1.0+abc123.dirty"}),
+    );
+    // An old server sends no build id.
+    let old: VersionResponse = serde_json::from_value(
+        json!({"service": "perry", "version": "0.1.0", "protocol": PROTOCOL_VERSION}),
+    )
+    .unwrap();
+    assert_eq!(old.build, None);
+    let old_ack: RunnerToServer = serde_json::from_value(
+        json!({"type": "hello_ack", "runner_version": "0.1.0", "protocol": 1}),
+    )
+    .unwrap();
+    assert!(matches!(
+        old_ack,
+        RunnerToServer::HelloAck { build: None, .. }
+    ));
     check(
         EntriesResponse {
             entries: vec![json!({"id": "e1"})],

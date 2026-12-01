@@ -1270,8 +1270,14 @@ async fn pump(
             ClientEvent::Connected {
                 runner_version,
                 boot_id,
+                build,
             } => {
-                tracing::info!(workspace = %ws, runner_version, "runner connected");
+                tracing::info!(
+                    workspace = %ws,
+                    runner_version,
+                    build = build.as_deref().unwrap_or("unknown"),
+                    "runner connected"
+                );
                 // The client sends one `Connected` event for each connection, and it counts
                 // them in `generation()`. So the nth event is the generation n.
                 connects += 1;

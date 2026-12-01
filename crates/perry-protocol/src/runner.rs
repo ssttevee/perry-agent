@@ -433,6 +433,10 @@ pub enum RunnerToServer {
         /// missing value means "unknown".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         boot_id: Option<String>,
+        /// The build id of the runner (`<version>+<git sha>[.dirty]`). A missing value means
+        /// "unknown" (an old runner).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        build: Option<String>,
     },
     /// A request finished and has no data to return.
     Ack {
