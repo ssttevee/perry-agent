@@ -950,6 +950,8 @@ pub async fn prompt(
 pub(crate) fn continue_prompt(row: &db::Session) -> String {
     let cause = match row.interrupt_reason.as_deref() {
         Some("process_exit") => "the agent process exited (the process stopped while it worked)",
+        Some("recreate") => "the workspace container restarted (it was created again)",
+        Some("new_image") => "the workspace container restarted (a new image)",
         Some("unknown_session") => {
             "the workspace container restarted (the runner lost the session)"
         }

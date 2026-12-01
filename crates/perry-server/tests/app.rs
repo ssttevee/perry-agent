@@ -230,6 +230,10 @@ impl WorkspaceHost for FakeHost {
     async fn recreate(&self, id: &str) -> Result<(), HostError> {
         self.log.lock().unwrap().push(format!("recreate {id}"));
         self.halt(id).await;
+        // The new daemon has a new address. A forwarder of the old one must not stay.
+        if let Some(f) = self.forwarders.lock().unwrap().remove(id) {
+            f.cut();
+        }
         self.start(id, "127.0.0.1:0".parse().unwrap()).await;
         *self.outdated.lock().unwrap() = Some(false);
         Ok(())
@@ -2107,6 +2111,26 @@ async fn a_restart_during_a_turn_sends_exactly_one_continue_prompt() {
     assert!(v.get("interruption").is_none(), "{v}");
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(continue_prompts(&s, &sid).await.len(), 1);
+    s.app.shutdown().await;
+}
+
+/// The server itself creates the workspace container again (WI-118). The turn stops with the
+/// cause "created again", and not with the exit of the agent process.
+#[tokio::test]
+async fn a_recreate_gives_the_continue_prompt_a_restart_cause() {
+    let s = Server::new().await;
+    let (ws, sid) = working_session(&s, "long").await;
+    s.wait_status("alice", &sid, "running").await;
+    // The admin route calls this hook.
+    let row = s.app.state.db.get_workspace(&ws).await.unwrap().unwrap();
+    s.app.state.hooks.recreate(&row).await.unwrap();
+    let sent = wait_continue_prompts(&s, &sid, 1).await;
+    assert!(
+        sent[0].contains("the workspace container restarted (it was created again)"),
+        "{}",
+        sent[0]
+    );
+    assert!(!sent[0].contains("process exited"), "{}", sent[0]);
     s.app.shutdown().await;
 }
 
