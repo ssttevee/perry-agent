@@ -75,6 +75,16 @@ Release:
 11. Click "Publish release". `pages.yml` deploys <https://ssttevee.github.io/perry-agent/>. Check the page, add a server, and sign in.
 12. Test the files by hand that CI cannot test (see the logs of WI-103 to WI-105): stack from the deploy archive, Windows and Linux apps, runner install on Linux and Windows.
 
+### First dry run on GitHub (orchestrator, 2026-11-30)
+
+- Run 46572583853 (`release.yml`, manual) passed all jobs. It made no release. `release-files` has 16 files, and `SHA256SUMS` is correct.
+- Fixes before the green run:
+  - GitHub removed the `macos-14` runners. The workflows use `macos-15`.
+  - Rust 1.100 puts test programs under `target/debug/build`. The tests now search the parent directories for `examples/fake_pi`.
+  - The Windows executor zip step gave Git Bash paths to PowerShell. It now uses `cygpath -w` and `pwsh` (Windows PowerShell 5.1 writes backslashes in zip entry names).
+  - Two CI-only test failures: bracketed paste codes from bash 5.2, and an early `TerminalExited` in the test sync helper.
+- The macOS arm64 executor from the run starts and shows `perry-executor 0.0.1`.
+
 ## Follow-ups
 
 - Add a real screenshot to the README (`docs/images/`).
