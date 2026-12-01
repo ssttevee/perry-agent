@@ -36,7 +36,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 tokio = { version = "1.49", features = ["rt", "time", "sync", "net", "io-util", "macros"], optional = true }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots", "rustls-tls-native-roots"], optional = true }
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }
-keyring = { version = "3.6", features = ["apple-native", "windows-native", "linux-native"], optional = true }
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "async-secret-service", "crypto-rust"], optional = true }
 getrandom = { version = "0.3", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

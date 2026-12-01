@@ -4,6 +4,46 @@ A *runner* is a machine that runs commands for Perry sessions. The program on it
 
 The agent (pi) always stays in the workspace container, the *home runner*. A runner only runs commands. It needs the `perry-executor` program and git 2.30 or newer. It needs no Node, no pi and no model key. It needs outbound HTTPS to the server, and the server CA file if the CA is private.
 
+## Quick install
+
+Open Settings > Instance > Runners and click "Add runner". Give a name. Copy the command for the OS of the machine and run it there. The token works once and expires after 1 hour.
+
+- **Linux and macOS:** the command downloads `install-executor.sh` of the release that matches the server.
+- **Windows (PowerShell):** the command downloads `install-executor.ps1` of the same release.
+- **Docker:** the command runs the image `ghcr.io/ssttevee/perry-executor:<version>` with a volume for the key and the checkouts.
+
+An install script does these steps:
+
+1. It finds the OS and the CPU, and downloads `perry-executor-<version>-<target>.tar.gz` (`.zip` on Windows) and `SHA256SUMS` from the GitHub release.
+2. It checks the SHA-256 of the archive. A wrong checksum stops the script.
+3. It copies the program to `~/.local/bin` (`%LOCALAPPDATA%\Perry\bin` on Windows).
+4. It runs `perry-executor install --url <server> --token <token>`. This command enrolls the machine and installs a service that starts at login or boot, restarts after a failure, and writes a log file.
+
+The service kinds are:
+
+| OS | Service | Log file |
+|---|---|---|
+| macOS | A launchd user agent `gg.perry.executor` (`~/Library/LaunchAgents`). It starts at login. | `~/Library/Logs/gg.perry.executor.log` |
+| Linux, as root | A systemd system unit `gg.perry.executor.service`. | `/var/log/gg.perry.executor.log` |
+| Linux, not root | A systemd user unit, with `loginctl enable-linger` so that it starts at boot. | `<config directory>/executor.log` |
+| Windows | A Scheduled Task at logon of the user. | `<config directory>\executor.log` |
+
+The options of `perry-executor install` are:
+
+- `--url <server>` and `--token <token>`. The token is needed for the first install and to enroll again.
+- `--name <name>`, `--root <dir>`, `--shell <command>` (Windows). They have the same meaning as for `enroll`.
+- `--ca-url <url>` downloads the CA file of a private CA to `~/.perry-executor/<server host>/ca.crt` and trusts it. `--ca-cert <file>` uses a file that you have.
+- `--service-name <name>`, `--service-kind <kind>` and `--no-service` for special cases.
+
+A repeat of the command is safe. It replaces the service and keeps the key. With a new `--token`, it enrolls the machine again, and the old entry in the Runners list stays until you revoke it.
+
+Other commands:
+
+- `perry-executor doctor` checks git, the shell, the directories, the key, the CA file, TLS and the connection to the server. Each line starts with `OK` or `FIX` and a one-line fix. The exit code is 1 when one check fails.
+- `perry-executor uninstall` removes the service. `perry-executor uninstall --purge` also deletes the key, the config, the log and the checkouts. It keeps other files in the config directory. Revoke the runner in the Runners page too.
+
+To test the install without a release, set `PERRY_EXECUTOR_ARCHIVE=<archive>` and `PERRY_EXECUTOR_SHA256SUMS=<file>`, and run `scripts/install-executor.sh` (or `.ps1`). Build the archive with `scripts/release/executor.sh <target>`. The manual steps follow.
+
 ## 1. How it works
 
 - The executor connects out to the Perry server with a WebSocket. The server needs no SSH key and no route into the machine.

@@ -17,7 +17,7 @@ publish = false
 [workspace.dependencies]
 # One pinned Zed revision for the desktop and the web build (design section 13.2).
 gpui = { git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", default-features = false, features = ["font-kit"] }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", default-features = false, features = ["font-kit", "runtime_shaders"] }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", default-features = false, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 perry-protocol = { path = "../crates/perry-protocol" }
 perry-client-core = { path = "../crates/perry-client-core", default-features = false }
 futures = "0.3"

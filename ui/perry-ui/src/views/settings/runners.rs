@@ -1,7 +1,7 @@
 //! Instance > Runners (instance admins, design-v6 section 7, WI-091).
 //!
 //! The page lists the executors of the instance. "Add runner" makes an enrollment token and
-//! shows the commands for macOS, Linux and Windows. The page shows "Waiting for the runner"
+//! shows one install command for Linux and macOS, one for Windows (PowerShell) and one for Docker. The page shows "Waiting for the runner"
 //! until the list has an online runner with the planned name. The unique name of the runner is
 //! the link: the enrollment answer has no executor id. A row opens a form for the name, the
 //! user labels and the access. "Revoke" needs a second click.
@@ -691,8 +691,9 @@ impl RunnersView {
                         )
                         .child(muted(
                             format!(
-                                "Run one of these commands on the machine. The token works once \
-                                 and expires at {}. Perry shows it only now.",
+                                "Run one of these commands on the machine. It installs the runner as a \
+                                 service. The token works once and expires at {}. Perry shows it \
+                                 only now.",
                                 short_time(&enrollment.expires_at)
                             ),
                             cx,
@@ -706,26 +707,28 @@ impl RunnersView {
                             cx,
                         ))
                         .child(self.command_block(
-                            "macos",
-                            "macOS",
-                            &enrollment.commands.macos,
-                            copied == Some("macos"),
-                            cx,
-                        ))
-                        .child(self.command_block(
-                            "linux",
-                            "Linux",
+                            "unix",
+                            "Linux / macOS (a terminal)",
                             &enrollment.commands.linux,
-                            copied == Some("linux"),
+                            copied == Some("unix"),
                             cx,
                         ))
                         .child(self.command_block(
                             "windows",
-                            "Windows",
+                            "Windows (PowerShell)",
                             &enrollment.commands.windows,
                             copied == Some("windows"),
                             cx,
                         ))
+                        .children((!enrollment.commands.docker.is_empty()).then(|| {
+                            self.command_block(
+                                "docker",
+                                "Docker",
+                                &enrollment.commands.docker,
+                                copied == Some("docker"),
+                                cx,
+                            )
+                        }))
                         .child(status)
                         .child(button_row().child(
                             button("close-add", "Done", Kind::Primary, cx).on_click(

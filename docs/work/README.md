@@ -139,9 +139,9 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-099](WI-099-touch-press-feedback.md) | Touch press feedback | 27 | — | done |
 | [WI-100](WI-100-shared-terminal-size.md) | Shared terminal size and sizes in the replay | 29 | — | done |
 | [WI-101](WI-101-version-license.md) | Version 0.0.1 and license files | 30 | — | done |
-| [WI-102](WI-102-oci-images.md) | Multi-arch OCI images on ghcr.io | 30 | — | todo |
-| [WI-103](WI-103-desktop-packages.md) | Desktop packages for macOS, Windows and Linux | 30 | — | todo |
-| [WI-104](WI-104-executor-release-install.md) | Executor binaries and one-command install | 30 | — | todo |
+| [WI-102](WI-102-oci-images.md) | Multi-arch OCI images on ghcr.io | 30 | — | done |
+| [WI-103](WI-103-desktop-packages.md) | Desktop packages for macOS, Windows and Linux | 30 | — | done |
+| [WI-104](WI-104-executor-release-install.md) | Executor binaries and one-command install | 30 | — | review |
 | [WI-105](WI-105-stack-setup-requirements.md) | Server stack setup and the requirements docs | 30 | — | done |
 | [WI-106](WI-106-hosted-client-auth.md) | Server: hosted client sign-in, CORS and headless mode | 30 | — | done |
 | [WI-107](WI-107-web-hosted-pwa.md) | Web client: hosted mode, many servers and PWA | 31 | 106 | todo |

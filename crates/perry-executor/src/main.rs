@@ -1,4 +1,4 @@
-//! The `perry-executor` program: `enroll`, `run` and `prune`.
+//! The `perry-executor` program: `install`, `uninstall`, `doctor`, `enroll`, `run` and `prune`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -6,11 +6,14 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use perry_executor::config::{self, Config};
+use perry_executor::doctor;
 use perry_executor::enroll::{EnrollOptions, enroll};
 use perry_executor::exec::ShellSpec;
+use perry_executor::install::{self, InstallOptions};
 use perry_executor::prune::{RunLock, prune};
 use perry_executor::pty_check;
 use perry_executor::runtime::Runtime;
+use perry_executor::service::ServiceKind;
 use perry_executor::tls::TlsOptions;
 
 #[derive(Parser)]
@@ -64,6 +67,46 @@ enum Command {
         #[command(flatten)]
         tls: TlsArgs,
     },
+    /// Enroll (when a token is given) and install a service that runs the executor at login or boot.
+    Install {
+        /// The server URL, for example https://perry.example.
+        #[arg(long, env = "PERRY_EXECUTOR_URL")]
+        url: String,
+        /// The one-time enrollment token. Needed for the first install, or to enroll again.
+        #[arg(long, env = "PERRY_EXECUTOR_TOKEN", hide_env_values = true)]
+        token: Option<String>,
+        /// The name of the runner. It replaces the name of the enrollment.
+        #[arg(long, env = "PERRY_EXECUTOR_NAME")]
+        name: Option<String>,
+        /// The root directory of the checkouts. The default is the config directory.
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+        /// The shell for commands on Windows, for example `pwsh -NoProfile -Command`.
+        #[arg(long)]
+        shell: Option<String>,
+        /// A URL to download the server CA file from. It saves the file and trusts it.
+        #[arg(long, value_name = "URL", conflicts_with = "ca_cert")]
+        ca_url: Option<String>,
+        /// A PEM file with extra CA certificates to trust.
+        #[arg(long, value_name = "FILE")]
+        ca_cert: Option<PathBuf>,
+        /// The kind of service. The default fits the OS.
+        #[arg(long, value_enum)]
+        service_kind: Option<ServiceKind>,
+        /// The name of the service (the launchd label, the unit or the task name).
+        #[arg(long, value_name = "NAME")]
+        service_name: Option<String>,
+        /// Enroll only. Do not install a service.
+        #[arg(long)]
+        no_service: bool,
+    },
+    /// Remove the service. With --purge, also delete the key, the config and the checkouts.
+    Uninstall {
+        #[arg(long)]
+        purge: bool,
+    },
+    /// Check git, the shell, the directories, the key, TLS and the connection.
+    Doctor,
     /// Connect to the server and run commands.
     Run {
         #[command(flatten)]
@@ -136,6 +179,48 @@ async fn main() -> Result<()> {
             println!("Enrolled as {} ({}).", cfg.name, cfg.executor_id);
             println!("Config: {}", config::config_path(&dir).display());
             println!("Run `perry-executor run` to connect.");
+        }
+        Command::Install {
+            url,
+            token,
+            name,
+            root,
+            shell,
+            ca_url,
+            ca_cert,
+            service_kind,
+            service_name,
+            no_service,
+        } => {
+            install::install(
+                &dir,
+                &InstallOptions {
+                    url,
+                    token,
+                    name,
+                    root,
+                    shell,
+                    ca_url,
+                    ca_cert,
+                    kind: service_kind,
+                    service_name,
+                    no_service,
+                },
+                &install::real_system(),
+            )
+            .await?;
+        }
+        Command::Uninstall { purge } => {
+            install::uninstall(&dir, purge, &install::real_system())?;
+        }
+        Command::Doctor => {
+            let checks = doctor::run(&dir).await;
+            for check in &checks {
+                println!("{}", check.line());
+            }
+            if checks.iter().any(|c| !c.is_ok()) {
+                std::process::exit(1);
+            }
         }
         Command::Run { tls } => {
             let cfg = Config::load(&dir)?;

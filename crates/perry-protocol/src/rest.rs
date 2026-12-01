@@ -723,6 +723,9 @@ pub struct EnrollmentCommands {
     pub macos: String,
     pub linux: String,
     pub windows: String,
+    /// A `docker run` command. An older server does not send it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub docker: String,
 }
 
 /// Response of `POST /executors/enrollments`. The token is valid for one hour and for one use.

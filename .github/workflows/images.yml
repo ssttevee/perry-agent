@@ -1,0 +1,165 @@
+name: images
+
+# Build the Perry OCI images for linux/amd64 and linux/arm64 and publish them to ghcr.io.
+# Each image is built on a native runner. The merge job joins the digests into one manifest list.
+# The build logic is in scripts/release/images.sh.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Image version, for example 0.0.1. Empty: the version of Cargo.toml."
+        type: string
+        default: ""
+      push:
+        description: "Push the images to ghcr.io."
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Image version, for example 0.0.1. Empty: the version of Cargo.toml."
+        type: string
+        default: ""
+      push:
+        description: "Push the images to ghcr.io. Use false to only build."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY_OWNER: ${{ github.repository_owner }}
+
+jobs:
+  build:
+    name: build ${{ matrix.image }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [server, runner, executor]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        if: ${{ inputs.push }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push by digest
+        if: ${{ inputs.push }}
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          owner="$(echo "$REGISTRY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          scripts/release/images.sh \
+            --image "${{ matrix.image }}" \
+            --platform "linux/${{ matrix.arch }}" \
+            --registry "ghcr.io/${owner}" \
+            ${VERSION:+--version "$VERSION"} \
+            --cache-suffix ci \
+            --cache-from "type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}" \
+            --cache-to "type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}" \
+            --push --digest-file "$RUNNER_TEMP/digests"
+
+      - name: Build only
+        if: ${{ !inputs.push }}
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          scripts/release/images.sh \
+            --image "${{ matrix.image }}" \
+            --platform "linux/${{ matrix.arch }}" \
+            ${VERSION:+--version "$VERSION"} \
+            --cache-suffix ci \
+            --cache-from "type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}" \
+            --cache-to "type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}" \
+            --load
+
+      - name: Upload the digest
+        if: ${{ inputs.push }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: merge ${{ matrix.image }}
+    if: ${{ inputs.push }}
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [server, runner, executor]
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Download the digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digest-${{ matrix.image }}-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Make the manifest list and the tags
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          owner="$(echo "$REGISTRY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          scripts/release/images.sh \
+            --image "${{ matrix.image }}" \
+            --registry "ghcr.io/${owner}" \
+            ${VERSION:+--version "$VERSION"} \
+            --merge "$RUNNER_TEMP/digests"
+
+      - name: Show the manifest list
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          owner="$(echo "$REGISTRY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          version="${VERSION#v}"
+          if [ -z "$version" ]; then
+            version="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p;}' Cargo.toml | head -n1)"
+          fi
+          docker buildx imagetools inspect "ghcr.io/${owner}/perry-${{ matrix.image }}:${version}"

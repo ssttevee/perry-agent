@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "Perry desktop app: the native entry point of perry-ui."
+build = "build.rs"
 
 [[bin]]
 name = "perry-desktop"
@@ -24,6 +25,9 @@ tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 directories = "6.0"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dev-dependencies]
 perry-fixture = { path = "../fixture" }

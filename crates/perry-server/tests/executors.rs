@@ -526,7 +526,13 @@ async fn enrollment_and_the_registry_rights() {
         v["commands"]["windows"]
             .as_str()
             .unwrap()
-            .contains("perry-executor.exe")
+            .contains("install-executor.ps1")
+    );
+    assert!(
+        v["commands"]["docker"]
+            .as_str()
+            .unwrap()
+            .contains("docker run")
     );
     let key = SigningKey::from_bytes(&[1; 32]);
     let enroll = |token: &str, public_key: String| json!({"token": token, "public_key": public_key, "capabilities": caps("macos", "aarch64", "m")});
