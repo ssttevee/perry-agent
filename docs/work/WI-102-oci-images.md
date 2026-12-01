@@ -1,6 +1,6 @@
 # WI-102: Multi-arch OCI images on ghcr.io
 
-- Status: in-progress
+- Status: done
 - Wave: 30
 - Depends on: —
 - Path: `docker/`, `scripts/release/images.sh`, `.github/workflows/images.yml`
@@ -51,7 +51,8 @@ Test results (Mac arm64, OrbStack):
 - All three images built for `linux/arm64` with `--load`. Sizes: server 155 MB, runner 1.62 GB, executor 429 MB. The binaries run: `perry-server 0.0.1`, `perry-runner 0.0.1`, pi 1.7.0 and Docker 29.10.1 in the runner image (aarch64). The labels show the right values.
 - The executor image built for `linux/amd64` with QEMU (the Rust build ran in emulation) and `perry-executor --version` runs: `perry-executor 0.0.1`. So the Dockerfile is portable. I did not build the server and runner images for amd64: the emulated Rust and wasm builds are too slow. CI builds them on a native amd64 runner.
 - `actionlint` passes for the workflow. It is the Homebrew `actionlint` that was already on this Mac.
-- `scripts/check-all.sh`: see the result in the final report of the orchestrator note below.
+- `scripts/check-all.sh` passes after the merge of `main` (the flaky test `manage_servers_keeps_the_workspace_and_instance_groups` failed in the first run and passed in the second).
+- A codex review found three problems. I fixed all three: the merge step needs both digest files, a version with `+` is refused, and the workflow inspects the tag of the real version.
 
 What I did not do:
 
