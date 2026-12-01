@@ -193,6 +193,173 @@ pub fn classify_connection_error(error: &str, has_ca: bool) -> String {
     }
 }
 
+/// The Rust toolchains that Perry pins: `rust-toolchain.toml` (root) and `ui/rust-toolchain.toml`.
+/// Keep this list in step with those files.
+pub const PINNED_TOOLCHAINS: [&str; 2] = ["stable", "1.100.0"];
+
+/// The version of Zig that `ui/` needs (it builds libghostty-vt).
+pub const ZIG_VERSION_PREFIX: &str = "0.17.";
+
+/// The oldest major version of Node.
+pub const MIN_NODE_MAJOR: u32 = 20;
+
+/// The first number of a version text such as `v22.22.2`.
+pub fn parse_node_major(text: &str) -> Option<u32> {
+    text.trim()
+        .trim_start_matches('v')
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Does the output of `rustup toolchain list` name this toolchain? A line looks like
+/// `stable-aarch64-apple-darwin (default)` or `1.100.0-x86_64-pc-windows-msvc`.
+pub fn toolchain_installed(list: &str, channel: &str) -> bool {
+    list.lines().any(|line| {
+        let name = line.split_whitespace().next().unwrap_or("");
+        name == channel
+            || name
+                .strip_prefix(channel)
+                .is_some_and(|rest| rest.starts_with('-'))
+    })
+}
+
+pub fn check_rustup(version: Option<&str>) -> Check {
+    match version {
+        Some(v) => Check::ok("rustup", v.trim().to_owned()),
+        None => Check::fix(
+            "rustup",
+            "rustup is not installed. Install it from https://rustup.rs (Windows: rustup-init.exe).",
+        ),
+    }
+}
+
+/// `list` is the output of `rustup toolchain list`, or `None` when rustup does not run.
+pub fn check_toolchains(list: Option<&str>) -> Vec<Check> {
+    let Some(list) = list else {
+        return Vec::new();
+    };
+    PINNED_TOOLCHAINS
+        .iter()
+        .map(|channel| {
+            if toolchain_installed(list, channel) {
+                Check::ok("toolchain", format!("{channel} is installed"))
+            } else {
+                Check::fix(
+                    "toolchain",
+                    format!("run `rustup toolchain install {channel} --profile minimal`."),
+                )
+            }
+        })
+        .collect()
+}
+
+pub fn check_zig(version: Option<&str>) -> Check {
+    match version.map(str::trim) {
+        None => Check::fix(
+            "zig",
+            "Zig is missing. Install Zig 0.17 and put it on PATH, or set ZIG (see ui/README.md).",
+        ),
+        Some(v) if v.starts_with(ZIG_VERSION_PREFIX) => Check::ok("zig", format!("version {v}")),
+        Some(v) => Check::fix(
+            "zig",
+            format!("Zig {v} is the wrong version. Install Zig 0.17 (see ui/README.md)."),
+        ),
+    }
+}
+
+pub fn check_node(version: Option<&str>) -> Check {
+    match version {
+        None => Check::fix(
+            "node",
+            format!("Node is missing. Install Node {MIN_NODE_MAJOR} or later."),
+        ),
+        Some(v) => match parse_node_major(v) {
+            Some(major) if major >= MIN_NODE_MAJOR => Check::ok("node", v.trim().to_owned()),
+            _ => Check::fix(
+                "node",
+                format!(
+                    "Node {} is too old. Install Node {MIN_NODE_MAJOR} or later.",
+                    v.trim()
+                ),
+            ),
+        },
+    }
+}
+
+/// Windows only: the scripts of Perry need bash (Git for Windows). `shell` is the program from
+/// config.toml. `exists` tells whether a file is there.
+pub fn check_git_bash(shell: &str, exists: impl Fn(&str) -> bool) -> Check {
+    let lower = shell.to_lowercase();
+    let is_bash = lower.ends_with("bash") || lower.ends_with("bash.exe");
+    if is_bash && exists(shell) {
+        return Check::ok("git bash", shell.to_owned());
+    }
+    for candidate in [
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files (x86)\Git\bin\bash.exe",
+    ] {
+        if exists(candidate) {
+            return Check::fix(
+                "git bash",
+                format!(
+                    "set `shell = \"{candidate} -lc\"` in config.toml, so that commands run in Git Bash."
+                ),
+            );
+        }
+    }
+    Check::fix(
+        "git bash",
+        "install Git for Windows, and set `shell = \"<path>\\bin\\bash.exe -lc\"` in config.toml.",
+    )
+}
+
+/// The first line that a program prints when it runs with one argument, or `None`.
+async fn tool_output(program: &str, arg: &str) -> Option<String> {
+    let out = tokio::process::Command::new(program)
+        .arg(arg)
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The checks for a machine that runs the Perry checks (`scripts/check-all.sh`):
+/// rustup, the pinned toolchains, Zig, Node and (Windows) Git Bash.
+pub async fn run_dev(dir: &Path) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let rustup = tool_output("rustup", "--version").await;
+    checks.push(check_rustup(rustup.as_deref()));
+    let list = if rustup.is_some() {
+        let out = tokio::process::Command::new("rustup")
+            .args(["toolchain", "list"])
+            .output()
+            .await
+            .ok();
+        out.filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    } else {
+        None
+    };
+    checks.extend(check_toolchains(list.as_deref()));
+    let zig = std::env::var("ZIG").unwrap_or_else(|_| "zig".into());
+    checks.push(check_zig(tool_output(&zig, "version").await.as_deref()));
+    checks.push(check_node(
+        tool_output("node", "--version").await.as_deref(),
+    ));
+    if cfg!(windows) {
+        let cfg = Config::load(dir).ok();
+        let shell = ShellSpec::from_config(cfg.as_ref().and_then(|c| c.shell.as_deref()));
+        checks.push(check_git_bash(&shell.program, |p| Path::new(p).exists()));
+    }
+    checks
+}
+
 /// Run all checks. It does network I/O for the connection check.
 pub async fn run(dir: &Path) -> Vec<Check> {
     let mut checks = Vec::new();
@@ -352,5 +519,48 @@ mod tests {
             classify_connection_error("dns error: failed to lookup", false).contains("resolve")
         );
         assert!(classify_connection_error("connection refused", false).contains("firewall"));
+    }
+
+    #[test]
+    fn dev_tool_checks() {
+        assert_eq!(parse_node_major("v22.22.2\n"), Some(22));
+        assert_eq!(parse_node_major("x"), None);
+        assert!(check_node(Some("v20.1.0")).is_ok());
+        assert!(!check_node(Some("v18.9.0")).is_ok());
+        assert!(!check_node(None).is_ok());
+        assert!(check_zig(Some("0.17.0\n")).is_ok());
+        assert!(check_zig(Some("0.16.1")).line().starts_with("FIX"));
+        assert!(!check_zig(None).is_ok());
+        assert!(check_rustup(Some("rustup 1.28.2")).is_ok());
+        assert!(!check_rustup(None).is_ok());
+    }
+
+    #[test]
+    fn toolchain_list_is_read() {
+        let list = "stable-aarch64-apple-darwin (active, default)\n1.100.0-aarch64-apple-darwin\n";
+        assert!(toolchain_installed(list, "stable"));
+        assert!(toolchain_installed(list, "1.100.0"));
+        assert!(!toolchain_installed(list, "1.100"));
+        assert!(!toolchain_installed(
+            "nightly-x86_64-unknown-linux-gnu",
+            "stable"
+        ));
+        assert!(check_toolchains(Some(list)).iter().all(Check::is_ok));
+        let fixes = check_toolchains(Some("stable-x86_64-pc-windows-msvc"));
+        assert_eq!(fixes.iter().filter(|c| !c.is_ok()).count(), 1);
+        assert!(check_toolchains(None).is_empty());
+    }
+
+    #[test]
+    fn git_bash_check() {
+        let bash = r"C:\Program Files\Git\bin\bash.exe";
+        assert!(check_git_bash(bash, |_| true).is_ok());
+        assert!(!check_git_bash("cmd", |p| p == bash).is_ok());
+        assert!(
+            check_git_bash("cmd", |p| p == bash)
+                .line()
+                .contains("config.toml")
+        );
+        assert!(!check_git_bash("cmd", |_| false).is_ok());
     }
 }

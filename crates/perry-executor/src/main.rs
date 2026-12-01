@@ -134,7 +134,12 @@ enum Command {
         release_url: Option<String>,
     },
     /// Check git, the shell, the directories, the key, TLS and the connection.
-    Doctor,
+    Doctor {
+        /// Also check the tools for the Perry checks: rustup, the toolchains, Zig, Node and
+        /// (Windows) Git Bash.
+        #[arg(long)]
+        dev: bool,
+    },
     /// Connect to the server and run commands.
     Run {
         #[command(flatten)]
@@ -269,8 +274,11 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Command::Doctor => {
-            let checks = doctor::run(&dir).await;
+        Command::Doctor { dev } => {
+            let mut checks = doctor::run(&dir).await;
+            if dev {
+                checks.extend(doctor::run_dev(&dir).await);
+            }
             for check in &checks {
                 println!("{}", check.line());
             }
