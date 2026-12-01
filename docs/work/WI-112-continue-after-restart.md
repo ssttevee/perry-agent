@@ -1,10 +1,10 @@
 # WI-112: Continue the turns that a restart stopped; keep the queue
 
-- Status: todo
+- Status: in-progress
 - Wave: 33
 - Depends on: —
 - Path: `crates/perry-server` (pool, db, sessions API), `crates/perry-runner` (supervisor, queue), `crates/perry-protocol` (if a field is needed), `ui/perry-ui` (session status, workspace setting), `docker/runner/entrypoint.sh` (not expected)
-- Branch:
+- Branch: ssttevee/continue-after-restart
 
 ## Goal
 
