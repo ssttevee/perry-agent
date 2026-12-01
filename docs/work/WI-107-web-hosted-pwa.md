@@ -1,10 +1,10 @@
 # WI-107: Web client: hosted mode, many servers and PWA
 
-- Status: todo
+- Status: in-progress
 - Wave: 31
 - Depends on: 106
 - Path: `ui/web/`, the web host in `ui/perry-ui`, `crates/perry-client-core` (auth for the web), `scripts/release/web.sh`, `.github/workflows/web.yml`
-- Branch:
+- Branch: ssttevee/web-hosted-pwa
 
 ## Goal
 
