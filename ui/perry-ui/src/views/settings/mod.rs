@@ -28,7 +28,7 @@ pub mod servers;
 
 use crate::model::mailbox::WorkspaceKey;
 use crate::model::settings::{Caps, OverrideField, build_override_request, caps, error_text};
-use crate::theme::theme;
+use crate::theme::{CODE_FONT, theme};
 use crate::views::store_model::StoreModel;
 use crate::views::workspace_switcher::{
     SwitcherAction, SwitcherView, switcher_button, switcher_popover,
@@ -160,6 +160,9 @@ pub struct SettingsPane {
     /// `None` until `GET /me` answers (and for the app settings, which do not ask).
     is_admin: Option<bool>,
     me_error: Option<String>,
+    /// The build id of the server (`GET /version`). `None` until it answers, or for an old
+    /// server. The Instance pages show it.
+    server_build: Option<String>,
     section: Section,
     /// In the narrow layout: the navigation list is the page that shows.
     show_list: bool,
@@ -217,6 +220,7 @@ impl SettingsPane {
             ctx: target.server().map(|server| Ctx { store, server }),
             is_admin: None,
             me_error: None,
+            server_build: None,
             section: match target {
                 SettingsTarget::App => Section::AppGeneral,
                 SettingsTarget::Workspace(..) => Section::WorkspaceGeneral,
@@ -299,14 +303,19 @@ impl SettingsPane {
         spawn_op(
             window,
             cx,
-            async move { store.me(server).await.map(|user| (server, user)) },
+            async move {
+                // A failed version call only hides the build id.
+                let build = store.server_build(server).await.ok().flatten();
+                store.me(server).await.map(|user| (server, user, build))
+            },
             move |this, result, window, cx| {
                 // The answer of an old target does not count.
                 if this.ctx.as_ref().map(|c| c.server) != Some(server) {
                     return;
                 }
                 match result {
-                    Ok((_, user)) => {
+                    Ok((_, user, build)) => {
+                        this.server_build = build;
                         this.is_admin = Some(user.is_admin);
                         this.me_error = None;
                     }
@@ -465,6 +474,7 @@ impl SettingsPane {
         self.ctx = None;
         self.is_admin = None;
         self.me_error = None;
+        self.server_build = None;
         self.servers = None;
         self.members = None;
         self.projects = None;
@@ -1716,6 +1726,12 @@ impl Render for SettingsPane {
                 .children(overlay);
         }
         let me_error = self.me_error.clone();
+        // Instance pages show the build id of the server (WI-113).
+        let build_line = self
+            .section
+            .is_global()
+            .then(|| self.server_build.clone())
+            .flatten();
         let body = self.render_body(stack, cx);
         root.when(!narrow, |d| d.child(self.render_nav(false, cx)))
             .child(
@@ -1727,6 +1743,16 @@ impl Render for SettingsPane {
                     .flex_col()
                     .child(self.render_header(narrow, cx))
                     .children(self.render_flash(cx))
+                    .children(build_line.map(|b| {
+                        div()
+                            .id("settings-server-build")
+                            .px_4()
+                            .pt_2()
+                            .text_size(px(12.))
+                            .text_color(t.muted)
+                            .font_family(CODE_FONT)
+                            .child(format!("Server build {b}"))
+                    }))
                     .children(me_error.map(|e| {
                         div()
                             .px_4()
@@ -1811,6 +1837,9 @@ impl SettingsPane {
     }
     pub(crate) fn test_admin(&self) -> Option<bool> {
         self.is_admin
+    }
+    pub(crate) fn test_server_build(&self) -> Option<String> {
+        self.server_build.clone()
     }
     pub(crate) fn test_show_list(&self) -> bool {
         self.show_list
