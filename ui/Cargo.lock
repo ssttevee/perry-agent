@@ -3978,7 +3978,7 @@ dependencies = [
 
 [[package]]
 name = "perry-client-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "futures",
  "getrandom 0.3.4",
@@ -4001,7 +4001,7 @@ dependencies = [
 
 [[package]]
 name = "perry-desktop"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4021,7 +4021,7 @@ dependencies = [
 
 [[package]]
 name = "perry-fixture"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "axum",
  "perry-client-core",
@@ -4036,7 +4036,7 @@ dependencies = [
 
 [[package]]
 name = "perry-protocol"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -4047,7 +4047,7 @@ dependencies = [
 
 [[package]]
 name = "perry-terminal"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -4063,7 +4063,7 @@ dependencies = [
 
 [[package]]
 name = "perry-ui"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -4082,7 +4082,7 @@ dependencies = [
 
 [[package]]
 name = "perry-web"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "futures",
  "gpui",
