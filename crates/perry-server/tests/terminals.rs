@@ -185,14 +185,14 @@ impl Ws {
     async fn sync(&mut self, msg: ClientMsg) {
         self.send(msg).await;
         self.send(ClientMsg::Ping).await;
-        // A replay or a size message can come before the pong. Keep it for `next`.
+        // A replay, a size or an exit message can come before the pong. Keep it for `next`.
         let mut kept = Vec::new();
         loop {
             match self.next_raw().await {
                 ServerMsg::Pong => break,
-                m @ (ServerMsg::TerminalReplay { .. } | ServerMsg::TerminalResized { .. }) => {
-                    kept.push(m)
-                }
+                m @ (ServerMsg::TerminalReplay { .. }
+                | ServerMsg::TerminalResized { .. }
+                | ServerMsg::TerminalExited { .. }) => kept.push(m),
                 other => panic!("unexpected message: {other:?}"),
             }
         }
