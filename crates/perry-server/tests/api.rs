@@ -1573,6 +1573,42 @@ async fn resync_gap_and_runner_error() {
     );
 }
 
+/// The runner restarted and does not know the session. The client gets a gap result, so it
+/// loads the entries again and does not wait for a replay (WI-118).
+#[tokio::test]
+async fn resync_of_an_unknown_session_answers_with_a_gap() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "checkout"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut a = h.ws(&alice).await;
+    h.runner.fail_next_resync(RunnerError::Rejected {
+        code: "unknown_session".to_owned(),
+        message: "no such session".to_owned(),
+    });
+    a.send(ClientMsg::Resync {
+        epoch: Some("old".to_owned()),
+        session_id: sid(&s),
+        last_seq: 3,
+    })
+    .await;
+    assert_eq!(
+        a.next().await,
+        ServerMsg::ResyncResult {
+            epoch: None,
+            session_id: sid(&s),
+            status: ResyncStatus::Gap,
+            last_seq: 0
+        }
+    );
+}
+
 #[tokio::test]
 async fn ui_response_forward_failure_keeps_the_request_open() {
     let mut h = harness().await;

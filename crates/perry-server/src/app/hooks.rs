@@ -84,7 +84,19 @@ impl WorkspaceHooks for RuntimeHooks {
         self.pool
             .recreate_runner(id)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // Connect at once when a turn waits for its continue. The new runner then continues
+        // it, and the user does not need to open the workspace first. A recreate of a stopped
+        // workspace must not start it, so without such a turn we do nothing.
+        if self.pool.has_pending_continue(id).await {
+            let pool = self.pool.clone();
+            tokio::spawn(async move {
+                if let Err(err) = pool.connect_runner(id).await {
+                    tracing::warn!(workspace = %id, %err, "cannot connect to the new runner");
+                }
+            });
+        }
+        Ok(())
     }
 
     async fn delete_failed(&self, workspace: &db::Workspace) {

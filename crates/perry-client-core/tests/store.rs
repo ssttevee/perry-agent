@@ -376,6 +376,68 @@ async fn a_restarted_runner_gives_a_new_epoch_and_the_client_reloads() {
     store.shutdown();
 }
 
+/// The runner restarts and the browser stays connected (WI-118). The server sends a `gap`,
+/// and then answers the resync with a gap and no epoch (the runner does not know the
+/// session). The client loads the entries again. Then the events of the new run (a new
+/// epoch, a tool call) show without a reload of the page.
+#[tokio::test]
+async fn an_open_session_follows_the_new_turn_after_the_runner_lost_it() {
+    let fake = fake_with_sessions(vec![session_json(
+        10,
+        1,
+        2,
+        "running",
+        "2026-03-01T00:00:00Z",
+    )])
+    .await;
+    fake.set_epoch(sid(10), "a");
+    let (store, _, _) = new_store();
+    let (_server, key) = open_live(&fake, &store).await;
+    for seq in 1..=3 {
+        fake.publish(sid(10), seq, message_end(seq as f64, "x"));
+    }
+    wait_until("3", || {
+        store.session_view(key).is_some_and(|v| v.last_seq == 3)
+    })
+    .await;
+    // The workspace container restarted. The runner has no session and no events.
+    fake.clear_events(sid(10));
+    fake.set_resync_unknown(true);
+    fake.set_entries(sid(10), vec![user_message(100.0, "before the stop")]);
+    fake.send(perry_protocol::client_ws::ServerMsg::Gap {
+        session_id: sid(10),
+    });
+    wait_until("entries reloaded", || {
+        store
+            .session_view(key)
+            .is_some_and(|v| v.messages.len() == 1 && v.sync == SyncStatus::Live)
+    })
+    .await;
+    // The continue prompt starts pi again. The new run has a new epoch and `seq` 1.
+    fake.set_resync_unknown(false);
+    fake.set_epoch(sid(10), "b");
+    fake.set_entries(
+        sid(10),
+        vec![
+            user_message(100.0, "before the stop"),
+            user_message(101.0, "continue"),
+        ],
+    );
+    fake.publish(sid(10), 1, message_end(102.0, "y"));
+    wait_until("the new turn shows", || {
+        store
+            .session_view(key)
+            .is_some_and(|v| v.messages.len() >= 2 && v.sync == SyncStatus::Live)
+    })
+    .await;
+    fake.publish(sid(10), 2, message_end(103.0, "z"));
+    wait_until("the live event of the new epoch", || {
+        store.session_view(key).is_some_and(|v| v.last_seq == 2)
+    })
+    .await;
+    store.shutdown();
+}
+
 /// The runner restarts while the connection stays. A live event shows the new epoch.
 #[tokio::test]
 async fn a_live_event_of_a_new_epoch_reloads_and_late_old_events_are_ignored() {

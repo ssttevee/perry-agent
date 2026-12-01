@@ -256,6 +256,9 @@ struct SessionGuards {
     /// When the connection came up. `None` while it is down. The guards are not complete
     /// until the client has resynced the sessions after this time.
     connected_at: Mutex<Option<Instant>>,
+    /// Set while the server stops the workspace container itself (`recreate`, `new_image`).
+    /// A session whose pi process then exits gets this reason, and not `process_exit`.
+    stop_cause: Mutex<Option<&'static str>>,
 }
 
 impl SessionGuards {
@@ -266,7 +269,16 @@ impl SessionGuards {
             held: Mutex::new(HashMap::new()),
             terminals: Mutex::new(HashMap::new()),
             connected_at: Mutex::new(None),
+            stop_cause: Mutex::new(None),
         })
+    }
+
+    fn set_stop_cause(&self, cause: Option<&'static str>) {
+        *self.stop_cause.lock().unwrap_or_else(|e| e.into_inner()) = cause;
+    }
+
+    fn stop_cause(&self) -> Option<&'static str> {
+        *self.stop_cause.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn set_connected(&self, up: bool) {
@@ -397,6 +409,10 @@ fn holds_runner(status: SessionStatus) -> bool {
 type Slot = Arc<AsyncMutex<Option<Entry>>>;
 
 pub struct RunnerPool {
+    /// The pool itself, for the background tasks that the event pump starts.
+    me: std::sync::Weak<RunnerPool>,
+    /// The workspaces whose dead container the pool tries to start again now.
+    recovering: Mutex<std::collections::HashSet<WorkspaceId>>,
     host: Arc<dyn WorkspaceHost>,
     db: Db,
     slots: Mutex<HashMap<WorkspaceId, Slot>>,
@@ -459,7 +475,9 @@ impl RunnerPool {
         on_connect: Option<Arc<dyn RunnerConnectHook>>,
         hold_max_quiet: Duration,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            recovering: Mutex::new(Default::default()),
             host,
             db,
             slots: Mutex::new(HashMap::new()),
@@ -573,6 +591,7 @@ impl RunnerPool {
                         self.on_connect.clone(),
                         self.boots.clone(),
                         self.request_handler.clone(),
+                        self.me.clone(),
                     ));
                     self.senders
                         .lock()
@@ -644,7 +663,11 @@ impl RunnerPool {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&ws);
+        let mut reason = "restart";
         if let Some(entry) = slot.lock().await.take() {
+            if let Some(cause) = entry.guards.stop_cause() {
+                reason = cause;
+            }
             entry.guards.clear();
             entry.client.shutdown().await;
         }
@@ -654,7 +677,68 @@ impl RunnerPool {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&ws);
         self.emit(RunnerEvent::RunnerStopped { workspace_id: ws });
-        self.mark_stopped(&[ws.to_string()]).await;
+        self.mark_stopped(&[ws.to_string()], reason).await;
+    }
+
+    /// Start a task that starts the dead container of a workspace again, with a back-off.
+    /// One task runs for each workspace at most.
+    fn spawn_recovery(&self, ws: WorkspaceId) {
+        let Some(pool) = self.me.upgrade() else {
+            return;
+        };
+        if !self
+            .recovering
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(ws)
+        {
+            return;
+        }
+        tokio::spawn(async move {
+            pool.recover_container(ws).await;
+            pool.recovering
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&ws);
+        });
+    }
+
+    /// Ask the host to start the container, wait, and ask again, until the host says that
+    /// nothing is needed, the start works, or the pool does not hold a connection any more
+    /// (an admin stop, an archive, a recreate and a delete evict it).
+    async fn recover_container(&self, ws: WorkspaceId) {
+        let backoff = self.host.recover_backoff();
+        let mut attempt = 0usize;
+        loop {
+            let wait = backoff
+                .get(attempt)
+                .or(backoff.last())
+                .copied()
+                .unwrap_or(Duration::from_secs(2));
+            tokio::time::sleep(wait).await;
+            let lifecycle = self.lifecycle(ws);
+            let deleted = lifecycle.read().await;
+            // Check under the lifecycle lock: a recreate that ran while we waited has
+            // evicted the connection, and it cannot change this until we drop the lock.
+            if *deleted || self.slot(ws).lock().await.is_none() {
+                return;
+            }
+            // The lifecycle lock excludes a recreate and a delete. A recreate that ran
+            // while we waited evicted the connection, and the check above ended the task.
+            let result = self.host.recover(&ws.to_string()).await;
+            drop(deleted);
+            match result {
+                Ok(false) => return,
+                Ok(true) => {
+                    tracing::warn!(workspace = %ws, attempt, "the workspace container was dead; it is started again");
+                    return;
+                }
+                Err(err) => {
+                    tracing::warn!(workspace = %ws, attempt, %err, "cannot start the dead workspace container; it will be tried again");
+                    attempt += 1;
+                }
+            }
+        }
     }
 
     /// Start the runner of a workspace and do not connect. The `created` and `restored`
@@ -672,6 +756,21 @@ impl RunnerPool {
             .await
             .map_err(|e| RunnerError::Unavailable(e.to_string()))?;
         Ok(())
+    }
+
+    /// True when a session of the workspace waits for its automatic continue.
+    pub async fn has_pending_continue(&self, ws: WorkspaceId) -> bool {
+        self.db
+            .list_pending_continues(&ws.to_string())
+            .await
+            .map(|rows| !rows.is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Start the runner of a workspace and connect to it. A connected runner continues the
+    /// turns that a restart stopped (design v8 section 4).
+    pub async fn connect_runner(&self, ws: WorkspaceId) -> Result<(), RunnerError> {
+        self.client(ws).await.map(|_| ())
     }
 
     /// Clear the deleted flag. Call it when the row delete failed after `remove_runner`.
@@ -708,13 +807,32 @@ impl RunnerPool {
         }
         // Only after a success: if the stop failed, the old runner still works and keeps its
         // sessions. If the start failed, the next request starts the runner again.
+        let guards = self.mark_own_stop(ws, "recreate").await;
         let result = self.host.recreate(&ws.to_string()).await;
         if result.is_ok() {
             self.evict(ws).await;
             self.set_drift(ws, None);
+        } else if let Some(g) = guards {
+            g.set_stop_cause(None);
         }
         drop(deleted);
         result
+    }
+
+    /// Mark the stop of the container as the server's own (a recreate). The caller holds the
+    /// lifecycle lock. The result is the guards that carry the mark, to clear it later.
+    async fn mark_own_stop(
+        &self,
+        ws: WorkspaceId,
+        cause: &'static str,
+    ) -> Option<Arc<SessionGuards>> {
+        let slot = self.slot(ws);
+        let guard = slot.lock().await;
+        let guards = guard.as_ref().map(|e| e.guards.clone());
+        if let Some(g) = &guards {
+            g.set_stop_cause(Some(cause));
+        }
+        guards
     }
 
     fn set_drift(&self, ws: WorkspaceId, outdated: Option<bool>) {
@@ -824,12 +942,16 @@ impl RunnerPool {
             return;
         }
         tracing::info!(workspace = %ws, "the runner uses an old image; it is created again");
+        let guards = self.mark_own_stop(ws, "new_image").await;
         match self.host.recreate(&id).await {
             Ok(()) => {
                 self.evict(ws).await;
                 self.set_drift(ws, None);
             }
             Err(err) => {
+                if let Some(g) = guards {
+                    g.set_stop_cause(None);
+                }
                 tracing::warn!(workspace = %ws, %err, "cannot create the runner again");
                 self.set_drift(ws, Some(true));
             }
@@ -928,7 +1050,7 @@ impl RunnerPool {
 
     /// Set the sessions of the workspaces to `stopped` when they look alive.
     /// A session of a workspace with no running runner has no pi process.
-    async fn mark_stopped(&self, workspace_ids: &[String]) {
+    async fn mark_stopped(&self, workspace_ids: &[String], reason: &str) {
         for id in workspace_ids {
             let rows = match self
                 .db
@@ -946,7 +1068,7 @@ impl RunnerPool {
                 }
             };
             for row in rows.iter().filter(|r| is_live(r.status)) {
-                self.set_stopped(row, "restart").await;
+                self.set_stopped(row, reason).await;
             }
         }
     }
@@ -1133,6 +1255,7 @@ async fn pump(
     hook: Option<Arc<dyn RunnerConnectHook>>,
     boots: Arc<Mutex<HashMap<WorkspaceId, String>>>,
     handler: Arc<std::sync::OnceLock<Arc<dyn RunnerRequestHandler>>>,
+    pool: std::sync::Weak<RunnerPool>,
 ) {
     let mut connects = 0u64;
     let mut last_write: HashMap<SessionId, Instant> = HashMap::new();
@@ -1205,6 +1328,11 @@ async fn pump(
                 // lost. So release all guards. The next state event holds the runner again.
                 guards.clear();
                 guards.set_connected(false);
+                // The container can be dead (an out-of-memory kill, `docker kill`). Docker
+                // does not always start it again.
+                if let Some(pool) = pool.upgrade() {
+                    pool.spawn_recovery(ws);
+                }
                 None
             }
             ClientEvent::SessionEvent {
@@ -1247,6 +1375,19 @@ async fn pump(
                 // A running session holds its runner. The idle timer must not stop the runner
                 // during a long tool call that sends no event.
                 guards.set(session_id, process_alive && holds_runner(status));
+                // The server stops the container itself: the loss is a restart with a cause.
+                if !process_alive
+                    && matches!(status, SessionStatus::Stopped | SessionStatus::Error)
+                    && let Some(cause) = guards.stop_cause()
+                {
+                    match db.record_interruption(&session_id.to_string(), cause).await {
+                        Ok(Some(_)) => {
+                            tracing::info!(session = %session_id, cause, "the session stopped with the container")
+                        }
+                        Ok(None) => {}
+                        Err(err) => tracing::error!(%err, "cannot record an interruption"),
+                    }
+                }
                 Some(RunnerEvent::SessionState {
                     workspace_id: ws,
                     session_id,
@@ -1329,6 +1470,12 @@ async fn pump(
                 {
                     tracing::error!(%err, "cannot record an interruption");
                 }
+                // The clients that follow the session must load the entries again. Send the
+                // gap after the row is written, so that the reload sees the new status.
+                let _ = out.send(RunnerEvent::Gap {
+                    workspace_id: ws,
+                    session_id,
+                });
                 Some(stopped_state(ws, session_id))
             }
             ClientEvent::Error { code, message } => {

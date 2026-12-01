@@ -109,6 +109,10 @@ struct FakeHost {
     acquired: std::sync::atomic::AtomicUsize,
     /// What `runner_image_outdated` answers. `recreate` sets it to `Some(false)`.
     outdated: Mutex<Option<bool>>,
+    /// The address of a daemon that `kill` stopped, until `recover` starts it again.
+    dead: Mutex<HashMap<String, SocketAddr>>,
+    /// The number of `recover` calls that fail before one works.
+    recover_failures: std::sync::atomic::AtomicUsize,
 }
 
 struct HeldGuard(Arc<std::sync::atomic::AtomicUsize>);
@@ -132,6 +136,8 @@ impl FakeHost {
             guards: Arc::default(),
             acquired: Default::default(),
             outdated: Mutex::new(None),
+            dead: Mutex::new(HashMap::new()),
+            recover_failures: Default::default(),
         })
     }
 
@@ -175,6 +181,16 @@ impl FakeHost {
             r.daemon.shutdown().await;
             // Wait for the accept loop to end so that the port is free.
             let _ = r.serve.await;
+        }
+    }
+
+    /// Stop the daemon like `docker kill`: nobody starts it again, except `recover`.
+    async fn kill(&self, id: &str) {
+        let addr = self.running.lock().unwrap().get(id).unwrap().addr;
+        self.halt(id).await;
+        self.dead.lock().unwrap().insert(id.to_owned(), addr);
+        if let Some(f) = self.forwarders.lock().unwrap().get(id) {
+            f.cut();
         }
     }
 
@@ -230,6 +246,10 @@ impl WorkspaceHost for FakeHost {
     async fn recreate(&self, id: &str) -> Result<(), HostError> {
         self.log.lock().unwrap().push(format!("recreate {id}"));
         self.halt(id).await;
+        // The new daemon has a new address. A forwarder of the old one must not stay.
+        if let Some(f) = self.forwarders.lock().unwrap().remove(id) {
+            f.cut();
+        }
         self.start(id, "127.0.0.1:0".parse().unwrap()).await;
         *self.outdated.lock().unwrap() = Some(false);
         Ok(())
@@ -237,6 +257,29 @@ impl WorkspaceHost for FakeHost {
 
     async fn runner_image_outdated(&self, _id: &str) -> Option<bool> {
         *self.outdated.lock().unwrap()
+    }
+
+    async fn recover(&self, id: &str) -> Result<bool, HostError> {
+        // Only a killed daemon is dead. A stop or an archive is not.
+        let Some(addr) = self.dead.lock().unwrap().get(id).copied() else {
+            return Ok(false);
+        };
+        self.log.lock().unwrap().push(format!("recover {id}"));
+        let failing = self
+            .recover_failures
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if failing > 0 {
+            self.recover_failures
+                .store(failing - 1, std::sync::atomic::Ordering::SeqCst);
+            return Err(HostError("cannot start".to_owned()));
+        }
+        self.dead.lock().unwrap().remove(id);
+        self.start(id, addr).await;
+        Ok(true)
+    }
+
+    fn recover_backoff(&self) -> Vec<Duration> {
+        vec![Duration::from_millis(50)]
     }
 
     fn set_stop_listener(&self, listener: StopListener) {
@@ -2114,6 +2157,93 @@ async fn a_restart_during_a_turn_sends_exactly_one_continue_prompt() {
     assert!(v.get("interruption").is_none(), "{v}");
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(continue_prompts(&s, &sid).await.len(), 1);
+    s.app.shutdown().await;
+}
+
+/// The server itself creates the workspace container again (WI-118). The turn stops with the
+/// cause "created again", and not with the exit of the agent process.
+#[tokio::test]
+async fn a_recreate_gives_the_continue_prompt_a_restart_cause() {
+    let s = Server::new().await;
+    let (ws, sid) = working_session(&s, "long").await;
+    s.wait_status("alice", &sid, "running").await;
+    // The admin route calls this hook.
+    let row = s.app.state.db.get_workspace(&ws).await.unwrap().unwrap();
+    s.app.state.hooks.recreate(&row).await.unwrap();
+    let sent = wait_continue_prompts(&s, &sid, 1).await;
+    assert!(
+        sent[0].contains("the workspace container restarted (it was created again)"),
+        "{}",
+        sent[0]
+    );
+    assert!(!sent[0].contains("process exited"), "{}", sent[0]);
+    s.app.shutdown().await;
+}
+
+/// A dead workspace container while the server runs (WI-118): the pool starts it again with
+/// a back-off, and the turn continues once.
+#[tokio::test]
+async fn a_killed_container_is_started_again_and_the_turn_continues() {
+    let s = Server::new().await;
+    let (ws, sid) = working_session(&s, "long").await;
+    s.wait_status("alice", &sid, "running").await;
+    // The first two starts fail (for example an image pull error). The third works.
+    s.host
+        .recover_failures
+        .store(2, std::sync::atomic::Ordering::SeqCst);
+    s.host.kill(&ws).await;
+    let sent = wait_continue_prompts(&s, &sid, 1).await;
+    assert!(
+        sent[0].starts_with("[Perry] Your last turn stopped"),
+        "{}",
+        sent[0]
+    );
+    let recovers = s
+        .host
+        .log()
+        .iter()
+        .filter(|l| l.starts_with("recover"))
+        .count();
+    assert!(recovers >= 3, "{recovers}");
+    s.wait_status("alice", &sid, "idle").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(continue_prompts(&s, &sid).await.len(), 1);
+    s.app.shutdown().await;
+}
+
+/// An admin stop or an archive evicts the connection. The pool does not start the container.
+#[tokio::test]
+async fn an_evicted_connection_is_not_started_again() {
+    let s = Server::new().await;
+    let (ws, _sid) = working_session(&s, "long").await;
+    let row = s.app.state.db.get_workspace(&ws).await.unwrap().unwrap();
+    s.app.state.hooks.archived(&row).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !s.host.log().iter().any(|l| l.starts_with("recover")),
+        "{:?}",
+        s.host.log()
+    );
+    s.app.shutdown().await;
+}
+
+/// A recreate with no turn to continue does not connect to the runner.
+#[tokio::test]
+async fn a_recreate_without_a_waiting_turn_does_not_connect() {
+    let s = Server::new().await;
+    let ws = s.workspace("alice", "team").await;
+    let row = s.app.state.db.get_workspace(&ws).await.unwrap().unwrap();
+    let ensures = || {
+        s.host
+            .log()
+            .iter()
+            .filter(|l| l.starts_with("ensure"))
+            .count()
+    };
+    let before = ensures();
+    s.app.state.hooks.recreate(&row).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(ensures(), before);
     s.app.shutdown().await;
 }
 

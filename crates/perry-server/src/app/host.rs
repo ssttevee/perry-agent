@@ -18,6 +18,10 @@ pub struct HostError(pub String);
 /// Called with the ID of a workspace whose runner the host stopped on its own (the idle timer).
 pub type StopListener = Arc<dyn Fn(String) + Send + Sync>;
 
+/// The waits (in seconds) between the attempts to start a dead container: 2, 5, 15 and 60
+/// seconds, and then 5 minutes for each next attempt.
+pub const RECOVER_BACKOFF: [u64; 5] = [2, 5, 15, 60, 300];
+
 /// The container lifecycle, as the app uses it.
 #[async_trait]
 pub trait WorkspaceHost: Send + Sync + 'static {
@@ -41,6 +45,23 @@ pub trait WorkspaceHost: Send + Sync + 'static {
     /// configured runner image. `None` if the host cannot tell (the default body).
     async fn runner_image_outdated(&self, _workspace_id: &str) -> Option<bool> {
         None
+    }
+
+    /// Start the container again when it is dead (exited or missing) while the database says
+    /// that it should run. It uses the rules of the start at server start. It does nothing
+    /// (`Ok(false)`) when the container runs, when an admin stopped it, when the workspace
+    /// is archived, or when the host cannot do this (the default body). `Ok(true)` means that
+    /// it started a container.
+    async fn recover(&self, _workspace_id: &str) -> Result<bool, HostError> {
+        Ok(false)
+    }
+
+    /// The waits between the attempts to start a dead container. The last wait repeats.
+    fn recover_backoff(&self) -> Vec<std::time::Duration> {
+        RECOVER_BACKOFF
+            .iter()
+            .map(|s| std::time::Duration::from_secs(*s))
+            .collect()
     }
 
     /// Bring the runners in step with the database. Called once at server start.
@@ -106,6 +127,10 @@ impl WorkspaceHost for RuntimeHost {
 
     async fn runner_image_outdated(&self, id: &str) -> Option<bool> {
         self.runtime.runner_image_outdated(id).await
+    }
+
+    async fn recover(&self, id: &str) -> Result<bool, HostError> {
+        self.runtime.recover(id).await.map_err(err)
     }
 
     async fn startup(&self) -> Result<Vec<String>, HostError> {

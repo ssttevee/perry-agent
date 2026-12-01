@@ -579,8 +579,15 @@ impl AppState {
                 self.set_status(&session, status).await;
                 // The pool wrote a loss to the row before it sent this event (a new runner
                 // epoch, `unknown_session`). Continue the turn.
+                //
+                // The server stops the container itself (`recreate`, `new_image`): the new
+                // runner is not ready yet. The `RunnerConnected` event continues the turn.
                 if status == SessionStatus::Stopped
                     && let Ok(Some(row)) = self.db.get_session(&session.id).await
+                    && !matches!(
+                        row.interrupt_reason.as_deref(),
+                        Some("recreate" | "new_image")
+                    )
                 {
                     self.spawn_continue(&row);
                 }

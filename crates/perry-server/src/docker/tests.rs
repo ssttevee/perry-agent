@@ -1950,6 +1950,103 @@ async fn a_failed_pull_of_an_image_override_is_an_error() {
     ));
 }
 
+// ---- recover: a dead container while the server runs (WI-118) ----
+
+#[tokio::test]
+async fn recover_starts_an_exited_container_of_a_running_workspace() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    // `docker kill`: Docker does not start the container again.
+    e.docker.set_running(&format!("perry-ws-{id}"), false);
+    assert!(e.rt.recover(&id).await.unwrap());
+    assert!(
+        e.docker
+            .container(&format!("perry-ws-{id}"))
+            .unwrap()
+            .0
+            .running
+    );
+    assert_eq!(e.state(&id).await.0, "running");
+    assert_eq!(e.docker.count("create_container"), 1);
+}
+
+#[tokio::test]
+async fn recover_creates_a_missing_container() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.docker.state.lock().unwrap().containers.clear();
+    assert!(e.rt.recover(&id).await.unwrap());
+    assert_eq!(e.docker.count("create_container"), 2);
+}
+
+#[tokio::test]
+async fn recover_keeps_a_running_container() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    assert!(!e.rt.recover(&id).await.unwrap());
+    assert_eq!(e.docker.count("start_container"), 1);
+}
+
+#[tokio::test]
+async fn recover_does_not_fight_a_stop_an_archive_or_a_new_workspace() {
+    let e = env().await;
+    let stopped = e.workspace("a").await;
+    let archived = e.workspace("b").await;
+    let fresh = e.workspace("c").await;
+    e.rt.ensure_running(&stopped).await.unwrap();
+    e.rt.stop(&stopped).await.unwrap();
+    e.rt.ensure_running(&archived).await.unwrap();
+    e.docker.set_running(&format!("perry-ws-{archived}"), false);
+    e.db.archive_workspace(&archived).await.unwrap();
+    for id in [&stopped, &archived, &fresh] {
+        assert!(!e.rt.recover(id).await.unwrap(), "{id}");
+    }
+    assert!(
+        !e.docker
+            .container(&format!("perry-ws-{stopped}"))
+            .unwrap()
+            .0
+            .running
+    );
+    assert!(
+        !e.docker
+            .container(&format!("perry-ws-{archived}"))
+            .unwrap()
+            .0
+            .running
+    );
+    assert!(e.docker.container(&format!("perry-ws-{fresh}")).is_none());
+}
+
+#[tokio::test]
+async fn recover_does_not_start_while_a_stop_is_in_progress() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.docker.set_running(&format!("perry-ws-{id}"), false);
+    // A stop or a recreate that did not finish leaves the state `stopping`.
+    e.set_state(&id, "stopping").await;
+    assert!(!e.rt.recover(&id).await.unwrap());
+}
+
+#[tokio::test]
+async fn recover_reports_a_failed_start_and_a_later_try_works() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.docker.set_running(&format!("perry-ws-{id}"), false);
+    e.docker.fail_start.store(true, Ordering::SeqCst);
+    assert!(e.rt.recover(&id).await.is_err());
+    // The state `error` still means "should run".
+    assert_eq!(e.state(&id).await.0, "error");
+    e.docker.fail_start.store(false, Ordering::SeqCst);
+    assert!(e.rt.recover(&id).await.unwrap());
+    assert_eq!(e.state(&id).await.0, "running");
+}
+
 #[tokio::test]
 async fn the_dev_registry_reaches_the_container_env_and_the_stack_network() {
     let e = env_with(DockerConfig {

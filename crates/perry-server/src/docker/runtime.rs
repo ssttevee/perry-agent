@@ -225,6 +225,33 @@ impl WorkspaceRuntime {
         self.start_locked(&ws).await
     }
 
+    /// Start the container again when it is dead while the database says that it should run
+    /// (state `starting`, `running` or `error`, the same rule as `reconcile`). Returns `false`
+    /// when nothing was needed: an admin stop, an idle stop, an archived workspace, a removal
+    /// or a recreate in progress (the lock and the state show them), or a container that runs.
+    pub async fn recover(&self, id: &str) -> Result<bool, RuntimeError> {
+        let _guard = self.lock(id).await;
+        let Some(ws) = self.db.get_workspace(id).await? else {
+            return Ok(false);
+        };
+        let state = RunnerState::parse(&ws.runner_state).unwrap_or(RunnerState::Error);
+        let should_run = ws.archived_at.is_none()
+            && matches!(
+                state,
+                RunnerState::Starting | RunnerState::Running | RunnerState::Error
+            );
+        if !should_run {
+            return Ok(false);
+        }
+        if let Some(c) = self.docker.inspect_container(&container_name(id)).await?
+            && c.running
+        {
+            return Ok(false);
+        }
+        self.start_locked(&ws).await?;
+        Ok(true)
+    }
+
     /// Stop the workspace container and keep its volumes. A missing or stopped container is fine.
     pub async fn stop(&self, id: &str) -> Result<(), RuntimeError> {
         let _guard = self.lock(id).await;
