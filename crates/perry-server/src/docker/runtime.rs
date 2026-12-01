@@ -180,6 +180,9 @@ pub struct WorkspaceRuntime {
     docker: Arc<dyn DockerApi>,
     health: Arc<dyn RunnerHealth>,
     config: DockerConfig,
+    /// The instance default workspace image. It starts as `config.workspace_image`. An update
+    /// changes it (WI-114).
+    default_image: std::sync::RwLock<String>,
     locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
     activity: ActivityMap,
 }
@@ -207,6 +210,7 @@ impl WorkspaceRuntime {
             db,
             docker,
             health,
+            default_image: std::sync::RwLock::new(config.workspace_image.clone()),
             config,
             locks: StdMutex::default(),
             activity: ActivityMap::default(),
@@ -466,7 +470,7 @@ impl WorkspaceRuntime {
     ) -> Result<(ReconcileReport, Option<tokio::task::JoinHandle<()>>), RuntimeError> {
         // Pull a missing workspace image now, so the first workspace starts fast. A failure only
         // gets logged (it is logged in `ensure_image`). A later start tries again.
-        let _ = self.ensure_image(&self.config.workspace_image).await;
+        let _ = self.ensure_image(&self.default_image()).await;
         let report = self.reconcile().await?;
         let handle = self
             .idle_check_interval()
@@ -726,11 +730,28 @@ impl WorkspaceRuntime {
         Ok(self.endpoint(id, token))
     }
 
-    /// The image of a workspace: its own image, or `docker.workspace_image`.
+    /// The instance default workspace image.
+    pub fn default_image(&self) -> String {
+        self.default_image
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Change the instance default workspace image. A workspace without its own image uses it
+    /// when its container is created again. An update does this (WI-114).
+    pub fn set_default_image(&self, image: &str) {
+        *self
+            .default_image
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = image.to_owned();
+    }
+
+    /// The image of a workspace: its own image, or the instance default image.
     fn image_of(&self, w: &crate::db::Workspace) -> String {
         w.image_override
             .clone()
-            .unwrap_or_else(|| self.config.workspace_image.clone())
+            .unwrap_or_else(|| self.default_image())
     }
 
     /// True if the image of the container is not the local image of `image`.

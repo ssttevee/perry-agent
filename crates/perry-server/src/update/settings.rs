@@ -1,0 +1,269 @@
+//! The settings of the self-update (WI-114, design v8 section 7): where the stack lives on
+//! the host, which images it runs now and which images a tag means.
+
+use std::path::PathBuf;
+
+use crate::config::ServerConfig;
+use crate::docker::ContainerInfo;
+
+/// The pinned image of the updater container. It has the Docker CLI and the Compose plugin.
+/// The environment variable `PERRY_UPDATER_IMAGE` replaces it.
+pub const DEFAULT_UPDATER_IMAGE: &str = "docker:27.5.1-cli";
+
+/// The registry of the dev profile as the Docker daemon of the host sees it.
+pub const DEFAULT_DEV_UPDATE_REGISTRY: &str = "localhost:5050";
+
+/// The registry of the release images.
+pub const DEFAULT_RELEASE_REGISTRY: &str = "ghcr.io/ssttevee";
+
+/// In the server container: the directory that holds the files of the updates.
+pub const DEFAULT_UPDATE_DIR: &str = "/var/lib/perry/update";
+
+/// The three images of a stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageSet {
+    pub server: String,
+    pub workspace: String,
+    pub executor: String,
+}
+
+/// Everything that the updater needs to know about the stack.
+#[derive(Debug, Clone)]
+pub struct UpdateSettings {
+    /// The deploy directory on the host. The updater mounts it at the same path.
+    pub deploy_dir: PathBuf,
+    /// `compose.env` on the host.
+    pub env_file: PathBuf,
+    pub project: String,
+    /// The directory of the update files as this server sees it.
+    pub update_dir: PathBuf,
+    /// The same directory on the host.
+    pub host_update_dir: PathBuf,
+    /// The data directory of this server (it holds `perry.db`).
+    pub data_dir: PathBuf,
+    /// The registry prefix of the images that a tag means.
+    pub registry: String,
+    /// The server image now.
+    pub server_image: String,
+    pub updater_image: String,
+    /// The stack network. The updater joins it to reach the server.
+    pub network: String,
+    pub health_url: String,
+    pub docker_socket: String,
+}
+
+fn label<'a>(own: Option<&'a ContainerInfo>, name: &str) -> Option<&'a str> {
+    own.and_then(|c| c.labels.get(name))
+        .map(String::as_str)
+        .filter(|v| !v.is_empty())
+}
+
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+impl UpdateSettings {
+    /// Find the settings. `env` reads an environment variable. `own` is the container of this
+    /// server (its Compose labels are the fallback for the host paths). `Err` tells why the
+    /// server cannot update itself. Then the API answers with that text.
+    pub fn detect(
+        env: &dyn Fn(&str) -> Option<String>,
+        own: Option<&ContainerInfo>,
+        config: &ServerConfig,
+    ) -> Result<Self, String> {
+        let deploy_dir = non_empty(env("PERRY_DEPLOY_DIR"))
+            .or_else(|| label(own, "com.docker.compose.project.working_dir").map(str::to_owned))
+            .ok_or_else(|| {
+                "the server does not know the deploy directory of the stack (set PERRY_DEPLOY_DIR)"
+                    .to_owned()
+            })?;
+        let deploy_dir = PathBuf::from(deploy_dir);
+        let project = non_empty(env("PERRY_PROJECT"))
+            .or_else(|| label(own, "com.docker.compose.project").map(str::to_owned))
+            .ok_or_else(|| "the server does not know the Compose project name".to_owned())?;
+        let env_file = non_empty(env("PERRY_UPDATE_ENV_FILE"))
+            .or_else(|| {
+                label(own, "com.docker.compose.project.environment_file").map(str::to_owned)
+            })
+            .map(PathBuf::from)
+            .unwrap_or_else(|| deploy_dir.join(".generated").join("compose.env"));
+        let server_image = non_empty(env("PERRY_SERVER_IMAGE"))
+            .or_else(|| own.map(|c| c.image.clone()).filter(|i| !i.is_empty()))
+            .ok_or_else(|| "the server does not know its own image".to_owned())?;
+        let host_update_dir = env_file
+            .parent()
+            .map(|p| p.join("update"))
+            .unwrap_or_else(|| deploy_dir.join(".generated").join("update"));
+        let update_dir = PathBuf::from(
+            non_empty(env("PERRY_UPDATE_DIR")).unwrap_or_else(|| DEFAULT_UPDATE_DIR.to_owned()),
+        );
+        if !update_dir.is_dir() {
+            return Err(format!(
+                "the update directory {} is not mounted in the server container (see deploy/compose.yaml)",
+                update_dir.display()
+            ));
+        }
+        let registry = non_empty(env("PERRY_UPDATE_REGISTRY")).unwrap_or_else(|| {
+            if config.docker.dev_registry.is_some() {
+                DEFAULT_DEV_UPDATE_REGISTRY.to_owned()
+            } else {
+                DEFAULT_RELEASE_REGISTRY.to_owned()
+            }
+        });
+        let registry = registry.trim_end_matches('/').to_owned();
+        let settings = Self {
+            deploy_dir,
+            env_file,
+            project,
+            update_dir,
+            host_update_dir,
+            data_dir: config.data_dir.clone(),
+            registry,
+            server_image,
+            updater_image: non_empty(env("PERRY_UPDATER_IMAGE"))
+                .unwrap_or_else(|| DEFAULT_UPDATER_IMAGE.to_owned()),
+            network: config.docker.network.clone(),
+            health_url: format!(
+                "http://perry-server:{}/api/v1/version",
+                config.listen.port()
+            ),
+            docker_socket: non_empty(env("PERRY_DOCKER_SOCKET"))
+                .unwrap_or_else(|| "/var/run/docker.sock".to_owned()),
+        };
+        settings.check()?;
+        Ok(settings)
+    }
+
+    /// The paths and names go into a shell file. Refuse what would need quoting.
+    fn check(&self) -> Result<(), String> {
+        let texts = [
+            self.deploy_dir.to_string_lossy(),
+            self.env_file.to_string_lossy(),
+            self.host_update_dir.to_string_lossy(),
+            std::borrow::Cow::Borrowed(self.project.as_str()),
+            std::borrow::Cow::Borrowed(self.docker_socket.as_str()),
+        ];
+        for text in texts {
+            if !safe_text(&text, true) {
+                return Err(format!("the value {text:?} has a character that is not allowed"));
+            }
+        }
+        for image in [&self.server_image, &self.updater_image] {
+            valid_image(image)?;
+        }
+        valid_registry(&self.registry)?;
+        if !self.deploy_dir.is_absolute() || !self.env_file.is_absolute() {
+            return Err("the deploy directory and the env file must be absolute paths".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The directory of the env file, when it is not inside the deploy directory. The updater
+    /// must mount it too.
+    pub fn extra_mount(&self) -> Option<PathBuf> {
+        let dir = self.env_file.parent()?;
+        (!dir.starts_with(&self.deploy_dir)).then(|| dir.to_path_buf())
+    }
+
+    /// The images that a tag means: `<registry>/perry-<name>:<tag>`.
+    pub fn images_for_tag(&self, tag: &str) -> ImageSet {
+        let image = |name: &str| format!("{}/perry-{name}:{tag}", self.registry);
+        ImageSet {
+            server: image("server"),
+            workspace: image("workspace"),
+            executor: image("executor"),
+        }
+    }
+
+    /// The new image of a workspace image that a tag moves: a workspace image of this stack
+    /// (`perry-workspace` or `perry-workspace-dev`, in any registry) gets the registry and the
+    /// tag. Another image gives `None`.
+    pub fn retag_workspace_image(&self, current: &str, tag: &str) -> Option<String> {
+        let name = repository_name(current);
+        matches!(name, "perry-workspace" | "perry-workspace-dev")
+            .then(|| format!("{}/{name}:{tag}", self.registry))
+    }
+}
+
+/// The last part of the repository of an image reference (without the tag and the digest).
+pub fn repository_name(image: &str) -> &str {
+    let no_digest = image.split('@').next().unwrap_or(image);
+    let last = no_digest.rsplit('/').next().unwrap_or(no_digest);
+    last.split(':').next().unwrap_or(last)
+}
+
+/// The tag of an image reference, when it has one.
+pub fn image_tag(image: &str) -> Option<&str> {
+    let no_digest = image.split('@').next().unwrap_or(image);
+    let last = no_digest.rsplit('/').next().unwrap_or(no_digest);
+    last.split_once(':').map(|(_, tag)| tag)
+}
+
+fn safe_text(text: &str, allow_space: bool) -> bool {
+    !text.is_empty()
+        && text.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || "._-/:@+=,".contains(c)
+                || (allow_space && c == ' ')
+        })
+}
+
+/// A tag: 1 to 128 characters of `A-Z`, `a-z`, `0-9`, `_`, `.` and `-`. It does not start with
+/// `.` or `-`.
+pub fn valid_tag(tag: &str) -> Result<(), String> {
+    let ok = (1..=128).contains(&tag.len())
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
+        && !tag.starts_with(['.', '-']);
+    if ok {
+        Ok(())
+    } else {
+        Err("the tag must have 1 to 128 characters of a-z, A-Z, 0-9, _, . and -".to_owned())
+    }
+}
+
+/// An image reference: letters, digits and `._-/:@`. 255 characters at most.
+pub fn valid_image(image: &str) -> Result<(), String> {
+    let ok = image.len() <= 255
+        && image.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && image
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-/:@".contains(c));
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{image:?} is not a valid image reference"))
+    }
+}
+
+fn valid_registry(registry: &str) -> Result<(), String> {
+    valid_image(registry).map_err(|_| format!("{registry:?} is not a valid registry"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tags_and_images_are_checked() {
+        assert!(valid_tag("dev-1a2b3c4").is_ok());
+        assert!(valid_tag("0.0.2").is_ok());
+        assert!(valid_tag("").is_err());
+        assert!(valid_tag("-x").is_err());
+        assert!(valid_tag("a b").is_err());
+        assert!(valid_tag("a'b").is_err());
+        assert!(valid_image("localhost:5050/perry-server:dev-1").is_ok());
+        assert!(valid_image("x;rm").is_err());
+        assert!(valid_image("-x").is_err());
+    }
+
+    #[test]
+    fn repository_and_tag_of_a_reference() {
+        assert_eq!(repository_name("localhost:5050/perry-workspace-dev:dev-1"), "perry-workspace-dev");
+        assert_eq!(repository_name("perry-workspace:dev"), "perry-workspace");
+        assert_eq!(repository_name("ghcr.io/a/perry-server@sha256:ab"), "perry-server");
+        assert_eq!(image_tag("localhost:5050/perry-server:dev-1"), Some("dev-1"));
+        assert_eq!(image_tag("localhost:5050/perry-server"), None);
+    }
+}

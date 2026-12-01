@@ -946,6 +946,52 @@ pub async fn prompt(
     Ok(Json(Empty {}))
 }
 
+/// Send a prompt from the system user, for example the result of an update (WI-114). It takes
+/// the same locks as a user prompt. A turn that runs gets the text as a follow-up. The caller
+/// checks that the session exists and is not archived.
+pub(crate) async fn send_system_prompt(
+    st: &AppState,
+    session: &db::Session,
+    text: &str,
+) -> ApiResult<()> {
+    let (_side_chat_locks, first) = super::side_chats::lock_side_chat(st, session).await?;
+    let _own_lock = if first.is_child() {
+        None
+    } else {
+        Some(st.parent_lock(&first.id).lock_owned().await)
+    };
+    let row = st
+        .db
+        .get_session(&first.id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("session"))?;
+    if row.archived_at.is_some() {
+        return Err(ApiErr::conflict("the session is archived"));
+    }
+    let behavior = if matches!(
+        row.status,
+        db::SessionStatus::Running | db::SessionStatus::WaitingUi
+    ) {
+        p::PromptBehavior::FollowUp
+    } else {
+        p::PromptBehavior::Prompt
+    };
+    send_prompt_with(
+        st,
+        db::SYSTEM_USER_ID,
+        &row,
+        text,
+        behavior,
+        &[],
+        PromptExtras::default(),
+    )
+    .await?;
+    if let Some(current) = st.db.get_session(&row.id).await? {
+        st.publish_session_updated(&current).await;
+    }
+    Ok(())
+}
+
 /// The text of the continue prompt (design v8 section 4).
 pub(crate) fn continue_prompt(row: &db::Session) -> String {
     let cause = match row.interrupt_reason.as_deref() {

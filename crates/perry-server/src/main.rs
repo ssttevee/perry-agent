@@ -175,6 +175,10 @@ async fn main() -> anyhow::Result<()> {
     let app = app::build(&config, db, deps)
         .await
         .context("cannot start the app")?;
+    match perry_server::docker::BollardDocker::connect_local() {
+        Ok(docker) => app.enable_self_update(std::sync::Arc::new(docker), &config).await,
+        Err(err) => tracing::warn!(%err, "no Docker connection for the self-update"),
+    }
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .with_context(|| format!("cannot listen on {}", config.listen))?;

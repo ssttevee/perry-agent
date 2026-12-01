@@ -97,6 +97,8 @@ impl WorkspaceHooks for NoopHooks {}
 /// The inside of [`AppState`].
 pub struct StateInner {
     pub db: Db,
+    /// The self-update manager. The app sets it after it builds the state (WI-114).
+    pub updates: std::sync::OnceLock<Arc<crate::update::UpdateManager>>,
     pub runner: Arc<dyn RunnerClient>,
     pub hooks: Arc<dyn WorkspaceHooks>,
     pub hub: Hub,
@@ -154,6 +156,7 @@ impl AppState {
         let executors = super::executor_hub::ExecutorHub::new(runner.clone());
         let inner = Arc::new(StateInner {
             db,
+            updates: std::sync::OnceLock::new(),
             runner,
             hooks,
             pi_schemas: Default::default(),
@@ -178,6 +181,21 @@ impl AppState {
             exit_rx,
         ));
         Self(inner)
+    }
+
+    /// A weak handle for a task that must not keep the state alive.
+    pub fn downgrade(&self) -> std::sync::Weak<StateInner> {
+        Arc::downgrade(&self.0)
+    }
+
+    /// The state of a weak handle, if the state still exists.
+    pub fn upgrade(weak: &std::sync::Weak<StateInner>) -> Option<Self> {
+        weak.upgrade().map(Self)
+    }
+
+    /// The self-update manager. `None` before the app sets it.
+    pub fn updates(&self) -> Option<&Arc<crate::update::UpdateManager>> {
+        self.updates.get()
     }
 
     /// The lock of a parent session. It serializes `create_delegate` and the archive.

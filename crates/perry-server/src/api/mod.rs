@@ -50,6 +50,7 @@ pub(crate) mod sessions;
 pub(crate) mod side_chats;
 mod state;
 pub mod terminals;
+mod updates;
 mod users;
 mod workspaces;
 mod ws;
@@ -62,7 +63,7 @@ pub use error::{ApiErr, ApiResult};
 pub use executor_conn::router as executor_router;
 pub use hub::HubLimits;
 pub use runner::{RunnerClient, RunnerError, RunnerEvent, RunnerRequestHandler, UnavailableRunner};
-pub use state::{ApiConfig, AppState, NoopHooks, WorkspaceHooks};
+pub use state::{ApiConfig, AppState, NoopHooks, StateInner, WorkspaceHooks};
 
 use error::ApiErr as Err_;
 
@@ -230,6 +231,8 @@ pub fn router(state: AppState) -> Router {
             "/workspaces/{ws}/secrets/{name}",
             get(secrets::get).put(secrets::put).delete(secrets::delete),
         )
+        .route("/admin/update", post(updates::start))
+        .route("/admin/updates", get(updates::list))
         .route("/executors", get(executors::list))
         .route("/executors/enrollments", post(executors::create_enrollment))
         .route("/executors/enroll", post(executors::enroll))

@@ -43,7 +43,7 @@ use axum::response::{IntoResponse, Response};
 pub use hooks::RuntimeHooks;
 pub use host::{HostError, RuntimeHost, StopListener, WorkspaceHost};
 pub use pool::{
-    ChainHook, ClientTweak, PushLayersHook, READY_TIMEOUT, RunnerConnectHook, RunnerPool,
+    ChainHook, ClientTweak, DriftOutcome, PushLayersHook, READY_TIMEOUT, RunnerConnectHook, RunnerPool,
 };
 
 use crate::api::{self, ApiErr, AppState};
@@ -120,6 +120,43 @@ pub struct App {
 }
 
 impl App {
+    /// Turn on the self-update (WI-114): find the settings of the stack, make the manager and
+    /// finish an update that the last server process left open. A server that cannot update
+    /// itself (no Compose stack) still serves the API and answers `501` for an update.
+    pub async fn enable_self_update(
+        &self,
+        docker: Arc<dyn crate::docker::DockerApi>,
+        config: &ServerConfig,
+    ) {
+        let hostname = std::env::var("HOSTNAME").ok().filter(|h| !h.is_empty());
+        let own = match hostname {
+            Some(name) => docker.inspect_container(&name).await.ok().flatten(),
+            None => None,
+        };
+        let settings = crate::update::UpdateSettings::detect(
+            &|name| std::env::var(name).ok(),
+            own.as_ref(),
+            config,
+        );
+        if let Err(reason) = &settings {
+            tracing::info!(%reason, "the self-update is not available");
+        }
+        let rollout = Arc::new(crate::update::StateRollout::new(&self.state, self.pool.clone()));
+        let manager = crate::update::UpdateManager::new(
+            self.state.db.clone(),
+            docker,
+            self.host.clone(),
+            rollout,
+            settings,
+            config.docker.workspace_image.clone(),
+            Default::default(),
+        );
+        manager.apply_default_image().await;
+        if self.state.updates.set(manager.clone()).is_ok() {
+            tokio::spawn(async move { manager.recover().await });
+        }
+    }
+
     /// Stop the background tasks and close the runner connections.
     /// The runner containers keep running.
     pub async fn shutdown(self) {
@@ -185,6 +222,12 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
     // `None` means that the state of the runners is not known (for example Docker is not
     // reachable). The server still starts. Then it does not touch the `sessions` index,
     // because the runners can run. A runner request calls `ensure_running` again.
+    // The workspace image of the newest finished update is the instance default (WI-114).
+    match db.latest_done_update().await {
+        Ok(Some(update)) => deps.host.set_default_workspace_image(&update.to_workspace_image),
+        Ok(None) => {}
+        Err(err) => tracing::warn!(%err, "cannot read the updates at start"),
+    }
     let running = match deps.host.startup().await {
         Ok(running) => Some(running),
         Err(err) => {

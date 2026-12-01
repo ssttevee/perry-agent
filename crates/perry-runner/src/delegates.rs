@@ -702,6 +702,10 @@ impl Delegates {
             (Method::GET, ["threads", id, "entries"]) => {
                 self.thread_entries(caller, id, query.as_deref()).await
             }
+            (Method::POST, ["update"]) => {
+                let body: UpdateBody = read_body(req).await?;
+                self.start_update(caller, body).await
+            }
             (Method::GET, ["runners"]) => {
                 let answer = self.inner.execs.list_runners(caller.session_id).await;
                 exec_response(answer)
@@ -725,6 +729,51 @@ impl Delegates {
                 StatusCode::NOT_FOUND,
                 "not_found",
                 "no such path".into(),
+            )),
+        }
+    }
+
+    /// `POST /update`: start a self-update of the Perry stack (WI-114). The server checks that
+    /// the session belongs to an instance admin.
+    async fn start_update(&self, caller: TokenInfo, body: UpdateBody) -> HttpResult {
+        let answer = self
+            .inner
+            .requests
+            .request(RunnerRequest::StartUpdate {
+                session_id: caller.session_id,
+                tag: body.tag,
+            })
+            .await
+            .map_err(|e| {
+                HttpError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    match e {
+                        RequestError::Disconnected => "disconnected",
+                        RequestError::Timeout => "timeout",
+                    },
+                    format!("the server did not answer: {e}"),
+                )
+            })?;
+        match answer {
+            RunnerResponse::UpdateStarted { update_id } => Ok(json_response(
+                StatusCode::OK,
+                &json!({"update_id": update_id}),
+            )),
+            RunnerResponse::Error { code, message } => {
+                let status = match code.as_str() {
+                    "forbidden" => StatusCode::FORBIDDEN,
+                    "conflict" => StatusCode::CONFLICT,
+                    "invalid_request" => StatusCode::BAD_REQUEST,
+                    "not_found" => StatusCode::NOT_FOUND,
+                    "unavailable" => StatusCode::NOT_IMPLEMENTED,
+                    _ => StatusCode::BAD_GATEWAY,
+                };
+                Err(HttpError(status, "server_error", message))
+            }
+            _ => Err(HttpError(
+                StatusCode::BAD_GATEWAY,
+                "server_error",
+                "the server answered with the wrong response".into(),
             )),
         }
     }
@@ -846,7 +895,8 @@ impl Delegates {
                 RunnerResponse::ReadableThreads { .. }
                 | RunnerResponse::Executors { .. }
                 | RunnerResponse::Executor { .. }
-                | RunnerResponse::ExecAccepted { .. },
+                | RunnerResponse::ExecAccepted { .. }
+                | RunnerResponse::UpdateStarted { .. },
             ) => Err(HttpError(
                 StatusCode::BAD_GATEWAY,
                 "server_error",
@@ -1081,6 +1131,11 @@ async fn wait_final(rx: &mut watch::Receiver<Snapshot>, limit: Duration) -> Snap
         Ok(Err(_)) => Snapshot::failed("the delegate state is gone"),
         Err(_) => rx.borrow().clone(),
     }
+}
+
+#[derive(Deserialize)]
+struct UpdateBody {
+    tag: String,
 }
 
 #[derive(Deserialize)]
