@@ -2142,7 +2142,12 @@ async fn the_setting_off_keeps_the_session_stopped_until_the_button() {
     restart_runner(&s, &ws).await;
     let v = s.wait_status("alice", &sid, "stopped").await;
     assert_eq!(v["interruption"]["continue_state"], "manual", "{v}");
-    assert_eq!(v["interruption"]["reason"], "unknown_session");
+    // The old process can end before the new runner answers. Both are a loss.
+    let reason = v["interruption"]["reason"].as_str().unwrap().to_owned();
+    assert!(
+        reason == "unknown_session" || reason == "process_exit",
+        "{reason}"
+    );
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(continue_prompts(&s, &sid).await.is_empty());
     // The button continues the turn once. A second press finds nothing to continue.
