@@ -78,6 +78,8 @@ results=()
 times=()
 failed_tests=()
 failures=0
+current=""
+interrupted=0
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/perry-check.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
@@ -88,6 +90,9 @@ print_summary() {
   for i in "${!names[@]}"; do
     printf '  %-9s %-34s %s\n' "${results[$i]}" "${names[$i]}" "${times[$i]}"
   done
+  if [ "$interrupted" -eq 1 ]; then
+    printf '  %-9s %-34s %s\n' INTERRUPT "${current:-(no step)}" "(the script stopped before the end)"
+  fi
   if [ "${#failed_tests[@]}" -gt 0 ]; then
     printf 'Failed tests:\n'
     for i in "${!failed_tests[@]}"; do
@@ -98,7 +103,9 @@ print_summary() {
       printf '  %s\n' "${failed_tests[$i]}"
     done
   fi
-  if [ "$failures" -eq 0 ]; then
+  if [ "$interrupted" -eq 1 ]; then
+    printf 'Interrupted: the checks did not finish.\n'
+  elif [ "$failures" -eq 0 ]; then
     printf 'All checks passed.\n'
   else
     printf '%d step(s) failed.\n' "$failures"
@@ -111,11 +118,11 @@ finish() {
   trap - EXIT
   print_summary
   rm -rf "$tmp"
-  if [ "$failures" -ne 0 ] && [ "$code" -eq 0 ]; then code=1; fi
+  if { [ "$failures" -ne 0 ] || [ "$interrupted" -eq 1 ]; } && [ "$code" -eq 0 ]; then code=1; fi
   exit "$code"
 }
 trap finish EXIT
-trap 'exit 130' INT TERM
+trap 'interrupted=1; exit 130' INT TERM
 
 # run <name> <dir> <command...>: run one step in a directory, and record the result.
 run() {
@@ -123,6 +130,7 @@ run() {
   shift 2
   printf '\n==> %s\n' "$name"
   log="$tmp/step.log"
+  current=$name
   start=$SECONDS
   (cd "$dir" && "$@") 2>&1 | tee "$log"
   rc=${PIPESTATUS[0]}
