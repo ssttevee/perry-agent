@@ -1,10 +1,10 @@
 # WI-108: Release workflow, GitHub Pages and README
 
-- Status: todo
+- Status: in-progress
 - Wave: 32
 - Depends on: 102, 103, 104, 105, 106, 107
 - Path: `.github/workflows/release.yml`, `.github/workflows/pages.yml`, `.github/workflows/ci.yml`, `README.md`, `CHANGELOG.md`, `docs/release.md`
-- Branch:
+- Branch: ssttevee/release-workflow-pages-readme
 
 ## Goal
 
