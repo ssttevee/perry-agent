@@ -1,6 +1,6 @@
 # WI-122: Fixes for the rollout of a self-update to the workspaces
 
-- Status: in-progress
+- Status: done
 - Wave: 36
 - Depends on: 114
 - Path: `crates/perry-server/src/update/`, `crates/perry-server/src/app/pool.rs`, `crates/perry-server/src/docker/`, tests
@@ -68,6 +68,7 @@ What I did:
 - New `BusyReason::Restoring` and `RunnerPool::set_restoring`: the app sets it before the restore, and clears it after `restore` and `continue_all`. Before that the pending continues are not yet recorded. This also covers the update rollout, which calls `check_image_drift_outcome` directly.
 - `check_image_drift_all` visits the slots and the workspaces with a running container. New method `WorkspaceHost::running_workspaces` (default empty). `WorkspaceRuntime::running_workspaces` lists the managed containers that run. Under the lifecycle write lock, a workspace with no connection must be in this list, else the outcome is `Unknown`. So a stopped runner is never started by the check.
 - Tests: five unit tests in `app/pool.rs` (idle no-slot runner is recreated, stopped container is not started, working session keeps it, pending continue keeps it, restore keeps it), `running_workspaces_lists_only_running_containers` in `docker/tests.rs`, and `an_idle_runner_without_a_connection_is_created_again` in `tests/app.rs` (full app with the fake host). They fail with the old behaviour (checked with a temporary patch).
+- Code review (codex): a stopped workspace with no connection now gives `Unknown`, where it gave `Busy` before. The rollout does not retry for `Unknown`. I kept this. The old `Busy` for a stopped runner was by accident (a 30 times retry and a false "busy" note). The next start of a stopped container makes a new container from the current image (`ensure_running`). A failure of that start is then a normal start error, not a rollout fall-back of the override.
 - A design child (codex) reviewed the plan. I used its points: the restore gate, the running check under the lock, no slot made by the check (`peek_slot`), and a database error is busy.
 
 What I did not do:
