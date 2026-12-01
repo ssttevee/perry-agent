@@ -269,6 +269,8 @@ Recommendation: option B.
 
 ### 5.3 Proposed design
 
+Note: section 9 changes the location. The converter is not a Perry crate. It lives in a separate repository.
+
 Tool: a new crate `perry-t3` (library + binary `perry-t3`). Do not make it a subcommand of `perry-server`, because the server image does not hold T3 data. Guess: a subcommand of the `perry` CLI (if the desktop client has one) would be better for users. Check where the CLI lives (`crates/perry-client-core`, `ui/`) in the plan review.
 
 ```
@@ -348,7 +350,7 @@ Total for B: about four M and one S. B1 and B2 give a useful import (main thread
 3. Delegate depth: is it acceptable that Perry flattens deeper T3 trees to depth 1, with the T3 parent in the title?
 4. Tool names: map shell, read, edit and write to the pi names and keep the others as they are (recommended), or keep all T3 names?
 5. Long threads: write a mechanical pre-compaction at import (recommended), or leave the first `/compact` to the user?
-6. Where should the converter live: a separate `perry-t3` binary (recommended) or a subcommand of an existing Perry CLI?
+6. Where should the converter live: a separate `perry-t3` binary (recommended) or a subcommand of an existing Perry CLI? (Answered in section 9: a separate repository.)
 7. Secrets: is a warning before the upload enough, or does the user want a mask step for common token patterns?
 8. Attachments: is it fine to drop images over 5 MB and files that are missing on disk, with a text note?
 9. Do imported sessions keep the original times in the Perry sidebar, or get the time of the import?
@@ -377,3 +379,52 @@ T3 Code (`~/Downloads/t3code`):
 - `apps/server/src/orchestration-v2/ThreadForkService.ts:42-125`, `ProviderTurnStartService.ts:388-402, 1599-1640`, `ContextHandoffService.ts`.
 - `apps/server/src/attachmentStore.ts:150-163`, `packages/contracts/src/chatAttachment.ts:201`.
 - `apps/server/src/cli/thread.ts:714-766` (`thread show`).
+
+## 9. Decisions of the user (2026-12-01)
+
+The user accepted the proposed answers of section 7, with one change: question 6.
+
+1. Threads: a picker. Archived threads are hidden by default.
+2. Project: the tool matches the T3 project by its git remote. The worktree uses the T3 branch.
+3. Delegate depth: Perry flattens deeper trees to depth 1. The title holds the T3 parent.
+4. Tool names: map shell, read, edit and write to the pi names. Keep the other names.
+5. Long threads: the converter writes a mechanical pre-compaction.
+6. Converter: **not in the Perry repository.** Perry stays open source and generic. The T3 converter lives in a separate repository.
+7. Secrets: a warning before the upload, and an optional mask step.
+8. Attachments: drop images over 5 MB and missing files. Write a text note for each.
+9. Times: imported sessions keep the original times.
+
+### 9.1 Effect on the design
+
+The split follows option B of section 5.2. The bundle is the only contract between the two parts.
+
+- **Perry** (this repository) gets a generic session import. It does not know T3.
+  - A documented bundle format `perry-import-v1` (section 5.3), in `docs/import-format.md`. Any tool can write it.
+  - `manifest.json` gets a field `harness` (now always `"pi"`) and a field `session_format` (for example `"pi-session-v3"`). Perry refuses a harness that it does not support. This keeps non-pi harnesses possible.
+  - `source.app` is free text (for example `"t3code"`). Perry shows it, but does not use it.
+  - The server route, the runner request `import_session`, the rows, the idempotency column and the cleanup stay as in section 5.3.
+  - A fixture bundle in the Perry tests replaces the T3 fixtures.
+  - An "Import" action in the new session view uploads a bundle file. It comes with the new client (fabrum), not in the GPUI client.
+- **The converter** (separate repository) reads T3 and writes a bundle.
+  - It owns the T3 reader, the schema gate, the mapping of section 4, the pre-compaction, the mask step and the picker.
+  - It writes a bundle file. An optional `upload` command sends the bundle to the documented Perry route with a Perry token.
+  - Its tests use synthetic T3 fixtures and check the bundle against the schema of `docs/import-format.md`.
+
+### 9.2 Work items after the change
+
+| ID (proposed) | Repository | Title | Size | Depends on |
+|---|---|---|---|---|
+| I1 | Perry | Import format spec and JSON Schema, fixture bundles | S | none |
+| I2 | Perry | Import route, runner `import_session`, rows, idempotency, cleanup (main thread) | M | I1 |
+| I3 | Perry | Children in the import: delegates, side chats, forks | M | I2 |
+| I4 | converter | T3 reader and converter for the main thread, `list` and `bundle` | M | I1 |
+| I5 | converter | Children, picker, mask step, `upload` | M | I3, I4 |
+| I6 | both | Docs and a live check on the local stack | S | I3, I5 |
+
+I1 comes first, because both sides use it. After I1, I2 and I4 can run in parallel.
+
+### 9.3 Open points
+
+- The name of the converter repository. Proposal: `ssttevee/t3-to-perry`.
+- The language of the converter. Proposal: Zig, the language that the user prefers. SQLite is a C library, so Zig can use it directly. The converter does not share code with Perry, so the language is free.
+- The time to start: after WI-117, before the fabrum migration (unchanged).
