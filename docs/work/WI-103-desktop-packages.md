@@ -1,11 +1,10 @@
 # WI-103: Desktop packages for macOS, Windows and Linux
 
-- Status: todo
+- Status: in-progress
 - Wave: 30
 - Depends on: —
 - Path: `ui/desktop/` packaging files, `assets/icon/`, `scripts/release/desktop-*`, `.github/workflows/desktop.yml`
-- Branch:
-
+- Branch: ssttevee/desktop-packages
 ## Goal
 
 See `docs/design-v7.md` sections 2, 4 and 8. Make the desktop app into packages that a user can download and open, without code signing.
