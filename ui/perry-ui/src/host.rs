@@ -180,6 +180,12 @@ pub fn now_ms(cx: &App) -> f64 {
         .map_or_else(system_now_ms, |h| h.0.now_ms() as f64)
 }
 
+/// The connection help of the host (see `Host::connection_help`). Without a host it is `None`.
+pub fn connection_help(cx: &App) -> Option<&'static str> {
+    cx.try_global::<HostGlobal>()
+        .and_then(|h| h.0.connection_help())
+}
+
 /// Open a link with the host. Only web and mail links open (a link in a transcript is text
 /// from the agent, so it must not start another program). Returns `true` if it opened.
 pub fn open_url(cx: &App, url: &str) -> bool {

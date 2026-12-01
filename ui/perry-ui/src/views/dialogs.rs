@@ -1,6 +1,5 @@
 //! Dialogs: add a server, new workspace, rename and model.
 
-use crate::host::host;
 use crate::model::forms::{default_server_name, normalize_server_url};
 use crate::model::snapshot::session_title;
 use crate::theme::theme;
@@ -132,7 +131,7 @@ impl AddServerDialog {
             url,
             error: None,
             busy: false,
-            help: host(cx).connection_help(),
+            help: crate::host::connection_help(cx),
             _subs: subs,
         }
     }
@@ -180,7 +179,7 @@ impl AddServerDialog {
         self.busy = true;
         self.error = None;
         let store = self.store.clone();
-        let help = host(cx).connection_help();
+        let help = crate::host::connection_help(cx);
         cx.spawn(async move |this, cx| {
             // On a host with a connection help (the web), check the server first. Then a
             // failure shows the reason at once, with the help.
