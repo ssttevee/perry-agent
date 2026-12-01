@@ -107,6 +107,18 @@ Not fixed:
 - A stop (abort) and a loss that overlap: the abort cancels the record, the lock is free, and a restart before the abort takes effect records a new loss and continues the turn. The window is very small, and the turn was stopped by a restart too. Add to follow-ups if it shows in use.
 
 
+### Orchestrator live check (2026-12-01)
+
+Live stack redeployed from `main` (WI-111, WI-112, WI-115, WI-116). Session in the Demo workspace (local mode, model Qwen3.8-Flash-Next), prompt: one bash call `sleep 600 && echo SLEPT`, then reply DONE.
+
+1. **Recreate from Settings** (the container still had the old runner image, so no queue file): the continue prompt came at once, and the agent started the `sleep` again. The reason text said "the agent process exited (the process stopped while it worked)", because the recreate stopped pi before the runner. Expected: "the workspace container restarted".
+2. **Queue file** (new runner image): a queued follow-up gave `<session>.jsonl.queue.json` with the prompt.
+3. **`docker kill` of the workspace container**: Docker did not start it again. Docker treats `kill` as a manual stop, and `unless-stopped` does not restart it. The server only tried to connect again every few seconds. It did not start the container.
+4. **`docker start`** (as a Docker restart): one continue prompt with the reason "the workspace container restarted (the runner lost the session)", the queued follow-up was back in the queue, and the agent ran the `sleep` again.
+5. **UI**: after the restart the open session page did not show the new turn (the tool call and "Working") until a reload of the page.
+
+Findings (follow-ups below): the reason text for a recreate, no restart of a dead workspace container while the server runs, and the stale live view after a new runner epoch.
+
 ## Follow-ups
 
 - A user stop that overlaps a runner loss can still start a continue (see the review notes). Record the stop intent under the session lock if this shows in use.
@@ -116,3 +128,6 @@ Not fixed:
 - Run the live pi test with a key and record the result here. If the model API refuses the history, add the tool-result repair of design v8 section 4.
 - The `Session` view could show the reason `process_exit` with the last exit code. The runner does not report the code now.
 - A durable terminal (design v8 section 4, "What else must stay").
+- Recreate reason: when the server stops or recreates the workspace container itself, record the reason "the workspace container restarted (recreate)", not `process_exit`. (Live check, 2026-12-01.)
+- Dead workspace container while the server runs: when the runner connection fails and Docker reports the container as exited, and the database says `running`, start the container (the same rule as the reconcile at server start), with a back-off. This matters for an out-of-memory kill under the new memory limit when Docker does not restart it, and for a manual `docker kill`. (Live check, 2026-12-01.)
+- Stale live view: after a new runner epoch, an open session page does not show the new turn until a reload. The client must handle the new epoch (gap and reload of the entries). (Live check, 2026-12-01.)
