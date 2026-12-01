@@ -1,10 +1,10 @@
 # WI-122: Fixes for the rollout of a self-update to the workspaces
 
-- Status: todo
+- Status: in-progress
 - Wave: 36
 - Depends on: 114
 - Path: `crates/perry-server/src/update/`, `crates/perry-server/src/app/pool.rs`, `crates/perry-server/src/docker/`, tests
-- Branch:
+- Branch: ssttevee/fix-update-rollout
 
 ## Goal
 
