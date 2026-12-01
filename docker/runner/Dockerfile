@@ -32,6 +32,10 @@ RUN --mount=type=cache,id=perry-cargo-registry,target=/usr/local/cargo/registry 
 # ---- Runtime stage ----
 FROM node:${NODE_VERSION}-bookworm AS runtime
 ARG PI_VERSION=1.7.0
+# The GitHub CLI, from the official apt repository. The version is pinned. The SHA-256 is the
+# checksum of the signing key (githubcli-archive-keyring.gpg). Update it when GitHub rotates the key.
+ARG GH_VERSION=2.106.0
+ARG GH_KEYRING_SHA256=6084d5d7bd8e288441e0e94fc6275570895da18e6751f70f057485dc2d1a811b
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8
 
@@ -50,6 +54,22 @@ RUN install -m 0755 -d /etc/apt/keyrings \
         containerd.io docker-buildx-plugin docker-ce docker-ce-cli docker-compose-plugin \
     && rm -rf /var/lib/apt/lists/*
 
+# The GitHub CLI (gh), from the signed GitHub apt repository, with a pinned version.
+# The system git config makes git use `gh` for https://github.com. The `gh` helper stays silent
+# when the user is not signed in, so the `git.github.com` secret of Perry (a `credential.helper`
+# of the command scope, set through GIT_CONFIG_* variables) still works. Do not add an empty
+# `helper =` line: it would remove the Perry helper.
+RUN install -m 0755 -d /etc/apt/keyrings \
+    && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli.gpg \
+    && echo "${GH_KEYRING_SHA256}  /etc/apt/keyrings/githubcli.gpg" | sha256sum -c - \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" \
+        > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update && apt-get install -y --no-install-recommends "gh=${GH_VERSION}" \
+    && rm -rf /var/lib/apt/lists/* \
+    && git config --system credential.https://github.com.helper '!/usr/bin/gh auth git-credential' \
+    && git config --system credential.https://gist.github.com.helper '!/usr/bin/gh auth git-credential' \
+    && gh --version
+
 # Pi coding agent. The version is a build arg.
 RUN npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${PI_VERSION}" \
     && npm cache clean --force \
@@ -67,7 +87,9 @@ RUN chmod 0755 /usr/local/bin/perry-entrypoint
 # The runner daemon needs PERRY_RUNNER_TOKEN at run time. The server sets it
 # when it creates the container (WI-013). PERRY_RUNNER_STUB=1 runs
 # `sleep infinity` in place of the daemon. Use it only to debug the image.
+# GH_CONFIG_DIR keeps the `gh auth login` sign-in on the volume, so that a recreate keeps it.
 ENV PI_CODING_AGENT_DIR=/ws/.agent \
+    GH_CONFIG_DIR=/ws/.config/gh \
     PERRY_WS_ROOT=/ws \
     PERRY_RUNNER_LISTEN=0.0.0.0:7070
 
