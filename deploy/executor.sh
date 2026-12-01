@@ -33,7 +33,7 @@ CA="$GEN/tls/ca.crt"
 compose() { docker compose -f "$HERE/compose.yaml" --env-file "$ENVF" "$@"; }
 # Start the Linux executor. `build` is set by the `linux` command.
 compose_up() {
-    if [ "${#build[@]}" -gt 0 ]; then
+    if [ "${build:-}" = yes ]; then
         docker compose -f "$HERE/compose.yaml" -f "$HERE/compose.build.yaml" --env-file "$ENVF" \
             --profile executors up -d --build executor-linux
     else
@@ -80,8 +80,8 @@ linux)
     image="${PERRY_EXECUTOR_IMAGE:-$(env_value PERRY_EXECUTOR_IMAGE)}"
     image="${image:-ghcr.io/ssttevee/perry-executor:$(env_value PERRY_VERSION | grep . || echo latest)}"
     # A dev image is built from the checkout. A release image is pulled.
-    build=()
-    case "$image" in *:dev) build=(yes);; esac
+    build=no
+    case "$image" in *:dev) build=yes;; esac
     if docker run --rm --entrypoint test -v "$vol:/data:ro" "$image" -f /data/key >/dev/null 2>&1 \
         && [ -z "${PERRY_EXECUTOR_TOKEN:-}" ] && [ -z "${PERRY_SESSION:-}" ]; then
         echo "The volume has a key. Start without a token."

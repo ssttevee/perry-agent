@@ -172,6 +172,11 @@ host_checks
 pull_images() {
     local img
     for img in "$SERVER_IMAGE" "$RUNNER_IMAGE" "$AUTHELIA_IMAGE" "$CADDY_IMAGE"; do
+        # A dev image has no registry. The developer builds it (README, section 1a).
+        if [ "$dev_build" -eq 1 ] && [ "$img" = "$DEF_SERVER" -o "$img" = "$DEF_RUNNER" ]; then
+            log "dev image $img: build it yourself, no pull"
+            continue
+        fi
         if docker image inspect "$img" >/dev/null 2>&1; then
             log "image $img is local"
             continue

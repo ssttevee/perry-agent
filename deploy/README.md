@@ -83,7 +83,7 @@ Set the variables when you run `./setup.sh`. The script writes them to `.generat
 
 ### Upgrade to a new release
 
-Unpack the new archive in a new directory. Copy `.generated` from the old directory (it holds the keys, the CA and the users). Run `docker compose --env-file .generated/compose.env up -d` there. Edit `PERRY_VERSION`, `PERRY_SERVER_IMAGE` and `PERRY_EXECUTOR_IMAGE` in `.generated/compose.env` to the new version first, and the line `runner_image` in `.generated/perry-server.toml`. Section 4 ("Upgrade") explains how the home runners change to the new image.
+Unpack the new archive in a new directory. Keep using the old `.generated` directory: `PERRY_GEN_DIR` in its `compose.env` is an absolute path to it. In `.generated/compose.env`, set `PERRY_VERSION`, `PERRY_SERVER_IMAGE` and `PERRY_EXECUTOR_IMAGE` to the new version. In `.generated/perry-server.toml`, set `runner_image` to the new version. Then run `docker compose --env-file <old directory>/.generated/compose.env up -d` in the new directory. Section 4 ("Upgrade") explains how the home runners change to the new image.
 
 ### If the home runner image is missing
 
