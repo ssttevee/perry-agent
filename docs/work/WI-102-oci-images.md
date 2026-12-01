@@ -1,10 +1,10 @@
 # WI-102: Multi-arch OCI images on ghcr.io
 
-- Status: todo
+- Status: in-progress
 - Wave: 30
 - Depends on: —
 - Path: `docker/`, `scripts/release/images.sh`, `.github/workflows/images.yml`
-- Branch:
+- Branch: ssttevee/multi-arch-oci-images
 
 ## Goal
 
