@@ -1047,6 +1047,7 @@ pub fn fast_options() -> Options {
         },
         ping_interval: Duration::from_secs(5),
         http: None,
+        cookie_origin: None,
     }
 }
 

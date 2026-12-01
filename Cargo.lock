@@ -2222,6 +2222,7 @@ name = "perry-client-core"
 version = "0.0.1"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "futures",
  "getrandom 0.3.4",
  "gloo-net",
@@ -2233,6 +2234,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite 0.28.0",

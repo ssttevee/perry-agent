@@ -13,9 +13,10 @@
 //!
 //! - Feature `native` (default): tokio, `tokio-tungstenite`, a SQLite cache, the OS keychain and
 //!   the sign-in helper. Many servers.
-//! - Without `native`, for `wasm32-unknown-unknown`: browser `fetch` (through `reqwest`), the
-//!   browser WebSocket, an in-memory cache and no sign-in helper. The browser sends the session
-//!   cookie. The web build connects to one server, the origin.
+//! - Without `native`, for `wasm32-unknown-unknown`: browser `fetch` (through `reqwest`) and the
+//!   browser WebSocket. The web client keeps the server list and the tokens in `localStorage`
+//!   ([`kv`]). A served web client uses the session cookie for its own server; all other
+//!   servers use a bearer token ([`pkce`], [`mode`]).
 
 #[cfg(all(feature = "native", target_arch = "wasm32"))]
 compile_error!("Turn off the `native` feature for wasm32 builds.");
@@ -30,10 +31,13 @@ pub mod credentials;
 pub mod error;
 pub mod http;
 pub mod ids;
+pub mod kv;
 mod links;
 pub mod mailbox;
+pub mod mode;
 pub mod pi_parity;
 mod pi_settings;
+pub mod pkce;
 pub mod session;
 pub mod settings;
 pub mod store;
@@ -52,7 +56,12 @@ pub use credentials::KeyringCredentials;
 pub use credentials::{CredentialStore, MemoryCredentials};
 pub use error::{Error, Result};
 pub use ids::{Scoped, ServerId, SessionKey, TerminalKey};
+pub use kv::{KeyValue, KeyValueCredentials, MemoryKeyValue, PersistentCache};
 pub use mailbox::{MailboxGroup, MailboxState, mailbox_state};
+pub use mode::{
+    ClientMode, can_remove_server, detect_mode, probe_version, reconcile_own_server,
+    same_server_url,
+};
 pub use session::{QueuedPrompts, SessionView};
 pub use settings::{ConfigTarget, ConfigWrite, SyncState, Synced};
 pub use store::{

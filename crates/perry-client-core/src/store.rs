@@ -68,6 +68,10 @@ pub struct Options {
     pub ping_interval: Duration,
     /// The HTTP client to use. The default is `reqwest::Client::new()`.
     pub http: Option<reqwest::Client>,
+    /// The web client that a server serves sets this to the base URL of that server. The
+    /// browser sends its session cookie, so the server needs no token. Every other server needs
+    /// a token.
+    pub cookie_origin: Option<String>,
 }
 
 impl Default for Options {
@@ -76,6 +80,7 @@ impl Default for Options {
             backoff: Backoff::default(),
             ping_interval: Duration::from_secs(20),
             http: None,
+            cookie_origin: None,
         }
     }
 }
@@ -809,6 +814,17 @@ impl ClientStore {
     /// Forget the token of a server and drop the connection. The status becomes
     /// [`ConnectionStatus::AuthRequired`] on native builds.
     pub fn sign_out(&self, server: ServerId) -> Result<()> {
+        // Delete the token on the server too. A failure does not matter: the token ends at its
+        // expiry.
+        if let Some(api) = self.inner.api(server)
+            && api.token().is_some()
+        {
+            crate::rt::spawn(async move {
+                if let Err(e) = api.logout().await {
+                    tracing::debug!("cannot delete the token on the server: {e}");
+                }
+            });
+        }
         self.inner.creds.delete(server)?;
         let http = self.inner.http.clone();
         self.inner
@@ -1910,6 +1926,25 @@ impl ClientStore {
         let result = api.delete_secret(workspace, name).await;
         self.invalidate_models(server);
         result
+    }
+
+    /// Finish the sign-in of a hosted web client: exchange the one-time code with the PKCE
+    /// verifier (design-v7 section 7), store the token and connect.
+    pub async fn finish_hosted_sign_in(
+        &self,
+        server: ServerId,
+        code: &str,
+        code_verifier: &str,
+    ) -> Result<()> {
+        let api = self.inner.require_api(server)?;
+        let token = api
+            .exchange_code(&perry_protocol::rest::TokenRequest {
+                code: code.to_owned(),
+                name: Some("web".to_owned()),
+                code_verifier: Some(code_verifier.to_owned()),
+            })
+            .await?;
+        self.set_token(server, &token.token)
     }
 
     /// Sign in to a server with the desktop flow and store the token (design section 6.2).

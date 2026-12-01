@@ -75,9 +75,17 @@ mod imp {
     pub struct WsTx(futures::stream::SplitSink<WebSocket, Message>);
     pub struct WsRx(futures::stream::SplitStream<WebSocket>);
 
-    /// The browser sends the cookie. It cannot set headers, so `token` is not used.
-    pub async fn connect(url: &str, _token: Option<&str>) -> Result<(WsTx, WsRx)> {
-        let socket = WebSocket::open(url).map_err(|e| Error::WebSocket(e.to_string()))?;
+    /// The browser cannot set headers. With a token, it sends the bearer subprotocol (design-v7
+    /// section 7). Without a token, it sends the cookie of the own origin.
+    pub async fn connect(url: &str, token: Option<&str>) -> Result<(WsTx, WsRx)> {
+        let socket = match token {
+            Some(token) => {
+                let bearer = format!("perry.bearer.{token}");
+                WebSocket::open_with_protocols(url, &["perry.v1", bearer.as_str()])
+            }
+            None => WebSocket::open(url),
+        }
+        .map_err(|e| Error::WebSocket(e.to_string()))?;
         let (tx, rx) = socket.split();
         Ok((WsTx(tx), WsRx(rx)))
     }

@@ -111,6 +111,16 @@ impl MemoryCache {
         Self::default()
     }
 
+    /// Put a known server back with its old ID (a persistent cache does this at start). The
+    /// next new ID is higher than all restored IDs.
+    pub(crate) fn restore_server(&self, config: ServerConfig) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.last_id = inner.last_id.max(config.id.0);
+        inner
+            .servers
+            .insert(config.id, (config, MemoryServer::default()));
+    }
+
     fn with<R>(&self, server: ServerId, f: impl FnOnce(&mut MemoryServer) -> R) -> Result<R> {
         let mut inner = self.inner.lock().unwrap();
         let (_, data) = inner
