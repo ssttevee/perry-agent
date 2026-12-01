@@ -641,6 +641,14 @@ impl AppState {
         let update = UpdateSession {
             status: Some(status),
             last_activity_at: Some(db::now()),
+            // A continue is on its way: the record stays until pi accepts the prompt. After a
+            // continue that failed, the record stays while the new process is idle, so the
+            // user can press "Continue". Work (`running`) ends it.
+            keep_interruption: match session.continue_state.as_deref() {
+                Some("sent") => true,
+                Some("manual") => status == SessionStatus::Idle,
+                _ => false,
+            },
             ..Default::default()
         };
         match self.db.update_session(&session.id, update).await {

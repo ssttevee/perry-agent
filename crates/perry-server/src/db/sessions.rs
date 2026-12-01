@@ -325,15 +325,15 @@ impl Db {
                     + CASE WHEN ?9 = 'error' AND status <> 'error' THEN 1 ELSE 0 END,
                 last_run_ended_at = CASE WHEN ?9 = 'error' AND status <> 'error'
                     THEN ?11 ELSE last_run_ended_at END,
-                interrupted_at = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui')
+                interrupted_at = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui') AND NOT ?17
                     THEN NULL ELSE interrupted_at END,
-                interrupt_reason = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui')
+                interrupt_reason = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui') AND NOT ?17
                     THEN NULL ELSE interrupt_reason END,
-                interrupted_turn_id = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui')
+                interrupted_turn_id = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui') AND NOT ?17
                     THEN NULL ELSE interrupted_turn_id END,
-                interrupted_waiting_ui = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui')
+                interrupted_waiting_ui = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui') AND NOT ?17
                     THEN 0 ELSE interrupted_waiting_ui END,
-                continue_state = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui')
+                continue_state = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui') AND NOT ?17
                     THEN NULL ELSE continue_state END,
                 status = COALESCE(?9, status),
                 last_activity_at = COALESCE(?10, last_activity_at),
@@ -357,6 +357,7 @@ impl Db {
         .bind(u.fork_entry_id.flatten())
         .bind(u.forked_from.is_some())
         .bind(u.forked_from.flatten())
+        .bind(u.keep_interruption)
         .fetch_optional(&self.pool)
         .await?
         .ok_or(DbError::NotFound)
@@ -425,7 +426,7 @@ impl Db {
     pub async fn claim_continue(&self, id: &str, manual: bool) -> Result<Option<Session>> {
         Ok(sqlx::query_as(
             "UPDATE sessions SET rev = rev + 1, continue_state = 'sent', continued_at = ?
-             WHERE id = ? AND archived_at IS NULL AND status = 'stopped'
+             WHERE id = ? AND archived_at IS NULL AND status IN ('stopped', 'idle')
                AND interrupted_at IS NOT NULL
                AND (continue_state = 'pending'
                     OR (? AND continue_state IN ('manual', 'sent')))
@@ -443,11 +444,24 @@ impl Db {
     pub async fn release_continue(&self, id: &str) -> Result<Option<Session>> {
         Ok(sqlx::query_as(
             "UPDATE sessions SET rev = rev + 1, continue_state = 'manual'
-             WHERE id = ? AND status = 'stopped' AND continue_state = 'sent' RETURNING *",
+             WHERE id = ? AND status IN ('stopped', 'idle') AND continue_state = 'sent' RETURNING *",
         )
         .bind(id)
         .fetch_optional(&self.pool)
         .await?)
+    }
+
+    /// Pi accepted the continue prompt: the record of the loss is not needed any more.
+    pub async fn clear_interruption(&self, id: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE sessions SET rev = rev + 1, interrupted_at = NULL, interrupt_reason = NULL,
+                interrupted_turn_id = NULL, interrupted_waiting_ui = 0, continue_state = NULL
+             WHERE id = ? AND interrupted_at IS NOT NULL",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// A user stopped or archived the session: there is nothing to continue. Returns the row

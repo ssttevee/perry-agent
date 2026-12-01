@@ -301,6 +301,9 @@ pub struct UpdateSession {
     pub last_activity_at: Option<String>,
     pub fork_entry_id: Option<Option<String>>,
     pub forked_from: Option<Option<String>>,
+    /// Keep the record of an interrupted turn when the status becomes `idle`, `running` or
+    /// `waiting_ui`. Only the continue sets it: the record stays until pi accepts the prompt.
+    pub keep_interruption: bool,
 }
 
 /// Filter for session lists. Order: `last_activity_at` descending, then `id` descending.

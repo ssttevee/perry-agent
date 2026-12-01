@@ -366,6 +366,7 @@ async fn first_steps(
             PromptExtras {
                 links: links.as_ref(),
                 files,
+                ..Default::default()
             },
         )
         .await?;
@@ -687,6 +688,16 @@ pub(super) async fn undo_worktree(
 
 /// Make sure that the pi process runs. It stops after an idle timeout (design section 9.1).
 pub(super) async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
+    ensure_started_with(st, row, false).await
+}
+
+/// [`ensure_started`]. `keep_interruption` is for the continue: the record of the loss stays
+/// until pi accepts the continue prompt.
+async fn ensure_started_with(
+    st: &AppState,
+    row: &db::Session,
+    keep_interruption: bool,
+) -> ApiResult<db::Session> {
     if !matches!(row.status, SessionStatus::Stopped | SessionStatus::Error) {
         return Ok(row.clone());
     }
@@ -721,6 +732,7 @@ pub(super) async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResul
                 pi_session_file: Some(started.pi_session_file),
                 status: Some(SessionStatus::Idle),
                 fork_entry_id,
+                keep_interruption,
                 ..Default::default()
             },
         )
@@ -775,6 +787,8 @@ pub(crate) struct PromptExtras<'a> {
     pub links: Option<&'a super::links::LinkDelivery>,
     /// The uploaded files (WI-071).
     pub files: &'a [db::Attachment],
+    /// The prompt is a continue: keep the record of the loss until pi accepts it.
+    pub keep_interruption: bool,
 }
 
 /// [`send_prompt`] with the links of the prompt (WI-072). The runner takes the context out of
@@ -789,13 +803,17 @@ pub(crate) async fn send_prompt_with(
     images: &[ImageInput],
     extras: PromptExtras<'_>,
 ) -> ApiResult<()> {
-    let PromptExtras { links, files } = extras;
+    let PromptExtras {
+        links,
+        files,
+        keep_interruption,
+    } = extras;
     // Pi gets the text with the list of the files. The prompt record keeps the same text,
     // so that the UI can match it to the user message of the transcript.
     let typed = text;
     let text = &super::attachments::text_with_files(text, files);
     // A start that fails means that the prompt never reached pi: the links go away.
-    let row = match ensure_started(st, row).await {
+    let row = match ensure_started_with(st, row, keep_interruption).await {
         Ok(row) => row,
         Err(err) => {
             if let Some(links) = links {
@@ -918,6 +936,7 @@ pub async fn prompt(
         PromptExtras {
             links: links.as_ref(),
             files: &files,
+            ..Default::default()
         },
     )
     .await?;
@@ -958,10 +977,22 @@ pub(crate) async fn continue_session(
     session_id: &str,
     manual: bool,
 ) -> ApiResult<bool> {
-    // The lock of the session is the same lock that the user prompt, the stop and the
-    // archive take. So a stop or an archive that comes first wins.
-    let lock = st.parent_lock(session_id);
-    let _guard = lock.lock().await;
+    let Some(first) = st.db.get_session(session_id).await? else {
+        return Ok(false);
+    };
+    // The same locks as a user prompt: a side chat takes the lock of its parent first. The
+    // stop and the archive take them too, so a stop or an archive that comes first wins.
+    let (_side_chat_locks, first) = match super::side_chats::lock_side_chat(st, &first).await {
+        Ok(locked) => locked,
+        // An archived side chat has nothing to continue.
+        Err(_) => return Ok(false),
+    };
+    let lock = st.parent_lock(&first.id);
+    let _own_lock = if first.is_child() {
+        None
+    } else {
+        Some(lock.lock_owned().await)
+    };
     let Some(row) = st.db.claim_continue(session_id, manual).await? else {
         return Ok(false);
     };
@@ -976,23 +1007,29 @@ pub(crate) async fn continue_session(
         return Ok(false);
     }
     let text = continue_prompt(&row);
-    let sent = send_prompt(
+    let sent = send_prompt_with(
         st,
         db::SYSTEM_USER_ID,
         &row,
         &text,
         p::PromptBehavior::Prompt,
         &[],
+        PromptExtras {
+            keep_interruption: true,
+            ..Default::default()
+        },
     )
     .await;
     if let Err(err) = sent {
         tracing::warn!(session = %row.id, %err.message, "cannot send the continue prompt");
-        // The user can press "Continue".
+        // The record stays. The user can press "Continue".
         if let Some(changed) = st.db.release_continue(&row.id).await? {
             st.publish_session_updated(&changed).await;
         }
         return Err(err);
     }
+    // Pi has the prompt: the record of the loss is not needed any more.
+    st.db.clear_interruption(&row.id).await?;
     if let Some(current) = st.db.get_session(&row.id).await? {
         st.publish_session_updated(&current).await;
     }

@@ -160,6 +160,16 @@ pub fn queue_file_path(session_file: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The queue of pi and the saved prompts that pi does not have yet.
+fn with_unsent(queue: &QueuedPrompts, unsent: Option<&QueuedPrompts>) -> QueuedPrompts {
+    let mut all = queue.clone();
+    if let Some(unsent) = unsent {
+        all.steering.extend(unsent.steering.iter().cloned());
+        all.follow_up.extend(unsent.follow_up.iter().cloned());
+    }
+    all
+}
+
 /// Write the queue of a session to its queue file. An empty queue removes the file. The write
 /// goes to a temporary file first, so a crash never leaves a partial file.
 fn write_queue_file(session_file: &Path, queue: &QueuedPrompts) {
@@ -214,9 +224,11 @@ impl Shared {
             Some("agent_settled") => self.busy = false,
             Some("queue_update") => {
                 let queue = QueuedPrompts::from_event(&event);
-                // Keep the queue in a file, so that a restart does not lose it.
+                // Keep the queue in a file, so that a restart does not lose it. Saved prompts that
+                // pi does not have yet stay in the file too: a crash in the middle of the
+                // replay must not lose them.
                 if let Some(file) = &self.session_file {
-                    write_queue_file(file, &queue);
+                    write_queue_file(file, &with_unsent(&queue, self.restored.as_ref()));
                 }
                 self.queue = (!queue.is_empty()).then_some(queue);
             }
@@ -871,40 +883,54 @@ async fn idle_monitor<B: AgentBackend>(inner: Weak<Inner<B>>, interval: Duration
 }
 
 /// Send the prompts that an earlier process had in its queue. They go to pi after the prompt
-/// that pi just accepted. A prompt that pi refuses stays in the list for the next try.
+/// that pi just accepted, one at a time. A prompt that has not gone out stays in
+/// `Shared::restored` (and so in the queue file). A prompt that pi refuses stays there for the
+/// next try.
 async fn replay_restored_queue<B: AgentBackend>(entry: &Entry<B>, session: &B::Session) {
-    let Some(queue) = entry.shared.lock().expect("shared lock").restored.take() else {
-        return;
-    };
-    let mut steering = queue.steering.into_iter();
-    let mut follow_up = queue.follow_up.into_iter();
-    let mut rest = QueuedPrompts::default();
-    let mut failed = false;
-    for (items, behavior, kept) in [
-        (&mut steering, crate::commands::Behavior::Steer, true),
-        (&mut follow_up, crate::commands::Behavior::FollowUp, false),
-    ] {
-        for text in items {
-            let ok = !failed
-                && matches!(
-                    session
-                        .send(crate::commands::prompt(text.clone(), Some(behavior)))
-                        .await,
-                    Ok(r) if r.get("success").and_then(Value::as_bool) == Some(true)
-                );
-            if !ok {
-                failed = true;
-                if kept {
-                    rest.steering.push(text);
-                } else {
-                    rest.follow_up.push(text);
+    loop {
+        // Take the next prompt. Steering prompts go first, as in the saved queue.
+        let (text, behavior) = {
+            let mut shared = entry.shared.lock().expect("shared lock");
+            let Some(restored) = shared.restored.as_mut() else {
+                return;
+            };
+            let next = if restored.steering.is_empty() {
+                (!restored.follow_up.is_empty()).then(|| {
+                    (
+                        restored.follow_up.remove(0),
+                        crate::commands::Behavior::FollowUp,
+                    )
+                })
+            } else {
+                Some((
+                    restored.steering.remove(0),
+                    crate::commands::Behavior::Steer,
+                ))
+            };
+            match next {
+                Some(next) => next,
+                None => {
+                    shared.restored = None;
+                    return;
                 }
             }
+        };
+        let accepted = matches!(
+            session
+                .send(crate::commands::prompt(text.clone(), Some(behavior)))
+                .await,
+            Ok(r) if r.get("success").and_then(Value::as_bool) == Some(true)
+        );
+        if !accepted {
+            tracing::warn!(session = %entry.id, "pi refused a saved queue prompt; it stays for the next prompt");
+            let mut shared = entry.shared.lock().expect("shared lock");
+            let restored = shared.restored.get_or_insert_with(QueuedPrompts::default);
+            match behavior {
+                crate::commands::Behavior::Steer => restored.steering.insert(0, text),
+                crate::commands::Behavior::FollowUp => restored.follow_up.insert(0, text),
+            }
+            return;
         }
-    }
-    if !rest.is_empty() {
-        tracing::warn!(session = %entry.id, "pi refused a saved queue prompt; it stays for the next prompt");
-        entry.shared.lock().expect("shared lock").restored = Some(rest);
     }
 }
 
@@ -963,4 +989,24 @@ fn new_epoch() -> String {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = u128::from(std::process::id());
     format!("{:x}-{:x}-{:x}", nanos, pid, n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(steering: &[&str], follow_up: &[&str]) -> QueuedPrompts {
+        QueuedPrompts {
+            steering: steering.iter().map(|s| (*s).to_owned()).collect(),
+            follow_up: follow_up.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn the_file_keeps_the_prompts_that_pi_does_not_have_yet() {
+        let pi = queue(&["a"], &[]);
+        let unsent = queue(&["b"], &["c"]);
+        assert_eq!(with_unsent(&pi, Some(&unsent)), queue(&["a", "b"], &["c"]));
+        assert_eq!(with_unsent(&pi, None), pi);
+    }
 }

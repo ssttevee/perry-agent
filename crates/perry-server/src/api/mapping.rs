@@ -152,9 +152,13 @@ pub fn session(row: &d::Session, worktree_row: Option<&d::Worktree>) -> ApiResul
     })
 }
 
-/// The interruption of a stopped session for the clients. `None` when the row has none.
+/// The interruption of a stopped session for the clients (`idle` too: a continue that failed
+/// after the process started). `None` when the row has none.
 fn interruption(row: &d::Session) -> Option<p::SessionInterruption> {
-    if row.status != d::SessionStatus::Stopped {
+    if !matches!(
+        row.status,
+        d::SessionStatus::Stopped | d::SessionStatus::Idle
+    ) {
         return None;
     }
     Some(p::SessionInterruption {

@@ -223,7 +223,7 @@ impl DockerApi for BollardDocker {
             privileged: Some(spec.privileged),
             binds: Some(spec.binds.clone()),
             network_mode: Some(spec.network.clone()),
-            restart_policy: spec.restart_unless_stopped.then(|| RestartPolicy {
+            restart_policy: spec.restart_unless_stopped.then_some(RestartPolicy {
                 name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
                 maximum_retry_count: None,
             }),
