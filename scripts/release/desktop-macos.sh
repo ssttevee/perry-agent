@@ -9,7 +9,7 @@
 #
 # The release app has no wrapper script, no extra CA file and no environment settings.
 # It keeps its tokens in the login keychain and writes its log to
-# ~/Library/Application Support/Perry/desktop.log.
+# ~/Library/Application Support/dev.perry.Perry/desktop.log.
 #
 # --skip-build uses a release binary that exists already (for a repeat of the packaging).
 set -euo pipefail
