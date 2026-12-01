@@ -88,6 +88,11 @@ impl ServiceRecord {
 pub trait System {
     /// Run a program. `Ok(true)` means it exited with code 0.
     fn run(&self, program: &str, args: &[String]) -> std::io::Result<bool>;
+    /// Run a program and ignore a failure and its messages (for example removing a service
+    /// that is not there).
+    fn run_ignore(&self, program: &str, args: &[String]) {
+        let _ = self.run(program, args);
+    }
     /// Run a program and return its trimmed standard output when it succeeds.
     fn output(&self, program: &str, args: &[String]) -> Option<String>;
     fn write_file(&self, path: &Path, contents: &[u8]) -> std::io::Result<()>;
@@ -104,6 +109,15 @@ impl System for RealSystem {
             .stdin(std::process::Stdio::null())
             .status()
             .map(|s| s.success())
+    }
+
+    fn run_ignore(&self, program: &str, args: &[String]) {
+        let _ = std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
     }
 
     fn output(&self, program: &str, args: &[String]) -> Option<String> {
@@ -362,7 +376,7 @@ pub fn install_service(
                 .ok_or_else(|| Error::Config("cannot find the user id (id -u)".into()))?;
             let domain = format!("gui/{uid}");
             // Remove an old copy first. A failure here is fine: it was not loaded.
-            let _ = sys.run(
+            sys.run_ignore(
                 "launchctl",
                 &args(&["bootout", &format!("{domain}/{name}")]),
             );
@@ -465,7 +479,7 @@ pub fn uninstall_service(sys: &dyn System, record: &ServiceRecord, home: &Path) 
     match record.kind {
         ServiceKind::Launchd => {
             if let Some(uid) = sys.output("id", &args(&["-u"])) {
-                let _ = sys.run(
+                sys.run_ignore(
                     "launchctl",
                     &args(&["bootout", &format!("gui/{uid}/{name}")]),
                 );
@@ -477,11 +491,11 @@ pub fn uninstall_service(sys: &dyn System, record: &ServiceRecord, home: &Path) 
                 a.push("--user".to_owned());
             }
             a.extend(["disable", "--now", name].map(str::to_owned));
-            let _ = sys.run("systemctl", &a);
+            sys.run_ignore("systemctl", &a);
         }
         ServiceKind::Task => {
-            let _ = sys.run("schtasks", &args(&["/End", "/TN", name]));
-            let _ = sys.run("schtasks", &args(&["/Delete", "/TN", name, "/F"]));
+            sys.run_ignore("schtasks", &args(&["/End", "/TN", name]));
+            sys.run_ignore("schtasks", &args(&["/Delete", "/TN", name, "/F"]));
         }
     }
     if let Some(path) = path {
@@ -496,7 +510,7 @@ pub fn uninstall_service(sys: &dyn System, record: &ServiceRecord, home: &Path) 
                 a.push("--user".to_owned());
             }
             a.push("daemon-reload".to_owned());
-            let _ = sys.run("systemctl", &a);
+            sys.run_ignore("systemctl", &a);
         }
     }
     Ok(())
