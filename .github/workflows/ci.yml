@@ -1,0 +1,75 @@
+name: ci
+
+# Run scripts/check-all.sh (fmt, clippy and tests of both workspaces, and the wasm check) on
+# Linux. The Zig version and the Linux packages are the same as in desktop.yml.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  ZIG_VERSION: "0.17.0"
+  # From https://ziglang.org/download/index.json (x86_64 Linux).
+  ZIG_SHA256: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+  # Some tests make git commits.
+  GIT_AUTHOR_NAME: ci
+  GIT_AUTHOR_EMAIL: ci@example.invalid
+  GIT_COMMITTER_NAME: ci
+  GIT_COMMITTER_EMAIL: ci@example.invalid
+
+jobs:
+  check:
+    name: check-all
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake pkg-config xz-utils \
+            libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev
+
+      - name: Install Zig
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          echo "${ZIG_SHA256}  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      # rustup reads rust-toolchain.toml (root: stable, ui/: 1.100.0) and installs the
+      # components and targets on the first cargo call. Install both now, so that the log is clear.
+      - name: Install the Rust toolchains
+        run: |
+          set -euo pipefail
+          rustup toolchain install --profile minimal
+          (cd ui && rustup toolchain install --profile minimal)
+
+      - name: Cache the build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            ui/target
+          key: ci-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'ui/Cargo.lock', 'ui/rust-toolchain.toml', 'rust-toolchain.toml') }}
+          restore-keys: ci-${{ runner.os }}-
+
+      - name: Run the checks
+        run: scripts/ci-check.sh

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run all local checks. There is no CI, so run this before you merge.
+# Run all local checks. CI (.github/workflows/ci.yml) runs them too, through scripts/ci-check.sh.
 #
 #   scripts/check-all.sh            fmt, clippy and tests for the root and ui/ workspaces,
 #                                   and the wasm check of perry-web
