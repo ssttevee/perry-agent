@@ -57,11 +57,37 @@ What the user must test:
 
 - Update with an idle Demo and Perry dev, with no browser tab open on them. Both must move in 5 minutes. Then open a terminal in Demo and check that it stays busy while the tab is open.
 
+### Log, part 2: idle runners with no connection (branch ssttevee/recreate-idle-runners)
+
+What I did:
+
+- Cause (from the live check): `restore` connects only to workspaces with a session that looks alive. After a server restart an idle runner has no pool slot. `runner_busy` said `NoConnection` (busy), and `check_image_drift_all` visited only the slots. So the runner never moved.
+- Decision: I chose the second design, not "connect for the check". A connection from the check would need the resync, the connect hook and the settle time, and it can start a continue as a side effect. No connection means that no prompt can run through this server. So the index tells if the runner is needed. The reason: it is simpler and has no side effect on the runner.
+- `busy_reason` no longer returns busy for "no slot". Without a slot it skips the connection and guard checks. It then checks the pending continues (new `BusyReason::PendingContinue`) and the index (`running` or `waiting_ui` session). A database error is busy. A slot that exists keeps the old rules (down, new connection, guards). The kind `no_connection` is gone.
+- WI-112: a session that was `running` when the server stopped gets `stopped` with an interruption record (pending continue) from `restore` or `evict`. `PendingContinue` keeps the runner until the continue has run. A continue that has run holds the runner through its `running` session. So a recreate does not lose a turn. A new container has no pi process, so a turn that runs in the old one could not survive a recreate.
+- New `BusyReason::Restoring` and `RunnerPool::set_restoring`: the app sets it before the restore, and clears it after `restore` and `continue_all`. Before that the pending continues are not yet recorded. This also covers the update rollout, which calls `check_image_drift_outcome` directly.
+- `check_image_drift_all` visits the slots and the workspaces with a running container. New method `WorkspaceHost::running_workspaces` (default empty). `WorkspaceRuntime::running_workspaces` lists the managed containers that run. Under the lifecycle write lock, a workspace with no connection must be in this list, else the outcome is `Unknown`. So a stopped runner is never started by the check.
+- Tests: five unit tests in `app/pool.rs` (idle no-slot runner is recreated, stopped container is not started, working session keeps it, pending continue keeps it, restore keeps it), `running_workspaces_lists_only_running_containers` in `docker/tests.rs`, and `an_idle_runner_without_a_connection_is_created_again` in `tests/app.rs` (full app with the fake host). They fail with the old behaviour (checked with a temporary patch).
+- A design child (codex) reviewed the plan. I used its points: the restore gate, the running check under the lock, no slot made by the check (`peek_slot`), and a database error is busy.
+
+What I did not do:
+
+- Terminals. A terminal command that runs in a container with no connection is not seen, so a recreate ends it. This is the same as an unwatched terminal on a connected runner today. I accept it. A fix needs a terminal list from the runner before the check.
+- A test for the race "a prompt arrives while the check runs". The write lock and the second `busy_reason` call (with `last_use`) already cover this, and the code is unchanged.
+- No test of `restore` with a gap. The restore flag is a plain switch.
+- `last_use` split: still open (see Follow-ups).
+
+What the orchestrator must check (live):
+
+- After an update, the idle workspaces (Demo, Perry dev, Work) must move to the new image within about 5 minutes after the restore. The log shows `the runner uses an old image; it is created again`.
+- A workspace with an old image and a session that works must stay (`kind="session_status"` or `session_guard`).
+
 ## Follow-ups
 
 - Split `last_use`: passive reads must not set it.
 - A test harness for `RunnerPool` with a fake runner connection, to test `busy_reason` end to end.
-- Check workspaces that have no pool slot or no connection in the image check (a running idle container with no connection stays busy).
+- (done in part 2) Check workspaces that have no pool slot or no connection in the image check.
+- Terminals in a runner with no connection are not protected from a recreate. Ask the runner for its terminals before the check.
 
 ### 2026-12-01, orchestrator live check (update to dev-8d9e47d)
 
