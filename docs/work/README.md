@@ -161,6 +161,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-121](WI-121-executor-service-env.md) | The environment of the executor service (`[env]`, captured PATH) | 36 | 115 | done |
 | [WI-122](WI-122-update-rollout-fixes.md) | Self-update rollout: pull override images, find the "busy" idle workspace | 36 | 114 | done |
 | [WI-123](WI-123-external-auth-and-proxy.md) | Use an existing OIDC provider and an existing reverse proxy | 37 | 114, 122 | done |
+| [WI-124](WI-124-single-container-server.md) | Run the server as one container (config from the environment) | 38 | 123 | todo |
 
 ## Backlog (not yet in a wave)
 
