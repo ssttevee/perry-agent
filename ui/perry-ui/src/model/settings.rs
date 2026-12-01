@@ -673,6 +673,66 @@ pub fn build_workspace_request(
     })
 }
 
+/// A workspace value that an instance admin can set: the image or a resource limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverrideField {
+    Image,
+    Cpus,
+    Memory,
+}
+
+/// The request that sets one override. An empty text clears the override, so that the
+/// workspace uses the instance value again. The server checks the values too.
+pub fn build_override_request(
+    field: OverrideField,
+    text: &str,
+) -> Result<perry_protocol::rest::UpdateWorkspaceRequest, String> {
+    let text = text.trim();
+    let mut req = perry_protocol::rest::UpdateWorkspaceRequest::default();
+    match field {
+        OverrideField::Image => {
+            if text.chars().any(char::is_whitespace) {
+                return Err("The image cannot contain spaces.".to_owned());
+            }
+            req.image_override = Some(text.to_owned());
+        }
+        OverrideField::Cpus => {
+            if !text.is_empty() {
+                match text.parse::<f64>() {
+                    Ok(v) if v.is_finite() && v >= 0.001 => {}
+                    _ => return Err("CPUs must be a number such as 3.5.".to_owned()),
+                }
+            }
+            req.cpus_override = Some(text.to_owned());
+        }
+        OverrideField::Memory => {
+            let digits = text.chars().take_while(char::is_ascii_digit).count();
+            let unit = text[digits..].trim().to_ascii_lowercase();
+            let ok_unit = matches!(
+                unit.as_str(),
+                "" | "b"
+                    | "k"
+                    | "kb"
+                    | "kib"
+                    | "m"
+                    | "mb"
+                    | "mib"
+                    | "g"
+                    | "gb"
+                    | "gib"
+                    | "t"
+                    | "tb"
+                    | "tib"
+            );
+            if !text.is_empty() && (digits == 0 || !ok_unit) {
+                return Err("Memory must be a size such as 12g or 512m.".to_owned());
+            }
+            req.memory_override = Some(text.to_owned());
+        }
+    }
+    Ok(req)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1035,5 +1095,33 @@ mod tests {
         let owner = id(7).to_string();
         let ok = build_workspace_request("Docs", "docs", &owner, "").unwrap();
         assert_eq!(ok.owner_id.map(|u| u.to_string()), Some(owner));
+    }
+
+    #[test]
+    fn an_override_request_sets_one_field_and_an_empty_text_clears_it() {
+        let r = build_override_request(OverrideField::Cpus, " 3.5 ").unwrap();
+        assert_eq!(r.cpus_override.as_deref(), Some("3.5"));
+        assert!(r.memory_override.is_none() && r.image_override.is_none() && r.name.is_none());
+        let r = build_override_request(OverrideField::Memory, "12g").unwrap();
+        assert_eq!(r.memory_override.as_deref(), Some("12g"));
+        let r = build_override_request(OverrideField::Image, "").unwrap();
+        assert_eq!(r.image_override.as_deref(), Some(""));
+        let r = build_override_request(OverrideField::Memory, "").unwrap();
+        assert_eq!(r.memory_override.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn bad_override_text_is_refused() {
+        for (f, t) in [
+            (OverrideField::Cpus, "0"),
+            (OverrideField::Cpus, "many"),
+            (OverrideField::Cpus, "-2"),
+            (OverrideField::Memory, "lots"),
+            (OverrideField::Memory, "g"),
+            (OverrideField::Memory, "1.5g"),
+            (OverrideField::Image, "a b"),
+        ] {
+            assert!(build_override_request(f, t).is_err(), "{t}");
+        }
     }
 }
