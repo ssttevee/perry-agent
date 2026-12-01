@@ -10,17 +10,88 @@ Perry creates the runner containers itself. They are not in the compose file. Th
 
 | File | Use |
 |---|---|
-| `compose.yaml` | The three services, the network, the volumes and the secrets. |
+| `compose.yaml` | The services, the network, the volumes and the secrets. It uses the release images. |
+| `compose.build.yaml` | Only in a checkout. It builds the server image and the executor image (section 1a). |
 | `Caddyfile` | The routes of the reverse proxy. |
-| `setup.sh` | Makes keys, a local CA, certificates and the config files in `deploy/.generated`. |
+| `setup.sh` | Checks the host, pulls the images, and makes keys, a local CA, certificates and the config files in `deploy/.generated`. |
+| `VERSION` | Only in the release archive. It sets `PERRY_VERSION` for `setup.sh`. |
 | `executor.sh` | Makes an enrollment token, starts the Linux executor container (profile `executors`), prints the macOS commands. See `docs/executors.md`. |
 | `lan.sh` | Turns LAN mode on and off, so that a phone can open the stack (section 2). |
 | `authelia/*.tmpl` | Templates for the Authelia config and the sample users. |
-| `e2e.sh` | The end-to-end test. It starts its own copy of the stack, and removes it. |
-| `e2e/` | Test-only files: the runner image with the fake pi, and the WebSocket probe. |
-| `../docker/server/Dockerfile` | The server image. |
+| `e2e.sh` | The end-to-end test. It starts its own copy of the stack, and removes it. Only in a checkout. |
+| `e2e/` | Test-only files: the runner image with the fake pi, and the WebSocket probe. Only in a checkout. |
+| `../docker/server/Dockerfile` | The server image. Only in a checkout. |
 
-## 1. Try it on one machine
+The names in this guide (server, home runner, runner, executor) are in [docs/concepts.md](../docs/concepts.md).
+
+## 1. First run (release archive)
+
+### What you need
+
+- A host with Docker Engine 24 or newer and Compose v2. The host needs 2 CPUs, 4 GB RAM and 20 GB of free disk.
+- Permission to run privileged containers. The home runner (the container of a workspace) runs Docker inside.
+- `openssl` and `curl`.
+
+`setup.sh` checks all of this and prints one fix for each problem.
+
+### Steps
+
+1. Download the archive from the release page, and unpack it:
+
+   ```sh
+   curl -fLO https://github.com/ssttevee/perry-agent/releases/download/v0.0.1/perry-deploy-0.0.1.tar.gz
+   tar xzf perry-deploy-0.0.1.tar.gz
+   cd perry-deploy-0.0.1
+   ```
+
+2. Run the setup. It checks the host, pulls the images (server, home runner, Authelia, Caddy) and makes the keys and the config in `.generated`:
+
+   ```sh
+   ./setup.sh
+   ```
+
+   The setup does not change anything on the host if a check fails. Use `./setup.sh --check` to run only the checks. Use `--skip-pull` if the images are already local. The script keeps existing files. Use `--force` to make new keys and new passwords.
+
+3. Start the stack:
+
+   ```sh
+   docker compose --env-file .generated/compose.env up -d
+   ```
+
+4. Open `https://perry.localhost:8443`. The browser warns about the certificate, because a local CA signed it. Trust `.generated/tls/ca.crt` or accept the warning.
+5. Sign in as `alice` with the password in `.generated/passwords.txt`. Alice is an administrator. `bob` is a second sample user.
+6. Make a workspace. The server starts its home runner. The image `perry-runner` is already local, so the first start is fast.
+
+The stack on port 8443 is for one machine. Use the next sections to reach it from a phone, or to use a real domain:
+
+- LAN mode (a phone on the same network): section 2.
+- A real domain with a public certificate: section 4.
+- Runners on other machines: section 4a and [docs/executors.md](../docs/executors.md).
+
+### Settings
+
+| Variable | Default | Use |
+|---|---|---|
+| `PERRY_VERSION` | `VERSION` file | The release of the images. |
+| `PERRY_HTTPS_PORT` | `8443` | The HTTPS port on the host. |
+| `PERRY_EXECUTOR_PORT` | `7443` | The host port of the private executor listener. |
+| `PERRY_DOMAIN` | `perry.localhost` | The main host name. |
+| `PERRY_PROJECT`, `PERRY_NETWORK` | `perry`, `perry-net` | The compose project and the Docker network. Change them to run a second stack. |
+| `PERRY_SERVER_IMAGE`, `PERRY_RUNNER_IMAGE`, `PERRY_EXECUTOR_IMAGE` | `ghcr.io/ssttevee/perry-*:<version>` | Use other images. |
+
+Set the variables when you run `./setup.sh`. The script writes them to `.generated/compose.env`, and the compose file reads them from there.
+
+### Upgrade to a new release
+
+Unpack the new archive in a new directory. Copy `.generated` from the old directory (it holds the keys, the CA and the users). Run `docker compose --env-file .generated/compose.env up -d` there. Edit `PERRY_VERSION`, `PERRY_SERVER_IMAGE` and `PERRY_EXECUTOR_IMAGE` in `.generated/compose.env` to the new version first, and the line `runner_image` in `.generated/perry-server.toml`. Section 4 ("Upgrade") explains how the home runners change to the new image.
+
+### If the home runner image is missing
+
+The server pulls `[docker] runner_image` when it is not local. This happens at the server start and before the server makes a home runner. If the pull fails (no network, wrong name, no access), the server logs `cannot pull the runner image` with the reason. The runner state of the workspace is `error`. The next start of the workspace tries the pull again. Without `runner_image` in the config, a release server uses `ghcr.io/ssttevee/perry-runner:<server version>`. A debug build, or a version with a suffix such as `-dev`, uses the local image `perry-runner:dev`.
+
+## 1a. Build from a checkout (development)
+
+The rest of this guide writes the paths of a checkout (`deploy/setup.sh`, `deploy/.generated`). In the unpacked release archive, you are already in `deploy`: leave out the prefix `deploy/`.
 
 You need Docker with Compose v2, `openssl` and `curl`. Run all commands from the repository root.
 
@@ -30,19 +101,22 @@ You need Docker with Compose v2, `openssl` and `curl`. Run all commands from the
    docker build -f docker/runner/Dockerfile -t perry-runner:dev .
    ```
 
-2. Make the keys and config. Do not run this step twice by mistake: it keeps the existing files unless you use `--force`.
+2. Make the keys and config. `--build` selects the dev image names (`perry-server:dev`, `perry-runner:dev`, `perry-executor:dev`) and does not pull them. Do not run this step twice by mistake: it keeps the existing files unless you use `--force`.
 
    ```sh
-   deploy/setup.sh
+   deploy/setup.sh --build
    ```
 
    The script makes `deploy/.generated`. The directory has the secrets key, the OIDC client secret, a local CA, the certificates, the Authelia config and the sample users `alice` (admin) and `bob`. The passwords are in `deploy/.generated/passwords.txt`. Git ignores the directory.
 
-3. Build and start the stack. The generated `perry-server.toml` sets `auth.ca_file` to the local CA:
+3. Build and start the stack. The generated `perry-server.toml` sets `auth.ca_file` to the local CA. The second compose file builds the images from the checkout:
 
    ```sh
-   docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env up -d --build
+   docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml \
+     --env-file deploy/.generated/compose.env up -d --build
    ```
+
+   You can also build the images yourself and use only `compose.yaml`, with `PERRY_SERVER_IMAGE=perry-server:dev deploy/setup.sh`.
 
 4. Open `https://perry.localhost:8443`. Your browser warns about the certificate. Trust `deploy/.generated/tls/ca.crt` or accept the warning. Sign in as `alice` with the password from `passwords.txt`.
 
@@ -64,7 +138,7 @@ Containers on the stack network cannot use the loopback rule. Caddy has the netw
 
 `setup.sh` makes the names for the local domain only. Use `lan.sh` (section 2) to add a LAN name later.
 
-Settings for `setup.sh` (environment variables): `PERRY_DOMAIN`, `PERRY_HTTPS_PORT`, `PERRY_NETWORK`, `PERRY_PROJECT`, `PERRY_RUNNER_IMAGE`, `PERRY_SERVER_IMAGE`, `AUTHELIA_IMAGE`, `CADDY_IMAGE`. Read the header of the script.
+Settings for `setup.sh` (environment variables): `PERRY_VERSION`, `PERRY_DOMAIN`, `PERRY_HTTPS_PORT`, `PERRY_EXECUTOR_PORT`, `PERRY_NETWORK`, `PERRY_PROJECT`, `PERRY_RUNNER_IMAGE`, `PERRY_SERVER_IMAGE`, `PERRY_EXECUTOR_IMAGE`, `AUTHELIA_IMAGE`, `CADDY_IMAGE`. Read the header of the script.
 
 ### Stop and remove
 
@@ -237,8 +311,8 @@ Use the same method for the workspace data volumes (`perry-ws-<id>-data`). Stop 
 
 ### Upgrade
 
-1. Build a new server image and runner image.
-2. Run `docker compose … up -d --build`. The server starts the runners of workspaces that were running.
+1. Get the new images: pull them (release), or build them (checkout: `docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml … build`, and build the runner image).
+2. Run `docker compose … up -d`. The server starts the runners of workspaces that were running.
 3. A stopped runner container uses the new image at its next start. The server compares the image ID of the container with the image ID of `docker.runner_image`. A running runner keeps its old image until it stops. Every `docker.image_check_interval_secs` (default 300) the server checks the running runners. It creates an idle runner again with the new image. A runner with a working session or a watched terminal keeps running, and the workspace settings show "Runner image is out of date". An admin can also call `POST /api/v1/workspaces/{id}/recreate` to replace the container at once. The volumes stay.
 
 ## 4a. Executors (runners on other machines)
@@ -247,7 +321,7 @@ The server container opens a private listener for executors (`PERRY_EXECUTOR_LIS
 
 The public URL works for executors too. Caddy needs no extra rule, because Authelia is only the OIDC provider here. Use `--ca-cert deploy/.generated/tls/ca.crt` at `perry-executor enroll` with the local CA.
 
-`deploy/executor.sh linux` starts the Linux executor in the profile `executors`. The guide `docs/executors.md` has the full install steps and the security notes.
+`deploy/executor.sh linux` starts the Linux executor in the profile `executors`. It pulls the release executor image. When `PERRY_EXECUTOR_IMAGE` is a `:dev` image, it builds the image from the checkout. The guide `docs/executors.md` has the full install steps and the security notes.
 
 ## 5. Known limits
 
