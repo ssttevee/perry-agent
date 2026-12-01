@@ -85,6 +85,11 @@ Release:
   - Two CI-only test failures: bracketed paste codes from bash 5.2, and an early `TerminalExited` in the test sync helper.
 - The macOS arm64 executor from the run starts and shows `perry-executor 0.0.1`.
 
+### Tag v0.0.1 (orchestrator, 2026-11-30)
+
+- Run 46589287524 on the tag. In attempt 1, `images / build server arm64` failed: the Zig build of `libghostty-vt` (wasm, in `ui/web/build-web.sh`) crashed with a segfault at `0xaaaaaaaaaaaaaaaa`. Attempt 2 (failed jobs only) passed.
+- The images have `linux/amd64` and `linux/arm64`, with the tags `0.0.1`, `0.0` and `latest`. The draft release has 16 files.
+
 ## Follow-ups
 
 - Add a real screenshot to the README (`docs/images/`).
@@ -93,3 +98,4 @@ Release:
 - A `release` job that makes the Pages deploy part of `release.yml` is not needed. Check after the first release whether a user who publishes a draft always starts `pages.yml` (it must, because a person publishes).
 - Code signing and notarization (design-v7 section 10).
 - A `scripts/release/all.sh` for a full local dry run on a Mac.
+- The Zig build of `libghostty-vt` can crash at random in the arm64 server image build. Find the cause, or retry the web build step once.
