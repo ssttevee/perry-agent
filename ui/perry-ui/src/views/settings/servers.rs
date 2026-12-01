@@ -207,7 +207,6 @@ impl ServersView {
         &self,
         i: usize,
         s: &ServerSnapshot,
-        single: bool,
         stack: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -264,7 +263,10 @@ impl ServersView {
             )
             .on_click(cx.listener(move |this, _, _, cx| this.start_sign_in(id, cx))),
         );
-        if !single && !needs_sign_in {
+        // The server that the host keeps (the own server of a served web client) uses the
+        // cookie of the browser: it has no token to delete.
+        let removable = host(cx).can_remove_server(id);
+        if removable && !needs_sign_in {
             actions = actions.child(
                 button(("signout", i), "Sign out", Kind::Plain, cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.sign_out(id, cx))),
@@ -298,7 +300,7 @@ impl ServersView {
                     },
                 )),
             )
-            .when(!single, |d| {
+            .when(removable, |d| {
                 d.child(
                     button(
                         ("remove", i),
@@ -320,6 +322,10 @@ impl ServersView {
                     })),
                 )
             });
+        // A server that does not connect: tell the user the usual reasons on this host.
+        let help = matches!(s.status, ConnectionStatus::Disconnected { .. })
+            .then(|| host(cx).connection_help())
+            .flatten();
         let description = div()
             .flex()
             .flex_col()
@@ -331,6 +337,7 @@ impl ServersView {
                     .text_color(color)
                     .child(status_label(&s.status)),
             )
+            .children(help.map(|text| muted(text, cx)))
             .into_any_element();
         settings_row(name, Some(description), actions, stack).into_any_element()
     }
@@ -339,11 +346,10 @@ impl ServersView {
 impl Render for ServersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stack = rows_stack(window);
-        let single = host(cx).single_server();
         let snap = self.model.read(cx).snapshot.clone();
         let mut rows: Vec<AnyElement> = Vec::new();
         for (i, s) in snap.servers.iter().enumerate() {
-            rows.push(self.server_row(i, s, single, stack, cx));
+            rows.push(self.server_row(i, s, stack, cx));
         }
         if rows.is_empty() {
             rows.push(
@@ -357,14 +363,12 @@ impl Render for ServersView {
             );
         }
         let mut body = div().flex().flex_col().gap_3();
-        if !single {
-            body = body.child(
-                div().flex().flex_row().child(
-                    button("add-server", "Add server", Kind::Primary, cx)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SectionEvent::AddServer))),
-                ),
-            );
-        }
+        body = body.child(
+            div().flex().flex_row().child(
+                button("add-server", "Add server", Kind::Primary, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SectionEvent::AddServer))),
+            ),
+        );
         body.child(rows_card(rows, cx))
     }
 }

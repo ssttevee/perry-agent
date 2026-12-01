@@ -3,7 +3,6 @@
 //! file keeps the open state and the actions of the sidebar.
 
 use super::{Popover, SWITCHER_POPOVER_TOP};
-use crate::host::host;
 use crate::views::shell::PerryApp;
 use crate::views::workspace_switcher::{
     SwitcherAction, SwitcherView, switcher_button, switcher_popover,
@@ -47,7 +46,6 @@ impl PerryApp {
             id: "switcher",
             top: SWITCHER_POPOVER_TOP,
             left: 8.,
-            single: host(cx).single_server(),
             server_actions: true,
             signing_in: &self.signing_in,
             confirm_remove: self.sidebar.confirm_remove,

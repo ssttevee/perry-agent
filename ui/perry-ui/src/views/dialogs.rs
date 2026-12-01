@@ -1,5 +1,6 @@
 //! Dialogs: add a server, new workspace, rename and model.
 
+use crate::host::host;
 use crate::model::forms::{default_server_name, normalize_server_url};
 use crate::model::snapshot::session_title;
 use crate::theme::theme;
@@ -105,6 +106,8 @@ pub struct AddServerDialog {
     url: Entity<TextInput>,
     error: Option<String>,
     busy: bool,
+    /// The help text of the host (see `Host::connection_help`).
+    help: Option<&'static str>,
     _subs: Vec<Subscription>,
 }
 
@@ -129,6 +132,7 @@ impl AddServerDialog {
             url,
             error: None,
             busy: false,
+            help: host(cx).connection_help(),
             _subs: subs,
         }
     }
@@ -157,6 +161,16 @@ impl AddServerDialog {
                 return;
             }
         };
+        if self
+            .store
+            .servers()
+            .iter()
+            .any(|s| perry_client_core::same_server_url(&s.config.base_url, &url))
+        {
+            self.error = Some("This server is already in the list.".to_owned());
+            cx.notify();
+            return;
+        }
         let name = self.name.read(cx).text().trim().to_owned();
         let name = if name.is_empty() {
             default_server_name(&url)
@@ -166,13 +180,29 @@ impl AddServerDialog {
         self.busy = true;
         self.error = None;
         let store = self.store.clone();
+        let help = host(cx).connection_help();
         cx.spawn(async move |this, cx| {
-            let result = store.add_server(&name, &url, None).await;
+            // On a host with a connection help (the web), check the server first. Then a
+            // failure shows the reason at once, with the help.
+            let checked = match help {
+                Some(help) => perry_client_core::probe_version(&url)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| format!("Cannot connect to {url}: {e}.\n\n{help}")),
+                None => Ok(()),
+            };
+            let result = match checked {
+                Ok(_) => store
+                    .add_server(&name, &url, None)
+                    .await
+                    .map_err(|e| format!("Cannot add the server: {e}")),
+                Err(e) => Err(e),
+            };
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
                     Ok(id) => cx.emit(DialogEvent::ServerAdded(id)),
-                    Err(e) => this.error = Some(format!("Cannot add the server: {e}")),
+                    Err(e) => this.error = Some(e),
                 }
                 cx.notify();
             });
@@ -190,12 +220,19 @@ impl Render for AddServerDialog {
             .gap_3()
             .child(field("Server URL", &self.url, cx))
             .child(field("Name (optional)", &self.name, cx))
-            .child(
+            .child(div().text_size(px(12.)).text_color(theme(cx).muted).child(
+                if self.help.is_some() {
+                    "The app takes you to the server to sign in."
+                } else {
+                    "The app opens your browser to sign in."
+                },
+            ))
+            .children(self.help.map(|text| {
                 div()
                     .text_size(px(12.))
                     .text_color(theme(cx).muted)
-                    .child("The app opens your browser to sign in."),
-            )
+                    .child(text)
+            }))
             .children(error_line(&self.error, cx));
         let footer = div()
             .flex()

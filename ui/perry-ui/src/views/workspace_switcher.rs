@@ -49,8 +49,6 @@ pub struct SwitcherView<'a> {
     /// The position in the host.
     pub top: f32,
     pub left: f32,
-    /// `true` when the app has one fixed server (no "Add server", no "Remove").
-    pub single: bool,
     /// The host handles sign in, retry and remove of a server (the sidebar does).
     pub server_actions: bool,
     pub signing_in: &'a HashSet<ServerId>,
@@ -176,29 +174,32 @@ pub fn switcher_popover<V: 'static>(
                         .text_color(t.secondary)
                         .child(server.name.clone()),
                 )
-                .when(view.server_actions && !view.single, |d| {
-                    let confirming = view.confirm_remove == Some(sid);
-                    let act = act.clone();
-                    d.child(
-                        button(
-                            (id, 1000 + si),
-                            if confirming {
-                                "Confirm remove"
-                            } else {
-                                "Remove"
-                            },
-                            Kind::Danger,
-                            cx,
+                .when(
+                    view.server_actions && crate::host::host(cx).can_remove_server(sid),
+                    |d| {
+                        let confirming = view.confirm_remove == Some(sid);
+                        let act = act.clone();
+                        d.child(
+                            button(
+                                (id, 1000 + si),
+                                if confirming {
+                                    "Confirm remove"
+                                } else {
+                                    "Remove"
+                                },
+                                Kind::Danger,
+                                cx,
+                            )
+                            .py(px(1.))
+                            .text_size(px(11.))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    act(this, SwitcherAction::Remove(sid), window, cx)
+                                },
+                            )),
                         )
-                        .py(px(1.))
-                        .text_size(px(11.))
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                act(this, SwitcherAction::Remove(sid), window, cx)
-                            },
-                        )),
-                    )
-                })
+                    },
+                )
                 .when(view.server_actions, |d| {
                     let act = act.clone();
                     d.when_some(action, |d, (text, sign_in)| {
@@ -352,11 +353,11 @@ pub fn switcher_popover<V: 'static>(
         .when(show_filter, |d| d.child(view.filter.clone()))
         .child(list)
         .child(div().h(px(1.)).mx_1().bg(t.border))
-        .when(!view.single, |d| {
-            d.child(footer_item(1, "Add server…").on_click(cx.listener(
-                move |this, _, window, cx| add(this, SwitcherAction::AddServer, window, cx),
-            )))
-        })
+        .child(footer_item(1, "Add server…").on_click(
+            cx.listener(move |this, _, window, cx| {
+                add(this, SwitcherAction::AddServer, window, cx)
+            }),
+        ))
         .child(footer_item(2, "Manage servers…").on_click(cx.listener(
             move |this, _, window, cx| manage(this, SwitcherAction::ManageServers, window, cx),
         )))
