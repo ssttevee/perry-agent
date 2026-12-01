@@ -96,6 +96,8 @@ created() {
 
 api "$base/v2/" >/dev/null || die "cannot reach the registry at $base"
 
+# Read the lists first. An error in a list must stop the script before it deletes anything.
+repos="$(repositories)" || die "cannot list the repositories"
 deleted=0
 while IFS= read -r repo; do
   [ -n "$repo" ] || continue
@@ -104,6 +106,7 @@ while IFS= read -r repo; do
   # The manifests of the tags that stay: tags without the prefix dev-, and (below) the
   # newest dev tags. A delete of a manifest also removes all tags that point to it.
   keep_digests=" "
+  tags="$(tags_of "$repo")" || die "cannot list the tags of $repo"
   while IFS= read -r t; do
     case "$t" in
       dev-*) ;;
@@ -111,7 +114,7 @@ while IFS= read -r repo; do
     esac
     c="$(created "$repo" "$t" || true)"
     if [ -z "$c" ]; then kept_unknown+=("$t"); else rows+=("$c $t"); fi
-  done < <(tags_of "$repo")
+  done <<<"$tags"
   [ ${#kept_unknown[@]} -gt 0 ] && log "$repo: keep ${kept_unknown[*]} (no created time)"
   [ ${#rows[@]} -gt "$keep" ] || continue
   # Newest first. The tag name breaks a tie, so the order is stable.
@@ -134,7 +137,7 @@ while IFS= read -r repo; do
       deleted=$((deleted + 1))
     fi
   done
-done < <(repositories)
+done <<<"$repos"
 
 [ "$dry_run" -eq 1 ] && { log "dry run: nothing deleted"; exit 0; }
 log "deleted $deleted tag(s)"
