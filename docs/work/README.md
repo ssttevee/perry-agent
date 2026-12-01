@@ -150,7 +150,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-110](WI-110-names.md) | One name for each thing: workspace container and executor | 32 | 109 | done |
 | [WI-111](WI-111-dev-workspace-image.md) | Dev workspace image, cache dirs and resource limits | 33 | — | review |
 | [WI-112](WI-112-continue-after-restart.md) | Continue the turns that a restart stopped; keep the queue | 33 | — | done |
-| [WI-113](WI-113-dev-registry-images.md) | Local registry, dev image builds and the build id | 34 | 111 | todo |
+| [WI-113](WI-113-dev-registry-images.md) | Local registry, dev image builds and the build id | 34 | 111 | done |
 | [WI-114](WI-114-self-update.md) | Self-update with rollback | 35 | 112, 113 | todo |
 | [WI-115](WI-115-executor-upgrade.md) | Executor upgrade, protocol range and the cache dir | 33 | — | done |
 | [WI-116](WI-116-checks-three-oses.md) | check-all on macOS and Windows, the summary and the agent instructions | 34 | 115 | done |

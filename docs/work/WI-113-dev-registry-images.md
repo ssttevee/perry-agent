@@ -1,6 +1,6 @@
 # WI-113: Local registry, dev image builds and the build id
 
-- Status: in-progress
+- Status: done
 - Wave: 34
 - Depends on: 111
 - Path: `deploy/` (compose, `setup.sh`), `docker/runner/entrypoint.sh`, `crates/perry-server` (registry env for workspace containers, `/api/v1/version`), `crates/perry-runner` (build id), `scripts/dev/`, `docs/`
@@ -48,6 +48,8 @@ See `docs/design-v8.md` section 5. An agent in the dev workspace builds all Perr
 - `bash -n` and `shellcheck` pass on the new scripts and on the lines that I changed in `setup.sh` and `entrypoint.sh`. `shellcheck` still reports three old notes in `setup.sh` (SC2166) and `entrypoint.sh` (SC2034, SC2329). I did not change them.
 - Throwaway stack `wi113` (own env file, network `wi113-net`, registry on 5150): `setup.sh --dev` wrote the expected `compose.env`. `docker compose up -d registry` started it. A privileged container from `perry-workspace:dev` with the new `entrypoint.sh` mounted showed `perry-registry:5000` in `Insecure Registries` and pushed an image to the registry. In the same container, `scripts/dev/images.sh --push --tag t1 --image workspace` built the workspace image (BuildKit cache written to `/ws/cache/buildkit/workspace`) and pushed it. The host pulled `localhost:5150/perry-workspace:t1`, and the runner binary in it has the build id `0.0.1+nogit`. `registry-gc.sh` (7 dev tags, one shared manifest, one non-dev tag) deleted only the two oldest tags that no kept tag shares, and the garbage collection ran. I removed all `wi113-*` containers, the network, the volume and the images afterwards.
 - I did not build the server, executor and workspace-dev images in the test container (long builds). The command line of the three is in the dry run only. The orchestrator check below covers them.
+
+- `scripts/check-all.sh` passed on macOS (the host of this work) after the merge of `main`. The first run had one known flaky test (`a_one_mebibyte_single_line_draws_in_wrap_mode`) and a real compile error in a test that I fixed. I did not run it on Linux and Windows (no `run_on` tool in this session): the orchestrator must do that.
 
 ### Review
 
