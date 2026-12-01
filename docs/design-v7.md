@@ -21,22 +21,22 @@ The user also wants clear requirements for each part (server host, workspace con
 - **No signing:** the macOS app is ad-hoc signed only (`codesign -s -`), so it runs on Apple silicon after the user allows it. The README tells the user how to open an app that is not notarized. Windows files are not signed.
 - **Build logic in scripts:** each asset has a script in `scripts/release/`. A script runs the same way on a developer machine and in CI. The GitHub Actions workflows only call the scripts. This makes local checks possible.
 - **CI:** GitHub Actions. The repository is public, so the hosted runners are free, also `ubuntu-24.04-arm` and `macos-14`. Each asset group has a reusable workflow (`on: workflow_call` and `workflow_dispatch`). `release.yml` runs on a `v*` tag, calls them all, and makes a draft GitHub release with the files and `SHA256SUMS`. The user publishes the draft by hand.
-- **Image names:** `ghcr.io/ssttevee/perry-server`, `ghcr.io/ssttevee/perry-runner` and `ghcr.io/ssttevee/perry-executor`. Tags: `0.0.1`, `0.0` and `latest`. The images are built natively on an amd64 runner and on an arm64 runner (no QEMU for Rust builds), pushed by digest, and joined into one manifest list. The images have OCI labels (`org.opencontainers.image.source`, `version`, `licenses`, `revision`).
-- **Default runner image:** a release build of the server uses `ghcr.io/ssttevee/perry-runner:<server version>` when `[docker] runner_image` is not set, and pulls it when it is missing. A development build keeps `perry-runner:dev`.
+- **Image names:** `ghcr.io/ssttevee/perry-server`, `ghcr.io/ssttevee/perry-workspace` (WI-110; it was `perry-runner`) and `ghcr.io/ssttevee/perry-executor`. Tags: `0.0.1`, `0.0` and `latest`. The images are built natively on an amd64 runner and on an arm64 runner (no QEMU for Rust builds), pushed by digest, and joined into one manifest list. The images have OCI labels (`org.opencontainers.image.source`, `version`, `licenses`, `revision`).
+- **Default workspace image:** a release build of the server uses `ghcr.io/ssttevee/perry-workspace:<server version>` when `[docker] workspace_image` is not set, and pulls it when it is missing. A development build uses `perry-workspace:dev`. The old key `runner_image` stays as an alias (WI-110).
 - **Hosted client:** the release deploys the web client to GitHub Pages: `https://ssttevee.github.io/perry-agent/`. The client must work under a path prefix (all URLs relative).
 - **One web bundle, two modes:** at start, the web client asks its own origin for `api/v1/version`. If the answer is a Perry server, the client is *served* by that server: that server is always in the server list, it cannot be removed, and it uses the cookie session as today. If not, the client is *hosted*: the user adds servers by URL, as in the desktop app. In both modes the user can add more servers.
 - **Headless server:** a server without `[web] dir` serves no client (it is already so). The server image sets the web directory by default. `PERRY_WEB_DIR=` (empty) or `[web] enabled = false` turns it off.
 
 ## 3. Names and requirements
 
-The docs and the UI use these names. The code names stay as they are.
+The docs and the UI use these names. The user chose them on 2026-11-30, so that one word has one meaning. Do not use "runner" alone in the UI or the docs. The internal crate and binary `perry-runner` keep their name; `docs/concepts.md` says that it runs in the workspace container.
 
 | Name | What it is | Where it runs | Requirements |
 |---|---|---|---|
 | Server | `perry-server`: the API, the web client, the sign-in, the database. | One host with Docker. | Docker Engine 24+ with Compose v2, 2 CPUs, 4 GB RAM, 20 GB disk. The Docker socket. Permission to run privileged containers (the workspace container runs Docker inside). An OIDC provider (the stack includes Authelia). |
 | Workspace | A group of projects and sessions with its members. | — | — |
-| Home runner | One container for each workspace (`perry-ws-<id>`, image `perry-runner`). It runs pi, the git worktrees and the terminals. The server makes it. | The server host. | Nothing more: the server pulls the image. |
-| Runner (executor) | `perry-executor` on another machine. It runs commands and terminals for agents (`run_on`). It is shared by the whole instance. | Linux, macOS or Windows; a host or a container. | git 2.30+, a shell (bash, zsh, PowerShell or cmd), outbound HTTPS to the server, and the server CA if the CA is private. No Node, no pi, no model keys. |
+| Workspace container | One container for each workspace (`perry-ws-<id>`, image `perry-workspace`). It runs pi, the git worktrees and the terminals. The server makes it. | The server host. | Nothing more: the server pulls the image. |
+| Executor | `perry-executor` on another machine. It runs commands and terminals for agents (`run_on`). It is shared by the whole instance. | Linux, macOS or Windows; a host or a container. | git 2.30+, a shell (bash, zsh, PowerShell or cmd), outbound HTTPS to the server, and the server CA if the CA is private. No Node, no pi, no model keys. |
 | Client | The desktop app, the web client (also as a PWA), or the hosted client. | Any. | A browser with WebAssembly, or the desktop app. |
 
 ## 4. Asset list for v0.0.1
@@ -183,3 +183,14 @@ Only the orchestrator edits the root `Cargo.toml` and `docs/work/README.md`. No 
 - An Android or iOS native app.
 - A Homebrew tap, winget or apt repository.
 - Hardening of the hosted client token storage.
+
+## 11. Names (WI-110, after WI-109)
+
+The user found the word "runner" ambiguous: the UI used it for the workspace container and for the executor machines. The user chose these names on 2026-11-30:
+
+- **Workspace container:** the container of a workspace. UI examples: "Workspace container" (state row), "Recreate container", "Container image", "The workspace container restarted."
+- **Executor:** a machine that runs `perry-executor`. UI examples: Settings > Instance > "Executors", "Add executor", "Terminal on <executor name>", "The executor lost its connection." The `run_on` tool text for the agent says "executor".
+- **Image:** `ghcr.io/ssttevee/perry-workspace` replaces `perry-runner` before the first release. The dev tag is `perry-workspace:dev`.
+- **Config:** `[docker] workspace_image` replaces `runner_image`; the old key stays as an alias with a warning in the log. The deploy setting `PERRY_WORKSPACE_IMAGE` replaces `PERRY_RUNNER_IMAGE`, and the old name still works.
+- **Not renamed:** the crate, binary and protocol names (`perry-runner`, `RunnerRequest`, `runner_state` in the API JSON), and the `docker/runner/` directory. They are not visible to users.
+
