@@ -117,3 +117,9 @@ The script builds `perry-desktop`, makes `~/Applications/Perry Dev.app` (bundle 
 ## TLS
 
 The app trusts the built-in public roots and the OS roots. `SSL_CERT_FILE` replaces the OS roots with the file. You can also add the CA to the OS trust store and omit `SSL_CERT_FILE`.
+
+## Release packages (desktop)
+
+`scripts/release/desktop-macos.sh`, `desktop-linux.sh` and `desktop-windows.ps1` build the desktop packages (`.dmg`, `.tar.gz`, `.zip`) into `dist/`. `.github/workflows/desktop.yml` calls them. See `docs/work/WI-103-desktop-packages.md` for the details. The icon files are in `assets/icon/` (`scripts/release/make-icons.sh` makes them from the SVG).
+
+The release app writes its log to `desktop.log` in its data directory (macOS: `~/Library/Application Support/dev.perry.Perry`, Linux: `~/.local/share/perry`, Windows: `%APPDATA%\perry\Perry\data`). `PERRY_DATA_DIR` changes the directory. Tokens go to the OS credential store (macOS Keychain, Windows Credential Manager, Linux Secret Service). `PERRY_CREDENTIALS=memory` keeps them in memory.

@@ -1,0 +1,138 @@
+# Build the desktop packages of Perry (macOS, Windows, Linux).
+#
+# The workflow only calls the scripts in scripts/release/. The same scripts run on a
+# developer machine. The packages are not signed. The release workflow (release.yml)
+# calls this workflow with `workflow_call`, and takes the artifacts.
+name: desktop
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ZIG_VERSION: "0.17.0"
+
+jobs:
+  macos:
+    name: macos-${{ matrix.arch }}
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Zig
+        run: |
+          set -euo pipefail
+          # Zig 0.17.0 for the arm64 runner (the host of the build).
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-aarch64-macos-${ZIG_VERSION}.tar.xz" -o zig.tar.xz
+          echo "b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a  zig.tar.xz" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar -xJf zig.tar.xz -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ui/target
+          key: desktop-macos-${{ matrix.arch }}-${{ hashFiles('ui/Cargo.lock') }}
+          restore-keys: desktop-macos-${{ matrix.arch }}-
+      - name: Build the app and the disk image
+        run: scripts/release/desktop-macos.sh --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perry-desktop-macos-${{ matrix.arch }}
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  windows:
+    name: windows-x86_64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Zig
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'zig.zip'
+          Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-x86_64-windows-$env:ZIG_VERSION.zip" -OutFile $zip
+          $sum = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($sum -ne 'b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428') { throw "Zig checksum mismatch: $sum" }
+          $dir = Join-Path $env:RUNNER_TEMP 'zig'
+          Expand-Archive $zip -DestinationPath $dir
+          $bin = (Get-ChildItem $dir -Directory | Select-Object -First 1).FullName
+          Add-Content $env:GITHUB_PATH $bin
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ui/target
+          key: desktop-windows-${{ hashFiles('ui/Cargo.lock') }}
+          restore-keys: desktop-windows-
+      - name: Build the zip
+        shell: pwsh
+        run: scripts/release/desktop-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perry-desktop-windows-x86_64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  linux:
+    name: linux-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            zig: x86_64
+            zig_sha256: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            zig: aarch64
+            zig_sha256: 9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f65234ff8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake pkg-config xz-utils \
+            libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev
+      - name: Install Zig
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-${{ matrix.zig }}-linux-${ZIG_VERSION}.tar.xz" -o zig.tar.xz
+          echo "${{ matrix.zig_sha256 }}  zig.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar -xJf zig.tar.xz -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ui/target
+          key: desktop-linux-${{ matrix.arch }}-${{ hashFiles('ui/Cargo.lock') }}
+          restore-keys: desktop-linux-${{ matrix.arch }}-
+      - name: Build the tarball
+        run: scripts/release/desktop-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perry-desktop-linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
