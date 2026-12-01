@@ -1,6 +1,6 @@
 # WI-116: check-all on macOS and Windows, the summary and the agent instructions
 
-- Status: in-progress
+- Status: done
 - Wave: 34
 - Depends on: 115
 - Path: `scripts/check-all.sh`, `scripts/ci-check.sh`, `AGENTS.md`, `docs/executors.md`, `crates/perry-executor` (`doctor --dev`)
@@ -41,7 +41,8 @@ What I did:
 Checks on this Mac (macOS, aarch64):
 
 - `PERRY_CACHE_DIR=$PWD/.perry-cache scripts/check-all.sh`: all steps `ok` (last run). Earlier runs failed only on flaky tests: `removes_only_old_checkouts`, `resize_and_limits`, `manage_servers_keeps_the_workspace_and_instance_groups`, and the upgrade test above.
-- Without `PERRY_CACHE_DIR`: see the entry at the end of this log.
+- Without `PERRY_CACHE_DIR` (final script): all steps `ok` on the second run. The first run failed only on the flaky `removes_only_old_checkouts`.
+- An interrupted run (for example a time limit of `run_on`) shows `INTERRUPT <step>` and `Interrupted: the checks did not finish.`, and the exit code is not 0.
 - I did not touch the `mac` test executor.
 
 What I did not do:

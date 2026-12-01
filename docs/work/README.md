@@ -153,7 +153,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-113](WI-113-dev-registry-images.md) | Local registry, dev image builds and the build id | 34 | 111 | todo |
 | [WI-114](WI-114-self-update.md) | Self-update with rollback | 35 | 112, 113 | todo |
 | [WI-115](WI-115-executor-upgrade.md) | Executor upgrade, protocol range and the cache dir | 33 | — | done |
-| [WI-116](WI-116-checks-three-oses.md) | check-all on macOS and Windows, the summary and the agent instructions | 34 | 115 | in-progress |
+| [WI-116](WI-116-checks-three-oses.md) | check-all on macOS and Windows, the summary and the agent instructions | 34 | 115 | done |
 | [WI-117](WI-117-bootstrap.md) | Bootstrap the Perry dev workspace and the first full loop | 36 | 111–116 | todo |
 
 ## Backlog (not yet in a wave)
