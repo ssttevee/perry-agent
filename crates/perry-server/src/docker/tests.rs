@@ -387,7 +387,7 @@ async fn ensure_running_creates_the_container_with_the_expected_spec() {
     let (info, spec) = e.docker.container(&format!("perry-ws-{id}")).unwrap();
     assert!(info.running);
     assert!(spec.privileged);
-    assert_eq!(spec.image, "perry-runner:dev");
+    assert_eq!(spec.image, "perry-workspace:dev");
     assert_eq!(spec.network, "perry-net");
     assert_eq!(spec.network_alias, format!("perry-ws-{id}"));
     assert_eq!(spec.stop_timeout_secs, 45);
@@ -422,7 +422,7 @@ async fn ensure_running_creates_the_container_with_the_expected_spec() {
     let ws = e.db.get_workspace(&id).await.unwrap().unwrap();
     assert_eq!(ws.runner_state, "running");
     assert_eq!(ws.runner_container_id.as_deref(), Some(info.id.as_str()));
-    assert_eq!(ws.runner_image.as_deref(), Some("perry-runner:dev"));
+    assert_eq!(ws.runner_image.as_deref(), Some("perry-workspace:dev"));
 }
 
 #[tokio::test]
@@ -1105,7 +1105,7 @@ async fn a_stopped_container_with_an_old_image_is_created_again() {
     let old_cid = e.docker.container(&name).unwrap().0.id;
 
     // The tag points to a new build.
-    e.docker.set_image("perry-runner:dev", "id:new");
+    e.docker.set_image("perry-workspace:dev", "id:new");
     let ep2 = e.rt.ensure_running(&id).await.unwrap();
 
     let (info, _) = e.docker.container(&name).unwrap();
@@ -1136,7 +1136,7 @@ async fn a_running_container_with_an_old_image_is_not_replaced() {
     let e = env().await;
     let id = e.workspace("a").await;
     e.rt.ensure_running(&id).await.unwrap();
-    e.docker.set_image("perry-runner:dev", "id:new");
+    e.docker.set_image("perry-workspace:dev", "id:new");
     e.rt.ensure_running(&id).await.unwrap();
     assert_eq!(e.docker.count("remove_container"), 0);
     assert_eq!(e.docker.count("create_container"), 1);
@@ -1151,10 +1151,10 @@ async fn the_image_check_says_true_false_or_unknown() {
     e.rt.ensure_running(&id).await.unwrap();
     assert_eq!(e.rt.runner_image_outdated(&id).await, Some(false));
     // A new build of the tag.
-    e.docker.set_image("perry-runner:dev", "id:new");
+    e.docker.set_image("perry-workspace:dev", "id:new");
     assert_eq!(e.rt.runner_image_outdated(&id).await, Some(true));
     // The image is gone: unknown, never "current".
-    e.docker.remove_image("perry-runner:dev");
+    e.docker.remove_image("perry-workspace:dev");
     assert_eq!(e.rt.runner_image_outdated(&id).await, None);
 }
 
@@ -1164,7 +1164,7 @@ async fn a_missing_image_keeps_the_container() {
     let id = e.workspace("a").await;
     e.rt.ensure_running(&id).await.unwrap();
     e.rt.stop(&id).await.unwrap();
-    e.docker.remove_image("perry-runner:dev");
+    e.docker.remove_image("perry-workspace:dev");
     e.rt.ensure_running(&id).await.unwrap();
     assert_eq!(e.docker.count("remove_container"), 0);
     assert_eq!(e.docker.count("create_container"), 1);
@@ -1179,13 +1179,13 @@ async fn a_changed_image_config_is_detected_by_id_not_by_tag() {
     e.rt.ensure_running(&id).await.unwrap();
     e.rt.stop(&id).await.unwrap();
     e.docker
-        .set_image("perry-runner:other", "id:perry-runner:dev");
+        .set_image("perry-workspace:other", "id:perry-workspace:dev");
     let rt = WorkspaceRuntime::new(
         e.db.clone(),
         e.docker.clone(),
         e.health.clone(),
         DockerConfig {
-            runner_image: "perry-runner:other".into(),
+            workspace_image: "perry-workspace:other".into(),
             ..config()
         },
     )
@@ -1200,7 +1200,7 @@ async fn a_failed_start_after_the_replacement_keeps_the_volumes() {
     let id = e.workspace("a").await;
     e.rt.ensure_running(&id).await.unwrap();
     e.rt.stop(&id).await.unwrap();
-    e.docker.set_image("perry-runner:dev", "id:new");
+    e.docker.set_image("perry-workspace:dev", "id:new");
     e.docker.fail_start.store(true, Ordering::SeqCst);
     assert!(e.rt.ensure_running(&id).await.is_err());
     assert_eq!(e.state(&id).await.0, "error");
@@ -1218,7 +1218,7 @@ async fn recreate_replaces_a_running_container_and_keeps_the_volumes() {
     let ep = e.rt.ensure_running(&id).await.unwrap();
     let name = format!("perry-ws-{id}");
     let old_cid = e.docker.container(&name).unwrap().0.id;
-    e.docker.set_image("perry-runner:dev", "id:new");
+    e.docker.set_image("perry-workspace:dev", "id:new");
 
     let ep2 = e.rt.recreate(&id).await.unwrap().expect("runs again");
     let (info, _) = e.docker.container(&name).unwrap();
@@ -1337,7 +1337,7 @@ impl FakeDocker {
     async fn add_container(&self, name: &str, labels: Labels, running: bool) {
         let spec = ContainerSpec {
             name: name.to_owned(),
-            image: "perry-runner:dev".into(),
+            image: "perry-workspace:dev".into(),
             env: vec![],
             labels,
             network: "perry-net".into(),
@@ -1642,22 +1642,45 @@ async fn a_failed_recreate_stop_keeps_the_intent_to_run() {
 }
 
 #[test]
-fn the_default_runner_image_follows_the_build() {
-    use crate::docker::default_runner_image;
+fn the_default_workspace_image_follows_the_build() {
+    use crate::docker::default_workspace_image;
     assert_eq!(
-        default_runner_image("0.0.1", false),
-        "ghcr.io/ssttevee/perry-runner:0.0.1"
+        default_workspace_image("0.0.1", false),
+        "ghcr.io/ssttevee/perry-workspace:0.0.1"
     );
-    assert_eq!(default_runner_image("0.0.1", true), "perry-runner:dev");
-    assert_eq!(default_runner_image("0.1.0-dev", false), "perry-runner:dev");
+    assert_eq!(
+        default_workspace_image("0.0.1", true),
+        "perry-workspace:dev"
+    );
+    assert_eq!(
+        default_workspace_image("0.1.0-dev", false),
+        "perry-workspace:dev"
+    );
     // An explicit value wins over the default.
-    let c: DockerConfig = toml::from_str("runner_image = \"x/y:1\"").unwrap();
-    assert_eq!(c.runner_image, "x/y:1");
+    let c: DockerConfig = toml::from_str("workspace_image = \"x/y:1\"").unwrap();
+    assert_eq!(c.workspace_image, "x/y:1");
     let c: DockerConfig = toml::from_str("").unwrap();
     assert_eq!(
-        c.runner_image,
-        default_runner_image(env!("CARGO_PKG_VERSION"), cfg!(debug_assertions))
+        c.workspace_image,
+        default_workspace_image(env!("CARGO_PKG_VERSION"), cfg!(debug_assertions))
     );
+}
+
+#[test]
+fn the_old_image_key_is_an_alias_that_the_server_can_detect() {
+    use crate::docker::uses_legacy_image_key;
+    // The live stack keeps its old name and its local image.
+    let old = "[docker]\nrunner_image = \"perry-runner:dev\"\n";
+    let c: DockerConfig = toml::from_str("runner_image = \"perry-runner:dev\"").unwrap();
+    assert_eq!(c.workspace_image, "perry-runner:dev");
+    assert!(uses_legacy_image_key(old));
+    assert!(!uses_legacy_image_key(
+        "[docker]\nworkspace_image = \"a:1\"\n"
+    ));
+    assert!(!uses_legacy_image_key("base_url = \"x\"\n"));
+    // Both keys in one file is an error.
+    let both = "workspace_image = \"a:1\"\nrunner_image = \"b:1\"";
+    assert!(toml::from_str::<DockerConfig>(both).is_err());
 }
 
 #[tokio::test]
@@ -1668,10 +1691,10 @@ async fn a_missing_runner_image_is_pulled_before_the_container_is_made() {
         .lock()
         .unwrap()
         .missing_images
-        .push("perry-runner:dev".into());
+        .push("perry-workspace:dev".into());
     let id = e.workspace("a").await;
     e.rt.ensure_running(&id).await.unwrap();
-    assert_eq!(e.docker.count("pull_image perry-runner:dev"), 1);
+    assert_eq!(e.docker.count("pull_image perry-workspace:dev"), 1);
     assert!(e.docker.container(&format!("perry-ws-{id}")).is_some());
 }
 
@@ -1691,13 +1714,13 @@ async fn a_failed_pull_gives_a_clear_error_and_the_error_state_then_a_retry_work
         .lock()
         .unwrap()
         .missing_images
-        .push("perry-runner:dev".into());
+        .push("perry-workspace:dev".into());
     e.docker.fail_pull.store(true, Ordering::SeqCst);
     let id = e.workspace("a").await;
     let err = e.rt.ensure_running(&id).await.unwrap_err();
     let text = err.to_string();
     assert!(
-        text.contains("perry-runner:dev") && text.contains("unauthorized"),
+        text.contains("perry-workspace:dev") && text.contains("unauthorized"),
         "{text}"
     );
     assert!(e.docker.container(&format!("perry-ws-{id}")).is_none());
@@ -1719,7 +1742,7 @@ async fn startup_survives_a_failed_pull() {
         .lock()
         .unwrap()
         .missing_images
-        .push("perry-runner:dev".into());
+        .push("perry-workspace:dev".into());
     e.docker.fail_pull.store(true, Ordering::SeqCst);
     let (_report, handle) = e.rt.startup().await.unwrap();
     if let Some(h) = handle {

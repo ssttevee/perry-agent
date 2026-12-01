@@ -77,7 +77,7 @@ impl std::fmt::Debug for ContainerSpec {
 pub struct ContainerInfo {
     pub id: String,
     pub name: String,
-    /// The image reference of the container config (a tag such as `perry-runner:dev`).
+    /// The image reference of the container config (a tag such as `perry-workspace:dev`).
     pub image: String,
     /// The ID of the image that the container was created from (`sha256:...`). It changes
     /// when the tag points to a new build, so compare this value to detect a new image.

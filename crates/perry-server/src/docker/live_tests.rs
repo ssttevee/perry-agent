@@ -4,9 +4,9 @@
 //! cargo test -p perry-server docker::live_tests -- --ignored --nocapture
 //! ```
 //!
-//! It needs the runner image (`perry-runner:dev`, or `PERRY_RUNNER_IMAGE`). It uses its own
+//! It needs the workspace image (`perry-workspace:dev`, or `PERRY_WORKSPACE_IMAGE`). It uses its own
 //! network, container and volumes. It removes all of them at the end, also after a failure.
-//! The runner image can be the stub, so a fake health check replaces the TCP check.
+//! The workspace image can be the stub, so a fake health check replaces the TCP check.
 
 use std::sync::Arc;
 
@@ -106,8 +106,9 @@ async fn live_create_stop_start_and_remove() {
 
     let network = format!("perry-net-live-{}", &ws.id[ws.id.len() - 8..]);
     let config = DockerConfig {
-        runner_image: std::env::var("PERRY_RUNNER_IMAGE")
-            .unwrap_or_else(|_| "perry-runner:dev".to_owned()),
+        workspace_image: std::env::var("PERRY_WORKSPACE_IMAGE")
+            .or_else(|_| std::env::var("PERRY_RUNNER_IMAGE"))
+            .unwrap_or_else(|_| "perry-workspace:dev".to_owned()),
         network: network.clone(),
         ..Default::default()
     };

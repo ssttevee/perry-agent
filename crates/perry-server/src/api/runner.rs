@@ -1,7 +1,7 @@
 //! The runner boundary of the API.
 //!
-//! The API talks to the workspace runners through the [`RunnerClient`] trait. WI-012 builds
-//! the real client (one WebSocket for each workspace runner). Tests use the fake in
+//! The API talks to the workspace containers through the [`RunnerClient`] trait. WI-012 builds
+//! the real client (one WebSocket for each workspace container). Tests use the fake in
 //! [`super::fake`]. The trait uses the message data of `perry-protocol::runner`, but it hides
 //! the request IDs and the connection handling.
 //!

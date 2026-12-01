@@ -90,7 +90,7 @@ async fn discover(
         Err(RunnerError::Rejected { code, .. }) if code == "unsupported" => Err(ApiErr::new(
             axum::http::StatusCode::NOT_IMPLEMENTED,
             "runner_outdated",
-            "the workspace runner is too old for this feature: recreate the workspace runner",
+            "the workspace container is too old for this feature: recreate the workspace container",
         )),
         Err(RunnerError::Rejected { code, message }) if code == "extensions_failed" => {
             Ok(Json(ExtensionsInfo {
