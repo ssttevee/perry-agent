@@ -2670,6 +2670,7 @@ fn executor_rest_and_events() {
                 macos: "perry-executor enroll https://p --token tok".into(),
                 linux: "perry-executor enroll https://p --token tok".into(),
                 windows: "perry-executor.exe enroll https://p --token tok".into(),
+                docker: String::new(),
             },
             note: None,
         },

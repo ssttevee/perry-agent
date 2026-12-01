@@ -380,7 +380,12 @@ pub async fn create_enrollment(
             ENROLLMENT_TTL,
         )
         .await?;
-    let (commands, note) = enrollment_commands(&st.public_url, &token, &st.executor_ca);
+    let (commands, note) = enrollment_commands(
+        &st.public_url,
+        &token,
+        &st.executor_ca,
+        env!("CARGO_PKG_VERSION"),
+    );
     Ok(Json(Enrollment {
         commands,
         note,
@@ -452,57 +457,74 @@ fn ca_dir_name(public_url: &str) -> String {
     }
 }
 
+/// The base URL of the release files. The installers and the archives are there.
+const RELEASE_URL: &str = "https://github.com/ssttevee/perry-agent/releases/download";
+
+/// The image of the executor for a release version.
+fn executor_image(version: &str) -> String {
+    format!("ghcr.io/ssttevee/perry-executor:{version}")
+}
+
 /// The enrollment commands for each OS, and a note for the administrator.
+///
+/// The commands download the installer of the release `version`. The installer downloads the
+/// binary, enrolls it, and installs a service (`perry-executor install`).
 fn enrollment_commands(
     public_url: &str,
     token: &str,
     ca: &ExecutorCa,
+    version: &str,
 ) -> (EnrollmentCommands, Option<String>) {
     let url = public_url.trim_end_matches('/');
     let dir = ca_dir_name(url);
-    let unix_dir = format!("\"$HOME/.perry-executor/{dir}\"");
-    let unix_ca = format!("\"$HOME/.perry-executor/{dir}/ca.crt\"");
-    let (unix, windows) = match ca {
-        ExecutorCa::None => (
-            format!(
-                "perry-executor enroll {} --token {} && perry-executor run",
-                sh_quote(url),
-                sh_quote(token)
-            ),
-            format!(
-                "perry-executor.exe enroll {} --token {}; if ($LASTEXITCODE -eq 0) {{ perry-executor.exe run }}",
-                ps_quote(url),
-                ps_quote(token)
-            ),
-        ),
-        ExecutorCa::Url(_) | ExecutorCa::File(_) => {
-            let download_unix = match ca {
-                ExecutorCa::Url(ca_url) => {
-                    format!("curl -fsSLo {unix_ca} {} && ", sh_quote(ca_url))
-                }
-                _ => String::new(),
-            };
-            let download_windows = match ca {
-                ExecutorCa::Url(ca_url) => format!(
-                    "Invoke-WebRequest -Uri {} -OutFile $ca -ErrorAction Stop; ",
-                    ps_quote(ca_url)
-                ),
-                _ => String::new(),
-            };
-            (
-                format!(
-                    "mkdir -p {unix_dir} && {download_unix}perry-executor enroll {} --token {} --ca-cert {unix_ca} && perry-executor run",
-                    sh_quote(url),
-                    sh_quote(token)
-                ),
-                format!(
-                    "$ErrorActionPreference = 'Stop'; $dir = Join-Path $env:USERPROFILE '.perry-executor\\{dir}'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $ca = Join-Path $dir 'ca.crt'; {download_windows}$ErrorActionPreference = 'Continue'; perry-executor.exe enroll {} --token {} --ca-cert $ca; if ($LASTEXITCODE -eq 0) {{ perry-executor.exe run }}",
-                    ps_quote(url),
-                    ps_quote(token)
-                ),
-            )
+    let ca_args_unix = match ca {
+        ExecutorCa::None => String::new(),
+        ExecutorCa::Url(ca_url) => format!(" --ca-url {}", sh_quote(ca_url)),
+        ExecutorCa::File(_) => format!(" --ca-cert \"$HOME/.perry-executor/{dir}/ca.crt\""),
+    };
+    let ca_args_windows = match ca {
+        ExecutorCa::None => String::new(),
+        ExecutorCa::Url(ca_url) => format!(" --ca-url {}", ps_quote(ca_url)),
+        ExecutorCa::File(_) => {
+            format!(" --ca-cert \"$env:USERPROFILE\\.perry-executor\\{dir}\\ca.crt\"")
         }
     };
+    let unix = format!(
+        "curl -fsSL {RELEASE_URL}/v{version}/install-executor.sh | sh -s -- --url {} --token {}{ca_args_unix}",
+        sh_quote(url),
+        sh_quote(token)
+    );
+    let windows = format!(
+        "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing {}).Content)) --url {} --token {}{ca_args_windows}",
+        ps_quote(&format!("{RELEASE_URL}/v{version}/install-executor.ps1")),
+        ps_quote(url),
+        ps_quote(token)
+    );
+    // The container reads the CA file from a mount.
+    let (docker_prefix, docker_ca) = match ca {
+        ExecutorCa::None => (String::new(), String::new()),
+        ExecutorCa::Url(ca_url) => (
+            format!(
+                "mkdir -p \"$HOME/.perry-executor/{dir}\" && curl -fsSLo \"$HOME/.perry-executor/{dir}/ca.crt\" {} && ",
+                sh_quote(ca_url)
+            ),
+            format!(
+                " -v \"$HOME/.perry-executor/{dir}/ca.crt:/ca.crt:ro\" -e PERRY_EXECUTOR_CA_CERT=/ca.crt"
+            ),
+        ),
+        ExecutorCa::File(_) => (
+            String::new(),
+            format!(
+                " -v \"$HOME/.perry-executor/{dir}/ca.crt:/ca.crt:ro\" -e PERRY_EXECUTOR_CA_CERT=/ca.crt"
+            ),
+        ),
+    };
+    let docker = format!(
+        "{docker_prefix}docker run -d --name perry-executor --restart unless-stopped -v perry-executor-data:/data{docker_ca} -e PERRY_EXECUTOR_URL={} -e PERRY_EXECUTOR_TOKEN={} {}",
+        sh_quote(url),
+        sh_quote(token),
+        executor_image(version)
+    );
     let note = match ca {
         ExecutorCa::File(path) => Some(format!(
             "The server uses a private CA. Copy the file {path} from the server host to \
@@ -516,6 +538,7 @@ fn enrollment_commands(
             macos: unix.clone(),
             linux: unix,
             windows,
+            docker,
         },
         note,
     )
@@ -1192,58 +1215,65 @@ impl AppState {
 mod command_tests {
     use super::*;
 
+    const V: &str = "0.0.1";
+
     #[test]
     fn without_a_private_ca_the_commands_have_no_ca_step() {
-        let (c, note) = enrollment_commands("https://perry.example/", "tok", &ExecutorCa::None);
+        let (c, note) = enrollment_commands("https://perry.example/", "tok", &ExecutorCa::None, V);
         assert_eq!(
             c.macos,
-            "perry-executor enroll 'https://perry.example' --token 'tok' && perry-executor run"
+            "curl -fsSL https://github.com/ssttevee/perry-agent/releases/download/v0.0.1/install-executor.sh | sh -s -- --url 'https://perry.example' --token 'tok'"
         );
         assert_eq!(c.linux, c.macos);
         assert!(
             c.windows
-                .starts_with("perry-executor.exe enroll 'https://perry.example'")
+                .contains("releases/download/v0.0.1/install-executor.ps1")
         );
-        assert!(!c.windows.contains("ca-cert"));
+        assert!(
+            c.windows
+                .ends_with("--url 'https://perry.example' --token 'tok'")
+        );
+        assert!(c.docker.starts_with("docker run -d "));
+        assert!(c.docker.ends_with("ghcr.io/ssttevee/perry-executor:0.0.1"));
+        assert!(c.docker.contains("-e PERRY_EXECUTOR_TOKEN='tok'"));
+        assert!(!c.docker.contains("CA_CERT"));
         assert_eq!(note, None);
     }
 
     #[test]
-    fn a_ca_url_adds_a_download_and_the_ca_cert_option() {
+    fn a_ca_url_goes_to_the_installer() {
         let ca = ExecutorCa::Url("http://10.0.0.2:9080/perry-ca.crt".into());
-        let (c, note) = enrollment_commands("https://perry.example", "tok", &ca);
+        let (c, note) = enrollment_commands("https://perry.example", "tok", &ca, V);
         assert_eq!(note, None);
-        // The download comes before the enroll, and a failed download stops the chain.
-        let curl = c.macos.find("curl -fsSLo").unwrap();
-        let enroll = c.macos.find("perry-executor enroll").unwrap();
-        assert!(curl < enroll);
         assert!(
             c.macos
-                .contains("'http://10.0.0.2:9080/perry-ca.crt' && perry-executor enroll")
+                .ends_with("--ca-url 'http://10.0.0.2:9080/perry-ca.crt'")
         );
+        assert!(
+            c.windows
+                .ends_with("--ca-url 'http://10.0.0.2:9080/perry-ca.crt'")
+        );
+        // Docker downloads the file first, then mounts it.
+        let curl = c.docker.find("curl -fsSLo").unwrap();
+        let run = c.docker.find("docker run").unwrap();
+        assert!(curl < run);
+        assert!(c.docker.contains("PERRY_EXECUTOR_CA_CERT=/ca.crt"));
+    }
+
+    #[test]
+    fn a_ca_file_without_a_url_gives_a_note_and_a_local_path() {
+        let ca = ExecutorCa::File("/etc/perry/ca.crt".into());
+        let (c, note) = enrollment_commands("https://perry.example", "tok", &ca, V);
+        assert!(!c.macos.contains("--ca-url"));
         assert!(
             c.macos
                 .contains("--ca-cert \"$HOME/.perry-executor/perry.example/ca.crt\"")
         );
-        assert!(c.macos.ends_with("&& perry-executor run"));
-        assert_eq!(c.linux, c.macos);
-        let iwr = c
-            .windows
-            .find("Invoke-WebRequest -Uri 'http://10.0.0.2:9080/perry-ca.crt'")
-            .unwrap();
-        let enroll = c.windows.find("perry-executor.exe enroll").unwrap();
-        assert!(iwr < enroll);
-        assert!(c.windows.contains("-ErrorAction Stop"));
-        assert!(c.windows.contains("--ca-cert $ca"));
-    }
-
-    #[test]
-    fn a_ca_file_without_a_url_gives_a_note_and_no_download() {
-        let ca = ExecutorCa::File("/etc/perry/ca.crt".into());
-        let (c, note) = enrollment_commands("https://perry.example", "tok", &ca);
-        assert!(!c.macos.contains("curl"));
-        assert!(!c.windows.contains("Invoke-WebRequest"));
-        assert!(c.macos.contains("--ca-cert"));
+        assert!(
+            c.windows
+                .contains("--ca-cert \"$env:USERPROFILE\\.perry-executor\\perry.example\\ca.crt\"")
+        );
+        assert!(!c.docker.contains("curl"));
         let note = note.unwrap();
         assert!(note.contains("/etc/perry/ca.crt"), "{note}");
     }
@@ -1257,13 +1287,19 @@ mod command_tests {
         assert_eq!(ca_dir_name("https://a'b$(x)"), "a_b__x_");
         assert_eq!(ca_dir_name(""), "server");
         let ca = ExecutorCa::File("/ca".into());
-        let (c, note) = enrollment_commands("https://perry.example:9443", "t", &ca);
+        let (c, note) = enrollment_commands("https://perry.example:9443", "t", &ca, V);
         assert!(
             c.macos
-                .contains("mkdir -p \"$HOME/.perry-executor/perry.example_9443\"")
+                .contains("/.perry-executor/perry.example_9443/ca.crt")
         );
-        assert!(c.windows.contains("'.perry-executor\\perry.example_9443'"));
         assert!(note.unwrap().contains("perry.example_9443"));
+    }
+
+    #[test]
+    fn the_version_picks_the_release() {
+        let (c, _) = enrollment_commands("https://p", "t", &ExecutorCa::None, "1.2.3");
+        assert!(c.macos.contains("/v1.2.3/install-executor.sh"));
+        assert!(c.docker.ends_with("perry-executor:1.2.3"));
     }
 
     #[test]
@@ -1271,9 +1307,11 @@ mod command_tests {
         assert_eq!(sh_quote("a'b c"), r#"'a'\''b c'"#);
         assert_eq!(ps_quote("a'b c"), "'a''b c'");
         let ca = ExecutorCa::Url("http://h/x'y".into());
-        let (c, _) = enrollment_commands("https://p", "t", &ca);
+        let (c, _) = enrollment_commands("https://p", "t'k", &ca, V);
         assert!(c.macos.contains(r#"'http://h/x'\''y'"#));
+        assert!(c.macos.contains(r#"--token 't'\''k'"#));
         assert!(c.windows.contains("'http://h/x''y'"));
+        assert!(c.docker.contains(r#"'http://h/x'\''y'"#));
     }
 
     #[test]
