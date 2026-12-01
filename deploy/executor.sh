@@ -31,6 +31,15 @@ PORT="$(env_value PERRY_HTTPS_PORT)"
 URL="https://$HOST:$PORT"
 CA="$GEN/tls/ca.crt"
 compose() { docker compose -f "$HERE/compose.yaml" --env-file "$ENVF" "$@"; }
+# Start the Linux executor. `build` is set by the `linux` command.
+compose_up() {
+    if [ "${#build[@]}" -gt 0 ]; then
+        docker compose -f "$HERE/compose.yaml" -f "$HERE/compose.build.yaml" --env-file "$ENVF" \
+            --profile executors up -d --build executor-linux
+    else
+        compose --profile executors up -d executor-linux
+    fi
+}
 
 make_token() {
     local name="${1:-runner}"
@@ -68,14 +77,18 @@ linux)
     name="${1:-linux}"
     # Does the volume already have a key? Then the container needs no token.
     vol="$(env_value PERRY_PROJECT)_executor-linux-data"
-    image="${PERRY_EXECUTOR_IMAGE:-perry-executor:dev}"
+    image="${PERRY_EXECUTOR_IMAGE:-$(env_value PERRY_EXECUTOR_IMAGE)}"
+    image="${image:-ghcr.io/ssttevee/perry-executor:$(env_value PERRY_VERSION | grep . || echo latest)}"
+    # A dev image is built from the checkout. A release image is pulled.
+    build=()
+    case "$image" in *:dev) build=(yes);; esac
     if docker run --rm --entrypoint test -v "$vol:/data:ro" "$image" -f /data/key >/dev/null 2>&1 \
         && [ -z "${PERRY_EXECUTOR_TOKEN:-}" ] && [ -z "${PERRY_SESSION:-}" ]; then
         echo "The volume has a key. Start without a token."
-        PERRY_EXECUTOR_TOKEN="" compose --profile executors up -d --build executor-linux
+        PERRY_EXECUTOR_IMAGE="$image" PERRY_EXECUTOR_TOKEN="" compose_up
     else
         PERRY_EXECUTOR_TOKEN="$(make_token "$name")" PERRY_EXECUTOR_NAME="$name" \
-            compose --profile executors up -d --build executor-linux
+            PERRY_EXECUTOR_IMAGE="$image" compose_up
     fi
     echo "Started. Check: curl or Settings > Instance > Runners. Logs:"
     echo "  docker compose -f deploy/compose.yaml --env-file $ENVF --profile executors logs -f executor-linux"
