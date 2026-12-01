@@ -1,10 +1,10 @@
 # WI-113: Local registry, dev image builds and the build id
 
-- Status: todo
+- Status: in-progress
 - Wave: 34
 - Depends on: 111
 - Path: `deploy/` (compose, `setup.sh`), `docker/runner/entrypoint.sh`, `crates/perry-server` (registry env for workspace containers, `/api/v1/version`), `crates/perry-runner` (build id), `scripts/dev/`, `docs/`
-- Branch:
+- Branch: ssttevee/dev-registry-images
 
 ## Goal
 
