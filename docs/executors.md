@@ -79,7 +79,7 @@ Each command gets the environment variable `PERRY_CACHE_DIR=<root>/cache/<worksp
 
 An agent that changes Perry itself can run `scripts/check-all.sh` on Linux, macOS and Windows. For this, one executor for each OS needs the Rust toolchains, Zig and Git Bash. The workspace container is the Linux part. Add an executor on a Mac and on a Windows PC, with the labels `os=macos` and `os=windows` (the executor sets them).
 
-Run `perry-executor doctor --dev` on each machine. It does the normal checks, and then checks these tools. Each line starts with `OK` or `FIX` and a one-line fix.
+Run `perry-executor doctor --dev` on each machine. It does the normal checks, and then checks these tools. It runs them in the shell of the executor (`$SHELL -lc`, or the `shell` of `config.toml`), so it sees the same `PATH` as `run_on`. Each line starts with `OK` or `FIX` and a one-line fix.
 
 | Tool | Needed for | Check |
 |---|---|---|
@@ -103,7 +103,11 @@ Run `perry-executor doctor --dev` on each machine. It does the normal checks, an
 2. Install rustup (`rustup-init.exe`, MSVC toolchain) and the Visual Studio Build Tools with the Windows SDK. Then run `rustup toolchain install stable 1.100.0 --profile minimal`.
 3. Install Zig 0.17 (the zip for `x86_64-windows`). Add its directory to the user `PATH`, or set `ZIG`.
 4. Install Node 20 or later.
-5. Make the executor run commands in Git Bash. Enroll with `--shell "C:\Program Files\Git\bin\bash.exe -lc"`, or set `shell` in `config.toml` to the same value. A command in `run_on` is then a bash command line, and the same `scripts/check-all.sh` line works on all OSes.
+5. Make the executor run commands in Git Bash. Enroll with `--shell` (PowerShell syntax):
+   ```powershell
+   perry-executor.exe install --url <server> --token <token> --shell '"C:\Program Files\Git\bin\bash.exe" -lc'
+   ```
+   Or set `shell` in `config.toml` to the same value. Use a TOML literal string (single quotes), so that the backslashes stay as they are: `shell = '"C:\Program Files\Git\bin\bash.exe" -lc'`. The program can be in double quotes, because the path has spaces. A command in `run_on` is then a bash command line, and the same `scripts/check-all.sh` line works on all OSes. `perry-executor doctor --dev` checks the tools through this shell.
 6. Run `perry-executor doctor --dev` from PowerShell.
 
 Notes for Windows:

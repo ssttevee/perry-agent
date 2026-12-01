@@ -238,7 +238,10 @@ pub fn check_rustup(version: Option<&str>) -> Check {
 /// `list` is the output of `rustup toolchain list`, or `None` when rustup does not run.
 pub fn check_toolchains(list: Option<&str>) -> Vec<Check> {
     let Some(list) = list else {
-        return Vec::new();
+        return vec![Check::fix(
+            "toolchain",
+            "`rustup toolchain list` fails. Check the rustup installation.",
+        )];
     };
     PINNED_TOOLCHAINS
         .iter()
@@ -296,6 +299,7 @@ pub fn check_git_bash(shell: &str, exists: impl Fn(&str) -> bool) -> Check {
     if is_bash && exists(shell) {
         return Check::ok("git bash", shell.to_owned());
     }
+    // In a TOML literal string (single quotes), the backslashes need no escape.
     for candidate in [
         r"C:\Program Files\Git\bin\bash.exe",
         r"C:\Program Files (x86)\Git\bin\bash.exe",
@@ -304,21 +308,25 @@ pub fn check_git_bash(shell: &str, exists: impl Fn(&str) -> bool) -> Check {
             return Check::fix(
                 "git bash",
                 format!(
-                    "set `shell = \"{candidate} -lc\"` in config.toml, so that commands run in Git Bash."
+                    "set `shell = '\"{candidate}\" -lc'` in config.toml, so that commands run in Git Bash."
                 ),
             );
         }
     }
     Check::fix(
         "git bash",
-        "install Git for Windows, and set `shell = \"<path>\\bin\\bash.exe -lc\"` in config.toml.",
+        r#"install Git for Windows, and set `shell = '"<path>\bin\bash.exe" -lc'` in config.toml."#,
     )
 }
 
-/// The first line that a program prints when it runs with one argument, or `None`.
-async fn tool_output(program: &str, arg: &str) -> Option<String> {
-    let out = tokio::process::Command::new(program)
-        .arg(arg)
+/// The output of a command line that runs in the shell of the executor, like a `run_on`
+/// command. A tool that a login script puts on the `PATH` is found this way. It returns `None`
+/// when the command fails.
+async fn shell_output(shell: &ShellSpec, command_line: &str) -> Option<String> {
+    let out = tokio::process::Command::new(&shell.program)
+        .args(&shell.args)
+        .arg(command_line)
+        .stdin(std::process::Stdio::null())
         .output()
         .await
         .ok()?;
@@ -330,31 +338,24 @@ async fn tool_output(program: &str, arg: &str) -> Option<String> {
 }
 
 /// The checks for a machine that runs the Perry checks (`scripts/check-all.sh`):
-/// rustup, the pinned toolchains, Zig, Node and (Windows) Git Bash.
+/// rustup, the pinned toolchains, Zig, Node and (Windows) Git Bash. The tools run in the shell
+/// of the executor, so the result is the one that `run_on` sees.
 pub async fn run_dev(dir: &Path) -> Vec<Check> {
     let mut checks = Vec::new();
-    let rustup = tool_output("rustup", "--version").await;
+    let cfg = Config::load(dir).ok();
+    let shell = ShellSpec::from_config(cfg.as_ref().and_then(|c| c.shell.as_deref()));
+    let rustup = shell_output(&shell, "rustup --version").await;
     checks.push(check_rustup(rustup.as_deref()));
-    let list = if rustup.is_some() {
-        let out = tokio::process::Command::new("rustup")
-            .args(["toolchain", "list"])
-            .output()
-            .await
-            .ok();
-        out.filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-    } else {
-        None
-    };
-    checks.extend(check_toolchains(list.as_deref()));
+    if rustup.is_some() {
+        let list = shell_output(&shell, "rustup toolchain list").await;
+        checks.extend(check_toolchains(list.as_deref()));
+    }
     let zig = std::env::var("ZIG").unwrap_or_else(|_| "zig".into());
-    checks.push(check_zig(tool_output(&zig, "version").await.as_deref()));
-    checks.push(check_node(
-        tool_output("node", "--version").await.as_deref(),
-    ));
+    let zig_version = shell_output(&shell, &format!("\"{zig}\" version")).await;
+    checks.push(check_zig(zig_version.as_deref()));
+    let node = shell_output(&shell, "node --version").await;
+    checks.push(check_node(node.as_deref()));
     if cfg!(windows) {
-        let cfg = Config::load(dir).ok();
-        let shell = ShellSpec::from_config(cfg.as_ref().and_then(|c| c.shell.as_deref()));
         checks.push(check_git_bash(&shell.program, |p| Path::new(p).exists()));
     }
     checks
@@ -548,7 +549,7 @@ mod tests {
         assert!(check_toolchains(Some(list)).iter().all(Check::is_ok));
         let fixes = check_toolchains(Some("stable-x86_64-pc-windows-msvc"));
         assert_eq!(fixes.iter().filter(|c| !c.is_ok()).count(), 1);
-        assert!(check_toolchains(None).is_empty());
+        assert!(!check_toolchains(None)[0].is_ok());
     }
 
     #[test]
