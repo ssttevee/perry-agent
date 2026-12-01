@@ -1,0 +1,108 @@
+# The service definitions that the mode files share. Do not use this file alone.
+# A mode file (compose.mode-<mode>.yaml) takes a service from here with `extends`, and adds
+# what is specific to the mode: the dependencies, the CA mounts, the published ports and the
+# enrollment URL of the executor. See deploy/compose.yaml.
+#
+# The top-level networks, volumes and secrets are in compose.yaml.
+services:
+  perry-server:
+    image: ${PERRY_SERVER_IMAGE:-ghcr.io/ssttevee/perry-server:${PERRY_VERSION:-latest}}
+    restart: unless-stopped
+    # Root is needed to use the Docker socket. The socket gives full control of
+    # the Docker host to this container. See the security notes in the README.
+    user: "0:0"
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      # The private listener for executors. It serves only /executor/connect, in plain HTTP.
+      # An empty value turns it off. Keep the port 7443: the published port and the executor
+      # service use it. See docs/executors.md.
+      PERRY_EXECUTOR_LISTEN: ${PERRY_EXECUTOR_LISTEN-0.0.0.0:7443}
+      # A URL where an executor downloads the CA certificate. The enrollment commands on the
+      # Executors page use it. deploy/lan.sh sets it in LAN mode. An empty value is ignored.
+      PERRY_EXECUTOR_CA_URL: ${PERRY_EXECUTOR_CA_URL:-}
+      # The dev registry (dev profile). The server gives it to the workspace containers.
+      # Empty means no registry.
+      PERRY_DEV_REGISTRY: ${PERRY_DEV_REGISTRY:-}
+      # The self-update (WI-114). The server starts an updater container that runs
+      # deploy/update.sh. The updater mounts the deploy directory at the same absolute
+      # path as on the host, so Compose resolves the relative paths. Empty values use the
+      # Compose labels of this container.
+      PERRY_DEPLOY_DIR: ${PERRY_DEPLOY_DIR:-}
+      PERRY_PROJECT: ${PERRY_PROJECT:-perry}
+      PERRY_UPDATE_REGISTRY: ${PERRY_UPDATE_REGISTRY:-}
+      PERRY_UPDATER_IMAGE: ${PERRY_UPDATER_IMAGE:-}
+      PERRY_DOCKER_SOCKET: ${PERRY_DOCKER_SOCKET:-/var/run/docker.sock}
+    ports:
+      # The host side stays on loopback until you set PERRY_EXECUTOR_BIND_ADDR to a LAN or
+      # Tailscale address. Do not publish it on an untrusted network.
+      - "${PERRY_EXECUTOR_BIND_ADDR:-127.0.0.1}:${PERRY_EXECUTOR_PORT:-7443}:7443"
+    volumes:
+      - perry-data:/data
+      - ${PERRY_GEN_DIR:-./.generated}/perry-server.toml:/etc/perry/perry-server.toml:ro
+      - ${PERRY_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+      # The files of the updates: the parameters, the log and the result of the updater.
+      - ${PERRY_GEN_DIR:-./.generated}/update:/var/lib/perry/update
+    secrets:
+      - perry_secrets_key
+      - perry_oidc_secret
+    networks:
+      - perry-net
+
+  authelia:
+    image: ${AUTHELIA_IMAGE:-authelia/authelia:4.39.28}
+    restart: unless-stopped
+    volumes:
+      - ${PERRY_GEN_DIR:-./.generated}/authelia:/config
+      - authelia-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9091/api/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    networks:
+      - perry-net
+
+  caddy:
+    image: ${CADDY_IMAGE:-caddy:2.11}
+    restart: unless-stopped
+    environment:
+      PERRY_HOST: ${PERRY_HOST}
+      PERRY_AUTH_HOST: ${PERRY_AUTH_HOST}
+      PERRY_APPS_DOMAIN: ${PERRY_APPS_DOMAIN}
+      PERRY_HTTPS_PORT: ${PERRY_HTTPS_PORT}
+      PERRY_CA_PORT: ${PERRY_CA_PORT:-9080}
+    ports:
+      - "${PERRY_BIND_ADDR:-127.0.0.1}:${PERRY_HTTPS_PORT}:${PERRY_HTTPS_PORT}"
+      # Plain HTTP port that serves only the public CA certificate (for a phone).
+      # The host port is random until deploy/lan.sh sets PERRY_CA_HOST_PORT.
+      # See the section "Test on a phone" in deploy/README.md.
+      - "${PERRY_BIND_ADDR:-127.0.0.1}:${PERRY_CA_HOST_PORT:-}:${PERRY_CA_PORT:-9080}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${PERRY_GEN_DIR:-./.generated}/tls:/certs:ro
+      - caddy-data:/data
+    networks:
+      perry-net:
+        # The server calls Authelia through Caddy with the public name.
+        aliases:
+          - ${PERRY_AUTH_HOST}
+          - ${PERRY_HOST}
+
+  # A Linux executor in a container. Start it with the profile `executors`:
+  #   deploy/executor.sh linux
+  # PERRY_EXECUTOR_TOKEN is the one-time enrollment token. It is needed on the first start only.
+  # The mode file sets the enrollment URL (PERRY_EXECUTOR_URL) and the CA file.
+  executor-linux:
+    profiles: ["executors"]
+    image: ${PERRY_EXECUTOR_IMAGE:-ghcr.io/ssttevee/perry-executor:${PERRY_VERSION:-latest}}
+    restart: unless-stopped
+    environment:
+      # After the enrollment, `run` connects through the private listener.
+      PERRY_EXECUTOR_CONNECT_URL: http://perry-server:7443
+      PERRY_EXECUTOR_TOKEN: ${PERRY_EXECUTOR_TOKEN:-}
+      PERRY_EXECUTOR_NAME: ${PERRY_EXECUTOR_NAME:-}
+    volumes:
+      - executor-linux-data:/data
+    networks:
+      - perry-net

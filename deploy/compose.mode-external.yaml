@@ -1,0 +1,28 @@
+# Mode "external": no Authelia and no Caddy. The OIDC provider (setup.sh --auth-url) and the
+# reverse proxy (setup.sh --external-proxy) are existing ones. The proxy ends TLS and sends
+# plain HTTP to the HTTP port of the server. See deploy/compose.yaml.
+services:
+  perry-server:
+    extends:
+      file: compose.common.yaml
+      service: perry-server
+    ports:
+      # The HTTP listener for the reverse proxy. The default address is the loopback. Set
+      # PERRY_HTTP_BIND_ADDR to the LAN address of this host when the proxy runs on another
+      # host. The traffic is plain HTTP: use a network that you trust.
+      - "${PERRY_HTTP_BIND_ADDR:-127.0.0.1}:${PERRY_HTTP_PORT:-8080}:8080"
+    volumes:
+      # The directory for the CA of the provider (setup.sh --auth-ca). It can be empty.
+      # `auth.ca_file` in perry-server.toml points to a file in it.
+      - ${PERRY_GEN_DIR:-./.generated}/auth-ca:/etc/perry/auth-ca:ro
+
+  executor-linux:
+    extends:
+      file: compose.common.yaml
+      service: executor-linux
+    environment:
+      # Enrollment uses the public URL (the system CA store), for example
+      # https://perry.home.example. The container must resolve the name.
+      PERRY_EXECUTOR_URL: ${PERRY_PUBLIC_URL}
+    depends_on:
+      - perry-server

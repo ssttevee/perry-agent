@@ -1,0 +1,38 @@
+# Mode "bundled" (the default): Authelia and Caddy run in the stack, with a local CA.
+# See deploy/compose.yaml.
+services:
+  perry-server:
+    extends:
+      file: compose.common.yaml
+      service: perry-server
+    volumes:
+      # The CA of the local stack. `auth.ca_file` in perry-server.toml points to it.
+      - ${PERRY_GEN_DIR:-./.generated}/tls/ca.crt:/etc/perry/ca.crt:ro
+    depends_on:
+      authelia:
+        condition: service_healthy
+      caddy:
+        condition: service_started
+
+  authelia:
+    extends:
+      file: compose.common.yaml
+      service: authelia
+
+  caddy:
+    extends:
+      file: compose.common.yaml
+      service: caddy
+
+  executor-linux:
+    extends:
+      file: compose.common.yaml
+      service: executor-linux
+    environment:
+      # Enrollment uses the public URL. The alias of Caddy on the stack network resolves it.
+      PERRY_EXECUTOR_URL: https://${PERRY_HOST}:${PERRY_HTTPS_PORT}
+      PERRY_EXECUTOR_CA_CERT: /etc/perry/ca.crt
+    volumes:
+      - ${PERRY_GEN_DIR:-./.generated}/tls/ca.crt:/etc/perry/ca.crt:ro
+    depends_on:
+      - perry-server
