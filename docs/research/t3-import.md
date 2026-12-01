@@ -434,3 +434,14 @@ I1 comes first, because both sides use it. After I1, I2 and I4 can run in parall
   - The cost: the executable is large (about 50 to 100 MB). This is accepted for a tool that runs one time for each import.
 - The converter checks its output against the JSON Schema of `docs/import-format.md` in its tests.
 - The time to start: after WI-117, before the fabrum migration (unchanged).
+
+### 9.4 Import of any T3 project (decision of the user)
+
+The import is not only for Perry. The user wants to import any T3 project. First Perry and fabrum, in the workspace "Perry dev". Later other projects, into new workspaces.
+
+- The bundle holds `projects[] {key, name, git_remote, default_branch, t3_project_id}`. Each thread refers to a project key.
+- The importer finds the Perry project by the git remote, in the target workspace.
+- When no project matches, the importer can make it, with the normal API `POST /workspaces/{ws}/projects` (`git_url`, `default_branch`). This needs the right to change the workspace.
+- The importer can also make a new workspace first, with `POST /workspaces`. This needs the right to make workspaces. The import route itself does not make workspaces or projects. It refuses a thread whose project is not in the workspace.
+- The picker of the converter groups the threads by T3 project. One run can import several projects into one workspace.
+- A T3 project without a git remote cannot be imported in stage 1. The converter shows it, with the reason.
