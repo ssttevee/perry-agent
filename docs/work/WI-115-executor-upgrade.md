@@ -72,6 +72,17 @@ The executor on this Mac was not touched. Steps for the live check (use the buil
 - `upgrade --binary target/debug/perry-executor` on the running executor: the swap came 1 s later, the process id stayed the same (36287), the installed file got the hash of the new build, `.old` was removed, and the executor connected again 0.6 s after the swap.
 - Not checked yet: the upgrade from inside a `run_on` command and `PERRY_CACHE_DIR` in a command. They need an agent session; do them in WI-116 or WI-117.
 
+### Test fix
+
+The test `a_running_executor_waits_for_its_exec_and_then_becomes_the_new_program` failed with "timeout while waiting for the new program". I could not find a bug in the executor. I changed no code.
+
+- The in-process `exec` idea is wrong. The new program starts in the executor process. This process is a child of the test process. A failed `exec` in `a_failed_exec_puts_the_old_program_back` can change the signal state of the test process only. A child that `Command` starts gets a clean signal state.
+- The run does not depend on the test order. I ran the whole file 17 times on this Mac. The test passed each time. This includes a run with `--nocapture` and a time measure.
+- The measure: the time from "upgrading to 9.9.9" to the marker file was 1.1 s, 1.5 s, 1.6 s, 1.8 s, 1.1 s and one time 7.3 s. The swap itself adds a fixed grace of 1 s. The load average of the Mac was 49 at that time, because other worktrees ran builds and browsers.
+- So the start of the new program (a freshly written shell script, then `exec sleep`) is slow under load, and the time changes a lot from run to run. The macOS scan of a new file (syspolicyd, XProtect) is a likely part of it. With a heavier load, the 30 s limit of `wait_for` is too short. The runs that took 35 s match this.
+- The production code is not affected. The swap does what it must do: the log shows `upgrading to 9.9.9`, then the process becomes the new program. A late start of the new program does not lose data, and the old program does not run after the `exec`.
+- The fix is a longer wait in `wait_for` (the WI-116 branch sets it to 120 s). I did not change it here, to avoid a merge conflict.
+
 ## Follow-ups
 
 - Windows: confirm that the Scheduled Task keeps the process that the old one starts. If it does not, use `schtasks /End` and `/Run` for a task-based service (or a helper process).
