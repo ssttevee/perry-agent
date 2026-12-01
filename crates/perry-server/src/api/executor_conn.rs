@@ -29,7 +29,7 @@ use futures_util::StreamExt;
 use perry_protocol::ExecutorId;
 use perry_protocol::executor::{
     EXECUTOR_PROTOCOL_VERSION, ExecutorStatus, ExecutorToServer, NONCE_BYTES, OFFLINE_AFTER_SECS,
-    PING_INTERVAL_SECS, ServerToExecutor, signing_payload,
+    PING_INTERVAL_SECS, ServerToExecutor, protocol_supported, signing_payload,
 };
 use rand::RngCore;
 use tokio::sync::mpsc;
@@ -156,7 +156,7 @@ async fn handshake(
     let payload = signing_payload(nonce, &executor_id);
     key.verify_strict(&payload, &ed25519_dalek::Signature::from_bytes(&signature))
         .map_err(|_| Refused::Auth)?;
-    if protocol != EXECUTOR_PROTOCOL_VERSION {
+    if !protocol_supported(protocol) {
         return Err(Refused::Protocol);
     }
     Ok((row, executor_id, version, capabilities))
@@ -197,6 +197,7 @@ async fn run(st: AppState, mut socket: WebSocket, address: Option<String>) {
     let _ = tx.send(ServerToExecutor::HelloAck {
         executor_id: id,
         name: row.name.clone(),
+        protocol: Some(EXECUTOR_PROTOCOL_VERSION),
     });
     let connected = st.executors.connect(id, tx);
     let generation = connected.generation;

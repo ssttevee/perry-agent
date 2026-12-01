@@ -10,6 +10,9 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("enroll: {0}")]
     Enroll(String),
+    /// An upgrade failed. The installed program did not change.
+    #[error("upgrade: {0}")]
+    Upgrade(String),
     #[error("connection: {0}")]
     Connection(String),
     /// A git command failed.

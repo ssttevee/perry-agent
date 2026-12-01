@@ -21,7 +21,9 @@
 //!    [`signing_payload`]`(nonce, executor_id)`. The server checks it with the stored key.
 //! 3. The server answers `hello_ack`, or closes the socket. The server closes the socket with a
 //!    WebSocket close frame when the key is wrong, the executor is revoked, or `protocol` is
-//!    not [`EXECUTOR_PROTOCOL_VERSION`].
+//!    not in the range [`EXECUTOR_PROTOCOL_MIN`] to [`EXECUTOR_PROTOCOL_VERSION`]. `hello_ack`
+//!    carries the `protocol` of the server. The executor closes the connection when that
+//!    number is not in the same range. A `hello_ack` without `protocol` means version 1.
 //! 4. The server sends `ping` every [`PING_INTERVAL_SECS`] seconds. The executor answers
 //!    `pong`. The server marks the executor offline after [`OFFLINE_AFTER_SECS`] seconds
 //!    without any message, and closes the socket.
@@ -131,8 +133,32 @@ use crate::model::TerminalExitReason;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Version of the executor protocol. The executor sends it in `hello`.
+/// Version of the executor protocol. The executor sends it in `hello`, and the server sends
+/// it in `hello_ack`. It is the newest version that this build speaks.
+///
+/// # The two-step rule
+///
+/// The server and the executors do not update at the same time. So each side accepts all
+/// versions from [`EXECUTOR_PROTOCOL_MIN`] to [`EXECUTOR_PROTOCOL_VERSION`] of its own build.
+/// To make a change that is not compatible, use two releases:
+///
+/// 1. Release A raises [`EXECUTOR_PROTOCOL_VERSION`] and keeps [`EXECUTOR_PROTOCOL_MIN`].
+///    Release A understands the old and the new format. It sends a format that the peer
+///    understands (the old format when the peer reports the old version).
+/// 2. After all servers and executors run release A or newer, release B raises
+///    [`EXECUTOR_PROTOCOL_MIN`] and removes the old format.
+///
+/// A peer that is too old for the range of the other side is refused with a close frame.
+/// Never raise [`EXECUTOR_PROTOCOL_MIN`] in the same release that raises the version.
 pub const EXECUTOR_PROTOCOL_VERSION: u32 = 1;
+
+/// The oldest version of the executor protocol that this build still accepts.
+pub const EXECUTOR_PROTOCOL_MIN: u32 = 1;
+
+/// Is `version` in the range from [`EXECUTOR_PROTOCOL_MIN`] to [`EXECUTOR_PROTOCOL_VERSION`]?
+pub fn protocol_supported(version: u32) -> bool {
+    (EXECUTOR_PROTOCOL_MIN..=EXECUTOR_PROTOCOL_VERSION).contains(&version)
+}
 
 /// Most decoded bytes of the data of one `bundle_chunk`, `result_chunk`, `exec_bundle_chunk` or
 /// `exec_result_chunk` message (512 KiB).
@@ -346,6 +372,9 @@ pub enum ServerToExecutor {
     HelloAck {
         executor_id: ExecutorId,
         name: String,
+        /// The [`EXECUTOR_PROTOCOL_VERSION`] of the server. An old server does not send it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protocol: Option<u32>,
     },
     /// Start an exec. `bundle_chunks` `bundle_chunk` messages follow. The executor answers
     /// with `exec_output` (only with a command) and one `exec_exit`. See the module docs.
