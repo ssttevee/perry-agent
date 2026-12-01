@@ -6,7 +6,7 @@
 # writes the image names to compose.env. To build the images from a checkout, add the file
 # compose.build.yaml and use --build (see deploy/README.md, "Build from a checkout").
 #
-# Perry creates the runner containers itself (with the Docker socket). They join
+# Perry creates the workspace containers itself (with the Docker socket). They join
 # the network below. Compose does not know them. See deploy/README.md for the clean-up.
 name: ${PERRY_PROJECT:-perry}
 
@@ -24,7 +24,7 @@ services:
       # service use it. See docs/executors.md.
       PERRY_EXECUTOR_LISTEN: ${PERRY_EXECUTOR_LISTEN-0.0.0.0:7443}
       # A URL where an executor downloads the CA certificate. The enrollment commands on the
-      # Runners page use it. deploy/lan.sh sets it in LAN mode. An empty value is ignored.
+      # Executors page use it. deploy/lan.sh sets it in LAN mode. An empty value is ignored.
       PERRY_EXECUTOR_CA_URL: ${PERRY_EXECUTOR_CA_URL:-}
     ports:
       # The host side stays on loopback until you set PERRY_EXECUTOR_BIND_ADDR to a LAN or
@@ -113,7 +113,7 @@ services:
 
 networks:
   perry-net:
-    # A fixed name. The runner containers join this network by name
+    # A fixed name. The workspace containers join this network by name
     # ([docker] network in perry-server.toml).
     name: ${PERRY_NETWORK:-perry-net}
 

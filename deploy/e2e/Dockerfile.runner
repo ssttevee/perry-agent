@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.7
 # Test-only runner image: the normal runner image plus the fake pi.
 # The e2e script builds it. It must not be used outside tests.
-#   docker build -f deploy/e2e/Dockerfile.runner --build-arg RUNNER_BASE=perry-runner:dev .
-ARG RUNNER_BASE=perry-runner:dev
+#   docker build -f deploy/e2e/Dockerfile.runner --build-arg RUNNER_BASE=perry-workspace:dev .
+ARG RUNNER_BASE=perry-workspace:dev
 ARG RUST_VERSION=1.100.0
 
 FROM rust:${RUST_VERSION}-bookworm AS fakepi
