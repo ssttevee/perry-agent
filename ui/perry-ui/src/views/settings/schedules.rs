@@ -660,7 +660,7 @@ impl SchedulesView {
             .when(c.worktree_mode == WorktreeMode::FixedBranch, |d| {
                 d.child(field("Branch", &self.inputs.branch, cx))
                     .child(muted(
-                        "The runner cannot check out a fixed branch yet. Runs with this mode fail.",
+                        "The workspace container cannot check out a fixed branch yet. Runs with this mode fail.",
                         cx,
                     ))
             })

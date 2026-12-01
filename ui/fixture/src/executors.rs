@@ -131,7 +131,7 @@ fn admin_only(sh: &Shared, h: &HeaderMap) -> Option<Response> {
         return Some(error(
             StatusCode::FORBIDDEN,
             "forbidden",
-            "only instance admins can manage runners",
+            "only instance admins can manage executors",
         ));
     }
     None
@@ -178,7 +178,11 @@ async fn enroll(State(sh): St, h: HeaderMap, axum::Json(req): axum::Json<Value>)
     let mut st = sh.state.lock().unwrap();
     let ex = &mut st.executors;
     if ex.items.iter().any(|e| e["name"] == name) || ex.enrollments.iter().any(|(_, n)| n == name) {
-        return error(StatusCode::CONFLICT, "name_taken", "a runner has this name");
+        return error(
+            StatusCode::CONFLICT,
+            "name_taken",
+            "an executor has this name",
+        );
     }
     ex.made += 1;
     let token = format!("pe_fixture_{:04}", ex.made);
@@ -215,7 +219,7 @@ fn connect(sh: &Shared, name: &str) -> bool {
     let mut e = executor_json(
         n,
         name,
-        ("linux", "x86_64", "new-runner"),
+        ("linux", "x86_64", "new-executor"),
         "online",
         json!({}),
     );
@@ -243,7 +247,7 @@ async fn update(
     let mut st = sh.state.lock().unwrap();
     let items = &mut st.executors.items;
     let Some(i) = items.iter().position(|x| x["id"] == e) else {
-        return error(StatusCode::NOT_FOUND, "not_found", "no such runner");
+        return error(StatusCode::NOT_FOUND, "not_found", "no such executor");
     };
     if let Some(name) = req.get("name").and_then(Value::as_str) {
         if name.trim().is_empty() {
@@ -254,7 +258,11 @@ async fn update(
             );
         }
         if items.iter().any(|x| x["name"] == name && x["id"] != e) {
-            return error(StatusCode::CONFLICT, "name_taken", "a runner has this name");
+            return error(
+                StatusCode::CONFLICT,
+                "name_taken",
+                "an executor has this name",
+            );
         }
     }
     if let Some(labels) = req.get("labels").and_then(Value::as_object)
@@ -263,7 +271,7 @@ async fn update(
         return error(
             StatusCode::BAD_REQUEST,
             "invalid_request",
-            &format!("the key {key} is reported by the runner"),
+            &format!("the key {key} is reported by the executor"),
         );
     }
     let item = &mut items[i];
@@ -292,7 +300,7 @@ async fn revoke(State(sh): St, h: HeaderMap, Path(e): Path<String>) -> Response 
     }
     let mut st = sh.state.lock().unwrap();
     let Some(item) = st.executors.items.iter_mut().find(|x| x["id"] == e) else {
-        return error(StatusCode::NOT_FOUND, "not_found", "no such runner");
+        return error(StatusCode::NOT_FOUND, "not_found", "no such executor");
     };
     item["revoked_at"] = json!("2026-03-05T12:30:00Z");
     item["status"] = json!("offline");
@@ -306,10 +314,14 @@ async fn purge(State(sh): St, h: HeaderMap, Path(e): Path<String>) -> Response {
     }
     let mut st = sh.state.lock().unwrap();
     let Some(at) = st.executors.items.iter().position(|x| x["id"] == e) else {
-        return error(StatusCode::NOT_FOUND, "not_found", "no such runner");
+        return error(StatusCode::NOT_FOUND, "not_found", "no such executor");
     };
     if st.executors.items[at]["revoked_at"].is_null() {
-        return error(StatusCode::CONFLICT, "conflict", "revoke the runner first");
+        return error(
+            StatusCode::CONFLICT,
+            "conflict",
+            "revoke the executor first",
+        );
     }
     st.executors.items.remove(at);
     StatusCode::NO_CONTENT.into_response()

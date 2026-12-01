@@ -210,7 +210,7 @@ pub(crate) async fn recreate(State(sh): St, h: HeaderMap, Path(_ws): Path<String
         return err(
             StatusCode::FORBIDDEN,
             "forbidden",
-            "only an instance admin can recreate a runner",
+            "only an instance admin can recreate a workspace container",
         );
     }
     st.settings.recreated += 1;

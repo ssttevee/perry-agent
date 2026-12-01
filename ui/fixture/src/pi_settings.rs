@@ -127,7 +127,7 @@ async fn schema(State(sh): St, h: HeaderMap, Path(_ws): Path<String>) -> Respons
             return err(
                 StatusCode::NOT_IMPLEMENTED,
                 "runner_unsupported",
-                "this workspace runner is too old to give the pi settings schema",
+                "this workspace container is too old to give the pi settings schema",
             );
         }
     }

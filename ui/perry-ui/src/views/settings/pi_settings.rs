@@ -384,11 +384,14 @@ impl Render for PiSettingsView {
         match &self.phase {
             Phase::Loading => return col.child(muted("Loading…", cx)),
             Phase::Unsupported => {
-                return col.child(muted("Recreate the runner to use this page.", cx));
+                return col.child(muted(
+                    "Recreate the workspace container to use this page.",
+                    cx,
+                ));
             }
             Phase::NoWorkspace => {
                 return col.child(muted(
-                    "Make a workspace first. The settings schema comes from the runner of a workspace.",
+                    "Make a workspace first. The settings schema comes from the workspace container.",
                     cx,
                 ));
             }

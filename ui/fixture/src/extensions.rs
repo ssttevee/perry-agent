@@ -59,7 +59,7 @@ fn answer(st: &mut super::State_) -> Response {
         return (
             StatusCode::NOT_IMPLEMENTED,
             axum::Json(json!({"code": "runner_outdated",
-                "message": "the workspace runner is too old for this feature"})),
+                "message": "the workspace container is too old for this feature"})),
         )
             .into_response();
     }

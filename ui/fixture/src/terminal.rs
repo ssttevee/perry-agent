@@ -188,7 +188,7 @@ async fn create(
         let Some(found) = st.executors.find(wanted) else {
             return (
                 StatusCode::NOT_FOUND,
-                r#"{"code":"not_found","message":"no such runner"}"#,
+                r#"{"code":"not_found","message":"no such executor"}"#,
             )
                 .into_response();
         };
@@ -198,14 +198,14 @@ async fn create(
         if !allowed {
             return (
                 StatusCode::FORBIDDEN,
-                r#"{"code":"forbidden","message":"the workspace cannot use this runner"}"#,
+                r#"{"code":"forbidden","message":"the workspace cannot use this executor"}"#,
             )
                 .into_response();
         }
         if found["status"] != "online" {
             return (
                 StatusCode::CONFLICT,
-                r#"{"code":"executor_offline","message":"the runner is offline"}"#,
+                r#"{"code":"executor_offline","message":"the executor is offline"}"#,
             )
                 .into_response();
         }

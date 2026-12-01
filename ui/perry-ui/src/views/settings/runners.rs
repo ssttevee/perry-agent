@@ -1,7 +1,7 @@
 //! Instance > Runners (instance admins, design-v6 section 7, WI-091).
 //!
-//! The page lists the executors of the instance. "Add runner" makes an enrollment token and
-//! shows one install command for Linux and macOS, one for Windows (PowerShell) and one for Docker. The page shows "Waiting for the runner"
+//! The page lists the executors of the instance. "Add executor" makes an enrollment token and
+//! shows one install command for Linux and macOS, one for Windows (PowerShell) and one for Docker. The page shows "Waiting for the executor"
 //! until the list has an online runner with the planned name. The unique name of the runner is
 //! the link: the enrollment answer has no executor id. A row opens a form for the name, the
 //! user labels and the access. "Revoke" needs a second click.
@@ -31,7 +31,7 @@ use perry_protocol::rest::{Enrollment, UpdateExecutorRequest};
 use perry_protocol::{ExecutorId, Workspace, WorkspaceId};
 use std::collections::BTreeSet;
 
-/// The "Add runner" panel.
+/// The "Add executor" panel.
 enum Add {
     /// The user types the name.
     Name(Entity<TextInput>),
@@ -327,7 +327,9 @@ impl RunnersView {
                         if this.edit.as_ref().is_some_and(|e| e.id == id) {
                             this.edit = None;
                         }
-                        cx.emit(SectionEvent::Flash(Flash::Info("Runner saved.".to_owned())));
+                        cx.emit(SectionEvent::Flash(Flash::Info(
+                            "Executor saved.".to_owned(),
+                        )));
                     }
                     Err(e) => this.error = Some(error_text(&e)),
                 }
@@ -363,7 +365,7 @@ impl RunnersView {
                             this.edit = None;
                         }
                         cx.emit(SectionEvent::Flash(Flash::Info(format!(
-                            "Runner {title} revoked."
+                            "Executor {title} revoked."
                         ))));
                     }
                     Err(e) => this.error = Some(error_text(&e)),
@@ -397,7 +399,7 @@ impl RunnersView {
                 this.busy = false;
                 match result {
                     Ok(()) => cx.emit(SectionEvent::Flash(Flash::Info(format!(
-                        "Runner {name} deleted."
+                        "Executor {name} deleted."
                     )))),
                     Err(e) => this.error = Some(error_text(&e)),
                 }
@@ -620,9 +622,9 @@ impl RunnersView {
                 Some(
                     card(cx)
                         .gap_3()
-                        .child(div().font_weight(FontWeight::MEDIUM).child("Add runner"))
+                        .child(div().font_weight(FontWeight::MEDIUM).child("Add executor"))
                         .child(muted(
-                            "Give the runner a name. Perry then shows the commands that enroll it.",
+                            "Give the executor a name. Perry then shows the commands that enroll it.",
                             cx,
                         ))
                         .child(input)
@@ -679,7 +681,7 @@ impl RunnersView {
                         .gap_2()
                         .text_color(t.muted)
                         .child(icon("clock", t.muted))
-                        .child("Waiting for the runner")
+                        .child("Waiting for the executor")
                 };
                 Some(
                     card(cx)
@@ -687,11 +689,11 @@ impl RunnersView {
                         .child(
                             div()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(format!("Add runner: {name}")),
+                                .child(format!("Add executor: {name}")),
                         )
                         .child(muted(
                             format!(
-                                "Run one of these commands on the machine. It installs the runner as a \
+                                "Run one of these commands on the machine. It installs the executor as a \
                                  service. The token works once and expires at {}. Perry shows it \
                                  only now.",
                                 short_time(&enrollment.expires_at)
@@ -825,8 +827,8 @@ impl RunnersView {
                 "Labels",
                 Some(
                     muted(
-                        "Extra key and value pairs. An agent can pick a runner with a label selector. \
-                         The runner reports os, arch, docker and hostname itself.",
+                        "Extra key and value pairs. An agent can pick an executor with a label selector. \
+                         The executor reports os, arch, docker and hostname itself.",
                         cx,
                     )
                     .into_any_element(),
@@ -837,7 +839,7 @@ impl RunnersView {
             .into_any_element(),
             settings_row(
                 "Workspaces",
-                Some(muted("The workspaces that can use this runner.", cx).into_any_element()),
+                Some(muted("The workspaces that can use this executor.", cx).into_any_element()),
                 access,
                 stack,
             )
@@ -846,7 +848,7 @@ impl RunnersView {
                 "Revoke",
                 Some(
                     muted(
-                        "The runner loses access and its connection closes. To use the machine again, add it as a new runner.",
+                        "The executor loses access and its connection closes. To use the machine again, add it as a new executor.",
                         cx,
                     )
                     .into_any_element(),
@@ -871,7 +873,7 @@ impl RunnersView {
                     div()
                         .text_size(px(16.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("Edit runner: {}", edit.title)),
+                        .child(format!("Edit executor: {}", edit.title)),
                 )
                 .child(rows_card(rows, cx))
                 .child(
@@ -950,7 +952,7 @@ impl Render for RunnersView {
                     .px_4()
                     .py_3()
                     .child(muted(
-                        "No runners yet. A runner is a machine that runs commands for agents.",
+                        "No executors yet. An executor is a machine that runs commands for agents.",
                         cx,
                     ))
                     .into_any_element(),
@@ -965,14 +967,14 @@ impl Render for RunnersView {
             .flex_col()
             .gap_4()
             .child(muted(
-                "Runners are other machines that run commands for agents with the run_on tool. \
-                 A runner connects out to Perry, so it needs no open port.",
+                "Executors are other machines that run commands for agents with the run_on tool. \
+                 An executor connects out to Perry, so it needs no open port.",
                 cx,
             ))
             .when(!add_open && self.edit.is_none(), |d| {
                 d.child(
                     div().child(
-                        button("add-runner", "Add runner", Kind::Primary, cx)
+                        button("add-runner", "Add executor", Kind::Primary, cx)
                             .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx))),
                     ),
                 )

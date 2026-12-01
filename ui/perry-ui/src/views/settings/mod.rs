@@ -125,7 +125,7 @@ impl Section {
             Section::Config => "Config files",
             Section::Secrets => "Secrets",
             Section::GlobalConfig => "Config files",
-            Section::GlobalRunners => "Runners",
+            Section::GlobalRunners => "Executors",
         }
     }
 
@@ -995,10 +995,11 @@ impl SettingsPane {
             |this, result, _, cx| {
                 this.recreating = false;
                 this.flash = Some(match result {
-                    Ok(_) => Flash::Info("The runner is recreated.".to_owned()),
-                    Err(e) => {
-                        Flash::Error(format!("Cannot recreate the runner: {}", error_text(&e)))
-                    }
+                    Ok(_) => Flash::Info("The workspace container is recreated.".to_owned()),
+                    Err(e) => Flash::Error(format!(
+                        "Cannot recreate the workspace container: {}",
+                        error_text(&e)
+                    )),
                 });
                 cx.notify();
             },
@@ -1281,7 +1282,7 @@ impl SettingsPane {
             common::settings_row("Name", None, name_control, stack).into_any_element(),
             common::settings_row("Your role", None, value(role), stack).into_any_element(),
             common::settings_row(
-                "Runner",
+                "Workspace container",
                 (ws.runner_image.is_some() || image_outdated_text(&ws).is_some()).then(|| {
                     div()
                         .flex()
@@ -1313,14 +1314,14 @@ impl SettingsPane {
             } else if self.confirm_recreate {
                 "Confirm recreate"
             } else {
-                "Recreate runner"
+                "Recreate container"
             };
             rows.push(
                 common::settings_row(
-                    "Recreate runner",
+                    "Recreate container",
                     Some(
                         muted(
-                            "Replace the runner container with a new one from the current image. The files stay. Running sessions end.",
+                            "Replace the workspace container with a new one from the current image. The files stay. Running sessions end.",
                             cx,
                         )
                         .into_any_element(),
@@ -1345,7 +1346,7 @@ impl SettingsPane {
                     "Archive workspace",
                     Some(
                         muted(
-                            "Hide the workspace and stop its runner. The data stays. Instance admins can restore it.",
+                            "Hide the workspace and stop its workspace container. The data stays. Instance admins can restore it.",
                             cx,
                         )
                         .into_any_element(),
@@ -1432,7 +1433,7 @@ impl SettingsPane {
             Section::GlobalRunners => match (self.is_admin, &self.runners) {
                 (Some(true), Some(view)) => view.clone().into_any_element(),
                 (Some(_), _) => {
-                    muted("Only instance admins can manage runners.", cx).into_any_element()
+                    muted("Only instance admins can manage executors.", cx).into_any_element()
                 }
                 (None, _) => loading(cx),
             },
@@ -1628,5 +1629,5 @@ impl SettingsPane {
 
 /// The note of the runner row when the server says that the runner image is old.
 pub(crate) fn image_outdated_text(ws: &perry_protocol::Workspace) -> Option<&'static str> {
-    (ws.runner_image_outdated == Some(true)).then_some("Runner image is out of date")
+    (ws.runner_image_outdated == Some(true)).then_some("Container image is out of date")
 }

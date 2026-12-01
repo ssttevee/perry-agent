@@ -93,7 +93,7 @@ pub fn error_text(error: &Error) -> String {
 pub fn sync_note(sync: SyncState, what: &str) -> Option<String> {
     sync.is_pending().then(|| {
         format!(
-            "{what} saved. The runner sync is pending: the runner gets the change when it connects."
+            "{what} saved. The sync is pending: the workspace container gets the change when it connects."
         )
     })
 }
