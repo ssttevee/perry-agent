@@ -87,6 +87,15 @@ pub async fn start(
 pub async fn list(State(st): State<AppState>, Auth(user): Auth) -> ApiResult<Json<UpdateList>> {
     require_admin(&user)?;
     let mgr = manager(&st)?;
+    // Without a Compose stack the server cannot update itself. Say it with the reason, so
+    // that Settings shows it.
+    if let Err(reason) = mgr.settings() {
+        return Err(ApiErr::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "update_unavailable",
+            reason.to_owned(),
+        ));
+    }
     let rows = st.db.list_updates(LIST_LIMIT).await?;
     Ok(Json(UpdateList {
         items: rows

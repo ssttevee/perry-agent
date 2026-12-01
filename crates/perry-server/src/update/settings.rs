@@ -19,6 +19,9 @@ pub const DEFAULT_RELEASE_REGISTRY: &str = "ghcr.io/ssttevee";
 /// In the server container: the directory that holds the files of the updates.
 pub const DEFAULT_UPDATE_DIR: &str = "/var/lib/perry/update";
 
+/// The reason when the server does not run in a Compose stack (one `docker run`, WI-124).
+pub const SINGLE_CONTAINER_REASON: &str = "Self-update is not available for a single-container installation (no Compose stack). To update, pull the new server image and start the container again. The data volume keeps your data. See docs/install-manual.md.";
+
 /// The three images of a stack.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageSet {
@@ -73,10 +76,7 @@ impl UpdateSettings {
     ) -> Result<Self, String> {
         let deploy_dir = non_empty(env("PERRY_DEPLOY_DIR"))
             .or_else(|| label(own, "com.docker.compose.project.working_dir").map(str::to_owned))
-            .ok_or_else(|| {
-                "the server does not know the deploy directory of the stack (set PERRY_DEPLOY_DIR)"
-                    .to_owned()
-            })?;
+            .ok_or_else(|| SINGLE_CONTAINER_REASON.to_owned())?;
         let deploy_dir = PathBuf::from(deploy_dir);
         let project = non_empty(env("PERRY_PROJECT"))
             .or_else(|| label(own, "com.docker.compose.project").map(str::to_owned))

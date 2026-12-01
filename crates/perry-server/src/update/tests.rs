@@ -914,7 +914,8 @@ fn settings_come_from_the_environment_and_the_labels() {
     );
     assert_eq!(s.retag_workspace_image("custom:1", "t"), None);
     // The env wins. Without a deploy directory the settings are not available.
-    assert!(UpdateSettings::detect(&getter, None, &config).is_err());
+    let reason = UpdateSettings::detect(&getter, None, &config).unwrap_err();
+    assert_eq!(reason, super::settings::SINGLE_CONTAINER_REASON);
     // An update directory that is not mounted is not available.
     let none = |_: &str| None;
     assert!(UpdateSettings::detect(&none, Some(&own), &config).is_err());
@@ -960,7 +961,10 @@ mod api {
     }
 
     async fn api(with_manager: bool) -> Api {
-        let env = env().await;
+        api_with(env().await, with_manager).await
+    }
+
+    async fn api_with(env: Env, with_manager: bool) -> Api {
         let state = AppState::new(
             env.db.clone(),
             Arc::new(FakeRunner::new()),
@@ -1084,6 +1088,23 @@ mod api {
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
         assert_eq!(body["code"], "update_unavailable");
         let _ = &a.state;
+    }
+
+    #[tokio::test]
+    async fn the_list_and_the_start_give_the_reason_when_the_settings_are_missing() {
+        let a = api_with(env_with(timing(), false).await, true).await;
+        for (method, path, body) in [
+            (Method::GET, "/admin/updates", None),
+            (Method::POST, "/admin/update", Some(json!({"tag": "t"}))),
+        ] {
+            let (status, body) = a.call(true, method, path, body).await;
+            assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+            assert_eq!(body["code"], "update_unavailable");
+            assert!(
+                body["message"].as_str().unwrap().contains("no stack"),
+                "{body}"
+            );
+        }
     }
 
     #[tokio::test]
