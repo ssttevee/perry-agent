@@ -84,7 +84,14 @@ impl Config {
     pub fn save(&self, dir: &Path) -> Result<()> {
         fs::create_dir_all(dir)?;
         let text = toml::to_string_pretty(self).map_err(|e| Error::Config(e.to_string()))?;
-        fs::write(config_path(dir), text)?;
+        // The `[env]` table can hold secrets: only the owner may read the file.
+        let path = config_path(dir);
+        fs::write(&path, text)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        }
         Ok(())
     }
 
@@ -195,5 +202,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         cfg.save(dir.path()).unwrap();
         assert_eq!(Config::load(dir.path()).unwrap(), cfg);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(config_path(dir.path()))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "the config can hold secrets");
+        }
     }
 }

@@ -397,7 +397,14 @@ pub async fn run_dev(dir: &Path) -> Vec<Check> {
         let list = shell_output(&shell, "rustup toolchain list").await;
         checks.extend(check_toolchains(list.as_deref()));
     }
-    let zig = std::env::var("ZIG").unwrap_or_else(|_| "zig".into());
+    // `[env].ZIG` wins over the `ZIG` of this process, as it does for a command.
+    let zig = shell
+        .child_env()
+        .into_iter()
+        .find(|(k, _)| k == "ZIG")
+        .map(|(_, v)| v)
+        .or_else(|| std::env::var("ZIG").ok())
+        .unwrap_or_else(|| "zig".into());
     let zig_version = shell_output(&shell, &format!("\"{zig}\" version")).await;
     checks.push(check_zig(zig_version.as_deref()));
     let node = shell_output(&shell, "node --version").await;
