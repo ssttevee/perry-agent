@@ -54,6 +54,12 @@ pick_port() {
     echo "no free port" >&2; exit 1
 }
 PORT="$(pick_port)"
+# The private executor listener needs a free host port too (another stack can use 7443).
+EXEC_PORT=""
+for p in $(seq 18743 18843); do
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then EXEC_PORT="$p"; break; fi
+done
+[ -n "$EXEC_PORT" ] || { echo "no free port for the executor listener" >&2; exit 1; }
 BASE_URL="https://$MAIN_HOST:$PORT"
 AUTH_URL="https://$AUTH_HOST:$PORT"
 
@@ -186,6 +192,7 @@ docker build -q -f "$ROOT/docker/server/Dockerfile" -t "$SERVER_IMG" "$ROOT" >/d
 # ---- 2. Config ----
 step "make keys and config"
 PERRY_GEN_DIR="$GEN" PERRY_DOMAIN="$DOMAIN" PERRY_HTTPS_PORT="$PORT" PERRY_NETWORK="$NET" \
+    PERRY_EXECUTOR_PORT="$EXEC_PORT" \
     PERRY_PROJECT="$PROJECT" PERRY_WORKSPACE_IMAGE="$RUNNER_IMG" PERRY_SERVER_IMAGE="$SERVER_IMG" \
     "$ROOT/deploy/setup.sh"
 ALICE_PW="$(awk '$1=="alice"{print $2}' "$GEN/passwords.txt")"
