@@ -129,7 +129,7 @@ async fn migrations_0003_and_0004_keep_existing_data() {
             .unwrap();
     assert_eq!(
         versions,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 111]
     );
     let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
         .fetch_one(db.pool())
@@ -1886,7 +1886,7 @@ async fn migration_0008_applies_after_0009() {
             .unwrap();
     assert_eq!(
         versions,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 111]
     );
     let counts: Vec<(String, i64)> =
         sqlx::query_as("SELECT id, child_count FROM sessions ORDER BY id")
