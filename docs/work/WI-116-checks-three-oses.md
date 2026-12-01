@@ -1,10 +1,10 @@
 # WI-116: check-all on macOS and Windows, the summary and the agent instructions
 
-- Status: todo
+- Status: in-progress
 - Wave: 34
 - Depends on: 115
 - Path: `scripts/check-all.sh`, `scripts/ci-check.sh`, `AGENTS.md`, `docs/executors.md`, `crates/perry-executor` (`doctor --dev`)
-- Branch:
+- Branch: ssttevee/three-os-checks
 
 ## Goal
 
