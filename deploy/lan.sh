@@ -41,7 +41,7 @@ compose() {
     env -u PERRY_PROJECT -u PERRY_NETWORK -u PERRY_HOST -u PERRY_AUTH_HOST -u PERRY_APPS_DOMAIN \
         -u PERRY_HTTPS_PORT -u PERRY_SERVER_IMAGE -u AUTHELIA_IMAGE -u CADDY_IMAGE \
         -u PERRY_GEN_DIR -u PERRY_BIND_ADDR -u PERRY_CA_HOST_PORT -u PERRY_CA_PORT \
-        -u PERRY_EXECUTOR_CA_URL \
+        -u PERRY_EXECUTOR_CA_URL -u PERRY_VERSION -u PERRY_EXECUTOR_IMAGE -u PERRY_EXECUTOR_PORT \
         docker compose -f "$HERE/compose.yaml" --env-file "$ENVF" "$@"
 }
 env_get() { sed -n "s/^$2=//p" "$1" | head -n 1; }

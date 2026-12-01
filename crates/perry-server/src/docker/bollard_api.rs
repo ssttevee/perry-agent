@@ -10,8 +10,8 @@ use bollard::models::{
     NetworkCreateRequest, NetworkingConfig, VolumeCreateRequest,
 };
 use bollard::query_parameters::{
-    ListContainersOptions, ListVolumesOptions, RemoveContainerOptions, RemoveVolumeOptions,
-    StopContainerOptions,
+    CreateImageOptions, ListContainersOptions, ListVolumesOptions, RemoveContainerOptions,
+    RemoveVolumeOptions, StopContainerOptions,
 };
 
 use super::api::{
@@ -193,6 +193,28 @@ impl DockerApi for BollardDocker {
                 other => Err(other),
             },
         }
+    }
+
+    async fn pull_image(&self, reference: &str) -> Result<(), DockerError> {
+        use futures_util::StreamExt;
+        let options = CreateImageOptions {
+            from_image: Some(reference.to_owned()),
+            ..Default::default()
+        };
+        let mut stream = self.docker.create_image(Some(options), None, None);
+        while let Some(item) = stream.next().await {
+            let info = item.map_err(|e| match map_err(e) {
+                DockerError::NotFound => {
+                    DockerError::Other("the registry has no such image".into())
+                }
+                other => other,
+            })?;
+            // Docker can report a failure inside the stream.
+            if let Some(detail) = info.error_detail.as_ref().and_then(|d| d.message.clone()) {
+                return Err(DockerError::Other(detail));
+            }
+        }
+        Ok(())
     }
 
     async fn create_container(&self, spec: &ContainerSpec) -> Result<String, DockerError> {
