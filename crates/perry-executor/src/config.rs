@@ -1,5 +1,6 @@
 //! Config directory, `config.toml` and the key file (design-v6 section 4.2).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -36,6 +37,11 @@ pub struct Config {
     /// The shell for commands on Windows (for example `pwsh -NoProfile -Command`). Unused on Unix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
+    /// Extra environment variables for each command and terminal (`[env]` table). A value can
+    /// use `$PATH` (`%PATH%` on Windows) to add to the old value. The values can be secrets:
+    /// never print them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
 }
 
 /// The config directory: `$PERRY_EXECUTOR_HOME`, else `~/.config/perry-executor` (Linux and
@@ -78,7 +84,14 @@ impl Config {
     pub fn save(&self, dir: &Path) -> Result<()> {
         fs::create_dir_all(dir)?;
         let text = toml::to_string_pretty(self).map_err(|e| Error::Config(e.to_string()))?;
-        fs::write(config_path(dir), text)?;
+        // The `[env]` table can hold secrets: only the owner may read the file.
+        let path = config_path(dir);
+        fs::write(&path, text)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        }
         Ok(())
     }
 
@@ -160,8 +173,43 @@ mod tests {
             root: dir.path().join("root"),
             ca_cert: None,
             shell: None,
+            env: BTreeMap::new(),
         };
         cfg.save(dir.path()).unwrap();
         assert_eq!(Config::load(dir.path()).unwrap(), cfg);
+        let text = fs::read_to_string(config_path(dir.path())).unwrap();
+        assert!(!text.contains("[env]"), "an empty table is not written");
+    }
+
+    const BASE: &str = "server_url = \"https://x\"\n\
+        executor_id = \"018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8a\"\n\
+        name = \"n\"\nroot = \"/r\"\n";
+
+    #[test]
+    fn old_config_has_no_env() {
+        let cfg: Config = toml::from_str(BASE).unwrap();
+        assert!(cfg.env.is_empty());
+    }
+
+    #[test]
+    fn env_table_keeps_literal_windows_paths() {
+        let text = format!(
+            "{BASE}[env]\nZIG = 'C:\\Program Files\\Zig\\zig.exe'\nPATH = \"/opt/zig:$PATH\"\n"
+        );
+        let cfg: Config = toml::from_str(&text).unwrap();
+        assert_eq!(cfg.env["ZIG"], r"C:\Tools\Zig\zig.exe");
+        assert_eq!(cfg.env["PATH"], "/opt/zig:$PATH");
+        let dir = tempfile::tempdir().unwrap();
+        cfg.save(dir.path()).unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap(), cfg);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(config_path(dir.path()))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "the config can hold secrets");
+        }
     }
 }

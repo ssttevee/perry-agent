@@ -34,8 +34,38 @@ The options of `perry-executor install` are:
 - `--name <name>`, `--root <dir>`, `--shell <command>` (Windows). They have the same meaning as for `enroll`.
 - `--ca-url <url>` downloads the CA file of a private CA to `~/.perry-executor/<server host>/ca.crt` and trusts it. `--ca-cert <file>` uses a file that you have.
 - `--service-name <name>`, `--service-kind <kind>` and `--no-service` for special cases.
+- `--no-capture-path` keeps the fixed `PATH` of the service. See "The environment of the service" below.
 
 A repeat of the command is safe. It replaces the service and keeps the key. With a new `--token`, it enrolls the machine again, and the old entry in the Executors list stays until you revoke it.
+
+### The environment of the service
+
+A service gets a small environment from its manager. A tool that only your shell profile adds to the `PATH` (for example Zig in `~/.zshrc`) is then missing for the commands of the executor. Two things fix this.
+
+**1. `install` writes the `PATH` of your shell into the service** (launchd and systemd).
+
+- It takes the `PATH` of the shell that runs `install`. It puts the usual places after it: `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`. Each directory stays once.
+- Run `install` again after you change the `PATH`. The repeat of the command writes the new `PATH`.
+- `--no-capture-path` keeps the old fixed list. On Linux it writes no `PATH` line.
+- A Scheduled Task on Windows already gets the user environment, including the user `PATH`. Install writes nothing there.
+- `perry-executor doctor` shows the `PATH` that the service file sets. This is the value in the file. It is not the `PATH` of the running process.
+
+**2. The `[env]` table of `config.toml`** gives extra variables to each command and each terminal. Use a TOML literal string (single quotes), so that Windows backslashes stay as they are:
+
+```toml
+[env]
+ZIG = 'C:\Tools\Zig\zig.exe'
+# Windows:
+PATH = 'C:\Tools\Zig;%PATH%'
+# macOS and Linux: PATH = "/opt/zig:$PATH"
+```
+
+- A value can use `$PATH` (macOS and Linux) or `%PATH%` (Windows, any case) to add to the old `PATH` of the executor process. Other text stays as it is. No other variable is expanded.
+- The table wins over the environment of the service. The executor sets `PERRY_CACHE_DIR`, `TERM` and `COLORTERM` after the table, so the table cannot change them.
+- On Unix, a login shell runs the commands. A profile can still change a variable after the table sets it.
+- The table is optional. A config without it works as before. `install` with a new `--token` keeps the table.
+- The values can be secrets. `doctor` shows the keys only. Do not put the values in a log or a chat.
+- The executor reads the table when it starts. Restart the service after a change.
 
 Other commands:
 
@@ -93,7 +123,7 @@ Run `perry-executor doctor --dev` on each machine. It does the normal checks, an
 
 1. Install the Xcode command line tools: `xcode-select --install`.
 2. Install rustup from https://rustup.rs. Then run `rustup toolchain install stable 1.100.0 --profile minimal`. The `rust-toolchain.toml` files add `rustfmt`, `clippy` and the wasm target on the first cargo call.
-3. Install Zig 0.17 (for example from https://ziglang.org/download/) and put it on the `PATH`. The `PATH` must be set for a non-interactive login shell, because commands run with `$SHELL -lc`. Put the line in `~/.zprofile`, not only in `~/.zshrc`. A different way is to set `ZIG` there.
+3. Install Zig 0.17 (for example from https://ziglang.org/download/) and put it on the `PATH`. The `PATH` must be set for a non-interactive login shell, because commands run with `$SHELL -lc`. Put the line in `~/.zprofile`, not only in `~/.zshrc`. A different way is to set `ZIG` there, or to put `ZIG` or `PATH` in the `[env]` table of `config.toml`. If you use a service, run `install` again after the change, so that the service gets your `PATH`.
 4. Install Node 20 or later. When you use nvm, load it in `~/.zprofile` too.
 5. Run `perry-executor doctor --dev`.
 
@@ -101,7 +131,7 @@ Run `perry-executor doctor --dev` on each machine. It does the normal checks, an
 
 1. Install [Git for Windows](https://gitforwindows.org/). It gives `bash.exe`.
 2. Install rustup (`rustup-init.exe`, MSVC toolchain) and the Visual Studio Build Tools with the Windows SDK. Then run `rustup toolchain install stable 1.100.0 --profile minimal`.
-3. Install Zig 0.17 (the zip for `x86_64-windows`). Add its directory to the user `PATH`, or set `ZIG`.
+3. Install Zig 0.17 (the zip for `x86_64-windows`). Add its directory to the user `PATH`, or set `ZIG`. You can also set it in the `[env]` table of `config.toml`, for example `ZIG = 'C:\Tools\Zig\zig.exe'` (single quotes keep the backslashes). Restart the executor after a change.
 4. Install Node 20 or later.
 5. Make the executor run commands in Git Bash. Enroll with `--shell` (PowerShell syntax):
    ```powershell
@@ -202,7 +232,7 @@ To run it at login, copy the binary to a fixed place (for example `~/.local/bin/
 </plist>
 ```
 
-Then run `launchctl load ~/Library/LaunchAgents/gg.perry.executor.plist`. Commands run with your login shell (`$SHELL -lc`), so your normal `PATH` applies.
+Then run `launchctl load ~/Library/LaunchAgents/gg.perry.executor.plist`. Commands run with your login shell (`$SHELL -lc`). The `PATH` of the login shell is still a start from the `PATH` of the plist. `perry-executor install` writes the `PATH` of your shell into the plist for you. To add tools by hand, add them to the `PATH` of the plist, or use the `[env]` table.
 
 ## 4. Linux
 
@@ -237,7 +267,7 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-Run `perry-executor enroll` as the same user first.
+Run `perry-executor enroll` as the same user first. With `perry-executor install` the unit gets an `Environment="PATH=..."` line with the `PATH` of your shell. To add tools by hand, add such a line, or use the `[env]` table.
 
 ## 5. Windows
 
@@ -258,7 +288,7 @@ $s = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSp
 Register-ScheduledTask -TaskName "Perry executor" -Action $a -Trigger $t -Settings $s
 ```
 
-A Windows service (for example with NSSM) also works. The service user needs the same `PATH` and the same config directory. The Windows code has no live test yet: the first install is a test. Report problems as work items.
+The Scheduled Task from `perry-executor install` gets the user environment at logon. Set tool paths in the user `PATH` or in the `[env]` table, and restart the task after a change. A Windows service (for example with NSSM) also works. The service user needs the same `PATH` and the same config directory. The Windows code has no live test yet: the first install is a test. Report problems as work items.
 
 ## 6. The private listener
 

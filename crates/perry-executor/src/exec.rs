@@ -1,6 +1,7 @@
 //! Run one shell command in a checkout: login shell, one combined output stream with byte
 //! offsets, a timeout, a cancel, and the exec log `.perry-exec/last.log`.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Stdio;
@@ -23,9 +24,88 @@ pub struct ShellSpec {
     pub program: String,
     /// The arguments that come before the command line (for example `-lc`).
     pub args: Vec<String>,
+    /// The `[env]` table of `config.toml`. The values are not expanded yet: see
+    /// [`ShellSpec::child_env`]. Never log the values, they can hold secrets.
+    pub env: BTreeMap<String, String>,
+}
+
+/// The name of the variable that a value can use to add to the old value.
+const PATH_VAR: &str = "PATH";
+
+/// Replace the token `$PATH` (Unix) or `%PATH%` (Windows, any case) in `value` with
+/// `inherited`. Other text stays as it is. `$PATH_X` is not a token.
+pub fn expand_path_token(value: &str, inherited: &str) -> String {
+    #[cfg(not(windows))]
+    {
+        let mut out = String::with_capacity(value.len());
+        let mut rest = value;
+        while let Some(at) = rest.find("$PATH") {
+            let after = &rest[at + "$PATH".len()..];
+            out.push_str(&rest[..at]);
+            let continues = after
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            if continues {
+                out.push_str("$PATH");
+            } else {
+                out.push_str(inherited);
+            }
+            rest = after;
+        }
+        out.push_str(rest);
+        out
+    }
+    #[cfg(windows)]
+    {
+        let token = "%PATH%";
+        let lower = value.to_ascii_lowercase();
+        let lower_token = token.to_ascii_lowercase();
+        let mut out = String::with_capacity(value.len());
+        let mut at = 0;
+        while let Some(found) = lower[at..].find(&lower_token) {
+            out.push_str(&value[at..at + found]);
+            out.push_str(inherited);
+            at += found + token.len();
+        }
+        out.push_str(&value[at..]);
+        out
+    }
+}
+
+/// Expand every value of `env` against `inherited_path` (an unset PATH is empty).
+pub fn expand_env(
+    env: &BTreeMap<String, String>,
+    inherited_path: Option<&str>,
+) -> Vec<(String, String)> {
+    let inherited = inherited_path.unwrap_or("");
+    env.iter()
+        .map(|(k, v)| (k.clone(), expand_path_token(v, inherited)))
+        .collect()
+}
+
+/// The PATH of this process. On Windows the name has any case.
+fn inherited_path() -> Option<String> {
+    std::env::vars_os()
+        .find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(PATH_VAR))
+        .and_then(|(_, v)| v.into_string().ok())
 }
 
 impl ShellSpec {
+    /// The variables from `[env]` with `$PATH` expanded against the PATH of this process.
+    pub fn child_env(&self) -> Vec<(String, String)> {
+        expand_env(&self.env, inherited_path().as_deref())
+    }
+
+    /// Like [`ShellSpec::from_config`], and with the `[env]` table of the config.
+    pub fn from_full_config(config: Option<&crate::config::Config>) -> Self {
+        let mut spec = Self::from_config(config.and_then(|c| c.shell.as_deref()));
+        if let Some(config) = config {
+            spec.env = config.env.clone();
+        }
+        spec
+    }
+
     /// Unix: `$SHELL -lc`, else `/bin/bash` or `/bin/sh`. Windows: the configured shell (a
     /// program and its arguments, split at spaces), else `cmd /C`.
     pub fn from_config(configured: Option<&str>) -> Self {
@@ -45,15 +125,21 @@ impl ShellSpec {
             Self {
                 program,
                 args: vec!["-lc".into()],
+                env: BTreeMap::new(),
             }
         }
         #[cfg(not(unix))]
         {
             match parse_shell_command(configured.unwrap_or("")) {
-                Some((program, args)) => Self { program, args },
+                Some((program, args)) => Self {
+                    program,
+                    args,
+                    env: BTreeMap::new(),
+                },
                 None => Self {
                     program: "cmd".into(),
                     args: vec!["/C".into()],
+                    env: BTreeMap::new(),
                 },
             }
         }
@@ -178,6 +264,7 @@ pub async fn run_command(
     }
     #[cfg(not(windows))]
     cmd.arg(command);
+    cmd.envs(shell.child_env());
     if let Some(cache) = cache_dir {
         cmd.env(crate::config::CACHE_ENV, cache);
     }
@@ -257,7 +344,34 @@ fn pump(
 
 #[cfg(test)]
 mod shell_tests {
-    use super::parse_shell_command;
+    use super::{expand_env, parse_shell_command};
+    use std::collections::BTreeMap;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn path_token_is_expanded() {
+        let mut env = BTreeMap::new();
+        env.insert("PATH".to_owned(), "/opt/zig:$PATH".to_owned());
+        env.insert("TWICE".to_owned(), "$PATH|$PATH".to_owned());
+        env.insert("NOT".to_owned(), "$PATH_X $PATHS $HOME".to_owned());
+        env.insert("PLAIN".to_owned(), "a b".to_owned());
+        let out: BTreeMap<_, _> = expand_env(&env, Some("/usr/bin")).into_iter().collect();
+        assert_eq!(out["PATH"], "/opt/zig:/usr/bin");
+        assert_eq!(out["TWICE"], "/usr/bin|/usr/bin");
+        assert_eq!(out["NOT"], "$PATH_X $PATHS $HOME");
+        assert_eq!(out["PLAIN"], "a b");
+        let none: BTreeMap<_, _> = expand_env(&env, None).into_iter().collect();
+        assert_eq!(none["PATH"], "/opt/zig:");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_token_is_expanded() {
+        let mut env = BTreeMap::new();
+        env.insert("PATH".to_owned(), r"E:\Zig;%Path%".to_owned());
+        let out: BTreeMap<_, _> = expand_env(&env, Some(r"C:\Windows")).into_iter().collect();
+        assert_eq!(out["PATH"], r"E:\Zig;C:\Windows");
+    }
 
     #[test]
     fn shell_command_is_split() {
@@ -276,5 +390,43 @@ mod shell_tests {
         assert_eq!(split("   "), None);
         assert_eq!(split(r#""unclosed -lc"#), None);
         assert_eq!(split(r#""" -lc"#), None);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod env_run_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_command_gets_the_env_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut env = BTreeMap::new();
+        env.insert("PERRY_T_ONE".to_owned(), "one two".to_owned());
+        env.insert("PERRY_T_PATH".to_owned(), "/zig:$PATH".to_owned());
+        let shell = ShellSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into()],
+            env,
+        };
+        let (_cancel_tx, cancel) = watch::channel(false);
+        let (tx, mut rx) = mpsc::channel(16);
+        let outcome = run_command(
+            &shell,
+            dir.path(),
+            "printf '%s|%s' \"$PERRY_T_ONE\" \"$PERRY_T_PATH\"",
+            None,
+            Duration::from_secs(20),
+            cancel,
+            tx,
+        )
+        .await;
+        assert_eq!(outcome, Outcome::Exited(Some(0)));
+        let mut text = Vec::new();
+        while let Some((_, chunk)) = rx.recv().await {
+            text.extend(chunk);
+        }
+        let text = String::from_utf8(text).unwrap();
+        let path = std::env::var("PATH").unwrap_or_default();
+        assert_eq!(text, format!("one two|/zig:{path}"));
     }
 }

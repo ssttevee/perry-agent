@@ -56,6 +56,7 @@ pub async fn enroll(dir: &Path, opts: &EnrollOptions) -> Result<Config> {
                     .map(std::path::absolute)
                     .transpose()?,
                 shell: opts.shell.clone(),
+                env: Default::default(),
             };
             cfg.save(dir)?;
             Ok(cfg)

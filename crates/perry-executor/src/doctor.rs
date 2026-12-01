@@ -319,6 +319,52 @@ pub fn check_git_bash(shell: &str, exists: impl Fn(&str) -> bool) -> Check {
     )
 }
 
+/// The names of the `[env]` table. Never show the values: they can hold secrets.
+pub fn check_env(env: &std::collections::BTreeMap<String, String>) -> Check {
+    if env.is_empty() {
+        return Check::ok("env", "no [env] table in config.toml");
+    }
+    let keys: Vec<&str> = env.keys().map(String::as_str).collect();
+    Check::ok(
+        "env",
+        format!("[env] sets {} (values not shown)", keys.join(", ")),
+    )
+}
+
+/// The PATH that the installed service file sets. This is the configured value, not the PATH
+/// of the running process.
+pub fn check_service_path(dir: &Path) -> Option<Check> {
+    let record = crate::service::ServiceRecord::load(dir)?;
+    let name = "service PATH";
+    let Some(file) = crate::install::home_dir()
+        .ok()
+        .and_then(|home| crate::service::service_file_path(record.kind, &record.name, &home))
+    else {
+        return Some(Check::ok(
+            name,
+            "the Scheduled Task gets the user environment at logon",
+        ));
+    };
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return Some(Check::fix(
+            name,
+            format!("cannot read {}. Run install again.", file.display()),
+        ));
+    };
+    Some(
+        match crate::service::path_of_service_text(record.kind, &text) {
+            Some(path) => Check::ok(name, format!("{path} (from {})", file.display())),
+            None => Check::ok(
+                name,
+                format!(
+                    "{} sets no PATH; the manager default applies",
+                    file.display()
+                ),
+            ),
+        },
+    )
+}
+
 /// The output of a command line that runs in the shell of the executor, like a `run_on`
 /// command. A tool that a login script puts on the `PATH` is found this way. It returns `None`
 /// when the command fails.
@@ -326,6 +372,7 @@ async fn shell_output(shell: &ShellSpec, command_line: &str) -> Option<String> {
     let out = tokio::process::Command::new(&shell.program)
         .args(&shell.args)
         .arg(command_line)
+        .envs(shell.child_env())
         .stdin(std::process::Stdio::null())
         .output()
         .await
@@ -343,14 +390,21 @@ async fn shell_output(shell: &ShellSpec, command_line: &str) -> Option<String> {
 pub async fn run_dev(dir: &Path) -> Vec<Check> {
     let mut checks = Vec::new();
     let cfg = Config::load(dir).ok();
-    let shell = ShellSpec::from_config(cfg.as_ref().and_then(|c| c.shell.as_deref()));
+    let shell = ShellSpec::from_full_config(cfg.as_ref());
     let rustup = shell_output(&shell, "rustup --version").await;
     checks.push(check_rustup(rustup.as_deref()));
     if rustup.is_some() {
         let list = shell_output(&shell, "rustup toolchain list").await;
         checks.extend(check_toolchains(list.as_deref()));
     }
-    let zig = std::env::var("ZIG").unwrap_or_else(|_| "zig".into());
+    // `[env].ZIG` wins over the `ZIG` of this process, as it does for a command.
+    let zig = shell
+        .child_env()
+        .into_iter()
+        .find(|(k, _)| k == "ZIG")
+        .map(|(_, v)| v)
+        .or_else(|| std::env::var("ZIG").ok())
+        .unwrap_or_else(|| "zig".into());
     let zig_version = shell_output(&shell, &format!("\"{zig}\" version")).await;
     checks.push(check_zig(zig_version.as_deref()));
     let node = shell_output(&shell, "node --version").await;
@@ -367,7 +421,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
     let git = crate::git::git_version().await;
     checks.push(check_git(git.as_deref()));
     let cfg = Config::load(dir).ok();
-    let shell = ShellSpec::from_config(cfg.as_ref().and_then(|c| c.shell.as_deref()));
+    let shell = ShellSpec::from_full_config(cfg.as_ref());
     checks.push(check_shell(&shell, |p| {
         crate::caps::on_path(p) || Path::new(p).exists()
     }));
@@ -384,6 +438,8 @@ pub async fn run(dir: &Path) -> Vec<Check> {
         ));
         return checks;
     };
+    checks.push(check_env(&cfg.env));
+    checks.extend(check_service_path(dir));
     let url_check = check_url(&cfg.server_url);
     let url_ok = url_check.is_ok();
     checks.push(url_check);
@@ -452,10 +508,22 @@ mod tests {
     }
 
     #[test]
+    fn env_check_shows_keys_and_never_values() {
+        let mut env = std::collections::BTreeMap::new();
+        assert!(check_env(&env).line().contains("no [env]"));
+        env.insert("TOKEN".into(), "s3cret-value".into());
+        env.insert("ZIG".into(), "/opt/zig".into());
+        let line = check_env(&env).line();
+        assert!(line.contains("TOKEN") && line.contains("ZIG"));
+        assert!(!line.contains("s3cret-value") && !line.contains("/opt/zig"));
+    }
+
+    #[test]
     fn shell_check() {
         let shell = ShellSpec {
             program: "zsh".into(),
             args: vec![],
+            env: Default::default(),
         };
         assert!(check_shell(&shell, |_| true).is_ok());
         assert!(!check_shell(&shell, |_| false).is_ok());

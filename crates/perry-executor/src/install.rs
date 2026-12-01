@@ -23,6 +23,8 @@ pub struct InstallOptions {
     pub kind: Option<ServiceKind>,
     pub service_name: Option<String>,
     pub no_service: bool,
+    /// Keep the fixed service PATH. Do not write the PATH of this shell into the service.
+    pub no_capture_path: bool,
 }
 
 /// The home directory of the user.
@@ -177,6 +179,8 @@ pub async fn install(
             Config::load(dir)?
         }
         (Some(token), _) => {
+            // Keep the `[env]` table of an old config.
+            let old_env = Config::load(dir).map(|c| c.env).unwrap_or_default();
             let aside = Aside::new(dir)?;
             let result = enroll::enroll(
                 dir,
@@ -201,6 +205,11 @@ pub async fn install(
                         );
                     }
                     aside.drop_old();
+                    let mut cfg = cfg;
+                    if !old_env.is_empty() {
+                        cfg.env = old_env;
+                        cfg.save(dir)?;
+                    }
                     cfg
                 }
                 Err(e) => {
@@ -224,7 +233,25 @@ pub async fn install(
         .clone()
         .unwrap_or_else(|| DEFAULT_SERVICE_NAME.to_owned());
     let exe = std::env::current_exe()?;
+    // Only launchd and systemd need the PATH. A Scheduled Task gets the user environment.
+    let path = if opts.no_capture_path || kind == ServiceKind::Task {
+        None
+    } else {
+        let captured = match std::env::var("PATH") {
+            Ok(p) => Some(p),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(_) => {
+                return Err(Error::Config(
+                    "the PATH is not valid UTF-8; fix it or use --no-capture-path".into(),
+                ));
+            }
+        };
+        let merged = service::merge_path(captured.as_deref());
+        service::check_service_path(&merged)?;
+        Some(merged)
+    };
     let spec = ServiceSpec {
+        path,
         kind,
         log: service::default_log_path(kind, &name, &home, dir),
         name,
@@ -390,6 +417,7 @@ mod tests {
             root: tmp.path().join("root"),
             ca_cert: None,
             shell: None,
+            env: Default::default(),
         };
         cfg.save(&dir).unwrap();
         let cache = cfg.cache_root().join("ws1/target");

@@ -101,6 +101,10 @@ enum Command {
         /// Enroll only. Do not install a service.
         #[arg(long)]
         no_service: bool,
+        /// Keep the fixed PATH of the service. By default, install writes the PATH of this
+        /// shell into the service (launchd and systemd).
+        #[arg(long)]
+        no_capture_path: bool,
     },
     /// Remove the service. With --purge, also delete the key, the config and the checkouts.
     Uninstall {
@@ -178,10 +182,8 @@ async fn main() -> Result<()> {
     if let Command::PtyCheck { seconds } = cli.command {
         // No config and no server: use the shell of the config if there is one.
         let dir = config::config_dir().ok();
-        let configured = dir
-            .and_then(|d| Config::load(&d).ok())
-            .and_then(|c| c.shell);
-        let shell = ShellSpec::from_config(configured.as_deref());
+        let config = dir.and_then(|d| Config::load(&d).ok());
+        let shell = ShellSpec::from_full_config(config.as_ref());
         let cwd = std::env::current_dir()?;
         pty_check::run(&shell, &cwd, seconds)?;
         return Ok(());
@@ -224,6 +226,7 @@ async fn main() -> Result<()> {
             service_kind,
             service_name,
             no_service,
+            no_capture_path,
         } => {
             install::install(
                 &dir,
@@ -238,6 +241,7 @@ async fn main() -> Result<()> {
                     kind: service_kind,
                     service_name,
                     no_service,
+                    no_capture_path,
                 },
                 &install::real_system(),
             )
