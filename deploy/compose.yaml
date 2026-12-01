@@ -29,6 +29,15 @@ services:
       # The dev registry (dev profile). The server gives it to the workspace containers.
       # Empty means no registry.
       PERRY_DEV_REGISTRY: ${PERRY_DEV_REGISTRY:-}
+      # The self-update (WI-114). The server starts an updater container that runs
+      # deploy/update.sh. The updater mounts the deploy directory at the same absolute
+      # path as on the host, so Compose resolves the relative paths. Empty values use the
+      # Compose labels of this container.
+      PERRY_DEPLOY_DIR: ${PERRY_DEPLOY_DIR:-}
+      PERRY_PROJECT: ${PERRY_PROJECT:-perry}
+      PERRY_UPDATE_REGISTRY: ${PERRY_UPDATE_REGISTRY:-}
+      PERRY_UPDATER_IMAGE: ${PERRY_UPDATER_IMAGE:-}
+      PERRY_DOCKER_SOCKET: ${PERRY_DOCKER_SOCKET:-/var/run/docker.sock}
     ports:
       # The host side stays on loopback until you set PERRY_EXECUTOR_BIND_ADDR to a LAN or
       # Tailscale address. Do not publish it on an untrusted network.
@@ -39,6 +48,8 @@ services:
       # The CA of the local stack. `auth.ca_file` in perry-server.toml points to it.
       - ${PERRY_GEN_DIR:-./.generated}/tls/ca.crt:/etc/perry/ca.crt:ro
       - ${PERRY_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+      # The files of the updates: the parameters, the log and the result of the updater.
+      - ${PERRY_GEN_DIR:-./.generated}/update:/var/lib/perry/update
     secrets:
       - perry_secrets_key
       - perry_oidc_secret

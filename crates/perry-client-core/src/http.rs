@@ -26,6 +26,7 @@ mod executors;
 mod extensions;
 mod fork;
 mod parity;
+mod updates;
 
 /// The response header that tells if the runner has a config change (design section 10).
 const SYNC_HEADER: &str = "x-perry-sync";

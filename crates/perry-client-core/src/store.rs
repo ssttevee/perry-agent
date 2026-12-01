@@ -1991,6 +1991,7 @@ mod panel_tabs;
 pub use panel_tabs::PanelTabsPut;
 mod parity;
 mod terminals;
+mod updates;
 
 #[cfg(test)]
 mod project_ticket_tests {

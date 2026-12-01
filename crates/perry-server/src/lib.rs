@@ -9,6 +9,7 @@
 //! - `layers`: push of config layers and secrets to the runners (WI-018).
 //! - `proxy`: workspace port proxy (WI-019).
 //! - `scheduler`: the schedule loop and run launcher (WI-016).
+//! - `update`: self-update with rollback (WI-114).
 //! - `web`: static files of the web app (WI-017).
 //! - `config`, `identity`: shared seams. Change them only in small, additive steps.
 
@@ -22,6 +23,7 @@ pub mod identity;
 pub mod layers;
 pub mod proxy;
 pub mod scheduler;
+pub mod update;
 pub mod web;
 
 /// The build id of this server: `<version>+<git sha>[.dirty]`. See `build/build_id.rs`.

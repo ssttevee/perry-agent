@@ -231,6 +231,9 @@ impl RunnerRequestHandler for AppState {
                     },
                 }
             }
+            RunnerRequest::StartUpdate { session_id, tag } => {
+                super::updates::runner_start(self, workspace, session_id, tag).await
+            }
             body @ (RunnerRequest::ListExecutors { .. }
             | RunnerRequest::ResolveExecutor { .. }
             | RunnerRequest::ExecStart { .. }) => {

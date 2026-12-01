@@ -35,6 +35,7 @@ mod panel_tabs;
 mod projects;
 mod schedules;
 mod sessions;
+mod updates;
 mod users;
 mod workspaces;
 
@@ -53,6 +54,7 @@ pub use executors::{Executor, ExecutorCheckout, UpdateExecutor};
 pub use links::SessionLinkRow;
 pub use models::*;
 pub use panel_tabs::{PanelTabsWrite, StoredPanelTabs};
+pub use updates::{NewUpdate, Update, UpdateState};
 
 /// Handle to the database. Cloning is cheap. All clones share one pool.
 #[derive(Clone)]

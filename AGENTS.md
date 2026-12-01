@@ -15,6 +15,16 @@ Write all prose in ASD-STE100 Simplified Technical English. This applies to docs
 - Tests must not need network access, an LLM key or a global `pi` install. Use a fake pi script for pi tests. Put live tests behind an env var (for example `PERRY_PI_BIN`) and mark them `#[ignore]`.
 - Do not install tools globally. Use a local directory (for example `npm install --prefix`) when you need pi.
 
+## Database migrations
+
+A self-update (design v8, section 7) can roll back to the old server. The old server must work with the database of the new version for one version. So follow these rules:
+
+- Add tables and columns. Do not remove or rename a table or a column in the same version that stops using it. Remove it in a later version.
+- A new column must have a default value or allow `NULL`, so that the old server can insert rows.
+- Do not change the meaning of an existing column. Add a new column.
+- A new migration file gets the number of its work item (for example `0114_updates.sql`), so parallel work items do not clash.
+- An update that is rolled back also restores the database copy `perry.db.pre-<update id>`. The writes of the seconds between the copy and the rollback are lost. This is accepted.
+
 ## Checks on three OSes
 
 Perry must work on Linux, macOS and Windows. Before you finish a work item that changes code, run `scripts/check-all.sh` on all three.

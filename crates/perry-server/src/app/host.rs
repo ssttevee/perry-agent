@@ -47,6 +47,10 @@ pub trait WorkspaceHost: Send + Sync + 'static {
         None
     }
 
+    /// Change the instance default workspace image (an update does this, WI-114). The default
+    /// body does nothing.
+    fn set_default_workspace_image(&self, _image: &str) {}
+
     /// Start the container again when it is dead (exited or missing) while the database says
     /// that it should run. It uses the rules of the start at server start. It does nothing
     /// (`Ok(false)`) when the container runs, when an admin stopped it, when the workspace
@@ -131,6 +135,10 @@ impl WorkspaceHost for RuntimeHost {
 
     async fn recover(&self, id: &str) -> Result<bool, HostError> {
         self.runtime.recover(id).await.map_err(err)
+    }
+
+    fn set_default_workspace_image(&self, image: &str) {
+        self.runtime.set_default_image(image);
     }
 
     async fn startup(&self) -> Result<Vec<String>, HostError> {

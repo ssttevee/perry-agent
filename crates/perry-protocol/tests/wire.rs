@@ -2811,3 +2811,28 @@ fn panel_tabs_wire_format() {
         json!({"tabs": tabs_json, "rev": 3}),
     );
 }
+
+#[test]
+fn runner_update_messages() {
+    check(
+        RunnerToServer::Request {
+            rid: "r-1".into(),
+            body: RunnerRequest::StartUpdate {
+                session_id: session(),
+                tag: "dev-1a2b3c4".into(),
+            },
+        },
+        json!({"type": "request", "rid": "r-1",
+               "body": {"type": "start_update", "session_id": SESSION, "tag": "dev-1a2b3c4"}}),
+    );
+    check(
+        ServerToRunner::Response {
+            rid: "r-1".into(),
+            result: RunnerResponse::UpdateStarted {
+                update_id: "u1".into(),
+            },
+        },
+        json!({"type": "response", "rid": "r-1",
+               "result": {"type": "update_started", "update_id": "u1"}}),
+    );
+}

@@ -232,6 +232,7 @@ impl DockerApi for BollardDocker {
         let body = ContainerCreateBody {
             image: Some(spec.image.clone()),
             env: Some(spec.env.clone()),
+            cmd: (!spec.command.is_empty()).then(|| spec.command.clone()),
             labels: Some(to_map(&spec.labels)),
             stop_timeout: Some(spec.stop_timeout_secs as i64),
             host_config: Some(host_config),
@@ -311,6 +312,7 @@ impl DockerApi for BollardDocker {
 fn host_config(spec: &ContainerSpec) -> HostConfig {
     HostConfig {
         privileged: Some(spec.privileged),
+        auto_remove: spec.auto_remove.then_some(true),
         binds: Some(spec.binds.clone()),
         network_mode: Some(spec.network.clone()),
         nano_cpus: spec.limits.nano_cpus,
@@ -340,6 +342,8 @@ mod host_config_tests {
             privileged: true,
             stop_timeout_secs: 45,
             restart_unless_stopped: true,
+            command: Vec::new(),
+            auto_remove: false,
             limits,
         }
     }

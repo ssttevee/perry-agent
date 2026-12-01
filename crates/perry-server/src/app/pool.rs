@@ -408,6 +408,21 @@ fn holds_runner(status: SessionStatus) -> bool {
 
 type Slot = Arc<AsyncMutex<Option<Entry>>>;
 
+/// What [`RunnerPool::check_image_drift_outcome`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriftOutcome {
+    /// The container uses the right image.
+    Current,
+    /// The container uses an old image, and a session or terminal uses it. It stays.
+    Busy,
+    /// The container was created again from the new image.
+    Recreated,
+    /// The new container did not get ready. The text is the error.
+    Failed(String),
+    /// The host cannot tell (no container, or the image is not present).
+    Unknown,
+}
+
 pub struct RunnerPool {
     /// The pool itself, for the background tasks that the event pump starts.
     me: std::sync::Weak<RunnerPool>,
@@ -912,14 +927,20 @@ impl RunnerPool {
     /// `recreate_runner` does. A busy one stays, and the result is kept for the workspace API
     /// (`image_drift`). A check that cannot tell does nothing.
     pub async fn check_image_drift(&self, ws: WorkspaceId) {
+        self.check_image_drift_outcome(ws).await;
+    }
+
+    /// Like [`RunnerPool::check_image_drift`], and it tells what happened. The self-update uses
+    /// the result to put an old image back when a new container does not get ready (WI-114).
+    pub async fn check_image_drift_outcome(&self, ws: WorkspaceId) -> DriftOutcome {
         let id = ws.to_string();
         let Some(outdated) = self.host.runner_image_outdated(&id).await else {
             self.set_drift(ws, None);
-            return;
+            return DriftOutcome::Unknown;
         };
         if !outdated {
             self.set_drift(ws, Some(false));
-            return;
+            return DriftOutcome::Current;
         }
         if self.runner_busy(ws).await {
             if self.image_drift(ws) != Some(true) {
@@ -927,7 +948,7 @@ impl RunnerPool {
                     "the runner uses an old image; it is busy, so it keeps running");
             }
             self.set_drift(ws, Some(true));
-            return;
+            return DriftOutcome::Busy;
         }
         // Take the lifecycle lock for writing, then check again: a prompt can have started
         // while we waited for the lock.
@@ -939,14 +960,15 @@ impl RunnerPool {
         {
             drop(deleted);
             self.set_drift(ws, Some(true));
-            return;
+            return DriftOutcome::Busy;
         }
         tracing::info!(workspace = %ws, "the runner uses an old image; it is created again");
         let guards = self.mark_own_stop(ws, "new_image").await;
-        match self.host.recreate(&id).await {
+        let outcome = match self.host.recreate(&id).await {
             Ok(()) => {
                 self.evict(ws).await;
                 self.set_drift(ws, None);
+                DriftOutcome::Recreated
             }
             Err(err) => {
                 if let Some(g) = guards {
@@ -954,9 +976,11 @@ impl RunnerPool {
                 }
                 tracing::warn!(workspace = %ws, %err, "cannot create the runner again");
                 self.set_drift(ws, Some(true));
+                DriftOutcome::Failed(err.to_string())
             }
-        }
+        };
         drop(deleted);
+        outcome
     }
 
     /// Check the image of every runner with a connection.
