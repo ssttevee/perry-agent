@@ -102,3 +102,13 @@ What the orchestrator must check (live):
 ## Follow-ups (orchestrator)
 
 - The image check must handle a runner with no connection. For example: connect to the runner for the check without setting `last_use`, then use the normal rules (sessions, guards). Or: when there is no connection and the index has no `running` or `waiting_ui` session, the runner is idle. Keep the "connection came up a short time ago" rule for a new connection.
+
+### 2026-12-01, orchestrator live check of part 2 (update to dev-37a82b3)
+
+- The update was `done`. The server runs build `0.0.1+37a82b31229d`.
+- No browser tab was open on the workspaces. All three idle workspaces moved to the new image in less than 40 s after the restore:
+  - Demo: `localhost:5050/perry-workspace:dev-37a82b3`.
+  - Perry dev (override): `localhost:5050/perry-workspace-dev:dev-37a82b3`.
+  - Work: from the old `perry-runner:dev` to `localhost:5050/perry-workspace:dev-37a82b3`. This closes the backlog item of the "busy" Work workspace.
+- The log shows "the runner uses an old image; it is created again" for each.
+- Not checked live: a workspace with a running turn during an update (it must stay, and the continue must come).
