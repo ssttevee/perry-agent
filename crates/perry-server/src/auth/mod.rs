@@ -10,6 +10,7 @@
 
 mod config;
 mod cookie;
+mod cors;
 mod error;
 mod middleware;
 mod oidc;
@@ -25,8 +26,9 @@ mod mock_oidc;
 mod tests;
 
 pub use config::{AuthConfig, AuthMode};
+pub use cors::cors;
 pub use error::AuthError;
-pub use middleware::{AuthSession, DEV_USER_HEADER, authenticate};
+pub use middleware::{AuthSession, DEV_USER_HEADER, WS_PROTOCOL, authenticate};
 pub use routes::{protocol_user, router};
 pub use service::{AuthService, DEV_ISSUER};
 pub use token::TOKEN_PREFIX;

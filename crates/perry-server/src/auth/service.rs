@@ -31,6 +31,7 @@ struct Inner {
     cfg: AuthConfig,
     db: Db,
     base_origin: String,
+    client_origins: Vec<String>,
     cookie_secure: bool,
     oidc: Option<OidcClient>,
     pending: Store<PendingLogin>,
@@ -49,6 +50,28 @@ impl AuthService {
     /// Check the config and build the service. In `oidc` mode it reads the provider metadata
     /// from the issuer URL, so it needs network access to the provider.
     pub async fn new(cfg: AuthConfig, base_url: &str, db: Db) -> Result<Self, AuthError> {
+        Self::new_with_client_origins(cfg, base_url, db, Vec::new()).await
+    }
+
+    /// Like [`AuthService::new`], with the origins of the trusted hosted clients
+    /// (`[web] trusted_client_origins`). Each one must be a canonical origin.
+    pub async fn new_with_client_origins(
+        cfg: AuthConfig,
+        base_url: &str,
+        db: Db,
+        client_origins: Vec<String>,
+    ) -> Result<Self, AuthError> {
+        for origin in &client_origins {
+            let ok = Url::parse(origin).is_ok_and(|u| {
+                matches!(u.scheme(), "http" | "https")
+                    && u.origin().ascii_serialization() == *origin
+            });
+            if !ok {
+                return Err(AuthError::Config(format!(
+                    "web.trusted_client_origins: `{origin}` is not an origin (scheme://host[:port])"
+                )));
+            }
+        }
         let base = Url::parse(base_url).map_err(|e| AuthError::Config(format!("base_url: {e}")))?;
         if !matches!(base.scheme(), "http" | "https") || base.host().is_none() {
             return Err(AuthError::Config(
@@ -120,6 +143,7 @@ impl AuthService {
             cfg,
             db,
             base_origin,
+            client_origins,
             cookie_secure,
             oidc,
             pending: Store::new(MAX_ENTRIES),
@@ -325,6 +349,19 @@ impl AuthService {
         } else {
             Err(FAIL)
         }
+    }
+
+    /// True when `origin` is the origin of `base_url` or a trusted hosted client origin.
+    /// The API answers these origins with CORS headers, and hosted sign-in accepts them.
+    pub fn is_trusted_client_origin(&self, origin: &str) -> bool {
+        origin == self.0.base_origin || self.0.client_origins.iter().any(|o| o == origin)
+    }
+
+    /// True when a WebSocket upgrade may come from `origin`: a trusted client origin or one
+    /// of `auth.allowed_origins`.
+    pub fn is_upgrade_origin_allowed(&self, origin: &str) -> bool {
+        self.is_trusted_client_origin(origin)
+            || self.0.cfg.allowed_origins.iter().any(|o| o == origin)
     }
 
     /// Compare two secrets in constant time.

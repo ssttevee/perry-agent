@@ -137,7 +137,12 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let text = std::fs::read_to_string(&cli.config)
         .with_context(|| format!("cannot read {}", cli.config.display()))?;
-    let config: ServerConfig = toml::from_str(&text).context("invalid config file")?;
+    let mut config: ServerConfig = toml::from_str(&text).context("invalid config file")?;
+    config.web.apply_env_dir(
+        std::env::var(perry_server::web::WEB_DIR_ENV)
+            .ok()
+            .as_deref(),
+    );
 
     if let Some(Command::CleanupOrphans {
         apply,

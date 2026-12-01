@@ -17,6 +17,8 @@ use crate::db::{Db, NewApiToken, OidcLogin, SecretsKey, TokenKind};
 use crate::identity::AuthenticatedUser;
 
 const BASE: &str = "http://127.0.0.1:8080";
+const HOSTED: &str = "https://app.example";
+const HOSTED_REDIRECT: &str = "https://app.example/perry/";
 const DESKTOP_REDIRECT: &str = "http://127.0.0.1:45678/cb";
 
 struct Harness {
@@ -45,7 +47,14 @@ async fn harness_with(base_url: &str, tweak: impl FnOnce(&mut AuthConfig)) -> Ha
         ..AuthConfig::default()
     };
     tweak(&mut cfg);
-    let svc = AuthService::new(cfg, base_url, db.clone()).await.unwrap();
+    let svc = AuthService::new_with_client_origins(
+        cfg,
+        base_url,
+        db.clone(),
+        vec![HOSTED.to_owned(), "http://localhost:5173".to_owned()],
+    )
+    .await
+    .unwrap();
     // A protected route of another module, to test the middleware.
     let protected = Router::new()
         .route("/api/v1/ping", get(ping).post(ping))
@@ -55,7 +64,12 @@ async fn harness_with(base_url: &str, tweak: impl FnOnce(&mut AuthConfig)) -> Ha
             svc.clone(),
             authenticate,
         ));
-    let app = router(svc.clone()).merge(protected);
+    let app = router(svc.clone())
+        .merge(protected)
+        .layer(axum::middleware::from_fn_with_state(
+            svc.clone(),
+            super::cors,
+        ));
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -1488,6 +1502,7 @@ async fn the_web_app_index_sends_a_browser_to_the_login() {
     std::fs::write(dir.path().join("app.js"), "export {}").unwrap();
     let web = crate::web::prepare(&crate::web::WebConfig {
         dir: Some(dir.path().to_owned()),
+        ..Default::default()
     })
     .unwrap();
     let app = h
@@ -1567,6 +1582,7 @@ async fn a_browser_without_cookies_cannot_loop_between_the_page_and_the_login() 
     std::fs::write(dir.path().join("index.html"), "<html>perry app</html>").unwrap();
     let web = crate::web::prepare(&crate::web::WebConfig {
         dir: Some(dir.path().to_owned()),
+        ..Default::default()
     })
     .unwrap();
     let app = h
@@ -1605,4 +1621,343 @@ async fn a_browser_without_cookies_cannot_loop_between_the_page_and_the_login() 
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     assert!(res.headers().get(header::LOCATION).is_none());
     assert!(cookie_pair(&res, "perry_session").is_none());
+}
+
+// ---- hosted client (design-v7 section 7) ----
+
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
+fn hosted_query(redirect: &str, state: &str, challenge: &str) -> String {
+    format!(
+        "client=hosted&redirect={}&state={state}&code_challenge={challenge}",
+        url::form_urlencoded::byte_serialize(redirect.as_bytes()).collect::<String>()
+    )
+}
+
+async fn hosted_code(h: &Harness) -> String {
+    let s = start_login(h, &hosted_query(HOSTED_REDIRECT, "n-1", CHALLENGE)).await;
+    let cb = at_provider(h, &s.authorize_url).await;
+    let res = callback(h, &cb, Some(&s.binder)).await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    let loc = location(&res);
+    assert!(loc.starts_with(HOSTED_REDIRECT), "{loc}");
+    assert_eq!(query_of(&loc, "state").as_deref(), Some("n-1"));
+    query_of(&loc, "code").expect("code in redirect")
+}
+
+async fn exchange_with(h: &Harness, body: Value) -> Response {
+    let r = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/auth/token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    send(&h.app, r).await
+}
+
+#[tokio::test]
+async fn hosted_login_needs_a_trusted_redirect() {
+    let h = harness().await;
+    let login = |q: String| {
+        let h = &h;
+        async move {
+            send(
+                &h.app,
+                req(Method::GET, &format!("/api/v1/auth/login?{q}"), &[]),
+            )
+            .await
+        }
+    };
+    for bad in [
+        "https://evil.example/cb",
+        "https://app.example:8443/cb",
+        "http://app.example/cb",
+        "https://app.example/cb#x",
+        "https://app.example/cb?code=1",
+        "https://user@app.example/cb",
+        "http://127.0.0.1:5173/cb",
+        "",
+    ] {
+        let res = login(hosted_query(bad, "n", CHALLENGE)).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+    // The state and the challenge are required.
+    for q in [
+        format!("client=hosted&redirect={HOSTED_REDIRECT}&code_challenge={CHALLENGE}"),
+        format!("client=hosted&redirect={HOSTED_REDIRECT}&state=n"),
+        hosted_query(HOSTED_REDIRECT, "n", "short"),
+        hosted_query(HOSTED_REDIRECT, "n", &"!".repeat(43)),
+    ] {
+        assert_eq!(login(q).await.status(), StatusCode::BAD_REQUEST);
+    }
+    // localhost over http is allowed when the list has it.
+    let res = login(hosted_query("http://localhost:5173/cb", "n", CHALLENGE)).await;
+    assert_eq!(res.status(), StatusCode::FOUND);
+    // The origin of the served client is trusted too.
+    let res = login(hosted_query("http://127.0.0.1:8080/cb", "n", CHALLENGE)).await;
+    assert_eq!(
+        res.status(),
+        StatusCode::BAD_REQUEST,
+        "http only for localhost"
+    );
+}
+
+#[tokio::test]
+async fn hosted_code_needs_the_verifier() {
+    let h = harness().await;
+    let code = hosted_code(&h).await;
+    let res = exchange_with(&h, json!({"code": code, "code_verifier": VERIFIER})).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    let token = body["token"].as_str().unwrap().to_owned();
+    assert!(token.starts_with(TOKEN_PREFIX));
+    let me = send(
+        &h.app,
+        req(
+            Method::GET,
+            "/api/v1/me",
+            &[("authorization", &bearer(&token))],
+        ),
+    )
+    .await;
+    assert_eq!(me.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn hosted_code_with_a_missing_or_wrong_verifier_fails_and_is_used_up() {
+    let h = harness().await;
+    for body in [
+        json!({}),
+        json!({"code_verifier": "short"}),
+        json!({"code_verifier": "x".repeat(43)}),
+    ] {
+        let code = hosted_code(&h).await;
+        let mut body = body;
+        body["code"] = json!(code);
+        let res = exchange_with(&h, body).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        // The code is gone, also for the right verifier.
+        let again = exchange_with(&h, json!({"code": code, "code_verifier": VERIFIER})).await;
+        assert_eq!(again.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
+async fn hosted_code_works_once() {
+    let h = harness().await;
+    let code = hosted_code(&h).await;
+    let ok = exchange_with(&h, json!({"code": code, "code_verifier": VERIFIER})).await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    let again = exchange_with(&h, json!({"code": code, "code_verifier": VERIFIER})).await;
+    assert_eq!(again.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn desktop_code_needs_no_verifier() {
+    let h = harness().await;
+    let code = desktop_code(&h).await;
+    let res = exchange_with(&h, json!({"code": code})).await;
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+fn with_origin(method: Method, uri: &str, origin: &str, extra: &[(&str, &str)]) -> Request<Body> {
+    let mut headers = vec![("origin", origin)];
+    headers.extend_from_slice(extra);
+    req(method, uri, &headers)
+}
+
+fn header_str(res: &Response, name: &str) -> Option<String> {
+    res.headers()
+        .get(name)
+        .map(|v| v.to_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn cors_preflight_for_a_trusted_origin() {
+    let h = harness().await;
+    let res = send(
+        &h.app,
+        with_origin(
+            Method::OPTIONS,
+            "/api/v1/ping",
+            HOSTED,
+            &[
+                ("access-control-request-method", "POST"),
+                (
+                    "access-control-request-headers",
+                    "authorization,content-type",
+                ),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        header_str(&res, "access-control-allow-origin").as_deref(),
+        Some(HOSTED)
+    );
+    let headers = header_str(&res, "access-control-allow-headers").unwrap();
+    assert!(headers.contains("Authorization") && headers.contains("Content-Type"));
+    assert!(headers.contains("If-None-Match"));
+    assert!(
+        header_str(&res, "access-control-allow-methods")
+            .unwrap()
+            .contains("POST")
+    );
+    assert!(header_str(&res, "access-control-allow-credentials").is_none());
+    assert!(header_str(&res, "vary").unwrap().contains("Origin"));
+}
+
+#[tokio::test]
+async fn cors_preflight_for_an_untrusted_origin_has_no_headers() {
+    let h = harness().await;
+    let res = send(
+        &h.app,
+        with_origin(
+            Method::OPTIONS,
+            "/api/v1/ping",
+            "https://evil.example",
+            &[("access-control-request-method", "GET")],
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert!(header_str(&res, "access-control-allow-origin").is_none());
+    assert!(header_str(&res, "vary").unwrap().contains("Origin"));
+}
+
+#[tokio::test]
+async fn cors_headers_on_answers_and_errors() {
+    let h = harness().await;
+    // A trusted origin gets the header on a 401 too.
+    let res = send(
+        &h.app,
+        with_origin(Method::GET, "/api/v1/ping", HOSTED, &[]),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        header_str(&res, "access-control-allow-origin").as_deref(),
+        Some(HOSTED)
+    );
+    assert!(header_str(&res, "access-control-allow-credentials").is_none());
+    // The served origin is trusted.
+    let res = send(&h.app, with_origin(Method::GET, "/api/v1/ping", BASE, &[])).await;
+    assert_eq!(
+        header_str(&res, "access-control-allow-origin").as_deref(),
+        Some(BASE)
+    );
+    // An untrusted origin gets none, but `Vary`.
+    let res = send(
+        &h.app,
+        with_origin(Method::GET, "/api/v1/ping", "https://evil.example", &[]),
+    )
+    .await;
+    assert!(header_str(&res, "access-control-allow-origin").is_none());
+    assert!(header_str(&res, "vary").unwrap().contains("Origin"));
+    // No `Origin`: no CORS headers.
+    let res = send(&h.app, req(Method::GET, "/api/v1/ping", &[])).await;
+    assert!(header_str(&res, "access-control-allow-origin").is_none());
+    // The token route is in the API: a trusted origin can read the answer.
+    let res = send(
+        &h.app,
+        with_origin(Method::POST, "/api/v1/auth/token", HOSTED, &[]),
+    )
+    .await;
+    assert_eq!(
+        header_str(&res, "access-control-allow-origin").as_deref(),
+        Some(HOSTED)
+    );
+    // Paths outside `/api/v1` are not touched.
+    let res = send(&h.app, with_origin(Method::GET, "/other", HOSTED, &[])).await;
+    assert!(header_str(&res, "access-control-allow-origin").is_none());
+}
+
+// ---- WebSocket auth of a browser ----
+
+fn ws_headers<'a>(origin: Option<&'a str>, protocols: &'a str) -> Vec<(&'a str, &'a str)> {
+    let mut h = vec![
+        ("upgrade", "websocket"),
+        ("connection", "upgrade"),
+        ("sec-websocket-protocol", protocols),
+    ];
+    if let Some(o) = origin {
+        h.push(("origin", o));
+    }
+    h
+}
+
+#[tokio::test]
+async fn websocket_accepts_a_bearer_subprotocol_from_a_trusted_origin() {
+    let h = harness().await;
+    let token = desktop_token(&h).await;
+    let proto = format!("perry.v1, perry.bearer.{token}");
+    for origin in [Some(HOSTED), Some(BASE), None] {
+        let res = send(
+            &h.app,
+            req(Method::GET, "/api/v1/ping", &ws_headers(origin, &proto)),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK, "{origin:?}");
+    }
+}
+
+#[tokio::test]
+async fn websocket_subprotocol_errors() {
+    let h = harness().await;
+    let token = desktop_token(&h).await;
+    let get = |origin: Option<&str>, proto: String| {
+        let h = &h;
+        let origin = origin.map(str::to_owned);
+        async move {
+            send(
+                &h.app,
+                req(
+                    Method::GET,
+                    "/api/v1/ping",
+                    &ws_headers(origin.as_deref(), &proto),
+                ),
+            )
+            .await
+            .status()
+        }
+    };
+    // An untrusted origin is refused, also with a good token.
+    let good = format!("perry.v1, perry.bearer.{token}");
+    assert_eq!(
+        get(Some("https://evil.example"), good.clone()).await,
+        StatusCode::FORBIDDEN
+    );
+    // A wrong token.
+    assert_eq!(
+        get(Some(HOSTED), "perry.v1, perry.bearer.pry_nope".into()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    // Two bearers.
+    assert_eq!(
+        get(Some(HOSTED), format!("{good}, perry.bearer.{token}")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    // No `perry.v1` next to the bearer.
+    assert_eq!(
+        get(Some(HOSTED), format!("perry.bearer.{token}")).await,
+        StatusCode::BAD_REQUEST
+    );
+    // No credential.
+    assert_eq!(
+        get(Some(HOSTED), "perry.v1".into()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    // The subprotocol is not a credential outside a WebSocket upgrade.
+    let res = send(
+        &h.app,
+        req(
+            Method::GET,
+            "/api/v1/ping",
+            &[("origin", HOSTED), ("sec-websocket-protocol", &good)],
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 }
