@@ -72,6 +72,12 @@ pub trait WorkspaceHost: Send + Sync + 'static {
     /// Returns the IDs of the workspaces whose runner runs afterwards.
     async fn startup(&self) -> Result<Vec<String>, HostError>;
 
+    /// The IDs of the workspaces whose runner container runs now. The image check uses it for
+    /// the runners that have no connection. The default body gives none.
+    async fn running_workspaces(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Set the listener for runner stops that the host does by itself (the idle timer).
     /// Call it before [`WorkspaceHost::startup`].
     fn set_stop_listener(&self, _listener: StopListener) {}
@@ -173,6 +179,10 @@ impl WorkspaceHost for RuntimeHost {
         });
         *self.idle_loop.lock().unwrap_or_else(|e| e.into_inner()) = idle;
         Ok(report.running)
+    }
+
+    async fn running_workspaces(&self) -> Vec<String> {
+        self.runtime.running_workspaces().await
     }
 
     fn set_stop_listener(&self, listener: StopListener) {
