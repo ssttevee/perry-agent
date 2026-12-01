@@ -2045,6 +2045,7 @@ async fn recover_reports_a_failed_start_and_a_later_try_works() {
     e.docker.fail_start.store(false, Ordering::SeqCst);
     assert!(e.rt.recover(&id).await.unwrap());
     assert_eq!(e.state(&id).await.0, "running");
+}
 
 #[tokio::test]
 async fn the_dev_registry_reaches_the_container_env_and_the_stack_network() {
