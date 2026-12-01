@@ -36,3 +36,10 @@ See `docs/design-v8.md` section 2. The orchestrator and the user set up the "Per
 - The executor reports the labels `os`, `arch`, `docker` and `hostname`. No labels by hand are necessary.
 - An old executor entry "mac" (version 0.1.0, offline) is in the list. Revoke it.
 - GitHub access: WI-120 adds `gh` to the workspace image, with the sign-in on `/ws`.
+
+### 2026-12-01, update to dev-897f05a (WI-120 and WI-121)
+
+- Images built in the Demo workspace container with `scripts/dev/images.sh --push --tag dev-897f05a`: 12.6 minutes (warm cache, but the base image changed).
+- `POST /api/v1/admin/update {"tag":"dev-897f05a"}`: `done` in 24 s. The server and the Linux executor run `dev-897f05a`, build `0.0.1+897f05a8866c`.
+- "Perry dev" did not move: the update did not pull the new override image. I pulled it by hand and used recreate. Now `gh` 2.106.0 is in the container, `GH_CONFIG_DIR=/ws/.config/gh`, and git uses `gh` for github.com.
+- "Demo" stays on `dev-good2`. The server calls it busy, but it has no running session. See WI-122.
