@@ -2159,6 +2159,12 @@ fn executor_types() {
         json!({"path": ".env", "data_base64": "QT0x"}),
     );
     assert_eq!(executor::EXECUTOR_PROTOCOL_VERSION, 1);
+    assert_eq!(executor::EXECUTOR_PROTOCOL_MIN, 1);
+    assert!(executor::protocol_supported(1));
+    assert!(!executor::protocol_supported(0));
+    assert!(!executor::protocol_supported(
+        executor::EXECUTOR_PROTOCOL_VERSION + 1
+    ));
     assert_eq!(executor::CHUNK_SIZE, 524288);
 }
 
@@ -2175,8 +2181,17 @@ fn server_to_executor_messages() {
         S::HelloAck {
             executor_id: executor_id(),
             name: "mac-mini".into(),
+            protocol: None,
         },
         json!({"type": "hello_ack", "executor_id": EXECUTOR, "name": "mac-mini"}),
+    );
+    check(
+        S::HelloAck {
+            executor_id: executor_id(),
+            name: "mac-mini".into(),
+            protocol: Some(1),
+        },
+        json!({"type": "hello_ack", "executor_id": EXECUTOR, "name": "mac-mini", "protocol": 1}),
     );
     check(
         S::ExecStart {

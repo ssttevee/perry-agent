@@ -18,8 +18,8 @@ use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use perry_protocol::client_ws::{ClientMsg, ServerMsg};
 use perry_protocol::executor::{
-    EXECUTOR_PROTOCOL_VERSION, ExecutorCapabilities, ExecutorStatus, ExecutorToServer,
-    ServerToExecutor, signing_payload,
+    EXECUTOR_PROTOCOL_MIN, EXECUTOR_PROTOCOL_VERSION, ExecutorCapabilities, ExecutorStatus,
+    ExecutorToServer, ServerToExecutor, signing_payload,
 };
 use perry_protocol::runner::{RunnerRequest, RunnerResponse, ServerToRunner};
 use perry_protocol::terminal::{decode, encode};
@@ -339,7 +339,14 @@ impl FakeExecutor {
             {
                 Some(Ok(Message::Text(t))) => {
                     let msg: ServerToExecutor = serde_json::from_str(&t).unwrap();
-                    assert!(matches!(msg, ServerToExecutor::HelloAck { .. }), "{msg:?}");
+                    assert!(
+                        matches!(
+                            msg,
+                            ServerToExecutor::HelloAck { protocol: Some(p), .. }
+                                if p == EXECUTOR_PROTOCOL_VERSION
+                        ),
+                        "{msg:?}"
+                    );
                     return Ok(Self {
                         ws,
                         id: id.to_owned(),
@@ -705,6 +712,17 @@ async fn the_handshake_checks_the_signature_the_protocol_and_the_revoke() {
         .err()
         .unwrap();
     assert_eq!(err, "unsupported protocol version");
+    let err = FakeExecutor::handshake(h, &id, &key, EXECUTOR_PROTOCOL_MIN - 1, "h")
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err, "unsupported protocol version");
+    // Both ends of the range work.
+    for version in [EXECUTOR_PROTOCOL_MIN, EXECUTOR_PROTOCOL_VERSION] {
+        FakeExecutor::handshake(h, &id, &key, version, "h")
+            .await
+            .unwrap_or_else(|e| panic!("protocol {version}: {e}"));
+    }
     // A signature for another nonce does not work (no replay).
     let (mut ws, _nonce) = FakeExecutor::open(h).await;
     let old = signing_payload(&[0; 32], &id.parse().unwrap());

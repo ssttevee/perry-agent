@@ -17,8 +17,8 @@ use perry_executor::exec::ShellSpec;
 use perry_executor::runtime::Runtime;
 use perry_executor::tls::TlsOptions;
 use perry_protocol::executor::{
-    ExecutorCapabilities, ExecutorToServer, ForcedFile, ServerToExecutor, signing_payload,
-    split_chunks,
+    EXECUTOR_PROTOCOL_VERSION, ExecutorCapabilities, ExecutorToServer, ForcedFile,
+    ServerToExecutor, signing_payload, split_chunks,
 };
 use perry_protocol::rest::{EnrollExecutorRequest, EnrollExecutorResponse};
 use perry_protocol::{ExecutorId, RequestId, SessionId, WorkspaceId};
@@ -247,6 +247,7 @@ async fn handle_ws(
     let ack = ServerToExecutor::HelloAck {
         executor_id: id,
         name: "test-runner".into(),
+        protocol: Some(EXECUTOR_PROTOCOL_VERSION),
     };
     sink.send(Message::text(serde_json::to_string(&ack).unwrap()))
         .await
