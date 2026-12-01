@@ -40,7 +40,7 @@ What I did:
 
 Checks I ran:
 
-- Unit tests for the plist (also with `plutil -lint`), the unit, the task XML, the paths, the fake-system install and uninstall, the doctor checks, and the server commands. `actionlint` and `shellcheck` pass.
+- Unit tests for the plist (`plutil -lint` in an integration test), the unit, the task XML, the paths, the fake-system install and uninstall, the doctor checks, and the server commands. `actionlint` and `shellcheck` pass.
 - On this Mac: `scripts/install-executor.sh` with `PERRY_EXECUTOR_ARCHIVE` against the live stack, with `--ca-url http://192.0.2.10:9080/perry-ca.crt`, a temporary `PERRY_EXECUTOR_HOME` and the service name `gg.perry.wi104`. The runner `wi104-mac` came online, `doctor` was all OK, a repeat install kept the key, and `uninstall --purge` removed the agent and the files. The runner entry on the live stack was revoked at the end.
 - `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` build with `cargo-zigbuild` (see below).
 

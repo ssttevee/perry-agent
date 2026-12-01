@@ -543,24 +543,6 @@ mod tests {
         assert!(text.contains("<key>StandardErrorPath</key>"));
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn plist_passes_plutil() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("x.plist");
-        std::fs::write(&file, launchd_plist(&spec(ServiceKind::Launchd))).unwrap();
-        let out = std::process::Command::new("plutil")
-            .arg("-lint")
-            .arg(&file)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-    }
-
     #[test]
     fn plist_escapes_xml() {
         let mut s = spec(ServiceKind::Launchd);
