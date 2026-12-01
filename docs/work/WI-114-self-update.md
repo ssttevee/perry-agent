@@ -74,6 +74,17 @@ Bad update:
 - Files of other items that I changed in a small way: `crates/perry-client-core/src/{http,store}.rs` (one `mod updates;` line each) and new files `http/updates.rs`, `store/updates.rs`; `app/pool.rs` (`check_image_drift_outcome` and `DriftOutcome`, the old function calls it); `api/sessions.rs` (new `send_system_prompt`); `crates/perry-server/src/db/tests.rs` (the migration list has 114).
 - A new migration of WI-119 must also be added to the list in `db/tests.rs`.
 
+### Orchestrator live check (2026-12-01)
+
+Prepare: `scripts/dev/images.sh --push --tag dev-0995de3` in the Demo workspace container (warm cache: 444 s; the cold run in WI-113 took 1344 s). On the host: `dev-good2` = the same images under a new tag; `dev-bad` = a server image `FROM ...:dev-0995de3` with `ENTRYPOINT ["/bin/false"]` (workspace and executor images of `dev-0995de3`). `PERRY_SERVER_IMAGE=localhost:5050/perry-server:dev-0995de3` in `compose.env`, then `docker compose ... up -d perry-server`.
+
+1. **First update from an agent:** the Demo agent did not have `perry_update`, because the workspace container still ran the image from before WI-114 (the tool is in the pi extension of the workspace image). Expected for the first update. The good update came from the admin API instead.
+2. **Good update** (`POST /api/v1/admin/update {"tag":"dev-good2"}`): `202` with the state `pulling`. The updater log: swap at +1 s, healthy at +3 s, `done` at +4 s. The Linux executor container moved to `perry-executor:dev-good2`. The Demo workspace container was busy at the first image check and moved to `perry-workspace:dev-good2` 30 s later. The other workspace (`01a22999`) stays on its old image, because the server counts it as busy (the known backlog item about open terminals).
+3. **Bad update from the agent** (new Demo session: "call perry_update with dev-bad, then end your turn"): the agent called the tool and ended its turn. The server went away (502). At +127 s the updater started the rollback ("the new server did not run and answer in 120 seconds"), put back `compose.env` and the database copy `perry.db.pre-<id>` (volume `perry_perry-data`), and started the old server. `rolled_back` at +130 s. The session got "[Perry] The update to dev-bad was rolled back: ... The log is in ...", and the agent replied with the result.
+4. **Settings > Instance > Updates** lists both updates with their states and the log path. Finding: the build shows twice on the page ("Server build ..." at the top and "Current build: ...").
+
+Not checked: a second request during an update (`409`), the resume of a stopped updater.
+
 ## Follow-ups
 
 - Keep the late fallback of a busy workspace in the database, so a restart does not lose it.
@@ -81,3 +92,5 @@ Bad update:
 - Compare the `build` field of `/api/v1/version` with the expected build id (the registry image could carry it as a label).
 - "Update available" for release tags from `ghcr.io` (design v8, section 7, last rule).
 - `perry-executor upgrade` of other machines is WI-117/other items, not this one.
+- Updates page: the build shows twice ("Server build ..." and "Current build: ..."). Keep one. (Live check, 2026-12-01.)
+- The first update after a release that adds `perry_update` cannot come from the agent, because the old workspace image has no tool. Document it in `docs/dev-with-perry.md` (WI-117). (Live check, 2026-12-01.)
