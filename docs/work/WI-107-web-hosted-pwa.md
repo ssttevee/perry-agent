@@ -1,6 +1,6 @@
 # WI-107: Web client: hosted mode, many servers and PWA
 
-- Status: in-progress
+- Status: done
 - Wave: 31
 - Depends on: 106
 - Path: `ui/web/`, the web host in `ui/perry-ui`, `crates/perry-client-core` (auth for the web), `scripts/release/web.sh`, `.github/workflows/web.yml`
@@ -45,7 +45,7 @@ See `docs/design-v7.md` sections 2, 7 and 8. One web bundle works when a Perry s
 
 ### Checks that I did
 
-- `scripts/check-all.sh`: see the end of this log.
+- `scripts/check-all.sh` passes on the final commit (after the merge of `main`). `actionlint .github/workflows/web.yml` passes. The first full run had two failures that I fixed: the add-server dialog needed a host (tests have none), and a `cargo fmt` difference.
 - Chrome 158 (headless, own profile, port 9444) and a local static server under `/perry-agent/`, with the release bundle (`WASM_OPT=0`; the debug wasm imports `env.log`, as `main` does):
   - Hosted mode starts under the path prefix and shows "No server yet" with "Add server".
   - A server that is not reachable shows the error and the help. A reachable server (a local `perry-server` that trusts `http://localhost:8765`) is added. The server list is in `localStorage` and survives a reload.
