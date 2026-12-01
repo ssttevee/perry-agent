@@ -156,7 +156,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-116](WI-116-checks-three-oses.md) | check-all on macOS and Windows, the summary and the agent instructions | 34 | 115 | done |
 | [WI-117](WI-117-bootstrap.md) | Bootstrap the Perry dev workspace and the first full loop | 36 | 111–116 | todo |
 | [WI-118](WI-118-continue-fixes.md) | Fixes from the live check of the continue after a restart | 34 | 112 | done |
-| [WI-119](WI-119-live-view-after-recreate.md) | The open session page after a recreate | 35 | 118 | in-progress |
+| [WI-119](WI-119-live-view-after-recreate.md) | The open session page after a recreate | 35 | 118 | done |
 
 ## Backlog (not yet in a wave)
 
