@@ -1,3 +1,7 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 //! The Perry desktop app. It starts a tokio runtime for the client core, opens the local
 //! cache and the credential store, and runs the `perry-ui` views with GPUI.
 //!
@@ -7,8 +11,12 @@
 //! - `PERRY_CREDENTIALS=memory`: keep tokens in memory only. The OS keychain is not used.
 //! - `PERRY_SMOKE_EXIT_MS`: quit the app after this many milliseconds. For a smoke test.
 //! - `RUST_LOG`: log filter. The app never logs tokens.
+//!
+//! The app writes its log to `desktop.log` in the data directory (and to stderr when stderr
+//! is a terminal). The log moves to `desktop.log.1` at start when it is bigger than 5 MiB.
 
 mod host;
+mod logging;
 mod settings;
 
 use anyhow::{Context as _, Result};
@@ -35,11 +43,13 @@ fn data_dir() -> Result<PathBuf> {
 }
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
+    let dir = data_dir()?;
+    logging::init(&dir);
+    tracing::info!(
+        "Perry desktop {} starts, data directory {}",
+        env!("CARGO_PKG_VERSION"),
+        dir.display()
+    );
 
     // The client core needs a tokio runtime. The UI thread enters it, so the futures that the
     // views start on the GPUI executor can use the network and timers of the runtime.
@@ -51,7 +61,6 @@ fn main() -> Result<()> {
         .context("cannot start the tokio runtime")?;
     let _enter = runtime.enter();
 
-    let dir = data_dir()?;
     let cache =
         Arc::new(SqliteCache::open(dir.join("client.db")).context("cannot open the cache")?);
     let credentials: Arc<dyn CredentialStore> =
