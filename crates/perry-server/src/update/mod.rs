@@ -170,10 +170,12 @@ impl UpdateManager {
 
     /// The path of the log of an update on the host.
     pub fn log_path(&self, id: &str) -> Option<String> {
-        self.settings
-            .as_ref()
-            .ok()
-            .map(|s| s.host_update_dir.join(format!("{id}.log")).display().to_string())
+        self.settings.as_ref().ok().map(|s| {
+            s.host_update_dir
+                .join(format!("{id}.log"))
+                .display()
+                .to_string()
+        })
     }
 
     // ---- start ----
@@ -238,7 +240,11 @@ impl UpdateManager {
             }
         };
         Ok(ImageSet {
-            server: pick(&input.server_image, from_tag.as_ref().map(|i| &i.server), "server")?,
+            server: pick(
+                &input.server_image,
+                from_tag.as_ref().map(|i| &i.server),
+                "server",
+            )?,
             workspace: pick(
                 &input.workspace_image,
                 from_tag.as_ref().map(|i| &i.workspace),
@@ -309,16 +315,35 @@ impl UpdateManager {
         let entries: Vec<(&str, String)> = vec![
             ("PERRY_UPDATE_ID", row.id.clone()),
             ("PERRY_UPDATE_PROJECT", settings.project.clone()),
-            ("PERRY_UPDATE_DEPLOY_DIR", settings.deploy_dir.display().to_string()),
-            ("PERRY_UPDATE_ENV_FILE", settings.env_file.display().to_string()),
+            (
+                "PERRY_UPDATE_DEPLOY_DIR",
+                settings.deploy_dir.display().to_string(),
+            ),
+            (
+                "PERRY_UPDATE_ENV_FILE",
+                settings.env_file.display().to_string(),
+            ),
             (
                 "PERRY_UPDATE_COMPOSE_FILE",
-                settings.deploy_dir.join("compose.yaml").display().to_string(),
+                settings
+                    .deploy_dir
+                    .join("compose.yaml")
+                    .display()
+                    .to_string(),
             ),
-            ("PERRY_UPDATE_DIR", settings.host_update_dir.display().to_string()),
-            ("PERRY_UPDATE_SERVER_IMAGE_FROM", row.from_server_image.clone()),
+            (
+                "PERRY_UPDATE_DIR",
+                settings.host_update_dir.display().to_string(),
+            ),
+            (
+                "PERRY_UPDATE_SERVER_IMAGE_FROM",
+                row.from_server_image.clone(),
+            ),
             ("PERRY_UPDATE_SERVER_IMAGE_TO", row.to_server_image.clone()),
-            ("PERRY_UPDATE_EXECUTOR_IMAGE_TO", row.to_executor_image.clone()),
+            (
+                "PERRY_UPDATE_EXECUTOR_IMAGE_TO",
+                row.to_executor_image.clone(),
+            ),
             ("PERRY_UPDATE_BACKUP", backup_name),
             ("PERRY_UPDATE_HEALTH_URL", settings.health_url.clone()),
             ("PERRY_UPDATE_UPDATER_IMAGE", settings.updater_image.clone()),
@@ -327,12 +352,17 @@ impl UpdateManager {
         let mut text = String::new();
         for (key, value) in entries {
             if value.contains(['\'', '\n', '\r']) {
-                return Err(format!("the value of {key} has a character that is not allowed"));
+                return Err(format!(
+                    "the value of {key} has a character that is not allowed"
+                ));
             }
             text.push_str(&format!("{key}='{value}'\n"));
         }
-        write_atomic(&settings.update_dir.join(format!("{}.params", row.id)), &text)
-            .map_err(|e| format!("cannot write the update parameters: {e}"))
+        write_atomic(
+            &settings.update_dir.join(format!("{}.params", row.id)),
+            &text,
+        )
+        .map_err(|e| format!("cannot write the update parameters: {e}"))
     }
 
     /// Start the updater container. It does nothing when the container runs already.
@@ -348,7 +378,10 @@ impl UpdateManager {
             Err(e) => return Err(format!("cannot look for the updater: {e}")),
         }
         // The image is local after the pull. After a server restart it can be gone.
-        if matches!(self.docker.inspect_image(&settings.updater_image).await, Ok(None)) {
+        if matches!(
+            self.docker.inspect_image(&settings.updater_image).await,
+            Ok(None)
+        ) {
             self.pull(&settings.updater_image).await?;
         }
         let deploy = settings.deploy_dir.display().to_string();
@@ -411,7 +444,8 @@ impl UpdateManager {
     /// Read `<id>.result`: the state and the reason.
     fn read_result(&self, id: &str) -> Option<(UpdateState, Option<String>)> {
         let settings = self.settings.as_ref().ok()?;
-        let text = std::fs::read_to_string(settings.update_dir.join(format!("{id}.result"))).ok()?;
+        let text =
+            std::fs::read_to_string(settings.update_dir.join(format!("{id}.result"))).ok()?;
         let (first, rest) = text.split_once('\n').unwrap_or((text.as_str(), ""));
         let state = match first.trim() {
             "done" => UpdateState::Done,
@@ -495,7 +529,11 @@ impl UpdateManager {
     /// two launches in this process, give up.
     async fn restart_updater(&self, row: &Update) -> Result<(), String> {
         let settings = self.settings().map_err(str::to_owned)?;
-        if !settings.update_dir.join(format!("{}.params", row.id)).exists() {
+        if !settings
+            .update_dir
+            .join(format!("{}.params", row.id))
+            .exists()
+        {
             return Err("the update did not start: it has no parameter file".to_owned());
         }
         let launches = self
@@ -596,9 +634,12 @@ impl UpdateManager {
             let old_override = ws.image_override.clone();
             // A workspace image of this stack moves with the update.
             let new_override = match (&old_override, &tag) {
-                (Some(current), Some(tag)) => settings
-                    .retag_workspace_image(current, tag)
-                    .or_else(|| (current == &row.from_workspace_image).then(|| row.to_workspace_image.clone())),
+                (Some(current), Some(tag)) => {
+                    settings.retag_workspace_image(current, tag).or_else(|| {
+                        (current == &row.from_workspace_image)
+                            .then(|| row.to_workspace_image.clone())
+                    })
+                }
                 (Some(current), None) => {
                     (current == &row.from_workspace_image).then(|| row.to_workspace_image.clone())
                 }
@@ -618,9 +659,7 @@ impl UpdateManager {
             }
             let outcome = self.wait_for_idle_check(&ws.id).await;
             if let crate::app::DriftOutcome::Failed(err) = outcome {
-                notes.push(
-                    self.fall_back(row, &ws, old_override, &err).await,
-                );
+                notes.push(self.fall_back(row, &ws, old_override, &err).await);
             }
         }
         notes
@@ -631,8 +670,7 @@ impl UpdateManager {
         let deadline = tokio::time::Instant::now() + self.timing.busy_wait;
         loop {
             let outcome = self.rollout.check_workspace(ws).await;
-            if outcome != crate::app::DriftOutcome::Busy
-                || tokio::time::Instant::now() >= deadline
+            if outcome != crate::app::DriftOutcome::Busy || tokio::time::Instant::now() >= deadline
             {
                 return outcome;
             }
@@ -672,7 +710,10 @@ impl UpdateManager {
 
     /// The text of the result prompt (design v8 section 7, step 7).
     pub fn result_text(&self, row: &Update, notes: &[String]) -> String {
-        let name = row.tag.clone().unwrap_or_else(|| row.to_server_image.clone());
+        let name = row
+            .tag
+            .clone()
+            .unwrap_or_else(|| row.to_server_image.clone());
         let log = self
             .log_path(&row.id)
             .map(|p| format!(" The log is in {p}."))
@@ -731,13 +772,19 @@ pub enum TellError {
 fn age(row: &Update) -> Duration {
     chrono::DateTime::parse_from_rfc3339(&row.created_at)
         .ok()
-        .and_then(|t| (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).to_std().ok())
+        .and_then(|t| {
+            (chrono::Utc::now() - t.with_timezone(&chrono::Utc))
+                .to_std()
+                .ok()
+        })
         .unwrap_or_default()
 }
 
 /// `perry-server:x` with the name `executor`: `perry-executor:x`. For the record only.
 fn images_from_server(server: &str, name: &str) -> String {
-    let tag = image_tag(server).map(|t| format!(":{t}")).unwrap_or_default();
+    let tag = image_tag(server)
+        .map(|t| format!(":{t}"))
+        .unwrap_or_default();
     let repo = server.split('@').next().unwrap_or(server);
     let prefix = match repo.rsplit_once('/') {
         Some((p, _)) => format!("{p}/"),

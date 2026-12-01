@@ -9,12 +9,8 @@ use async_trait::async_trait;
 
 use super::*;
 use crate::app::{DriftOutcome, HostError, WorkspaceHost};
-use crate::db::{
-    NewSession, NewWorkspace, OidcLogin, SecretsKey, SessionTrigger, UpdateWorkspace,
-};
-use crate::docker::{
-    ContainerInfo, DockerError, Labels, RunnerEndpoint, VolumeInfo, VolumeSpec,
-};
+use crate::db::{NewSession, NewWorkspace, OidcLogin, SecretsKey, SessionTrigger, UpdateWorkspace};
+use crate::docker::{ContainerInfo, DockerError, Labels, RunnerEndpoint, VolumeInfo, VolumeSpec};
 
 // ---- fakes ----
 
@@ -373,7 +369,11 @@ async fn an_update_pulls_records_backs_up_and_starts_the_updater() {
     }
     assert_eq!(state_of(&e, &row.id).await, UpdateState::Started);
     // The database copy exists and has the row in the state `started`.
-    let backup = e.dir.path().join("data").join(format!("perry.db.pre-{}", row.id));
+    let backup = e
+        .dir
+        .path()
+        .join("data")
+        .join(format!("perry.db.pre-{}", row.id));
     assert!(backup.exists());
     let copy = Db::open(&backup, SecretsKey::from_slice(&[1u8; 32]).unwrap())
         .await
@@ -393,8 +393,14 @@ async fn an_update_pulls_records_backs_up_and_starts_the_updater() {
             row.id.clone()
         ]
     );
-    assert!(spec.binds.contains(&"/srv/perry/deploy:/srv/perry/deploy".to_owned()));
-    assert!(spec.binds.contains(&"/var/run/docker.sock:/var/run/docker.sock".to_owned()));
+    assert!(
+        spec.binds
+            .contains(&"/srv/perry/deploy:/srv/perry/deploy".to_owned())
+    );
+    assert!(
+        spec.binds
+            .contains(&"/var/run/docker.sock:/var/run/docker.sock".to_owned())
+    );
     assert!(spec.auto_remove);
     assert_eq!(
         spec.env,
@@ -402,10 +408,13 @@ async fn an_update_pulls_records_backs_up_and_starts_the_updater() {
     );
     assert_eq!(spec.network, "perry-net");
     // The parameter file.
-    let params = std::fs::read_to_string(e.update_dir().join(format!("{}.params", row.id))).unwrap();
+    let params =
+        std::fs::read_to_string(e.update_dir().join(format!("{}.params", row.id))).unwrap();
     assert!(params.contains(&format!("PERRY_UPDATE_ID='{}'", row.id)));
     assert!(params.contains("PERRY_UPDATE_SERVER_IMAGE_TO='localhost:5050/perry-server:dev-new'"));
-    assert!(params.contains("PERRY_UPDATE_SERVER_IMAGE_FROM='localhost:5050/perry-server:dev-old'"));
+    assert!(
+        params.contains("PERRY_UPDATE_SERVER_IMAGE_FROM='localhost:5050/perry-server:dev-old'")
+    );
     assert!(params.contains("PERRY_UPDATE_DIR='/srv/perry/deploy/.generated/update'"));
     // The result `done` finishes the row, moves the default image and tells the session.
     e.write_result(&row.id, "done\n");
@@ -415,11 +424,22 @@ async fn an_update_pulls_records_backs_up_and_starts_the_updater() {
         e.host.default_image.lock().unwrap().as_deref(),
         Some("localhost:5050/perry-workspace:dev-new")
     );
-    assert_eq!(e.mgr.workspace_default(), "localhost:5050/perry-workspace:dev-new");
+    assert_eq!(
+        e.mgr.workspace_default(),
+        "localhost:5050/perry-workspace:dev-new"
+    );
     let told = e.rollout.told.lock().unwrap().clone();
     assert_eq!(told[0].0, sid);
     assert_eq!(told[0].1, "[Perry] The update to dev-new finished.");
-    wait_for(|| async { e.db.get_update(&row.id).await.unwrap().unwrap().told_at.is_some() }).await;
+    wait_for(|| async {
+        e.db.get_update(&row.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .told_at
+            .is_some()
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -502,10 +522,20 @@ async fn a_failed_pull_changes_nothing_and_ends_the_update() {
         .unwrap();
     wait_state(&e, &row.id, UpdateState::Failed).await;
     let done = e.db.get_update(&row.id).await.unwrap().unwrap();
-    assert!(done.reason.unwrap().contains("cannot pull localhost:5050/perry-server:nope"));
+    assert!(
+        done.reason
+            .unwrap()
+            .contains("cannot pull localhost:5050/perry-server:nope")
+    );
     assert!(e.docker.state().created.is_empty());
     assert!(!e.update_dir().join(format!("{}.params", row.id)).exists());
-    assert!(!e.dir.path().join("data").join(format!("perry.db.pre-{}", row.id)).exists());
+    assert!(
+        !e.dir
+            .path()
+            .join("data")
+            .join(format!("perry.db.pre-{}", row.id))
+            .exists()
+    );
     assert_eq!(*e.host.default_image.lock().unwrap(), None);
     wait_for(|| async { !e.rollout.told.lock().unwrap().is_empty() }).await;
     assert!(e.rollout.told.lock().unwrap()[0].1.contains("failed"));
@@ -527,17 +557,25 @@ async fn a_rolled_back_update_keeps_the_old_default_and_tells_the_reason() {
         .await
         .unwrap();
     wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
-    e.write_result(&row.id, "rolled_back\nthe new server did not answer in 120 seconds\n");
+    e.write_result(
+        &row.id,
+        "rolled_back\nthe new server did not answer in 120 seconds\n",
+    );
     wait_state(&e, &row.id, UpdateState::RolledBack).await;
     wait_for(|| async { !e.rollout.told.lock().unwrap().is_empty() }).await;
     let text = e.rollout.told.lock().unwrap()[0].1.clone();
-    assert!(text.starts_with("[Perry] The update to bad was rolled back: the new server did not answer in 120 seconds."));
+    assert!(text.starts_with(
+        "[Perry] The update to bad was rolled back: the new server did not answer in 120 seconds."
+    ));
     assert!(text.contains(&format!(
         "The log is in /srv/perry/deploy/.generated/update/{}.log.",
         row.id
     )));
     assert_eq!(*e.host.default_image.lock().unwrap(), None);
-    assert_eq!(e.mgr.workspace_default(), "localhost:5050/perry-workspace:dev-old");
+    assert_eq!(
+        e.mgr.workspace_default(),
+        "localhost:5050/perry-workspace:dev-old"
+    );
     assert!(e.rollout.checks.lock().unwrap().is_empty());
 }
 
@@ -559,7 +597,13 @@ async fn a_missing_result_runs_the_updater_again_and_then_fails() {
     // It ends again without a result: failed.
     e.docker.stop_updater(&row.id);
     wait_state(&e, &row.id, UpdateState::Failed).await;
-    let reason = e.db.get_update(&row.id).await.unwrap().unwrap().reason.unwrap();
+    let reason =
+        e.db.get_update(&row.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .reason
+            .unwrap();
     assert!(reason.contains("stopped without a result"));
 }
 
@@ -575,7 +619,13 @@ async fn an_update_that_takes_too_long_fails() {
     .await;
     let row = e.mgr.start(tag("slow")).await.unwrap();
     wait_state(&e, &row.id, UpdateState::Failed).await;
-    let reason = e.db.get_update(&row.id).await.unwrap().unwrap().reason.unwrap();
+    let reason =
+        e.db.get_update(&row.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .reason
+            .unwrap();
     assert!(reason.contains("10 minutes"));
 }
 
@@ -584,9 +634,8 @@ async fn the_start_of_the_server_finishes_open_updates() {
     // A row `started` with a result: the new server finishes it.
     let e = env().await;
     let (_, sid) = session(&e.db).await;
-    let row = e
-        .db
-        .create_update(NewUpdate {
+    let row =
+        e.db.create_update(NewUpdate {
             tag: Some("t".into()),
             from_server_image: "s:o".into(),
             to_server_image: "s:t".into(),
@@ -632,9 +681,8 @@ async fn the_start_of_the_server_finishes_open_updates() {
 #[tokio::test]
 async fn a_pulling_row_at_start_fails() {
     let e = env().await;
-    let row = e
-        .db
-        .create_update(NewUpdate {
+    let row =
+        e.db.create_update(NewUpdate {
             tag: None,
             from_server_image: "s:o".into(),
             to_server_image: "s:t".into(),
@@ -654,9 +702,8 @@ async fn a_pulling_row_at_start_fails() {
 async fn an_untold_result_is_told_at_the_next_start() {
     let e = env().await;
     let (_, sid) = session(&e.db).await;
-    let row = e
-        .db
-        .create_update(NewUpdate {
+    let row =
+        e.db.create_update(NewUpdate {
             tag: Some("t".into()),
             from_server_image: "s:o".into(),
             to_server_image: "s:t".into(),
@@ -694,7 +741,15 @@ async fn a_session_that_is_gone_counts_as_told() {
     wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
     e.write_result(&row.id, "done\n");
     wait_state(&e, &row.id, UpdateState::Done).await;
-    wait_for(|| async { e.db.get_update(&row.id).await.unwrap().unwrap().told_at.is_some() }).await;
+    wait_for(|| async {
+        e.db.get_update(&row.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .told_at
+            .is_some()
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -713,9 +768,8 @@ async fn the_rollout_moves_workspace_images_and_falls_back() {
     .unwrap();
     // A second workspace with an unrelated image stays as it is.
     let owner = ws.owner_id.clone();
-    let other = e
-        .db
-        .create_workspace(NewWorkspace {
+    let other =
+        e.db.create_workspace(NewWorkspace {
             slug: "other".into(),
             name: "Other".into(),
             owner_id: owner,
@@ -733,11 +787,10 @@ async fn the_rollout_moves_workspace_images_and_falls_back() {
     .await
     .unwrap();
     // The new container of the first workspace does not get ready.
-    e.rollout
-        .outcomes
-        .lock()
-        .unwrap()
-        .insert(ws.id.clone(), vec![DriftOutcome::Failed("no health".into())]);
+    e.rollout.outcomes.lock().unwrap().insert(
+        ws.id.clone(),
+        vec![DriftOutcome::Failed("no health".into())],
+    );
     let row = e
         .mgr
         .start(StartInput {
@@ -751,10 +804,16 @@ async fn the_rollout_moves_workspace_images_and_falls_back() {
     wait_for(|| async { !e.rollout.told.lock().unwrap().is_empty() }).await;
     // The first workspace went to the new tag, failed, and has its old image again.
     let first = e.db.get_workspace(&ws.id).await.unwrap().unwrap();
-    assert_eq!(first.image_override.as_deref(), Some("perry-workspace-dev:dev"));
+    assert_eq!(
+        first.image_override.as_deref(),
+        Some("perry-workspace-dev:dev")
+    );
     assert_eq!(*e.rollout.recreated.lock().unwrap(), vec![ws.id.clone()]);
     let second = e.db.get_workspace(&other.id).await.unwrap().unwrap();
-    assert_eq!(second.image_override.as_deref(), Some("example.com/custom:1"));
+    assert_eq!(
+        second.image_override.as_deref(),
+        Some("example.com/custom:1")
+    );
     let text = e.rollout.told.lock().unwrap()[0].1.clone();
     assert!(text.contains("The update to dev-new finished."));
     assert!(text.contains("The workspace demo did not start with the new image (no health)."));
@@ -808,10 +867,8 @@ async fn the_rollout_sets_the_new_tag_on_a_workspace_that_works() {
 #[test]
 fn settings_come_from_the_environment_and_the_labels() {
     let dir = tempfile::tempdir().unwrap();
-    let env_map: HashMap<&str, String> = HashMap::from([(
-        "PERRY_UPDATE_DIR",
-        dir.path().display().to_string(),
-    )]);
+    let env_map: HashMap<&str, String> =
+        HashMap::from([("PERRY_UPDATE_DIR", dir.path().display().to_string())]);
     let getter = |name: &str| env_map.get(name).cloned();
     let mut labels = Labels::new();
     labels.insert(
@@ -840,7 +897,10 @@ fn settings_come_from_the_environment_and_the_labels() {
     let s = UpdateSettings::detect(&getter, Some(&own), &config).unwrap();
     assert_eq!(s.deploy_dir, PathBuf::from("/h/perry/deploy"));
     assert_eq!(s.project, "perry");
-    assert_eq!(s.host_update_dir, PathBuf::from("/h/perry/deploy/.generated/update"));
+    assert_eq!(
+        s.host_update_dir,
+        PathBuf::from("/h/perry/deploy/.generated/update")
+    );
     assert_eq!(s.registry, "localhost:5050");
     assert_eq!(s.server_image, "localhost:5050/perry-server:dev-1");
     assert_eq!(s.health_url, "http://perry-server:8080/api/v1/version");

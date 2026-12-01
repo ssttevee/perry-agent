@@ -88,6 +88,7 @@ struct State_ {
     pi_settings: pi_settings::PiSettings,
     extensions: extensions::Extensions,
     executors: executors::Executors,
+    updates: updates::Updates,
     terminals: terminal::Terminals,
     /// The `restored_from` value that a restore (`archived: false`) answers with.
     restored_from: Option<String>,
@@ -172,6 +173,7 @@ impl FixtureServer {
             next: 100,
             settings: settings::Settings::new(),
             executors: executors::Executors::seeded(),
+            updates: updates::Updates::seeded(),
             ..Default::default()
         };
         st.workspaces = vec![
@@ -264,6 +266,7 @@ impl FixtureServer {
             .merge(pi_settings::routes())
             .merge(extensions::routes())
             .merge(executors::routes())
+            .merge(updates::routes())
             .merge(terminal::routes())
             .route("/api/v1/ws", get(ws_handler))
             .with_state(shared.clone());
@@ -736,6 +739,7 @@ mod parity;
 mod pi_settings;
 mod settings;
 mod terminal;
+mod updates;
 
 fn not_found() -> Response {
     (

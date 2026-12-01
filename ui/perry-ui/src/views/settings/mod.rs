@@ -25,6 +25,7 @@ pub mod runners;
 pub mod schedules;
 pub mod secrets;
 pub mod servers;
+pub mod updates;
 
 use crate::model::mailbox::WorkspaceKey;
 use crate::model::settings::{Caps, OverrideField, build_override_request, caps, error_text};
@@ -52,6 +53,7 @@ use runners::RunnersView;
 use schedules::SchedulesView;
 use secrets::SecretsView;
 use servers::ServersView;
+use updates::UpdatesView;
 
 /// What the settings pane shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +112,8 @@ pub enum Section {
     GlobalConfig,
     /// Instance > Runners: the executors of the instance (instance admins, WI-091).
     GlobalRunners,
+    /// Instance > Updates: the self-update of the stack (instance admins, WI-114).
+    GlobalUpdates,
 }
 
 impl Section {
@@ -126,6 +130,7 @@ impl Section {
             Section::Secrets => "Secrets",
             Section::GlobalConfig => "Config files",
             Section::GlobalRunners => "Executors",
+            Section::GlobalUpdates => "Updates",
         }
     }
 
@@ -137,6 +142,7 @@ impl Section {
                 | Section::GlobalPiSettings
                 | Section::GlobalExtensions
                 | Section::GlobalRunners
+                | Section::GlobalUpdates
         )
     }
 
@@ -182,6 +188,8 @@ pub struct SettingsPane {
     global_ext: Option<Entity<ExtensionsView>>,
     /// The Runners page of the Instance group (WI-091).
     runners: Option<Entity<RunnersView>>,
+    /// The Updates page of the Instance group (WI-114).
+    updates: Option<Entity<UpdatesView>>,
     secrets: Option<Entity<SecretsView>>,
     flash: Option<Flash>,
     /// The workspace switcher popover in the navigation.
@@ -238,6 +246,7 @@ impl SettingsPane {
             ext: None,
             global_ext: None,
             runners: None,
+            updates: None,
             secrets: None,
             flash: None,
             switcher_open: false,
@@ -423,6 +432,7 @@ impl SettingsPane {
                     Section::GlobalExtensions,
                     Section::GlobalConfig,
                     Section::GlobalRunners,
+                    Section::GlobalUpdates,
                 ],
             });
         }
@@ -486,6 +496,7 @@ impl SettingsPane {
         self.ext = None;
         self.global_ext = None;
         self.runners = None;
+        self.updates = None;
         self.secrets = None;
         self.child_subs.clear();
         self.renaming = None;
@@ -689,6 +700,10 @@ impl SettingsPane {
                 .runners
                 .clone()
                 .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(window, cx))),
+            Section::GlobalUpdates => self
+                .updates
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
             _ => false,
         };
         if closed {
@@ -1063,6 +1078,14 @@ impl SettingsPane {
                 self.child_subs
                     .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
                 self.runners = Some(view);
+            }
+            (Section::GlobalUpdates, Some(ctx), _)
+                if self.updates.is_none() && self.is_admin == Some(true) =>
+            {
+                let view = cx.new(|cx| UpdatesView::new(ctx, window, cx));
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.updates = Some(view);
             }
             (Section::Secrets, Some(ctx), Some(ws))
                 if self.secrets.is_none() && caps.manage_secrets =>
@@ -1668,6 +1691,13 @@ impl SettingsPane {
                 }
                 (None, _) => loading(cx),
             },
+            Section::GlobalUpdates => match (self.is_admin, &self.updates) {
+                (Some(true), Some(view)) => view.clone().into_any_element(),
+                (Some(_), _) => {
+                    muted("Only instance admins can update Perry.", cx).into_any_element()
+                }
+                (None, _) => loading(cx),
+            },
             Section::GlobalConfig => match (self.is_admin, &self.global) {
                 (Some(true), Some(view)) => view.clone().into_any_element(),
                 (Some(_), _) => muted(
@@ -1790,6 +1820,8 @@ mod pi_tests;
 mod runner_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod update_tests;
 
 #[cfg(test)]
 impl SettingsPane {
@@ -1817,6 +1849,10 @@ impl SettingsPane {
 
     pub(crate) fn test_runners(&self) -> Option<Entity<RunnersView>> {
         self.runners.clone()
+    }
+
+    pub(crate) fn test_updates(&self) -> Option<Entity<UpdatesView>> {
+        self.updates.clone()
     }
 
     pub(crate) fn test_global_ext(&self) -> Option<Entity<ExtensionsView>> {

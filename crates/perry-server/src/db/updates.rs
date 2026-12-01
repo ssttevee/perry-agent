@@ -110,9 +110,9 @@ impl Db {
         .await;
         match result {
             Ok(row) => Ok(row),
-            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Err(DbError::Conflict(
-                "another update is running".to_owned(),
-            )),
+            Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+                Err(DbError::Conflict("another update is running".to_owned()))
+            }
             Err(e) => Err(e.into()),
         }
     }
@@ -126,11 +126,11 @@ impl Db {
 
     /// The update that is `pulling` or `started`, if any.
     pub async fn running_update(&self) -> Result<Option<Update>> {
-        Ok(sqlx::query_as(
-            "SELECT * FROM updates WHERE state IN ('pulling', 'started') LIMIT 1",
+        Ok(
+            sqlx::query_as("SELECT * FROM updates WHERE state IN ('pulling', 'started') LIMIT 1")
+                .fetch_optional(&self.pool)
+                .await?,
         )
-        .fetch_optional(&self.pool)
-        .await?)
     }
 
     /// The newest updates first.
@@ -283,7 +283,9 @@ mod tests {
     async fn the_latest_done_update_and_the_untold_rows() {
         let db = db().await;
         let a = db.create_update(new()).await.unwrap();
-        db.finish_update(&a.id, UpdateState::Done, None).await.unwrap();
+        db.finish_update(&a.id, UpdateState::Done, None)
+            .await
+            .unwrap();
         let b = db.create_update(new()).await.unwrap();
         db.finish_update(&b.id, UpdateState::Failed, Some("x"))
             .await

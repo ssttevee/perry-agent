@@ -43,7 +43,8 @@ use axum::response::{IntoResponse, Response};
 pub use hooks::RuntimeHooks;
 pub use host::{HostError, RuntimeHost, StopListener, WorkspaceHost};
 pub use pool::{
-    ChainHook, ClientTweak, DriftOutcome, PushLayersHook, READY_TIMEOUT, RunnerConnectHook, RunnerPool,
+    ChainHook, ClientTweak, DriftOutcome, PushLayersHook, READY_TIMEOUT, RunnerConnectHook,
+    RunnerPool,
 };
 
 use crate::api::{self, ApiErr, AppState};
@@ -141,7 +142,10 @@ impl App {
         if let Err(reason) = &settings {
             tracing::info!(%reason, "the self-update is not available");
         }
-        let rollout = Arc::new(crate::update::StateRollout::new(&self.state, self.pool.clone()));
+        let rollout = Arc::new(crate::update::StateRollout::new(
+            &self.state,
+            self.pool.clone(),
+        ));
         let manager = crate::update::UpdateManager::new(
             self.state.db.clone(),
             docker,
@@ -224,7 +228,9 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
     // because the runners can run. A runner request calls `ensure_running` again.
     // The workspace image of the newest finished update is the instance default (WI-114).
     match db.latest_done_update().await {
-        Ok(Some(update)) => deps.host.set_default_workspace_image(&update.to_workspace_image),
+        Ok(Some(update)) => deps
+            .host
+            .set_default_workspace_image(&update.to_workspace_image),
         Ok(None) => {}
         Err(err) => tracing::warn!(%err, "cannot read the updates at start"),
     }

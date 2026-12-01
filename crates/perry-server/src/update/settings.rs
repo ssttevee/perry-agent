@@ -145,7 +145,9 @@ impl UpdateSettings {
         ];
         for text in texts {
             if !safe_text(&text, true) {
-                return Err(format!("the value {text:?} has a character that is not allowed"));
+                return Err(format!(
+                    "the value {text:?} has a character that is not allowed"
+                ));
             }
         }
         for image in [&self.server_image, &self.updater_image] {
@@ -202,9 +204,7 @@ pub fn image_tag(image: &str) -> Option<&str> {
 fn safe_text(text: &str, allow_space: bool) -> bool {
     !text.is_empty()
         && text.chars().all(|c| {
-            c.is_ascii_alphanumeric()
-                || "._-/:@+=,".contains(c)
-                || (allow_space && c == ' ')
+            c.is_ascii_alphanumeric() || "._-/:@+=,".contains(c) || (allow_space && c == ' ')
         })
 }
 
@@ -226,7 +226,10 @@ pub fn valid_tag(tag: &str) -> Result<(), String> {
 /// An image reference: letters, digits and `._-/:@`. 255 characters at most.
 pub fn valid_image(image: &str) -> Result<(), String> {
     let ok = image.len() <= 255
-        && image.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && image
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
         && image
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "._-/:@".contains(c));
@@ -260,10 +263,19 @@ mod tests {
 
     #[test]
     fn repository_and_tag_of_a_reference() {
-        assert_eq!(repository_name("localhost:5050/perry-workspace-dev:dev-1"), "perry-workspace-dev");
+        assert_eq!(
+            repository_name("localhost:5050/perry-workspace-dev:dev-1"),
+            "perry-workspace-dev"
+        );
         assert_eq!(repository_name("perry-workspace:dev"), "perry-workspace");
-        assert_eq!(repository_name("ghcr.io/a/perry-server@sha256:ab"), "perry-server");
-        assert_eq!(image_tag("localhost:5050/perry-server:dev-1"), Some("dev-1"));
+        assert_eq!(
+            repository_name("ghcr.io/a/perry-server@sha256:ab"),
+            "perry-server"
+        );
+        assert_eq!(
+            image_tag("localhost:5050/perry-server:dev-1"),
+            Some("dev-1")
+        );
         assert_eq!(image_tag("localhost:5050/perry-server"), None);
     }
 }

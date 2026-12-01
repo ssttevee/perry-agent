@@ -77,14 +77,14 @@ pub async fn start(
             session_id,
         })
         .await?;
-    Ok((StatusCode::ACCEPTED, Json(to_info(&row, mgr.log_path(&row.id)))))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(to_info(&row, mgr.log_path(&row.id))),
+    ))
 }
 
 /// `GET /admin/updates`: the newest updates first.
-pub async fn list(
-    State(st): State<AppState>,
-    Auth(user): Auth,
-) -> ApiResult<Json<UpdateList>> {
+pub async fn list(State(st): State<AppState>, Auth(user): Auth) -> ApiResult<Json<UpdateList>> {
     require_admin(&user)?;
     let mgr = manager(&st)?;
     let rows = st.db.list_updates(LIST_LIMIT).await?;
