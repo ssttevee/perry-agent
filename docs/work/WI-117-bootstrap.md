@@ -1,6 +1,6 @@
 # WI-117: Bootstrap the Perry dev workspace and the first full loop
 
-- Status: todo
+- Status: in-progress
 - Wave: 36
 - Depends on: 111, 112, 113, 114, 115, 116
 - Path: the live stack, `docs/dev-with-perry.md`
@@ -26,3 +26,13 @@ See `docs/design-v8.md` section 2. The orchestrator and the user set up the "Per
 ## Log
 
 ## Follow-ups
+
+### 2026-12-01, setup (orchestrator)
+
+- The workspace "Perry dev" (`perry-dev`, id `<workspace id>`) exists on the live stack. Image override `localhost:5050/perry-workspace-dev:dev-good2`, 6 CPUs, 12 GB. Projects: `perry-agent` (`main`) and `fabrum` (`trunk`), cloned from GitHub. Zig 0.17.0 and cargo 1.100.1 are in the container.
+- The override applies only when the container is made again. The first container used the default image, so I used `POST /workspaces/{ws}/recreate`.
+- The Mac executor runs as the launchd agent `gg.perry.executor`. The program is `~/.local/bin/perry-executor` (release build of `main`). The config and the key moved from the test directory to `~/.config/perry-executor`, so the executor id stays the same. `doctor --dev` passes in the service environment.
+- I had to set the `PATH` of the plist by hand, because Zig is only on the `PATH` of `~/.zshrc`. WI-121 fixes this.
+- The executor reports the labels `os`, `arch`, `docker` and `hostname`. No labels by hand are necessary.
+- An old executor entry "mac" (version 0.1.0, offline) is in the list. Revoke it.
+- GitHub access: WI-120 adds `gh` to the workspace image, with the sign-in on `/ws`.
