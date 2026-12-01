@@ -71,7 +71,8 @@ mkdir -p "$prefix/bin" "$prefix/share/applications" "$prefix/share/icons/hicolor
 install -m 0755 "$here/perry-desktop" "$prefix/bin/perry-desktop"
 install -m 0644 "$here/perry.png" "$prefix/share/icons/hicolor/256x256/apps/perry.png"
 # The Exec line of the installed file has the full path, so the menu finds the program.
-sed "s|^Exec=.*|Exec=$prefix/bin/perry-desktop|" "$here/perry-desktop.desktop" \
+# The path is in quotes, so that a space in it is safe.
+sed "s|^Exec=.*|Exec=\"$prefix/bin/perry-desktop\"|" "$here/perry-desktop.desktop" \
   > "$prefix/share/applications/perry-desktop.desktop"
 echo "Perry is in $prefix/bin/perry-desktop. Make sure that $prefix/bin is in your PATH."
 INSTALL

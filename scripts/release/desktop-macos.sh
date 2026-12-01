@@ -104,6 +104,17 @@ fi
 
 # The disk image: the app and a link to /Applications.
 ln -s /Applications "$work/stage/Applications"
+cat > "$work/stage/README.txt" <<README
+Perry desktop $version for macOS ($arch)
+
+1. Drag Perry.app to the Applications folder.
+2. The app is not notarized. At the first start macOS can say that it cannot check the app.
+   Click "Done", then open System Settings > Privacy & Security and click "Open Anyway"
+   (or right-click Perry.app and choose Open, on older macOS versions).
+3. Perry keeps its sign-in tokens in your login keychain. Click "Always Allow" when asked.
+
+Log: ~/Library/Application Support/dev.perry.Perry/desktop.log
+README
 dmg="$dist/$name.dmg"
 rm -f "$dmg"
 hdiutil create -volname "Perry $version" -srcfolder "$work/stage" -fs HFS+ -format UDZO -ov "$dmg" >/dev/null

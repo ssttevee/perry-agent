@@ -83,6 +83,7 @@ Linux (Ubuntu 24.04 or newer, X11 and Wayland, x86_64 and aarch64): (1) Install 
 
 ## Follow-ups
 
+- Show a dialog when the app cannot start (today: the error goes to the log and stderr only, a Windows release user sees nothing).
 - Make the "no Secret Service" error on Linux visible in the sign-in dialog with a hint (today it is the raw credentials error text).
 - A log size limit while the app runs (today the rotation is at start only).
 - Code signing and notarization for macOS and Windows (out of scope for v0.0.1).

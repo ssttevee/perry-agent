@@ -42,7 +42,16 @@ fn data_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn main() -> Result<()> {
+fn main() {
+    // A release app on Windows has no console. Write a start error to the log, too.
+    if let Err(e) = run() {
+        tracing::error!("Perry desktop stops: {e:#}");
+        eprintln!("Perry desktop stops: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
     let dir = data_dir()?;
     logging::init(&dir);
     tracing::info!(
