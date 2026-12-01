@@ -62,7 +62,14 @@ pub(crate) enum Target {
     /// A web login. `return_to` is a validated path on this server.
     Web { return_to: String },
     /// A desktop login. `redirect` is a validated loopback URL.
-    Desktop { redirect: Url, client_state: String },
+    ///
+    /// `code_challenge` is set for a hosted client (PKCE, S256). The token exchange needs the
+    /// matching verifier then.
+    Desktop {
+        redirect: Url,
+        client_state: String,
+        code_challenge: Option<String>,
+    },
 }
 
 /// The data of a started login. The key in the store is the OIDC `state` value.
@@ -77,4 +84,6 @@ pub(crate) struct PendingLogin {
 /// The data of a one-time desktop code.
 pub(crate) struct DesktopCode {
     pub user_id: String,
+    /// The PKCE challenge of a hosted client sign-in.
+    pub code_challenge: Option<String>,
 }

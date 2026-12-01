@@ -1,17 +1,30 @@
 #!/usr/bin/env bash
 # Make the keys, the certificates and the config files of the Perry stack.
 #
-#   deploy/setup.sh            make files in deploy/.generated (skips if they exist)
-#   deploy/setup.sh --force    make all files again (new keys, new passwords)
+#   deploy/setup.sh               check the host, pull the images, make files in
+#                                 deploy/.generated (skips if they exist)
+#   deploy/setup.sh --force       make all files again (new keys, new passwords)
+#   deploy/setup.sh --check       run the host checks only, then stop
+#   deploy/setup.sh --skip-pull   do not pull images (use images that are already local)
+#   deploy/setup.sh --build       use the dev images (perry-server:dev, perry-runner:dev,
+#                                 perry-executor:dev) that you build from a checkout
+#
+# The host checks: Docker, Compose v2, openssl, curl, free ports, privileged containers,
+# free disk space. Each failed check prints one line with the fix.
 #
 # Settings (environment variables):
+#   PERRY_VERSION       release of the images.    Default: deploy/VERSION (release archive),
+#                                                 else the version of the checkout
 #   PERRY_DOMAIN        main host name.            Default: perry.localhost
 #   PERRY_HTTPS_PORT    HTTPS port of the proxy.   Default: 8443
 #   PERRY_GEN_DIR       output directory.          Default: deploy/.generated
 #   PERRY_NETWORK       Docker network of Perry and the runners. Default: perry-net
 #   PERRY_PROJECT       compose project name.      Default: perry
-#   PERRY_RUNNER_IMAGE  runner image.              Default: perry-runner:dev
-#   PERRY_SERVER_IMAGE  server image.              Default: perry-server:dev
+#   PERRY_RUNNER_IMAGE  runner image.              Default: ghcr.io/ssttevee/perry-runner:<version>
+#   PERRY_SERVER_IMAGE  server image.              Default: ghcr.io/ssttevee/perry-server:<version>
+#   PERRY_EXECUTOR_IMAGE executor image.           Default: ghcr.io/ssttevee/perry-executor:<version>
+#   PERRY_EXECUTOR_PORT host port of the private executor listener. Default: 7443
+#   PERRY_MIN_DISK_GB   least free disk space (GB). Default: 10 (the advice is 20)
 #   AUTHELIA_IMAGE      Authelia image.
 #
 # The script uses Docker (the Authelia image) to make the hashes and the signing key.
@@ -25,12 +38,42 @@ DOMAIN="${PERRY_DOMAIN:-perry.localhost}"
 PORT="${PERRY_HTTPS_PORT:-8443}"
 NETWORK="${PERRY_NETWORK:-perry-net}"
 PROJECT="${PERRY_PROJECT:-perry}"
-RUNNER_IMAGE="${PERRY_RUNNER_IMAGE:-perry-runner:dev}"
-SERVER_IMAGE="${PERRY_SERVER_IMAGE:-perry-server:dev}"
 AUTHELIA_IMAGE="${AUTHELIA_IMAGE:-authelia/authelia:4.39.28}"
 CADDY_IMAGE="${CADDY_IMAGE:-caddy:2.11}"
-force=0
-[ "${1:-}" = "--force" ] && force=1
+force=0 check_only=0 skip_pull=0 dev_build=0
+for arg in "$@"; do
+    case "$arg" in
+        --force) force=1;;
+        --check) check_only=1;;
+        --skip-pull) skip_pull=1;;
+        --build) dev_build=1;;
+        -h|--help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0;;
+        *) echo "setup: unknown option $arg (try --help)" >&2; exit 2;;
+    esac
+done
+
+# The release version: the environment, then the file of a release archive, then the
+# version of the checkout (workspace.package in the root Cargo.toml).
+if [ -n "${PERRY_VERSION:-}" ]; then
+    VERSION="$PERRY_VERSION"
+elif [ -f "$HERE/VERSION" ]; then
+    VERSION="$(tr -d '[:space:]' < "$HERE/VERSION")"
+else
+    VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$HERE/../Cargo.toml" 2>/dev/null | head -n 1)"
+fi
+[ -n "$VERSION" ] || { echo "setup: cannot find the version. Set PERRY_VERSION." >&2; exit 1; }
+if [ "$dev_build" -eq 1 ]; then
+    DEF_SERVER="perry-server:dev"; DEF_RUNNER="perry-runner:dev"; DEF_EXECUTOR="perry-executor:dev"
+else
+    REG="ghcr.io/ssttevee"
+    DEF_SERVER="$REG/perry-server:$VERSION"; DEF_RUNNER="$REG/perry-runner:$VERSION"
+    DEF_EXECUTOR="$REG/perry-executor:$VERSION"
+fi
+SERVER_IMAGE="${PERRY_SERVER_IMAGE:-$DEF_SERVER}"
+RUNNER_IMAGE="${PERRY_RUNNER_IMAGE:-$DEF_RUNNER}"
+EXECUTOR_IMAGE="${PERRY_EXECUTOR_IMAGE:-$DEF_EXECUTOR}"
+EXECUTOR_PORT="${PERRY_EXECUTOR_PORT:-7443}"
+MIN_DISK_GB="${PERRY_MIN_DISK_GB:-10}"
 
 MAIN_HOST="$DOMAIN"
 AUTH_HOST="auth.$DOMAIN"
@@ -39,15 +82,114 @@ if [ "$PORT" = "443" ]; then suffix=""; else suffix=":$PORT"; fi
 PERRY_URL="https://$MAIN_HOST$suffix"
 AUTH_URL="https://$AUTH_HOST$suffix"
 
+# --- Host checks ---
+# Each failed check prints one line that starts with "fix:". The script runs all checks,
+# then stops if one failed.
+failed=0
+ok() { echo "  ok    $1" >&2; }
+fail() { echo "  FAIL  $1" >&2; echo "        fix: $2" >&2; failed=1; }
+warn() { echo "  warn  $1" >&2; echo "        advice: $2" >&2; }
+port_in_use() { # port. True if something listens on it, or a container publishes it.
+    docker ps --format '{{.Ports}}' 2>/dev/null | grep -Eq "(:|^)$1->" && return 0
+    if command -v lsof >/dev/null 2>&1; then
+        lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1 && return 0
+    fi
+    if command -v nc >/dev/null 2>&1; then
+        nc -z 127.0.0.1 "$1" >/dev/null 2>&1 && return 0
+    fi
+    return 1
+}
+host_checks() {
+    log "check the host"
+    for tool in openssl curl; do
+        if command -v "$tool" >/dev/null 2>&1; then ok "$tool is installed"
+        else fail "$tool is not installed" "install $tool with your package manager (for example: apt install $tool, or brew install $tool)"; fi
+    done
+    if ! command -v docker >/dev/null 2>&1; then
+        fail "docker is not installed" "install Docker Engine (https://docs.docker.com/engine/install/), Docker Desktop or OrbStack"
+        return
+    fi
+    if docker info >/dev/null 2>&1; then
+        ok "Docker is reachable"
+    else
+        fail "Docker is not reachable" "start Docker (Docker Desktop, OrbStack, or: sudo systemctl start docker), or add your user to the docker group, or set DOCKER_HOST"
+        return
+    fi
+    local server_major compose_version
+    server_major="$(docker version --format '{{.Server.Version}}' 2>/dev/null | cut -d. -f1)"
+    if [ "${server_major:-0}" -ge 24 ] 2>/dev/null; then ok "Docker Engine $server_major (24 or newer)"
+    else fail "Docker Engine is older than 24 (found: ${server_major:-unknown})" "update Docker Engine to 24 or newer"; fi
+    compose_version="$(docker compose version --short 2>/dev/null || true)"
+    case "$compose_version" in
+        [2-9]*|[1-9][0-9]*) ok "Docker Compose $compose_version";;
+        *) fail "Docker Compose v2 is not installed (found: ${compose_version:-none})" "install the Compose plugin (https://docs.docker.com/compose/install/), and use 'docker compose', not 'docker-compose'";;
+    esac
+    if port_in_use "$PORT"; then
+        fail "the HTTPS port $PORT is in use" "stop the program that uses it, or choose another port: PERRY_HTTPS_PORT=8444 ./setup.sh"
+    else ok "the HTTPS port $PORT is free"; fi
+    if port_in_use "$EXECUTOR_PORT"; then
+        fail "the executor port $EXECUTOR_PORT is in use" "stop the program that uses it, or choose another port: PERRY_EXECUTOR_PORT=7444 ./setup.sh"
+    else ok "the executor port $EXECUTOR_PORT is free"; fi
+    # The workspace container runs Docker inside. It needs a privileged container.
+    if docker run --rm --privileged "$PRIV_IMAGE" true >/dev/null 2>&1; then
+        ok "privileged containers work"
+    else
+        fail "a privileged container did not start" "use a rootful Docker Engine that allows 'docker run --privileged' (rootless Docker and some managed hosts do not), and check that the image $PRIV_IMAGE can be pulled"
+    fi
+    local dir free_gb
+    dir="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
+    [ -d "$dir" ] || dir="$(dirname "$GEN")"
+    [ -d "$dir" ] || dir="$HOME"
+    free_gb="$(df -Pk "$dir" 2>/dev/null | awk 'NR==2 {printf "%d", $4/1048576}')"
+    if [ -z "$free_gb" ]; then warn "cannot read the free disk space" "keep 20 GB free"
+    elif [ "$free_gb" -lt "$MIN_DISK_GB" ]; then
+        fail "only $free_gb GB of disk space is free (in $dir)" "free at least $MIN_DISK_GB GB (20 GB is better): docker system prune, or remove files"
+    elif [ "$free_gb" -lt 20 ]; then
+        warn "$free_gb GB of disk space is free" "keep 20 GB free for the images and the workspaces"
+    else ok "$free_gb GB of disk space is free"; fi
+}
+PRIV_IMAGE="${PERRY_CHECK_IMAGE:-busybox:1.37}"
+
 log() { echo "setup: $*" >&2; }
+
+if [ "$check_only" -eq 1 ]; then
+    host_checks
+    [ "$failed" -eq 0 ] || { log "a check failed. Fix the problem and run again."; exit 1; }
+    log "all checks passed"
+    exit 0
+fi
 
 if [ -e "${GEN}/compose.env" ] && [ "$force" -ne 1 ]; then
     log "$GEN exists. Use --force to make new files."
     exit 0
 fi
 
-command -v openssl >/dev/null || { echo "openssl is needed" >&2; exit 1; }
-command -v docker >/dev/null || { echo "docker is needed" >&2; exit 1; }
+host_checks
+[ "$failed" -eq 0 ] || { log "a check failed. Fix the problem and run again."; exit 1; }
+
+# --- Pull the images ---
+# An image that is already local is not pulled again (a local dev image has no registry).
+pull_images() {
+    local img
+    for img in "$SERVER_IMAGE" "$RUNNER_IMAGE" "$AUTHELIA_IMAGE" "$CADDY_IMAGE"; do
+        # A dev image has no registry. The developer builds it (README, section 1a).
+        if [ "$dev_build" -eq 1 ] && [ "$img" = "$DEF_SERVER" -o "$img" = "$DEF_RUNNER" ]; then
+            log "dev image $img: build it yourself, no pull"
+            continue
+        fi
+        if docker image inspect "$img" >/dev/null 2>&1; then
+            log "image $img is local"
+            continue
+        fi
+        log "pull $img"
+        docker pull "$img" >&2 || {
+            echo "setup: cannot pull $img." >&2
+            echo "       fix: check the network and the image name. For a build from a checkout, run: docker build ... and use ./setup.sh --build --skip-pull" >&2
+            exit 1
+        }
+    done
+}
+if [ "$skip_pull" -eq 1 ]; then log "skip the image pull"; else pull_images; fi
 
 # Safety checks for the output directory.
 # 1. Keep secrets out of the Docker build context: refuse a directory in the repository
@@ -55,6 +197,8 @@ command -v docker >/dev/null || { echo "docker is needed" >&2; exit 1; }
 ROOT="$(cd "$HERE/.." && pwd)"
 mkdir -p "$(dirname "$GEN")"
 GEN="$(cd "$(dirname "$GEN")" && pwd)/$(basename "$GEN")"
+# Only a checkout has a Docker build context. A release archive has none.
+[ -f "$ROOT/docker/server/Dockerfile" ] || ROOT="/nonexistent-no-checkout"
 case "$GEN/" in
     "$HERE/.generated/"*|"$HERE/.e2e-"*) ;;
     "$ROOT/"*) echo "PERRY_GEN_DIR must be outside the repository (or deploy/.generated): $GEN" >&2; exit 1;;
@@ -176,10 +320,13 @@ PERRY_HOST=$MAIN_HOST
 PERRY_AUTH_HOST=$AUTH_HOST
 PERRY_APPS_DOMAIN=$APPS_DOMAIN
 PERRY_HTTPS_PORT=$PORT
+PERRY_VERSION=$VERSION
 PERRY_SERVER_IMAGE=$SERVER_IMAGE
+PERRY_EXECUTOR_IMAGE=$EXECUTOR_IMAGE
 AUTHELIA_IMAGE=$AUTHELIA_IMAGE
 CADDY_IMAGE=$CADDY_IMAGE
 PERRY_GEN_DIR=$GEN
+PERRY_EXECUTOR_PORT=$EXECUTOR_PORT
 ENV
 log "done. Files are in $GEN"
 log "sample users: alice (admin) and bob. Passwords: $GEN/passwords.txt"

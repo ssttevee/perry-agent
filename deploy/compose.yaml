@@ -2,16 +2,17 @@
 # Run deploy/setup.sh first. It makes the keys and the config in deploy/.generated.
 # Then:  docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env up -d
 #
+# The images are the release images (ghcr.io/ssttevee/perry-*:$PERRY_VERSION). setup.sh
+# writes the image names to compose.env. To build the images from a checkout, add the file
+# compose.build.yaml and use --build (see deploy/README.md, "Build from a checkout").
+#
 # Perry creates the runner containers itself (with the Docker socket). They join
 # the network below. Compose does not know them. See deploy/README.md for the clean-up.
 name: ${PERRY_PROJECT:-perry}
 
 services:
   perry-server:
-    image: ${PERRY_SERVER_IMAGE:-perry-server:dev}
-    build:
-      context: ..
-      dockerfile: docker/server/Dockerfile
+    image: ${PERRY_SERVER_IMAGE:-ghcr.io/ssttevee/perry-server:${PERRY_VERSION:-latest}}
     restart: unless-stopped
     # Root is needed to use the Docker socket. The socket gives full control of
     # the Docker host to this container. See the security notes in the README.
@@ -92,10 +93,7 @@ services:
   # PERRY_EXECUTOR_TOKEN is the one-time enrollment token. It is needed on the first start only.
   executor-linux:
     profiles: ["executors"]
-    image: ${PERRY_EXECUTOR_IMAGE:-perry-executor:dev}
-    build:
-      context: ..
-      dockerfile: docker/executor/Dockerfile
+    image: ${PERRY_EXECUTOR_IMAGE:-ghcr.io/ssttevee/perry-executor:${PERRY_VERSION:-latest}}
     restart: unless-stopped
     environment:
       # Enrollment uses the public URL. The alias of Caddy on the stack network resolves it.

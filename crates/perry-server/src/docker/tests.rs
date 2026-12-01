@@ -33,6 +33,7 @@ struct FakeDocker {
     down: AtomicBool,
     fail_start: AtomicBool,
     fail_stop: AtomicBool,
+    fail_pull: AtomicBool,
 }
 
 impl FakeDocker {
@@ -151,6 +152,18 @@ impl DockerApi for FakeDocker {
                 .cloned()
                 .unwrap_or_else(|| format!("id:{reference}")),
         ))
+    }
+    async fn pull_image(&self, reference: &str) -> Result<(), DockerError> {
+        self.log(format!("pull_image {reference}"));
+        if self.fail_pull.load(Ordering::SeqCst) {
+            return Err(DockerError::Other("unauthorized".into()));
+        }
+        self.state
+            .lock()
+            .unwrap()
+            .missing_images
+            .retain(|m| m != reference);
+        Ok(())
     }
     async fn create_container(&self, spec: &ContainerSpec) -> Result<String, DockerError> {
         self.log(format!("create_container {}", spec.name));
@@ -1626,4 +1639,91 @@ async fn a_failed_recreate_stop_keeps_the_intent_to_run() {
     e.docker.fail_stop.store(false, Ordering::SeqCst);
     let report = e.rt.reconcile().await.unwrap();
     assert_eq!(report.running, vec![id.clone()]);
+}
+
+#[test]
+fn the_default_runner_image_follows_the_build() {
+    use crate::docker::default_runner_image;
+    assert_eq!(
+        default_runner_image("0.0.1", false),
+        "ghcr.io/ssttevee/perry-runner:0.0.1"
+    );
+    assert_eq!(default_runner_image("0.0.1", true), "perry-runner:dev");
+    assert_eq!(default_runner_image("0.1.0-dev", false), "perry-runner:dev");
+    // An explicit value wins over the default.
+    let c: DockerConfig = toml::from_str("runner_image = \"x/y:1\"").unwrap();
+    assert_eq!(c.runner_image, "x/y:1");
+    let c: DockerConfig = toml::from_str("").unwrap();
+    assert_eq!(
+        c.runner_image,
+        default_runner_image(env!("CARGO_PKG_VERSION"), cfg!(debug_assertions))
+    );
+}
+
+#[tokio::test]
+async fn a_missing_runner_image_is_pulled_before_the_container_is_made() {
+    let e = env().await;
+    e.docker
+        .state
+        .lock()
+        .unwrap()
+        .missing_images
+        .push("perry-runner:dev".into());
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(e.docker.count("pull_image perry-runner:dev"), 1);
+    assert!(e.docker.container(&format!("perry-ws-{id}")).is_some());
+}
+
+#[tokio::test]
+async fn a_present_runner_image_is_not_pulled() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(e.docker.count("pull_image"), 0);
+}
+
+#[tokio::test]
+async fn a_failed_pull_gives_a_clear_error_and_the_error_state_then_a_retry_works() {
+    let e = env().await;
+    e.docker
+        .state
+        .lock()
+        .unwrap()
+        .missing_images
+        .push("perry-runner:dev".into());
+    e.docker.fail_pull.store(true, Ordering::SeqCst);
+    let id = e.workspace("a").await;
+    let err = e.rt.ensure_running(&id).await.unwrap_err();
+    let text = err.to_string();
+    assert!(
+        text.contains("perry-runner:dev") && text.contains("unauthorized"),
+        "{text}"
+    );
+    assert!(e.docker.container(&format!("perry-ws-{id}")).is_none());
+    assert_eq!(
+        e.db.get_workspace(&id).await.unwrap().unwrap().runner_state,
+        "error"
+    );
+    // The next start pulls again.
+    e.docker.fail_pull.store(false, Ordering::SeqCst);
+    e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(e.docker.count("pull_image"), 2);
+}
+
+#[tokio::test]
+async fn startup_survives_a_failed_pull() {
+    let e = env().await;
+    e.docker
+        .state
+        .lock()
+        .unwrap()
+        .missing_images
+        .push("perry-runner:dev".into());
+    e.docker.fail_pull.store(true, Ordering::SeqCst);
+    let (_report, handle) = e.rt.startup().await.unwrap();
+    if let Some(h) = handle {
+        h.abort();
+    }
+    assert_eq!(e.docker.count("pull_image"), 1);
 }
