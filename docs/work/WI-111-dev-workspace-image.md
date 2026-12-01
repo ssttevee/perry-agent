@@ -1,10 +1,10 @@
 # WI-111: Dev workspace image, cache dirs and resource limits
 
-- Status: todo
+- Status: in-progress
 - Wave: 33
 - Depends on: —
 - Path: `docker/workspace-dev/`, `crates/perry-server` (docker config, workspace settings API), `ui/perry-ui` (workspace and instance settings), `docs/perry-server.example.toml`, `docs/concepts.md`
-- Branch:
+- Branch: ssttevee/dev-workspace-image
 
 ## Goal
 
