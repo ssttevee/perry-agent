@@ -1,6 +1,6 @@
 # WI-109: Settings: blank page after Servers, then Runners
 
-- Status: review
+- Status: done
 - Wave: 31
 - Depends on: —
 - Path: `ui/perry-ui/src/views/settings/`, the web host if necessary
@@ -47,6 +47,12 @@ What I changed:
 - `PERRY_FIXTURE_ADMIN=1` for the fixture binary.
 
 What I did not do: a fix for the blank page. I skipped the codex review of the diff because the diff is small and has no fix for the main bug.
+
+### Orchestrator result (2026-11-30)
+
+The bug was not in Perry. The orchestrator's puppeteer script chose the tab by its URL (`localhost:8095` or the Authelia host). After a `goto` to the live stack, no tab matched, so the next run of the script opened a new empty window (`about:blank`) and took its screenshots there. The "blank page" was that empty window: it had no canvas and its location was `about:blank`. With the correct tab, Servers then Runners drew correctly in 6 of 6 tries, also after resizes and pixel ratio changes.
+
+The panic log and the "Sign in" change of this item stay: they are useful. The orchestrator confirmed on the live stack that the own server shows no "Sign in" while it is connected.
 
 ## Follow-ups
 
