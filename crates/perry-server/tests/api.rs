@@ -1609,41 +1609,6 @@ async fn resync_of_an_unknown_session_answers_with_a_gap() {
     );
 }
 
-/// A stopped runner (a recreate) sends a gap to the open session pages of its workspace only.
-#[tokio::test]
-async fn a_stopped_runner_sends_a_gap_to_the_sessions_of_its_workspace() {
-    let mut h = harness().await;
-    let alice = h.user("alice", false).await;
-    let ws = h.workspace(&alice, "team").await;
-    let other = h.workspace(&alice, "other").await;
-    let project = h.project(&alice, &ws, "app").await;
-    let project2 = h.project(&alice, &other, "app2").await;
-    let s = h
-        .session(&alice, &project, json!({"mode": "checkout"}))
-        .await["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let s2 = h
-        .session(&alice, &project2, json!({"mode": "checkout"}))
-        .await["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let mut a = h.ws(&alice).await;
-    a.subscribe(&[&format!("session:{s2}"), &format!("session:{s}")])
-        .await;
-    h.runner.emit(RunnerEvent::RunnerStopped {
-        workspace_id: wid(&ws),
-    });
-    assert_eq!(
-        a.next().await,
-        ServerMsg::Gap {
-            session_id: sid(&s)
-        }
-    );
-}
-
 #[tokio::test]
 async fn ui_response_forward_failure_keeps_the_request_open() {
     let mut h = harness().await;

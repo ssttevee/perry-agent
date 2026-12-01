@@ -316,26 +316,15 @@ impl Hub {
     /// uses it when its own receiver of runner events lagged and it does not know which
     /// sessions lost events.
     pub fn publish_gap_all(&self) {
-        self.publish_gap_matching(None);
-    }
-
-    /// Like [`Hub::publish_gap_all`], but only for the sessions of one workspace. The server
-    /// uses it when the runner of the workspace stops: the next runner has a new epoch, and
-    /// an open session page must load the entries again.
-    pub fn publish_gap_workspace(&self, workspace: WorkspaceId) {
-        self.publish_gap_matching(Some(workspace));
-    }
-
-    fn publish_gap_matching(&self, only: Option<WorkspaceId>) {
         let mut inner = self.lock();
         let mut dead = Vec::new();
         for (id, conn) in inner.conns.iter_mut() {
             let sessions: Vec<SessionId> = conn
                 .subs
-                .iter()
-                .filter_map(|(t, ws)| match t {
-                    Topic::Session(s) if only.is_none_or(|w| w == *ws) => Some(*s),
-                    _ => None,
+                .keys()
+                .filter_map(|t| match t {
+                    Topic::Session(s) => Some(*s),
+                    Topic::Workspace(_) | Topic::Terminal(_) => None,
                 })
                 .collect();
             for session in sessions {

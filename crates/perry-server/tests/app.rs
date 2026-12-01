@@ -2227,6 +2227,26 @@ async fn an_evicted_connection_is_not_started_again() {
     s.app.shutdown().await;
 }
 
+/// A recreate with no turn to continue does not connect to the runner.
+#[tokio::test]
+async fn a_recreate_without_a_waiting_turn_does_not_connect() {
+    let s = Server::new().await;
+    let ws = s.workspace("alice", "team").await;
+    let row = s.app.state.db.get_workspace(&ws).await.unwrap().unwrap();
+    let ensures = || {
+        s.host
+            .log()
+            .iter()
+            .filter(|l| l.starts_with("ensure"))
+            .count()
+    };
+    let before = ensures();
+    s.app.state.hooks.recreate(&row).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(ensures(), before);
+    s.app.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_question_without_an_answer_is_in_the_continue_prompt() {
     let s = Server::new().await;

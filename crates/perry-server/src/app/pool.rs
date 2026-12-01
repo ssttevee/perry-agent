@@ -716,12 +716,11 @@ impl RunnerPool {
                 .copied()
                 .unwrap_or(Duration::from_secs(2));
             tokio::time::sleep(wait).await;
-            if self.slot(ws).lock().await.is_none() {
-                return;
-            }
             let lifecycle = self.lifecycle(ws);
             let deleted = lifecycle.read().await;
-            if *deleted {
+            // Check under the lifecycle lock: a recreate that ran while we waited has
+            // evicted the connection, and it cannot change this until we drop the lock.
+            if *deleted || self.slot(ws).lock().await.is_none() {
                 return;
             }
             // The lifecycle lock excludes a recreate and a delete. A recreate that ran
@@ -757,6 +756,15 @@ impl RunnerPool {
             .await
             .map_err(|e| RunnerError::Unavailable(e.to_string()))?;
         Ok(())
+    }
+
+    /// True when a session of the workspace waits for its automatic continue.
+    pub async fn has_pending_continue(&self, ws: WorkspaceId) -> bool {
+        self.db
+            .list_pending_continues(&ws.to_string())
+            .await
+            .map(|rows| !rows.is_empty())
+            .unwrap_or(false)
     }
 
     /// Start the runner of a workspace and connect to it. A connected runner continues the
@@ -1455,11 +1463,6 @@ async fn pump(
                 // The runner restarted. No pi process runs for this session.
                 tracing::warn!(workspace = %ws, session = %session_id, "runner does not know the session");
                 guards.set(session_id, false);
-                // The clients that follow the session must load the entries again.
-                let _ = out.send(RunnerEvent::Gap {
-                    workspace_id: ws,
-                    session_id,
-                });
                 // A turn that worked is lost: write the loss and `stopped` in one step.
                 if let Err(err) = db
                     .record_interruption(&session_id.to_string(), "unknown_session")
@@ -1467,6 +1470,12 @@ async fn pump(
                 {
                     tracing::error!(%err, "cannot record an interruption");
                 }
+                // The clients that follow the session must load the entries again. Send the
+                // gap after the row is written, so that the reload sees the new status.
+                let _ = out.send(RunnerEvent::Gap {
+                    workspace_id: ws,
+                    session_id,
+                });
                 Some(stopped_state(ws, session_id))
             }
             ClientEvent::Error { code, message } => {
