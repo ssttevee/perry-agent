@@ -201,7 +201,7 @@ The server and the runner report a build id: `<version>+<git sha>` with `.dirty`
 | WI-111 | Dev workspace image, cache dirs and resource limits | — |
 | WI-112 | Continue the turns that a restart stopped; keep the queue | — |
 | WI-113 | Local registry, `scripts/dev/images.sh` and the build id | 111 |
-| WI-114 | Self-update with rollback (`perry_update`, `deploy/update.sh`, Settings > Updates) | 112, 113 |
+| WI-114 | Self-update with rollback (`perry_update`, `deploy/update.sh`, Settings > Updates) | 112, 113, 118 |
 | WI-115 | `perry-executor upgrade`, the protocol range and `PERRY_CACHE_DIR` | — |
 | WI-116 | `check-all.sh` on macOS and Windows, the summary, `AGENTS.md` and the executor docs | 115 |
 | WI-117 | Bootstrap: the "Perry dev" workspace on the live stack and the first full loop (orchestrator, with the user) | 111–116 |

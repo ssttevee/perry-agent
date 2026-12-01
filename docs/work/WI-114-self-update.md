@@ -2,7 +2,7 @@
 
 - Status: todo
 - Wave: 35
-- Depends on: 112, 113
+- Depends on: 112, 113, 118
 - Path: `crates/perry-server` (updates table, admin API, updater container, workspace image rollout), `deploy/update.sh`, `docker/runner/pi/perry/` (tool `perry_update`), `ui/perry-ui` (Settings > Instance > Updates), `docs/`
 - Branch:
 
