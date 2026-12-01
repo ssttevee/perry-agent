@@ -95,6 +95,9 @@ pub enum RuntimeError {
     WorkspaceNotFound,
     #[error("workspace is archived")]
     Archived,
+    /// The runner image is not local and the pull failed.
+    #[error("cannot pull the runner image {image}: {reason}")]
+    ImagePull { image: String, reason: String },
     #[error("the runner is not healthy: {0}")]
     Unhealthy(String),
     /// A container exists, but the stored token does not. Recreate the container.
@@ -432,6 +435,9 @@ impl WorkspaceRuntime {
     pub async fn startup(
         self: &Arc<Self>,
     ) -> Result<(ReconcileReport, Option<tokio::task::JoinHandle<()>>), RuntimeError> {
+        // Pull a missing runner image now, so the first workspace starts fast. A failure only
+        // gets logged (it is logged in `ensure_image`). A later start tries again.
+        let _ = self.ensure_image().await;
         let report = self.reconcile().await?;
         let handle = self
             .idle_check_interval()
@@ -721,8 +727,38 @@ impl WorkspaceRuntime {
         self.image_changed(&c).await
     }
 
+    /// Pull `docker.runner_image` when it is not present locally. A present image is never
+    /// pulled again here, so a local `perry-runner:dev` build stays in use.
+    async fn ensure_image(&self) -> Result<(), RuntimeError> {
+        let image = &self.config.runner_image;
+        let present = match self.docker.inspect_image(image).await {
+            Ok(found) => found.is_some(),
+            Err(e) => return Err(e.into()),
+        };
+        if present {
+            return Ok(());
+        }
+        tracing::info!(image = %image, "the runner image is not present; pull it");
+        match self.docker.pull_image(image).await {
+            Ok(()) => {
+                tracing::info!(image = %image, "pulled the runner image");
+                Ok(())
+            }
+            Err(e) => {
+                let reason = e.to_string();
+                tracing::error!(image = %image, error = %reason,
+                    "cannot pull the runner image; set [docker] runner_image to an image that exists");
+                Err(RuntimeError::ImagePull {
+                    image: image.clone(),
+                    reason,
+                })
+            }
+        }
+    }
+
     /// Create the network, the volumes and the container.
     async fn create(&self, id: &str, token: &str) -> Result<ContainerInfo, RuntimeError> {
+        self.ensure_image().await?;
         self.docker.ensure_network(&self.config.network).await?;
         let data = data_volume_name(id);
         let docker_vol = docker_volume_name(id);

@@ -1,0 +1,14 @@
+# Build the server and the executor image from a checkout (development).
+# Use it as a second compose file, with the dev image names from `setup.sh --build`:
+#   docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml \
+#     --env-file deploy/.generated/compose.env up -d --build
+# The release archive does not have this file, because it has no Dockerfiles.
+services:
+  perry-server:
+    build:
+      context: ..
+      dockerfile: docker/server/Dockerfile
+  executor-linux:
+    build:
+      context: ..
+      dockerfile: docker/executor/Dockerfile

@@ -78,9 +78,75 @@ The desktop app signs in with a loopback redirect and a one-time code (`/api/v1/
 - **Login:** `GET /api/v1/auth/login?client=hosted&redirect=<url>&state=<nonce>&code_challenge=<S256>`. The server accepts the redirect only when its origin is in the list (exact scheme, host and port; `https` only, except `http://localhost`). After the OIDC sign-in the server redirects to `<url>?code=...&state=...`.
 - **Token:** `POST /api/v1/auth/token` with the code and the PKCE `code_verifier`. The answer is a bearer token, as for the desktop. PKCE is required for `client=hosted`.
 - **CORS:** for a trusted origin, the API answers preflight requests and sets `Access-Control-Allow-Origin` to that origin, with `Authorization` and `Content-Type` allowed. No cookies cross origins (`Access-Control-Allow-Credentials` is not set).
-- **WebSocket:** a browser cannot set headers on a WebSocket. The client sends the token in the `Sec-WebSocket-Protocol` header (`perry.bearer.<token>` next to the real subprotocol), or gets a short one-time ticket from `POST /api/v1/ws-ticket` first. WI-106 picks one and documents it. The server checks the `Origin` header of the upgrade against the trusted list.
+- **WebSocket:** a browser cannot set headers on a WebSocket. WI-106 chose the **bearer subprotocol**. It needs no ticket route and no extra request. See "Wire format" below.
 - **Token storage in the hosted client:** `localStorage` (security hardening is deferred). Sign-out deletes the token on the server and in the browser.
+- **Version:** `GET /api/v1/version` needs no sign-in and answers any origin with CORS headers. It now has a `web_client` field.
 - **Mixed content:** the hosted client is HTTPS, so it can only reach HTTPS servers. A server with a private CA works when the device trusts the CA. The add-server dialog explains this when a request fails.
+
+### Wire format (WI-106, for WI-107)
+
+All values below are implemented in `crates/perry-server`. The server code names the client kinds `web`, `desktop` and `hosted`.
+
+**1. Detect a Perry server.** `GET <server>/api/v1/version`, without credentials. Any origin can read the answer.
+
+```
+200 {"service":"perry","version":"0.0.1","protocol":1,"web_client":true}
+```
+
+- `service` is `perry` for a Perry server. `web_client` is true when this server serves its own web client. Old servers do not send `web_client`; treat a missing value as false.
+
+**2. Start the sign-in.** Open this URL in the browser (a full page navigation, not `fetch`):
+
+```
+GET <server>/api/v1/auth/login?client=hosted
+    &redirect=<url-encoded redirect URL>
+    &state=<random string, 1 to 2048 characters>
+    &code_challenge=<BASE64URL(SHA256(code_verifier)), 43 characters, no padding>
+```
+
+- The client makes `code_verifier` (43 to 128 characters from `A-Z a-z 0-9 - . _ ~`) and keeps it. Use a random value with at least 32 bytes.
+- The `redirect` origin (scheme, host and port) must be in `[web] trusted_client_origins` or be the origin of the server. The scheme must be `https`, or `http` with the host `localhost`. The URL must have no user info, no fragment and no query keys `code`, `state` or `error`.
+- A bad `redirect`, a missing `state` or a bad `code_challenge` gives `400` with the JSON error body. The server does not redirect to the bad URL.
+- After the OIDC sign-in, the server answers `302` to `<redirect>?code=<one-time code>&state=<state>`. Other query keys of `redirect` stay. The code works once, and for `code_ttl_secs` (default 60 seconds).
+
+**3. Exchange the code.** The client checks that `state` is the value it sent. Then:
+
+```
+POST <server>/api/v1/auth/token
+Content-Type: application/json
+
+{"code":"<code>","code_verifier":"<code_verifier>","name":"<optional label>"}
+```
+
+```
+200 {"token":"pry_...","expires_at":"2027-...Z"|null,"user":{...}}
+```
+
+- `code_verifier` is required. A missing or wrong verifier gives `400` and the code is used up: the client must start again at step 2.
+- `token` is the same bearer token as for the desktop app (kind `desktop`, `desktop_token_ttl_secs` lifetime). Send `Authorization: Bearer <token>` on all API requests. `POST /api/v1/auth/logout` with the token deletes it on the server.
+
+**4. CORS.** For an `Origin` in the trusted list (or the server origin), the server sets `Access-Control-Allow-Origin: <that origin>` and `Vary: Origin` on all `/api/v1/...` answers, also errors. A preflight (`OPTIONS` with `Access-Control-Request-Method`) gets `204` without a sign-in and with `Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS`, `Access-Control-Allow-Headers: Authorization, Content-Type, If-Match, If-None-Match` and `Access-Control-Max-Age: 600`. `ETag` is exposed. `Access-Control-Allow-Credentials` is never set, so the client must not use `credentials: "include"`. Another origin gets no CORS headers (a preflight gets `403`). `GET /api/v1/version` answers any origin.
+
+**5. WebSocket.** Open the socket with two subprotocols:
+
+```js
+new WebSocket("wss://<server>/api/v1/ws", ["perry.v1", "perry.bearer." + token])
+```
+
+- The browser sends `Origin` itself. The server accepts the upgrade only when `Origin` is in the trusted list, is the server origin, or is in `auth.allowed_origins`. A native client sends no `Origin` and is accepted. Other origins get `403`.
+- The server reads the token from the `perry.bearer.<token>` subprotocol and checks it as a bearer token. Exactly one bearer subprotocol is allowed, and `perry.v1` must be offered too (else `400`). A bad or missing token gives `401` before the upgrade, so the browser sees a failed connection.
+- On success the server answers `101` with `Sec-WebSocket-Protocol: perry.v1`. It never sends the token back. The messages after the upgrade are the same as in `docs/design.md` section 14.
+- Tokens are made of `pry_` and base64url characters, so they are valid subprotocol names. Reverse proxies can log the header; the server does not.
+- The subprotocol is not a credential for the REST routes.
+
+**6. Server config.**
+
+```toml
+[web]
+trusted_client_origins = ["https://ssttevee.github.io"]  # default; [] turns the hosted client off
+enabled = true                                           # default: true when dir is set
+dir = "/usr/share/perry/web"                             # PERRY_WEB_DIR replaces it; empty = headless
+```
 
 ## 8. PWA (WI-107)
 

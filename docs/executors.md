@@ -1,8 +1,8 @@
 # Executors (runners on other machines)
 
-An *executor* is a machine that runs commands for Perry sessions. The UI calls it a *Runner*. Use it when a command needs another operating system (for example `xcodebuild` on a Mac) or when you want to move heavy work off the Perry host.
+A *runner* is a machine that runs commands for Perry sessions. The program on it is the *executor* (`perry-executor`). The UI calls the machine a *Runner*. Use it when a command needs another operating system (for example `xcodebuild` on a Mac) or when you want to move heavy work off the Perry host. [concepts.md](concepts.md) has all the names.
 
-The agent (pi) always stays in the workspace container, the *home runner*. An executor only runs commands. It needs the `perry-executor` program and git. It needs no Node, no pi and no model key.
+The agent (pi) always stays in the workspace container, the *home runner*. A runner only runs commands. It needs the `perry-executor` program and git 2.30 or newer. It needs no Node, no pi and no model key. It needs outbound HTTPS to the server, and the server CA file if the CA is private.
 
 ## Quick install
 

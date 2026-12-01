@@ -36,6 +36,7 @@ pub(crate) mod links;
 pub(crate) mod mapping;
 mod marks;
 mod meta;
+pub use meta::WebClientFlag;
 mod models;
 mod panel_tabs;
 mod pi_parity;

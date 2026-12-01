@@ -118,6 +118,9 @@ pub trait DockerApi: Send + Sync {
     async fn remove_volume(&self, name: &str) -> Result<(), DockerError>;
     /// The ID of a local image, by reference (tag or ID). `None` if the image is not present.
     async fn inspect_image(&self, reference: &str) -> Result<Option<String>, DockerError>;
+    /// Pull an image by reference. The call returns when the pull is complete. It fails with
+    /// [`DockerError::Other`] (and the message of the registry) when the pull fails.
+    async fn pull_image(&self, reference: &str) -> Result<(), DockerError>;
     /// Create a container (not started). Returns its ID.
     async fn create_container(&self, spec: &ContainerSpec) -> Result<String, DockerError>;
     /// Inspect by name or ID. `None` if it does not exist.

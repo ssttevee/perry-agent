@@ -988,6 +988,7 @@ fn rest_requests() {
         TokenRequest {
             code: "abc".into(),
             name: None,
+            code_verifier: None,
         },
         json!({"code": "abc"}),
     );
@@ -1043,7 +1044,7 @@ fn rest_responses() {
     );
     check(
         VersionResponse::new("0.1.0"),
-        json!({"service": "perry", "version": "0.1.0", "protocol": PROTOCOL_VERSION}),
+        json!({"service": "perry", "version": "0.1.0", "protocol": PROTOCOL_VERSION, "web_client": false}),
     );
     check(
         EntriesResponse {
