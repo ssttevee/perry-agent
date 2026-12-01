@@ -39,6 +39,8 @@ Notes:
 - Authelia can put `groups` in the ID token or only in the userinfo answer. Perry reads both. It tries the ID token first.
 - Make a group for admins, for example `perry-admins`. Add the users to it in Authelia.
 
+If Authelia already runs and the Perry stack does not include it, `deploy/setup.sh --auth-url <url>` writes this client for you (section 8).
+
 ## 2. Perry configuration
 
 ```toml
@@ -116,3 +118,25 @@ Set `auth.mode = "dev"` for local work. The server does not call Authelia. The h
 - The server does not limit the rate of sign-ins. Put a reverse proxy in front of it.
 - Anyone can start logins. A flood fills the store (10 000 entries) until the entries expire. Limit the rate in the reverse proxy.
 - A local process that reads the loopback redirect can redeem the one-time code before the app. The `state` check does not prevent this.
+
+## 8. An existing Authelia
+
+The Perry stack in `deploy/` can use an Authelia that it does not run (`deploy/README.md`, section 1d). Run the setup with `--auth-url`:
+
+```sh
+PERRY_DOMAIN=perry.example.com deploy/setup.sh --auth-url https://auth.example.com --external-proxy
+```
+
+The script makes the client secret (`.generated/oidc-client-secret`) and its PBKDF2 hash. It writes the client block to `.generated/authelia-client.yml`: the `claims_policies.perry` entry, and the client `perry` with `two_factor`, PKCE `S256`, the redirect URI `<base_url>/api/v1/auth/callback` and the scopes `openid profile email groups`. It makes no Authelia config and no sample users.
+
+What you do:
+
+1. Merge the two blocks into `identity_providers.oidc` of your Authelia configuration.
+2. Make the group `perry-admins` and add your admins. Perry sets the admin flag from the group at each sign-in.
+3. Restart Authelia. It reads the configuration at start only.
+4. Make sure that the host of Perry resolves and reaches the Authelia URL. The server reads the metadata at its start and calls the token endpoint. If Authelia has a certificate from a private CA, run the setup with `--auth-ca <pem>`. The server then trusts that CA and the system CA store (`auth.ca_file`).
+
+Do not put Perry behind the forward-auth of Authelia. Perry does its own sign-in. The executors and the desktop app have no browser session. The paths `/executor/connect`, `POST /api/v1/executors/enroll`, `/api/v1/auth/*` and the bearer API must pass.
+
+The Perry client needs a second factor with `two_factor`. The user needs a registered device, and Authelia needs a notifier for the first setup of it.
+

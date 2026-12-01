@@ -292,6 +292,8 @@ The Scheduled Task from `perry-executor install` gets the user environment at lo
 
 ## 6. The private listener
 
+With an existing reverse proxy (`deploy/setup.sh --external-proxy`), the executor container enrolls through the public URL with the system CA store: the stack has no CA file for it. `deploy/executor.sh` prints the commands without `--ca-cert` in this mode. The proxy must not have a forward-auth gate for `/executor/connect` and `POST /api/v1/executors/enroll`. See `deploy/README.md`, section 1d.
+
 The public URL works for an executor, because Caddy sends `/executor/connect` and `POST /api/v1/executors/enroll` to the server and the stack has no forward-auth gate. The executor proves its identity with its key. The server checks the signature itself.
 
 For a LAN or a Tailscale network you can use a second, plain listener. It serves only `/executor/connect`.

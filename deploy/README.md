@@ -3,21 +3,25 @@
 This directory holds a `docker compose` stack for a home lab. It has three services:
 
 - `perry-server`: the Perry server. It manages the workspace containers through the Docker socket of the host.
-- `authelia`: the OIDC provider. Users are in a file.
-- `caddy`: the reverse proxy. It ends TLS for the main host, the Authelia host and the wildcard proxy hosts.
+- `authelia`: the OIDC provider. Users are in a file. Optional: section 1d uses an existing Authelia.
+- `caddy`: the reverse proxy. It ends TLS for the main host, the Authelia host and the wildcard proxy hosts. Optional: section 1d uses an existing reverse proxy.
+
+The default is the bundled mode: the stack has all three services. `PERRY_MODE` in `.generated/compose.env` selects the mode (section 1d).
 
 Perry creates the workspace containers itself. They are not in the compose file. They join the Docker network of the stack. The server reaches them as `perry-ws-<id>:7070`.
 
 | File | Use |
 |---|---|
-| `compose.yaml` | The services, the network, the volumes and the secrets. It uses the release images. |
+| `compose.yaml` | The network, the volumes, the secrets and the registry. It includes one mode file. It uses the release images. |
+| `compose.common.yaml`, `compose.mode-bundled.yaml`, `compose.mode-external-auth.yaml`, `compose.mode-external.yaml` | The services. `PERRY_MODE` selects the mode file (section 1d). Do not use them alone. |
 | `compose.build.yaml` | Only in a checkout. It builds the server image and the executor image (section 1a). |
 | `Caddyfile` | The routes of the reverse proxy. |
 | `setup.sh` | Checks the host, pulls the images, and makes keys, a local CA, certificates and the config files in `deploy/.generated`. |
 | `VERSION` | Only in the release archive. It sets `PERRY_VERSION` for `setup.sh`. |
 | `executor.sh` | Makes an enrollment token, starts the Linux executor container (profile `executors`), prints the macOS commands. See `docs/executors.md`. |
 | `lan.sh` | Turns LAN mode on and off, so that a phone can open the stack (section 2). |
-| `authelia/*.tmpl` | Templates for the Authelia config and the sample users. |
+| `authelia/*.tmpl` | Templates for the Authelia config, the sample users and the client block for an existing Authelia. |
+| `tests/` | Shell tests for `setup.sh`, `update.sh` and the modes of `compose.yaml`. No Docker daemon and no network are needed. |
 | `e2e.sh` | The end-to-end test. It starts its own copy of the stack, and removes it. Only in a checkout. |
 | `e2e/` | Test-only files: the workspace image with the fake pi, and the WebSocket probe. Only in a checkout. |
 | `../docker/server/Dockerfile` | The server image. Only in a checkout. |
@@ -28,7 +32,7 @@ The names in this guide (server, workspace container, executor) are in [docs/con
 
 ### What you need
 
-- A host with Docker Engine 24 or newer and Compose v2. The host needs 2 CPUs, 4 GB RAM and 20 GB of free disk.
+- A host with Docker Engine 24 or newer and Compose v2 (2.20.3 or newer, because `compose.yaml` uses `include`). The host needs 2 CPUs, 4 GB RAM and 20 GB of free disk.
 - Permission to run privileged containers. The workspace container (the container of a workspace) runs Docker inside.
 - `openssl` and `curl`.
 
@@ -76,6 +80,7 @@ The stack on port 8443 is for one machine. Use the next sections to reach it fro
 | `PERRY_HTTPS_PORT` | `8443` | The HTTPS port on the host. |
 | `PERRY_EXECUTOR_PORT` | `7443` | The host port of the private executor listener. |
 | `PERRY_DOMAIN` | `perry.localhost` | The main host name. |
+| `PERRY_PUBLIC_PORT`, `PERRY_HTTP_BIND_ADDR`, `PERRY_HTTP_PORT`, `PERRY_APPS_DOMAIN` | `443`, `127.0.0.1`, `8080`, none | Only with `--external-proxy` (section 1d). |
 | `PERRY_PROJECT`, `PERRY_NETWORK` | `perry`, `perry-net` | The compose project and the Docker network. Change them to run a second stack. |
 | `PERRY_SERVER_IMAGE`, `PERRY_WORKSPACE_IMAGE`, `PERRY_EXECUTOR_IMAGE` | `ghcr.io/ssttevee/perry-*:<version>` | Use other images. |
 
@@ -140,7 +145,7 @@ Containers on the stack network cannot use the loopback rule. Caddy has the netw
 
 `setup.sh` makes the names for the local domain only. Use `lan.sh` (section 2) to add a LAN name later.
 
-Settings for `setup.sh` (environment variables): `PERRY_VERSION`, `PERRY_DOMAIN`, `PERRY_HTTPS_PORT`, `PERRY_EXECUTOR_PORT`, `PERRY_REGISTRY_PORT`, `PERRY_NETWORK`, `PERRY_PROJECT`, `PERRY_WORKSPACE_IMAGE`, `PERRY_SERVER_IMAGE`, `PERRY_EXECUTOR_IMAGE`, `AUTHELIA_IMAGE`, `CADDY_IMAGE`. Read the header of the script.
+Settings for `setup.sh` (environment variables): `PERRY_VERSION`, `PERRY_DOMAIN`, `PERRY_HTTPS_PORT`, `PERRY_PUBLIC_PORT`, `PERRY_HTTP_BIND_ADDR`, `PERRY_HTTP_PORT`, `PERRY_APPS_DOMAIN`, `PERRY_EXECUTOR_PORT`, `PERRY_REGISTRY_PORT`, `PERRY_NETWORK`, `PERRY_PROJECT`, `PERRY_WORKSPACE_IMAGE`, `PERRY_SERVER_IMAGE`, `PERRY_EXECUTOR_IMAGE`, `AUTHELIA_IMAGE`, `CADDY_IMAGE`. Read the header of the script.
 
 ### Stop and remove
 
@@ -229,6 +234,149 @@ What happens, in this order:
 The log is `.generated/update/<id>.log`. If the updater stops in the middle, the server runs `deploy/update.sh --resume <id>` at its next start. An update that does not finish in 10 minutes is `failed`.
 
 Test `update.sh` without Docker: `bash deploy/tests/update.test.sh`.
+
+## 1d. Use an existing Authelia and reverse proxy
+
+The bundled Authelia and the bundled Caddy are optional. Use this section when the host already has an OIDC provider (Authelia) and a reverse proxy that ends TLS. The example in this section:
+
+- Authelia runs at `https://auth.example.org`. It has its own users and its own config. Perry is one more client.
+- A Caddy on another host of the LAN ends TLS for `https://perry.example.org` with a public certificate. It sends plain HTTP to the Perry host.
+- The workspace port proxy is off.
+
+### The modes
+
+`setup.sh` writes the mode to `PERRY_MODE` in `.generated/compose.env`. `compose.yaml` includes the mode file `compose.mode-<mode>.yaml`.
+
+| Mode | Option of `setup.sh` | Services | Notes |
+|---|---|---|---|
+| `bundled` | none (default) | server, Authelia, Caddy | Sample users, local CA. A `compose.env` without `PERRY_MODE` is `bundled`. |
+| `external-auth` | `--auth-url <url>` | server, Caddy | The OIDC provider is an existing one. Caddy and the local CA stay. |
+| `external` | `--auth-url <url> --external-proxy` | server | The reverse proxy is an existing one. The server publishes its HTTP listener. |
+
+An existing stack needs no change: its `compose.env` has no `PERRY_MODE`, so it stays bundled. `deploy/update.sh` and the rollback use the one file `compose.yaml` and the `compose.env` of the stack. They need no mode setting. The mode files must stay in the deploy directory.
+
+`--external-proxy` needs `--auth-url`. The bundled Authelia is served by the bundled Caddy, so it cannot run without it. `deploy/lan.sh` works only in the bundled mode. The mode `external-auth` makes the host `auth.<domain>` in Caddy. Nothing uses this name.
+
+### Options and settings
+
+| Option or variable | Use |
+|---|---|
+| `--auth-url <url>` | The issuer URL of the existing Authelia (`https://...`, no path). |
+| `--auth-ca <pem>` | The CA file of the provider. Use it only when the provider has a certificate from a private CA. The script copies the file to `.generated/auth-ca/ca.pem` and sets `auth.ca_file`. Without it, the server trusts the system CA store only. |
+| `--external-proxy` | No Caddy, no local CA, no certificates. |
+| `PERRY_DOMAIN` | The public host name of Perry, for example `perry.example.org`. |
+| `PERRY_PUBLIC_PORT` | The public HTTPS port of the proxy. Default `443`. `base_url` has no port for 443. |
+| `PERRY_HTTP_BIND_ADDR` | The host address of the HTTP listener of the server. Default `127.0.0.1`. |
+| `PERRY_HTTP_PORT` | The host port of that listener. Default `8080`. |
+| `PERRY_APPS_DOMAIN` | The domain of the workspace port proxy. Default: none, and the script writes no `[proxy]` section. |
+
+The default address `127.0.0.1` is safe, but a Caddy on another host cannot reach it. Set `PERRY_HTTP_BIND_ADDR` to the LAN address of the Perry host. The listener serves plain HTTP and the whole Perry API. Use a LAN that you trust, or a firewall rule that allows only the host of Caddy.
+
+### Steps for the example
+
+1. On the Perry host, make sure that it resolves `auth.example.org` and reaches it on port 443. The server reads the OIDC metadata at its start, and it calls the token endpoint of Authelia. The server fails to start when Authelia does not answer. `setup.sh` warns about this. Check by hand:
+
+   ```sh
+   curl -fsS https://auth.example.org/.well-known/openid-configuration | head -c 200
+   ```
+
+2. Run the setup. Use the LAN address of the Perry host for `PERRY_HTTP_BIND_ADDR`:
+
+   ```sh
+   PERRY_DOMAIN=perry.example.org \
+   PERRY_HTTP_BIND_ADDR=<lan address of the Perry host> \
+   deploy/setup.sh --auth-url https://auth.example.org --external-proxy
+   ```
+
+   The script makes no Authelia config, no sample users and no `passwords.txt`. It makes the client secret (`.generated/oidc-client-secret`) and the file `.generated/authelia-client.yml`. Add `--dev --build` for the dev stack (section 1e). Add `--auth-ca <pem>` when Authelia has a private CA.
+
+3. Add the client to Authelia. The file `.generated/authelia-client.yml` has two blocks: the entry `claims_policies.perry` and the client `perry`. Merge them into `identity_providers.oidc` in the configuration file of Authelia. The client uses `two_factor`, PKCE `S256`, and the redirect URI `https://perry.example.org/api/v1/auth/callback`. Authelia needs a second factor for the user, and a notifier for the setup of it.
+
+4. Make the group `perry-admins` in Authelia, and add the admins to it. An administrator of Perry is a member of this group (`admin_group` in `perry-server.toml`).
+
+5. Restart Authelia. It reads its configuration at start only. Without the restart, the sign-in fails with `invalid_client`.
+
+6. Add a site block to the Caddyfile of the existing Caddy, and reload Caddy:
+
+   ```
+   perry.example.org {
+   	reverse_proxy <lan address of the Perry host>:8080
+   }
+   ```
+
+   Caddy keeps the `Host` header and sets `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`. WebSocket upgrades work with no extra setting. The Perry host must allow the connection from the Caddy host to the port 8080.
+
+7. Start the stack and open `https://perry.example.org`:
+
+   ```sh
+   docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env up -d
+   ```
+
+### No forward-auth in front of Perry
+
+Do not put Perry behind the forward-auth (the `forward_auth` or `authz` endpoint) of Authelia. Perry does its own sign-in with OIDC. A forward-auth gate also blocks the clients that have no browser session. Let these paths pass without the gate, if a gate is in front of the whole site:
+
+- `/executor/connect` (the WebSocket of an executor, signed with its key).
+- `POST /api/v1/executors/enroll` (the enrollment, with a one-time token).
+- `/api/v1/auth/*` (the sign-in, the callback and the desktop token).
+- `/api/v1/*` with an `Authorization: Bearer` header (the desktop app and the API).
+- The WebSocket of the client, and `/` with the web app files.
+
+This is the same as no gate for the whole host. The simple rule is: no forward-auth rule for the Perry host.
+
+### Executors
+
+The Linux executor container (`deploy/executor.sh linux`) enrolls through the public URL (`PERRY_PUBLIC_URL`, here `https://perry.example.org`) with the system CA store, and then connects to `http://perry-server:7443` on the stack network. The container must resolve the public name. `deploy/executor.sh macos` prints the commands for the public URL, with no `--ca-cert`.
+
+Executors on other machines have two ways:
+
+- The public URL through Caddy. No extra setting. The certificate is public, so no CA file is needed.
+- The private listener on a LAN address. Set `PERRY_EXECUTOR_BIND_ADDR` in `.generated/compose.env` to the LAN address, start the stack again, and set `server_url = "http://<lan address>:7443"` in the executor config. Do not publish the port on an untrusted network.
+
+### The workspace port proxy
+
+The proxy is off unless you set `PERRY_APPS_DOMAIN`. To turn it on, make the DNS name `*.<apps domain>`, a wildcard certificate, and a site block `*.<apps domain> { reverse_proxy <lan address of the Perry host>:8080 }` in Caddy. The server rejects an apps domain that is the main host or a parent of it. See section 4.
+
+### Check the result
+
+```sh
+docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env ps       # only perry-server (and the registry)
+docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env config --services
+curl -fsS http://<lan address of the Perry host>:8080/api/v1/version
+```
+
+## 1e. First start on a new host with the dev profile
+
+The host has no images yet. Build all images on the host, push them to the local registry, and start the stack. The first self-update (section 1c) from the dev workspace then works. This needs `git`, Docker Engine 24 or newer with the `buildx` plugin, Compose 2.20.3 or newer, `openssl` and `curl`. A cold build takes a long time and needs about 25 GB of disk.
+
+```sh
+git clone https://github.com/ssttevee/perry-agent.git && cd perry-agent
+
+# 1. The config. --dev adds the registry. --build uses the image names perry-*:dev.
+PERRY_DOMAIN=perry.example.org PERRY_HTTP_BIND_ADDR=<lan address of the Perry host> \
+  deploy/setup.sh --auth-url https://auth.example.org --external-proxy --dev --build
+
+# 2. Start only the registry (127.0.0.1:5050 on the host).
+docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env up -d registry
+
+# 3. Build the images and push them. The tag "dev" gives perry-server:dev, perry-workspace:dev,
+#    perry-executor:dev and perry-workspace-dev:dev, the names of --build.
+PERRY_DEV_REGISTRY=localhost:5050 PERRY_BUILDKIT_CACHE="$HOME/.cache/perry-buildkit" \
+  scripts/dev/images.sh --push --tag dev
+
+# 4. Do the steps 3 to 6 of section 1d first (the client in Authelia, the group, the restart of
+#    Authelia, the site block in Caddy). Then start the stack.
+docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env up -d
+```
+
+Notes:
+
+- `scripts/dev/images.sh` builds with `docker buildx build --load` in a BuildKit container, and then the Docker daemon of the host tags and pushes the images. So the BuildKit container does not need to reach `localhost:5050`. This is the reason for `PERRY_DEV_REGISTRY=localhost:5050` on the host (in a workspace container it is `perry-registry:5000`).
+- `PERRY_BUILDKIT_CACHE` is a directory on the host. The default `/ws/cache/buildkit` is for a workspace container.
+- Do steps 1 to 4 once. Later builds run in the dev workspace: `scripts/dev/images.sh --push` and the `perry_update` tool.
+- In Perry, make a dev workspace with the image `perry-workspace-dev:dev`. `deploy/executor.sh linux` builds the executor image again from the checkout, because its tag is `:dev`.
+- A first update needs the registry tags of the new build. Build with another tag (the default is `dev-<sha>`), so the update has a new version to run.
+- To use a release instead of a dev build, leave out `--dev --build` and the steps 2 and 3.
 
 ## 2. Test on a phone (LAN mode)
 
@@ -332,7 +480,7 @@ The proxy needs a certificate for the three names, including the wildcard. A wil
 }
 ```
 
-Remove the `ca_file` line from the `[auth]` section of `perry-server.toml`. Then the server trusts only the system CA store, which holds the public CAs. If Authelia has a certificate from a private CA, set `auth.ca_file` to a PEM file with that CA. The server trusts the system roots and this file. Only the OIDC client uses the file. Keep `PERRY_HTTPS_PORT=443`. Set `PERRY_BIND_ADDR=0.0.0.0` (or a LAN address) to publish the port beyond loopback.
+Remove the `ca_file` line from the `[auth]` section of `perry-server.toml`. Then the server trusts only the system CA store, which holds the public CAs. If Authelia has a certificate from a private CA, set `auth.ca_file` to a PEM file with that CA. The server trusts the system roots and this file. Only the OIDC client uses the file. Keep `PERRY_HTTPS_PORT=443`. Set `PERRY_BIND_ADDR=0.0.0.0` (or a LAN address) to publish the port beyond loopback. If you have a reverse proxy and an OIDC provider already, use section 1d instead.
 
 An alternative is another proxy (Traefik, nginx) with a wildcard certificate. The proxy must keep the `Host` header, pass WebSocket upgrades, and set `X-Forwarded-For`. Perry sets the `Secure` cookie flag from the scheme of `base_url`.
 
@@ -393,7 +541,7 @@ Use the same method for the workspace data volumes (`perry-ws-<id>-data`). Stop 
 
 The server container opens a private listener for executors (`PERRY_EXECUTOR_LISTEN`, default `0.0.0.0:7443` in `compose.yaml`). It serves only `/executor/connect`, in plain HTTP. The compose file publishes it on `${PERRY_EXECUTOR_BIND_ADDR:-127.0.0.1}:${PERRY_EXECUTOR_PORT:-7443}`. Set `PERRY_EXECUTOR_BIND_ADDR` to a LAN or Tailscale address to let other machines use it. Set `PERRY_EXECUTOR_LISTEN=` (empty) to turn it off.
 
-The public URL works for executors too. Caddy needs no extra rule, because Authelia is only the OIDC provider here. Use `--ca-cert deploy/.generated/tls/ca.crt` at `perry-executor enroll` with the local CA.
+The public URL works for executors too. Caddy needs no extra rule, because Authelia is only the OIDC provider here. Use `--ca-cert deploy/.generated/tls/ca.crt` at `perry-executor enroll` with the local CA. With an existing reverse proxy and a public certificate (section 1d), use no `--ca-cert`. The proxy must not have a forward-auth gate for `/executor/connect` and `POST /api/v1/executors/enroll`.
 
 `deploy/executor.sh linux` starts the Linux executor in the profile `executors`. It pulls the release executor image. When `PERRY_EXECUTOR_IMAGE` is a `:dev` image, it builds the image from the checkout. The guide `docs/executors.md` has the full install steps and the security notes.
 
@@ -401,4 +549,6 @@ The public URL works for executors too. Caddy needs no extra rule, because Authe
 
 - The proxy does not start a stopped workspace.
 - Dev servers that check the `Host` header (for example Vite `allowedHosts`) need the public proxy host name.
-- The stack was tested on Docker Desktop for macOS (arm64). It was not tested on amd64 or on a native Linux host.
+- The stack was tested on Docker Desktop and OrbStack for macOS (arm64). The external modes (section 1d) were tested on OrbStack with a separate Authelia and Caddy (see the log of WI-123). The shell tests of `setup.sh` and of the modes run without Docker. A native Linux host with amd64 was not tested by a person yet: section 1d and 1e are the commands for it.
+- The file `compose.yaml` needs Compose 2.20.3 or newer (`include`). The checks of `setup.sh` print the version that they find.
+- `deploy/lan.sh` works only in the bundled mode.
