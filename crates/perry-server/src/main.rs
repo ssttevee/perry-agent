@@ -10,15 +10,24 @@ use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use perry_server::app::{self, AppDeps};
 use perry_server::config::ServerConfig;
-use perry_server::db::{Db, SecretsKey};
+use perry_server::db::Db;
+
+/// The config file of the container image. The server reads it when it exists and `--config`
+/// is not given.
+const DEFAULT_CONFIG_FILE: &str = "/etc/perry/perry-server.toml";
 
 /// Perry server.
+///
+/// The config file is optional. Without it, the server reads its settings from the
+/// environment variables `PERRY_*` (see docs/install-manual.md). A variable replaces the value
+/// of the file.
 #[derive(Debug, Parser)]
 #[command(version)]
 struct Cli {
-    /// Path of the TOML config file.
-    #[arg(long)]
-    config: PathBuf,
+    /// Path of the TOML config file. It must exist. Without this option the server reads
+    /// /etc/perry/perry-server.toml if that file exists.
+    #[arg(long, env = "PERRY_CONFIG")]
+    config: Option<PathBuf>,
     /// Without a command, the server starts.
     #[command(subcommand)]
     command: Option<Command>,
@@ -39,18 +48,48 @@ enum Command {
     },
 }
 
-/// Read the secrets key: 64 hex characters, or exactly 32 raw bytes.
-fn read_key(path: &std::path::Path) -> anyhow::Result<SecretsKey> {
-    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-    if let Ok(text) = std::str::from_utf8(&bytes)
-        && let Ok(key) = SecretsKey::from_hex(text.trim())
+/// Read the config file (if there is one) and the environment.
+fn load_config(cli: &Cli) -> anyhow::Result<ServerConfig> {
+    let text = match &cli.config {
+        Some(path) => Some(
+            std::fs::read_to_string(path)
+                .with_context(|| format!("cannot read {}", path.display()))?,
+        ),
+        None => match std::fs::read_to_string(DEFAULT_CONFIG_FILE) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                tracing::info!("no config file, the settings come from the environment");
+                None
+            }
+            Err(e) => return Err(e).context(format!("cannot read {DEFAULT_CONFIG_FILE}")),
+        },
+    };
+    let mut config =
+        perry_server::config::load_config(text.as_deref(), &|name| std::env::var(name).ok())?;
+    if let Some(text) = &text
+        && perry_server::docker::uses_legacy_image_key(text)
+        && std::env::var(perry_server::config::WORKSPACE_IMAGE_ENV)
+            .ok()
+            .is_none_or(|v| v.trim().is_empty())
+        && std::env::var(perry_server::config::RUNNER_IMAGE_ENV)
+            .ok()
+            .is_none_or(|v| v.trim().is_empty())
     {
-        return Ok(key);
+        tracing::warn!(
+            "[docker] runner_image is a deprecated name; use workspace_image in the config"
+        );
     }
-    match SecretsKey::from_slice(&bytes) {
-        Ok(key) => Ok(key),
-        Err(_) => bail!("the secrets key file must have 64 hex characters or 32 raw bytes"),
-    }
+    config.web.apply_env_dir(
+        std::env::var(perry_server::web::WEB_DIR_ENV)
+            .ok()
+            .as_deref(),
+    );
+    config.docker.apply_env_dev_registry(
+        std::env::var(perry_server::docker::DEV_REGISTRY_ENV)
+            .ok()
+            .as_deref(),
+    );
+    Ok(config)
 }
 
 /// Wait for Ctrl-C or SIGTERM.
@@ -92,7 +131,13 @@ async fn cleanup_orphans(
             db_path.display()
         );
     }
-    let key = read_key(&config.secrets_key_file)?;
+    // The key file must exist already: this command never makes a key.
+    let key_path = config.secrets_key_file.clone().unwrap_or_else(|| {
+        config
+            .data_dir
+            .join(perry_server::secrets_key::AUTO_KEY_FILE)
+    });
+    let key = perry_server::secrets_key::read_key(&key_path)?;
     let db = Db::open(db_path, key)
         .await
         .context("cannot open the database")?;
@@ -135,25 +180,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let cli = Cli::parse();
-    let text = std::fs::read_to_string(&cli.config)
-        .with_context(|| format!("cannot read {}", cli.config.display()))?;
-    let mut config: ServerConfig = toml::from_str(&text).context("invalid config file")?;
-    if perry_server::docker::uses_legacy_image_key(&text) {
-        tracing::warn!(
-            "[docker] runner_image is a deprecated name; use workspace_image in the config"
-        );
-    }
-    config.web.apply_env_dir(
-        std::env::var(perry_server::web::WEB_DIR_ENV)
-            .ok()
-            .as_deref(),
-    );
-
-    config.docker.apply_env_dev_registry(
-        std::env::var(perry_server::docker::DEV_REGISTRY_ENV)
-            .ok()
-            .as_deref(),
-    );
+    let config = load_config(&cli)?;
 
     if let Some(Command::CleanupOrphans {
         apply,
@@ -165,22 +192,44 @@ async fn main() -> anyhow::Result<()> {
 
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("cannot create {}", config.data_dir.display()))?;
-    let key = read_key(&config.secrets_key_file)?;
+    let key = perry_server::secrets_key::load_or_create(
+        config.secrets_key_file.as_deref(),
+        &config.data_dir,
+    )
+    .await?;
     let db = Db::open(config.data_dir.join("perry.db"), key)
         .await
         .context("cannot open the database")?;
     db.migrate().await.context("cannot migrate the database")?;
 
     let deps = AppDeps::docker(&config, db.clone()).context("cannot set up Docker")?;
+    // In a container, the server joins the workspace network by itself (WI-124). This comes
+    // before the app starts, because the start reaches the workspace containers by name.
+    let docker = match perry_server::docker::BollardDocker::connect_local() {
+        Ok(docker) => Some(std::sync::Arc::new(docker)),
+        Err(err) => {
+            tracing::warn!(%err, "no Docker connection for the network and the self-update");
+            None
+        }
+    };
+    let own = match &docker {
+        Some(docker) => {
+            let own = perry_server::docker::own_container::find(docker.as_ref()).await;
+            perry_server::docker::own_container::join_network(
+                docker.as_ref(),
+                own.as_ref(),
+                &config.docker.network,
+            )
+            .await;
+            own
+        }
+        None => None,
+    };
     let app = app::build(&config, db, deps)
         .await
         .context("cannot start the app")?;
-    match perry_server::docker::BollardDocker::connect_local() {
-        Ok(docker) => {
-            app.enable_self_update(std::sync::Arc::new(docker), &config)
-                .await
-        }
-        Err(err) => tracing::warn!(%err, "no Docker connection for the self-update"),
+    if let Some(docker) = docker {
+        app.enable_self_update(docker, own, &config).await;
     }
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await

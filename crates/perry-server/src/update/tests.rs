@@ -49,6 +49,9 @@ impl DockerApi for FakeDocker {
     async fn ensure_network(&self, _: &str) -> Result<(), DockerError> {
         Ok(())
     }
+    async fn connect_to_network(&self, _: &str, _: &str) -> Result<bool, DockerError> {
+        Ok(true)
+    }
     async fn create_volume(&self, _: &VolumeSpec) -> Result<(), DockerError> {
         Ok(())
     }

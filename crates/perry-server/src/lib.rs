@@ -23,6 +23,7 @@ pub mod identity;
 pub mod layers;
 pub mod proxy;
 pub mod scheduler;
+pub mod secrets_key;
 pub mod update;
 pub mod web;
 
