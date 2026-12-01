@@ -89,6 +89,7 @@ Release:
 
 - Run 46589287524 on the tag. In attempt 1, `images / build server arm64` failed: the Zig build of `libghostty-vt` (wasm, in `ui/web/build-web.sh`) crashed with a segfault at `0xaaaaaaaaaaaaaaaa`. Attempt 2 (failed jobs only) passed.
 - The images have `linux/amd64` and `linux/arm64`, with the tags `0.0.1`, `0.0` and `latest`. The draft release has 16 files.
+- The user published the release as a pre-release, so `pages.yml` skipped it. A manual run with `tag=v0.0.1` (run 46595100144) deployed the client. The page loads in Chrome in hosted mode, and the service worker is registered.
 
 ## Follow-ups
 

@@ -55,6 +55,7 @@ Do these steps once, before the first release.
 - **The images were pushed, and a later job failed.** The image tags `<version>`, `<major>.<minor>` and `latest` are in the registry. Delete the tags in the package settings before you push the version again, or use a new version. Do not move a tag of a published image.
 - **The draft job fails after it made the release.** `gh release create` fails when the release exists. Delete the draft in GitHub, then re-run the `draft` job.
 - **Pages fails.** Check the setup steps 1 and 2. Then run Actions > pages > "Run workflow". Give the tag, or leave the field empty to use the latest published release.
+- **Pages was skipped.** The release is marked as a pre-release, and `pages.yml` skips pre-releases. Run Actions > pages > "Run workflow" with the tag to deploy it anyway.
 - **A flaky test fails in `ci.yml`.** The job runs the checks once more. The job summary lists the tests. If another test fails, or the second run fails, fix the code.
 
 ## Files of the release
