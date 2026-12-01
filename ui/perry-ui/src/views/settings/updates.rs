@@ -292,10 +292,7 @@ impl Render for UpdatesView {
         } else {
             "Update"
         };
-        let build = self
-            .build
-            .clone()
-            .map_or_else(|| "unknown".to_owned(), |b| b);
+        let build = self.build.clone().unwrap_or_else(|| "unknown".to_owned());
         div()
             .flex()
             .flex_col()
