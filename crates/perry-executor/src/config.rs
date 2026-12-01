@@ -197,7 +197,7 @@ mod tests {
             "{BASE}[env]\nZIG = 'C:\\Program Files\\Zig\\zig.exe'\nPATH = \"/opt/zig:$PATH\"\n"
         );
         let cfg: Config = toml::from_str(&text).unwrap();
-        assert_eq!(cfg.env["ZIG"], r"C:\Tools\Zig\zig.exe");
+        assert_eq!(cfg.env["ZIG"], r"C:\Program Files\Zig\zig.exe");
         assert_eq!(cfg.env["PATH"], "/opt/zig:$PATH");
         let dir = tempfile::tempdir().unwrap();
         cfg.save(dir.path()).unwrap();
