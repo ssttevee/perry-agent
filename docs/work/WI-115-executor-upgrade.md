@@ -25,4 +25,49 @@ See `docs/design-v8.md` sections 6 (item 1) and 8. An executor can replace itsel
 
 ## Log
 
+### What was done
+
+- Protocol: `EXECUTOR_PROTOCOL_MIN` (1), `protocol_supported()` and the two-step rule in `crates/perry-protocol/src/executor.rs`. The server accepts the range (`executor_conn.rs`). `hello_ack` has a new optional field `protocol` (the server sends it; a missing field means 1). The executor checks it with `conn::check_server_protocol`.
+- `perry-executor upgrade --binary <path> | --release <version>` (`upgrade.rs`, `release.rs`, `main.rs`):
+  - The new program is copied to `<exe>.new` (`<stem>.new.<ext>` on Windows), then checked with `--version`. A failure deletes the copy and changes nothing.
+  - A release comes from `<base>/v<version>/` (`PERRY_EXECUTOR_RELEASE_URL` or the hidden `--release-url`, default the GitHub release). `SHA256SUMS` decides before anything is unpacked. Unpacking uses the system `tar` (also reads zip on Windows 10 and later). No new crate except `sha2`.
+  - A running executor holds the run lock. `upgrade` then writes `<root>/upgrade-request.json` and returns at once, so it works inside `run_on`. `run` polls the file every 0.5 s, closes a gate (new execs get the error `executor_upgrading`), waits for the running execs, waits 1 s for the last messages, and swaps.
+  - Unix: rename over the installed file and `exec` with the same arguments (same PID; the lock file is close-on-exec). Windows: `windows_swap` renames to `.old`, moves the new file in, starts it, exits. A failed start puts the old file back. The next `run` start deletes `.old`.
+  - Without a running executor, `upgrade` swaps the files directly.
+  - `run` writes `<root>/executor.exe-path`, so that `upgrade` replaces the right file even when started from another copy. `--target` overrides.
+- `PERRY_CACHE_DIR=<root>/cache/<workspace id>` for each exec command (`job.rs`, `exec.rs`). `doctor` prints a `cache` line with the size. `uninstall --purge` removes `<root>/cache`.
+- `docs/executors.md`: sections "Upgrade an executor" and "Caches".
+- Tests: unit tests in `upgrade.rs`, `release.rs`, `doctor.rs`, `install.rs`, `conn.rs`; `tests/upgrade.rs` (a real executor process swaps after its exec, a bad program, offline swap, release download from a local HTTP server, wrong checksum, missing entry); the cache dir test in `tests/executor.rs`; the range tests in `wire.rs` and `perry-server/tests/executors.rs`.
+
+### What was not done
+
+- Open terminals are not waited for. They end at the swap (the connection restarts). Only execs delay the swap.
+- No test on a real Windows machine. The Windows steps have a unit test of the renames (it runs on all systems), but the spawn, the Scheduled Task behavior and the `.old` cleanup on a real `.exe` are not tested.
+- `--release` was not run against the real GitHub release (no network in tests).
+- `check-all.sh` does not use `PERRY_CACHE_DIR` yet. That is WI-116.
+- A checksum from the same release detects damage. It does not prove that the release is genuine.
+
+### For the orchestrator to check
+
+The executor on this Mac was not touched. Steps for the live check (use the build of this branch; do not use the installed program to build):
+
+1. Build: `cargo build --release -p perry-executor` (on the executor itself, with `run_on`, or locally).
+2. Find the installed program: the path in the launchd plist of the Perry executor service (`ProgramArguments`). Call it `$EXE`.
+3. Note the old version: `$EXE --version`, and the PID of the service (`launchctl list | grep perry`).
+4. Run (as `run_on` on this executor, or in a shell with the same `PERRY_EXECUTOR_HOME`): `$EXE upgrade --binary <path to the new build>`. Expected: "The new program (<version>) works. The running executor swaps ...".
+5. After a few seconds: `$EXE --version` shows the new build, the PID is the same, the Executors page shows the runner online again, and `$EXE doctor` shows a `cache` line.
+6. For the full loop, send `upgrade` inside a `run_on` command. The command must end first. Then the swap follows.
+7. Also check that a command now has `PERRY_CACHE_DIR` (`run_on` with `echo $PERRY_CACHE_DIR`).
+8. Check that the launchd service still runs the program after a restart of the job (`launchctl kickstart -k`).
+
+### For the user to test
+
+- On a Windows executor: `perry-executor upgrade --binary <new .exe>` while the Scheduled Task runs. Check that the executor comes back online with the new version, that `perry-executor.exe.old` goes at the next start, and that a Task restart still works. Task Scheduler may stop child processes when the task ends; if the new program does not stay up, report it (follow-up below).
+- `perry-executor upgrade --release 0.0.1` on macOS and Linux against the real GitHub release.
+
 ## Follow-ups
+
+- Windows: confirm that the Scheduled Task keeps the process that the old one starts. If it does not, use `schtasks /End` and `/Run` for a task-based service (or a helper process).
+- Let `scripts/check-all.sh` use `PERRY_CACHE_DIR` (WI-116).
+- Optional: wait for open terminals, or tell the user before the swap ends them.
+- Optional: sign the releases, so that the checksum has a trust root.
