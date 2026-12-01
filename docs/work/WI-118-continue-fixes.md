@@ -1,10 +1,10 @@
 # WI-118: Fixes from the live check of the continue after a restart
 
-- Status: todo
+- Status: in-progress
 - Wave: 34
 - Depends on: 112
 - Path: `crates/perry-server` (pool, sessions, docker runtime), `ui/client-core` and `ui/perry-ui` (session view after a new runner epoch), `docs/design-v8.md` section 4 and 9
-- Branch:
+- Branch: ssttevee/continue-fixes
 
 ## Goal
 
