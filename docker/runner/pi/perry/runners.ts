@@ -29,10 +29,10 @@ export const RUN_ON_PARAMETERS = {
     target: {
       type: "string",
       description:
-        "The runner to use: its name (see list_runners), or a label selector such as os=macos " +
-        "or os=linux,arch=arm64. A selector picks the first online runner that matches.",
+        "The executor to use: its name (see list_runners), or a label selector such as os=macos " +
+        "or os=linux,arch=arm64. A selector picks the first online executor that matches.",
     },
-    command: { type: "string", description: "The shell command line to run on the runner." },
+    command: { type: "string", description: "The shell command line to run on the executor." },
     timeout_s: {
       type: "integer",
       minimum: 1,
@@ -134,9 +134,9 @@ function failure(text: string, details: Record<string, unknown> = { status: "fai
 export function formatRunners(answer: any): string {
   const runners: any[] = Array.isArray(answer?.runners) ? answer.runners : [];
   if (runners.length === 0) {
-    return "No runner is available for this workspace. Ask the user to add one in Settings > Instance > Runners.";
+    return "No executor is available for this workspace. Ask the user to add one in Settings > Instance > Executors.";
   }
-  const lines = ["Runners for this workspace. Call run_on with target=<name> or a selector such as os=<os>:"];
+  const lines = ["Executors for this workspace. Call run_on with target=<name> or a selector such as os=<os>:"];
   for (const r of runners) {
     const labels = Object.entries(r.labels ?? {})
       .map(([k, v]) => `${k}=${v}`)
@@ -153,7 +153,7 @@ export async function listRunners(config: RunnersConfig, signal?: AbortSignal) {
     return { content: [{ type: "text", text: formatRunners(answer) }], details: answer };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return failure(`cannot list the runners: ${message}`);
+    return failure(`cannot list the executors: ${message}`);
   }
 }
 
@@ -196,7 +196,7 @@ export function formatRun(outcome: any): { text: string; isError: boolean } {
       lines.push("Files that were NOT changed here, because of a conflict:");
       for (const c of conflicts) lines.push(`- ${c.path}: ${c.reason}`);
       if (sync.result_ref) {
-        lines.push(`Read the version of the runner with: git show ${sync.result_ref}:<path>`);
+        lines.push(`Read the version of the executor with: git show ${sync.result_ref}:<path>`);
       }
     }
     if (written.length + deleted.length + conflicts.length === 0) {
@@ -299,13 +299,13 @@ export function registerRunners(pi: any) {
   if (!config) return;
   pi.registerTool({
     name: "list_runners",
-    label: "List runners",
+    label: "List executors",
     description:
-      "List the runners that this workspace can use: other machines that run commands for you, " +
+      "List the executors that this workspace can use: other machines that run commands for you, " +
       "with their name, whether they are online, and their labels (os, arch, and others). " +
-      "You run in a Linux container. A runner is the way to use macOS (xcodebuild, swift, Apple tools), " +
+      "You run in a Linux container. An executor is the way to use macOS (xcodebuild, swift, Apple tools), " +
       "another operating system or CPU, or a machine with more power. " +
-      "Call it before run_on when you do not know which runner you need.",
+      "Call it before run_on when you do not know which executor you need.",
     parameters: LIST_RUNNERS_PARAMETERS,
     async execute(_toolCallId: string, _params: any, signal: AbortSignal | undefined) {
       return listRunners(config, signal);
@@ -313,25 +313,25 @@ export function registerRunners(pi: any) {
   });
   pi.registerTool({
     name: "run_on",
-    label: "Run on runner",
+    label: "Run on executor",
     description:
-      "Run a shell command on a runner (another machine) and wait for the result. " +
+      "Run a shell command on an executor (another machine) and wait for the result. " +
       "Use it when the command cannot run in your container: macOS tools, another operating system or CPU, " +
       "or a heavy build. Run normal commands with your own shell tool.\n\n" +
-      "How it works: Perry sends a snapshot of your working directory to the runner. The snapshot has your " +
-      "uncommitted changes and new files, but not the files that git ignores. The runner keeps one checkout " +
+      "How it works: Perry sends a snapshot of your working directory to the executor. The snapshot has your " +
+      "uncommitted changes and new files, but not the files that git ignores. The executor keeps one checkout " +
       "for this session, so build output (target/, node_modules/) stays there between calls and later calls " +
       "are fast. The command runs in the root of the checkout with the login shell. " +
       "The result has the exit code and the output (stdout and stderr together, the last 50,000 characters).\n\n" +
-      "target: a runner name from list_runners, or a selector such as os=macos or os=linux,arch=arm64.\n" +
-      "sync_back: by default, changes that the command makes stay on the runner. Set sync_back=true when you " +
+      "target: an executor name from list_runners, or a selector such as os=macos or os=linux,arch=arm64.\n" +
+      "sync_back: by default, changes that the command makes stay on the executor. Set sync_back=true when you " +
       "want them here (a formatter, a code generator, a lock file). Changed and new files (not ignored by git) come back and merge into your " +
-      "working directory. A file that changed here and on the runner is not overwritten: the result lists it " +
+      "working directory. A file that changed here and on the executor is not overwritten: the result lists it " +
       "as a conflict.\n" +
-      "include: ignored files that the command needs, such as .env or config/local.*. They go to the runner " +
+      "include: ignored files that the command needs, such as .env or config/local.*. They go to the executor " +
       "with mode 0600 and are never committed. Use it only for files that the command needs.\n" +
-      "exclude: files that the runner does not need, such as big data folders.\n\n" +
-      "You can call run_on more than once in one turn to run on different runners at the same time. " +
+      "exclude: files that the executor does not need, such as big data folders.\n\n" +
+      "You can call run_on more than once in one turn to run on different executors at the same time. " +
       "Do not put secrets in the command line.",
     parameters: RUN_ON_PARAMETERS,
     async execute(_toolCallId: string, params: any, signal: AbortSignal | undefined, onUpdate: any) {

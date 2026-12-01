@@ -47,7 +47,7 @@ test("the tools need the loopback and are registered with good descriptions", ()
   assert.match(tools.find((t) => t.name === "list_runners").description, /online/);
 });
 
-test("list_runners formats the runners", async () => {
+test("list_runners formats the executors", async () => {
   const answer = {
     runners: [
       { name: "mac", id: "1", status: "online", labels: { os: "macos", arch: "arm64" } },
@@ -61,7 +61,7 @@ test("list_runners formats the runners", async () => {
   assert.equal(calls[0].auth, "Bearer tok");
   assert.match(r.content[0].text, /- mac \(online\): os=macos, arch=arm64/);
   assert.match(r.content[0].text, /- box \(offline\): no labels/);
-  assert.match(formatRunners({ runners: [] }), /No runner is available/);
+  assert.match(formatRunners({ runners: [] }), /No executor is available/);
   const down = await listRunners(cfg("http://127.0.0.1:1"));
   assert.equal(down.isError, true);
 });
@@ -100,7 +100,7 @@ test("a result with files and conflicts says what came back", () => {
     sync_back: {
       written: ["a.txt"],
       deleted: ["old.txt"],
-      conflicts: [{ path: "b.txt", reason: "both the worktree and the runner changed it" }],
+      conflicts: [{ path: "b.txt", reason: "both the worktree and the executor changed it" }],
       result_ref: "refs/perry/results/s/last",
     },
   });
@@ -113,19 +113,19 @@ test("a result with files and conflicts says what came back", () => {
   assert.match(text, /- b\.txt: both the worktree/);
   assert.match(text, /git show refs\/perry\/results\/s\/last:<path>/);
   assert.match(formatRun({ status: "done", target: "m", exit_code: null, error: "timeout", duration_ms: 5000, output: "x" }).text, /time limit/);
-  assert.match(formatRun({ status: "failed", code: "no_match", message: "no runner" }).text, /no_match.*no runner/);
+  assert.match(formatRun({ status: "failed", code: "no_match", message: "no executor" }).text, /no_match.*no executor/);
 });
 
 test("a failed start is an error and is not retried", async () => {
-  const { s, calls, url } = await server(() => [404, { message: "no runner has the name nope" }]);
+  const { s, calls, url } = await server(() => [404, { message: "no executor has the name nope" }]);
   const r = await runOn(cfg(url), { target: "nope", command: "true" }, undefined, undefined, 1);
   s.close();
   assert.equal(r.isError, true);
-  assert.match(r.content[0].text, /cannot start the command: no runner has the name nope/);
+  assert.match(r.content[0].text, /cannot start the command: no executor has the name nope/);
   assert.equal(calls.length, 1);
 });
 
-test("an abort sends the abort to the runner and returns its cancelled result", async () => {
+test("an abort sends the abort to the executor and returns its cancelled result", async () => {
   const ctl = new AbortController();
   let aborted = false;
   const { s, calls, url } = await server((c) => {
@@ -145,7 +145,7 @@ test("an abort sends the abort to the runner and returns its cancelled result", 
   assert.match(r.content[0].text, /cancelled/);
 });
 
-test("an abort before the call starts does not call the runner", async () => {
+test("an abort before the call starts does not call the executor", async () => {
   const ctl = new AbortController();
   ctl.abort();
   const { s, calls, url } = await server(() => [200, {}]);
