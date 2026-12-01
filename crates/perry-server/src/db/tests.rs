@@ -129,7 +129,7 @@ async fn migrations_0003_and_0004_keep_existing_data() {
             .unwrap();
     assert_eq!(
         versions,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 112]
     );
     let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
         .fetch_one(db.pool())
@@ -371,6 +371,7 @@ async fn workspaces_and_members() {
                 runner_state: Some("running".into()),
                 runner_container_id: Some(Some("c1".into())),
                 runner_image: Some(Some("img:1".into())),
+                auto_continue: None,
             },
         )
         .await
@@ -1885,7 +1886,7 @@ async fn migration_0008_applies_after_0009() {
             .unwrap();
     assert_eq!(
         versions,
-        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 112]
     );
     let counts: Vec<(String, i64)> =
         sqlx::query_as("SELECT id, child_count FROM sessions ORDER BY id")
@@ -2310,4 +2311,168 @@ async fn panel_tabs_write_with_a_revision_and_go_with_the_session() {
     db.delete_session(&s.id).await.unwrap();
     let gone = db.get_panel_tabs(&s.id).await.unwrap();
     assert_eq!(gone.rev, 0);
+}
+
+/// Make a session in the state `status`, with one prompt (the turn).
+async fn session_in(db: &Db, status: SessionStatus) -> (Workspace, Session) {
+    let alice = user(db, "alice", false).await;
+    let ws = workspace(db, "home", &alice).await;
+    let p = project(db, &ws, "one").await;
+    let s = db.create_session(new_session(&p, &alice)).await.unwrap();
+    db.add_session_prompt(&s.id, &alice.id, PromptKind::Prompt, "work")
+        .await
+        .unwrap();
+    let update = UpdateSession {
+        status: Some(status),
+        ..Default::default()
+    };
+    (ws, db.update_session(&s.id, update).await.unwrap())
+}
+
+#[tokio::test]
+async fn migration_0112_adds_the_continue_columns_and_the_system_user() {
+    let db = db().await;
+    let alice = user(&db, "alice", false).await;
+    let ws = workspace(&db, "home", &alice).await;
+    assert!(ws.auto_continue, "the default is on");
+    let off = db
+        .update_workspace(
+            &ws.id,
+            UpdateWorkspace {
+                auto_continue: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!off.auto_continue);
+    // The system user exists for the FK of the prompts, and the lists do not show it.
+    assert!(
+        db.get_user("01900000-0000-7000-8000-000000000001")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(db.list_users().await.unwrap().len(), 1);
+    assert!(db.search_users("Perry", 10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_interruption_sets_stopped_and_the_record_in_one_step() {
+    let db = db().await;
+    let (_, s) = session_in(&db, SessionStatus::WaitingUi).await;
+    let prompt = db.list_session_prompts(&s.id).await.unwrap().remove(0);
+    let row = db
+        .record_interruption(&s.id, "restart")
+        .await
+        .unwrap()
+        .expect("recorded");
+    assert_eq!(row.status, SessionStatus::Stopped);
+    assert!(row.interrupted_at.is_some());
+    assert_eq!(row.interrupt_reason.as_deref(), Some("restart"));
+    assert_eq!(row.interrupted_turn_id.as_deref(), Some(prompt.id.as_str()));
+    assert!(row.interrupted_waiting_ui);
+    assert_eq!(row.continue_state.as_deref(), Some("pending"));
+    // A second call finds a stopped session and changes nothing.
+    assert!(
+        db.record_interruption(&s.id, "restart")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn only_a_working_session_counts_as_interrupted() {
+    let db = db().await;
+    let (_, s) = session_in(&db, SessionStatus::Idle).await;
+    assert!(
+        db.record_interruption(&s.id, "restart")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let row = db.get_session(&s.id).await.unwrap().unwrap();
+    assert!(row.interrupted_at.is_none());
+    // An archived session is not continued.
+    let running = UpdateSession {
+        status: Some(SessionStatus::Running),
+        ..Default::default()
+    };
+    db.update_session(&s.id, running).await.unwrap();
+    db.archive_session(&s.id).await.unwrap();
+    assert!(
+        db.record_interruption(&s.id, "restart")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn the_setting_off_makes_the_continue_manual() {
+    let db = db().await;
+    let (ws, s) = session_in(&db, SessionStatus::Running).await;
+    db.update_workspace(
+        &ws.id,
+        UpdateWorkspace {
+            auto_continue: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let row = db
+        .record_interruption(&s.id, "restart")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.continue_state.as_deref(), Some("manual"));
+    assert!(db.list_pending_continues(&ws.id).await.unwrap().is_empty());
+    // The automatic claim refuses it. The button (manual) takes it.
+    assert!(db.claim_continue(&s.id, false).await.unwrap().is_none());
+    assert!(db.claim_continue(&s.id, true).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_claim_wins_once_and_a_stop_in_the_gap_is_manual() {
+    let db = db().await;
+    let (ws, s) = session_in(&db, SessionStatus::Running).await;
+    db.record_interruption(&s.id, "unknown_session")
+        .await
+        .unwrap();
+    assert_eq!(db.list_pending_continues(&ws.id).await.unwrap().len(), 1);
+    let claimed = db.claim_continue(&s.id, false).await.unwrap().unwrap();
+    assert_eq!(claimed.continue_state.as_deref(), Some("sent"));
+    assert!(claimed.continued_at.is_some());
+    assert!(db.claim_continue(&s.id, false).await.unwrap().is_none());
+    // The session starts and works, then a new loss in the first 60 seconds: manual.
+    for status in [SessionStatus::Idle, SessionStatus::Running] {
+        let update = UpdateSession {
+            status: Some(status),
+            ..Default::default()
+        };
+        let row = db.update_session(&s.id, update).await.unwrap();
+        assert!(row.interrupted_at.is_none(), "a start clears the record");
+        assert!(row.continue_state.is_none());
+        assert!(row.continued_at.is_some(), "the time stays");
+    }
+    let row = db
+        .record_interruption(&s.id, "restart")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.continue_state.as_deref(), Some("manual"));
+}
+
+#[tokio::test]
+async fn a_user_stop_cancels_the_continue() {
+    let db = db().await;
+    let (ws, s) = session_in(&db, SessionStatus::Running).await;
+    db.record_interruption(&s.id, "restart").await.unwrap();
+    let row = db.cancel_continue(&s.id).await.unwrap().unwrap();
+    assert!(row.continue_state.is_none() && row.interrupted_at.is_none());
+    assert!(db.list_pending_continues(&ws.id).await.unwrap().is_empty());
+    assert!(db.claim_continue(&s.id, true).await.unwrap().is_none());
+    assert!(db.cancel_continue(&s.id).await.unwrap().is_none());
 }

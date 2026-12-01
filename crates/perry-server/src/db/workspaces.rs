@@ -76,7 +76,8 @@ impl Db {
                 name = COALESCE(?, name),
                 runner_state = COALESCE(?, runner_state),
                 runner_container_id = CASE WHEN ? THEN ? ELSE runner_container_id END,
-                runner_image = CASE WHEN ? THEN ? ELSE runner_image END
+                runner_image = CASE WHEN ? THEN ? ELSE runner_image END,
+                auto_continue = COALESCE(?, auto_continue)
              WHERE id = ? RETURNING *",
         )
         .bind(&u.name)
@@ -85,6 +86,7 @@ impl Db {
         .bind(u.runner_container_id.flatten())
         .bind(u.runner_image.is_some())
         .bind(u.runner_image.flatten())
+        .bind(u.auto_continue)
         .bind(id)
         .fetch_optional(&self.pool)
         .await?

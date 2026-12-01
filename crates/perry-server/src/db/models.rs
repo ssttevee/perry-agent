@@ -74,6 +74,8 @@ pub struct Workspace {
     pub runner_image: Option<String>,
     pub created_at: String,
     pub archived_at: Option<String>,
+    /// Continue the turns that a restart stopped (migration 0112). The default is on.
+    pub auto_continue: bool,
 }
 
 /// Input to create a workspace. The owner also becomes a member with role `owner`.
@@ -92,6 +94,7 @@ pub struct UpdateWorkspace {
     pub runner_state: Option<String>,
     pub runner_container_id: Option<Option<String>>,
     pub runner_image: Option<Option<String>>,
+    pub auto_continue: Option<bool>,
 }
 
 /// Filter for workspace lists.
@@ -210,6 +213,19 @@ pub struct Session {
     pub fork_entry_id: Option<String>,
     /// The session that this session was forked from, by "Fork from here" (migration 0012).
     pub forked_from: Option<String>,
+    /// When the server found that a restart stopped a turn (migration 0112). It stays until the
+    /// session starts again.
+    pub interrupted_at: Option<String>,
+    /// `restart`, `unknown_session` or `process_exit`.
+    pub interrupt_reason: Option<String>,
+    /// The id of the newest prompt when the turn stopped.
+    pub interrupted_turn_id: Option<String>,
+    /// A question to the user had no answer when the turn stopped.
+    pub interrupted_waiting_ui: bool,
+    /// `pending`, `manual` or `sent`. See migration 0112.
+    pub continue_state: Option<String>,
+    /// When the server last sent a continue prompt.
+    pub continued_at: Option<String>,
 }
 
 impl Session {
