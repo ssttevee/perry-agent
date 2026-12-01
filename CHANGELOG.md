@@ -2,7 +2,7 @@
 
 All notable changes to Perry are in this file. Each version has a heading in the form `## [x.y.z] - date`. The release workflow uses the text under the heading of the tag as the release notes.
 
-## [0.0.1] - Unreleased
+## [0.0.1] - 2026-11-30
 
 The first public release. It is an early release: expect rough edges.
 
