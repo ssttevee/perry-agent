@@ -626,6 +626,78 @@ async fn live_pi_get_state() {
     sup.shutdown().await;
 }
 
+/// Live test with the real pi (WI-112). It needs `PERRY_PI_BIN`, and it needs an LLM key and a
+/// model in the pi agent directory of the environment (`PI_CODING_AGENT_DIR` or `~/.pi/agent`).
+/// pi stops while a tool call runs. A new pi resumes the session file. The test checks that the
+/// model API accepts the history that has a tool call and no tool result.
+///
+/// Run: `PERRY_PI_BIN=<path to pi> cargo test -p perry-runner --test supervisor -- --ignored live_pi_resume`
+#[tokio::test]
+#[ignore = "needs PERRY_PI_BIN and an LLM key"]
+async fn live_pi_resume_after_a_stop_in_a_tool_call() {
+    let bin = std::env::var("PERRY_PI_BIN").expect("set PERRY_PI_BIN");
+    let dir = TempDir::new().unwrap();
+    let mut config = SessionConfig {
+        cwd: dir.path().to_path_buf(),
+        session_dir: dir.path().join("sessions"),
+        ..SessionConfig::default()
+    };
+    if let Some(model) = std::env::var_os("PERRY_PI_MODEL") {
+        config.model = Some(model.to_string_lossy().into_owned());
+    }
+    let live_cfg = SupervisorConfig {
+        stop_grace: Duration::from_secs(2),
+        ..SupervisorConfig::default()
+    };
+    let first = SessionSupervisor::new(PiBackend::new(&bin), live_cfg.clone());
+    first.create_session("live", config.clone()).await.unwrap();
+    let file = first
+        .status("live")
+        .await
+        .unwrap()
+        .session_file
+        .expect("session file");
+    let mut rx = first.subscribe("live").unwrap();
+    let prompt = "Run the shell command `sleep 300` with the bash tool, and wait for it.";
+    first
+        .send("live", commands::prompt(prompt, None))
+        .await
+        .unwrap();
+    wait_for_type(&mut rx, "tool_execution_start").await;
+    // The stop in the middle of the tool call.
+    first.shutdown().await;
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("toolCall"),
+        "the file must have the tool call"
+    );
+    assert!(
+        !text.contains("\"role\":\"toolResult\""),
+        "the file must have no tool result"
+    );
+
+    // A new process resumes the file and gets the continue prompt.
+    let second = SessionSupervisor::new(PiBackend::new(&bin), live_cfg);
+    config.session_file = Some(file);
+    second.create_session("live", config).await.unwrap();
+    let mut rx = second.subscribe("live").unwrap();
+    second
+        .send(
+            "live",
+            commands::prompt(
+                "[Perry] Your last turn stopped because the workspace container restarted. \
+                 The last tool call may not have finished. Say only: continued.",
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+    let settled = wait_for_type(&mut rx, "agent_settled").await;
+    let text = settled.event.to_string();
+    assert!(!text.contains("\"stopReason\":\"error\""), "{text}");
+    second.shutdown().await;
+}
+
 #[tokio::test]
 async fn expired_dialog_does_not_accept_an_answer_and_does_not_block_idle() {
     let fx = Fixture::new();
@@ -756,5 +828,105 @@ async fn the_pi_queue_is_kept_with_its_seq_and_clears_with_the_process() {
     sup.stop_session("s1").await.unwrap();
     wait_for_type(&mut rx, SESSION_STOPPED_EVENT).await;
     assert!(sup.watermark_with_queue("s1").unwrap().2.is_empty());
+    sup.shutdown().await;
+}
+
+/// Make a session that is busy and has a steering and a follow-up prompt in its queue.
+async fn busy_session_with_queue(sup: &SessionSupervisor<PiBackend>, fx: &Fixture) -> PathBuf {
+    sup.create_session("q1", fx.config()).await.unwrap();
+    let file = sup
+        .status("q1")
+        .await
+        .unwrap()
+        .session_file
+        .expect("session file");
+    let mut rx = sup.subscribe("q1").unwrap();
+    sup.send("q1", commands::prompt("long", None))
+        .await
+        .unwrap();
+    sup.send("q1", commands::prompt("s", Some(Behavior::Steer)))
+        .await
+        .unwrap();
+    sup.send("q1", commands::prompt("more", Some(Behavior::FollowUp)))
+        .await
+        .unwrap();
+    next_matching(&mut rx, |e| {
+        kind(e) == "queue_update" && e.event["followUp"] == json!(["more"])
+    })
+    .await;
+    file
+}
+
+#[tokio::test]
+async fn the_queue_stays_in_a_file_and_goes_after_the_continue_prompt() {
+    let fx = Fixture::new();
+    let first = supervisor(cfg());
+    let file = busy_session_with_queue(&first, &fx).await;
+    let queue_file = perry_runner::queue_file_path(&file);
+    let saved: Value = serde_json::from_slice(&std::fs::read(&queue_file).unwrap()).unwrap();
+    assert_eq!(saved["steering"], json!(["s"]));
+    assert_eq!(saved["follow_up"], json!(["more"]));
+    // The daemon stops. The file stays.
+    first.shutdown().await;
+    assert!(queue_file.exists());
+
+    // A new daemon starts the session from the same file. The queue is not in pi yet.
+    let second = supervisor(cfg());
+    let mut config = fx.config();
+    config.session_file = Some(file.clone());
+    second.create_session("q1", config).await.unwrap();
+    let mut rx = second.subscribe("q1").unwrap();
+    let (_, _, queue) = second.watermark_with_queue("q1").unwrap();
+    assert!(queue.is_empty());
+    // The first prompt that pi accepts is the continue prompt. The saved prompts follow it.
+    second
+        .send("q1", commands::prompt("long", None))
+        .await
+        .unwrap();
+    let update = next_matching(&mut rx, |e| {
+        kind(e) == "queue_update" && e.event["followUp"] == json!(["more"])
+    })
+    .await;
+    assert_eq!(update.event["steering"], json!(["s"]));
+    // The file has the live queue again. An abort clears the queue and the file.
+    second.send("q1", commands::abort()).await.unwrap();
+    wait_for_type(&mut rx, "agent_settled").await;
+    assert!(!queue_file.exists());
+    second.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_damaged_or_empty_queue_file_gives_no_queue() {
+    let fx = Fixture::new();
+    let first = supervisor(cfg());
+    let file = busy_session_with_queue(&first, &fx).await;
+    first.shutdown().await;
+    let queue_file = perry_runner::queue_file_path(&file);
+    for content in ["{ not json", "{\"steering\":[],\"follow_up\":[]}", ""] {
+        std::fs::write(&queue_file, content).unwrap();
+        let sup = supervisor(cfg());
+        let mut config = fx.config();
+        config.session_file = Some(file.clone());
+        sup.create_session("q1", config).await.unwrap();
+        let mut rx = sup.subscribe("q1").unwrap();
+        sup.send("q1", commands::prompt("long", None))
+            .await
+            .unwrap();
+        wait_for_type(&mut rx, "agent_start").await;
+        assert!(sup.watermark_with_queue("q1").unwrap().2.is_empty());
+        sup.remove_session("q1").await.unwrap();
+        sup.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn removing_a_session_removes_its_queue_file() {
+    let fx = Fixture::new();
+    let sup = supervisor(cfg());
+    let file = busy_session_with_queue(&sup, &fx).await;
+    let queue_file = perry_runner::queue_file_path(&file);
+    assert!(queue_file.exists());
+    sup.remove_session("q1").await.unwrap();
+    assert!(!queue_file.exists());
     sup.shutdown().await;
 }

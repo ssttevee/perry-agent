@@ -1293,6 +1293,14 @@ impl ClientStore {
         self.inner.require_api(key.server)?.abort(key.id).await
     }
 
+    /// Continue the turn that a restart stopped (the "Continue" button).
+    pub async fn continue_session(&self, key: SessionKey) -> Result<()> {
+        self.inner
+            .require_api(key.server)?
+            .continue_turn(key.id)
+            .await
+    }
+
     /// Set the model (and the thinking level) of a session. The list gets the new session state.
     pub async fn set_model(
         &self,

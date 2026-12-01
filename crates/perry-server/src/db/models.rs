@@ -11,6 +11,9 @@ use sqlx::FromRow;
 
 use super::enums::*;
 
+/// The id of the system user. It sends the continue prompts (migration 0112).
+pub const SYSTEM_USER_ID: &str = "01900000-0000-7000-8000-000000000001";
+
 /// A user (design section 5: `users`).
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct User {
@@ -74,6 +77,8 @@ pub struct Workspace {
     pub runner_image: Option<String>,
     pub created_at: String,
     pub archived_at: Option<String>,
+    /// Continue the turns that a restart stopped (migration 0112). The default is on.
+    pub auto_continue: bool,
 }
 
 /// Input to create a workspace. The owner also becomes a member with role `owner`.
@@ -92,6 +97,7 @@ pub struct UpdateWorkspace {
     pub runner_state: Option<String>,
     pub runner_container_id: Option<Option<String>>,
     pub runner_image: Option<Option<String>>,
+    pub auto_continue: Option<bool>,
 }
 
 /// Filter for workspace lists.
@@ -210,6 +216,19 @@ pub struct Session {
     pub fork_entry_id: Option<String>,
     /// The session that this session was forked from, by "Fork from here" (migration 0012).
     pub forked_from: Option<String>,
+    /// When the server found that a restart stopped a turn (migration 0112). It stays until the
+    /// session starts again.
+    pub interrupted_at: Option<String>,
+    /// `restart`, `unknown_session` or `process_exit`.
+    pub interrupt_reason: Option<String>,
+    /// The id of the newest prompt when the turn stopped.
+    pub interrupted_turn_id: Option<String>,
+    /// A question to the user had no answer when the turn stopped.
+    pub interrupted_waiting_ui: bool,
+    /// `pending`, `manual` or `sent`. See migration 0112.
+    pub continue_state: Option<String>,
+    /// When the server last sent a continue prompt.
+    pub continued_at: Option<String>,
 }
 
 impl Session {
@@ -282,6 +301,9 @@ pub struct UpdateSession {
     pub last_activity_at: Option<String>,
     pub fork_entry_id: Option<Option<String>>,
     pub forked_from: Option<Option<String>>,
+    /// Keep the record of an interrupted turn when the status becomes `idle`, `running` or
+    /// `waiting_ui`. Only the continue sets it: the record stays until pi accepts the prompt.
+    pub keep_interruption: bool,
 }
 
 /// Filter for session lists. Order: `last_activity_at` descending, then `id` descending.

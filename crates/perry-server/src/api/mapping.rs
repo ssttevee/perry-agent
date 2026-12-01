@@ -73,6 +73,7 @@ pub fn workspace(row: &d::Workspace, my_role: Option<d::Role>) -> ApiResult<p::W
         archived_at: row.archived_at.clone(),
         my_role: my_role.map(role),
         runner_image_outdated: None,
+        auto_continue: row.auto_continue,
     })
 }
 
@@ -147,6 +148,32 @@ pub fn session(row: &d::Session, worktree_row: Option<&d::Worktree>) -> ApiResul
         fork_entry_id: row.fork_entry_id.clone(),
         forked_from: row.forked_from.as_deref().map(id).transpose()?,
         links: Vec::new(),
+        interruption: interruption(row),
+    })
+}
+
+/// The interruption of a stopped session for the clients (`idle` too: a continue that failed
+/// after the process started). `None` when the row has none.
+fn interruption(row: &d::Session) -> Option<p::SessionInterruption> {
+    if !matches!(
+        row.status,
+        d::SessionStatus::Stopped | d::SessionStatus::Idle
+    ) {
+        return None;
+    }
+    Some(p::SessionInterruption {
+        at: row.interrupted_at.clone()?,
+        reason: match row.interrupt_reason.as_deref() {
+            Some("unknown_session") => p::InterruptReason::UnknownSession,
+            Some("process_exit") => p::InterruptReason::ProcessExit,
+            _ => p::InterruptReason::Restart,
+        },
+        waiting_ui: row.interrupted_waiting_ui,
+        continue_state: match row.continue_state.as_deref() {
+            Some("pending") => p::ContinueState::Pending,
+            Some("sent") => p::ContinueState::Sent,
+            _ => p::ContinueState::Manual,
+        },
     })
 }
 

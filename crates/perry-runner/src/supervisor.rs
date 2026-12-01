@@ -2,7 +2,7 @@
 //! and the event buffer.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -147,6 +147,71 @@ struct Shared {
     /// The complete pi queue of the last `queue_update` event. `None` means empty. It is
     /// set under the same lock as the buffer, so a snapshot and a `seq` always match.
     queue: Option<QueuedPrompts>,
+    /// The queue that an earlier process left in `<session file>.queue.json`. The first plain
+    /// prompt that pi accepts after the start (the "continue" prompt of a restart) sends these
+    /// prompts to pi, so they run after it.
+    restored: Option<QueuedPrompts>,
+}
+
+/// The file that keeps the prompt queue of a session: the session file name and `.queue.json`.
+pub fn queue_file_path(session_file: &Path) -> PathBuf {
+    let mut name = session_file.as_os_str().to_owned();
+    name.push(".queue.json");
+    PathBuf::from(name)
+}
+
+/// The queue of pi and the saved prompts that pi does not have yet.
+fn with_unsent(queue: &QueuedPrompts, unsent: Option<&QueuedPrompts>) -> QueuedPrompts {
+    let mut all = queue.clone();
+    if let Some(unsent) = unsent {
+        all.steering.extend(unsent.steering.iter().cloned());
+        all.follow_up.extend(unsent.follow_up.iter().cloned());
+    }
+    all
+}
+
+/// Write the queue of a session to its queue file. An empty queue removes the file. The write
+/// goes to a temporary file first, so a crash never leaves a partial file.
+fn write_queue_file(session_file: &Path, queue: &QueuedPrompts) {
+    let path = queue_file_path(session_file);
+    let result = if queue.is_empty() {
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    } else {
+        let mut tmp = path.clone().into_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        serde_json::to_vec(queue)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| std::fs::write(&tmp, bytes))
+            .and_then(|()| std::fs::rename(&tmp, &path))
+    };
+    if let Err(error) = result {
+        tracing::warn!(%error, path = %path.display(), "cannot write the queue file");
+    }
+}
+
+/// Read the queue file of a session. A missing, empty or damaged file gives `None`.
+fn read_queue_file(session_file: &Path) -> Option<QueuedPrompts> {
+    let path = queue_file_path(session_file);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "cannot read the queue file");
+            return None;
+        }
+    };
+    match serde_json::from_slice::<QueuedPrompts>(&bytes) {
+        Ok(queue) if !queue.is_empty() => Some(queue),
+        Ok(_) => None,
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "the queue file is damaged");
+            None
+        }
+    }
 }
 
 impl Shared {
@@ -159,6 +224,12 @@ impl Shared {
             Some("agent_settled") => self.busy = false,
             Some("queue_update") => {
                 let queue = QueuedPrompts::from_event(&event);
+                // Keep the queue in a file, so that a restart does not lose it. Saved prompts that
+                // pi does not have yet stay in the file too: a crash in the middle of the
+                // replay must not lose them.
+                if let Some(file) = &self.session_file {
+                    write_queue_file(file, &with_unsent(&queue, self.restored.as_ref()));
+                }
                 self.queue = (!queue.is_empty()).then_some(queue);
             }
             Some("extension_ui_request") => {
@@ -321,6 +392,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             crashed: false,
             process_gen: 0,
             queue: None,
+            restored: None,
         }));
         let entry = Arc::new(Entry {
             id: id.clone(),
@@ -373,8 +445,10 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             shared.last_event = Instant::now();
             shared.crashed = false;
             shared.process_gen += 1;
-            // A new process has an empty queue.
+            // A new process has an empty queue. The queue file of an earlier process stays
+            // until pi accepts the first prompt (see `Shared::restored`).
             shared.queue = None;
+            shared.restored = config.session_file.as_deref().and_then(read_queue_file);
             if let Some(text) = hook_warning {
                 // A `notify` request is not a dialog: clients show it as a toast.
                 let id = format!("perry-args-warning-{}", shared.process_gen);
@@ -414,7 +488,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
                 shared.busy = false;
                 shared.process_gen += 1;
                 shared.pending_ui.clear();
-                // The process and its queue are gone.
+                // The process and its queue are gone. The queue file stays for the next start.
                 shared.queue = None;
                 shared.crashed = reason == StopReason::Exited;
                 shared.publish(json!({
@@ -493,15 +567,26 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             let session = slot.as_ref().expect("running").session.clone();
             {
                 let mut shared = entry.shared.lock().expect("shared lock");
+                // The user clears the queue: the saved prompts go away too.
+                if matches!(kind.as_str(), "abort" | "clear_queue") {
+                    shared.restored = None;
+                    if let Some(file) = &shared.session_file {
+                        write_queue_file(file, &QueuedPrompts::default());
+                    }
+                }
                 shared.inflight += 1;
                 shared.last_activity = Instant::now();
             }
             (session, InflightGuard(entry.shared.clone()))
         };
+        let plain_prompt = kind == "prompt" && command.get("streamingBehavior").is_none();
         Ok(Box::pin(async move {
             let _guard = guard;
             let response = session.send(command).await?;
             let ok = response.get("success").and_then(Value::as_bool) == Some(true);
+            if ok && plain_prompt {
+                replay_restored_queue(&entry, &session).await;
+            }
             if ok && kind == "get_state" {
                 record_session_file(&entry.shared, &entry.config, &response);
             } else if ok
@@ -700,6 +785,15 @@ impl<B: AgentBackend> SessionSupervisor<B> {
         entry.removed.store(true, Ordering::Release);
         let mut slot = entry.live.lock().await;
         self.stop_locked(&mut slot, StopReason::Requested).await;
+        let file = entry
+            .shared
+            .lock()
+            .expect("shared lock")
+            .session_file
+            .clone();
+        if let Some(file) = file {
+            write_queue_file(&file, &QueuedPrompts::default());
+        }
         Ok(())
     }
 
@@ -788,6 +882,58 @@ async fn idle_monitor<B: AgentBackend>(inner: Weak<Inner<B>>, interval: Duration
     }
 }
 
+/// Send the prompts that an earlier process had in its queue. They go to pi after the prompt
+/// that pi just accepted, one at a time. A prompt that has not gone out stays in
+/// `Shared::restored` (and so in the queue file). A prompt that pi refuses stays there for the
+/// next try.
+async fn replay_restored_queue<B: AgentBackend>(entry: &Entry<B>, session: &B::Session) {
+    loop {
+        // Take the next prompt. Steering prompts go first, as in the saved queue.
+        let (text, behavior) = {
+            let mut shared = entry.shared.lock().expect("shared lock");
+            let Some(restored) = shared.restored.as_mut() else {
+                return;
+            };
+            let next = if restored.steering.is_empty() {
+                (!restored.follow_up.is_empty()).then(|| {
+                    (
+                        restored.follow_up.remove(0),
+                        crate::commands::Behavior::FollowUp,
+                    )
+                })
+            } else {
+                Some((
+                    restored.steering.remove(0),
+                    crate::commands::Behavior::Steer,
+                ))
+            };
+            match next {
+                Some(next) => next,
+                None => {
+                    shared.restored = None;
+                    return;
+                }
+            }
+        };
+        let accepted = matches!(
+            session
+                .send(crate::commands::prompt(text.clone(), Some(behavior)))
+                .await,
+            Ok(r) if r.get("success").and_then(Value::as_bool) == Some(true)
+        );
+        if !accepted {
+            tracing::warn!(session = %entry.id, "pi refused a saved queue prompt; it stays for the next prompt");
+            let mut shared = entry.shared.lock().expect("shared lock");
+            let restored = shared.restored.get_or_insert_with(QueuedPrompts::default);
+            match behavior {
+                crate::commands::Behavior::Steer => restored.steering.insert(0, text),
+                crate::commands::Behavior::FollowUp => restored.follow_up.insert(0, text),
+            }
+            return;
+        }
+    }
+}
+
 /// Ask pi for the stats after a settled turn and publish them as a `stats` event. A failure is
 /// not an error: the client keeps the old stats.
 fn spawn_stats<S: AgentSession>(session: Arc<S>, shared: Arc<Mutex<Shared>>, generation: u64) {
@@ -843,4 +989,24 @@ fn new_epoch() -> String {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = u128::from(std::process::id());
     format!("{:x}-{:x}-{:x}", nanos, pid, n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(steering: &[&str], follow_up: &[&str]) -> QueuedPrompts {
+        QueuedPrompts {
+            steering: steering.iter().map(|s| (*s).to_owned()).collect(),
+            follow_up: follow_up.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn the_file_keeps_the_prompts_that_pi_does_not_have_yet() {
+        let pi = queue(&["a"], &[]);
+        let unsent = queue(&["b"], &["c"]);
+        assert_eq!(with_unsent(&pi, Some(&unsent)), queue(&["a", "b"], &["c"]));
+        assert_eq!(with_unsent(&pi, None), pi);
+    }
 }

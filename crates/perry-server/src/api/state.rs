@@ -498,6 +498,12 @@ impl AppState {
                 // A server restart forgot the registry. Ask the runner for its terminals.
                 let st = self.clone();
                 tokio::spawn(async move { st.recover_terminals(workspace_id).await });
+                // The runner is ready. Continue the turns that a restart stopped, also those
+                // that an earlier server process recorded.
+                let st = self.clone();
+                tokio::spawn(async move {
+                    super::sessions::continue_workspace(&st, &workspace_id.to_string()).await;
+                });
             }
             RunnerEvent::UiRequest {
                 workspace_id,
@@ -536,27 +542,79 @@ impl AppState {
                 workspace_id,
                 session_id,
                 status,
+                process_alive,
                 ..
             } => {
                 let Some(session) = self.runner_session(workspace_id, session_id).await else {
                     return;
                 };
                 let status = mapping::status_to_db(status);
-                if status != SessionStatus::WaitingUi {
-                    for request_id in self.hub.take_session_pending_ui(session_id) {
-                        self.hub.publish(
-                            workspace_id,
-                            &[Topic::Session(session_id)],
-                            &ServerMsg::UiResolved {
-                                session_id,
-                                request_id,
-                            },
-                        );
+                // A busy session whose process ended: record the loss and set `stopped` in
+                // one step. The session is then a candidate for the continue.
+                let lost = !process_alive
+                    && matches!(status, SessionStatus::Stopped | SessionStatus::Error)
+                    && matches!(
+                        session.status,
+                        SessionStatus::Running | SessionStatus::WaitingUi
+                    );
+                if lost {
+                    match self
+                        .db
+                        .record_interruption(&session.id, "process_exit")
+                        .await
+                    {
+                        Ok(Some(row)) => {
+                            self.drop_pending_ui(workspace_id, session_id);
+                            self.publish_session_updated(&row).await;
+                            self.spawn_continue(&row);
+                            return;
+                        }
+                        Ok(None) => {}
+                        Err(err) => tracing::error!(%err, "cannot record an interruption"),
                     }
                 }
+                if status != SessionStatus::WaitingUi {
+                    self.drop_pending_ui(workspace_id, session_id);
+                }
                 self.set_status(&session, status).await;
+                // The pool wrote a loss to the row before it sent this event (a new runner
+                // epoch, `unknown_session`). Continue the turn.
+                if status == SessionStatus::Stopped
+                    && let Ok(Some(row)) = self.db.get_session(&session.id).await
+                {
+                    self.spawn_continue(&row);
+                }
             }
         }
+    }
+
+    /// Tell the clients that the questions of a session got no answer.
+    fn drop_pending_ui(&self, workspace_id: WorkspaceId, session_id: SessionId) {
+        for request_id in self.hub.take_session_pending_ui(session_id) {
+            self.hub.publish(
+                workspace_id,
+                &[Topic::Session(session_id)],
+                &ServerMsg::UiResolved {
+                    session_id,
+                    request_id,
+                },
+            );
+        }
+    }
+
+    /// Start the automatic continue of a session in the background. It does nothing when the
+    /// row does not wait for a continue.
+    fn spawn_continue(&self, row: &db::Session) {
+        if row.continue_state.as_deref() != Some("pending") {
+            return;
+        }
+        let st = self.clone();
+        let id = row.id.clone();
+        tokio::spawn(async move {
+            if let Err(err) = super::sessions::continue_session(&st, &id, false).await {
+                tracing::warn!(session = %id, %err.message, "the automatic continue failed");
+            }
+        });
     }
 
     /// Load the session of a runner message. The session must belong to the workspace of the runner.
@@ -583,6 +641,14 @@ impl AppState {
         let update = UpdateSession {
             status: Some(status),
             last_activity_at: Some(db::now()),
+            // A continue is on its way: the record stays until pi accepts the prompt. After a
+            // continue that failed, the record stays while the new process is idle, so the
+            // user can press "Continue". Work (`running`) ends it.
+            keep_interruption: match session.continue_state.as_deref() {
+                Some("sent") => true,
+                Some("manual") => status == SessionStatus::Idle,
+                _ => false,
+            },
             ..Default::default()
         };
         match self.db.update_session(&session.id, update).await {

@@ -284,6 +284,9 @@ pub(crate) async fn update_workspace(
         }
         item["name"] = json!(name);
     }
+    if let Some(on) = req["auto_continue"].as_bool() {
+        item["auto_continue"] = json!(on);
+    }
     match req["archived"].as_bool() {
         Some(true) => item["archived_at"] = json!(T0),
         Some(false) => item["archived_at"] = Value::Null,

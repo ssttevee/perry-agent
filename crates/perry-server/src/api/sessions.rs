@@ -366,6 +366,7 @@ async fn first_steps(
             PromptExtras {
                 links: links.as_ref(),
                 files,
+                ..Default::default()
             },
         )
         .await?;
@@ -687,6 +688,16 @@ pub(super) async fn undo_worktree(
 
 /// Make sure that the pi process runs. It stops after an idle timeout (design section 9.1).
 pub(super) async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResult<db::Session> {
+    ensure_started_with(st, row, false).await
+}
+
+/// [`ensure_started`]. `keep_interruption` is for the continue: the record of the loss stays
+/// until pi accepts the continue prompt.
+async fn ensure_started_with(
+    st: &AppState,
+    row: &db::Session,
+    keep_interruption: bool,
+) -> ApiResult<db::Session> {
     if !matches!(row.status, SessionStatus::Stopped | SessionStatus::Error) {
         return Ok(row.clone());
     }
@@ -721,6 +732,7 @@ pub(super) async fn ensure_started(st: &AppState, row: &db::Session) -> ApiResul
                 pi_session_file: Some(started.pi_session_file),
                 status: Some(SessionStatus::Idle),
                 fork_entry_id,
+                keep_interruption,
                 ..Default::default()
             },
         )
@@ -775,6 +787,8 @@ pub(crate) struct PromptExtras<'a> {
     pub links: Option<&'a super::links::LinkDelivery>,
     /// The uploaded files (WI-071).
     pub files: &'a [db::Attachment],
+    /// The prompt is a continue: keep the record of the loss until pi accepts it.
+    pub keep_interruption: bool,
 }
 
 /// [`send_prompt`] with the links of the prompt (WI-072). The runner takes the context out of
@@ -789,13 +803,17 @@ pub(crate) async fn send_prompt_with(
     images: &[ImageInput],
     extras: PromptExtras<'_>,
 ) -> ApiResult<()> {
-    let PromptExtras { links, files } = extras;
+    let PromptExtras {
+        links,
+        files,
+        keep_interruption,
+    } = extras;
     // Pi gets the text with the list of the files. The prompt record keeps the same text,
     // so that the UI can match it to the user message of the transcript.
     let typed = text;
     let text = &super::attachments::text_with_files(text, files);
     // A start that fails means that the prompt never reached pi: the links go away.
-    let row = match ensure_started(st, row).await {
+    let row = match ensure_started_with(st, row, keep_interruption).await {
         Ok(row) => row,
         Err(err) => {
             if let Some(links) = links {
@@ -918,6 +936,7 @@ pub async fn prompt(
         PromptExtras {
             links: links.as_ref(),
             files: &files,
+            ..Default::default()
         },
     )
     .await?;
@@ -925,6 +944,149 @@ pub async fn prompt(
         st.publish_session_updated(&row).await;
     }
     Ok(Json(Empty {}))
+}
+
+/// The text of the continue prompt (design v8 section 4).
+pub(crate) fn continue_prompt(row: &db::Session) -> String {
+    let cause = match row.interrupt_reason.as_deref() {
+        Some("process_exit") => "the agent process exited (the process stopped while it worked)",
+        Some("unknown_session") => {
+            "the workspace container restarted (the runner lost the session)"
+        }
+        _ => "the workspace container restarted (the runner was down or is new)",
+    };
+    let mut text = format!("[Perry] Your last turn stopped because {cause}.");
+    if row.interrupted_waiting_ui {
+        text.push_str(" You asked the user a question, and the question got no answer.");
+    }
+    text.push_str(
+        " The last tool call may not have finished, and its result may be missing. \
+         Check the state of your work, and then continue the task.",
+    );
+    text
+}
+
+/// Continue the turn that a restart stopped. `manual` is true for the "Continue" button: it
+/// ignores the setting and the 60-second rule. The automatic call (`manual` false) needs the
+/// state `pending`.
+///
+/// The claim in the database is atomic, so two callers (the runner event, the connect event,
+/// the button) send one prompt at most. Returns `true` when this call sent the prompt.
+pub(crate) async fn continue_session(
+    st: &AppState,
+    session_id: &str,
+    manual: bool,
+) -> ApiResult<bool> {
+    let Some(first) = st.db.get_session(session_id).await? else {
+        return Ok(false);
+    };
+    // The same locks as a user prompt: a side chat takes the lock of its parent first. The
+    // stop and the archive take them too, so a stop or an archive that comes first wins.
+    let (_side_chat_locks, first) = match super::side_chats::lock_side_chat(st, &first).await {
+        Ok(locked) => locked,
+        // An archived side chat has nothing to continue.
+        Err(_) => return Ok(false),
+    };
+    let lock = st.parent_lock(&first.id);
+    let _own_lock = if first.is_child() {
+        None
+    } else {
+        Some(lock.lock_owned().await)
+    };
+    let Some(row) = st.db.claim_continue(session_id, manual).await? else {
+        return Ok(false);
+    };
+    // An archived workspace does not start a runner for a continue.
+    if st
+        .db
+        .get_workspace(&row.workspace_id)
+        .await?
+        .is_none_or(|w| w.archived_at.is_some())
+    {
+        st.db.release_continue(&row.id).await?;
+        return Ok(false);
+    }
+    let text = continue_prompt(&row);
+    let sent = send_prompt_with(
+        st,
+        db::SYSTEM_USER_ID,
+        &row,
+        &text,
+        p::PromptBehavior::Prompt,
+        &[],
+        PromptExtras {
+            keep_interruption: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    if let Err(err) = sent {
+        tracing::warn!(session = %row.id, %err.message, "cannot send the continue prompt");
+        // The record stays. The user can press "Continue".
+        if let Some(changed) = st.db.release_continue(&row.id).await? {
+            st.publish_session_updated(&changed).await;
+        }
+        return Err(err);
+    }
+    // Pi has the prompt: the record of the loss is not needed any more.
+    st.db.clear_interruption(&row.id).await?;
+    if let Some(current) = st.db.get_session(&row.id).await? {
+        st.publish_session_updated(&current).await;
+    }
+    Ok(true)
+}
+
+/// `POST /sessions/{s}/continue`: the "Continue" button. It continues the turn that a restart
+/// stopped, also when the setting is off or the 60-second rule held the automatic continue.
+/// A session with nothing to continue gets `409`.
+pub async fn continue_turn(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(sid): Path<SessionId>,
+) -> ApiResult<Json<Empty>> {
+    let (row, _) = st
+        .session_access(&user, &sid.to_string(), Action::UseSessions, true)
+        .await?;
+    if row.archived_at.is_some() {
+        return Err(ApiErr::conflict("the session is archived"));
+    }
+    if !continue_session(&st, &row.id, true).await? {
+        return Err(ApiErr::conflict("no stopped turn to continue"));
+    }
+    Ok(Json(Empty {}))
+}
+
+/// Continue all the sessions that wait for it, in all workspaces (after a server start).
+pub(crate) async fn continue_all(st: &AppState) {
+    let rows = match st.db.list_all_pending_continues().await {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::error!(%err, "cannot list the sessions to continue");
+            return;
+        }
+    };
+    let mut workspaces: Vec<String> = rows.into_iter().map(|r| r.workspace_id).collect();
+    workspaces.sort();
+    workspaces.dedup();
+    for workspace_id in workspaces {
+        continue_workspace(st, &workspace_id).await;
+    }
+}
+
+/// Continue all the sessions of a workspace that wait for it.
+pub(crate) async fn continue_workspace(st: &AppState, workspace_id: &str) {
+    let rows = match st.db.list_pending_continues(workspace_id).await {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::error!(%err, "cannot list the sessions to continue");
+            return;
+        }
+    };
+    for row in rows {
+        if let Err(err) = continue_session(st, &row.id, false).await {
+            tracing::warn!(session = %row.id, %err.message, "the automatic continue failed");
+        }
+    }
 }
 
 pub async fn abort(
@@ -937,6 +1099,14 @@ pub async fn abort(
         .await?;
     if row.archived_at.is_some() {
         return Err(ApiErr::conflict("the session is archived"));
+    }
+    // A user who stops the session cancels a continue that waits (design v8 section 4).
+    {
+        let lock = st.parent_lock(&row.id);
+        let _guard = lock.lock().await;
+        if let Some(changed) = st.db.cancel_continue(&row.id).await? {
+            st.publish_session_updated(&changed).await;
+        }
     }
     check_rpc(
         st.runner
@@ -1191,6 +1361,8 @@ async fn archive_locked(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
     let marked_here = row.archived_at.is_none();
     if marked_here {
         st.db.archive_session(&row.id).await?;
+        // An archive cancels a continue that waits.
+        st.db.cancel_continue(&row.id).await?;
     }
     let finish = async {
         for delegate in &open_children {

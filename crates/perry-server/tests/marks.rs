@@ -448,7 +448,16 @@ async fn activity_rev_changes_only_for_meaningful_activity() {
     }
     assert_eq!(h.rev(&alice, &s).await, 3);
 
-    // The change to `error`, once. A second `error` is no change.
+    // The change to `error`, once. A second `error` is no change. The session is idle first: a
+    // busy session whose process ends is stopped and continued (WI-112), not `error`.
+    h.emit(RunnerEvent::SessionState {
+        workspace_id: wid(&ws),
+        session_id: sid(&s),
+        status: SessionStatus::Idle,
+        process_alive: true,
+        last_seq: 2,
+    })
+    .await;
     for _ in 0..2 {
         h.emit(RunnerEvent::SessionState {
             workspace_id: wid(&ws),

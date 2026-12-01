@@ -59,6 +59,8 @@ struct State_ {
     entries: HashMap<String, Vec<Value>>,
     events: HashMap<String, Vec<(u64, Value)>>,
     aborted: HashSet<String>,
+    /// The IDs of the sessions that got a continue call (WI-112).
+    continued: Vec<String>,
     pending: HashMap<String, oneshot::Sender<Value>>,
     next: u64,
     prompts: Vec<(String, String)>,
@@ -245,6 +247,7 @@ impl FixtureServer {
             .route("/api/v1/sessions/{s}/prompts", get(session_prompts))
             .route("/api/v1/sessions/{s}/ui-response", post(ui_response))
             .route("/api/v1/sessions/{s}/abort", post(abort))
+            .route("/api/v1/sessions/{s}/continue", post(continue_turn))
             .route("/api/v1/sessions/{s}/model", post(set_model))
             .route(
                 "/api/v1/sessions/{s}",
@@ -448,6 +451,23 @@ impl FixtureServer {
     /// Hold the compaction (the `compaction_end` event waits) or let it end.
     pub fn set_compact_hold(&self, hold: bool) {
         self.shared.state.lock().unwrap().parity.compact_hold = hold;
+    }
+
+    /// Stop a session with a turn that a restart stopped (WI-112). `interruption` is the JSON
+    /// of the field (`at`, `reason`, `waiting_ui`, `continue_state`).
+    pub fn interrupt_session(&self, session: &str, interruption: Value) {
+        let mut st = self.shared.state.lock().unwrap();
+        if let Some(item) = st.sessions.iter_mut().find(|s| s["id"] == session) {
+            item["status"] = json!("stopped");
+            item["interruption"] = interruption;
+            item["rev"] = json!(item["rev"].as_u64().unwrap_or(0) + 1);
+            publish_session(&self.shared, &item.clone());
+        }
+    }
+
+    /// The IDs of the sessions that got a continue call, in order.
+    pub fn continued(&self) -> Vec<String> {
+        self.shared.state.lock().unwrap().continued.clone()
     }
 
     /// The IDs of the sessions that got an abort call.
@@ -1104,6 +1124,20 @@ async fn session_prompts(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> 
         })
         .collect();
     list(items)
+}
+
+/// `POST /sessions/{s}/continue`: the session runs again and the record of the loss goes away.
+async fn continue_turn(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {
+    auth!(h);
+    let mut st = sh.state.lock().unwrap();
+    st.continued.push(s.clone());
+    if let Some(item) = st.sessions.iter_mut().find(|x| x["id"] == s.as_str()) {
+        item["status"] = json!("idle");
+        item.as_object_mut().unwrap().remove("interruption");
+        item["rev"] = json!(item["rev"].as_u64().unwrap_or(0) + 1);
+        publish_session(&sh, &item.clone());
+    }
+    axum::Json(json!({})).into_response()
 }
 
 async fn abort(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {

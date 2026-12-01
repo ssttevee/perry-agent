@@ -55,11 +55,11 @@ impl Db {
 
     /// List all users, oldest first.
     pub async fn list_users(&self) -> Result<Vec<User>> {
-        Ok(
-            sqlx::query_as("SELECT * FROM users ORDER BY created_at, id")
-                .fetch_all(&self.pool)
-                .await?,
+        Ok(sqlx::query_as(
+            "SELECT * FROM users WHERE oidc_issuer <> 'perry:system' ORDER BY created_at, id",
         )
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// Find users by a part of the display name or the email. The match ignores case.
@@ -81,7 +81,8 @@ impl Db {
         pattern.push('%');
         Ok(sqlx::query_as(
             "SELECT * FROM users
-             WHERE display_name LIKE ?1 ESCAPE '\\' OR email LIKE ?1 ESCAPE '\\'
+             WHERE oidc_issuer <> 'perry:system'
+               AND (display_name LIKE ?1 ESCAPE '\\' OR email LIKE ?1 ESCAPE '\\')
              ORDER BY COALESCE(display_name, email), email, id
              LIMIT ?2",
         )

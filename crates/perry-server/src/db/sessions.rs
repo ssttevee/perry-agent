@@ -325,6 +325,16 @@ impl Db {
                     + CASE WHEN ?9 = 'error' AND status <> 'error' THEN 1 ELSE 0 END,
                 last_run_ended_at = CASE WHEN ?9 = 'error' AND status <> 'error'
                     THEN ?11 ELSE last_run_ended_at END,
+                interrupted_at = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui') AND NOT ?17
+                    THEN NULL ELSE interrupted_at END,
+                interrupt_reason = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui') AND NOT ?17
+                    THEN NULL ELSE interrupt_reason END,
+                interrupted_turn_id = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui') AND NOT ?17
+                    THEN NULL ELSE interrupted_turn_id END,
+                interrupted_waiting_ui = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui') AND NOT ?17
+                    THEN 0 ELSE interrupted_waiting_ui END,
+                continue_state = CASE WHEN ?9 IN ('idle', 'running', 'waiting_ui') AND NOT ?17
+                    THEN NULL ELSE continue_state END,
                 status = COALESCE(?9, status),
                 last_activity_at = COALESCE(?10, last_activity_at),
                 fork_entry_id = CASE WHEN ?13 THEN ?14 ELSE fork_entry_id END,
@@ -347,9 +357,148 @@ impl Db {
         .bind(u.fork_entry_id.flatten())
         .bind(u.forked_from.is_some())
         .bind(u.forked_from.flatten())
+        .bind(u.keep_interruption)
         .fetch_optional(&self.pool)
         .await?
         .ok_or(DbError::NotFound)
+    }
+
+    /// A restart stopped a turn: set `stopped` and write the loss in one transaction.
+    ///
+    /// Only a session that is `running` or `waiting_ui` and not archived counts. For any
+    /// other session the call does nothing and returns `None`. The turn id is the id of the
+    /// newest prompt. The state is `pending` when the workspace setting `auto_continue` is on
+    /// and the last continue is older than [`CONTINUE_GAP_SECS`]. Else it is `manual`.
+    pub async fn record_interruption(&self, id: &str, reason: &str) -> Result<Option<Session>> {
+        let mut tx = self.pool.begin().await?;
+        let row: Option<Session> =
+            sqlx::query_as("SELECT * FROM sessions WHERE id = ? AND archived_at IS NULL")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(row) = row else { return Ok(None) };
+        if !matches!(
+            row.status,
+            SessionStatus::Running | SessionStatus::WaitingUi
+        ) {
+            return Ok(None);
+        }
+        let auto: bool = sqlx::query_scalar("SELECT auto_continue FROM workspaces WHERE id = ?")
+            .bind(&row.workspace_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or(true);
+        let turn: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM session_prompts WHERE session_id = ? ORDER BY sent_at DESC, id DESC LIMIT 1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let state = if auto && !continued_recently(row.continued_at.as_deref()) {
+            "pending"
+        } else {
+            "manual"
+        };
+        let updated = sqlx::query_as(
+            "UPDATE sessions SET rev = rev + 1, status = 'stopped', interrupted_at = ?,
+                interrupt_reason = ?, interrupted_turn_id = ?, interrupted_waiting_ui = ?,
+                continue_state = ?
+             WHERE id = ? RETURNING *",
+        )
+        .bind(now())
+        .bind(reason)
+        .bind(turn)
+        .bind(row.status == SessionStatus::WaitingUi)
+        .bind(state)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Some(updated))
+    }
+
+    /// Claim the continue of a stopped session: set `continue_state` to `sent` and
+    /// `continued_at` to now. It is atomic, so two callers cannot both win.
+    ///
+    /// `manual` false: only a `pending` state counts (the automatic continue).
+    /// `manual` true: a `pending`, `manual` or `sent` state counts (the user pressed the
+    /// button). Returns `None` when the session does not qualify.
+    pub async fn claim_continue(&self, id: &str, manual: bool) -> Result<Option<Session>> {
+        Ok(sqlx::query_as(
+            "UPDATE sessions SET rev = rev + 1, continue_state = 'sent', continued_at = ?
+             WHERE id = ? AND archived_at IS NULL AND status IN ('stopped', 'idle')
+               AND interrupted_at IS NOT NULL
+               AND (continue_state = 'pending'
+                    OR (? AND continue_state IN ('manual', 'sent')))
+             RETURNING *",
+        )
+        .bind(now())
+        .bind(id)
+        .bind(manual)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// The send of a claimed continue failed and the session is still stopped: the user must
+    /// press "Continue". Returns the row when it changed.
+    pub async fn release_continue(&self, id: &str) -> Result<Option<Session>> {
+        Ok(sqlx::query_as(
+            "UPDATE sessions SET rev = rev + 1, continue_state = 'manual'
+             WHERE id = ? AND status IN ('stopped', 'idle') AND continue_state = 'sent' RETURNING *",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Pi accepted the continue prompt: the record of the loss is not needed any more.
+    pub async fn clear_interruption(&self, id: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE sessions SET rev = rev + 1, interrupted_at = NULL, interrupt_reason = NULL,
+                interrupted_turn_id = NULL, interrupted_waiting_ui = 0, continue_state = NULL
+             WHERE id = ? AND interrupted_at IS NOT NULL",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// A user stopped or archived the session: there is nothing to continue. Returns the row
+    /// when it changed.
+    pub async fn cancel_continue(&self, id: &str) -> Result<Option<Session>> {
+        Ok(sqlx::query_as(
+            "UPDATE sessions SET rev = rev + 1, interrupted_at = NULL, interrupt_reason = NULL,
+                interrupted_turn_id = NULL, interrupted_waiting_ui = 0, continue_state = NULL
+             WHERE id = ? AND continue_state IS NOT NULL RETURNING *",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// The sessions of all workspaces whose continue waits.
+    pub async fn list_all_pending_continues(&self) -> Result<Vec<Session>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM sessions WHERE archived_at IS NULL
+               AND status = 'stopped' AND continue_state = 'pending'
+             ORDER BY workspace_id, last_activity_at, id",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The sessions of a workspace whose continue waits (`pending`). Archived sessions never
+    /// qualify.
+    pub async fn list_pending_continues(&self, workspace_id: &str) -> Result<Vec<Session>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM sessions WHERE workspace_id = ? AND archived_at IS NULL
+               AND status = 'stopped' AND continue_state = 'pending'
+             ORDER BY last_activity_at, id",
+        )
+        .bind(workspace_id)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     /// Record the end of an agent run (`agent_end`): add 1 to `activity_rev` and set
@@ -566,4 +715,17 @@ pub(super) async fn check_run_matches(
         ));
     }
     Ok(())
+}
+
+/// The time after a continue prompt in which a new stop does not start a new continue.
+pub const CONTINUE_GAP_SECS: i64 = 60;
+
+/// True when a continue prompt went out less than [`CONTINUE_GAP_SECS`] ago.
+fn continued_recently(continued_at: Option<&str>) -> bool {
+    continued_at
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .is_some_and(|t| {
+            let age = chrono::Utc::now().signed_duration_since(t.with_timezone(&chrono::Utc));
+            age < chrono::Duration::seconds(CONTINUE_GAP_SECS)
+        })
 }
