@@ -626,6 +626,78 @@ async fn live_pi_get_state() {
     sup.shutdown().await;
 }
 
+/// Live test with the real pi (WI-112). It needs `PERRY_PI_BIN`, and it needs an LLM key and a
+/// model in the pi agent directory of the environment (`PI_CODING_AGENT_DIR` or `~/.pi/agent`).
+/// pi stops while a tool call runs. A new pi resumes the session file. The test checks that the
+/// model API accepts the history that has a tool call and no tool result.
+///
+/// Run: `PERRY_PI_BIN=<path to pi> cargo test -p perry-runner --test supervisor -- --ignored live_pi_resume`
+#[tokio::test]
+#[ignore = "needs PERRY_PI_BIN and an LLM key"]
+async fn live_pi_resume_after_a_stop_in_a_tool_call() {
+    let bin = std::env::var("PERRY_PI_BIN").expect("set PERRY_PI_BIN");
+    let dir = TempDir::new().unwrap();
+    let mut config = SessionConfig {
+        cwd: dir.path().to_path_buf(),
+        session_dir: dir.path().join("sessions"),
+        ..SessionConfig::default()
+    };
+    if let Some(model) = std::env::var_os("PERRY_PI_MODEL") {
+        config.model = Some(model.to_string_lossy().into_owned());
+    }
+    let live_cfg = SupervisorConfig {
+        stop_grace: Duration::from_secs(2),
+        ..SupervisorConfig::default()
+    };
+    let first = SessionSupervisor::new(PiBackend::new(&bin), live_cfg.clone());
+    first.create_session("live", config.clone()).await.unwrap();
+    let file = first
+        .status("live")
+        .await
+        .unwrap()
+        .session_file
+        .expect("session file");
+    let mut rx = first.subscribe("live").unwrap();
+    let prompt = "Run the shell command `sleep 300` with the bash tool, and wait for it.";
+    first
+        .send("live", commands::prompt(prompt, None))
+        .await
+        .unwrap();
+    wait_for_type(&mut rx, "tool_execution_start").await;
+    // The stop in the middle of the tool call.
+    first.shutdown().await;
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("toolCall"),
+        "the file must have the tool call"
+    );
+    assert!(
+        !text.contains("\"role\":\"toolResult\""),
+        "the file must have no tool result"
+    );
+
+    // A new process resumes the file and gets the continue prompt.
+    let second = SessionSupervisor::new(PiBackend::new(&bin), live_cfg);
+    config.session_file = Some(file);
+    second.create_session("live", config).await.unwrap();
+    let mut rx = second.subscribe("live").unwrap();
+    second
+        .send(
+            "live",
+            commands::prompt(
+                "[Perry] Your last turn stopped because the workspace container restarted. \
+                 The last tool call may not have finished. Say only: continued.",
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+    let settled = wait_for_type(&mut rx, "agent_settled").await;
+    let text = settled.event.to_string();
+    assert!(!text.contains("\"stopReason\":\"error\""), "{text}");
+    second.shutdown().await;
+}
+
 #[tokio::test]
 async fn expired_dialog_does_not_accept_an_answer_and_does_not_block_idle() {
     let fx = Fixture::new();
