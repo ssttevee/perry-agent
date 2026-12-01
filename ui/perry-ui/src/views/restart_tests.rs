@@ -24,7 +24,11 @@ fn open_interrupted<'a>(
     rig: &Rig,
     cx: &'a mut TestAppContext,
     state: &str,
-) -> (gpui::Entity<crate::views::shell::PerryApp>, SessionKey, &'a mut VisualTestContext) {
+) -> (
+    gpui::Entity<crate::views::shell::PerryApp>,
+    SessionKey,
+    &'a mut VisualTestContext,
+) {
     let (app, cx) = rig.app(cx);
     cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
     wait_for(cx, "the sessions", |cx| {

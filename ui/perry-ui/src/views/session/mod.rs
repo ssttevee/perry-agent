@@ -787,7 +787,12 @@ impl SessionPane {
     /// stopped again in the first 60 seconds).
     fn render_interruption(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = theme(cx).clone();
-        let session = self.model.read(cx).snapshot.any_session(self.key).cloned()?;
+        let session = self
+            .model
+            .read(cx)
+            .snapshot
+            .any_session(self.key)
+            .cloned()?;
         let interruption = session.interruption.as_ref()?;
         if session.status != SessionStatus::Stopped {
             return None;

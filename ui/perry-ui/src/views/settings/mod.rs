@@ -1686,7 +1686,11 @@ impl SettingsPane {
     pub(crate) fn test_recreate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recreate(window, cx);
     }
-    pub(crate) fn test_toggle_auto_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn test_toggle_auto_continue(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.toggle_auto_continue(window, cx);
     }
 }
