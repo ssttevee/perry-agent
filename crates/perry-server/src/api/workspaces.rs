@@ -109,14 +109,16 @@ pub async fn update(
     };
     let mut row = st.authorize(&user, &ws_id, action).await?;
     let restoring = req.archived == Some(false);
-    if (req.name.is_some() || req.runner_image.is_some()) && row.archived_at.is_some() && !restoring
+    if (req.name.is_some() || req.runner_image.is_some() || req.auto_continue.is_some())
+        && row.archived_at.is_some()
+        && !restoring
     {
         return Err(ApiErr::conflict("the workspace is archived"));
     }
     if req.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
         return Err(ApiErr::bad_request("name must not be empty"));
     }
-    if req.name.is_some() || req.runner_image.is_some() {
+    if req.name.is_some() || req.runner_image.is_some() || req.auto_continue.is_some() {
         row = st
             .db
             .update_workspace(
@@ -124,6 +126,7 @@ pub async fn update(
                 UpdateWorkspace {
                     name: req.name,
                     runner_image: req.runner_image.map(Some),
+                    auto_continue: req.auto_continue,
                     ..Default::default()
                 },
             )

@@ -2035,3 +2035,223 @@ async fn a_browser_websocket_signs_in_with_the_bearer_subprotocol() {
     let ws = s.ws("alice").await;
     drop(ws);
 }
+
+// ---- continue after a restart (WI-112) ----
+
+/// The prompts of a session that the system user sent (the continue prompts).
+async fn continue_prompts(s: &Server, sid: &str) -> Vec<String> {
+    let (_, v) = s.get("alice", &format!("/sessions/{sid}/prompts")).await;
+    v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["display_name"] == "Perry")
+        .map(|p| p["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+async fn wait_continue_prompts(s: &Server, sid: &str, count: usize) -> Vec<String> {
+    for _ in 0..200 {
+        let found = continue_prompts(s, sid).await;
+        if found.len() >= count {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no continue prompt: {:?}", continue_prompts(s, sid).await);
+}
+
+/// Start a session that works (a long prompt) behind a forwarder.
+async fn working_session(s: &Server, prompt: &str) -> (String, String) {
+    s.host
+        .forward
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let ws = s.workspace("alice", "team").await;
+    let project = s.project("alice", &ws, "app").await;
+    let session = s
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let sid = session["id"].as_str().unwrap().to_owned();
+    let (st, _) = s
+        .post(
+            "alice",
+            &format!("/sessions/{sid}/prompt"),
+            json!({"text": prompt, "behavior": "prompt"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    (ws, sid)
+}
+
+/// Restart the runner: a new daemon with no sessions, and the old connection ends.
+async fn restart_runner(s: &Server, ws: &str) {
+    s.host.restart(ws).await;
+    s.host.forwarders.lock().unwrap().get(ws).unwrap().cut();
+}
+
+#[tokio::test]
+async fn a_restart_during_a_turn_sends_exactly_one_continue_prompt() {
+    let s = Server::new().await;
+    let (ws, sid) = working_session(&s, "long").await;
+    s.wait_status("alice", &sid, "running").await;
+    restart_runner(&s, &ws).await;
+    let sent = wait_continue_prompts(&s, &sid, 1).await;
+    assert!(
+        sent[0].starts_with(
+            "[Perry] Your last turn stopped because the workspace container restarted"
+        )
+    );
+    assert!(!sent[0].contains("got no answer"));
+    // The continue prompt runs and ends. The record of the loss is gone.
+    let v = s.wait_status("alice", &sid, "idle").await;
+    assert!(v.get("interruption").is_none(), "{v}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(continue_prompts(&s, &sid).await.len(), 1);
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_question_without_an_answer_is_in_the_continue_prompt() {
+    let s = Server::new().await;
+    let (ws, sid) = working_session(&s, "ui").await;
+    s.wait_status("alice", &sid, "waiting_ui").await;
+    restart_runner(&s, &ws).await;
+    let sent = wait_continue_prompts(&s, &sid, 1).await;
+    assert!(
+        sent[0].contains("the question got no answer"),
+        "{}",
+        sent[0]
+    );
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_setting_off_keeps_the_session_stopped_until_the_button() {
+    let s = Server::new().await;
+    let (ws, sid) = working_session(&s, "long").await;
+    let (st, v) = s
+        .patch(
+            "alice",
+            &format!("/workspaces/{ws}"),
+            json!({"auto_continue": false}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["auto_continue"], false);
+    s.wait_status("alice", &sid, "running").await;
+    restart_runner(&s, &ws).await;
+    let v = s.wait_status("alice", &sid, "stopped").await;
+    assert_eq!(v["interruption"]["continue_state"], "manual", "{v}");
+    assert_eq!(v["interruption"]["reason"], "unknown_session");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(continue_prompts(&s, &sid).await.is_empty());
+    // The button continues the turn once. A second press finds nothing to continue.
+    let (st, v) = s
+        .post("alice", &format!("/sessions/{sid}/continue"), json!({}))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(continue_prompts(&s, &sid).await.len(), 1);
+    s.wait_status("alice", &sid, "idle").await;
+    let (st, _) = s
+        .post("alice", &format!("/sessions/{sid}/continue"), json!({}))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_user_stop_cancels_a_continue_that_waits() {
+    let s = Server::new().await;
+    let (ws, sid) = working_session(&s, "long").await;
+    s.patch(
+        "alice",
+        &format!("/workspaces/{ws}"),
+        json!({"auto_continue": false}),
+    )
+    .await;
+    s.wait_status("alice", &sid, "running").await;
+    restart_runner(&s, &ws).await;
+    s.wait_status("alice", &sid, "stopped").await;
+    // The stop of the user: the abort fails (no process), but the record is gone first.
+    let _ = s
+        .post("alice", &format!("/sessions/{sid}/abort"), json!({}))
+        .await;
+    let (_, v) = s.get("alice", &format!("/sessions/{sid}")).await;
+    assert!(v.get("interruption").is_none(), "{v}");
+    let (st, _) = s
+        .post("alice", &format!("/sessions/{sid}/continue"), json!({}))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_second_loss_in_the_first_60_seconds_is_not_continued() {
+    let s = Server::new().await;
+    let (ws, sid) = working_session(&s, "long").await;
+    s.wait_status("alice", &sid, "running").await;
+    restart_runner(&s, &ws).await;
+    wait_continue_prompts(&s, &sid, 1).await;
+    s.wait_status("alice", &sid, "idle").await;
+    // A new long turn, and a new loss right after the continue.
+    let (st, _) = s
+        .post(
+            "alice",
+            &format!("/sessions/{sid}/prompt"),
+            json!({"text": "long", "behavior": "prompt"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    s.wait_status("alice", &sid, "running").await;
+    restart_runner(&s, &ws).await;
+    let v = s.wait_status("alice", &sid, "stopped").await;
+    assert_eq!(v["interruption"]["continue_state"], "manual", "{v}");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(continue_prompts(&s, &sid).await.len(), 1);
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_server_restart_after_the_loss_still_continues_the_turn() {
+    // The first server records the loss and stops before a runner is ready.
+    let first = Server::new().await;
+    let ws = first.workspace("alice", "team").await;
+    let project = first.project("alice", &ws, "app").await;
+    let a = first
+        .session("alice", &project, json!({"mode": "checkout"}))
+        .await;
+    let a = a["id"].as_str().unwrap().to_owned();
+    first.wait_status("alice", &a, "idle").await;
+    let db = first.app.state.db.clone();
+    first.app.shutdown().await;
+    first.host.halt(&ws).await;
+    db.update_session(
+        &a,
+        perry_server::db::UpdateSession {
+            status: Some(perry_server::db::SessionStatus::Running),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let row = db
+        .record_interruption(&a, "restart")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.continue_state.as_deref(), Some("pending"));
+
+    // The second server starts. Its runner is new. It continues the turn.
+    let dir = TempDir::new().unwrap();
+    let ws2 = ws.clone();
+    let second = Server::with_db(Some((db, dir)), move |host| {
+        *host.initial.lock().unwrap() = vec![ws2];
+    })
+    .await;
+    let sent = wait_continue_prompts(&second, &a, 1).await;
+    assert!(sent[0].starts_with("[Perry]"));
+    second.wait_status("alice", &a, "idle").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(continue_prompts(&second, &a).await.len(), 1);
+    second.app.shutdown().await;
+}

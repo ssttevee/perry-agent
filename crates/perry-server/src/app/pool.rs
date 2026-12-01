@@ -904,7 +904,7 @@ impl RunnerPool {
         entry.guards.clear();
         entry.client.shutdown().await;
         for row in &rows {
-            self.set_stopped_if_unchanged(row).await;
+            self.set_stopped_if_unchanged(row, "restart").await;
         }
     }
 
@@ -946,19 +946,19 @@ impl RunnerPool {
                 }
             };
             for row in rows.iter().filter(|r| is_live(r.status)) {
-                self.set_stopped(row).await;
+                self.set_stopped(row, "restart").await;
             }
         }
     }
 
     /// Like `set_stopped`, but only when the row is still as the caller read it.
     /// A request can have changed the session since then.
-    async fn set_stopped_if_unchanged(&self, seen: &db::Session) {
+    async fn set_stopped_if_unchanged(&self, seen: &db::Session, reason: &str) {
         match self.db.get_session(&seen.id).await {
             Ok(Some(now))
                 if now.status == seen.status && now.last_activity_at == seen.last_activity_at =>
             {
-                self.set_stopped(&now).await;
+                self.set_stopped(&now, reason).await;
             }
             Ok(_) => {}
             Err(err) => tracing::error!(%err, session = %seen.id, "cannot read a session"),
@@ -966,14 +966,27 @@ impl RunnerPool {
     }
 
     /// Write `stopped` to the index and tell the app, so that clients see it.
-    async fn set_stopped(&self, row: &db::Session) {
-        let update = UpdateSession {
-            status: Some(db::SessionStatus::Stopped),
-            ..Default::default()
-        };
-        if let Err(err) = self.db.update_session(&row.id, update).await {
-            tracing::error!(%err, session = %row.id, "cannot mark a session as stopped");
-            return;
+    ///
+    /// A session that worked (`running` or `waiting_ui`) lost its turn. The loss goes to the
+    /// row in the same step (`reason`, see `Db::record_interruption`). The app then continues
+    /// the turn when the setting allows it.
+    async fn set_stopped(&self, row: &db::Session, reason: &str) {
+        match self.db.record_interruption(&row.id, reason).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                let update = UpdateSession {
+                    status: Some(db::SessionStatus::Stopped),
+                    ..Default::default()
+                };
+                if let Err(err) = self.db.update_session(&row.id, update).await {
+                    tracing::error!(%err, session = %row.id, "cannot mark a session as stopped");
+                    return;
+                }
+            }
+            Err(err) => {
+                tracing::error!(%err, session = %row.id, "cannot mark a session as stopped");
+                return;
+            }
         }
         if let (Ok(ws), Ok(session)) = (
             row.workspace_id.parse::<WorkspaceId>(),
@@ -1014,7 +1027,7 @@ impl RunnerPool {
         for (workspace_id, rows) in by_workspace {
             if !running.contains(&workspace_id) {
                 for row in &rows {
-                    self.set_stopped_if_unchanged(row).await;
+                    self.set_stopped_if_unchanged(row, "restart").await;
                 }
                 continue;
             }
@@ -1026,7 +1039,7 @@ impl RunnerPool {
                 Err(err) => {
                     tracing::warn!(workspace = %workspace_id, %err, "cannot connect at start");
                     for row in &rows {
-                        self.set_stopped_if_unchanged(row).await;
+                        self.set_stopped_if_unchanged(row, "restart").await;
                     }
                     continue;
                 }
@@ -1051,7 +1064,7 @@ impl RunnerPool {
                         }
                     }
                     Err(ClientError::Remote { code, .. }) if code == "unknown_session" => {
-                        self.set_stopped_if_unchanged(row).await;
+                        self.set_stopped_if_unchanged(row, "unknown_session").await;
                     }
                     Err(err) => {
                         tracing::warn!(session = %row.id, %err, "cannot check a session at start");
@@ -1303,6 +1316,13 @@ async fn pump(
                 // The runner restarted. No pi process runs for this session.
                 tracing::warn!(workspace = %ws, session = %session_id, "runner does not know the session");
                 guards.set(session_id, false);
+                // A turn that worked is lost: write the loss and `stopped` in one step.
+                if let Err(err) = db
+                    .record_interruption(&session_id.to_string(), "unknown_session")
+                    .await
+                {
+                    tracing::error!(%err, "cannot record an interruption");
+                }
                 Some(stopped_state(ws, session_id))
             }
             ClientEvent::Error { code, message } => {

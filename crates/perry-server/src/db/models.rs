@@ -11,6 +11,9 @@ use sqlx::FromRow;
 
 use super::enums::*;
 
+/// The id of the system user. It sends the continue prompts (migration 0112).
+pub const SYSTEM_USER_ID: &str = "01900000-0000-7000-8000-000000000001";
+
 /// A user (design section 5: `users`).
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct User {

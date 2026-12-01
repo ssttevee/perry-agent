@@ -438,6 +438,18 @@ impl Db {
         .await?)
     }
 
+    /// The send of a claimed continue failed and the session is still stopped: the user must
+    /// press "Continue". Returns the row when it changed.
+    pub async fn release_continue(&self, id: &str) -> Result<Option<Session>> {
+        Ok(sqlx::query_as(
+            "UPDATE sessions SET rev = rev + 1, continue_state = 'manual'
+             WHERE id = ? AND status = 'stopped' AND continue_state = 'sent' RETURNING *",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     /// A user stopped or archived the session: there is nothing to continue. Returns the row
     /// when it changed.
     pub async fn cancel_continue(&self, id: &str) -> Result<Option<Session>> {
@@ -448,6 +460,17 @@ impl Db {
         )
         .bind(id)
         .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// The sessions of all workspaces whose continue waits.
+    pub async fn list_all_pending_continues(&self) -> Result<Vec<Session>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM sessions WHERE archived_at IS NULL
+               AND status = 'stopped' AND continue_state = 'pending'
+             ORDER BY workspace_id, last_activity_at, id",
+        )
+        .fetch_all(&self.pool)
         .await?)
     }
 

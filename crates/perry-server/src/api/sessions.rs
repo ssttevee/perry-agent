@@ -927,6 +927,131 @@ pub async fn prompt(
     Ok(Json(Empty {}))
 }
 
+/// The text of the continue prompt (design v8 section 4).
+pub(crate) fn continue_prompt(row: &db::Session) -> String {
+    let cause = match row.interrupt_reason.as_deref() {
+        Some("process_exit") => "the agent process exited (the process stopped while it worked)",
+        Some("unknown_session") => {
+            "the workspace container restarted (the runner lost the session)"
+        }
+        _ => "the workspace container restarted (the runner was down or is new)",
+    };
+    let mut text = format!("[Perry] Your last turn stopped because {cause}.");
+    if row.interrupted_waiting_ui {
+        text.push_str(" You asked the user a question, and the question got no answer.");
+    }
+    text.push_str(
+        " The last tool call may not have finished, and its result may be missing. \
+         Check the state of your work, and then continue the task.",
+    );
+    text
+}
+
+/// Continue the turn that a restart stopped. `manual` is true for the "Continue" button: it
+/// ignores the setting and the 60-second rule. The automatic call (`manual` false) needs the
+/// state `pending`.
+///
+/// The claim in the database is atomic, so two callers (the runner event, the connect event,
+/// the button) send one prompt at most. Returns `true` when this call sent the prompt.
+pub(crate) async fn continue_session(
+    st: &AppState,
+    session_id: &str,
+    manual: bool,
+) -> ApiResult<bool> {
+    // The lock of the session is the same lock that the user prompt, the stop and the
+    // archive take. So a stop or an archive that comes first wins.
+    let lock = st.parent_lock(session_id);
+    let _guard = lock.lock().await;
+    let Some(row) = st.db.claim_continue(session_id, manual).await? else {
+        return Ok(false);
+    };
+    // An archived workspace does not start a runner for a continue.
+    if st
+        .db
+        .get_workspace(&row.workspace_id)
+        .await?
+        .is_none_or(|w| w.archived_at.is_some())
+    {
+        st.db.release_continue(&row.id).await?;
+        return Ok(false);
+    }
+    let text = continue_prompt(&row);
+    let sent = send_prompt(
+        st,
+        db::SYSTEM_USER_ID,
+        &row,
+        &text,
+        p::PromptBehavior::Prompt,
+        &[],
+    )
+    .await;
+    if let Err(err) = sent {
+        tracing::warn!(session = %row.id, %err.message, "cannot send the continue prompt");
+        // The user can press "Continue".
+        if let Some(changed) = st.db.release_continue(&row.id).await? {
+            st.publish_session_updated(&changed).await;
+        }
+        return Err(err);
+    }
+    if let Some(current) = st.db.get_session(&row.id).await? {
+        st.publish_session_updated(&current).await;
+    }
+    Ok(true)
+}
+
+/// `POST /sessions/{s}/continue`: the "Continue" button. It continues the turn that a restart
+/// stopped, also when the setting is off or the 60-second rule held the automatic continue.
+/// A session with nothing to continue gets `409`.
+pub async fn continue_turn(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(sid): Path<SessionId>,
+) -> ApiResult<Json<Empty>> {
+    let (row, _) = st
+        .session_access(&user, &sid.to_string(), Action::UseSessions, true)
+        .await?;
+    if row.archived_at.is_some() {
+        return Err(ApiErr::conflict("the session is archived"));
+    }
+    if !continue_session(&st, &row.id, true).await? {
+        return Err(ApiErr::conflict("no stopped turn to continue"));
+    }
+    Ok(Json(Empty {}))
+}
+
+/// Continue all the sessions that wait for it, in all workspaces (after a server start).
+pub(crate) async fn continue_all(st: &AppState) {
+    let rows = match st.db.list_all_pending_continues().await {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::error!(%err, "cannot list the sessions to continue");
+            return;
+        }
+    };
+    let mut workspaces: Vec<String> = rows.into_iter().map(|r| r.workspace_id).collect();
+    workspaces.sort();
+    workspaces.dedup();
+    for workspace_id in workspaces {
+        continue_workspace(st, &workspace_id).await;
+    }
+}
+
+/// Continue all the sessions of a workspace that wait for it.
+pub(crate) async fn continue_workspace(st: &AppState, workspace_id: &str) {
+    let rows = match st.db.list_pending_continues(workspace_id).await {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::error!(%err, "cannot list the sessions to continue");
+            return;
+        }
+    };
+    for row in rows {
+        if let Err(err) = continue_session(st, &row.id, false).await {
+            tracing::warn!(session = %row.id, %err.message, "the automatic continue failed");
+        }
+    }
+}
+
 pub async fn abort(
     State(st): State<AppState>,
     Auth(user): Auth,
@@ -937,6 +1062,14 @@ pub async fn abort(
         .await?;
     if row.archived_at.is_some() {
         return Err(ApiErr::conflict("the session is archived"));
+    }
+    // A user who stops the session cancels a continue that waits (design v8 section 4).
+    {
+        let lock = st.parent_lock(&row.id);
+        let _guard = lock.lock().await;
+        if let Some(changed) = st.db.cancel_continue(&row.id).await? {
+            st.publish_session_updated(&changed).await;
+        }
     }
     check_rpc(
         st.runner
@@ -1191,6 +1324,8 @@ async fn archive_locked(st: &AppState, row: &db::Session) -> ApiResult<db::Sessi
     let marked_here = row.archived_at.is_none();
     if marked_here {
         st.db.archive_session(&row.id).await?;
+        // An archive cancels a continue that waits.
+        st.db.cancel_continue(&row.id).await?;
     }
     let finish = async {
         for delegate in &open_children {

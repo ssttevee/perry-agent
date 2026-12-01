@@ -2583,3 +2583,68 @@ async fn a_file_over_the_size_setting_gets_413() {
             .any(|c| matches!(c, Call::Attachment { op: perry_protocol::runner::AttachmentOp::Put { data, .. }, .. } if data.len() > 1400))
     );
 }
+
+#[tokio::test]
+async fn a_process_that_exits_while_busy_is_continued_once() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "checkout"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let state = |status, alive| RunnerEvent::SessionState {
+        workspace_id: wid(&ws),
+        session_id: sid(&s),
+        status,
+        process_alive: alive,
+        last_seq: 0,
+    };
+    h.runner.emit(state(SessionStatus::Running, true));
+    for _ in 0..50 {
+        let (_, v) = h.get(&alice, &format!("/sessions/{s}")).await;
+        if v["status"] == "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The process exits (a crash): the runner reports `error` with no process.
+    h.runner.emit(state(SessionStatus::Error, false));
+    let mut prompts = Vec::new();
+    for _ in 0..100 {
+        prompts = h
+            .runner
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::Rpc { command, .. } if command["type"] == "prompt" => {
+                    command["message"].as_str().map(str::to_owned)
+                }
+                _ => None,
+            })
+            .collect();
+        if !prompts.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(
+        prompts[0].contains("the agent process exited"),
+        "{prompts:?}"
+    );
+    // The runner started the session again (the continue is a prompt to a stopped session).
+    let starts = h
+        .runner
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, Call::StartSession { .. }))
+        .count();
+    assert_eq!(starts, 2);
+    // The record of the loss is in the prompts: the sender is the system user.
+    let (_, v) = h.get(&alice, &format!("/sessions/{s}/prompts")).await;
+    assert_eq!(v["items"][0]["display_name"], "Perry");
+}

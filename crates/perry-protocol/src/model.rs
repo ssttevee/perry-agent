@@ -139,6 +139,13 @@ pub struct Workspace {
     /// server has not checked, or it cannot tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_image_outdated: Option<bool>,
+    /// Continue the turns that a restart stopped (design v8 section 4). The default is on.
+    #[serde(default = "default_true")]
+    pub auto_continue: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,6 +250,49 @@ pub struct Session {
     /// when none. The server fills it for the views that it sends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<SessionLink>,
+    /// A restart stopped the last turn (design v8 section 4). The session is `stopped`. `None`
+    /// for all other sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interruption: Option<SessionInterruption>,
+}
+
+/// A turn that a restart stopped, and what happens to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInterruption {
+    /// When the server found the loss.
+    pub at: Timestamp,
+    /// Why the turn stopped.
+    pub reason: InterruptReason,
+    /// A question to the user had no answer.
+    #[serde(default)]
+    pub waiting_ui: bool,
+    /// What happens next.
+    pub continue_state: ContinueState,
+}
+
+/// Why a turn stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptReason {
+    /// The workspace container restarted (a new runner epoch, or the runner was down).
+    Restart,
+    /// The runner did not know the session any more.
+    UnknownSession,
+    /// The agent process exited while it worked.
+    ProcessExit,
+}
+
+/// The state of the continue of an interrupted turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContinueState {
+    /// The server will send the continue prompt when the runner is ready.
+    Pending,
+    /// The server did not continue the turn (the setting is off, or the turn stopped again in
+    /// the first 60 seconds). The user can press "Continue".
+    Manual,
+    /// The server sent the continue prompt.
+    Sent,
 }
 
 /// A link from a session to another thread of the same workspace (WI-072).

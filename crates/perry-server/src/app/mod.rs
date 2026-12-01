@@ -215,9 +215,13 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
     let (restored_tx, restored_rx) = tokio::sync::oneshot::channel::<()>();
     let restore = {
         let pool = pool.clone();
+        let state = state.clone();
         tokio::spawn(async move {
             if let Some(running) = running {
                 pool.restore(&running).await;
+                // A loss that an earlier server process recorded, or that the restore just
+                // found, waits for a continue. This starts the runner of the workspace.
+                crate::api::sessions::continue_all(&state).await;
             }
             let _ = restored_tx.send(());
         })

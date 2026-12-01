@@ -135,6 +135,9 @@ pub struct UpdateWorkspaceRequest {
     /// `true` archives the workspace. `false` restores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// Continue the turns that a restart stopped (design v8 section 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_continue: Option<bool>,
 }
 
 /// Body of `POST /workspaces/{ws}/members`.

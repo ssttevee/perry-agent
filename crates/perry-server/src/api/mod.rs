@@ -186,6 +186,7 @@ pub fn router(state: AppState) -> Router {
             post(sessions::prompt).layer(DefaultBodyLimit::max(PROMPT_BODY_LIMIT)),
         )
         .route("/sessions/{s}/abort", post(sessions::abort))
+        .route("/sessions/{s}/continue", post(sessions::continue_turn))
         .route("/sessions/{s}/model", post(sessions::set_model))
         .route("/sessions/{s}/ui-response", post(sessions::ui_response))
         .route("/sessions/{s}/files", get(files::list))

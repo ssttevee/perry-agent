@@ -71,13 +71,14 @@ fn test_workspace() -> Workspace {
         archived_at: None,
         my_role: Some(Role::Owner),
         runner_image_outdated: None,
+        auto_continue: true,
     }
 }
 
 fn test_workspace_json() -> Value {
     json!({"id": WS, "slug": "home", "name": "Home", "owner_id": USER, "runner_state": "running",
            "runner_image": null, "created_at": "2026-11-28T10:00:00Z", "archived_at": null,
-           "my_role": "owner"})
+           "my_role": "owner", "auto_continue": true})
 }
 
 fn test_worktree() -> Worktree {
@@ -121,6 +122,7 @@ fn test_session() -> Session {
         fork_entry_id: None,
         forked_from: None,
         links: vec![],
+        interruption: None,
     }
 }
 
