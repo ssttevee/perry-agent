@@ -2036,6 +2036,8 @@ dependencies = [
  "http",
  "js-sys",
  "pin-project",
+ "serde",
+ "serde_json",
  "thiserror 1.0.69",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2061,6 +2063,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b5555354113b18c547c1d3a98fbf7fb32a9ff4f6fa112ce823a21641a0ba3aa"
 dependencies = [
  "js-sys",
+ "serde",
+ "serde_json",
  "wasm-bindgen",
  "web-sys",
 ]
@@ -4214,6 +4218,7 @@ dependencies = [
 name = "perry-client-core"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "futures",
  "getrandom 0.3.4",
  "gloo-net",
@@ -4225,6 +4230,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite 0.28.0",
@@ -4327,6 +4333,7 @@ dependencies = [
  "perry-client-core",
  "perry-terminal",
  "perry-ui",
+ "serde_json",
  "tracing",
  "wasm-bindgen",
  "wasm-bindgen-futures",

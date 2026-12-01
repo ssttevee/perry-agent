@@ -111,6 +111,27 @@ impl MemoryCache {
         Self::default()
     }
 
+    /// The highest ID that this cache gave or restored.
+    pub(crate) fn last_id(&self) -> u64 {
+        self.inner.lock().unwrap().last_id
+    }
+
+    /// Raise the counter of the IDs. A new server never gets an ID at or below it.
+    pub(crate) fn raise_last_id(&self, id: u64) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.last_id = inner.last_id.max(id);
+    }
+
+    /// Put a known server back with its old ID (a persistent cache does this at start). The
+    /// next new ID is higher than all restored IDs.
+    pub(crate) fn restore_server(&self, config: ServerConfig) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.last_id = inner.last_id.max(config.id.0);
+        inner
+            .servers
+            .insert(config.id, (config, MemoryServer::default()));
+    }
+
     fn with<R>(&self, server: ServerId, f: impl FnOnce(&mut MemoryServer) -> R) -> Result<R> {
         let mut inner = self.inner.lock().unwrap();
         let (_, data) = inner

@@ -4,6 +4,10 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=0, interactive-widget=resizes-content" />
     <title>Perry</title>
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="icons/perry-192.png" />
+    <link rel="apple-touch-icon" href="icons/perry-180.png" />
+    <meta name="theme-color" content="#18181b" />
     <style>
       html, body { margin: 0; height: 100%; background: #fcfcfc; }
       /* A long press must not select the page or show the callout or the tap highlight. */
@@ -40,6 +44,13 @@
       } catch (e) {
         status.textContent = "Perry did not start. This app needs a browser with WebGPU (Chrome or Edge).\n\n" + e;
         console.error(e);
+      }
+    </script>
+    <script>
+      // The service worker makes the app installable and keeps its files for offline starts.
+      // The URL is relative, so that it works under a path prefix.
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("sw.js").catch((e) => console.warn("no service worker", e));
       }
     </script>
   </body>

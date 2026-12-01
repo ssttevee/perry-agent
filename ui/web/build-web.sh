@@ -70,4 +70,32 @@ if grep -q '__[A-Z]*__' "$dist/index.html"; then
   echo "index.html has an unreplaced placeholder" >&2
   exit 1
 fi
+
+# The PWA files (design-v7 section 8). The manifest, the icons and the worker have fixed names.
+# Every URL in them is relative, so the bundle works under a path prefix.
+cp "$web_dir/web/manifest.webmanifest" "$dist/manifest.webmanifest"
+# The icons are the shared icon set of the project (assets/icon/).
+icon_dir=$web_dir/../../assets/icon/png
+mkdir -p "$dist/icons"
+for icon in perry-180.png perry-192.png perry-512.png perry-maskable-512.png; do
+  cp "$icon_dir/$icon" "$dist/icons/$icon"
+done
+# The files that the worker keeps. "./" is the shell (index.html). The version is the hash of
+# all of them, so a new build gives a new cache and the worker drops the old one.
+precache=("./" "manifest.webmanifest" "perry_web_bg.$wasm_hash.wasm" "perry_web.$js_hash.js")
+for icon in "$dist"/icons/*.png; do precache+=("icons/$(basename "$icon")"); done
+sw_version=$(
+  {
+    shasum -a 256 "$dist/index.html"
+    for f in "${precache[@]:1}"; do shasum -a 256 "$dist/$f"; done
+  } | cut -d' ' -f1 | shasum -a 256 | cut -c1-12
+)
+precache_json=$(printf '"%s",' "${precache[@]}")
+precache_json="[${precache_json%,}]"
+sed -e "s/__SW_VERSION__/$sw_version/" -e "s|\[\"__SW_PRECACHE__\"\]|$precache_json|" \
+  "$web_dir/web/sw.js" > "$dist/sw.js"
+if grep -q '__SW_[A-Z]*__' "$dist/sw.js"; then
+  echo "sw.js has an unreplaced placeholder" >&2
+  exit 1
+fi
 ls -l "$dist"

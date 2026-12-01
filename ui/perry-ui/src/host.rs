@@ -21,10 +21,19 @@ pub trait Host: 'static {
     /// Open a URL in the browser of the user.
     fn open_url(&self, url: &str);
 
-    /// `true` when the app has exactly one server and the user cannot add or remove servers.
-    /// The web app is like this: its one server is the origin of the page.
-    fn single_server(&self) -> bool {
-        false
+    /// Can the user remove this server? The web client that a server serves keeps that server.
+    /// The default is `true`.
+    fn can_remove_server(&self, server: ServerId) -> bool {
+        let _ = server;
+        true
+    }
+
+    /// Text that explains why a connection to a new server can fail on this host. The web
+    /// client has one: a page can reach only HTTPS servers, the device must trust the CA, and
+    /// the server must trust the origin of the page. With a text, the "Add a server" dialog
+    /// checks the server before it adds it. The default is `None`.
+    fn connection_help(&self) -> Option<&'static str> {
+        None
     }
 
     /// `true` when the main pointer of the device is a finger (a phone or a tablet). The
@@ -169,6 +178,12 @@ pub fn touch_device(cx: &App) -> bool {
 pub fn now_ms(cx: &App) -> f64 {
     cx.try_global::<HostGlobal>()
         .map_or_else(system_now_ms, |h| h.0.now_ms() as f64)
+}
+
+/// The connection help of the host (see `Host::connection_help`). Without a host it is `None`.
+pub fn connection_help(cx: &App) -> Option<&'static str> {
+    cx.try_global::<HostGlobal>()
+        .and_then(|h| h.0.connection_help())
 }
 
 /// Open a link with the host. Only web and mail links open (a link in a transcript is text

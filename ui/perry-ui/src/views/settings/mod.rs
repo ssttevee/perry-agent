@@ -1382,7 +1382,6 @@ impl SettingsPane {
             // In the narrow layout the page header (48 px) is above the navigation.
             top: if narrow { 92. } else { 44. },
             left: 8.,
-            single: crate::host::host(cx).single_server(),
             server_actions: false,
             signing_in: &signing_in,
             confirm_remove: None,

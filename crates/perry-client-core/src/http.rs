@@ -76,7 +76,9 @@ impl Api {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            rb = rb.fetch_credentials_include();
+            // The cookie goes only to the own origin. A server on another origin uses a bearer token,
+            // and its CORS answer does not allow credentials.
+            rb = rb.fetch_credentials_same_origin();
         }
         rb
     }
@@ -474,6 +476,13 @@ impl Api {
         request: &perry_protocol::rest::TokenRequest,
     ) -> Result<perry_protocol::rest::TokenResponse> {
         self.post("/auth/token", request).await
+    }
+
+    /// Delete the token of this client on the server (`POST /auth/logout`).
+    pub async fn logout(&self) -> Result<()> {
+        self.send_raw(self.request(Method::POST, "/auth/logout"))
+            .await
+            .map(|_| ())
     }
 
     // ---- settings (WI-022) ----

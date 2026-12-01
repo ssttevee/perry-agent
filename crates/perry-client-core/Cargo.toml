@@ -16,7 +16,6 @@ native = [
     "dep:rusqlite",
     "dep:keyring",
     "dep:getrandom",
-    "dep:url",
 ]
 
 [dependencies]
@@ -28,7 +27,9 @@ serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 thiserror = "2.0"
 tracing = "0.1"
-url = { version = "2.5", optional = true }
+url = "2.5"
+sha2 = "0.10"
+base64 = "0.22"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
@@ -39,13 +40,12 @@ keyring = { version = "3.6", features = ["apple-native", "windows-native", "asyn
 getrandom = { version = "0.3", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-gloo-net = { version = "0.6", default-features = false, features = ["websocket"] }
+gloo-net = { version = "0.6", default-features = false, features = ["websocket", "json"] }
 gloo-timers = { version = "0.3", features = ["futures"] }
 wasm-bindgen-futures = "0.4"
 
 [dev-dependencies]
 axum = { version = "0.8", features = ["ws"] }
-url = "2.5"
 tokio = { version = "1.49", features = ["rt-multi-thread", "time", "sync", "net", "macros"] }
 
 [lints]

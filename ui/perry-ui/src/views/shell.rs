@@ -1069,7 +1069,7 @@ impl PerryApp {
 
     pub(super) fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
-        let none = self.model.read(cx).snapshot.servers.is_empty() && !host(cx).single_server();
+        let none = self.model.read(cx).snapshot.servers.is_empty();
         div()
             .flex_1()
             .h_full()
