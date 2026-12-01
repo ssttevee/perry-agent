@@ -4,7 +4,7 @@
 //! static host serves it, for example GitHub Pages). At start the client asks its own origin
 //! for `api/v1/version`.
 
-use crate::cache::Cache;
+use crate::cache::{Cache, ServerConfig};
 use crate::error::Result;
 use crate::http::Api;
 use crate::ids::ServerId;
@@ -42,21 +42,35 @@ pub async fn probe_version(base_url: &str) -> Result<VersionResponse> {
         .await
 }
 
-/// Find the mode of the client at `origin`.
-pub async fn detect_mode(origin: &str) -> ClientMode {
+/// Find the mode of the client at `origin`. `saved` is the server list of the last visit.
+///
+/// A definite answer decides: a Perry answer with `web_client`, or any other answer (a static
+/// host gives 404). When the request does not reach the origin at all (no network, a timeout),
+/// the saved list decides: if it has the origin, the client was served there before, so it is
+/// served now. The service worker starts the shell offline, and the mode must not change.
+pub async fn detect_mode(origin: &str, saved: &[ServerConfig]) -> ClientMode {
     use futures::future::{Either, select};
     let probe = std::pin::pin!(probe_version(origin));
     let timeout = std::pin::pin!(crate::rt::sleep(PROBE_TIMEOUT));
-    match select(probe, timeout).await {
-        Either::Left((Ok(version), _)) => classify(Some(&version)),
+    let unreachable = match select(probe, timeout).await {
+        Either::Left((Ok(version), _)) => return classify(Some(&version)),
+        Either::Left((Err(crate::Error::Network(e)), _)) => {
+            tracing::info!("the own origin does not answer: {e}");
+            true
+        }
         Either::Left((Err(e), _)) => {
             tracing::info!("the own origin is not a Perry server: {e}");
-            classify(None)
+            false
         }
         Either::Right(_) => {
             tracing::info!("the own origin did not answer in time");
-            classify(None)
+            true
         }
+    };
+    if unreachable && saved.iter().any(|c| same_server_url(&c.base_url, origin)) {
+        ClientMode::Served
+    } else {
+        ClientMode::Hosted
     }
 }
 
@@ -186,22 +200,41 @@ mod tests {
             200,
         )
         .await;
-        assert_eq!(detect_mode(&served).await, ClientMode::Served);
+        assert_eq!(detect_mode(&served, &[]).await, ClientMode::Served);
         let headless = serve(
             r#"{"service":"perry","version":"0.0.1","protocol":1,"web_client":false}"#,
             200,
         )
         .await;
-        assert_eq!(detect_mode(&headless).await, ClientMode::Hosted);
+        assert_eq!(detect_mode(&headless, &[]).await, ClientMode::Hosted);
         // A static host answers 404, or an HTML page. Nothing listens at the last address.
         assert_eq!(
-            detect_mode(&serve("nope", 404).await).await,
+            detect_mode(&serve("nope", 404).await, &[]).await,
             ClientMode::Hosted
         );
         assert_eq!(
-            detect_mode(&serve("<html>", 200).await).await,
+            detect_mode(&serve("<html>", 200).await, &[]).await,
             ClientMode::Hosted
         );
-        assert_eq!(detect_mode("http://127.0.0.1:1").await, ClientMode::Hosted);
+        assert_eq!(
+            detect_mode("http://127.0.0.1:1", &[]).await,
+            ClientMode::Hosted
+        );
+        // Offline: the saved list decides. A definite answer (404) beats the saved list.
+        let saved = [ServerConfig {
+            id: ServerId(1),
+            name: "Perry".to_owned(),
+            base_url: "http://127.0.0.1:1".to_owned(),
+        }];
+        assert_eq!(
+            detect_mode("http://127.0.0.1:1", &saved).await,
+            ClientMode::Served
+        );
+        let dead = serve("nope", 404).await;
+        let saved = [ServerConfig {
+            base_url: dead.clone(),
+            ..saved[0].clone()
+        }];
+        assert_eq!(detect_mode(&dead, &saved).await, ClientMode::Hosted);
     }
 }

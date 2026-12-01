@@ -23,7 +23,7 @@ mod storage;
 mod terminal_demo;
 
 use perry_client_core::{
-    ClientMode, ClientStore, ConnectionStatus, CredentialStore, KeyValue, KeyValueCredentials,
+    Cache as _, ClientMode, ClientStore, ConnectionStatus, CredentialStore, KeyValue, KeyValueCredentials,
     Options, PersistentCache, ServerId,
 };
 use std::rc::Rc;
@@ -36,11 +36,11 @@ pub(crate) const LOGIN_PATH: &str = "/api/v1/auth/login?client=web&redirect=%2F"
 
 /// Make the client store. In served mode the own server is in the list and uses the cookie.
 fn make_store(
+    kv: Arc<dyn KeyValue>,
+    cache: Arc<PersistentCache>,
     origin: &str,
     mode: ClientMode,
 ) -> Result<(ClientStore, Option<ServerId>), perry_client_core::Error> {
-    let kv: Arc<dyn KeyValue> = Arc::new(storage::LocalStorage);
-    let cache = Arc::new(PersistentCache::open(kv.clone()));
     let own = perry_client_core::reconcile_own_server(cache.as_ref(), origin, mode)?;
     let credentials: Arc<dyn CredentialStore> = Arc::new(KeyValueCredentials::new(kv));
     let options = Options {
@@ -101,9 +101,12 @@ pub fn start() {
     };
     // The mode check is a request, so the rest of the start waits for it.
     wasm_bindgen_futures::spawn_local(async move {
-        let mode = perry_client_core::detect_mode(&origin).await;
+        let kv: Arc<dyn KeyValue> = Arc::new(storage::LocalStorage);
+        let cache = Arc::new(PersistentCache::open(kv.clone()));
+        let saved = cache.list_servers().unwrap_or_default();
+        let mode = perry_client_core::detect_mode(&origin, &saved).await;
         tracing::info!("web client mode: {mode:?}");
-        let (store, own) = match make_store(&origin, mode) {
+        let (store, own) = match make_store(kv, cache, &origin, mode) {
             Ok(pair) => pair,
             Err(e) => {
                 tracing::error!("cannot start the client store: {e}");

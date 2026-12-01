@@ -28,10 +28,14 @@ impl KeyValue for LocalStorage {
     }
 
     fn remove(&self, key: &str) -> Result<()> {
-        if let Some(storage) = storage() {
-            let _ = storage.remove_item(key);
+        // Without storage nothing is kept, so there is nothing to remove. A refused removal
+        // is an error: a token that stays would sign the user in again after a reload.
+        match storage() {
+            Some(storage) => storage
+                .remove_item(key)
+                .map_err(|e| Error::Cache(format!("Cannot delete from local storage: {e:?}"))),
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 

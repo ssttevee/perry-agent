@@ -55,6 +55,10 @@ impl KeyValue for MemoryKeyValue {
 
 /// The key of the server list.
 pub const SERVERS_KEY: &str = "perry.servers";
+/// The key of the highest server ID that was ever used. It is a separate key, so a damaged
+/// server list does not make the IDs start again: a token of an old server must never belong
+/// to a new server.
+pub const LAST_ID_KEY: &str = "perry.last-id";
 /// The prefix of the token keys. The key of a token is this prefix and the server ID.
 pub const TOKEN_KEY_PREFIX: &str = "perry.token.";
 
@@ -77,6 +81,9 @@ impl PersistentCache {
     /// again).
     pub fn open(kv: Arc<dyn KeyValue>) -> Self {
         let inner = MemoryCache::new();
+        if let Some(last) = kv.get(LAST_ID_KEY).and_then(|t| t.parse::<u64>().ok()) {
+            inner.raise_last_id(last);
+        }
         if let Some(text) = kv.get(SERVERS_KEY) {
             match serde_json::from_str::<StoredServers>(&text) {
                 Ok(stored) if stored.version == 1 => {
@@ -96,6 +103,9 @@ impl PersistentCache {
             servers: self.inner.list_servers()?,
         };
         let text = serde_json::to_string(&stored).map_err(|e| Error::Cache(e.to_string()))?;
+        // The counter first: a list that is saved always has a counter that covers it.
+        self.kv
+            .set(LAST_ID_KEY, &self.inner.last_id().to_string())?;
         self.kv.set(SERVERS_KEY, &text)
     }
 }
@@ -239,6 +249,19 @@ mod tests {
         // A new server does not reuse an old ID.
         let c = second.add_server("C", "https://c.test").unwrap();
         assert!(c.id > b.id);
+    }
+
+    #[test]
+    fn a_broken_list_does_not_bring_old_ids_back() {
+        let kv = Arc::new(MemoryKeyValue::new());
+        let first = PersistentCache::open(kv.clone());
+        let old = first.add_server("A", "https://a.test").unwrap();
+        kv.set(SERVERS_KEY, "damaged").unwrap();
+        let second = PersistentCache::open(kv);
+        assert!(second.list_servers().unwrap().is_empty());
+        let new = second.add_server("B", "https://b.test").unwrap();
+        // The old token key belongs to the old ID. The new server must not share it.
+        assert!(new.id > old.id);
     }
 
     #[test]

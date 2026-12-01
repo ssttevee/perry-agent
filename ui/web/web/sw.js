@@ -11,9 +11,12 @@
 "use strict";
 
 const VERSION = "__SW_VERSION__";
-const CACHE = "perry-app-" + VERSION;
 const PRECACHE = ["__SW_PRECACHE__"];
 const SCOPE = self.registration.scope;
+// Cache Storage belongs to the origin, so the name has the scope: two Perry clients under
+// different path prefixes of one host (GitHub Pages) keep their own caches.
+const CACHE_PREFIX = "perry-app:" + SCOPE + ":";
+const CACHE = CACHE_PREFIX + VERSION;
 const SHELL = new URL("./", SCOPE).href;
 const ASSETS = new Set(PRECACHE.map((path) => new URL(path, SCOPE).href));
 
@@ -42,7 +45,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       for (const name of await caches.keys()) {
-        if (name.startsWith("perry-app-") && name !== CACHE) {
+        if (name.startsWith(CACHE_PREFIX) && name !== CACHE) {
           await caches.delete(name);
         }
       }
