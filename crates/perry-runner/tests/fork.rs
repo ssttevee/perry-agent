@@ -14,8 +14,14 @@ const TOKEN: &str = "test-token-123";
 
 fn fake_pi() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    let dir = exe.parent().unwrap().parent().unwrap().join("examples");
-    let path = dir.join(format!("fake_pi{}", std::env::consts::EXE_SUFFIX));
+    // The example is in target/debug/examples. The test program is in target/debug/deps, or
+    // deeper in target/debug/build with the build layout of newer cargo versions.
+    let name = format!("fake_pi{}", std::env::consts::EXE_SUFFIX);
+    let path = exe
+        .ancestors()
+        .map(|dir| dir.join("examples").join(&name))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| exe.with_file_name("examples").join(&name));
     assert!(path.exists(), "build the fake pi first: {}", path.display());
     path
 }

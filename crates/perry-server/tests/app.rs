@@ -33,19 +33,25 @@ const TOKEN: &str = "app-test-token";
 /// The path of the fake pi example. It is built with `cargo test --workspace`. For a single
 /// package run, the function builds it.
 fn fake_pi() -> PathBuf {
+    // The example is in target/debug/examples. The test program is in target/debug/deps, or
+    // deeper in target/debug/build with the build layout of newer cargo versions.
     let exe = std::env::current_exe().unwrap();
-    let dir = exe.parent().unwrap().parent().unwrap().join("examples");
-    let path = dir.join(format!("fake_pi{}", std::env::consts::EXE_SUFFIX));
-    if !path.exists() {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-        let status = std::process::Command::new(cargo)
-            .args(["build", "-p", "perry-runner", "--example", "fake_pi"])
-            .status()
-            .expect("cannot run cargo");
-        assert!(status.success(), "cannot build the fake pi");
+    let name = format!("fake_pi{}", std::env::consts::EXE_SUFFIX);
+    let find = || {
+        exe.ancestors()
+            .map(|dir| dir.join("examples").join(&name))
+            .find(|path| path.exists())
+    };
+    if let Some(path) = find() {
+        return path;
     }
-    assert!(path.exists(), "fake pi not found at {}", path.display());
-    path
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let status = std::process::Command::new(cargo)
+        .args(["build", "-p", "perry-runner", "--example", "fake_pi"])
+        .status()
+        .expect("cannot run cargo");
+    assert!(status.success(), "cannot build the fake pi");
+    find().unwrap_or_else(|| panic!("fake pi not found near {}", exe.display()))
 }
 
 struct Running {
