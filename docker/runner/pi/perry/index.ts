@@ -6,6 +6,7 @@
 // - `links.ts`: the delivery of the links of a prompt, for all sessions (design-v5 section 7.1).
 // - `threads.ts`: the `read_thread` tool, for all sessions (design-v5 section 7.2).
 // - `runners.ts`: the `list_runners` and `run_on` tools, for all sessions (design-v6 section 5).
+// - `update.ts`: the `perry_update` tool, for the sessions of an instance admin (design-v8 section 7).
 //
 // The code uses only syntax that Node can run without a build step, so the tests can load it
 // without pi.
@@ -15,6 +16,7 @@ import { registerLinks } from "./links.ts";
 import { registerRunners } from "./runners.ts";
 import { registerSideChat } from "./side-chat.ts";
 import { registerThreads } from "./threads.ts";
+import { registerUpdate } from "./update.ts";
 
 export * from "./delegate.ts";
 
@@ -24,4 +26,5 @@ export default function (pi: any) {
   registerLinks(pi);
   registerThreads(pi);
   registerRunners(pi);
+  registerUpdate(pi);
 }
