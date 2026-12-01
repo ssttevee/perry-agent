@@ -301,6 +301,19 @@ async fn an_instance_admin_who_is_not_a_member_has_all_rights_and_the_global_lay
 }
 
 #[gpui::test]
+async fn the_pane_reads_the_build_id_of_the_server(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_admin(true));
+    let pane = open(&env, SettingsTarget::Global(env.server), cx);
+    wait_for(cx, "the build id", |cx| {
+        pane.read_with(cx, |p, _| {
+            p.test_server_build().as_deref() == Some("0.1.0+fixture")
+        })
+    });
+    env.store.shutdown();
+}
+
+#[gpui::test]
 async fn a_user_who_is_not_an_admin_does_not_load_the_global_layer(cx: &mut TestAppContext) {
     let rt = runtime();
     let (env, cx) = start(rt, cx, |_| {});

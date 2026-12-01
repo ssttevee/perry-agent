@@ -1907,6 +1907,13 @@ async fn the_version_says_if_the_server_serves_a_web_client() {
         let v = res.json::<Value>().await.unwrap();
         assert_eq!(v["web_client"], served, "{extra}");
         assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        // The build id starts with the version and has a `+`.
+        let build = v["build"].as_str().expect("the version has a build id");
+        assert!(
+            build.starts_with(&format!("{}+", env!("CARGO_PKG_VERSION"))),
+            "{build}"
+        );
+        assert_eq!(build, perry_server::BUILD_ID);
         if !served {
             // No web client: the root is the "not installed" page, not the app.
             let res = s

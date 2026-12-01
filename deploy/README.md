@@ -140,7 +140,7 @@ Containers on the stack network cannot use the loopback rule. Caddy has the netw
 
 `setup.sh` makes the names for the local domain only. Use `lan.sh` (section 2) to add a LAN name later.
 
-Settings for `setup.sh` (environment variables): `PERRY_VERSION`, `PERRY_DOMAIN`, `PERRY_HTTPS_PORT`, `PERRY_EXECUTOR_PORT`, `PERRY_NETWORK`, `PERRY_PROJECT`, `PERRY_WORKSPACE_IMAGE`, `PERRY_SERVER_IMAGE`, `PERRY_EXECUTOR_IMAGE`, `AUTHELIA_IMAGE`, `CADDY_IMAGE`. Read the header of the script.
+Settings for `setup.sh` (environment variables): `PERRY_VERSION`, `PERRY_DOMAIN`, `PERRY_HTTPS_PORT`, `PERRY_EXECUTOR_PORT`, `PERRY_REGISTRY_PORT`, `PERRY_NETWORK`, `PERRY_PROJECT`, `PERRY_WORKSPACE_IMAGE`, `PERRY_SERVER_IMAGE`, `PERRY_EXECUTOR_IMAGE`, `AUTHELIA_IMAGE`, `CADDY_IMAGE`. Read the header of the script.
 
 ### Stop and remove
 
@@ -157,6 +157,46 @@ docker volume ls --filter label=perry.workspace
 ```
 
 Remove the workspace containers before you remove the network (`docker rm -f -v <name>`).
+
+## 1b. Dev registry (the dev profile)
+
+The dev profile adds a local image registry to the stack. Use it in the dev workspace (design-v8, section 5): an agent builds all Perry images in a workspace container and pushes them to the registry. The host Docker pulls them from there. A dev build is not a release (see `docs/release.md`).
+
+Turn it on:
+
+```sh
+deploy/setup.sh --dev           # a new stack: also writes COMPOSE_PROFILES=dev
+```
+
+For a stack that exists, add these lines to `deploy/.generated/compose.env` by hand. `setup.sh` does not change an existing directory.
+
+```sh
+COMPOSE_PROFILES=dev
+PERRY_DEV_REGISTRY=perry-registry:5000
+PERRY_DEPLOY_DIR=<the absolute path of the deploy directory>
+```
+
+Then run `docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env up -d`. A command with `--profile` (for example `deploy/executor.sh`) ignores `COMPOSE_PROFILES`. Add `--profile dev` to such a command if it must also manage the registry.
+
+How it works:
+
+- The service `registry` (`registry:3.0.0`) stores the images in the volume `perry-registry`. Tag deletion is on.
+- The host port is `127.0.0.1:5050` (`PERRY_REGISTRY_PORT` changes it). Docker trusts `localhost` registries over HTTP. There is no authentication, so keep the port on the loopback.
+- On the stack network, the registry has the name `perry-registry:5000`. The workspace containers join that network, so they reach it by name.
+- The server gives `PERRY_DEV_REGISTRY` to each new workspace container. `entrypoint.sh` then starts `dockerd` with `--insecure-registry perry-registry:5000`. A workspace container that exists before the change does not get the variable. Use "Recreate" in Settings > Workspace > General.
+
+Use it:
+
+```sh
+# In the workspace container (the repository is /ws/...):
+scripts/dev/images.sh --push                 # tag dev-<sha>[-dirty]
+# On the host:
+docker pull localhost:5050/perry-server:dev-<sha>
+# Remove old tags (keeps the 5 newest of each image). Run it on the host:
+scripts/dev/registry-gc.sh --registry localhost:5050
+```
+
+Do not push while `registry-gc.sh` runs. In a workspace container, the script deletes the tags only and prints the command for the garbage collection, because that container has its own Docker.
 
 ## 2. Test on a phone (LAN mode)
 

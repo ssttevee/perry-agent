@@ -98,6 +98,10 @@ pub struct VersionResponse {
     /// True when this server serves a web client at its own origin.
     #[serde(default)]
     pub web_client: bool,
+    /// The build id: `<version>+<git sha>`, with `.dirty` for a checkout with changes. An old
+    /// server does not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
 }
 
 impl VersionResponse {
@@ -107,6 +111,7 @@ impl VersionResponse {
             version: version.into(),
             protocol: PROTOCOL_VERSION,
             web_client: false,
+            build: None,
         }
     }
 }

@@ -41,3 +41,18 @@ pub use supervisor::{
     Observer, ResponseFuture, SESSION_RELOADED_EVENT, SESSION_STOPPED_EVENT, SessionStatus,
     SessionSupervisor, StopReason, SupervisorConfig, queue_file_path,
 };
+
+/// The build id of this runner: `<version>+<git sha>[.dirty]`. See `build/build_id.rs`.
+pub const BUILD_ID: &str = env!("PERRY_BUILD_ID");
+
+#[cfg(test)]
+mod build_id_tests {
+    #[test]
+    fn the_build_id_starts_with_the_version() {
+        assert!(
+            super::BUILD_ID.starts_with(&format!("{}+", env!("CARGO_PKG_VERSION"))),
+            "{}",
+            super::BUILD_ID
+        );
+    }
+}

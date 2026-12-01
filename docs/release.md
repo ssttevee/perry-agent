@@ -62,6 +62,10 @@ Do these steps once, before the first release.
 
 `SHA256SUMS` has one line for each file, with the format `<sha256>  <file name>`. The install scripts (`install-executor.sh` and `install-executor.ps1`) read it. Each script has the version of the release written into it by `scripts/release/executor.sh --installers`.
 
+## Dev builds are not releases
+
+`scripts/dev/images.sh` builds the images for the dev workspace. Its tags are `dev-<sha>` and `dev-<sha>-dirty`. It pushes them to the local dev registry only (`PERRY_DEV_REGISTRY`, see `deploy/README.md`, section 1b). It never pushes to `ghcr.io`, and it makes no `latest` tag and no version tag. The build id of such a binary is `<version>+<git sha>` or `<version>+<git sha>.dirty`. A release has a version and a tag, and only `scripts/release/images.sh` and the workflows make it.
+
 ## Rules
 
 - No workflow signs a file. See the README for how a user opens an unsigned app.

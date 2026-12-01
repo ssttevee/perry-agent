@@ -23,3 +23,6 @@ pub mod layers;
 pub mod proxy;
 pub mod scheduler;
 pub mod web;
+
+/// The build id of this server: `<version>+<git sha>[.dirty]`. See `build/build_id.rs`.
+pub const BUILD_ID: &str = env!("PERRY_BUILD_ID");
