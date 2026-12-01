@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Helper for executors ("Runners" in the UI) of the Perry stack.
+# Helper for executors ("Executors" in the UI) of the Perry stack.
 #
 #   deploy/executor.sh token [name]   make an enrollment token through the API
 #   deploy/executor.sh linux [name]   start the Linux executor container (profile `executors`)
@@ -9,7 +9,7 @@
 # The `token` and `linux` commands need a token. Give one in PERRY_EXECUTOR_TOKEN. Or give
 # the value of the session cookie of an instance admin in PERRY_SESSION, and the script
 # makes a token for you. Without both, the script tells you to use Settings > Instance >
-# Runners > Add runner.
+# Executors > Add executor.
 #
 # Settings (environment variables):
 #   PERRY_GEN_DIR           directory that setup.sh made. Default: deploy/.generated
@@ -42,13 +42,13 @@ compose_up() {
 }
 
 make_token() {
-    local name="${1:-runner}"
+    local name="${1:-executor}"
     if [ -n "${PERRY_EXECUTOR_TOKEN:-}" ]; then
         printf '%s\n' "$PERRY_EXECUTOR_TOKEN"
         return
     fi
     if [ -z "${PERRY_SESSION:-}" ]; then
-        echo "executor.sh: no token. Open Settings > Instance > Runners > Add runner, or set" >&2
+        echo "executor.sh: no token. Open Settings > Instance > Executors > Add executor, or set" >&2
         echo "PERRY_EXECUTOR_TOKEN (a token) or PERRY_SESSION (the perry_session cookie of an admin)." >&2
         exit 1
     fi
@@ -71,7 +71,7 @@ cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
 token)
-    make_token "${1:-runner}"
+    make_token "${1:-executor}"
     ;;
 linux)
     name="${1:-linux}"
@@ -90,7 +90,7 @@ linux)
         PERRY_EXECUTOR_TOKEN="$(make_token "$name")" PERRY_EXECUTOR_NAME="$name" \
             PERRY_EXECUTOR_IMAGE="$image" compose_up
     fi
-    echo "Started. Check: curl or Settings > Instance > Runners. Logs:"
+    echo "Started. Check: curl or Settings > Instance > Executors. Logs:"
     echo "  docker compose -f deploy/compose.yaml --env-file $ENVF --profile executors logs -f executor-linux"
     ;;
 macos)
@@ -98,7 +98,7 @@ macos)
     echo "Run these commands on the Mac, from the repository root."
     echo "1. Build:"
     echo "     cargo build -p perry-executor --release"
-    echo "2. Make a token (Settings > Instance > Runners > Add runner, or: deploy/executor.sh token $name)."
+    echo "2. Make a token (Settings > Instance > Executors > Add executor, or: deploy/executor.sh token $name)."
     echo "3. Enroll. The CA file is only for the local CA of this stack:"
     echo "     target/release/perry-executor enroll $URL --token <token> --name $name --ca-cert $CA"
     echo "4. Run:"

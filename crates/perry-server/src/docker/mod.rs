@@ -1,7 +1,7 @@
 //! Workspace container lifecycle (WI-013, design section 8.1).
 //!
 //! [`WorkspaceRuntime`] is the service for the rest of the server. It creates, starts,
-//! stops and removes the runner container of a workspace, and it keeps
+//! stops and removes the workspace container of a workspace, and it keeps
 //! `workspaces.runner_state` in step with Docker.
 //!
 //! - [`DockerApi`] is the Docker boundary. [`BollardDocker`] is the real one.
@@ -44,11 +44,13 @@ pub const DEFAULT_SESSION_GUARD_MAX_QUIET_SECS: u64 = 6 * 3600;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct DockerConfig {
-    /// The runner image.
-    pub runner_image: String,
+    /// The workspace container image. The old key `runner_image` is an alias; the server
+    /// logs a warning when it reads that key. Both keys in one file is an error.
+    #[serde(alias = "runner_image")]
+    pub workspace_image: String,
     /// The Docker network for the server and the runners.
     pub network: String,
-    /// The stop timeout for runner containers, in seconds. At least 45.
+    /// The stop timeout for workspace containers, in seconds. At least 45.
     pub stop_timeout_secs: u64,
     /// The port of the runner WebSocket inside the container.
     pub runner_port: u16,
@@ -66,26 +68,38 @@ pub struct DockerConfig {
     pub image_check_interval_secs: u64,
 }
 
-/// The local runner image of a development build.
-pub const DEV_RUNNER_IMAGE: &str = "perry-runner:dev";
+/// The local workspace image of a development build.
+pub const DEV_WORKSPACE_IMAGE: &str = "perry-workspace:dev";
 
-/// The default runner image for a build.
+/// The default workspace image for a build.
 ///
 /// A release build (no debug assertions, and a version without a `-` suffix) uses the
 /// published image of its own version. A debug build, or a version such as `0.1.0-dev`, uses
-/// the local image `perry-runner:dev`.
-pub fn default_runner_image(version: &str, debug_build: bool) -> String {
+/// the local image `perry-workspace:dev`.
+pub fn default_workspace_image(version: &str, debug_build: bool) -> String {
     if debug_build || version.contains('-') {
-        DEV_RUNNER_IMAGE.to_owned()
+        DEV_WORKSPACE_IMAGE.to_owned()
     } else {
-        format!("ghcr.io/ssttevee/perry-runner:{version}")
+        format!("ghcr.io/ssttevee/perry-workspace:{version}")
     }
+}
+
+/// True if the config text sets the old key `[docker] runner_image`. The server logs a
+/// warning for it.
+pub fn uses_legacy_image_key(text: &str) -> bool {
+    text.parse::<toml::Table>()
+        .ok()
+        .and_then(|t| t.get("docker").and_then(|d| d.as_table().cloned()))
+        .is_some_and(|d| d.contains_key("runner_image"))
 }
 
 impl Default for DockerConfig {
     fn default() -> Self {
         Self {
-            runner_image: default_runner_image(env!("CARGO_PKG_VERSION"), cfg!(debug_assertions)),
+            workspace_image: default_workspace_image(
+                env!("CARGO_PKG_VERSION"),
+                cfg!(debug_assertions),
+            ),
             network: "perry-net".to_owned(),
             stop_timeout_secs: MIN_STOP_TIMEOUT_SECS,
             runner_port: 7070,

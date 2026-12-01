@@ -53,7 +53,7 @@ fn require_admin(user: &AuthenticatedUser) -> ApiResult<()> {
         Ok(())
     } else {
         Err(ApiErr::forbidden(
-            "only an instance admin can manage runners",
+            "only an instance admin can manage executors",
         ))
     }
 }
@@ -261,7 +261,7 @@ impl AppState {
                 .await
                 .map_err(internal)?
                 .filter(|r| r.revoked_at.is_none())
-                .ok_or_else(|| TargetError::new("no_match", "no runner has this id"))?;
+                .ok_or_else(|| TargetError::new("no_match", "no executor has this id"))?;
             return self.check_usable(&row, &ws);
         }
         let rows: Vec<db::Executor> = self
@@ -287,7 +287,7 @@ impl AppState {
             if matches.is_empty() {
                 return Err(TargetError::new(
                     "no_match",
-                    "no runner that this workspace can use matches the selector",
+                    "no executor that this workspace can use matches the selector",
                 ));
             }
             return matches
@@ -295,13 +295,16 @@ impl AppState {
                 .find(|r| self.is_online_row(r))
                 .map(|r| (*r).clone())
                 .ok_or_else(|| {
-                    TargetError::new("offline", "all runners that match the selector are offline")
+                    TargetError::new(
+                        "offline",
+                        "all executors that match the selector are offline",
+                    )
                 });
         }
         let row = rows
             .into_iter()
             .find(|r| r.name == target)
-            .ok_or_else(|| TargetError::new("no_match", "no runner has this name"))?;
+            .ok_or_else(|| TargetError::new("no_match", "no executor has this name"))?;
         self.check_usable(&row, &ws)
     }
 
@@ -317,11 +320,11 @@ impl AppState {
         if !allows(row, workspace) {
             return Err(TargetError::new(
                 "forbidden",
-                "this workspace cannot use this runner",
+                "this workspace cannot use this executor",
             ));
         }
         if !self.is_online_row(row) {
-            return Err(TargetError::new("offline", "the runner is offline"));
+            return Err(TargetError::new("offline", "the executor is offline"));
         }
         Ok(row.clone())
     }
@@ -600,13 +603,13 @@ pub async fn update(
     if let Some(labels) = req.labels {
         if labels.len() > MAX_USER_LABELS {
             return Err(ApiErr::bad_request(format!(
-                "a runner has at most {MAX_USER_LABELS} labels"
+                "an executor has at most {MAX_USER_LABELS} labels"
             )));
         }
         for (key, value) in &labels {
             if REPORTED_LABEL_KEYS.contains(&key.as_str()) {
                 return Err(ApiErr::bad_request(format!(
-                    "the label `{key}` is reported by the runner and cannot be set"
+                    "the label `{key}` is reported by the executor and cannot be set"
                 )));
             }
             validate_label(key, value)?;
@@ -636,8 +639,8 @@ pub async fn update(
         .update_executor(&id.to_string(), update)
         .await
         .map_err(|e| match e {
-            DbError::NotFound => ApiErr::not_found("runner"),
-            DbError::Conflict(_) => ApiErr::conflict("another runner has this name"),
+            DbError::NotFound => ApiErr::not_found("executor"),
+            DbError::Conflict(_) => ApiErr::conflict("another executor has this name"),
             other => other.into(),
         })?;
     Ok(Json(st.executor_info(&row, View::Admin)?))
@@ -655,7 +658,7 @@ pub async fn revoke(
         .revoke_executor(&id.to_string())
         .await
         .map_err(|e| match e {
-            DbError::NotFound => ApiErr::not_found("runner"),
+            DbError::NotFound => ApiErr::not_found("executor"),
             other => other.into(),
         })?;
     // The connection task ends the terminals and the execs and sends the status event.
@@ -675,8 +678,8 @@ pub async fn purge(
         .delete_revoked_executor(&id.to_string())
         .await
         .map_err(|e| match e {
-            DbError::NotFound => ApiErr::not_found("runner"),
-            DbError::Conflict(_) => ApiErr::conflict("revoke the runner before you delete it"),
+            DbError::NotFound => ApiErr::not_found("executor"),
+            DbError::Conflict(_) => ApiErr::conflict("revoke the executor before you delete it"),
             other => other.into(),
         })?;
     Ok(StatusCode::NO_CONTENT)
@@ -858,7 +861,7 @@ impl AppState {
         };
         match self.executors.accept(executor_id, params) {
             Ok(()) => Ok(info),
-            Err(AcceptError::Offline) => Err(error("offline", "the runner went offline")),
+            Err(AcceptError::Offline) => Err(error("offline", "the executor went offline")),
             Err(AcceptError::Invalid(why)) => Err(error("invalid_input", why)),
         }
     }
@@ -876,7 +879,7 @@ fn executor_offline() -> ApiErr {
     ApiErr::new(
         StatusCode::CONFLICT,
         "executor_offline",
-        "the runner is offline",
+        "the executor is offline",
     )
 }
 
@@ -901,9 +904,9 @@ impl AppState {
             }
             Ok(answer) => Ok(answer),
             Err(RequestError::Timeout) => Err(RunnerError::Timeout),
-            Err(RequestError::Offline | RequestError::Lost) => {
-                Err(RunnerError::Unavailable("the runner is offline".to_owned()))
-            }
+            Err(RequestError::Offline | RequestError::Lost) => Err(RunnerError::Unavailable(
+                "the executor is offline".to_owned(),
+            )),
         }
     }
 
@@ -971,7 +974,7 @@ impl AppState {
             }
             _ => Err(RunnerError::Rejected {
                 code: "unexpected_answer".to_owned(),
-                message: "the runner answered terminal_subscribe with another message".to_owned(),
+                message: "the executor answered terminal_subscribe with another message".to_owned(),
             }),
         }
     }
@@ -991,7 +994,7 @@ impl AppState {
             Ok(())
         } else {
             Err(super::runner::RunnerError::Unavailable(
-                "the runner is offline".to_owned(),
+                "the executor is offline".to_owned(),
             ))
         }
     }
@@ -1015,7 +1018,7 @@ impl AppState {
             Ok(())
         } else {
             Err(super::runner::RunnerError::Unavailable(
-                "the runner is offline".to_owned(),
+                "the executor is offline".to_owned(),
             ))
         }
     }
@@ -1032,9 +1035,9 @@ impl AppState {
             .get_executor(&executor.to_string())
             .await?
             .filter(|r| r.revoked_at.is_none())
-            .ok_or_else(|| ApiErr::not_found("runner"))?;
+            .ok_or_else(|| ApiErr::not_found("executor"))?;
         if !allows(&row, &workspace.to_string()) {
-            return Err(ApiErr::forbidden("this workspace cannot use this runner"));
+            return Err(ApiErr::forbidden("this workspace cannot use this executor"));
         }
         if !self.executors.is_online(executor) {
             return Err(executor_offline());
@@ -1068,7 +1071,7 @@ impl AppState {
                 RunnerError::Timeout => ApiErr::new(
                     StatusCode::GATEWAY_TIMEOUT,
                     "executor_sync_timeout",
-                    "the code of the session was not synced to the runner in time",
+                    "the code of the session was not synced to the executor in time",
                 ),
                 RunnerError::Rejected { code, .. }
                     if code == "offline" || code == "executor_lost" =>
@@ -1080,7 +1083,7 @@ impl AppState {
                 }
                 RunnerError::Rejected { code, .. } if code == "unsupported" => {
                     ApiErr::not_implemented(
-                        "the workspace runner is too old to sync code to a runner; recreate the workspace runner",
+                        "the workspace container is too old to sync code to an executor; recreate the workspace container",
                     )
                 }
                 other => other.into(),

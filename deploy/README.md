@@ -2,11 +2,11 @@
 
 This directory holds a `docker compose` stack for a home lab. It has three services:
 
-- `perry-server`: the Perry server. It manages the runner containers through the Docker socket of the host.
+- `perry-server`: the Perry server. It manages the workspace containers through the Docker socket of the host.
 - `authelia`: the OIDC provider. Users are in a file.
 - `caddy`: the reverse proxy. It ends TLS for the main host, the Authelia host and the wildcard proxy hosts.
 
-Perry creates the runner containers itself. They are not in the compose file. They join the Docker network of the stack. The server reaches them as `perry-ws-<id>:7070`.
+Perry creates the workspace containers itself. They are not in the compose file. They join the Docker network of the stack. The server reaches them as `perry-ws-<id>:7070`.
 
 | File | Use |
 |---|---|
@@ -19,17 +19,17 @@ Perry creates the runner containers itself. They are not in the compose file. Th
 | `lan.sh` | Turns LAN mode on and off, so that a phone can open the stack (section 2). |
 | `authelia/*.tmpl` | Templates for the Authelia config and the sample users. |
 | `e2e.sh` | The end-to-end test. It starts its own copy of the stack, and removes it. Only in a checkout. |
-| `e2e/` | Test-only files: the runner image with the fake pi, and the WebSocket probe. Only in a checkout. |
+| `e2e/` | Test-only files: the workspace image with the fake pi, and the WebSocket probe. Only in a checkout. |
 | `../docker/server/Dockerfile` | The server image. Only in a checkout. |
 
-The names in this guide (server, home runner, runner, executor) are in [docs/concepts.md](../docs/concepts.md).
+The names in this guide (server, workspace container, executor) are in [docs/concepts.md](../docs/concepts.md).
 
 ## 1. First run (release archive)
 
 ### What you need
 
 - A host with Docker Engine 24 or newer and Compose v2. The host needs 2 CPUs, 4 GB RAM and 20 GB of free disk.
-- Permission to run privileged containers. The home runner (the container of a workspace) runs Docker inside.
+- Permission to run privileged containers. The workspace container (the container of a workspace) runs Docker inside.
 - `openssl` and `curl`.
 
 `setup.sh` checks all of this and prints one fix for each problem.
@@ -44,7 +44,7 @@ The names in this guide (server, home runner, runner, executor) are in [docs/con
    cd perry-deploy-0.0.1
    ```
 
-2. Run the setup. It checks the host, pulls the images (server, home runner, Authelia, Caddy) and makes the keys and the config in `.generated`:
+2. Run the setup. It checks the host, pulls the images (server, workspace container, Authelia, Caddy) and makes the keys and the config in `.generated`:
 
    ```sh
    ./setup.sh
@@ -60,13 +60,13 @@ The names in this guide (server, home runner, runner, executor) are in [docs/con
 
 4. Open `https://perry.localhost:8443`. The browser warns about the certificate, because a local CA signed it. Trust `.generated/tls/ca.crt` or accept the warning.
 5. Sign in as `alice` with the password in `.generated/passwords.txt`. Alice is an administrator. `bob` is a second sample user.
-6. Make a workspace. The server starts its home runner. The image `perry-runner` is already local, so the first start is fast.
+6. Make a workspace. The server starts its workspace container. The image `perry-workspace` is already local, so the first start is fast.
 
 The stack on port 8443 is for one machine. Use the next sections to reach it from a phone, or to use a real domain:
 
 - LAN mode (a phone on the same network): section 2.
 - A real domain with a public certificate: section 4.
-- Runners on other machines: section 4a and [docs/executors.md](../docs/executors.md).
+- Executors on other machines: section 4a and [docs/executors.md](../docs/executors.md).
 
 ### Settings
 
@@ -77,17 +77,19 @@ The stack on port 8443 is for one machine. Use the next sections to reach it fro
 | `PERRY_EXECUTOR_PORT` | `7443` | The host port of the private executor listener. |
 | `PERRY_DOMAIN` | `perry.localhost` | The main host name. |
 | `PERRY_PROJECT`, `PERRY_NETWORK` | `perry`, `perry-net` | The compose project and the Docker network. Change them to run a second stack. |
-| `PERRY_SERVER_IMAGE`, `PERRY_RUNNER_IMAGE`, `PERRY_EXECUTOR_IMAGE` | `ghcr.io/ssttevee/perry-*:<version>` | Use other images. |
+| `PERRY_SERVER_IMAGE`, `PERRY_WORKSPACE_IMAGE`, `PERRY_EXECUTOR_IMAGE` | `ghcr.io/ssttevee/perry-*:<version>` | Use other images. |
 
 Set the variables when you run `./setup.sh`. The script writes them to `.generated/compose.env`, and the compose file reads them from there.
 
 ### Upgrade to a new release
 
-Unpack the new archive in a new directory. Keep using the old `.generated` directory: `PERRY_GEN_DIR` in its `compose.env` is an absolute path to it. In `.generated/compose.env`, set `PERRY_VERSION`, `PERRY_SERVER_IMAGE` and `PERRY_EXECUTOR_IMAGE` to the new version. In `.generated/perry-server.toml`, set `runner_image` to the new version. Then run `docker compose --env-file <old directory>/.generated/compose.env up -d` in the new directory. Section 4 ("Upgrade") explains how the home runners change to the new image.
+Unpack the new archive in a new directory. Keep using the old `.generated` directory: `PERRY_GEN_DIR` in its `compose.env` is an absolute path to it. In `.generated/compose.env`, set `PERRY_VERSION`, `PERRY_SERVER_IMAGE` and `PERRY_EXECUTOR_IMAGE` to the new version. In `.generated/perry-server.toml`, set `workspace_image` to the new version. Then run `docker compose --env-file <old directory>/.generated/compose.env up -d` in the new directory. Section 4 ("Upgrade") explains how the workspace containers change to the new image.
 
-### If the home runner image is missing
+### If the workspace container image is missing
 
-The server pulls `[docker] runner_image` when it is not local. This happens at the server start and before the server makes a home runner. If the pull fails (no network, wrong name, no access), the server logs `cannot pull the runner image` with the reason. The runner state of the workspace is `error`. The next start of the workspace tries the pull again. Without `runner_image` in the config, a release server uses `ghcr.io/ssttevee/perry-runner:<server version>`. A debug build, or a version with a suffix such as `-dev`, uses the local image `perry-runner:dev`.
+The config key is `workspace_image`. The old key `runner_image` and the setting `PERRY_RUNNER_IMAGE` still work. The server logs a warning for the old key. A config with both keys is an error.
+
+The server pulls `[docker] workspace_image` when it is not local. This happens at the server start and before the server makes a workspace container. If the pull fails (no network, wrong name, no access), the server logs `cannot pull the workspace image` with the reason. The workspace container state of the workspace is `error`. The next start of the workspace tries the pull again. Without `workspace_image` in the config, a release server uses `ghcr.io/ssttevee/perry-workspace:<server version>`. A debug build, or a version with a suffix such as `-dev`, uses the local image `perry-workspace:dev`.
 
 ## 1a. Build from a checkout (development)
 
@@ -95,13 +97,13 @@ The rest of this guide writes the paths of a checkout (`deploy/setup.sh`, `deplo
 
 You need Docker with Compose v2, `openssl` and `curl`. Run all commands from the repository root.
 
-1. Build the runner image (about 1.6 GB):
+1. Build the workspace image (about 1.6 GB):
 
    ```sh
-   docker build -f docker/runner/Dockerfile -t perry-runner:dev .
+   docker build -f docker/runner/Dockerfile -t perry-workspace:dev .
    ```
 
-2. Make the keys and config. `--build` selects the dev image names (`perry-server:dev`, `perry-runner:dev`, `perry-executor:dev`) and does not pull them. Do not run this step twice by mistake: it keeps the existing files unless you use `--force`.
+2. Make the keys and config. `--build` selects the dev image names (`perry-server:dev`, `perry-workspace:dev`, `perry-executor:dev`) and does not pull them. Do not run this step twice by mistake: it keeps the existing files unless you use `--force`.
 
    ```sh
    deploy/setup.sh --build
@@ -138,7 +140,7 @@ Containers on the stack network cannot use the loopback rule. Caddy has the netw
 
 `setup.sh` makes the names for the local domain only. Use `lan.sh` (section 2) to add a LAN name later.
 
-Settings for `setup.sh` (environment variables): `PERRY_VERSION`, `PERRY_DOMAIN`, `PERRY_HTTPS_PORT`, `PERRY_EXECUTOR_PORT`, `PERRY_NETWORK`, `PERRY_PROJECT`, `PERRY_RUNNER_IMAGE`, `PERRY_SERVER_IMAGE`, `PERRY_EXECUTOR_IMAGE`, `AUTHELIA_IMAGE`, `CADDY_IMAGE`. Read the header of the script.
+Settings for `setup.sh` (environment variables): `PERRY_VERSION`, `PERRY_DOMAIN`, `PERRY_HTTPS_PORT`, `PERRY_EXECUTOR_PORT`, `PERRY_NETWORK`, `PERRY_PROJECT`, `PERRY_WORKSPACE_IMAGE`, `PERRY_SERVER_IMAGE`, `PERRY_EXECUTOR_IMAGE`, `AUTHELIA_IMAGE`, `CADDY_IMAGE`. Read the header of the script.
 
 ### Stop and remove
 
@@ -147,18 +149,18 @@ docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env d
 docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env down -v    # remove the stack volumes
 ```
 
-`down` does not remove the runner containers or the workspace volumes. Compose does not know them. Delete a workspace in Perry to remove its container and its volumes. To find what is left:
+`down` does not remove the workspace containers or the workspace volumes. Compose does not know them. Delete a workspace in Perry to remove its container and its volumes. To find what is left:
 
 ```sh
 docker ps -a --filter label=perry.workspace
 docker volume ls --filter label=perry.workspace
 ```
 
-Remove the runner containers before you remove the network (`docker rm -f -v <name>`).
+Remove the workspace containers before you remove the network (`docker rm -f -v <name>`).
 
 ## 2. Test on a phone (LAN mode)
 
-By default the proxy listens on loopback only, and Authelia needs a host name for its cookies. A phone cannot use `perry.localhost`. LAN mode gives the same stack a second name that a phone can resolve, and it publishes the ports on the LAN address. It keeps the database, the users, the sessions of the runners and the CA.
+By default the proxy listens on loopback only, and Authelia needs a host name for its cookies. A phone cannot use `perry.localhost`. LAN mode gives the same stack a second name that a phone can resolve, and it publishes the ports on the LAN address. It keeps the database, the users, the sessions of the workspace containers and the CA.
 
 ### How it works
 
@@ -214,13 +216,13 @@ deploy/e2e.sh
 
 The script uses a free port from 18443, a new network and a new compose project. It does not touch your own stack. It does these steps:
 
-1. Builds three images: the server (with the local CA switch), the runner, and the runner with the fake pi (`deploy/e2e/Dockerfile.runner`). The fake pi is the example `fake_pi` of `perry-runner`. The test needs no model key.
+1. Builds three images: the server (with the local CA switch), the workspace image, and the workspace image with the fake pi (`deploy/e2e/Dockerfile.runner`). The fake pi is the example `fake_pi` of `perry-runner`. The test needs no model key.
 2. Runs `setup.sh` into a scratch directory, and starts the stack.
 3. Signs in as `alice` through Authelia: Perry redirect, Authelia flow id, first factor, authorization, callback. It checks the `perry_session` cookie and `/me`.
-4. Creates a workspace (the server starts a runner container), a project (`git init` in the runner) and a session. It sends a prompt.
+4. Creates a workspace (the server starts a workspace container), a project (`git init` in the workspace container) and a session. It sends a prompt.
 5. Reads the events over the client WebSocket (a Node probe in a container) and the entries over REST.
-6. Writes a workspace config file and checks `x-perry-sync: ok` and the file in the runner.
-7. Starts `python3 -m http.server 3000` in the runner and opens it through the proxy host. It checks that a request without a cookie gets no content.
+6. Writes a workspace config file and checks `x-perry-sync: ok` and the file in the workspace container.
+7. Starts `python3 -m http.server 3000` in the workspace container and opens it through the proxy host. It checks that a request without a cookie gets no content.
 8. Checks that a second user (`bob`) cannot see the workspace.
 9. Deletes the workspace through the API, then removes the stack, the network and the images that it built. It checks that nothing is left.
 
@@ -230,7 +232,7 @@ Environment variables:
 |---|---|
 | `PERRY_E2E_PORT` | HTTPS port on 127.0.0.1. |
 | `PERRY_E2E_DOMAIN` | Main host name. Default `perry.localhost`. |
-| `PERRY_E2E_RUNNER_BASE` | An existing runner image (for example `perry-runner:dev`) as the base. This skips the runner build. |
+| `PERRY_E2E_RUNNER_BASE` | An existing workspace image (for example `perry-workspace:dev`) as the base. This skips the workspace image build. |
 | `PERRY_E2E_KEEP=1` | Keep the stack for debugging. You must remove it by hand. |
 
 The test needs network access (image pulls and crates). The script leaves the pulled Authelia and Caddy images in the local cache. It removes the images that it built.
@@ -283,11 +285,11 @@ Use real secret management if you have it. Do not commit these files.
 
 ### Docker socket
 
-The server container mounts `/var/run/docker.sock`. Any process that can use this socket controls the Docker host. The server needs it to create runner containers. Runner containers are privileged (Docker in Docker). Use a dedicated host for Perry, or use Sysbox later (design section 8.4). On a Linux host with a non-root image, add the Docker group to `group_add`. `PERRY_DOCKER_SOCKET` sets another socket path.
+The server container mounts `/var/run/docker.sock`. Any process that can use this socket controls the Docker host. The server needs it to create workspace containers. Workspace containers are privileged (Docker in Docker). Use a dedicated host for Perry, or use Sysbox later (design section 8.4). On a Linux host with a non-root image, add the Docker group to `group_add`. `PERRY_DOCKER_SOCKET` sets another socket path.
 
 ### Run one server
 
-Run one `perry-server`. Sign-in state, proxy sessions and desktop codes are in memory. A restart of the server ends the sign-ins in progress and the proxy sessions. Runner containers and their sessions continue to run.
+Run one `perry-server`. Sign-in state, proxy sessions and desktop codes are in memory. A restart of the server ends the sign-ins in progress and the proxy sessions. Workspace containers and their sessions continue to run.
 
 ### Backups
 
@@ -311,11 +313,11 @@ Use the same method for the workspace data volumes (`perry-ws-<id>-data`). Stop 
 
 ### Upgrade
 
-1. Get the new images: pull them (release), or build them (checkout: `docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml … build`, and build the runner image).
-2. Run `docker compose … up -d`. The server starts the runners of workspaces that were running.
-3. A stopped runner container uses the new image at its next start. The server compares the image ID of the container with the image ID of `docker.runner_image`. A running runner keeps its old image until it stops. Every `docker.image_check_interval_secs` (default 300) the server checks the running runners. It creates an idle runner again with the new image. A runner with a working session or a watched terminal keeps running, and the workspace settings show "Runner image is out of date". An admin can also call `POST /api/v1/workspaces/{id}/recreate` to replace the container at once. The volumes stay.
+1. Get the new images: pull them (release), or build them (checkout: `docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml … build`, and build the workspace image).
+2. Run `docker compose … up -d`. The server starts the workspace containers of workspaces that were running.
+3. A stopped workspace container uses the new image at its next start. The server compares the image ID of the container with the image ID of `docker.workspace_image`. A running workspace container keeps its old image until it stops. Every `docker.image_check_interval_secs` (default 300) the server checks the running workspace containers. It creates an idle container again with the new image. A container with a working session or a watched terminal keeps running, and the workspace settings show "Container image is out of date". An admin can also call `POST /api/v1/workspaces/{id}/recreate` to replace the container at once. The volumes stay.
 
-## 4a. Executors (runners on other machines)
+## 4a. Executors (other machines)
 
 The server container opens a private listener for executors (`PERRY_EXECUTOR_LISTEN`, default `0.0.0.0:7443` in `compose.yaml`). It serves only `/executor/connect`, in plain HTTP. The compose file publishes it on `${PERRY_EXECUTOR_BIND_ADDR:-127.0.0.1}:${PERRY_EXECUTOR_PORT:-7443}`. Set `PERRY_EXECUTOR_BIND_ADDR` to a LAN or Tailscale address to let other machines use it. Set `PERRY_EXECUTOR_LISTEN=` (empty) to turn it off.
 

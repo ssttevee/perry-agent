@@ -453,7 +453,7 @@ impl Render for NewWorkspaceDialog {
             ))
             .when(self.is_admin, |d| {
                 d.child(field("Owner (user ID, optional)", &self.owner, cx))
-                    .child(field("Runner image (optional)", &self.image, cx))
+                    .child(field("Container image (optional)", &self.image, cx))
             })
             .children(error_line(&self.error, cx));
         let footer = div()

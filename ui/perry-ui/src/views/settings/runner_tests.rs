@@ -37,7 +37,7 @@ async fn an_admin_sees_the_runners_in_the_instance_group(cx: &mut TestAppContext
     draw(cx);
     assert_eq!(
         pane.read_with(cx, |p, cx| p.page_title(cx)),
-        "Instance · Runners"
+        "Instance · Executors"
     );
     env.store.shutdown();
 }

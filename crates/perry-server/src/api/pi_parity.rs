@@ -75,7 +75,7 @@ fn parity_err(err: RunnerError) -> ApiErr {
         RunnerError::Rejected { code, .. } if code == "unsupported" => ApiErr::new(
             StatusCode::NOT_IMPLEMENTED,
             "runner_outdated",
-            "the workspace runner is too old for this feature: recreate the workspace runner",
+            "the workspace container is too old for this feature: recreate the workspace container",
         ),
         RunnerError::Rejected { code, message } if code == "busy" => {
             ApiErr::new(StatusCode::CONFLICT, "busy", message)

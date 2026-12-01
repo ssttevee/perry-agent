@@ -452,7 +452,7 @@ impl Execs {
                 "sync_failed",
                 outcome
                     .failure
-                    .unwrap_or_else(|| "the runner did not apply the snapshot".into()),
+                    .unwrap_or_else(|| "the executor did not apply the snapshot".into()),
             ))
         }
     }
@@ -790,7 +790,7 @@ impl Inner {
             .ok_or_else(|| {
                 Outcome::failed(
                     "unknown_session",
-                    "the runner does not know the directory of this session",
+                    "the executor does not know the directory of this session",
                 )
             })
     }
@@ -999,7 +999,7 @@ impl Inner {
             self.wires.lock().expect("wires lock").remove(&wire);
             return Err(Outcome::failed(
                 "timeout",
-                "the runner did not end the command in time",
+                "the executor did not end the command in time",
             ));
         }
         let progress = std::mem::take(&mut *entry.progress.lock().expect("progress lock"));

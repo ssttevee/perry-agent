@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [server, runner, executor]
+        image: [server, workspace, executor]
         arch: [amd64, arm64]
         include:
           - arch: amd64
@@ -120,7 +120,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [server, runner, executor]
+        image: [server, workspace, executor]
     steps:
       - name: Check out the code
         uses: actions/checkout@v4

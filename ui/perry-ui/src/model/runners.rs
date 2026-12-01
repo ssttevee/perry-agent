@@ -76,7 +76,7 @@ pub fn labels_from_rows(rows: &[(String, String)]) -> Result<ExecutorLabels, Str
         }
         if REPORTED_LABEL_KEYS.contains(&key) {
             return Err(format!(
-                "The key \"{key}\" is reported by the runner. Use another key."
+                "The key \"{key}\" is reported by the executor. Use another key."
             ));
         }
         if labels.insert(key.to_owned(), value.to_owned()).is_some() {
@@ -90,7 +90,7 @@ pub fn labels_from_rows(rows: &[(String, String)]) -> Result<ExecutorLabels, Str
 pub fn check_name(name: &str) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
-        Err("Enter a name for the runner.".to_owned())
+        Err("Enter a name for the executor.".to_owned())
     } else if name.chars().count() > 64 {
         Err("The name has at most 64 characters.".to_owned())
     } else {
@@ -117,7 +117,7 @@ pub fn access_text(workspaces: &Option<Vec<WorkspaceId>>, all: &[Workspace]) -> 
 
 /// The text of the 409 for an offline runner.
 pub fn offline_text(name: &str) -> String {
-    format!("The runner \"{name}\" is offline. Start perry-executor on it and try again.")
+    format!("The executor \"{name}\" is offline. Start perry-executor on it and try again.")
 }
 
 // ---- the `run_on` tool row ----

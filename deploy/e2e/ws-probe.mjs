@@ -1,4 +1,4 @@
-// WebSocket probe for deploy/e2e.sh. It runs with the Node 22 of the runner image.
+// WebSocket probe for deploy/e2e.sh. It runs with the Node 22 of the workspace image.
 // It connects to the client WebSocket of Perry with a session cookie, subscribes to
 // one session, asks for a replay and waits for the `agent_settled` event of pi.
 //

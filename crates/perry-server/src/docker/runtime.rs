@@ -95,8 +95,8 @@ pub enum RuntimeError {
     WorkspaceNotFound,
     #[error("workspace is archived")]
     Archived,
-    /// The runner image is not local and the pull failed.
-    #[error("cannot pull the runner image {image}: {reason}")]
+    /// The workspace image is not local and the pull failed.
+    #[error("cannot pull the workspace image {image}: {reason}")]
     ImagePull { image: String, reason: String },
     #[error("the runner is not healthy: {0}")]
     Unhealthy(String),
@@ -171,7 +171,7 @@ impl Drop for ActivityGuard {
     }
 }
 
-/// Create, start, stop and remove workspace runner containers.
+/// Create, start, stop and remove workspace workspace containers.
 ///
 /// One server process must own the Docker resources of its workspaces. The runtime
 /// serializes all operations of one workspace with a lock in this process.
@@ -223,7 +223,7 @@ impl WorkspaceRuntime {
         self.start_locked(&ws).await
     }
 
-    /// Stop the runner container and keep its volumes. A missing or stopped container is fine.
+    /// Stop the workspace container and keep its volumes. A missing or stopped container is fine.
     pub async fn stop(&self, id: &str) -> Result<(), RuntimeError> {
         let _guard = self.lock(id).await;
         let ws = self.load(id).await?;
@@ -238,7 +238,7 @@ impl WorkspaceRuntime {
         self.remove_locked(id).await
     }
 
-    /// Replace the runner container with a new one from the current image. The two volumes and
+    /// Replace the workspace container with a new one from the current image. The two volumes and
     /// the runner token stay. A running runner is stopped first (this ends its sessions) and
     /// started again. A stopped runner stays stopped: its container is removed, and the next
     /// start creates the new one. Returns the endpoint if the runner runs afterwards.
@@ -435,7 +435,7 @@ impl WorkspaceRuntime {
     pub async fn startup(
         self: &Arc<Self>,
     ) -> Result<(ReconcileReport, Option<tokio::task::JoinHandle<()>>), RuntimeError> {
-        // Pull a missing runner image now, so the first workspace starts fast. A failure only
+        // Pull a missing workspace image now, so the first workspace starts fast. A failure only
         // gets logged (it is logged in `ensure_image`). A later start tries again.
         let _ = self.ensure_image().await;
         let report = self.reconcile().await?;
@@ -660,8 +660,8 @@ impl WorkspaceRuntime {
             && !c.running
             && self.image_changed(c).await == Some(true)
         {
-            tracing::info!(workspace = %id, image = %self.config.runner_image,
-                "the runner image changed; the container is created again");
+            tracing::info!(workspace = %id, image = %self.config.workspace_image,
+                "the workspace image changed; the container is created again");
             ignore_not_found(self.docker.remove_container(&c.id).await)?;
             existing = None;
         }
@@ -686,20 +686,24 @@ impl WorkspaceRuntime {
         Ok(self.endpoint(id, token))
     }
 
-    /// True if the image of the container is not the local image of `docker.runner_image`.
+    /// True if the image of the container is not the local image of `docker.workspace_image`.
     /// The container keeps the ID of the image from its creation. A tag that points to a new
     /// build gets a new ID. `None` if this cannot be checked (the image is not present, the
     /// container has no image ID, or Docker failed). Then the container stays as it is.
     async fn image_changed(&self, c: &ContainerInfo) -> Option<bool> {
-        let want = match self.docker.inspect_image(&self.config.runner_image).await {
+        let want = match self
+            .docker
+            .inspect_image(&self.config.workspace_image)
+            .await
+        {
             Ok(Some(id)) => id,
             Ok(None) => {
-                tracing::warn!(image = %self.config.runner_image,
-                    "the runner image is not present; the runner keeps its container");
+                tracing::warn!(image = %self.config.workspace_image,
+                    "the workspace image is not present; the runner keeps its container");
                 return None;
             }
             Err(e) => {
-                tracing::warn!(error = %e, "cannot read the runner image");
+                tracing::warn!(error = %e, "cannot read the workspace image");
                 return None;
             }
         };
@@ -710,14 +714,14 @@ impl WorkspaceRuntime {
     }
 
     /// True if the container of the workspace uses another image than the local image of
-    /// `docker.runner_image`. `None` if this cannot be checked (no container, no image,
+    /// `docker.workspace_image`. `None` if this cannot be checked (no container, no image,
     /// Docker failed). `None` never means "current".
     pub async fn runner_image_outdated(&self, id: &str) -> Option<bool> {
         let c = match self.docker.inspect_container(&container_name(id)).await {
             Ok(Some(c)) => c,
             Ok(None) => return None,
             Err(e) => {
-                tracing::warn!(workspace = %id, error = %e, "cannot inspect the runner container");
+                tracing::warn!(workspace = %id, error = %e, "cannot inspect the workspace container");
                 return None;
             }
         };
@@ -727,10 +731,10 @@ impl WorkspaceRuntime {
         self.image_changed(&c).await
     }
 
-    /// Pull `docker.runner_image` when it is not present locally. A present image is never
-    /// pulled again here, so a local `perry-runner:dev` build stays in use.
+    /// Pull `docker.workspace_image` when it is not present locally. A present image is never
+    /// pulled again here, so a local `perry-workspace:dev` build stays in use.
     async fn ensure_image(&self) -> Result<(), RuntimeError> {
-        let image = &self.config.runner_image;
+        let image = &self.config.workspace_image;
         let present = match self.docker.inspect_image(image).await {
             Ok(found) => found.is_some(),
             Err(e) => return Err(e.into()),
@@ -738,16 +742,16 @@ impl WorkspaceRuntime {
         if present {
             return Ok(());
         }
-        tracing::info!(image = %image, "the runner image is not present; pull it");
+        tracing::info!(image = %image, "the workspace image is not present; pull it");
         match self.docker.pull_image(image).await {
             Ok(()) => {
-                tracing::info!(image = %image, "pulled the runner image");
+                tracing::info!(image = %image, "pulled the workspace image");
                 Ok(())
             }
             Err(e) => {
                 let reason = e.to_string();
                 tracing::error!(image = %image, error = %reason,
-                    "cannot pull the runner image; set [docker] runner_image to an image that exists");
+                    "cannot pull the workspace image; set [docker] workspace_image to an image that exists");
                 Err(RuntimeError::ImagePull {
                     image: image.clone(),
                     reason,
@@ -777,7 +781,7 @@ impl WorkspaceRuntime {
         }
         let spec = ContainerSpec {
             name: container_name(id),
-            image: self.config.runner_image.clone(),
+            image: self.config.workspace_image.clone(),
             env: vec![
                 format!("PERRY_RUNNER_TOKEN={token}"),
                 format!("PERRY_RUNNER_LISTEN=0.0.0.0:{}", self.config.runner_port),

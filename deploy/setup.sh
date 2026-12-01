@@ -6,7 +6,7 @@
 #   deploy/setup.sh --force       make all files again (new keys, new passwords)
 #   deploy/setup.sh --check       run the host checks only, then stop
 #   deploy/setup.sh --skip-pull   do not pull images (use images that are already local)
-#   deploy/setup.sh --build       use the dev images (perry-server:dev, perry-runner:dev,
+#   deploy/setup.sh --build       use the dev images (perry-server:dev, perry-workspace:dev,
 #                                 perry-executor:dev) that you build from a checkout
 #
 # The host checks: Docker, Compose v2, openssl, curl, free ports, privileged containers,
@@ -18,9 +18,10 @@
 #   PERRY_DOMAIN        main host name.            Default: perry.localhost
 #   PERRY_HTTPS_PORT    HTTPS port of the proxy.   Default: 8443
 #   PERRY_GEN_DIR       output directory.          Default: deploy/.generated
-#   PERRY_NETWORK       Docker network of Perry and the runners. Default: perry-net
+#   PERRY_NETWORK       Docker network of Perry and the workspace containers. Default: perry-net
 #   PERRY_PROJECT       compose project name.      Default: perry
-#   PERRY_RUNNER_IMAGE  runner image.              Default: ghcr.io/ssttevee/perry-runner:<version>
+#   PERRY_WORKSPACE_IMAGE  workspace image.        Default: ghcr.io/ssttevee/perry-workspace:<version>
+#                       PERRY_RUNNER_IMAGE is the old name and still works.
 #   PERRY_SERVER_IMAGE  server image.              Default: ghcr.io/ssttevee/perry-server:<version>
 #   PERRY_EXECUTOR_IMAGE executor image.           Default: ghcr.io/ssttevee/perry-executor:<version>
 #   PERRY_EXECUTOR_PORT host port of the private executor listener. Default: 7443
@@ -63,14 +64,14 @@ else
 fi
 [ -n "$VERSION" ] || { echo "setup: cannot find the version. Set PERRY_VERSION." >&2; exit 1; }
 if [ "$dev_build" -eq 1 ]; then
-    DEF_SERVER="perry-server:dev"; DEF_RUNNER="perry-runner:dev"; DEF_EXECUTOR="perry-executor:dev"
+    DEF_SERVER="perry-server:dev"; DEF_WORKSPACE="perry-workspace:dev"; DEF_EXECUTOR="perry-executor:dev"
 else
     REG="ghcr.io/ssttevee"
-    DEF_SERVER="$REG/perry-server:$VERSION"; DEF_RUNNER="$REG/perry-runner:$VERSION"
+    DEF_SERVER="$REG/perry-server:$VERSION"; DEF_WORKSPACE="$REG/perry-workspace:$VERSION"
     DEF_EXECUTOR="$REG/perry-executor:$VERSION"
 fi
 SERVER_IMAGE="${PERRY_SERVER_IMAGE:-$DEF_SERVER}"
-RUNNER_IMAGE="${PERRY_RUNNER_IMAGE:-$DEF_RUNNER}"
+WORKSPACE_IMAGE="${PERRY_WORKSPACE_IMAGE:-${PERRY_RUNNER_IMAGE:-$DEF_WORKSPACE}}"
 EXECUTOR_IMAGE="${PERRY_EXECUTOR_IMAGE:-$DEF_EXECUTOR}"
 EXECUTOR_PORT="${PERRY_EXECUTOR_PORT:-7443}"
 MIN_DISK_GB="${PERRY_MIN_DISK_GB:-10}"
@@ -171,9 +172,9 @@ host_checks
 # An image that is already local is not pulled again (a local dev image has no registry).
 pull_images() {
     local img
-    for img in "$SERVER_IMAGE" "$RUNNER_IMAGE" "$AUTHELIA_IMAGE" "$CADDY_IMAGE"; do
+    for img in "$SERVER_IMAGE" "$WORKSPACE_IMAGE" "$AUTHELIA_IMAGE" "$CADDY_IMAGE"; do
         # A dev image has no registry. The developer builds it (README, section 1a).
-        if [ "$dev_build" -eq 1 ] && [ "$img" = "$DEF_SERVER" -o "$img" = "$DEF_RUNNER" ]; then
+        if [ "$dev_build" -eq 1 ] && [ "$img" = "$DEF_SERVER" -o "$img" = "$DEF_WORKSPACE" ]; then
             log "dev image $img: build it yourself, no pull"
             continue
         fi
@@ -302,7 +303,7 @@ ca_file = "/etc/perry/ca.crt"
 admin_group = "perry-admins"
 
 [docker]
-runner_image = "$RUNNER_IMAGE"
+workspace_image = "$WORKSPACE_IMAGE"
 network = "$NETWORK"
 
 [proxy]

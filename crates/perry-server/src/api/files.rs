@@ -54,7 +54,7 @@ fn unexpected() -> ApiErr {
     ApiErr::new(
         StatusCode::BAD_GATEWAY,
         "runner_error",
-        "the workspace runner sent an answer for another operation",
+        "the workspace container sent an answer for another operation",
     )
 }
 

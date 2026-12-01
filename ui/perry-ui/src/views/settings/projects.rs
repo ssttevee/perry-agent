@@ -184,7 +184,7 @@ impl ProjectsView {
                 this.busy = false;
                 match result {
                     Ok(()) => cx.emit(SectionEvent::Flash(Flash::Info(
-                        "Project archived. The files stay in the runner.".into(),
+                        "Project archived. The files stay in the workspace container.".into(),
                     ))),
                     Err(e) => this.error = Some(error_text(&e)),
                 }

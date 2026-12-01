@@ -165,7 +165,7 @@ pub async fn delete(
         return Err(ApiErr::new(
             StatusCode::BAD_GATEWAY,
             "workspace_cleanup_failed",
-            "the workspace runner could not be removed, so the workspace stays",
+            "the workspace container could not be removed, so the workspace stays",
         ));
     }
     if let Err(err) = st.db.delete_workspace(&ws_id).await {
@@ -193,7 +193,7 @@ pub async fn recreate(
         .await?
     {
         return Err(ApiErr::forbidden(
-            "only an instance admin can recreate a runner",
+            "only an instance admin can recreate a workspace container",
         ));
     }
     let row = st
@@ -209,7 +209,7 @@ pub async fn recreate(
         return Err(ApiErr::new(
             StatusCode::BAD_GATEWAY,
             "workspace_recreate_failed",
-            "the workspace runner could not be replaced",
+            "the workspace container could not be replaced",
         ));
     }
     let row = st

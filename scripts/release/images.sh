@@ -2,7 +2,7 @@
 # Build the Perry OCI images with docker buildx (WI-102).
 #
 # Usage: scripts/release/images.sh [options]
-#   --image NAME       server, runner or executor. Repeat it for more. Default: all three.
+#   --image NAME       server, workspace or executor. Repeat it for more. Default: all three.
 #   --version X.Y.Z    The image version. Default: the workspace version of Cargo.toml.
 #   --platform P       linux/amd64 or linux/arm64. Default: the platform of this host.
 #                      With --push, you can give a comma list (for example both).
@@ -20,7 +20,7 @@
 #   --dry-run          Print the commands. Run nothing.
 #
 # Local tags with --load: <registry>/<image>:<version>. They never use the tags
-# perry-server:dev, perry-runner:dev or perry-executor:dev.
+# perry-server:dev, perry-workspace:dev or perry-executor:dev.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -77,10 +77,15 @@ major_minor="${version%%.*}.$(echo "$version" | cut -d. -f2)"
 prerelease=0
 case "$version" in *-*) prerelease=1 ;; esac
 
-if [ ${#images[@]} -eq 0 ]; then images=(server runner executor); fi
+if [ ${#images[@]} -eq 0 ]; then images=(server workspace executor); fi
 for i in "${images[@]}"; do
-  case "$i" in server|runner|executor) ;; *) die "unknown image: $i" ;; esac
+  case "$i" in server|workspace|executor) ;; *) die "unknown image: $i" ;; esac
 done
+
+# The directory of the Dockerfile. The workspace image is built from docker/runner.
+context_dir() {
+  case "$1" in workspace) echo runner ;; *) echo "$1" ;; esac
+}
 
 tags_for() { # print the tag list for an image
   local name="$1"
@@ -129,7 +134,7 @@ arch="${platform#linux/}"
 
 for i in "${images[@]}"; do
   args=(docker buildx build
-    --file "docker/$i/Dockerfile"
+    --file "docker/$(context_dir "$i")/Dockerfile"
     --platform "$platform"
     --build-arg "VERSION=$version"
     --build-arg "REVISION=$revision"

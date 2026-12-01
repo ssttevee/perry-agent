@@ -184,7 +184,7 @@ impl ExtensionsView {
                     Some(Err(Error::Api { status: 501, .. })) => Discovery::Unsupported,
                     Some(Err(e)) => Discovery::Failed(error_text(&e)),
                     None => Discovery::Failed(
-                        "Make a workspace first. The extensions load in the runner of a workspace."
+                        "Make a workspace first. The extensions load in the workspace container of a workspace."
                             .to_owned(),
                     ),
                 };
@@ -495,7 +495,7 @@ impl ExtensionsView {
             Discovery::Pending => return col.child(muted("Loading the extensions…", cx)),
             Discovery::Unsupported => {
                 return col.child(muted(
-                    "Recreate the runner to see the extensions. This runner is too old.",
+                    "Recreate the workspace container to see the extensions. This container is too old.",
                     cx,
                 ));
             }
@@ -563,7 +563,7 @@ impl ExtensionsView {
             card = card.child(title("Extensions without options"));
             for ext in &self.built.plain {
                 let label = if ext.bundled {
-                    format!("{} (part of the runner image)", title_of(ext))
+                    format!("{} (part of the container image)", title_of(ext))
                 } else {
                     title_of(ext)
                 };

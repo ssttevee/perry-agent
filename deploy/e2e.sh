@@ -4,11 +4,11 @@
 #   deploy/e2e.sh
 #
 # What it does:
-#   1. Builds a server image, a runner image and a test runner image (runner + fake pi).
+#   1. Builds a server image, a workspace image and a test workspace image (workspace + fake pi).
 #   2. Makes keys and config in a scratch directory (deploy/setup.sh).
 #   3. Starts the stack with docker compose (perry-server, Authelia, Caddy).
 #   4. Signs in as alice through Authelia (scripted HTTP flow).
-#   5. Creates a workspace (the server starts a runner container), a project, a session
+#   5. Creates a workspace (the server starts a workspace container), a project, a session
 #      with the fake pi, and sends a prompt.
 #   6. Reads the events over the client WebSocket and the entries over the REST API.
 #   7. Writes one workspace config file and checks `x-perry-sync: ok`.
@@ -22,8 +22,8 @@
 # Environment variables:
 #   PERRY_E2E_PORT         HTTPS port on 127.0.0.1. Default: first free port from 18443.
 #   PERRY_E2E_DOMAIN       main host name. Default: perry.localhost
-#   PERRY_E2E_RUNNER_BASE  existing runner image to use as the base (for example
-#                          perry-runner:dev). Default: build docker/runner from this checkout.
+#   PERRY_E2E_RUNNER_BASE  existing workspace image to use as the base (for example
+#                          perry-workspace:dev). Default: build docker/runner from this checkout.
 #   PERRY_E2E_KEEP=1       do not clean up (debug). Run the cleanup by hand later.
 set -euo pipefail
 
@@ -116,7 +116,7 @@ cleanup() {
             [ -n "$id" ] || continue
             ( http DELETE "/workspaces/$id" ) >/dev/null 2>&1 || true
         done
-        # Sweep: runner containers on the network of this run, and volumes of their workspaces.
+        # Sweep: workspace containers on the network of this run, and volumes of their workspaces.
         local c
         # Only when this run made the network (NET_OWNED), so a name clash cannot hit another stack.
         for c in $([ "$NET_OWNED" = "1" ] && docker ps -aq --filter "network=$NET" --filter label=perry.workspace); do
@@ -186,7 +186,7 @@ docker build -q -f "$ROOT/docker/server/Dockerfile" -t "$SERVER_IMG" "$ROOT" >/d
 # ---- 2. Config ----
 step "make keys and config"
 PERRY_GEN_DIR="$GEN" PERRY_DOMAIN="$DOMAIN" PERRY_HTTPS_PORT="$PORT" PERRY_NETWORK="$NET" \
-    PERRY_PROJECT="$PROJECT" PERRY_RUNNER_IMAGE="$RUNNER_IMG" PERRY_SERVER_IMAGE="$SERVER_IMG" \
+    PERRY_PROJECT="$PROJECT" PERRY_WORKSPACE_IMAGE="$RUNNER_IMG" PERRY_SERVER_IMAGE="$SERVER_IMG" \
     "$ROOT/deploy/setup.sh"
 ALICE_PW="$(awk '$1=="alice"{print $2}' "$GEN/passwords.txt")"
 BOB_PW="$(awk '$1=="bob"{print $2}' "$GEN/passwords.txt")"
@@ -240,7 +240,7 @@ check "/me is alice and an admin" test "$(jget 'd["user"]["is_admin"] if "user" 
 echo "    me: $(head -c 300 "$BODY")"
 
 # ---- 5. Workspace ----
-step "create a workspace (the server starts a runner container)"
+step "create a workspace (the server starts a workspace container)"
 http POST /workspaces '{"slug":"e2e","name":"E2E workspace"}'
 expect 201
 WS_ID="$(jget 'd["id"]')"; WS_SLUG="$(jget 'd["slug"]')"
@@ -251,21 +251,21 @@ for _ in $(seq 1 180); do
     http GET "/workspaces/$WS_ID"; expect 200
     state="$(jget 'd["runner_state"]')"
     if [ "$state" = "running" ]; then running=1; break; fi
-    [ "$state" = "error" ] && fail "the runner went to the error state"
+    [ "$state" = "error" ] && fail "the workspace container went to the error state"
     sleep 1
 done
-[ -n "$running" ] || fail "the runner did not reach running (state: $state)"
+[ -n "$running" ] || fail "the workspace container did not reach running (state: $state)"
 CONTAINER="$(docker ps --filter "label=perry.workspace=$WS_ID" --format '{{.Names}}' | head -1)"
-[ -n "$CONTAINER" ] || fail "no runner container has the label perry.workspace=$WS_ID"
+[ -n "$CONTAINER" ] || fail "no workspace container has the label perry.workspace=$WS_ID"
 docker inspect -f '{{json .NetworkSettings.Networks}}' "$CONTAINER" | grep -q "\"$NET\"" \
-    || fail "the runner is not on $NET"
-echo "    ok: runner container $CONTAINER is on $NET"
+    || fail "the workspace container is not on $NET"
+echo "    ok: workspace container $CONTAINER is on $NET"
 
 step "create a project (git init)"
 http POST "/workspaces/$WS_ID/projects" '{"slug":"app","name":"App"}'
 expect 201
 PROJECT_ID="$(jget 'd["id"]')"
-check "project directory is a git repo in the runner" \
+check "project directory is a git repo in the workspace container" \
     docker exec "$CONTAINER" git -C "$(jget 'd["path"]')" rev-parse --git-dir
 
 # ---- 6. Session with the fake pi ----
@@ -296,7 +296,7 @@ step "write a workspace config file and check x-perry-sync"
 http PUT "/workspaces/$WS_ID/config/files/AGENTS.md" '{"content":"# E2E rules\nBe brief.\n"}'
 case "$STATUS" in 200|201|204) ;; *) expect 200;; esac
 check "x-perry-sync is ok" test "$(header x-perry-sync)" = "ok"
-check "the file is in the runner" docker exec "$CONTAINER" grep -q "E2E rules" /ws/.config/workspace/AGENTS.md
+check "the file is in the workspace container" docker exec "$CONTAINER" grep -q "E2E rules" /ws/.config/workspace/AGENTS.md
 
 # ---- 8. Proxy ----
 step "open a dev server of the workspace through the proxy host"
@@ -330,26 +330,26 @@ http GET "/workspaces/$WS_ID"
 check "bob gets 403 or 404 for alice's workspace (got $STATUS)" test "$STATUS" = "403" -o "$STATUS" = "404"
 mv "$JAR.alice" "$JAR"
 
-step "recreate the runner (admin operation)"
+step "recreate the workspace container (admin operation)"
 OLD_CID="$(docker inspect -f '{{.Id}}' "$CONTAINER")"
 http POST "/workspaces/$WS_ID/recreate" '{}'
 expect 200
 NEW_CID="$(docker inspect -f '{{.Id}}' "$CONTAINER")"
-check "the runner container is a new container" test "$OLD_CID" != "$NEW_CID"
+check "the workspace container is a new container" test "$OLD_CID" != "$NEW_CID"
 running=""
 for _ in $(seq 1 120); do
     http GET "/workspaces/$WS_ID"; expect 200
     if [ "$(jget 'd["runner_state"]')" = "running" ]; then running=1; break; fi
     sleep 1
 done
-[ -n "$running" ] || fail "the runner is not running after recreate"
+[ -n "$running" ] || fail "the workspace container is not running after recreate"
 check "the data volume kept the config file" \
     docker exec "$CONTAINER" grep -q "E2E rules" /ws/.config/workspace/AGENTS.md
 
 step "delete the workspace through the API"
 http DELETE "/workspaces/$WS_ID"
 case "$STATUS" in 200|204) ;; *) expect 204;; esac
-check "runner container is gone" test -z "$(docker ps -aq --filter "label=perry.workspace=$WS_ID")"
+check "workspace container is gone" test -z "$(docker ps -aq --filter "label=perry.workspace=$WS_ID")"
 check "volumes are gone" test -z "$(docker volume ls -q --filter "label=perry.workspace=$WS_ID")"
 WS_IDS=()
 

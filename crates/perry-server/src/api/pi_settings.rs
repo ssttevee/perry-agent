@@ -89,8 +89,8 @@ async fn schemas_for(
             return Err(ApiErr::new(
                 axum::http::StatusCode::NOT_IMPLEMENTED,
                 "runner_unsupported",
-                "this workspace runner is too old to give the pi settings schema; \
-                 recreate the runner from the current image",
+                "this workspace container is too old to give the pi settings schema; \
+                 recreate the workspace container from the current image",
             ));
         }
         Err(other) => return Err(other.into()),

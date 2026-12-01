@@ -1,4 +1,4 @@
-//! The seam between the app and the workspace runner containers.
+//! The seam between the app and the workspace container containers.
 //!
 //! [`WorkspaceHost`] has the few operations that the app needs from the container
 //! lifecycle. [`RuntimeHost`] implements it with [`WorkspaceRuntime`] (WI-013). Tests

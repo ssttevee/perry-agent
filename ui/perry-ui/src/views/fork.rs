@@ -17,7 +17,7 @@ pub fn fork_error_text(error: &Error) -> String {
             "fork_cancelled" => "An extension cancelled the fork.".to_owned(),
             "invalid_entry" => "Pi cannot fork from this message.".to_owned(),
             "runner_outdated" => {
-                "The workspace runner is too old for a fork. Recreate the workspace runner."
+                "The workspace container is too old for a fork. Recreate the workspace container."
                     .to_owned()
             }
             _ => format!("Cannot fork the session: {message}"),

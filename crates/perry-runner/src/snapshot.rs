@@ -408,7 +408,7 @@ impl Repo {
             .await
             .map_err(|_| {
                 SnapshotError::Invalid(format!(
-                    "{} is not inside a git repository, so it cannot go to a runner",
+                    "{} is not inside a git repository, so it cannot go to an executor",
                     cwd.display()
                 ))
             })?;
@@ -605,7 +605,7 @@ impl Repo {
             }
             if !forced_path_is_valid(&path) {
                 return Err(SnapshotError::Invalid(format!(
-                    "the file {path} cannot go to a runner: the path is not valid"
+                    "the file {path} cannot go to an executor: the path is not valid"
                 )));
             }
             let full = self.root.join(&path);
@@ -663,7 +663,7 @@ impl Repo {
     ) -> Result<()> {
         if !is_object_id(result_commit) {
             return Err(SnapshotError::Invalid(
-                "the runner sent a result commit that is not valid".into(),
+                "the executor sent a result commit that is not valid".into(),
             ));
         }
         let file = temp_path(&self.gitdir, "result");
@@ -775,7 +775,7 @@ impl Repo {
         for path in &conflicted {
             report.conflicts.push(Conflict {
                 path: path.clone(),
-                reason: "both the worktree and the runner changed it".into(),
+                reason: "both the worktree and the executor changed it".into(),
             });
         }
         let tokens = nul_list(&diff);

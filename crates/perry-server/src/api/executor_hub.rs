@@ -468,7 +468,7 @@ impl ExecutorHub {
         // runner connection ended since then: the exec has no runner to serve.
         let Some(pending) = inner.pending.remove(&key) else {
             return Err(AcceptError::Invalid(
-                "the runner connection ended before the exec started".to_owned(),
+                "the executor connection ended before the exec started".to_owned(),
             ));
         };
         if let Some(why) = pending.broken {
@@ -562,7 +562,7 @@ impl ExecutorHub {
             Some(ServerToRunner::ExecFailed {
                 exec_id,
                 code: "bundle_incomplete".to_owned(),
-                message: "the runner did not send all bundle chunks".to_owned(),
+                message: "the executor did not send all bundle chunks".to_owned(),
             }),
         );
     }

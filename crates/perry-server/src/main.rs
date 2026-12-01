@@ -138,6 +138,11 @@ async fn main() -> anyhow::Result<()> {
     let text = std::fs::read_to_string(&cli.config)
         .with_context(|| format!("cannot read {}", cli.config.display()))?;
     let mut config: ServerConfig = toml::from_str(&text).context("invalid config file")?;
+    if perry_server::docker::uses_legacy_image_key(&text) {
+        tracing::warn!(
+            "[docker] runner_image is a deprecated name; use workspace_image in the config"
+        );
+    }
     config.web.apply_env_dir(
         std::env::var(perry_server::web::WEB_DIR_ENV)
             .ok()

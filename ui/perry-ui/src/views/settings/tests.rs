@@ -831,7 +831,7 @@ async fn an_admin_recreates_the_runner_after_a_confirm(cx: &mut TestAppContext) 
     wait_for(cx, "recreate", |_| env.fixture.recreate_count() == 1);
     wait_for(cx, "flash", |cx| {
         pane.read_with(cx, |p, _| {
-            p.test_flash() == Some(Flash::Info("The runner is recreated.".into()))
+            p.test_flash() == Some(Flash::Info("The workspace container is recreated.".into()))
         })
     });
     env.store.shutdown();
@@ -1057,7 +1057,7 @@ fn the_runner_row_says_when_the_image_is_out_of_date() {
     ws.runner_image_outdated = Some(true);
     assert_eq!(
         super::image_outdated_text(&ws),
-        Some("Runner image is out of date")
+        Some("Container image is out of date")
     );
 }
 

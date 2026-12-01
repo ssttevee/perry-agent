@@ -197,7 +197,7 @@ pub async fn install(
                 Ok(cfg) => {
                     if aside.moved {
                         println!(
-                            "Enrolled again. Revoke the old runner entry in Settings > Runners."
+                            "Enrolled again. Revoke the old executor entry in Settings > Instance > Executors."
                         );
                     }
                     aside.drop_old();
