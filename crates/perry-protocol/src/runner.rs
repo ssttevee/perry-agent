@@ -663,6 +663,10 @@ pub enum RunnerRequest {
     /// 7.2). The runner asks at each call of the tool, so the answer is never old.
     /// Response: `readable_threads`.
     ReadableThreads { session_id: SessionId },
+    /// Start a self-update of the Perry stack for `session_id` (WI-114, design v8 section 7).
+    /// The session must belong to an instance admin. Response: `update_started`, or `error`
+    /// with the code `forbidden`, `conflict`, `invalid_request` or `unavailable`.
+    StartUpdate { session_id: SessionId, tag: String },
     /// The executors that the workspace of `session_id` can use (design-v6 section 6.2). The
     /// answer has no revoked executors, and shows offline ones. Response: `executors`.
     ListExecutors { session_id: SessionId },
@@ -714,6 +718,10 @@ pub enum RunnerResponse {
     },
     ReadableThreads {
         threads: Vec<ThreadInfo>,
+    },
+    /// The answer to `start_update`: the id of the update.
+    UpdateStarted {
+        update_id: String,
     },
     /// The answer to `list_executors`.
     Executors {

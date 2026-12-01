@@ -28,6 +28,56 @@ pub struct List<T> {
     pub items: Vec<T>,
 }
 
+// ---- self-update (WI-114) ----
+
+/// One update of the Perry stack (design v8 section 7). `state` is `pulling`, `started`, `done`,
+/// `rolled_back` or `failed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    pub state: String,
+    /// Why the update was rolled back or failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub from_server_image: String,
+    pub to_server_image: String,
+    pub from_workspace_image: String,
+    pub to_workspace_image: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    /// The path of the updater log on the host of the stack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_path: Option<String>,
+}
+
+/// Body of `POST /admin/update`. Give a `tag`, or the three images. An image that is not given
+/// comes from the tag.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartUpdateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor_image: Option<String>,
+    /// The session that gets the result prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// Response of `GET /admin/updates`: the newest update first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateList {
+    pub items: Vec<UpdateInfo>,
+}
+
 // ---- auth and meta ----
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
