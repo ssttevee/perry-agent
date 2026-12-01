@@ -1873,3 +1873,50 @@ async fn the_image_override_picks_the_image_and_is_kept() {
     assert_eq!(w.image_override.as_deref(), Some("perry-workspace-dev:dev"));
     assert_eq!(w.runner_image.as_deref(), Some("perry-workspace-dev:dev"));
 }
+
+#[tokio::test]
+async fn a_new_image_override_is_pulled_and_replaces_a_stopped_container() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.rt.stop(&id).await.unwrap();
+    e.docker.remove_image("registry/dev:1");
+    e.db.update_workspace(
+        &id,
+        UpdateWorkspace {
+            image_override: Some(Some("registry/dev:1".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(e.docker.count("pull_image registry/dev:1"), 1);
+    let (info, _) = e.docker.container(&container_name(&id)).unwrap();
+    assert_eq!(info.image, "registry/dev:1");
+}
+
+#[tokio::test]
+async fn a_failed_pull_of_an_image_override_is_an_error() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    e.rt.stop(&id).await.unwrap();
+    e.docker.remove_image("registry/dev:1");
+    e.docker
+        .fail_pull
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    e.db.update_workspace(
+        &id,
+        UpdateWorkspace {
+            image_override: Some(Some("registry/dev:1".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        e.rt.ensure_running(&id).await.unwrap_err(),
+        RuntimeError::ImagePull { .. }
+    ));
+}

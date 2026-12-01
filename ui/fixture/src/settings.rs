@@ -275,16 +275,6 @@ pub(crate) async fn update_workspace(
     if !allowed {
         return err(StatusCode::FORBIDDEN, "forbidden", "owners only");
     }
-    if let Some(name) = req["name"].as_str() {
-        if name.trim().is_empty() {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "bad_request",
-                "name must not be empty",
-            );
-        }
-        item["name"] = json!(name);
-    }
     // The image and the limits are for an instance admin. An empty string clears the field.
     for key in ["image_override", "cpus_override", "memory_override"] {
         if let Some(text) = req[key].as_str() {
@@ -297,6 +287,16 @@ pub(crate) async fn update_workspace(
                 item[key] = json!(text);
             }
         }
+    }
+    if let Some(name) = req["name"].as_str() {
+        if name.trim().is_empty() {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "name must not be empty",
+            );
+        }
+        item["name"] = json!(name);
     }
     match req["archived"].as_bool() {
         Some(true) => item["archived_at"] = json!(T0),

@@ -664,6 +664,11 @@ impl WorkspaceRuntime {
             .await?
             .ok_or(RuntimeError::WorkspaceNotFound)?;
         let image = self.image_of(&workspace);
+        // A workspace image that is not local must be pulled before the comparison, or the
+        // old container would start. A failed pull is an error for an override.
+        if workspace.image_override.is_some() {
+            self.ensure_image(&image).await?;
+        }
         if let Some(c) = &existing
             && !c.running
             && self.image_changed(c, &image).await == Some(true)
