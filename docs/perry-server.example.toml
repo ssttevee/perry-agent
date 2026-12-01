@@ -1,6 +1,7 @@
 # Sample config for perry-server.
 #
 # Run it:  perry-server --config docs/perry-server.example.toml
+# The file is optional. Most settings have an environment variable (docs/install-manual.md).
 # Make the secrets key first:  openssl rand -hex 32 > secrets.key
 #
 # This sample uses dev mode (no OIDC). Dev mode is for local work and tests only.
@@ -15,7 +16,8 @@ base_url = "http://127.0.0.1:8080"
 # The directory for perry.db. The server creates it.
 data_dir = "./data"
 
-# A file with the 32-byte secrets key: 64 hex characters, or 32 raw bytes.
+# A file with the 32-byte secrets key: 64 hex characters, or 32 raw bytes. Optional: without
+# it, the server uses <data_dir>/secrets.key and makes it at the first start.
 secrets_key_file = "./secrets.key"
 
 [api]

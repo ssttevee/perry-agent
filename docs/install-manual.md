@@ -1,0 +1,167 @@
+# Manual install: one container
+
+This guide is for advanced users. You already have an OIDC provider (for example Authelia) and a reverse proxy that ends TLS. You start the Perry server with one `docker run`. You need no Compose file, no config file, no setup script and no `docker network create`.
+
+For the easy path (a Compose stack with the sample users and a local CA), use [deploy/README.md](../deploy/README.md).
+
+## 1. What you need
+
+- Docker Engine 24 or newer. The host needs 2 CPUs, 4 GB RAM and 20 GB of free disk.
+- Permission to run privileged containers. The workspace container runs Docker inside.
+- An OIDC provider that you can reach from the Perry host with its public name.
+- A reverse proxy that ends TLS for the public host name of Perry (section 4).
+
+## 2. The minimum command
+
+```sh
+docker run -d --name perry-server --restart unless-stopped \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v perry-data:/data \
+  -p 8080:8080 \
+  -e PERRY_BASE_URL=https://perry.example.org \
+  -e PERRY_AUTH_ISSUER=https://auth.example.org \
+  -e PERRY_AUTH_CLIENT_SECRET=<secret> \
+  -e PERRY_AUTH_ADMIN_GROUP=perry-admins \
+  ghcr.io/ssttevee/perry-server:<version>
+```
+
+What the server does at the first start:
+
+1. It makes the secrets key `/data/secrets.key` (random, mode 0600). **Back up this file apart from the database** (section 6).
+2. It makes the Docker network `perry-net`, and it connects its own container to this network. The server reaches the workspace containers by name on this network (`perry-ws-<id>:7070`).
+3. It makes the database `/data/perry.db`.
+4. It reads the OIDC metadata from the issuer. The server does not start if the provider does not answer.
+
+The workspace image is `ghcr.io/ssttevee/perry-workspace:<version>`, the same version as the server. The server pulls it when the first workspace starts. Set `PERRY_WORKSPACE_IMAGE` to use another image.
+
+The Docker socket gives full control of the Docker host to the server container. Use a dedicated host. See the notes in [deploy/README.md](../deploy/README.md), section 4.
+
+## 3. The OIDC client
+
+Add a client to your provider. The values:
+
+- Client id: `perry`. Set `PERRY_AUTH_CLIENT_ID` for another id.
+- Redirect URI: `https://perry.example.org/api/v1/auth/callback` (the value of `PERRY_BASE_URL` and the path).
+- Scopes: `openid profile email groups`.
+- Client type: confidential, PKCE `S256`, grant `authorization_code`, token endpoint method `client_secret_basic`.
+- The ID token (or the userinfo answer) must have the claim `groups`, if you use `PERRY_AUTH_ADMIN_GROUP`.
+
+Make the group of the admins (for example `perry-admins`) in the provider. A member of the group is an instance admin.
+
+The complete Authelia client block is in [docs/authelia.md](authelia.md). If the provider has a certificate from a private CA, mount the CA file and set `PERRY_AUTH_CA_FILE`.
+
+## 4. The reverse proxy
+
+The server listens on plain HTTP on port 8080. Your proxy must:
+
+- Send the requests for the public host name to port 8080 of the server.
+- Keep the `Host` header. The server checks the origin of requests with it.
+- Set `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`.
+- Allow WebSocket upgrades (the client and the terminals use them).
+- Not use forward-auth in front of Perry. Perry does its own sign-in. See [deploy/README.md](../deploy/README.md), section 1d, for the paths that must stay open.
+
+A Caddy example:
+
+```
+perry.example.org {
+	reverse_proxy 192.0.2.10:8080
+}
+```
+
+When the proxy runs in a container, you can put it on the network `perry-net` and use `perry-server:8080`. Then you do not need to publish the port. Publish the port on a trusted address only (`-p 192.0.2.10:8080:8080`).
+
+## 5. Environment variables
+
+An empty value counts as not set. A variable replaces the same value of a config file.
+
+| Variable | Default | Use |
+|---|---|---|
+| `PERRY_BASE_URL` | none (needed) | The public URL, for example `https://perry.example.org`. |
+| `PERRY_LISTEN` | `0.0.0.0:8080` | The address of the HTTP listener in the container. |
+| `PERRY_DATA_DIR` | `/data` | The directory of `perry.db` and `secrets.key`. |
+| `PERRY_SECRETS_KEY_FILE` | `<data dir>/secrets.key` | A key file that you made. It must exist. |
+| `PERRY_AUTH_ISSUER` | none (needed) | The issuer URL of the OIDC provider. |
+| `PERRY_AUTH_IDENTITY_ISSUER` | the issuer of the ID token | The issuer value in the user key. Use it only when the provider has two names. |
+| `PERRY_AUTH_CLIENT_ID` | `perry` | The OIDC client id. |
+| `PERRY_AUTH_CLIENT_SECRET` | none | The OIDC client secret. |
+| `PERRY_AUTH_CLIENT_SECRET_FILE` | none | A file with the client secret. Use this or the variable above, not both. |
+| `PERRY_AUTH_ADMIN_GROUP` | none | The OIDC group of the instance admins. |
+| `PERRY_AUTH_CA_FILE` | none | A PEM file with extra CA certificates for the OIDC provider. |
+| `PERRY_AUTH_SCOPES` | `profile,email,groups` | Scopes in addition to `openid`, separated by commas. |
+| `PERRY_WORKSPACE_IMAGE` | `ghcr.io/ssttevee/perry-workspace:<version>` | The workspace image. `PERRY_RUNNER_IMAGE` is the old name. |
+| `PERRY_NETWORK` | `perry-net` | The Docker network of the server and the workspace containers. |
+| `PERRY_APPS_DOMAIN` | none (proxy off) | The base domain of the workspace port proxy (section 7). |
+| `PERRY_WEB_DIR` | `/usr/share/perry/web` | The web client files. An empty value runs a headless server. |
+| `PERRY_EXECUTOR_LISTEN` | none | A second plain listener for executors, for example `0.0.0.0:7443` (section 7). |
+| `PERRY_EXECUTOR_CA_URL`, `PERRY_EXECUTOR_CA_FILE` | none | A URL or a file with the CA certificate for the enrollment commands of executors. |
+| `PERRY_DEV_REGISTRY` | none | The `host:port` of a dev registry. The server gives it to the workspace containers (section 7). |
+| `PERRY_CONFIG` | none | The path of an optional TOML config file (the option `--config`). |
+| `RUST_LOG` | `info` | The log level. |
+
+All other settings (timeouts, limits, the scheduler) need a config file. Mount a file at `/etc/perry/perry-server.toml`. The server reads it when it exists. The keys are in [docs/perry-server.example.toml](perry-server.example.toml). The variables above replace the values of the file.
+
+The server never writes the values of secrets to its log. Pass the client secret as a file (`-v ./secret:/run/secrets/oidc:ro -e PERRY_AUTH_CLIENT_SECRET_FILE=/run/secrets/oidc`) if you do not want it in the output of `docker inspect`.
+
+## 6. Volumes and backups
+
+| Volume | Content | Back up? |
+|---|---|---|
+| `perry-data` (`/data`) | `perry.db` and `secrets.key` | Yes. Keep a copy of `secrets.key` in a place apart from the database. |
+| `perry-ws-<id>-data` | The files of one workspace (repositories, sessions) | Yes. |
+| `perry-ws-<id>-docker` | The inner Docker state of one workspace | Usually no. It is a cache. |
+
+The database holds the secrets of users, encrypted with `secrets.key`. Without the key, these secrets are lost. The server refuses to make a new key when the database has encrypted secrets and the key file is missing. Restore the original key file.
+
+A copy of a running SQLite file can be wrong. Stop the server first:
+
+```sh
+docker stop perry-server
+docker run --rm -v perry-data:/data:ro -v "$PWD:/backup" debian:bookworm-slim \
+  tar czf /backup/perry-data.tgz -C /data .
+docker start perry-server
+```
+
+Stop a workspace before you copy its data volume.
+
+## 7. Optional parts
+
+### Executors on other machines
+
+Executors connect through the public URL, like every client. For a LAN or a Tailscale address, start the private listener and publish its port on that address only:
+
+```sh
+  -e PERRY_EXECUTOR_LISTEN=0.0.0.0:7443 \
+  -p 192.0.2.10:7443:7443 \
+```
+
+Set `server_url = "http://192.0.2.10:7443"` in the executor config. Never publish this port on an untrusted network. See [docs/executors.md](executors.md).
+
+### The workspace port proxy
+
+Set `PERRY_APPS_DOMAIN=apps.example.org`. You need the DNS name `*.apps.example.org` and a wildcard certificate. The proxy sends `*.apps.example.org` to port 8080 of the server, like the main host. The domain must not be the main host or a parent of it.
+
+### The dev registry
+
+`PERRY_DEV_REGISTRY=perry-registry:5000` tells the workspace containers about a registry. You must run that registry yourself, on the network `perry-net`, with the alias `perry-registry`. This is only for development.
+
+## 8. What this mode does not have
+
+- **Self-update.** The self-update needs the Compose stack. Settings > Instance > Updates and the API say that it is not available. To update, pull the new image, remove the container and run the same `docker run` again with the new version. The volume keeps your data. A server of a new version can migrate the database. Take a backup before.
+- The sample users, the local CA and the phone test of `deploy/lan.sh`.
+
+## 9. Check the result
+
+```sh
+docker logs perry-server | head -20
+curl -fsS http://127.0.0.1:8080/api/v1/version
+docker network inspect perry-net --format '{{range .Containers}}{{.Name}} {{end}}'
+```
+
+The network must list `perry-server`. Open `https://perry.example.org` and sign in.
+
+## 10. Problems
+
+- `the public base URL is not set`: set `PERRY_BASE_URL`.
+- The server does not start and the log names the OIDC provider: the container cannot reach the issuer. Check DNS and the CA.
+- `the secrets key ... is missing, but the database already has encrypted secrets`: you removed `secrets.key`. Restore it.
+- The log says `cannot find the id of that container`: the server cannot see its own container (host network mode). Connect the container to the network by hand: `docker network connect perry-net perry-server`.

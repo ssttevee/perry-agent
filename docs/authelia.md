@@ -63,6 +63,22 @@ admin_group = "perry-admins"        # optional
 # desktop_token_ttl_secs = 7776000  # desktop token, 90 days. 0 means no expiry
 ```
 
+Each key has an environment variable (the manual install uses them, with no config file; see [install-manual.md](install-manual.md)). A variable replaces the value of the file.
+
+| TOML key | Environment variable |
+|---|---|
+| `base_url` | `PERRY_BASE_URL` |
+| `auth.issuer` | `PERRY_AUTH_ISSUER` |
+| `auth.identity_issuer` | `PERRY_AUTH_IDENTITY_ISSUER` |
+| `auth.client_id` | `PERRY_AUTH_CLIENT_ID` (default `perry` without a config file) |
+| `auth.client_secret` | `PERRY_AUTH_CLIENT_SECRET` |
+| `auth.client_secret_file` | `PERRY_AUTH_CLIENT_SECRET_FILE` |
+| `auth.ca_file` | `PERRY_AUTH_CA_FILE` |
+| `auth.scopes` | `PERRY_AUTH_SCOPES` (separated by commas) |
+| `auth.admin_group` | `PERRY_AUTH_ADMIN_GROUP` |
+
+The other `[auth]` keys have no variable. Use a config file for them.
+
 Rules:
 
 - The server reads the provider metadata at start. It fails to start if Authelia does not answer.
