@@ -38,8 +38,8 @@ jobs:
       - name: Install zig and cargo-zigbuild (Linux)
         if: contains(matrix.target, 'linux')
         run: |
-          pip install --user 'ziglang==0.14.1'
-          cargo install --locked cargo-zigbuild --version 0.20.1
+          pip install --user 'ziglang==0.15.1'
+          cargo install --locked cargo-zigbuild --version 0.24.1
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Build and package
         shell: bash
