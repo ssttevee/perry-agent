@@ -2102,3 +2102,33 @@ fn the_registry_env_of_the_server_replaces_the_config_and_an_empty_value_does_no
     c.apply_env_dev_registry(Some(""));
     assert_eq!(c.dev_registry.as_deref(), Some("perry-registry:5000"));
 }
+
+#[tokio::test]
+async fn a_new_default_image_reaches_a_workspace_without_an_override_at_its_next_create() {
+    // WI-114: an update changes the instance default image at run time.
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    assert_eq!(
+        e.rt.default_image(),
+        DockerConfig::default().workspace_image
+    );
+    e.rt.set_default_image("registry/perry-workspace:new");
+    assert_eq!(e.rt.default_image(), "registry/perry-workspace:new");
+    e.rt.recreate(&id).await.unwrap();
+    let (info, _) = e.docker.container(&container_name(&id)).unwrap();
+    assert_eq!(info.image, "registry/perry-workspace:new");
+    // A workspace override still wins.
+    e.db.update_workspace(
+        &id,
+        UpdateWorkspace {
+            image_override: Some(Some("perry-workspace-dev:dev".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    e.rt.recreate(&id).await.unwrap();
+    let (info, _) = e.docker.container(&container_name(&id)).unwrap();
+    assert_eq!(info.image, "perry-workspace-dev:dev");
+}

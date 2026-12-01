@@ -50,7 +50,7 @@ pub(crate) mod sessions;
 pub(crate) mod side_chats;
 mod state;
 pub mod terminals;
-mod updates;
+pub(crate) mod updates;
 mod users;
 mod workspaces;
 mod ws;

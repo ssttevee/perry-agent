@@ -916,3 +916,211 @@ fn settings_come_from_the_environment_and_the_labels() {
     let none = |_: &str| None;
     assert!(UpdateSettings::detect(&none, Some(&own), &config).is_err());
 }
+
+// ---- the API ----
+
+mod api {
+    use super::*;
+    use crate::api::fake::FakeRunner;
+    use crate::api::{ApiConfig, AppState, router};
+    use crate::identity::{AuthMethod, AuthenticatedUser};
+    use axum::body::Body;
+    use axum::extract::Request;
+    use axum::http::{Method, StatusCode};
+    use axum::middleware::{Next, from_fn};
+    use axum::response::Response;
+    use http_body_util::BodyExt;
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    async fn test_auth(mut req: Request, next: Next) -> Response {
+        let user = req
+            .headers()
+            .get("x-test-user")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if let Some(user_id) = user {
+            let is_admin = req.headers().contains_key("x-test-admin");
+            req.extensions_mut().insert(AuthenticatedUser {
+                user_id,
+                is_admin,
+                method: AuthMethod::Dev,
+            });
+        }
+        next.run(req).await
+    }
+
+    struct Api {
+        env: Env,
+        state: AppState,
+        app: axum::Router,
+    }
+
+    async fn api(with_manager: bool) -> Api {
+        let env = env().await;
+        let state = AppState::new(
+            env.db.clone(),
+            Arc::new(FakeRunner::new()),
+            &ApiConfig::default(),
+        );
+        if with_manager {
+            assert!(state.updates.set(env.mgr.clone()).is_ok());
+        }
+        let app = router(state.clone()).layer(from_fn(test_auth));
+        Api { env, state, app }
+    }
+
+    impl Api {
+        async fn call(
+            &self,
+            admin: bool,
+            method: Method,
+            path: &str,
+            body: Option<Value>,
+        ) -> (StatusCode, Value) {
+            let mut req = Request::builder()
+                .method(method)
+                .uri(format!("/api/v1{path}"))
+                .header("x-test-user", "u1");
+            if admin {
+                req = req.header("x-test-admin", "1");
+            }
+            let body = match body {
+                Some(v) => {
+                    req = req.header("content-type", "application/json");
+                    Body::from(v.to_string())
+                }
+                None => Body::empty(),
+            };
+            let resp = self
+                .app
+                .clone()
+                .oneshot(req.body(body).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn only_an_admin_can_start_or_list_updates() {
+        let a = api(true).await;
+        let (status, _) = a
+            .call(
+                false,
+                Method::POST,
+                "/admin/update",
+                Some(json!({"tag": "t"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = a.call(false, Method::GET, "/admin/updates", None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(a.env.db.list_updates(5).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_api_starts_lists_and_refuses_a_second_update() {
+        let a = api(true).await;
+        let (status, body) = a
+            .call(
+                true,
+                Method::POST,
+                "/admin/update",
+                Some(json!({"tag": "dev-1"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["state"], "pulling");
+        assert_eq!(body["tag"], "dev-1");
+        let id = body["id"].as_str().unwrap().to_owned();
+        let (status, body) = a
+            .call(
+                true,
+                Method::POST,
+                "/admin/update",
+                Some(json!({"tag": "dev-2"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let (status, body) = a
+            .call(
+                true,
+                Method::POST,
+                "/admin/update",
+                Some(json!({"tag": "a b"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (status, body) = a.call(true, Method::GET, "/admin/updates", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["items"][0]["id"], id);
+        assert_eq!(
+            body["items"][0]["log_path"],
+            format!("/srv/perry/deploy/.generated/update/{id}.log")
+        );
+        wait_for(|| async { a.env.docker.updater_spec(&id).is_some() }).await;
+    }
+
+    #[tokio::test]
+    async fn a_server_that_cannot_update_answers_501() {
+        let a = api(false).await;
+        let (status, body) = a
+            .call(
+                true,
+                Method::POST,
+                "/admin/update",
+                Some(json!({"tag": "t"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+        assert_eq!(body["code"], "update_unavailable");
+        let _ = &a.state;
+    }
+
+    #[tokio::test]
+    async fn the_tool_request_needs_a_session_of_an_admin() {
+        use crate::api::updates::runner_start;
+        use perry_protocol::runner::RunnerResponse;
+        let a = api(true).await;
+        let (ws, sid) = session(&a.env.db).await;
+        let session_id: perry_protocol::SessionId = sid.parse().unwrap();
+        let ws_id: perry_protocol::WorkspaceId = ws.id.parse().unwrap();
+        // The session of an admin starts the update, and the row keeps the session.
+        let answer = runner_start(&a.state, ws_id, session_id, "dev-9".into()).await;
+        let RunnerResponse::UpdateStarted { update_id } = answer else {
+            panic!("{answer:?}");
+        };
+        let row = a.env.db.get_update(&update_id).await.unwrap().unwrap();
+        assert_eq!(row.session_id.as_deref(), Some(sid.as_str()));
+        // A second one: conflict.
+        let answer = runner_start(&a.state, ws_id, session_id, "dev-10".into()).await;
+        assert!(matches!(answer, RunnerResponse::Error { ref code, .. } if code == "conflict"));
+        // Another workspace may not use the session.
+        let other: perry_protocol::WorkspaceId =
+            "0190b000-0000-7000-8000-000000000001".parse().unwrap();
+        let answer = runner_start(&a.state, other, session_id, "dev-11".into()).await;
+        assert!(matches!(answer, RunnerResponse::Error { ref code, .. } if code == "not_found"));
+        // The user is not an admin any more: forbidden.
+        let b = api(true).await;
+        let (ws, sid) = session(&b.env.db).await;
+        sqlx::query("UPDATE users SET is_admin = 0")
+            .execute(b.env.db.pool())
+            .await
+            .unwrap();
+        let answer = runner_start(
+            &b.state,
+            ws.id.parse().unwrap(),
+            sid.parse().unwrap(),
+            "dev-9".into(),
+        )
+        .await;
+        assert!(matches!(answer, RunnerResponse::Error { ref code, .. } if code == "forbidden"));
+        assert!(b.env.db.list_updates(5).await.unwrap().is_empty());
+    }
+}
