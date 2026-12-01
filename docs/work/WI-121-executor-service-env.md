@@ -58,3 +58,9 @@ What the user must test:
 
 - `doctor` cannot show the live `PATH` of the running service. A later item can add a status command that the running executor answers.
 - An `[env]` change needs a restart of the service. A later item can reload the config on a signal.
+
+### 2026-12-01, orchestrator check on the Mac
+
+- A repeat `install` failed with "Bootstrap failed: 5: Input/output error". The cause: `launchctl bootout` returns before the old job has stopped. I added a retry of `bootstrap` (20 tries, 500 ms apart) with two tests (commit "executor: try launchctl bootstrap again while the old job stops"). The failed tries still print the launchctl message once.
+- After the fix, `install` from my shell wrote my shell `PATH` into the plist, with no hand edit. `doctor --dev` in the service environment finds Zig 0.17.0, Node and both toolchains.
+- Not checked: Windows and Linux `check-all.sh` with `run_on` (the Windows executor is offline). This stays open for WI-117.
