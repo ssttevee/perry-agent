@@ -97,3 +97,49 @@ async fn store_sign_in_keeps_the_token_and_connects() {
     assert_eq!(creds.get(server).unwrap().as_deref(), Some("desktop-token"));
     store.shutdown();
 }
+
+#[tokio::test]
+async fn hosted_sign_in_exchanges_the_code_with_the_verifier_and_connects() {
+    let fake = fake_with_sessions(vec![]).await;
+    fake.require_token("desktop-token");
+    let (store, _, creds) = new_store();
+    let server = store.add_server("A", &fake.url(), None).await.unwrap();
+    wait_until("auth", || {
+        store.connection_status(server) == Some(ConnectionStatus::AuthRequired)
+    })
+    .await;
+    let err = store
+        .finish_hosted_sign_in(server, "wrong", "verifier")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("invalid_code"), "{err}");
+    assert_eq!(creds.get(server).unwrap(), None);
+    store
+        .finish_hosted_sign_in(server, "one-time", "verifier")
+        .await
+        .unwrap();
+    wait_connected(&store, server).await;
+    assert_eq!(creds.get(server).unwrap().as_deref(), Some("desktop-token"));
+    store.shutdown();
+}
+
+#[tokio::test]
+async fn only_the_cookie_server_connects_without_a_token() {
+    let fake = fake_with_sessions(vec![]).await;
+    let other = fake_with_sessions(vec![]).await;
+    let cache = std::sync::Arc::new(perry_client_core::MemoryCache::new());
+    let creds = std::sync::Arc::new(perry_client_core::MemoryCredentials::new());
+    let options = perry_client_core::Options {
+        cookie_origin: Some(fake.url()),
+        ..fast_options()
+    };
+    let store = perry_client_core::ClientStore::new(cache, creds, options).unwrap();
+    let own = store.add_server("own", &fake.url(), None).await.unwrap();
+    let foreign = store.add_server("other", &other.url(), None).await.unwrap();
+    wait_connected(&store, own).await;
+    wait_until("auth", || {
+        store.connection_status(foreign) == Some(ConnectionStatus::AuthRequired)
+    })
+    .await;
+    store.shutdown();
+}
