@@ -8,19 +8,27 @@
 #                                   made safe for a cache id), so that two branches do not share
 #                                   a stale BuildKit target cache. PERRY_CACHE_SUFFIX sets it.
 #
+# The script runs on Linux, macOS and Windows (Git Bash). It runs all steps, also after a failure.
+# At the end it prints a summary of 40 lines or less: each step with ok, FAILED or skipped, and
+# the names of the failed tests. The exit code is 1 when a step failed.
+#
 # Set PERRY_GIT_WORKAROUND=1 when ~/.gitconfig rewrites GitHub URLs to SSH and cargo
 # cannot fetch Zed.
+# Set PERRY_CACHE_DIR (an executor does this for each command) to keep the build output there:
+# $PERRY_CACHE_DIR/target for the root workspace and $PERRY_CACHE_DIR/ui-target for ui/.
+# A CARGO_TARGET_DIR that you set yourself wins for the root workspace.
+# Set PERRY_SKIP_UI=1 to skip the ui/ steps (for example on a machine without Zig).
 #
 # The ui/ workspace needs Zig 0.17 (it builds libghostty-vt for ui/terminal). Put zig on PATH, or
 # set ZIG to the path of the zig program. See ui/README.md.
-set -euo pipefail
+set -uo pipefail
 
 docker=0
 for arg in "$@"; do
   case "$arg" in
     --docker) docker=1 ;;
     -h | --help)
-      sed -n '2,13p' "$0"
+      sed -n '2,23p' "$0"
       exit 0
       ;;
     *)
@@ -31,48 +39,174 @@ for arg in "$@"; do
 done
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-cd "$root"
+cd "$root" || exit 1
+
+case "$(uname -s)" in
+  Linux*) os=linux ;;
+  Darwin*) os=macos ;;
+  MINGW* | MSYS* | CYGWIN*) os=windows ;;
+  *) os=other ;;
+esac
 
 if [ "${PERRY_GIT_WORKAROUND:-0}" = 1 ]; then
   export GIT_CONFIG_GLOBAL=/dev/null CARGO_NET_GIT_FETCH_WITH_CLI=true
 fi
 
-step() { printf '\n==> %s\n' "$*"; }
+# Cargo locks a target directory, so sessions that share one wait for each other.
+root_target=${CARGO_TARGET_DIR:-}
+ui_target=${CARGO_TARGET_DIR:-}
+if [ -n "${PERRY_CACHE_DIR:-}" ]; then
+  cache=$PERRY_CACHE_DIR
+  # Git Bash: use forward slashes, so that cargo and the shell read the same path.
+  if [ "$os" = windows ] && command -v cygpath >/dev/null 2>&1; then
+    cache=$(cygpath -m "$cache")
+  fi
+  cache=${cache%/}
+  mkdir -p "$cache" || echo "warning: cannot create PERRY_CACHE_DIR $cache" >&2
+  root_target=${CARGO_TARGET_DIR:-$cache/target}
+  ui_target=$cache/ui-target
+fi
+# One shared CARGO_TARGET_DIR would make both workspaces share a directory. Keep them apart.
+if [ -n "${CARGO_TARGET_DIR:-}" ] && [ -z "${PERRY_CACHE_DIR:-}" ]; then
+  ui_target=$CARGO_TARGET_DIR/ui
+fi
+
+# The steps, the results and the failed tests.
+names=()
+results=()
+times=()
+failed_tests=()
+failures=0
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/perry-check.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+# Print a line for each step, and the failed tests. Always at most 40 lines.
+print_summary() {
+  local i max=14
+  printf '\n==> Summary (%s)\n' "$os"
+  for i in "${!names[@]}"; do
+    printf '  %-9s %-34s %s\n' "${results[$i]}" "${names[$i]}" "${times[$i]}"
+  done
+  if [ "${#failed_tests[@]}" -gt 0 ]; then
+    printf 'Failed tests:\n'
+    for i in "${!failed_tests[@]}"; do
+      if [ "$i" -ge "$max" ]; then
+        printf '  and %d more (see the log above)\n' $((${#failed_tests[@]} - max))
+        break
+      fi
+      printf '  %s\n' "${failed_tests[$i]}"
+    done
+  fi
+  if [ "$failures" -eq 0 ]; then
+    printf 'All checks passed.\n'
+  else
+    printf '%d step(s) failed.\n' "$failures"
+  fi
+}
+
+# Print the summary when the script ends, also after an interrupt.
+finish() {
+  local code=$?
+  trap - EXIT
+  print_summary
+  rm -rf "$tmp"
+  if [ "$failures" -ne 0 ] && [ "$code" -eq 0 ]; then code=1; fi
+  exit "$code"
+}
+trap finish EXIT
+trap 'exit 130' INT TERM
+
+# run <name> <dir> <command...>: run one step in a directory, and record the result.
+run() {
+  local name=$1 dir=$2 start rc log
+  shift 2
+  printf '\n==> %s\n' "$name"
+  log="$tmp/step.log"
+  start=$SECONDS
+  (cd "$dir" && "$@") 2>&1 | tee "$log"
+  rc=${PIPESTATUS[0]}
+  names+=("$name")
+  times+=("$((SECONDS - start))s")
+  if [ "$rc" -eq 0 ]; then
+    results+=(ok)
+  else
+    results+=(FAILED)
+    failures=$((failures + 1))
+    # Test names come from the lines "test <name> ... FAILED" of the test harness.
+    local t
+    while IFS= read -r t; do
+      [ -n "$t" ] && failed_tests+=("$t ($name)")
+    done < <(sed -n 's/\r$//; s/^test \(.*\) \.\.\. FAILED$/\1/p' "$log")
+  fi
+}
+
+# skip <name> <reason>: record a step that does not run.
+skip() {
+  printf '\n==> %s: skipped, %s\n' "$1" "$2"
+  names+=("$1")
+  results+=(skipped)
+  times+=("($2)")
+}
+
+# fail <name> <reason>: record a step that cannot start.
+fail() {
+  printf '\n==> %s: FAILED, %s\n' "$1" "$2" >&2
+  names+=("$1")
+  results+=(FAILED)
+  times+=("($2)")
+  failures=$((failures + 1))
+}
+
+# with_target <dir> <command...>: run a command with CARGO_TARGET_DIR=<dir>. An empty <dir>
+# leaves cargo to use its default (an empty CARGO_TARGET_DIR is not the same as an unset one).
+with_target() {
+  local dir=$1
+  shift
+  if [ -n "$dir" ]; then export CARGO_TARGET_DIR=$dir; else unset CARGO_TARGET_DIR; fi
+  "$@"
+}
+root_cargo() { with_target "$root_target" "$@"; }
+ui_cargo() { with_target "$ui_target" "$@"; }
+
+run "root: cargo fmt --check" "$root" root_cargo cargo fmt --check
+run "root: cargo clippy" "$root" root_cargo \
+  cargo clippy --all-targets --all-features -- -D warnings
+run "root: cargo test" "$root" root_cargo cargo test --all-features
 
 # libghostty-vt builds with Zig 0.17. The build script of libghostty-vt-sys reads ZIG, or uses
 # `zig` from PATH. Stop early with a clear message instead of a build script error.
-zig=${ZIG:-zig}
-if ! zig_version=$("$zig" version 2>/dev/null); then
-  echo "Zig 0.17 is missing. Put zig on PATH or set ZIG (see ui/README.md)." >&2
-  exit 1
+if [ "${PERRY_SKIP_UI:-0}" = 1 ]; then
+  for s in "ui: cargo fmt --check" "ui: cargo clippy" "ui: cargo test" "ui: wasm check"; do
+    skip "$s" "PERRY_SKIP_UI=1"
+  done
+else
+  zig=${ZIG:-zig}
+  zig_version=$("$zig" version 2>/dev/null | tr -d '\r')
+  case "$zig_version" in
+    0.17.*)
+      export ZIG=$zig
+      run "ui: cargo fmt --check" "$root/ui" ui_cargo cargo fmt --check
+      run "ui: cargo clippy" "$root/ui" ui_cargo \
+        cargo clippy --all-targets -- -D warnings
+      run "ui: cargo test" "$root/ui" ui_cargo cargo test
+      # The wasm target comes from ui/rust-toolchain.toml. rustup installs it on the first call.
+      run "ui: wasm check" "$root/ui" ui_cargo \
+        cargo check -p perry-web --target wasm32-unknown-unknown
+      ;;
+    *)
+      if [ -z "$zig_version" ]; then
+        reason="Zig 0.17 is missing. Put zig on PATH or set ZIG (see ui/README.md)"
+      else
+        reason="Zig 0.17 is needed, but '$zig' is version $zig_version (see ui/README.md)"
+      fi
+      # fmt needs no Zig, so it still runs.
+      run "ui: cargo fmt --check" "$root/ui" ui_cargo cargo fmt --check
+      for s in "ui: cargo clippy" "ui: cargo test" "ui: wasm check"; do
+        fail "$s" "$reason"
+      done
+      ;;
+  esac
 fi
-case "$zig_version" in
-  0.17.*) ;;
-  *)
-    echo "Zig 0.17 is needed, but '$zig' is version $zig_version (see ui/README.md)." >&2
-    exit 1
-    ;;
-esac
-export ZIG=$zig
-
-step "root: cargo fmt --check"
-cargo fmt --check
-step "root: cargo clippy"
-cargo clippy --all-targets --all-features -- -D warnings
-step "root: cargo test"
-cargo test --all-features
-
-(
-  cd "$root/ui"
-  step "ui: cargo fmt --check"
-  cargo fmt --check
-  step "ui: cargo clippy"
-  cargo clippy --all-targets -- -D warnings
-  step "ui: cargo test"
-  cargo test
-  step "ui: wasm check"
-  cargo check -p perry-web --target wasm32-unknown-unknown
-)
 
 if [ "$docker" = 1 ]; then
   # The branch name, with each character that a cache id does not like replaced by "-".
@@ -80,10 +214,8 @@ if [ "$docker" = 1 ]; then
   suffix="${PERRY_CACHE_SUFFIX:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)}"
   if [ -z "$suffix" ] || [ "$suffix" = HEAD ]; then suffix=detached; fi
   suffix="$(printf '%s' "$suffix" | tr -c 'A-Za-z0-9_.\n-' '-' | cut -c1-48)"
-  step "docker: server image (cache suffix $suffix)"
-  docker build --build-arg "CACHE_SUFFIX=$suffix" -f docker/server/Dockerfile -t perry-server:check .
-  step "docker: workspace image (cache suffix $suffix)"
-  docker build --build-arg "CACHE_SUFFIX=$suffix" -f docker/runner/Dockerfile -t perry-workspace:check .
+  run "docker: server image" "$root" \
+    docker build --build-arg "CACHE_SUFFIX=$suffix" -f docker/server/Dockerfile -t perry-server:check .
+  run "docker: workspace image" "$root" \
+    docker build --build-arg "CACHE_SUFFIX=$suffix" -f docker/runner/Dockerfile -t perry-workspace:check .
 fi
-
-printf '\nAll checks passed.\n'
