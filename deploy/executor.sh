@@ -28,8 +28,21 @@ ENVF="$GEN/compose.env"
 env_value() { sed -n "s/^$1=//p" "$ENVF" | tail -1; }
 HOST="$(env_value PERRY_HOST)"
 PORT="$(env_value PERRY_HTTPS_PORT)"
-URL="https://$HOST:$PORT"
-CA="$GEN/tls/ca.crt"
+MODE="$(env_value PERRY_MODE)"
+MODE="${MODE:-bundled}"
+if [ "$MODE" = external ]; then
+    # An existing reverse proxy ends TLS with a public certificate. The system CA store is
+    # enough: no CA file.
+    URL="$(env_value PERRY_PUBLIC_URL)"
+    [ -n "$URL" ] || URL="https://$HOST"
+    CA=""
+else
+    URL="https://$HOST:$PORT"
+    CA="$GEN/tls/ca.crt"
+fi
+# The curl option for the CA of the local stack. It is empty in the mode external.
+CA_OPT=()
+[ -z "$CA" ] || CA_OPT=(--cacert "$CA")
 compose() { docker compose -f "$HERE/compose.yaml" --env-file "$ENVF" "$@"; }
 # Start the Linux executor. `build` is set by the `linux` command.
 compose_up() {
@@ -61,7 +74,7 @@ make_token() {
     # The cookie goes to curl on stdin (a config), so that it is not in the process list.
     local body
     body="$(printf 'header = "Cookie: perry_session=%s"\n' "$PERRY_SESSION" \
-        | curl -fsS -K - --cacert "$CA" \
+        | curl -fsS -K - ${CA_OPT[@]+"${CA_OPT[@]}"} \
             -H 'Content-Type: application/json' -d "{\"name\":\"$name\"}" \
             "$URL/api/v1/executors/enrollments")"
     printf '%s' "$body" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p'
@@ -90,6 +103,9 @@ linux)
         PERRY_EXECUTOR_TOKEN="$(make_token "$name")" PERRY_EXECUTOR_NAME="$name" \
             PERRY_EXECUTOR_IMAGE="$image" compose_up
     fi
+    if [ "$MODE" = external ]; then
+        echo "The container enrolls through $URL (system CA store). The name must resolve in the container."
+    fi
     echo "Started. Check: curl or Settings > Instance > Executors. Logs:"
     echo "  docker compose -f deploy/compose.yaml --env-file $ENVF --profile executors logs -f executor-linux"
     ;;
@@ -99,12 +115,21 @@ macos)
     echo "1. Build:"
     echo "     cargo build -p perry-executor --release"
     echo "2. Make a token (Settings > Instance > Executors > Add executor, or: deploy/executor.sh token $name)."
-    echo "3. Enroll. The CA file is only for the local CA of this stack:"
-    echo "     target/release/perry-executor enroll $URL --token <token> --name $name --ca-cert $CA"
+    if [ -n "$CA" ]; then
+        echo "3. Enroll. The CA file is only for the local CA of this stack:"
+        echo "     target/release/perry-executor enroll $URL --token <token> --name $name --ca-cert $CA"
+    else
+        echo "3. Enroll. The public certificate of the reverse proxy needs no CA file:"
+        echo "     target/release/perry-executor enroll $URL --token <token> --name $name"
+    fi
     echo "4. Run:"
     echo "     target/release/perry-executor run"
     echo "To use the private listener (plain HTTP) instead of the public URL, change"
     echo "server_url in ~/.config/perry-executor/config.toml to http://<host address>:${PERRY_EXECUTOR_PORT:-7443}."
+    if [ "$MODE" = external ]; then
+        echo "The listener is published on $(env_value PERRY_EXECUTOR_BIND_ADDR | grep . || echo 127.0.0.1) only."
+        echo "Set PERRY_EXECUTOR_BIND_ADDR in $ENVF to a LAN address, and start the stack again, to use it from another host."
+    fi
     echo "See docs/executors.md for launchd, Linux and Windows."
     ;;
 status)

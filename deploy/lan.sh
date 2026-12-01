@@ -41,10 +41,18 @@ compose() {
     env -u PERRY_PROJECT -u PERRY_NETWORK -u PERRY_HOST -u PERRY_AUTH_HOST -u PERRY_APPS_DOMAIN \
         -u PERRY_HTTPS_PORT -u PERRY_SERVER_IMAGE -u AUTHELIA_IMAGE -u CADDY_IMAGE \
         -u PERRY_GEN_DIR -u PERRY_BIND_ADDR -u PERRY_CA_HOST_PORT -u PERRY_CA_PORT \
-        -u PERRY_EXECUTOR_CA_URL -u PERRY_VERSION -u PERRY_EXECUTOR_IMAGE -u PERRY_EXECUTOR_PORT \
+        -u PERRY_EXECUTOR_CA_URL -u PERRY_MODE -u PERRY_PUBLIC_URL -u PERRY_VERSION -u PERRY_EXECUTOR_IMAGE -u PERRY_EXECUTOR_PORT \
         docker compose -f "$HERE/compose.yaml" --env-file "$ENVF" "$@"
 }
 env_get() { sed -n "s/^$2=//p" "$1" | head -n 1; }
+
+# LAN mode edits the bundled Authelia and the bundled Caddy. It does not work with an
+# existing Authelia or an existing reverse proxy (PERRY_MODE other than bundled).
+if [ -f "$ENVF" ]; then
+    stack_mode="$(env_get "$ENVF" PERRY_MODE)"
+    [ -z "$stack_mode" ] || [ "$stack_mode" = bundled ] \
+        || die "LAN mode needs the bundled Authelia and Caddy. This stack has PERRY_MODE=$stack_mode."
+fi
 
 usage() {
     sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' >&2
@@ -231,6 +239,7 @@ identity_issuer = \"$local_auth_url\"|" \
         -e "s|^PERRY_HOST=.*|PERRY_HOST=$domain|" \
         -e "s|^PERRY_AUTH_HOST=.*|PERRY_AUTH_HOST=auth.$domain|" \
         -e "s|^PERRY_APPS_DOMAIN=.*|PERRY_APPS_DOMAIN=apps.$domain|" \
+        -e "s|^PERRY_PUBLIC_URL=.*|PERRY_PUBLIC_URL=$MAIN_URL|" \
         -e "/^PERRY_BIND_ADDR=/d" -e "/^PERRY_CA_HOST_PORT=/d" -e "/^PERRY_EXECUTOR_CA_URL=/d" \
         "$ENVF.local" > "$ENVF.tmp"
     # Executors download the CA from the plain HTTP port. The enrollment commands use this URL.
