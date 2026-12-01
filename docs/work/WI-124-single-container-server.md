@@ -82,7 +82,16 @@ What the orchestrator must check:
 - That an existing stack (compose, mounted config file) starts with the new image. `deploy/e2e.sh` covers it.
 - The Settings > Instance > Updates page in a single-container server shows the 501 text.
 
+### Orchestrator checks after the merge
+
+- `deploy/tests/*.test.sh`: all passed (28, 68, 51).
+- `deploy/e2e.sh` (compose stack, image with no `CMD`): passed in 171 s.
+- `scripts/check-all.sh` on Linux (dev workspace container): all steps ok except one test: `a_restart_during_a_turn_sends_exactly_one_continue_prompt` (`crates/perry-server/tests/app.rs`). It failed 1 of 3 times when run alone. The first prompt sometimes does not start with the "workspace container restarted" text. This test was flaky before WI-124. Follow-up below.
+- Windows: not run. The Windows executor is offline.
+
 ## Follow-ups
+
+- Fix the flaky test `a_restart_during_a_turn_sends_exactly_one_continue_prompt` (WI-112 continue logic or the test timing). It fails about 1 time in 3 on Linux.
 
 - A self-update for a plain container (the server starts a helper that pulls the new image and recreates the container with the same `docker inspect` settings).
 - Environment variables for more settings (`cookie_secure`, `allowed_origins`, `trusted_client_origins`, `idle_timeout_secs`, `cpus`, `memory`).
