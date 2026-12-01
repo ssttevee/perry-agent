@@ -64,7 +64,7 @@ perry-executor upgrade --binary ./perry-executor  # use a file that you built
 
 How the swap works:
 
-- Linux and macOS: the new file replaces the old one with a rename, and the process runs `exec` on it with the same arguments. The process id stays the same, so systemd and launchd keep working.
+- Linux and macOS: the executor saves the old file as `.old`, the new file replaces it with a rename, and the process runs `exec` on it (if that fails, the old file comes back) with the same arguments. The process id stays the same, so systemd and launchd keep working.
 - Windows: the running `perry-executor.exe` is renamed to `perry-executor.exe.old`, the new file moves in, the new program starts, and the old process exits. The next start deletes the `.old` file. If a step fails, the old program comes back.
 - A change of the protocol (the numbers `EXECUTOR_PROTOCOL_MIN` and `EXECUTOR_PROTOCOL_VERSION`) always uses two releases. So it does not matter if you upgrade the executors or the server first. See `perry-protocol`.
 - The executor in the Docker stack is updated with its image, not with `upgrade`.

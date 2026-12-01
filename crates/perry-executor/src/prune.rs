@@ -23,6 +23,21 @@ impl RunLock {
         })
     }
 
+    /// Like [`RunLock::acquire`], but wait up to `wait` for the holder to let go. A new program
+    /// after an upgrade uses it: the old process can hold the lock for a moment.
+    pub fn acquire_wait(root: &Path, wait: std::time::Duration) -> Result<Self> {
+        let end = std::time::Instant::now() + wait;
+        loop {
+            if let Some(lock) = Self::try_acquire(root)? {
+                return Ok(lock);
+            }
+            if std::time::Instant::now() >= end {
+                return Self::acquire(root);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
     /// Like [`RunLock::acquire`], but `None` when another process holds the lock.
     pub fn try_acquire(root: &Path) -> Result<Option<Self>> {
         std::fs::create_dir_all(root)?;

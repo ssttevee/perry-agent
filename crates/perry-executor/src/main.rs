@@ -285,7 +285,12 @@ async fn main() -> Result<()> {
             if tls.ca_cert.is_none() {
                 tls.ca_cert = cfg.ca_cert.clone();
             }
-            let lock = RunLock::acquire(&cfg.root)?;
+            // After an upgrade on Windows, the old process can hold the lock for a moment.
+            let lock = if std::env::var_os(upgrade::UPGRADE_ENV).is_some() {
+                RunLock::acquire_wait(&cfg.root, Duration::from_secs(30))?
+            } else {
+                RunLock::acquire(&cfg.root)?
+            };
             let self_exe = std::env::current_exe().context("cannot find the program path")?;
             upgrade::cleanup_old(&self_exe);
             upgrade::record_exe(&cfg.root, &self_exe)?;

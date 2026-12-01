@@ -123,10 +123,33 @@ pub fn parse_version_line(text: &str) -> Option<String> {
     (!version.is_empty()).then(|| version.to_owned())
 }
 
-/// The path of the staged program: next to the installed one, with `.new` before the
-/// extension (so that Windows still runs it as a program).
-pub fn staged_path(target: &Path) -> PathBuf {
-    sibling(target, ".new", false)
+/// The path of the staged program: next to the installed one, with `.new-<tag>` before the
+/// extension (so that Windows still runs it as a program). The tag is different for each
+/// upgrade, so that two upgrades do not share a file.
+pub fn staged_path(target: &Path, tag: &str) -> PathBuf {
+    sibling(target, &format!(".new-{tag}"), false)
+}
+
+/// The staged programs and part files next to `target`. Tests use it to check that nothing
+/// stays after a failure.
+pub fn staged_files(target: &Path) -> Vec<PathBuf> {
+    let Some(dir) = target.parent() else {
+        return Vec::new();
+    };
+    let prefix = sibling(target, ".new-", false);
+    let prefix = prefix
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // `sibling` puts the mark before the extension: compare the stem part only.
+    let prefix = prefix.split(".new-").next().unwrap_or("").to_owned() + ".new-";
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| e.path())
+        .collect()
 }
 
 /// The path of the saved old program: the installed name and `.old`.
@@ -149,7 +172,10 @@ fn sibling(target: &Path, mark: &str, after_extension: bool) -> PathBuf {
 /// Copy the new program next to the installed one and check that it runs. Returns the
 /// staged path and the version. On a failure it leaves no file.
 pub fn stage(source: &Path, target: &Path) -> Result<(PathBuf, String)> {
-    let staged = staged_path(target);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let staged = staged_path(target, &format!("{}-{nanos}", std::process::id()));
     let part = sibling(&staged, ".part", true);
     let result = (|| {
         std::fs::copy(source, &part).map_err(|e| {
@@ -318,28 +344,50 @@ pub fn apply(
         use std::os::unix::process::CommandExt as _;
         // The lock file is close-on-exec, so the new program takes the lock again.
         let _lock = lock;
-        install_staged(&request.target, &request.staged)?;
-        let error = std::process::Command::new(&request.target)
-            .args(&args)
-            .exec();
+        let (target, staged) = (&request.target, &request.staged);
+        // Keep the old program under `.old` (a hard link: the target never goes missing).
+        // If `exec` fails, it comes back. The new program deletes `.old` when it starts.
+        let old = old_path(target);
+        let _ = std::fs::remove_file(&old);
+        std::fs::hard_link(target, &old)
+            .map_err(|e| Error::Upgrade(format!("cannot save the old program: {e}")))?;
+        if let Err(e) = std::fs::rename(staged, target) {
+            let _ = std::fs::remove_file(&old);
+            return Err(Error::Upgrade(format!(
+                "cannot replace {}: {e}",
+                target.display()
+            )));
+        }
+        let error = std::process::Command::new(target).args(&args).exec();
+        let back = restore_backup(target, &old, staged);
         Err(Error::Upgrade(format!(
-            "cannot start {}: {error}",
-            request.target.display()
+            "cannot start {}: {error}{}",
+            target.display(),
+            match back {
+                Ok(()) => ". The old program is back.".to_owned(),
+                Err(e) => format!(". The old program is at {} ({e}).", old.display()),
+            }
         )))
     }
     #[cfg(not(unix))]
     {
-        // The new program must be able to take the lock.
-        drop(lock);
+        // Keep the lock until the new program runs. The new program waits for the lock
+        // (`PERRY_EXECUTOR_UPGRADE=1`), so no other process can take it in between.
         windows_swap(&request.target, &request.staged, || {
             std::process::Command::new(&request.target)
                 .args(&args)
+                .env(UPGRADE_ENV, "1")
                 .spawn()
                 .map(|_| ())
         })?;
+        drop(lock);
         std::process::exit(0)
     }
 }
+
+/// The environment variable that the swap sets for the new program. The new program then waits
+/// for the run lock, because the old process can still hold it for a moment.
+pub const UPGRADE_ENV: &str = "PERRY_EXECUTOR_UPGRADE";
 
 // ---------------------------------------------------------------------------------------
 // The gate: no new exec while an upgrade waits
@@ -480,8 +528,10 @@ pub async fn upgrade(
     source: Source,
 ) -> Result<Outcome> {
     std::fs::create_dir_all(root)?;
+    // One upgrade at a time: two upgrades must not share the request or the staged files.
+    let _one_at_a_time = UpgradeLock::acquire(root)?;
     // Hold the lock until the end: no executor can start in the middle of an offline swap.
-    let lock = RunLock::try_acquire(root)?;
+    let mut lock = RunLock::try_acquire(root)?;
     let target = match (explicit_target, lock.is_some()) {
         (Some(t), _) => t.to_path_buf(),
         // A running executor says which program it is.
@@ -513,6 +563,11 @@ pub async fn upgrade(
     };
     let (staged, version) = stage(&binary, &target)?;
 
+    // The executor can have stopped while we downloaded and staged. Then nobody would read a
+    // request, so look again.
+    if lock.is_none() {
+        lock = RunLock::try_acquire(root)?;
+    }
     if lock.is_some() {
         if let Err(e) = install_staged(&target, &staged) {
             let _ = std::fs::remove_file(&staged);
@@ -525,11 +580,35 @@ pub async fn upgrade(
         target,
         version: version.clone(),
     };
+    // A request that waits is replaced. Its staged program is not needed any more.
+    let previous = read_request(root);
     if let Err(e) = write_request(root, &request) {
         let _ = std::fs::remove_file(&staged);
         return Err(e);
     }
+    if let Some(old) = previous
+        && old.staged != staged
+    {
+        let _ = std::fs::remove_file(&old.staged);
+    }
     Ok(Outcome::Requested { version })
+}
+
+/// The lock of the `upgrade` command. It waits for another `upgrade`.
+struct UpgradeLock {
+    _file: std::fs::File,
+}
+
+impl UpgradeLock {
+    fn acquire(root: &Path) -> Result<Self> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join("upgrade.lock"))?;
+        file.lock()?;
+        Ok(Self { _file: file })
+    }
 }
 
 /// A directory that is removed when the value is dropped.
@@ -557,12 +636,12 @@ mod tests {
     #[test]
     fn staged_and_old_names() {
         assert_eq!(
-            staged_path(Path::new("/b/perry-executor")),
-            Path::new("/b/perry-executor.new")
+            staged_path(Path::new("/b/perry-executor"), "7"),
+            Path::new("/b/perry-executor.new-7")
         );
         assert_eq!(
-            staged_path(Path::new("C:/b/perry-executor.exe")),
-            Path::new("C:/b/perry-executor.new.exe")
+            staged_path(Path::new("C:/b/perry-executor.exe"), "7"),
+            Path::new("C:/b/perry-executor.new-7.exe")
         );
         assert_eq!(
             old_path(Path::new("C:/b/perry-executor.exe")),
@@ -595,7 +674,7 @@ mod tests {
         let good = script(tmp.path(), "good", "echo perry-executor 9.9.9");
         let (staged, version) = stage(&good, &target).unwrap();
         assert_eq!(version, "9.9.9");
-        assert_eq!(staged, tmp.path().join("perry-executor.new"));
+        assert_eq!(staged_files(&target), std::slice::from_ref(&staged));
         assert!(staged.is_file());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
 
@@ -608,10 +687,10 @@ mod tests {
             let bad = script(tmp.path(), name, body);
             let err = stage(&bad, &target).unwrap_err();
             assert!(matches!(err, Error::Upgrade(_)), "{name}: {err}");
-            assert!(!staged.exists(), "{name}: no staged file stays");
-            assert!(
-                !sibling(&staged, ".part", true).exists(),
-                "{name}: no part file stays"
+            assert_eq!(
+                staged_files(&target),
+                std::slice::from_ref(&staged),
+                "{name}: only the good staged file stays"
             );
             assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
         }
@@ -620,7 +699,7 @@ mod tests {
         std::fs::write(&text, "not a program").unwrap();
         assert!(stage(&text, &target).is_err());
         assert!(stage(&tmp.path().join("missing"), &target).is_err());
-        assert!(!staged.exists());
+        assert_eq!(staged_files(&target), [staged]);
     }
 
     #[test]
@@ -655,7 +734,7 @@ mod tests {
 
     fn files(dir: &Path) -> (PathBuf, PathBuf) {
         let target = dir.join("perry-executor.exe");
-        let staged = staged_path(&target);
+        let staged = staged_path(&target, "t");
         std::fs::write(&target, "old").unwrap();
         std::fs::write(&staged, "new").unwrap();
         (target, staged)
@@ -703,7 +782,7 @@ mod tests {
         let target = tmp.path().join("perry-executor.exe");
         std::fs::write(&target, "old").unwrap();
         // The staged file is missing, so the second rename fails.
-        let staged = staged_path(&target);
+        let staged = staged_path(&target, "t");
         assert!(swap_with_backup(&target, &staged).is_err());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
         assert!(!old_path(&target).exists());

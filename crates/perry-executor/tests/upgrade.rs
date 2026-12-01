@@ -158,7 +158,7 @@ async fn a_bad_program_changes_nothing() {
     );
     assert_eq!(std::fs::read(&exe).unwrap(), before);
     assert!(!upgrade::request_path(&s.root).exists());
-    assert!(!upgrade::staged_path(&exe).exists());
+    assert!(upgrade::staged_files(&exe).is_empty());
     // The executor still works.
     let mut s = s;
     s.home.write("a", "1");
@@ -189,7 +189,32 @@ async fn without_a_running_executor_the_swap_is_direct() {
         std::fs::read(&target).unwrap(),
         std::fs::read(&new).unwrap()
     );
-    assert!(!upgrade::staged_path(&target).exists());
+    assert!(upgrade::staged_files(&target).is_empty());
+    assert!(!upgrade::request_path(&root).exists());
+}
+
+#[test]
+fn a_failed_exec_puts_the_old_program_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    let target = script(tmp.path(), "perry-executor", "echo old");
+    // The staged file cannot run (no execute bit), so `exec` fails after the rename.
+    let staged = tmp.path().join("perry-executor.new-x");
+    std::fs::write(&staged, "not a program").unwrap();
+    let request = upgrade::Request {
+        staged: staged.clone(),
+        target: target.clone(),
+        version: "2".into(),
+    };
+    let lock = perry_executor::prune::RunLock::acquire(&root).unwrap();
+    let err = upgrade::apply(&root, &request, vec![], lock).unwrap_err();
+    assert!(err.to_string().contains("old program is back"), "{err}");
+    assert!(
+        std::fs::read_to_string(&target)
+            .unwrap()
+            .contains("echo old")
+    );
+    assert!(!upgrade::old_path(&target).exists());
     assert!(!upgrade::request_path(&root).exists());
 }
 
@@ -351,6 +376,6 @@ async fn a_wrong_checksum_or_a_missing_entry_stops_the_upgrade() {
         .unwrap_err();
         assert!(err.to_string().contains(want), "{version}: {err}");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
-        assert!(!upgrade::staged_path(&target).exists());
+        assert!(upgrade::staged_files(&target).is_empty());
     }
 }
