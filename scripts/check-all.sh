@@ -17,6 +17,7 @@
 # Set PERRY_CACHE_DIR (an executor does this for each command) to keep the build output there:
 # $PERRY_CACHE_DIR/target for the root workspace and $PERRY_CACHE_DIR/ui-target for ui/.
 # A CARGO_TARGET_DIR that you set yourself wins for the root workspace.
+# On Windows the root steps skip perry-git, perry-runner and perry-server. They use Unix APIs.
 # Set PERRY_SKIP_UI=1 to skip the ui/ steps (for example on a machine without Zig).
 #
 # The ui/ workspace needs Zig 0.17 (it builds libghostty-vt for ui/terminal). Put zig on PATH, or
@@ -28,7 +29,7 @@ for arg in "$@"; do
   case "$arg" in
     --docker) docker=1 ;;
     -h | --help)
-      sed -n '2,23p' "$0"
+      sed -n '2,24p' "$0"
       exit 0
       ;;
     *)
@@ -168,10 +169,18 @@ with_target() {
 root_cargo() { with_target "$root_target" "$@"; }
 ui_cargo() { with_target "$ui_target" "$@"; }
 
+# perry-git, perry-runner and perry-server use Unix APIs (std::os::unix). They run in Linux
+# containers, so they do not build on Windows. Check the other crates there.
+root_scope=(--workspace)
+if [ "$os" = windows ]; then
+  root_scope=(--workspace --exclude perry-git --exclude perry-runner --exclude perry-server)
+  printf '\n==> note: on Windows the root steps skip perry-git, perry-runner and perry-server (Unix only)\n'
+fi
+
 run "root: cargo fmt --check" "$root" root_cargo cargo fmt --check
 run "root: cargo clippy" "$root" root_cargo \
-  cargo clippy --all-targets --all-features -- -D warnings
-run "root: cargo test" "$root" root_cargo cargo test --all-features
+  cargo clippy "${root_scope[@]}" --all-targets --all-features -- -D warnings
+run "root: cargo test" "$root" root_cargo cargo test "${root_scope[@]}" --all-features
 
 # libghostty-vt builds with Zig 0.17. The build script of libghostty-vt-sys reads ZIG, or uses
 # `zig` from PATH. Stop early with a clear message instead of a build script error.

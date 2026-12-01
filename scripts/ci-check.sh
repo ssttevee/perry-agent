@@ -22,7 +22,7 @@ if [ "${PIPESTATUS[0]}" -eq 0 ]; then
   exit 0
 fi
 
-failed=$(sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' "$log")
+failed=$(sed -n 's/\r$//; s/^test \(.*\) \.\.\. FAILED$/\1/p' "$log")
 if [ -z "$failed" ]; then
   echo "ci-check: the check failed, and no test failed. No repeat." >&2
   exit 1
