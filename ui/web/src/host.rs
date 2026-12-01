@@ -4,7 +4,7 @@ use crate::LOGIN_PATH;
 use futures::FutureExt as _;
 use futures::channel::mpsc;
 use futures::future::LocalBoxFuture;
-use perry_client_core::{ClientStore, ServerId};
+use perry_client_core::{ClientStore, Error, ServerId};
 use perry_ui::model::attachments::{MAX_FILE_BYTES, MAX_FILES, size_label};
 use perry_ui::model::local_settings::LocalSettingsBackend;
 use std::cell::{Cell, RefCell};
@@ -17,6 +17,12 @@ const REDIRECT_KEY: &str = "perry.login-redirect-ms";
 /// The app does not redirect twice inside this time. This stops a loop when the login does not
 /// give a session (for example a cookie that the browser blocks).
 const REDIRECT_GUARD_MS: f64 = 15_000.;
+
+/// Why a server may not connect from a web page. The add-server dialog and the server list show
+/// it (design-v7 section 7, "Mixed content").
+const CONNECTION_HELP: &str = "A web page can connect only to a server with HTTPS. \
+If the server uses a private CA, this device must trust that CA. \
+The server must also list the address of this page in trusted_client_origins.";
 
 pub(crate) fn origin() -> Option<String> {
     web_sys::window()?.location().origin().ok()
@@ -49,6 +55,11 @@ pub(crate) fn go_to_login() {
     let _ = window.location().assign(LOGIN_PATH);
 }
 
+/// The time now in milliseconds since the epoch.
+pub(crate) fn now_ms() -> f64 {
+    js_sys::Date::now()
+}
+
 fn js_sys_now() -> f64 {
     web_sys::window()
         .and_then(|w| w.performance())
@@ -59,6 +70,9 @@ fn js_sys_now() -> f64 {
 /// The browser history of the narrow layout (WI-085). Each level of the app has one entry that
 /// holds its depth in the state. The URL does not change.
 pub struct WebHost {
+    /// The server that a Perry server serves this page for (served mode). It uses the cookie
+    /// and cannot be removed.
+    own: Option<ServerId>,
     /// The depth that the history is at, as the host knows it.
     depth: Rc<Cell<usize>>,
     /// The depth that a `history.go` call of the host will reach. Its `popstate` is not a user
@@ -132,7 +146,7 @@ fn state_for(depth: usize, run: f64) -> wasm_bindgen::JsValue {
 }
 
 impl WebHost {
-    pub fn new() -> Self {
+    pub fn new(own: Option<ServerId>) -> Self {
         let depth = Rc::new(Cell::new(0));
         let expected = Rc::new(Cell::new(None));
         let queued = Rc::new(Cell::new(None));
@@ -191,6 +205,7 @@ impl WebHost {
             on_visibility = Some(closure);
         }
         Self {
+            own,
             depth,
             expected,
             queued,
@@ -200,12 +215,6 @@ impl WebHost {
             visibility: Rc::new(RefCell::new(Some(vrx))),
             _on_visibility: on_visibility,
         }
-    }
-}
-
-impl Default for WebHost {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -235,14 +244,29 @@ impl perry_ui::Host for WebHost {
 
     fn sign_in(
         &self,
-        _store: ClientStore,
-        _server: ServerId,
+        store: ClientStore,
+        server: ServerId,
     ) -> LocalBoxFuture<'static, perry_client_core::Result<()>> {
         // The user pressed "Sign in": go to the login at once. The page then unloads.
-        if let Some(window) = web_sys::window() {
-            let _ = window.location().assign(LOGIN_PATH);
+        if self.own == Some(server) {
+            if let Some(window) = web_sys::window() {
+                let _ = window.location().assign(LOGIN_PATH);
+            }
+            return futures::future::pending().boxed_local();
         }
-        futures::future::pending().boxed_local()
+        let base_url = store
+            .servers()
+            .into_iter()
+            .find(|s| s.config.id == server)
+            .map(|s| s.config.base_url);
+        let started = match base_url {
+            Some(base_url) => crate::signin::start(&base_url, server, now_ms()),
+            None => Err(Error::UnknownServer(server)),
+        };
+        match started {
+            Ok(()) => futures::future::pending().boxed_local(),
+            Err(e) => futures::future::ready(Err(e)).boxed_local(),
+        }
     }
 
     fn now_ms(&self) -> i64 {
@@ -277,8 +301,12 @@ impl perry_ui::Host for WebHost {
         }
     }
 
-    fn single_server(&self) -> bool {
-        true
+    fn can_remove_server(&self, server: ServerId) -> bool {
+        perry_client_core::can_remove_server(self.own, server)
+    }
+
+    fn connection_help(&self) -> Option<&'static str> {
+        Some(CONNECTION_HELP)
     }
 
     fn save_file(

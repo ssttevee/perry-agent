@@ -315,7 +315,11 @@ async fn connect_and_serve(
     };
     // A server needs a token. Only the cookie server (the origin of a web client that the
     // server serves) uses the cookie of the browser instead.
-    let cookie_server = inner.opts.cookie_origin.as_deref() == Some(api.base_url());
+    let cookie_server = inner
+        .opts
+        .cookie_origin
+        .as_deref()
+        .is_some_and(|origin| crate::mode::same_server_url(origin, api.base_url()));
     if api.token().is_none() && !cookie_server {
         return Exit::Auth;
     }
