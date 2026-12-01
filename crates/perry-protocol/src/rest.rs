@@ -35,6 +35,8 @@ pub struct List<T> {
 pub enum ClientKind {
     Web,
     Desktop,
+    /// A web client on another origin (the hosted client). It needs PKCE.
+    Hosted,
 }
 
 /// Query of `GET /auth/login`.
@@ -45,6 +47,9 @@ pub struct LoginQuery {
     pub redirect: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// The PKCE challenge (S256). Required for `client=hosted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_challenge: Option<String>,
 }
 
 /// Query of `GET /auth/callback`.
@@ -62,6 +67,9 @@ pub struct TokenRequest {
     /// A name for the token, for example the host name of the desktop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The PKCE verifier. Required for a code from `client=hosted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_verifier: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +95,9 @@ pub struct VersionResponse {
     pub version: String,
     /// The value of [`PROTOCOL_VERSION`].
     pub protocol: u32,
+    /// True when this server serves a web client at its own origin.
+    #[serde(default)]
+    pub web_client: bool,
 }
 
 impl VersionResponse {
@@ -95,6 +106,7 @@ impl VersionResponse {
             service: "perry".to_owned(),
             version: version.into(),
             protocol: PROTOCOL_VERSION,
+            web_client: false,
         }
     }
 }

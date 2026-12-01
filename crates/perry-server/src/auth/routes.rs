@@ -102,6 +102,37 @@ async fn login(
             Target::Desktop {
                 redirect,
                 client_state,
+                code_challenge: None,
+            }
+        }
+        ClientKind::Hosted => {
+            let redirect = q
+                .redirect
+                .as_deref()
+                .and_then(|r| redirect::hosted_redirect(r, |o| svc.is_trusted_client_origin(o)))
+                .ok_or_else(|| {
+                    AuthError::BadRequest(
+                        "redirect must be an https URL on a trusted client origin".into(),
+                    )
+                })?;
+            let client_state = q
+                .state
+                .filter(|s| !s.is_empty() && s.len() <= MAX_PARAM_LEN)
+                .ok_or_else(|| {
+                    AuthError::BadRequest("state is required for the hosted client".into())
+                })?;
+            let code_challenge = q
+                .code_challenge
+                .filter(|c| redirect::is_valid_challenge(c))
+                .ok_or_else(|| {
+                    AuthError::BadRequest(
+                        "code_challenge (PKCE S256, 43 base64url characters) is required".into(),
+                    )
+                })?;
+            Target::Desktop {
+                redirect,
+                client_state,
+                code_challenge: Some(code_challenge),
             }
         }
     };
@@ -185,11 +216,15 @@ async fn callback(
         Target::Desktop {
             redirect,
             client_state,
+            code_challenge,
         } => {
             let code = AuthService::new_secret();
             svc.codes().insert(
                 hash_secret(&code),
-                DesktopCode { user_id: user.id },
+                DesktopCode {
+                    user_id: user.id,
+                    code_challenge,
+                },
                 svc.code_ttl(),
             )?;
             let url = redirect::with_code(redirect, &code, &client_state);
@@ -209,6 +244,19 @@ async fn exchange_token(
         .codes()
         .take(&hash_secret(&req.code))
         .ok_or_else(bad_code)?;
+    // A hosted client code needs the PKCE verifier. The code is already used up here, so a
+    // wrong verifier cannot be guessed again.
+    if let Some(challenge) = &entry.code_challenge {
+        let ok = req.code_verifier.as_deref().is_some_and(|v| {
+            redirect::is_valid_verifier(v)
+                && AuthService::secrets_equal(&redirect::challenge_of(v), challenge)
+        });
+        if !ok {
+            return Err(AuthError::BadRequest(
+                "the code_verifier is missing or does not match".into(),
+            ));
+        }
+    }
     let user = svc
         .db()
         .get_user(&entry.user_id)

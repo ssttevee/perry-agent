@@ -66,10 +66,26 @@ pub struct DockerConfig {
     pub image_check_interval_secs: u64,
 }
 
+/// The local runner image of a development build.
+pub const DEV_RUNNER_IMAGE: &str = "perry-runner:dev";
+
+/// The default runner image for a build.
+///
+/// A release build (no debug assertions, and a version without a `-` suffix) uses the
+/// published image of its own version. A debug build, or a version such as `0.1.0-dev`, uses
+/// the local image `perry-runner:dev`.
+pub fn default_runner_image(version: &str, debug_build: bool) -> String {
+    if debug_build || version.contains('-') {
+        DEV_RUNNER_IMAGE.to_owned()
+    } else {
+        format!("ghcr.io/ssttevee/perry-runner:{version}")
+    }
+}
+
 impl Default for DockerConfig {
     fn default() -> Self {
         Self {
-            runner_image: "perry-runner:dev".to_owned(),
+            runner_image: default_runner_image(env!("CARGO_PKG_VERSION"), cfg!(debug_assertions)),
             network: "perry-net".to_owned(),
             stop_timeout_secs: MIN_STOP_TIMEOUT_SECS,
             runner_port: 7070,

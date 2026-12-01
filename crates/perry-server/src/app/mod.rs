@@ -141,7 +141,13 @@ const SCHEDULER_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs
 pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, AppError> {
     // Check the cheap config first, before the auth discovery and the background tasks.
     let web = web::prepare(&config.web)?;
-    let auth = AuthService::new(config.auth.clone(), &config.base_url, db.clone()).await?;
+    let auth = AuthService::new_with_client_origins(
+        config.auth.clone(),
+        &config.base_url,
+        db.clone(),
+        config.web.trusted_client_origins.clone(),
+    )
+    .await?;
     let proxy = match deps.proxy_resolver {
         Some(resolver) => ProxyService::new(ProxyDeps {
             db: db.clone(),
@@ -298,6 +304,7 @@ pub fn router(
     proxy: Option<ProxyService>,
     web: web::Web,
 ) -> Router {
+    let auth_for_cors = auth.clone();
     let executor = api::executor_router(state.clone());
     let mut api = api::router(state);
     if let Some(proxy) = &proxy {
@@ -305,7 +312,10 @@ pub fn router(
     }
     // The executor WebSocket has no user session. The signature of the executor is the
     // credential (see `api::executor_conn`).
-    let protected = api.layer(middleware::from_fn_with_state(auth.clone(), gate));
+    let web_client = web.is_enabled();
+    let protected = api
+        .layer(middleware::from_fn_with_state(auth.clone(), gate))
+        .layer(axum::Extension(api::WebClientFlag(web_client)));
     let router = Router::new()
         .merge(auth::router(auth.clone()))
         .merge(executor)
@@ -313,7 +323,8 @@ pub fn router(
         .fallback_service(
             web::router(web, auth.clone()).layer(middleware::from_fn_with_state(auth, api_gate)),
         )
-        .layer(middleware::from_fn(json_errors));
+        .layer(middleware::from_fn(json_errors))
+        .layer(middleware::from_fn_with_state(auth_for_cors, auth::cors));
     match proxy {
         Some(proxy) => router.layer(middleware::from_fn_with_state(proxy, proxy::dispatch)),
         None => router,
