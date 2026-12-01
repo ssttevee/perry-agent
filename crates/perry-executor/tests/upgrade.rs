@@ -95,25 +95,39 @@ async fn a_running_executor_waits_for_its_exec_and_then_becomes_the_new_program(
     assert!(!marker.exists(), "the swap waits for the command");
     assert_eq!(child.try_wait().unwrap(), None);
 
-    // A new exec during the wait is refused with a clear code.
+    // A new exec during the wait is refused with a clear code. The messages of the first
+    // command can come in between, so collect them.
+    use perry_protocol::executor::ExecutorToServer as M;
     let id2 = s.send_exec(Exec::new(&snap, "echo late"));
-    loop {
+    let mut refused = false;
+    let mut output = Vec::new();
+    let mut exit = None;
+    while !(refused && exit.is_some()) {
         match s.conn.recv().await {
-            perry_protocol::executor::ExecutorToServer::Error {
+            M::Error {
                 id: Some(i), code, ..
             } if i == id2 => {
                 assert_eq!(code, "executor_upgrading");
-                break;
+                refused = true;
             }
-            perry_protocol::executor::ExecutorToServer::ExecOutput { .. } => {}
+            M::ExecOutput { id: i, data, .. } if i == id => {
+                output.extend(
+                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+                        .unwrap(),
+                );
+            }
+            M::ExecExit {
+                id: i, code, error, ..
+            } if i == id => exit = Some((code, error)),
             other => panic!("unexpected message: {other:?}"),
         }
     }
-
     // The first command ends well. Its result is complete.
-    let r = s.finish_exec(id).await;
-    assert_eq!(r.code, Some(0), "{r:?}");
-    assert!(r.output.contains("done"), "{r:?}");
+    assert_eq!(exit, Some((Some(0), None)));
+    assert!(
+        String::from_utf8_lossy(&output).contains("done"),
+        "{output:?}"
+    );
 
     // Then the program becomes the new one, in the same process, with the same arguments.
     let text = wait_for(&marker, "the new program").await;
