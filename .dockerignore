@@ -11,3 +11,4 @@ dist
 .DS_Store
 deploy/.generated
 deploy/.e2e-*
+ui/web/.tools
