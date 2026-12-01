@@ -40,7 +40,7 @@ A repeat of the command is safe. It replaces the service and keeps the key. With
 Other commands:
 
 - `perry-executor upgrade` replaces the program with a new one. See "Upgrade an executor" below.
-- `perry-executor doctor` checks git, the shell, the directories, the key, the CA file, TLS and the connection to the server. It also shows the size of the caches. Each line starts with `OK` or `FIX` and a one-line fix. The exit code is 1 when one check fails.
+- `perry-executor doctor` checks git, the shell, the directories, the key, the CA file, TLS and the connection to the server. It also shows the size of the caches. `perry-executor doctor --dev` also checks rustup, the pinned toolchains, Zig, Node and (Windows) Git Bash. See "Executors for Perry development". Each line starts with `OK` or `FIX` and a one-line fix. The exit code is 1 when one check fails.
 - `perry-executor uninstall` removes the service. `perry-executor uninstall --purge` also deletes the key, the config, the log, the checkouts and the caches. It keeps other files in the config directory. Revoke the executor in the Executors page too.
 
 To test the install without a release, set `PERRY_EXECUTOR_ARCHIVE=<archive>` and `PERRY_EXECUTOR_SHA256SUMS=<file>`, and run `scripts/install-executor.sh` (or `.ps1`). Build the archive with `scripts/release/executor.sh <target>`. The manual steps follow.
@@ -74,6 +74,48 @@ For a development build, build the program on the executor with `run_on` and the
 ## Caches
 
 Each command gets the environment variable `PERRY_CACHE_DIR=<root>/cache/<workspace id>`. All sessions of one workspace share the directory. Build tools can keep their output there (for example `CARGO_TARGET_DIR=$PERRY_CACHE_DIR/target`). `perry-executor prune` does not touch it. `perry-executor doctor` shows its size, and `uninstall --purge` deletes it.
+
+## Executors for Perry development
+
+An agent that changes Perry itself can run `scripts/check-all.sh` on Linux, macOS and Windows. For this, one executor for each OS needs the Rust toolchains, Zig and Git Bash. The workspace container is the Linux part. Add an executor on a Mac and on a Windows PC, with the labels `os=macos` and `os=windows` (the executor sets them).
+
+Run `perry-executor doctor --dev` on each machine. It does the normal checks, and then checks these tools. Each line starts with `OK` or `FIX` and a one-line fix.
+
+| Tool | Needed for | Check |
+|---|---|---|
+| rustup | both Rust toolchains | `rustup --version` runs |
+| Toolchains `stable` and `1.100.0` | the root workspace (`rust-toolchain.toml`) and `ui/` (`ui/rust-toolchain.toml`) | listed by `rustup toolchain list` |
+| Zig 0.17 | `ui/terminal` builds libghostty-vt | `zig version` (or `$ZIG`) starts with `0.17.` |
+| Node 20 or later | the web and pi tests, and the tools in `scripts/` | `node --version` |
+| Git Bash (Windows only) | `scripts/check-all.sh` is a bash script | the `shell` in `config.toml` is `bash.exe` |
+
+### macOS
+
+1. Install the Xcode command line tools: `xcode-select --install`.
+2. Install rustup from https://rustup.rs. Then run `rustup toolchain install stable 1.100.0 --profile minimal`. The `rust-toolchain.toml` files add `rustfmt`, `clippy` and the wasm target on the first cargo call.
+3. Install Zig 0.17 (for example from https://ziglang.org/download/) and put it on the `PATH`. The `PATH` must be set for a non-interactive login shell, because commands run with `$SHELL -lc`. Put the line in `~/.zprofile`, not only in `~/.zshrc`. A different way is to set `ZIG` there.
+4. Install Node 20 or later. When you use nvm, load it in `~/.zprofile` too.
+5. Run `perry-executor doctor --dev`.
+
+### Windows
+
+1. Install [Git for Windows](https://gitforwindows.org/). It gives `bash.exe`.
+2. Install rustup (`rustup-init.exe`, MSVC toolchain) and the Visual Studio Build Tools with the Windows SDK. Then run `rustup toolchain install stable 1.100.0 --profile minimal`.
+3. Install Zig 0.17 (the zip for `x86_64-windows`). Add its directory to the user `PATH`, or set `ZIG`.
+4. Install Node 20 or later.
+5. Make the executor run commands in Git Bash. Enroll with `--shell "C:\Program Files\Git\bin\bash.exe -lc"`, or set `shell` in `config.toml` to the same value. A command in `run_on` is then a bash command line, and the same `scripts/check-all.sh` line works on all OSes.
+6. Run `perry-executor doctor --dev` from PowerShell.
+
+Notes for Windows:
+
+- Git must keep LF line endings in shell scripts. The file `.gitattributes` of Perry sets `*.sh text eol=lf`.
+- `scripts/check-all.sh` changes `PERRY_CACHE_DIR` to a path with forward slashes (`cygpath -m`). Keep the cache path short: some build tools fail with paths of more than 260 characters.
+- Enable long paths (`git config --system core.longpaths true`) when a build fails with "path too long".
+- Antivirus programs slow down cargo. Exclude the cache directory when a build is very slow.
+
+### Run the checks
+
+`scripts/check-all.sh` runs all steps, also after a failure. It prints a summary of 40 lines or less at the end. See "Checks on three OSes" in `AGENTS.md`.
 
 ## 1. How it works
 
