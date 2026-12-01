@@ -72,7 +72,7 @@ The image has the GitHub CLI `gh` (the version is the build arg `GH_VERSION`, fr
    - `GH_CONFIG_DIR` is `/ws/.config/gh`. This is on the volume `/ws`. The sign-in stays after a recreate of the container and after a self-update. `HOME` (`/root`) is not on the volume, so do not keep the sign-in there.
    - The container has no keyring, so `gh` writes the token as plain text to `/ws/.config/gh/hosts.yml`.
    - Do not run `gh auth setup-git`. The system git config of the image already makes git use `gh auth git-credential` for `https://github.com` and `https://gist.github.com`.
-2. Set a `git.github.com` secret (a token) in the workspace settings. Git uses it for `git push` and `git fetch`. It does not sign in the `gh` command. For `gh`, sign in or set `GH_TOKEN` as a secret.
+2. Set a `git.github.com` secret (a token) in the workspace settings. Git uses it for `git push` and `git fetch`. It does not sign in the `gh` command. For the `gh` command, sign in with `gh auth login`.
 
 Order of the git credential helpers: git asks the system helper (`gh`) first. The Perry helper (`credential.helper` with `store --file=/ws/.config/git-credentials`, set through `GIT_CONFIG_*` variables) comes last. When `gh` is signed in, its token wins for github.com. When `gh` is not signed in, it returns nothing, and the `git.github.com` secret is used. Other hosts use only the Perry helper. Do not add an empty `helper =` line to the image config: it would remove the Perry helper.
 
