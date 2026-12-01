@@ -1,10 +1,10 @@
 # WI-120: The GitHub CLI in the workspace image
 
-- Status: todo
+- Status: in-progress
 - Wave: 36
 - Depends on: 111
 - Path: `docker/runner/Dockerfile`, `docker/workspace-dev/Dockerfile` (only if needed), `docs/`, tests of the image (if they exist)
-- Branch:
+- Branch: ssttevee/persist-gh-auth-workspace
 
 ## Goal
 
