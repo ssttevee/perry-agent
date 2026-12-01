@@ -15,6 +15,12 @@ use crate::error::{Error, Result};
 /// The environment variable that sets the config directory.
 pub const HOME_ENV: &str = "PERRY_EXECUTOR_HOME";
 
+/// The name of the directory in the root that holds the caches of the workspaces.
+pub const CACHE_DIR: &str = "cache";
+
+/// The environment variable that tells a command where its warm cache is.
+pub const CACHE_ENV: &str = "PERRY_CACHE_DIR";
+
 /// What `enroll` writes to `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
@@ -74,6 +80,11 @@ impl Config {
         let text = toml::to_string_pretty(self).map_err(|e| Error::Config(e.to_string()))?;
         fs::write(config_path(dir), text)?;
         Ok(())
+    }
+
+    /// The directory that holds the caches of the workspaces.
+    pub fn cache_root(&self) -> PathBuf {
+        self.root.join(CACHE_DIR)
     }
 
     /// The directory that holds the checkouts.

@@ -260,7 +260,7 @@ pub async fn install(
 }
 
 /// `uninstall [--purge]`: remove the service. With `purge`, also delete the config directory
-/// (the key, the config and the log) and the checkouts.
+/// (the key, the config and the log), the checkouts and the caches.
 pub fn uninstall(dir: &Path, purge: bool, sys: &dyn System) -> Result<()> {
     let home = home_dir()?;
     match ServiceRecord::load(dir) {
@@ -273,10 +273,11 @@ pub fn uninstall(dir: &Path, purge: bool, sys: &dyn System) -> Result<()> {
     }
     if purge {
         if let Ok(cfg) = Config::load(dir) {
-            let checkouts = cfg.checkouts_dir();
-            if checkouts.exists() {
-                std::fs::remove_dir_all(&checkouts)?;
-                println!("Removed {}.", checkouts.display());
+            for path in [cfg.checkouts_dir(), cfg.cache_root()] {
+                if path.exists() {
+                    std::fs::remove_dir_all(&path)?;
+                    println!("Removed {}.", path.display());
+                }
             }
         }
         // Remove only the files of the executor. The directory can be shared (the root of
@@ -361,5 +362,43 @@ mod tests {
         std::fs::remove_file(dir.join("other.txt")).unwrap();
         uninstall(&dir, true, &Nop).unwrap();
         assert!(!dir.exists(), "an empty directory goes");
+    }
+
+    #[test]
+    fn uninstall_purge_removes_the_caches_and_without_purge_keeps_them() {
+        struct Nop;
+        impl System for Nop {
+            fn run(&self, _: &str, _: &[String]) -> std::io::Result<bool> {
+                Ok(true)
+            }
+            fn output(&self, _: &str, _: &[String]) -> Option<String> {
+                None
+            }
+            fn write_file(&self, _: &Path, _: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn remove_file(&self, _: &Path) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("cfg");
+        let cfg = Config {
+            server_url: "https://perry.example".into(),
+            executor_id: "018f6b2e-7c3a-7b1e-8a4d-3f2e1d0c9b8a".parse().unwrap(),
+            name: "mac".into(),
+            root: tmp.path().join("root"),
+            ca_cert: None,
+            shell: None,
+        };
+        cfg.save(&dir).unwrap();
+        let cache = cfg.cache_root().join("ws1/target");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(cfg.checkouts_dir().join("ws1")).unwrap();
+        uninstall(&dir, false, &Nop).unwrap();
+        assert!(cache.exists(), "uninstall without purge keeps the cache");
+        uninstall(&dir, true, &Nop).unwrap();
+        assert!(!cfg.cache_root().exists());
+        assert!(!cfg.checkouts_dir().exists());
     }
 }
