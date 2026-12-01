@@ -259,6 +259,10 @@ impl WorkspaceHost for FakeHost {
         *self.outdated.lock().unwrap()
     }
 
+    async fn running_workspaces(&self) -> Vec<String> {
+        self.running.lock().unwrap().keys().cloned().collect()
+    }
+
     async fn recover(&self, id: &str) -> Result<bool, HostError> {
         // Only a killed daemon is dead. A stop or an archive is not.
         let Some(addr) = self.dead.lock().unwrap().get(id).copied() else {
@@ -971,6 +975,17 @@ async fn an_idle_runner_with_an_old_image_is_created_again() {
     s.wait_status("alice", &sid, "stopped").await;
     let (_, w) = s.get("alice", &format!("/workspaces/{ws}")).await;
     assert!(w.get("runner_image_outdated").is_none(), "{w}");
+    s.app.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_idle_runner_without_a_connection_is_created_again() {
+    // A new workspace starts its runner and does not connect. This is the state of each idle
+    // runner after a server restart.
+    let s = Server::with_options(IMAGE_CHECK, None).await;
+    let ws = s.workspace("alice", "team").await;
+    *s.host.outdated.lock().unwrap() = Some(true);
+    wait_log(&s.host, &format!("recreate {ws}")).await;
     s.app.shutdown().await;
 }
 

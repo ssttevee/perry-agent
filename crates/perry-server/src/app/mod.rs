@@ -121,6 +121,11 @@ pub struct App {
 }
 
 impl App {
+    /// The runner pool (for tests).
+    pub fn pool(&self) -> &Arc<RunnerPool> {
+        &self.pool
+    }
+
     /// Turn on the self-update (WI-114): find the settings of the stack, make the manager and
     /// finish an update that the last server process left open. A server that cannot update
     /// itself (no Compose stack) still serves the API and answers `501` for an update.
@@ -262,6 +267,8 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
     pool.set_request_handler(state.request_handler());
 
     let (restored_tx, restored_rx) = tokio::sync::oneshot::channel::<()>();
+    // The image check waits until the restore and the continues are done.
+    pool.set_restoring(true);
     let restore = {
         let pool = pool.clone();
         let state = state.clone();
@@ -272,6 +279,7 @@ pub async fn build(config: &ServerConfig, db: Db, deps: AppDeps) -> Result<App, 
                 // found, waits for a continue. This starts the runner of the workspace.
                 crate::api::sessions::continue_all(&state).await;
             }
+            pool.set_restoring(false);
             let _ = restored_tx.send(());
         })
     };

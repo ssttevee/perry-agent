@@ -451,8 +451,11 @@ pub enum DriftOutcome {
 pub enum BusyReason {
     /// A request got the client of the workspace a short time ago.
     RecentUse { ago: Duration },
-    /// The pool has no connection to the runner.
-    NoConnection,
+    /// The server start has not ended its restore of the sessions and its automatic continues.
+    Restoring,
+    /// A session of the workspace waits for its automatic continue (WI-112). A new container
+    /// would lose the turn.
+    PendingContinue,
     /// The connection is down.
     ConnectionDown,
     /// The connection came up a short time ago.
@@ -478,7 +481,8 @@ impl BusyReason {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::RecentUse { .. } => "recent_use",
-            Self::NoConnection => "no_connection",
+            Self::Restoring => "restoring",
+            Self::PendingContinue => "pending_continue",
             Self::ConnectionDown => "connection_down",
             Self::NewConnection { .. } => "new_connection",
             Self::SessionGuard { .. } => "session_guard",
@@ -493,7 +497,10 @@ impl std::fmt::Display for BusyReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::RecentUse { ago } => write!(f, "a request used the runner {ago:?} ago"),
-            Self::NoConnection => f.write_str("there is no connection to the runner"),
+            Self::Restoring => f.write_str("the server start has not restored the sessions yet"),
+            Self::PendingContinue => {
+                f.write_str("a session of the workspace waits for its automatic continue")
+            }
             Self::ConnectionDown => f.write_str("the connection to the runner is down"),
             Self::NewConnection { up } => {
                 write!(f, "the connection to the runner is new ({up:?} old)")
@@ -538,6 +545,9 @@ pub struct RunnerPool {
     last_use: Mutex<HashMap<WorkspaceId, Instant>>,
     /// The kind of the last busy reason of each workspace, to log a change at `info` level.
     busy_log: Mutex<HashMap<WorkspaceId, &'static str>>,
+    /// True from the server start until the restore and the automatic continues are done
+    /// (see `set_restoring`). The image check does not replace a runner in this time.
+    restoring: std::sync::atomic::AtomicBool,
     /// The time after a request or a connect in which the image check does not replace the
     /// runner, in milliseconds. A prompt can be on its way, and the guards can be incomplete.
     settle_ms: std::sync::atomic::AtomicU64,
@@ -598,6 +608,7 @@ impl RunnerPool {
             image_drift: Mutex::new(HashMap::new()),
             last_use: Mutex::new(HashMap::new()),
             busy_log: Mutex::new(HashMap::new()),
+            restoring: std::sync::atomic::AtomicBool::new(false),
             settle_ms: std::sync::atomic::AtomicU64::new(IMAGE_CHECK_SETTLE.as_millis() as u64),
             boots: Arc::default(),
             lifecycle: Mutex::new(HashMap::new()),
@@ -627,6 +638,25 @@ impl RunnerPool {
             .entry(ws)
             .or_default()
             .clone()
+    }
+
+    /// The slot of a workspace, or `None` when the pool never made one. Unlike `slot`, it
+    /// does not make a slot.
+    fn peek_slot(&self, ws: WorkspaceId) -> Option<Slot> {
+        self.slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&ws)
+            .cloned()
+    }
+
+    /// Set the "restore is running" mark. The app sets it before the restore starts and
+    /// clears it after the restore and the automatic continues. While it is set, the image
+    /// check treats each runner as busy: the sessions that a stop of the server interrupted
+    /// are not yet recorded as pending continues.
+    pub fn set_restoring(&self, restoring: bool) {
+        self.restoring
+            .store(restoring, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn client_config(&self, endpoint: &RunnerEndpoint) -> ClientConfig {
@@ -965,10 +995,14 @@ impl RunnerPool {
     /// These cases are busy:
     ///
     /// - a request got the client of the workspace a short time ago (a prompt can be on its way);
-    /// - there is no connection, the connection is down, or it came up a short time ago (the
-    ///   resync of the sessions may not be done, so the guards may be incomplete);
-    /// - a guard is held, or the index has a `running` or `waiting_ui` session, or the index
-    ///   cannot be read.
+    /// - the server start has not ended its restore (`set_restoring`);
+    /// - the connection is down, or it came up a short time ago (the resync of the sessions
+    ///   may not be done, so the guards may be incomplete);
+    /// - a guard is held, a session waits for its automatic continue, or the index has a
+    ///   `running` or `waiting_ui` session, or the index cannot be read.
+    ///
+    /// No connection at all is not busy by itself. After a server restart the pool has no
+    /// connection to an idle runner, and nothing makes one.
     ///
     /// The result is logged: each reason at `debug` level, and a change of the kind at `info`.
     async fn runner_busy(&self, ws: WorkspaceId) -> Option<BusyReason> {
@@ -1012,24 +1046,40 @@ impl RunnerPool {
         if let Some(ago) = used {
             return Some(BusyReason::RecentUse { ago });
         }
-        let entry = {
-            let slot = self.slot(ws);
-            let guard = slot.lock().await;
-            guard.as_ref().map(|e| (e.client.clone(), e.guards.clone()))
-        };
-        let Some((client, guards)) = entry else {
-            return Some(BusyReason::NoConnection);
-        };
-        if !matches!(client.state(), ConnectionState::Connected { .. }) {
-            return Some(BusyReason::ConnectionDown);
+        if self.restoring.load(std::sync::atomic::Ordering::SeqCst) {
+            return Some(BusyReason::Restoring);
         }
-        match guards.connected_for() {
-            None => return Some(BusyReason::ConnectionDown),
-            Some(up) if up < settle => return Some(BusyReason::NewConnection { up }),
-            Some(_) => {}
+        let entry = match self.peek_slot(ws) {
+            Some(slot) => {
+                let guard = slot.lock().await;
+                guard.as_ref().map(|e| (e.client.clone(), e.guards.clone()))
+            }
+            None => None,
+        };
+        // No connection: after a server start the pool connects only to runners that have a
+        // session that looks alive. Without a connection no prompt can run through this
+        // server, so the index and the pending continues tell if the runner is needed.
+        if let Some((client, guards)) = entry {
+            if !matches!(client.state(), ConnectionState::Connected { .. }) {
+                return Some(BusyReason::ConnectionDown);
+            }
+            match guards.connected_for() {
+                None => return Some(BusyReason::ConnectionDown),
+                Some(up) if up < settle => return Some(BusyReason::NewConnection { up }),
+                Some(_) => {}
+            }
+            if let Some(holder) = guards.holder() {
+                return Some(holder);
+            }
         }
-        if let Some(holder) = guards.holder() {
-            return Some(holder);
+        // An error is busy: the pool cannot tell.
+        match self.db.list_pending_continues(&ws.to_string()).await {
+            Ok(rows) if !rows.is_empty() => return Some(BusyReason::PendingContinue),
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(workspace = %ws, %err, "cannot read the pending continues for the image check");
+                return Some(BusyReason::IndexError(err.to_string()));
+            }
         }
         match self
             .db
@@ -1057,6 +1107,12 @@ impl RunnerPool {
                 Some(BusyReason::IndexError(err.to_string()))
             }
         }
+    }
+
+    /// The connection of a workspace, if the pool has one. It makes no slot.
+    async fn peek_connection(&self, ws: WorkspaceId) -> Option<Client> {
+        let slot = self.peek_slot(ws)?;
+        slot.lock().await.as_ref().map(|e| e.client.clone())
     }
 
     /// Check the image of one runner. An idle runner with an old image is created again, like
@@ -1098,6 +1154,14 @@ impl RunnerPool {
             self.set_drift(ws, Some(true));
             return DriftOutcome::Busy;
         }
+        // A workspace with no connection must have a running container. Else a recreate
+        // would start a stopped runner. The list is read under the lock.
+        if self.peek_connection(ws).await.is_none()
+            && !self.host.running_workspaces().await.contains(&id)
+        {
+            drop(deleted);
+            return DriftOutcome::Unknown;
+        }
         tracing::info!(workspace = %ws, "the runner uses an old image; it is created again");
         let guards = self.mark_own_stop(ws, "new_image").await;
         let outcome = match self.host.recreate(&id).await {
@@ -1119,15 +1183,23 @@ impl RunnerPool {
         outcome
     }
 
-    /// Check the image of every runner with a connection.
+    /// Check the image of every runner with a connection, and of every runner that runs
+    /// without one (after a server restart the pool has no connection to an idle runner).
     pub async fn check_image_drift_all(&self) {
-        let workspaces: Vec<WorkspaceId> = self
+        let mut workspaces: Vec<WorkspaceId> = self
             .slots
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .keys()
             .copied()
             .collect();
+        for id in self.host.running_workspaces().await {
+            if let Ok(ws) = id.parse::<WorkspaceId>()
+                && !workspaces.contains(&ws)
+            {
+                workspaces.push(ws);
+            }
+        }
         for ws in workspaces {
             self.check_image_drift(ws).await;
         }
@@ -2379,5 +2451,174 @@ mod tests {
         let g = SessionGuards::new(Arc::new(NoGuards), "ws".to_owned());
         g.set(sid(), true);
         assert_eq!(g.len(), 0);
+    }
+
+    // ---- the image check of a runner with no connection ----
+
+    use crate::db::{
+        NewSession, NewWorkspace, OidcLogin, SecretsKey, SessionStatus as DbStatus, SessionTrigger,
+        UpdateSession as DbUpdate,
+    };
+
+    /// A host with an outdated image. It counts the recreates.
+    struct DriftHost {
+        running: Mutex<Vec<String>>,
+        recreated: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl WorkspaceHost for DriftHost {
+        async fn ensure_running(&self, _: &str) -> Result<RunnerEndpoint, HostError> {
+            Err(HostError("not used".into()))
+        }
+        async fn stop(&self, _: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+        async fn remove(&self, _: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+        async fn recreate(&self, _: &str) -> Result<(), HostError> {
+            self.recreated.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        async fn runner_image_outdated(&self, _: &str) -> Option<bool> {
+            Some(true)
+        }
+        async fn running_workspaces(&self) -> Vec<String> {
+            self.running.lock().unwrap().clone()
+        }
+        async fn startup(&self) -> Result<Vec<String>, HostError> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// A pool with no connection, a workspace with one session, and a host that says that the
+    /// container runs (or not).
+    async fn drift_env(
+        container_runs: bool,
+    ) -> (Arc<RunnerPool>, Arc<DriftHost>, WorkspaceId, Db, String) {
+        let db = Db::open_memory(SecretsKey::from_slice(&[7u8; 32]).unwrap())
+            .await
+            .unwrap();
+        db.migrate().await.unwrap();
+        let user = db
+            .upsert_user_from_oidc(OidcLogin {
+                issuer: "i".into(),
+                sub: "s".into(),
+                email: None,
+                display_name: None,
+                is_admin: true,
+            })
+            .await
+            .unwrap();
+        let ws = db
+            .create_workspace(NewWorkspace {
+                slug: "demo".into(),
+                name: "Demo".into(),
+                owner_id: user.id.clone(),
+                runner_image: None,
+            })
+            .await
+            .unwrap();
+        let session = db
+            .create_session(NewSession {
+                workspace_id: ws.id.clone(),
+                project_id: None,
+                title: None,
+                cwd: "/ws".into(),
+                worktree_id: None,
+                model: None,
+                trigger: SessionTrigger::Manual,
+                schedule_run_id: None,
+                created_by: user.id,
+                client_request_id: None,
+            })
+            .await
+            .unwrap();
+        let host = Arc::new(DriftHost {
+            running: Mutex::new(if container_runs {
+                vec![ws.id.clone()]
+            } else {
+                Vec::new()
+            }),
+            recreated: AtomicUsize::new(0),
+        });
+        let pool = RunnerPool::new(host.clone(), db.clone(), None, None);
+        (pool, host, ws.id.parse().unwrap(), db, session.id)
+    }
+
+    #[tokio::test]
+    async fn an_idle_runner_with_no_connection_is_created_again() {
+        // After a server restart the pool has no slot for an idle runner.
+        let (pool, host, ws, _db, _) = drift_env(true).await;
+        assert!(pool.peek_slot(ws).is_none());
+        pool.check_image_drift_all().await;
+        assert_eq!(host.recreated.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_container_with_no_connection_is_not_started() {
+        let (pool, host, ws, _db, _) = drift_env(false).await;
+        assert_eq!(
+            pool.check_image_drift_outcome(ws).await,
+            DriftOutcome::Unknown
+        );
+        pool.check_image_drift_all().await;
+        assert_eq!(host.recreated.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_works_keeps_a_runner_with_no_connection() {
+        let (pool, host, ws, db, session) = drift_env(true).await;
+        db.update_session(
+            &session,
+            DbUpdate {
+                status: Some(DbStatus::Running),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(pool.check_image_drift_outcome(ws).await, DriftOutcome::Busy);
+        assert!(matches!(
+            pool.busy_reason(ws).await,
+            Some(BusyReason::SessionStatus { .. })
+        ));
+        assert_eq!(host.recreated.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_waits_for_its_continue_keeps_a_runner_with_no_connection() {
+        // WI-112: the server stop interrupted a turn. The row is `stopped` with a record.
+        let (pool, host, ws, db, session) = drift_env(true).await;
+        db.update_session(
+            &session,
+            DbUpdate {
+                status: Some(DbStatus::Running),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        db.record_interruption(&session, "restart").await.unwrap();
+        assert_eq!(pool.check_image_drift_outcome(ws).await, DriftOutcome::Busy);
+        assert_eq!(
+            pool.busy_reason(ws).await,
+            Some(BusyReason::PendingContinue)
+        );
+        assert_eq!(host.recreated.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn no_runner_is_replaced_while_the_restore_runs() {
+        let (pool, host, ws, _db, _) = drift_env(true).await;
+        pool.set_restoring(true);
+        assert_eq!(pool.check_image_drift_outcome(ws).await, DriftOutcome::Busy);
+        assert_eq!(host.recreated.load(Ordering::SeqCst), 0);
+        pool.set_restoring(false);
+        assert_eq!(
+            pool.check_image_drift_outcome(ws).await,
+            DriftOutcome::Recreated
+        );
     }
 }

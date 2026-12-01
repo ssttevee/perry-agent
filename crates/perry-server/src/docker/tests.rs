@@ -1097,6 +1097,17 @@ async fn startup_reconciles() {
     assert!(handle.is_none());
 }
 
+#[tokio::test]
+async fn running_workspaces_lists_only_running_containers() {
+    let e = env().await;
+    let a = e.workspace("a").await;
+    let b = e.workspace("b").await;
+    e.rt.ensure_running(&a).await.unwrap();
+    e.rt.ensure_running(&b).await.unwrap();
+    e.rt.stop(&b).await.unwrap();
+    assert_eq!(e.rt.running_workspaces().await, vec![a]);
+}
+
 // ---- image change and recreate ----
 
 #[tokio::test]

@@ -478,6 +478,21 @@ impl WorkspaceRuntime {
         Ok((report, handle))
     }
 
+    /// The IDs of the workspaces whose container runs now. A Docker error gives an empty list.
+    pub async fn running_workspaces(&self) -> Vec<String> {
+        match self.docker.list_containers(&managed_labels()).await {
+            Ok(list) => list
+                .into_iter()
+                .filter(|c| c.running)
+                .filter_map(|c| c.labels.get(LABEL_WORKSPACE).cloned())
+                .collect(),
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot list the workspace containers");
+                Vec::new()
+            }
+        }
+    }
+
     /// Mark a workspace as active now. This resets its idle timer.
     pub fn record_activity(&self, id: &str) {
         let mut map = self.activity.lock().unwrap_or_else(|e| e.into_inner());
