@@ -58,6 +58,10 @@ New test `an_open_session_shows_the_running_turn_after_a_recreate` (client-core,
 
 The same recreate with the desktop UI and the web UI open.
 
+### Orchestrator live check (2026-12-01, build 0.0.1+2621c80)
+
+A Demo session with one bash call `sleep 300`, the session page open. `POST /api/v1/workspaces/{ws}/recreate` from the page. 35 s later, without a reload, the page showed the continue prompt ("it was created again"), the row "Running sleep 300 && echo SLEPT..." and "Working for 33s". Fixed.
+
 ## Follow-ups
 
 - Show a running tool of a turn that more than 10000 events old when the buffer has a gap (ask the runner for a state snapshot).
