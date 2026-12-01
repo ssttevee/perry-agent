@@ -1,10 +1,10 @@
 # WI-105: Server stack setup and the requirements docs
 
-- Status: todo
+- Status: in-progress
 - Wave: 30
 - Depends on: —
 - Path: `deploy/`, `docs/concepts.md`, `docs/executors.md` (not the install section), `[docker]` config and the runner pool start check in `crates/perry-server`
-- Branch:
+- Branch: ssttevee/server-stack-requirements
 
 ## Goal
 
