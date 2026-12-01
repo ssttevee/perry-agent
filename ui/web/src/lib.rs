@@ -84,8 +84,17 @@ fn make_platform() -> Rc<gpui_web::WebPlatform> {
     ))
 }
 
+/// Write each panic to the browser console. Without this, a panic in a draw stops the page
+/// and the console stays empty.
+fn log_panics() {
+    std::panic::set_hook(Box::new(|info| {
+        web_sys::console::error_1(&format!("perry panic: {info}").into());
+    }));
+}
+
 #[wasm_bindgen(start)]
 pub fn start() {
+    log_panics();
     gpui_platform::web_init();
     // The terminal demo (WI-040) needs no server: the hash of the page selects it.
     if let Some(mode) = terminal_demo::requested() {

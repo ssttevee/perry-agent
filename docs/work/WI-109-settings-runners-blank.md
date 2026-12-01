@@ -1,10 +1,10 @@
 # WI-109: Settings: blank page after Servers, then Runners
 
-- Status: todo
+- Status: review
 - Wave: 31
 - Depends on: —
 - Path: `ui/perry-ui/src/views/settings/`, the web host if necessary
-- Branch:
+- Branch: ssttevee/fix-settings-runners-blank
 
 ## Goal
 
@@ -31,4 +31,25 @@ Also fix this small problem: in the served mode, App > Servers shows "Sign in" f
 
 ## Log
 
+**The cause is not found.** I could not reproduce the blank page.
+
+What I tried:
+
+- A native test (`runners_draws_after_servers`): Servers, draw, Runners, draw. It passes. It does not fail before the fix, so it is only a guard.
+- The web build (release, no wasm-opt) with the fixture, in a headless Chrome 158 of my own. The proxy `ui/web/scripts/serve-fixture.mjs` does not answer `web_client`, so I used a local copy that does. The fixture user was an admin (`PERRY_FIXTURE_ADMIN=1`, new). Servers, then Runners drew correctly at DPR 1 and DPR 2, also with fast clicks and repeated switches.
+- The live stack: the sign-in with a headless Chrome was refused by the tool permissions. I did not work around it.
+- A codex design child read the code. It found no proof. Its hypotheses: shared `settings-scroll` element state, a data-dependent panic, a stale Servers focus.
+
+What I changed:
+
+- `web: log panics to the browser console`. The wasm build uses `panic=abort`. A panic in a draw stops the page and the console stays empty. This matches the report. The next occurrence shows the message.
+- `ui: show Sign in only for a server that is not signed in` (`sign_in_shown`, with a unit test).
+- `PERRY_FIXTURE_ADMIN=1` for the fixture binary.
+
+What I did not do: a fix for the blank page. I skipped the codex review of the diff because the diff is small and has no fix for the main bug.
+
 ## Follow-ups
+
+- Reproduce on the live stack with the new panic hook (WI-109 build), and read the console. If a panic shows, fix it and add a test.
+- If the console is still empty, suspect a GPU or draw failure of wgpu (the canvas shows the clear colour, and `requestAnimationFrame` runs). Check the real Chrome with a retina display (DPR 2) and the GPU process log.
+- Make `ui/web/scripts/serve-fixture.mjs` answer `api/v1/version` with `web_client: true`, so that the fixture runs in served mode.

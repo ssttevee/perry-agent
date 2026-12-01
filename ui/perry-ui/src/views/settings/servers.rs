@@ -250,19 +250,21 @@ impl ServersView {
                 )
                 .into_any_element(),
         };
-        let mut actions = button_row().child(
-            button(
-                ("signin", i),
-                if signing { "Signing in…" } else { "Sign in" },
-                if needs_sign_in {
-                    Kind::Primary
-                } else {
-                    Kind::Plain
-                },
-                cx,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.start_sign_in(id, cx))),
-        );
+        // "Sign in" shows only while the server is not signed in. A server that uses the
+        // cookie of the browser (the own server of a served web client) shows it only when the
+        // session is not valid.
+        let mut actions = button_row();
+        if sign_in_shown(&s.status, signing) {
+            actions = actions.child(
+                button(
+                    ("signin", i),
+                    if signing { "Signing in…" } else { "Sign in" },
+                    Kind::Primary,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.start_sign_in(id, cx))),
+            );
+        }
         // The server that the host keeps (the own server of a served web client) uses the
         // cookie of the browser: it has no token to delete.
         let removable = host(cx).can_remove_server(id);
@@ -373,6 +375,11 @@ impl Render for ServersView {
     }
 }
 
+/// `true` if the row of a server has the "Sign in" button.
+fn sign_in_shown(status: &ConnectionStatus, signing: bool) -> bool {
+    signing || matches!(status, ConnectionStatus::AuthRequired)
+}
+
 #[cfg(test)]
 impl ServersView {
     pub(crate) fn test_sign_out(&mut self, server: ServerId, cx: &mut Context<Self>) {
@@ -404,5 +411,17 @@ impl ServersView {
     }
     pub(crate) fn test_confirming(&self) -> Option<ServerId> {
         self.confirm_remove
+    }
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::*;
+
+    #[test]
+    fn sign_in_shows_only_for_a_server_that_is_not_signed_in() {
+        assert!(sign_in_shown(&ConnectionStatus::AuthRequired, false));
+        assert!(sign_in_shown(&ConnectionStatus::Connected, true));
+        assert!(!sign_in_shown(&ConnectionStatus::Connected, false));
     }
 }
