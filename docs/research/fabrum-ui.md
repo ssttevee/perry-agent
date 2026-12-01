@@ -2,7 +2,7 @@
 
 Date: 2026-12-01. Author: research sub-agent. Status: report for the user.
 
-fabrum is the user's Zig UI library (`~/Documents/Projects/zig-layout`, remote `ssttevee/fabrum`). This report asks if fabrum can replace GPUI in `ui/`.
+fabrum is the user's Zig UI library (a local checkout, remote `ssttevee/fabrum`). This report asks if fabrum can replace GPUI in `ui/`.
 
 Paths like `fabrum:src/app/platform.zig:112` mean a file in the fabrum repository. Paths like `perry:ui/Cargo.toml:6` mean a file in this repository. Guesses carry the word "guess".
 

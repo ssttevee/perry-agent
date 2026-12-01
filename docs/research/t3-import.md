@@ -1,6 +1,6 @@
 # Research: import of T3 Code threads into Perry
 
-Date: 2026-12-01. Perry repository at `9d777e5`. T3 Code source: `~/Downloads/t3code` (commit `d3799dfb10`, 2026-11-10). pi: `@earendil-works/pi-coding-agent` 1.7.0, installed in a scratch directory (not global).
+Date: 2026-12-01. Perry repository at `9d777e5`. T3 Code source: a local checkout (commit `d3799dfb10`, 2026-11-10). pi: `@earendil-works/pi-coding-agent` 1.7.0, installed in a scratch directory (not global).
 
 ## 0. Privacy of this report
 
@@ -373,7 +373,7 @@ pi 1.7.0 (installed with `npm install --prefix`, scratch directory):
 - `dist/core/session-cwd.js`.
 - `@earendil-works/pi-ai/dist/types.d.ts:266-426` and `dist/api/transform-messages.js:38-213`.
 
-T3 Code (`~/Downloads/t3code`):
+T3 Code (a local checkout):
 
 - `packages/contracts/src/orchestrationV2.ts:152-171, 1618-1845`.
 - `apps/server/src/orchestration-v2/ThreadForkService.ts:42-125`, `ProviderTurnStartService.ts:388-402, 1599-1640`, `ContextHandoffService.ts`.

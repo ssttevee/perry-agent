@@ -69,7 +69,7 @@ A codex review found four points. I fixed one: `registry-gc.sh` now reads the re
 2. Check that port 5050 is free on the host. Then run `docker compose -f deploy/compose.yaml --env-file deploy/.generated/compose.env up -d`. This starts `registry` and recreates `perry-server` (new env). It is a server redeploy: do it only with the server image of this branch (build it first: `scripts/dev/images.sh --image server` on the host, then `PERRY_SERVER_IMAGE=perry-server:dev-latest` in `compose.env`).
 3. Recreate the dev workspace (Settings > Workspace > General > Recreate), so that its container has `PERRY_DEV_REGISTRY`. In that container: `docker info | grep -A2 Insecure` must show `perry-registry:5000`.
 4. In the workspace container: `scripts/dev/images.sh --push`. Then on the host: `curl -s localhost:5050/v2/_catalog` lists the four `perry-*` repositories. Then `docker pull localhost:5050/perry-server:<tag>` works.
-5. `curl -s https://perry.192-0-2-10.sslip.io:9443/api/v1/version` has `build`. Settings > Instance shows "Server build ...".
+5. `curl -s <live stack URL>/api/v1/version` has `build`. Settings > Instance shows "Server build ...".
 6. `scripts/dev/registry-gc.sh --registry localhost:5050 --dry-run` on the host. Then without `--dry-run`.
 
 ### The user must test

@@ -8,7 +8,7 @@ The user tested the iteration 4 build on a Pixel 9a (Android, Chrome) and in a d
 
 References:
 
-- T3 Code source: `~/.t3/worktrees/t3code/t3-81118d65`. Useful files (under `apps/web/src/components/`): `chat/ThreadDetailsCard*`, `chat/ThreadDetailsItemsMenu.tsx`, `chat/ThreadRelationshipsControl.tsx`, `chat/PanelLayoutControls.tsx`, `BranchToolbar.tsx`, `chat/ChatComposer.tsx`, `chat/ComposerAttachmentStrip.tsx`.
+- T3 Code source: a local checkout. Useful files (under `apps/web/src/components/`): `chat/ThreadDetailsCard*`, `chat/ThreadDetailsItemsMenu.tsx`, `chat/ThreadRelationshipsControl.tsx`, `chat/PanelLayoutControls.tsx`, `BranchToolbar.tsx`, `chat/ChatComposer.tsx`, `chat/ComposerAttachmentStrip.tsx`.
 - pi 1.7.0 package: `<scratch dir>`, or the `perry-runner:dev` image (`/usr/local/lib/node_modules/@earendil-works/pi-coding-agent`).
 
 ## 1. Goals

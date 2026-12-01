@@ -10,7 +10,7 @@
 
 The orchestrator found this bug in the WI-107 check (2026-11-30) on the live stack, in the served web client (Chrome 158, 1280x800, user `alice`):
 
-1. Open https://perry.192-0-2-10.sslip.io:9443/ and open Settings.
+1. Open <live stack URL> and open Settings.
 2. Click App > Servers. The page shows correctly.
 3. Click Instance > Runners. The whole canvas becomes empty (a dark grey `#121212` page). Clicks and Escape do nothing. JavaScript still runs (`requestAnimationFrame` fires), and the console shows no error and no page error.
 

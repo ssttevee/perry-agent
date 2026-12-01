@@ -22,7 +22,7 @@ See `docs/design-v7.md` sections 2, 7 and 8. One web bundle works when a Perry s
 ## Acceptance criteria
 
 - Tests for the mode check and the server list rules.
-- Chrome check by the orchestrator: the bundle under a path prefix on a local static server (hosted mode) adds the live stack (`https://perry.192-0-2-10.sslip.io:9443`, which must have the local static origin in `trusted_client_origins`), signs in and shows sessions. The served mode on the live stack still works. Chrome shows the app as installable (manifest and service worker without errors).
+- Chrome check by the orchestrator: the bundle under a path prefix on a local static server (hosted mode) adds the live stack (`<live stack URL>`, which must have the local static origin in `trusted_client_origins`), signs in and shows sessions. The served mode on the live stack still works. Chrome shows the app as installable (manifest and service worker without errors).
 - `actionlint` passes.
 - `scripts/check-all.sh` passes.
 
@@ -64,7 +64,7 @@ See `docs/design-v7.md` sections 2, 7 and 8. One web bundle works when a Perry s
 ### What the orchestrator must check
 
 1. Build the release bundle (`ui/web/build-web.sh release`, or `scripts/release/web.sh`).
-2. Hosted mode: serve `ui/web/dist` under `/perry-agent/` on `http://localhost:<port>` (for example `python3 -m http.server` in a directory that has `dist` as `perry-agent`). Add `http://localhost:<port>` to `trusted_client_origins` of the live stack. Open the page, add `https://perry.192-0-2-10.sslip.io:9443`, sign in, and check that the sessions show (this proves the bearer REST calls and the bearer WebSocket subprotocol). Then sign out and check that the token is gone (`localStorage` key `perry.token.<id>` and the server side).
+2. Hosted mode: serve `ui/web/dist` under `/perry-agent/` on `http://localhost:<port>` (for example `python3 -m http.server` in a directory that has `dist` as `perry-agent`). Add `http://localhost:<port>` to `trusted_client_origins` of the live stack. Open the page, add `<live stack URL>`, sign in, and check that the sessions show (this proves the bearer REST calls and the bearer WebSocket subprotocol). Then sign out and check that the token is gone (`localStorage` key `perry.token.<id>` and the server side).
 3. Served mode: open the live stack. The own server is in the list, has no Remove, and the cookie session works as before.
 4. Chrome (DevTools, Application): the manifest and the worker show no errors, and "Installability" has no issue.
 5. After a new build, the worker must replace the old cache (`perry-app:<scope>:<version>`): check that only one cache stays.

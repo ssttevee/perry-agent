@@ -1,6 +1,6 @@
 # Research: settings UI bugs and side chats
 
-Date: 2026-11-29. Perry repo at `main` (49a3448). T3 Code source: `~/.t3/worktrees/t3code/t3-81118d65` (commit 8e618cd628, 2026-11-24). An older copy is at `~/Downloads/t3code` (2026-11-10). All T3 paths below are relative to the newer copy.
+Date: 2026-11-29. Perry repo at `main` (49a3448). T3 Code source: a local checkout (commit 8e618cd628, 2026-11-24). An older copy is at a local checkout (2026-11-10). All T3 paths below are relative to the newer copy.
 
 ---
 
