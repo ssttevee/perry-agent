@@ -39,7 +39,8 @@ fn marker_program(dir: &Path, name: &str, marker: &Path) -> PathBuf {
 }
 
 async fn wait_for(path: &Path, what: &str) -> String {
-    let end = Instant::now() + Duration::from_secs(30);
+    // The first start of a new script can take more than 10 seconds on a loaded Mac.
+    let end = Instant::now() + Duration::from_secs(120);
     loop {
         if let Ok(text) = std::fs::read_to_string(path) {
             return text;

@@ -49,15 +49,8 @@ impl ShellSpec {
         }
         #[cfg(not(unix))]
         {
-            let mut parts = configured
-                .unwrap_or("")
-                .split_whitespace()
-                .map(str::to_owned);
-            match parts.next() {
-                Some(program) => Self {
-                    program,
-                    args: parts.collect(),
-                },
+            match parse_shell_command(configured.unwrap_or("")) {
+                Some((program, args)) => Self { program, args },
                 None => Self {
                     program: "cmd".into(),
                     args: vec!["/C".into()],
@@ -77,6 +70,31 @@ impl ShellSpec {
             (self.program.clone(), Vec::new())
         }
     }
+}
+
+/// Split a configured shell (`shell` in `config.toml`) into the program and its arguments.
+/// The program can be in double quotes, so that it can have spaces:
+/// `"C:\Program Files\Git\bin\bash.exe" -lc`. The arguments split at spaces.
+/// It returns `None` for an empty value or a quote that does not end.
+pub fn parse_shell_command(text: &str) -> Option<(String, Vec<String>)> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (program, rest) = if let Some(quoted) = text.strip_prefix('"') {
+        let end = quoted.find('"')?;
+        (&quoted[..end], &quoted[end + 1..])
+    } else {
+        match text.split_once(char::is_whitespace) {
+            Some((program, rest)) => (program, rest),
+            None => (text, ""),
+        }
+    };
+    if program.is_empty() {
+        return None;
+    }
+    let args = rest.split_whitespace().map(str::to_owned).collect();
+    Some((program.to_owned(), args))
 }
 
 /// How a command ended.
@@ -234,5 +252,29 @@ fn pump(
                 seq += n as u64;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::parse_shell_command;
+
+    #[test]
+    fn shell_command_is_split() {
+        let split = |t| parse_shell_command(t);
+        assert_eq!(split("bash -lc"), Some(("bash".into(), vec!["-lc".into()])));
+        assert_eq!(split("pwsh"), Some(("pwsh".into(), vec![])));
+        assert_eq!(
+            split(r#""C:\Program Files\Git\bin\bash.exe" -lc"#),
+            Some((
+                r"C:\Program Files\Git\bin\bash.exe".into(),
+                vec!["-lc".into()]
+            ))
+        );
+        assert_eq!(split(r#"  "a b"  "#), Some(("a b".into(), vec![])));
+        assert_eq!(split(""), None);
+        assert_eq!(split("   "), None);
+        assert_eq!(split(r#""unclosed -lc"#), None);
+        assert_eq!(split(r#""" -lc"#), None);
     }
 }

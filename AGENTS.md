@@ -15,6 +15,20 @@ Write all prose in ASD-STE100 Simplified Technical English. This applies to docs
 - Tests must not need network access, an LLM key or a global `pi` install. Use a fake pi script for pi tests. Put live tests behind an env var (for example `PERRY_PI_BIN`) and mark them `#[ignore]`.
 - Do not install tools globally. Use a local directory (for example `npm install --prefix`) when you need pi.
 
+## Checks on three OSes
+
+Perry must work on Linux, macOS and Windows. Before you finish a work item that changes code, run `scripts/check-all.sh` on all three.
+
+1. Run `scripts/check-all.sh` in your workspace (Linux). It runs fmt, clippy and tests of both workspaces, and the wasm check.
+2. In the same turn, call `run_on` two times, one for `os=macos` and one for `os=windows`. Use the command `scripts/check-all.sh`. Set `timeout_s` to 7200. A cold build takes a long time; a warm cache is much faster.
+3. The executor sets `PERRY_CACHE_DIR`. The script keeps the build output there, so the next run is fast. Do not change this variable.
+4. Read the end of each result. The summary is in the last 40 lines. Each step shows `ok`, `FAILED` or `skipped`. A line `Failed tests:` names each failed test. The last line is `All checks passed.` or `N step(s) failed.`
+5. The script runs all steps. A failure in one step does not hide the next steps.
+6. Fix real failures. A test that cannot work on one OS gets `#[cfg]` with a comment that gives the reason. Do not skip a test only because it is flaky.
+7. Run `scripts/check-all.sh` again on the OS that failed. Use `PERRY_SKIP_UI=1` only when Zig is not available, and say so in the log.
+
+If an executor misses a tool, run `perry-executor doctor --dev` on it with `run_on`. See `docs/executors.md`.
+
 ## Commits
 
 - Commit often. Make each commit one logical change that builds.
