@@ -1,0 +1,27 @@
+# Dev workspace image
+
+`perry-workspace-dev` is the workspace image plus the tools that build and test Perry (design v8, section 3). The release does not publish it.
+
+## Build
+
+Build the base image first. Then build this image on top of it, from the repository root:
+
+```sh
+docker build -f docker/runner/Dockerfile -t perry-workspace:dev .
+docker build -f docker/workspace-dev/Dockerfile -t perry-workspace-dev:dev .
+```
+
+Use `--build-arg BASE_IMAGE=<image>` to build on another base. The build works for `arm64` and `amd64`. It takes about 6 minutes, because `sccache` and `cargo-zigbuild` compile from source. The image is about 3.7 GB.
+
+## What is in it
+
+- rustup in `/opt/rustup`. The `stable` toolchain is pinned to `RUST_STABLE_VERSION` (rustfmt, clippy, `wasm32-unknown-unknown`). The toolchain `1.100.0` is for `ui/`. Update both build args when the repository changes its pins.
+- Zig `0.17.0`, `actionlint`, `shellcheck`, `cargo-zigbuild` and `sccache`. Zig and `actionlint` are checked with a SHA-256.
+- The Linux packages of the UI build and tests (the list of `.github/workflows/ci.yml`).
+- `CARGO_HOME=/ws/cache/cargo` and `SCCACHE_DIR=/ws/cache/sccache` (20 GB limit). These are on the data volume, so they stay after a recreate. `RUSTC_WRAPPER=sccache` and `CARGO_INCREMENTAL=0` are set.
+
+The runner runs pi as `root`, so the files that the agent writes belong to `root`, as the caches do.
+
+## Use it
+
+An instance admin sets the image of a workspace in Settings > Workspace > General, and then recreates the container. Set a CPU and memory limit at the same time (see `docs/concepts.md`).
