@@ -343,6 +343,15 @@ impl Connection {
 
     fn exec_start(&mut self, req: StartReq) {
         let id = req.id;
+        // An upgrade waits for the running execs, and it admits no new one.
+        let Some(permit) = self.rt.gate.enter() else {
+            self.tx.error(
+                Some(id),
+                "executor_upgrading",
+                "the executor waits to upgrade itself; try again in a moment",
+            );
+            return;
+        };
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (chunk_tx, chunk_rx) = mpsc::unbounded_channel();
         {
@@ -374,6 +383,7 @@ impl Connection {
         self.tasks.spawn(async move {
             run_job(ctx, req, turn, chunk_rx, cancel_rx).await;
             execs.lock().expect("exec map").remove(&id);
+            drop(permit);
         });
     }
 

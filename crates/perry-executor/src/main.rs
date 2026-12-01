@@ -12,9 +12,11 @@ use perry_executor::exec::ShellSpec;
 use perry_executor::install::{self, InstallOptions};
 use perry_executor::prune::{RunLock, prune};
 use perry_executor::pty_check;
+use perry_executor::release;
 use perry_executor::runtime::Runtime;
 use perry_executor::service::ServiceKind;
 use perry_executor::tls::TlsOptions;
+use perry_executor::upgrade;
 
 #[derive(Parser)]
 #[command(
@@ -104,6 +106,32 @@ enum Command {
     Uninstall {
         #[arg(long)]
         purge: bool,
+    },
+    /// Replace this program with a new one. A running executor swaps when no command runs.
+    Upgrade {
+        /// A new program to install. It must print `perry-executor <version>` for `--version`.
+        #[arg(
+            long,
+            value_name = "PATH",
+            conflicts_with = "release",
+            required_unless_present = "release"
+        )]
+        binary: Option<PathBuf>,
+        /// Download this version from the GitHub release (for example `0.0.2`).
+        #[arg(
+            long,
+            value_name = "VERSION",
+            conflicts_with = "binary",
+            required_unless_present = "binary"
+        )]
+        release: Option<String>,
+        /// The installed program to replace. The default is the program of the running
+        /// executor, or this program when no executor runs.
+        #[arg(long, value_name = "PATH")]
+        target: Option<PathBuf>,
+        /// The place of the release files. The default is the GitHub release URL.
+        #[arg(long, value_name = "URL", env = release::RELEASE_URL_ENV, hide = true)]
+        release_url: Option<String>,
     },
     /// Check git, the shell, the directories, the key, TLS and the connection.
     Doctor,
@@ -213,6 +241,34 @@ async fn main() -> Result<()> {
         Command::Uninstall { purge } => {
             install::uninstall(&dir, purge, &install::real_system())?;
         }
+        Command::Upgrade {
+            binary,
+            release: version,
+            target,
+            release_url,
+        } => {
+            let cfg = Config::load(&dir)?;
+            let source = match (binary, version) {
+                (Some(path), _) => upgrade::Source::Binary(path),
+                (None, Some(version)) => upgrade::Source::Release {
+                    version,
+                    base_url: release_url.unwrap_or_else(|| release::DEFAULT_RELEASE_URL.into()),
+                    target: release::current_target()?.to_owned(),
+                },
+                (None, None) => unreachable!("clap needs one of them"),
+            };
+            match upgrade::upgrade(&cfg.root, target.as_deref(), source).await? {
+                upgrade::Outcome::Swapped { version } => {
+                    println!("Upgraded to {version}. No executor runs, so start it again.");
+                }
+                upgrade::Outcome::Requested { version } => {
+                    println!(
+                        "The new program ({version}) works. The running executor swaps to it \
+                         when no command runs, and then it connects again."
+                    );
+                }
+            }
+        }
         Command::Doctor => {
             let checks = doctor::run(&dir).await;
             for check in &checks {
@@ -229,7 +285,11 @@ async fn main() -> Result<()> {
             if tls.ca_cert.is_none() {
                 tls.ca_cert = cfg.ca_cert.clone();
             }
-            let _lock = RunLock::acquire(&cfg.root)?;
+            let lock = RunLock::acquire(&cfg.root)?;
+            let self_exe = std::env::current_exe().context("cannot find the program path")?;
+            upgrade::cleanup_old(&self_exe);
+            upgrade::record_exe(&cfg.root, &self_exe)?;
+            let root = cfg.root.clone();
             tracing::info!(
                 "perry-executor {} runs as {} with root {}",
                 perry_executor::VERSION,
@@ -240,6 +300,17 @@ async fn main() -> Result<()> {
             tokio::select! {
                 () = rt.run_forever() => {}
                 () = shutdown_signal() => tracing::info!("stopping"),
+                request = upgrade::wait_for_request(&root, &self_exe, &rt.gate) => {
+                    tracing::info!("upgrading to {}", request.version);
+                    let args: Vec<_> = std::env::args_os().skip(1).collect();
+                    // It does not return when it works. A failure ends the process, and the
+                    // service manager starts it again.
+                    let error = match upgrade::apply(&root, &request, args, lock) {
+                        Ok(never) => match never {},
+                        Err(e) => e,
+                    };
+                    return Err(error.into());
+                }
             }
         }
         Command::Prune {

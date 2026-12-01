@@ -15,19 +15,27 @@ pub struct RunLock {
 
 impl RunLock {
     pub fn acquire(root: &Path) -> Result<Self> {
+        Self::try_acquire(root)?.ok_or_else(|| {
+            Error::Config(format!(
+                "another perry-executor uses {}. Stop it first.",
+                root.display()
+            ))
+        })
+    }
+
+    /// Like [`RunLock::acquire`], but `None` when another process holds the lock.
+    pub fn try_acquire(root: &Path) -> Result<Option<Self>> {
         std::fs::create_dir_all(root)?;
         let file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .open(root.join("executor.lock"))?;
-        file.try_lock().map_err(|_| {
-            Error::Config(format!(
-                "another perry-executor uses {}. Stop it first.",
-                root.display()
-            ))
-        })?;
-        Ok(Self { _file: file })
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+        }
     }
 }
 
