@@ -1,10 +1,10 @@
 # WI-104: Executor binaries and one-command install
 
-- Status: todo
+- Status: in-progress
 - Wave: 30
 - Depends on: —
 - Path: `crates/perry-executor`, `scripts/release/executor*`, `scripts/install-executor.sh`, `scripts/install-executor.ps1`, `.github/workflows/executor.yml`, the Add runner dialog in `ui/perry-ui/src/views/settings/`, the install section of `docs/executors.md`
-- Branch:
+- Branch: ssttevee/executor-release-install
 
 ## Goal
 
