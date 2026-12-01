@@ -767,6 +767,61 @@ impl SessionPane {
         .detach();
     }
 
+    /// The "Continue" button: continue the turn that a restart stopped.
+    pub(crate) fn continue_turn(&mut self, cx: &mut Context<Self>) {
+        let store = self.model.read(cx).store.clone();
+        let key = self.key;
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = store.continue_session(key).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(format!("Cannot continue the session: {e}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The bar for a turn that a restart stopped. The text names the state. The button shows
+    /// when the server does not continue the turn by itself (the setting is off, or the turn
+    /// stopped again in the first 60 seconds).
+    fn render_interruption(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = theme(cx).clone();
+        let session = self.model.read(cx).snapshot.any_session(self.key).cloned()?;
+        let interruption = session.interruption.as_ref()?;
+        if session.status != SessionStatus::Stopped {
+            return None;
+        }
+        let (title, detail) = interruption_text(interruption);
+        let manual = interruption.continue_state != perry_protocol::ContinueState::Pending;
+        Some(
+            div()
+                .debug_selector(|| "interruption-bar".to_owned())
+                .flex_none()
+                .w_full()
+                .px_4()
+                .py_1()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .text_size(px(12.))
+                .text_color(t.warn)
+                .child(title)
+                .child(div().text_color(t.muted).child(detail))
+                .when(manual && !self.read_only && !self.is_viewer(cx), |d| {
+                    d.child(
+                        div().ml_auto().child(
+                            button("continue-turn", "Continue", Kind::Primary, cx)
+                                .debug_selector(|| "continue-turn".to_owned())
+                                .on_click(cx.listener(|this, _, _, cx| this.continue_turn(cx))),
+                        ),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
     /// Archive the session. An archive is final (WI-071), so there is no restore.
     pub(crate) fn archive(&mut self, cx: &mut Context<Self>) {
         let store = self.model.read(cx).store.clone();
@@ -1032,6 +1087,23 @@ impl SessionPane {
     }
 }
 
+/// The title and the note of the interruption bar.
+pub(crate) fn interruption_text(
+    interruption: &perry_protocol::SessionInterruption,
+) -> (&'static str, &'static str) {
+    use perry_protocol::{ContinueState, InterruptReason};
+    let title = match interruption.reason {
+        InterruptReason::ProcessExit => "Stopped: the agent process exited",
+        InterruptReason::Restart | InterruptReason::UnknownSession => "Stopped by a restart",
+    };
+    let detail = match interruption.continue_state {
+        ContinueState::Pending => "Perry continues the turn when the workspace container is ready.",
+        ContinueState::Manual => "Perry did not continue the turn by itself.",
+        ContinueState::Sent => "The continue did not reach the agent.",
+    };
+    (title, detail)
+}
+
 impl Render for SessionPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx).clone();
@@ -1110,6 +1182,7 @@ impl Render for SessionPane {
                 ),
         )
         .children(self.render_working(cx))
+        .children(self.render_interruption(cx))
         .when(!self.read_only, |d| {
             d.child(self.render_prompt_box(running, window, cx))
         })

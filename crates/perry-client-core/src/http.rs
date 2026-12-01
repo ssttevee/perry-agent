@@ -435,6 +435,14 @@ impl Api {
         Ok(())
     }
 
+    /// Continue the turn that a restart stopped (`POST /sessions/{s}/continue`).
+    pub async fn continue_turn(&self, session: SessionId) -> Result<()> {
+        let _: Empty = self
+            .post(&format!("/sessions/{session}/continue"), &Empty {})
+            .await?;
+        Ok(())
+    }
+
     pub async fn set_model(
         &self,
         session: SessionId,

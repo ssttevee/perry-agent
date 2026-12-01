@@ -1691,3 +1691,32 @@ async fn escape_closes_the_schedule_form_before_the_settings(cx: &mut TestAppCon
     assert!(env.app.read_with(cx, |app, _| app.settings().is_none()));
     env.store.shutdown();
 }
+
+#[gpui::test]
+async fn an_owner_turns_the_continue_after_a_restart_off_and_on(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_admin(true));
+    let pane = open(&env, ws_target(&env), cx);
+    wait_for(cx, "me", |cx| {
+        pane.read_with(cx, |p, _| p.test_admin() == Some(true))
+    });
+    draw(cx);
+    // The default is on.
+    assert_eq!(
+        pane.read_with(cx, |p, cx| p.workspace(cx).map(|w| w.auto_continue)),
+        Some(true)
+    );
+    pane.update_in(cx, |p, window, cx| p.test_toggle_auto_continue(window, cx));
+    wait_for(cx, "the setting is off", |cx| {
+        pane.read_with(cx, |p, cx| {
+            p.workspace(cx).map(|w| w.auto_continue) == Some(false)
+        })
+    });
+    pane.update_in(cx, |p, window, cx| p.test_toggle_auto_continue(window, cx));
+    wait_for(cx, "the setting is on", |cx| {
+        pane.read_with(cx, |p, cx| {
+            p.workspace(cx).map(|w| w.auto_continue) == Some(true)
+        })
+    });
+    env.store.shutdown();
+}

@@ -97,6 +97,17 @@ The pi session file can end with an assistant message that has tool calls and no
 - **The prompt queue.** The runner writes the queue of each session to `/ws/sessions/<session file>.queue.json` and reads it at start. A queued prompt goes after the continue prompt.
 - **Terminals** stay lost. They end with `RunnerRestarted`, as now. (A durable terminal, for example with tmux or rex, is a later item.)
 
+### As built (WI-112)
+
+- **Data.** Migration `0112_continue_after_restart.sql` adds these columns to `sessions`: `interrupted_at`, `interrupt_reason` (`restart`, `unknown_session`, `process_exit`), `interrupted_turn_id` (the newest prompt), `interrupted_waiting_ui`, `continue_state` (`pending`, `manual`, `sent`) and `continued_at`. It adds `workspaces.auto_continue` (default 1). It adds the system user (`01900000-0000-7000-8000-000000000001`, name "Perry"). The user lists do not show it.
+- **Record.** `Db::record_interruption` sets `stopped` and writes the loss in one transaction. It counts only a session that is `running` or `waiting_ui` and not archived. The state is `pending`, unless the setting is off or `continued_at` is less than 60 seconds old. Then it is `manual`. A start of the session (`idle`, `running`, `waiting_ui`) clears the record. `continued_at` stays.
+- **Continue.** `sessions::continue_session` takes the session lock, claims the continue in the database (`pending` to `sent`, atomic) and sends the prompt as the system user. Four events start it: a `session_state` event with `stopped` and a `pending` row, the `RunnerConnected` event, the end of `restore` at the server start, and the "Continue" button. An archived workspace never starts a runner for it.
+- **Cancel.** `POST /sessions/{s}/abort` and an archive clear the record under the session lock.
+- **API.** `POST /sessions/{s}/continue` (the button; `409` when there is nothing to continue). `PATCH /workspaces/{ws}` takes `auto_continue`. The `Session` view has `interruption {at, reason, waiting_ui, continue_state}` while the session is `stopped`.
+- **Queue.** The runner writes `<session file>.queue.json` at each `queue_update` (an empty queue removes the file). A new pi process reads it. The first plain prompt that pi accepts (the continue prompt) sends the saved prompts as steer and follow-up prompts. `abort` and `clear_queue` remove the file. `remove_session` removes it.
+- **pi and a missing tool result.** pi 1.7.0 adds a tool result "No result provided" for an open tool call when it builds the request (`pi-ai` `transform-messages`). So the runner does not add tool results. See the log of WI-112.
+- **Docker.** Workspace containers get the restart policy `unless-stopped`. The reconcile at the server start keeps a running container.
+
 ## 5. Local registry and dev builds
 
 ### Registry

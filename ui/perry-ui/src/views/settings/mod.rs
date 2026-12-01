@@ -973,6 +973,38 @@ impl SettingsPane {
     }
 
     /// Replace the runner container (instance admins). Two presses: ask, then do it.
+    /// Turn the automatic continue after a restart on or off (an owner or an admin).
+    fn toggle_auto_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let SettingsTarget::Workspace(server, ws) = self.target else {
+            return;
+        };
+        if !self.caps(cx).manage_members {
+            return;
+        }
+        let Some(current) = self.workspace(cx).map(|w| w.auto_continue) else {
+            return;
+        };
+        let store = self.model.read(cx).store.clone();
+        let request = UpdateWorkspaceRequest {
+            auto_continue: Some(!current),
+            ..Default::default()
+        };
+        spawn_op(
+            window,
+            cx,
+            async move { store.update_workspace(server, ws, request).await },
+            |this, result, _, cx| {
+                if let Err(e) = result {
+                    this.flash = Some(Flash::Error(format!(
+                        "Cannot change the setting: {}",
+                        error_text(&e)
+                    )));
+                }
+                cx.notify();
+            },
+        );
+    }
+
     fn recreate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let SettingsTarget::Workspace(server, ws) = self.target else {
             return;
@@ -1308,6 +1340,35 @@ impl SettingsPane {
             )
             .into_any_element(),
         ];
+        rows.push(
+            common::settings_row(
+                "Continue after a restart",
+                Some(
+                    muted(
+                        "When the workspace container restarts, Perry continues the turns that it stopped. A turn that stops again in the first 60 seconds is not continued again.",
+                        cx,
+                    )
+                    .into_any_element(),
+                ),
+                {
+                    let on = ws.auto_continue;
+                    let label = if on { "On" } else { "Off" };
+                    let kind = if on { Kind::Primary } else { Kind::Plain };
+                    let control = button("auto-continue", label, kind, cx);
+                    if can_manage {
+                        control
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_auto_continue(window, cx)
+                            }))
+                            .into_any_element()
+                    } else {
+                        control.opacity(0.6).into_any_element()
+                    }
+                },
+                stack,
+            )
+            .into_any_element(),
+        );
         if self.is_admin == Some(true) {
             let label = if self.recreating {
                 "Recreating…"
@@ -1624,6 +1685,9 @@ impl SettingsPane {
     }
     pub(crate) fn test_recreate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recreate(window, cx);
+    }
+    pub(crate) fn test_toggle_auto_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_auto_continue(window, cx);
     }
 }
 

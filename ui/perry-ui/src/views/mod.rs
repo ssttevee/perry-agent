@@ -220,6 +220,8 @@ mod phone_tests;
 #[cfg(test)]
 mod prompt_popover_tests;
 #[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
 mod run_on_tests;
 #[cfg(test)]
 mod side_chat_tests;
