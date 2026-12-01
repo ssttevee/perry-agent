@@ -19,10 +19,12 @@ pub mod install;
 pub mod job;
 pub mod prune;
 pub mod pty_check;
+pub mod release;
 pub mod runtime;
 pub mod service;
 pub mod terminal;
 pub mod tls;
+pub mod upgrade;
 pub mod urls;
 
 pub use error::{Error, Result};

@@ -15,6 +15,7 @@ use crate::conn;
 use crate::error::{Error, Result, format_error_chain};
 use crate::exec::ShellSpec;
 use crate::tls::{TlsOptions, client_config};
+use crate::upgrade::Gate;
 use crate::urls;
 
 const BACKOFF_START: Duration = Duration::from_secs(1);
@@ -27,6 +28,8 @@ pub struct Runtime {
     pub shell: ShellSpec,
     pub checkouts: Arc<Checkouts>,
     pub tls: TlsOptions,
+    /// Counts the running execs. An upgrade closes it. See [`crate::upgrade`].
+    pub gate: Arc<Gate>,
 }
 
 impl Runtime {
@@ -49,6 +52,7 @@ impl Runtime {
             shell,
             checkouts,
             tls,
+            gate: Gate::new(),
         })
     }
 

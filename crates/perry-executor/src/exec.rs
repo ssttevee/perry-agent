@@ -125,12 +125,13 @@ fn kill_tree(pid: Option<u32>) {
     }
 }
 
-/// Run `command` in `checkout`. Output goes to `output` (and to `.perry-exec/last.log`). It
+/// Run `command` in `checkout`. `cache_dir` becomes `PERRY_CACHE_DIR` for the command. Output goes to `output` (and to `.perry-exec/last.log`). It
 /// returns after the shell ended and the output is drained.
 pub async fn run_command(
     shell: &ShellSpec,
     checkout: &Path,
     command: &str,
+    cache_dir: Option<&Path>,
     timeout: Duration,
     mut cancel: watch::Receiver<bool>,
     output: mpsc::Sender<OutputChunk>,
@@ -159,6 +160,9 @@ pub async fn run_command(
     }
     #[cfg(not(windows))]
     cmd.arg(command);
+    if let Some(cache) = cache_dir {
+        cmd.env(crate::config::CACHE_ENV, cache);
+    }
     cmd.current_dir(checkout)
         .stdin(Stdio::null())
         .stdout(Stdio::from(writer))
