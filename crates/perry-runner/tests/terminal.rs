@@ -405,7 +405,10 @@ async fn a_non_ascii_character_reaches_the_shell_whole() {
     terminals.input(id, "echo x│y".as_bytes()).unwrap();
     terminals.input(id, "日本".as_bytes()).unwrap();
     terminals.input(id, "😀\n".as_bytes()).unwrap();
-    s.until(|t| t.contains("\r\nx│y日本😀\r\n")).await;
+    // The output line starts after "\r\n", or after "\x1b[?2004l\r" when bash 5 uses bracketed
+    // paste. The echo of the command line has "echo " before the text, so it does not match.
+    s.until(|t| t.contains("\nx│y日本😀\r\n") || t.contains("\rx│y日本😀\r\n"))
+        .await;
 }
 
 /// Read events until the output holds `text`. Returns the resizes with their offsets.
