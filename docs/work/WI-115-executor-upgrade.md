@@ -1,10 +1,10 @@
 # WI-115: Executor upgrade, protocol range and the cache dir
 
-- Status: todo
+- Status: in-progress
 - Wave: 33
 - Depends on: —
 - Path: `crates/perry-executor`, `crates/perry-protocol` (executor protocol range), `crates/perry-server` (executor connection check), `docs/executors.md`
-- Branch:
+- Branch: ssttevee/executor-upgrade
 
 ## Goal
 
