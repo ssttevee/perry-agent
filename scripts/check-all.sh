@@ -189,6 +189,8 @@ run "root: cargo fmt --check" "$root" root_cargo cargo fmt --check
 run "root: cargo clippy" "$root" root_cargo \
   cargo clippy "${root_scope[@]}" --all-targets --all-features -- -D warnings
 run "root: cargo test" "$root" root_cargo cargo test "${root_scope[@]}" --all-features
+# The test of deploy/update.sh uses a fake docker. It needs no Docker.
+run "deploy: update.sh test" "$root" bash deploy/tests/update.test.sh
 
 # libghostty-vt builds with Zig 0.17. The build script of libghostty-vt-sys reads ZIG, or uses
 # `zig` from PATH. Stop early with a clear message instead of a build script error.

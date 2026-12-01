@@ -227,7 +227,7 @@ fi
 
 rm -rf "$GEN"
 umask 077
-mkdir -p "$GEN/tls" "$GEN/authelia"
+mkdir -p "$GEN/tls" "$GEN/authelia" "$GEN/update"
 : > "$GEN/.perry-generated"
 
 rand() { openssl rand -hex "$1"; }
@@ -344,15 +344,16 @@ CADDY_IMAGE=$CADDY_IMAGE
 PERRY_GEN_DIR=$GEN
 PERRY_EXECUTOR_PORT=$EXECUTOR_PORT
 ENV
+# PERRY_DEPLOY_DIR is the absolute deploy directory on the host. The updater of the
+# self-update (WI-114) mounts it at the same path.
+echo "PERRY_DEPLOY_DIR=$HERE" >> "$GEN/compose.env"
 if [ "$dev_profile" -eq 1 ]; then
-    # PERRY_DEPLOY_DIR is the absolute deploy directory on the host. The updater of the
-    # self-update (WI-114) mounts it at the same path.
     cat >> "$GEN/compose.env" <<ENV
 COMPOSE_PROFILES=dev
 PERRY_REGISTRY_IMAGE=$REGISTRY_IMAGE
 PERRY_REGISTRY_PORT=$REGISTRY_PORT
 PERRY_DEV_REGISTRY=perry-registry:5000
-PERRY_DEPLOY_DIR=$HERE
+PERRY_UPDATE_REGISTRY=localhost:$REGISTRY_PORT
 ENV
     log "dev profile is on: registry perry-registry:5000 (host: localhost:$REGISTRY_PORT)"
 fi

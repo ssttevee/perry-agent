@@ -396,6 +396,10 @@ async fn an_update_pulls_records_backs_up_and_starts_the_updater() {
     assert!(spec.binds.contains(&"/srv/perry/deploy:/srv/perry/deploy".to_owned()));
     assert!(spec.binds.contains(&"/var/run/docker.sock:/var/run/docker.sock".to_owned()));
     assert!(spec.auto_remove);
+    assert_eq!(
+        spec.env,
+        vec!["PERRY_UPDATE_DIR=/srv/perry/deploy/.generated/update".to_owned()]
+    );
     assert_eq!(spec.network, "perry-net");
     // The parameter file.
     let params = std::fs::read_to_string(e.update_dir().join(format!("{}.params", row.id))).unwrap();

@@ -371,7 +371,11 @@ impl UpdateManager {
         let spec = ContainerSpec {
             name: name.clone(),
             image: settings.updater_image.clone(),
-            env: vec![],
+            // The script finds its files here (the same path as on the host).
+            env: vec![format!(
+                "PERRY_UPDATE_DIR={}",
+                settings.host_update_dir.display()
+            )],
             labels: [("perry.update".to_owned(), id.to_owned())].into(),
             network: settings.network.clone(),
             network_alias: name.clone(),
