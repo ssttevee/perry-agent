@@ -381,18 +381,6 @@ fn sign_in_shown(status: &ConnectionStatus, signing: bool) -> bool {
 }
 
 #[cfg(test)]
-mod sign_in_tests {
-    use super::*;
-
-    #[test]
-    fn sign_in_shows_only_for_a_server_that_is_not_signed_in() {
-        assert!(sign_in_shown(&ConnectionStatus::AuthRequired, false));
-        assert!(sign_in_shown(&ConnectionStatus::Connected, true));
-        assert!(!sign_in_shown(&ConnectionStatus::Connected, false));
-    }
-}
-
-#[cfg(test)]
 impl ServersView {
     pub(crate) fn test_sign_out(&mut self, server: ServerId, cx: &mut Context<Self>) {
         self.sign_out(server, cx);
@@ -423,5 +411,17 @@ impl ServersView {
     }
     pub(crate) fn test_confirming(&self) -> Option<ServerId> {
         self.confirm_remove
+    }
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::*;
+
+    #[test]
+    fn sign_in_shows_only_for_a_server_that_is_not_signed_in() {
+        assert!(sign_in_shown(&ConnectionStatus::AuthRequired, false));
+        assert!(sign_in_shown(&ConnectionStatus::Connected, true));
+        assert!(!sign_in_shown(&ConnectionStatus::Connected, false));
     }
 }
