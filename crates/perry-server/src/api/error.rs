@@ -109,12 +109,12 @@ impl From<RunnerError> for ApiErr {
             RunnerError::Unavailable(message) => Self::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "runner_unavailable",
-                format!("the workspace container is not available: {message}"),
+                format!("the workspace container or the executor is not available: {message}"),
             ),
             RunnerError::Timeout => Self::new(
                 StatusCode::GATEWAY_TIMEOUT,
                 "runner_timeout",
-                "the workspace container did not answer in time",
+                "the workspace container or the executor did not answer in time",
             ),
             // The user can fix this: the project has no commit for the base.
             RunnerError::Rejected { code, message } if code == "base_not_commit" => {
@@ -144,7 +144,7 @@ impl From<RunnerError> for ApiErr {
             RunnerError::Rejected { code, message } => Self::new(
                 StatusCode::BAD_GATEWAY,
                 "runner_error",
-                format!("the workspace container failed with `{code}`: {message}"),
+                format!("the workspace container or the executor failed with `{code}`: {message}"),
             ),
         }
     }
