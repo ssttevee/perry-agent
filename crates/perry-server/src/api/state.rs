@@ -486,6 +486,8 @@ impl AppState {
                 .terminals
                 .exited_in(&self.hub, workspace_id, terminal_id, code, reason),
             RunnerEvent::RunnerStopped { workspace_id } => {
+                // The next runner has a new epoch. Open session pages load the entries again.
+                self.hub.publish_gap_workspace(workspace_id);
                 self.terminals
                     .runner_connected(&self.hub, workspace_id, true)
             }

@@ -16,9 +16,11 @@ use super::error::{ApiErr, ApiResult};
 use super::extract::Auth;
 use super::hub::ConnId;
 use super::mapping;
+use super::runner::RunnerError;
 use super::state::AppState;
 use crate::db::Action;
 use crate::identity::AuthenticatedUser;
+use perry_protocol::client_ws::ResyncStatus;
 
 /// The largest client message.
 const MAX_MESSAGE: usize = 1 << 20;
@@ -213,6 +215,19 @@ async fn resync(
                     outcome.epoch.as_deref(),
                     outcome.last_seq,
                 );
+            }
+            Err(RunnerError::Rejected { code, .. }) if code == "unknown_session" => {
+                // The runner has no such session (it restarted). Answer with a gap, so that
+                // the client loads the entries again. A plain error would leave its resync
+                // pending.
+                let result = ServerMsg::ResyncResult {
+                    session_id: session,
+                    status: ResyncStatus::Gap,
+                    last_seq: 0,
+                    epoch: None,
+                };
+                st.hub
+                    .finish_resync(conn, session, Vec::new(), result, None, 0);
             }
             Err(err) => {
                 let err = ApiErr::from(err);

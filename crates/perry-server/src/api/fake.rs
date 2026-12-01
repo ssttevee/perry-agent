@@ -145,6 +145,7 @@ struct Inner {
     fail_remove: Option<RunnerError>,
     rpc_replies: HashMap<String, Value>,
     fail_ui: Option<RunnerError>,
+    fail_resync: Option<RunnerError>,
     fail_git: Option<RunnerError>,
     /// The branch names that a `ListBranches` git operation lists.
     branches: Vec<String>,
@@ -287,6 +288,11 @@ impl FakeRunner {
     /// Make `resync` wait before it answers. Tests use this to let live events overtake it.
     pub fn set_resync_delay(&self, delay: std::time::Duration) {
         self.lock().resync_delay = delay;
+    }
+
+    /// Make the next `resync` call fail.
+    pub fn fail_next_resync(&self, error: RunnerError) {
+        self.lock().fail_resync = Some(error);
     }
 
     /// Make the next `ui_response` call fail.
@@ -576,6 +582,9 @@ impl RunnerClient for FakeRunner {
         let delay = self.lock().resync_delay;
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
+        }
+        if let Some(err) = self.lock().fail_resync.take() {
+            return Err(err);
         }
         Ok(self.lock().resync.clone().unwrap_or(ResyncOutcome {
             events: Vec::new(),

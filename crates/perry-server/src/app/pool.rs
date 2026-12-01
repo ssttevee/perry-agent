@@ -1316,6 +1316,11 @@ async fn pump(
                 // The runner restarted. No pi process runs for this session.
                 tracing::warn!(workspace = %ws, session = %session_id, "runner does not know the session");
                 guards.set(session_id, false);
+                // The clients that follow the session must load the entries again.
+                let _ = out.send(RunnerEvent::Gap {
+                    workspace_id: ws,
+                    session_id,
+                });
                 // A turn that worked is lost: write the loss and `stopped` in one step.
                 if let Err(err) = db
                     .record_interruption(&session_id.to_string(), "unknown_session")
