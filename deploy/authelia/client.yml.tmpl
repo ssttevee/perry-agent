@@ -1,0 +1,30 @@
+# The client of Perry for your Authelia. Made by deploy/setup.sh (--auth-url).
+#
+# Merge the two blocks below into the Authelia configuration file, under
+# identity_providers.oidc (add `claims_policies` and add the client to `clients`).
+# Then add your admins to the group `perry-admins` and RESTART Authelia: it reads the
+# configuration at start only. See deploy/README.md, "Use an existing Authelia and reverse proxy".
+#
+# The client secret of Perry is in the file oidc-client-secret (next to this file). Authelia
+# has only its hash.
+identity_providers:
+  oidc:
+    claims_policies:
+      perry:
+        # Put these claims into the ID token. Perry reads them from there.
+        id_token: ['email', 'preferred_username', 'name', 'groups']
+    clients:
+      - client_id: 'perry'
+        client_name: 'Perry'
+        client_secret: '@CLIENT_SECRET_HASH@'
+        public: false
+        authorization_policy: 'two_factor'
+        claims_policy: 'perry'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+        redirect_uris:
+          - '@PERRY_URL@/api/v1/auth/callback'
+        scopes: ['openid', 'profile', 'email', 'groups']
+        response_types: ['code']
+        grant_types: ['authorization_code']
+        token_endpoint_auth_method: 'client_secret_basic'
