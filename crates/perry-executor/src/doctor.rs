@@ -90,9 +90,13 @@ pub fn check_dir(name: &'static str, dir: &Path) -> Check {
     if let Err(e) = std::fs::create_dir_all(dir) {
         return Check::fix(name, format!("cannot create {}: {e}", dir.display()));
     }
-    let probe = dir.join(".doctor-probe");
-    match std::fs::write(&probe, b"x") {
-        Ok(()) => {
+    let probe = dir.join(format!(".doctor-probe-{}", std::process::id()));
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe);
+    match made {
+        Ok(_) => {
             let _ = std::fs::remove_file(&probe);
             Check::ok(name, dir.display().to_string())
         }

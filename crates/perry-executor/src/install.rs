@@ -134,6 +134,9 @@ impl Aside {
     /// The new enrollment failed: put the old files back.
     fn restore(self) {
         if self.moved {
+            // Remove a new key or config first. A rename does not replace a file on Windows.
+            let _ = std::fs::remove_file(config::key_path(&self.dir));
+            let _ = std::fs::remove_file(config::config_path(&self.dir));
             let _ = std::fs::rename(self.dir.join("key.old"), config::key_path(&self.dir));
             let _ = std::fs::rename(
                 self.dir.join("config.toml.old"),
@@ -276,8 +279,23 @@ pub fn uninstall(dir: &Path, purge: bool, sys: &dyn System) -> Result<()> {
                 println!("Removed {}.", checkouts.display());
             }
         }
-        if dir.exists() {
-            std::fs::remove_dir_all(dir)?;
+        // Remove only the files of the executor. The directory can be shared (the root of
+        // the checkouts can be there too), so remove it only when it is empty.
+        for name in [
+            "key",
+            "key.old",
+            "config.toml",
+            "config.toml.old",
+            service::SERVICE_FILE,
+            "executor.log",
+        ] {
+            let path = dir.join(name);
+            if path.is_file() {
+                std::fs::remove_file(&path)?;
+                println!("Removed {}.", path.display());
+            }
+        }
+        if std::fs::remove_dir(dir).is_ok() {
             println!("Removed {}.", dir.display());
         }
     }
@@ -312,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn uninstall_purge_removes_the_directory() {
+    fn uninstall_purge_removes_only_its_files() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("cfg");
         std::fs::create_dir_all(&dir).unwrap();
@@ -333,7 +351,15 @@ mod tests {
                 Ok(())
             }
         }
+        std::fs::write(dir.join("other.txt"), "keep").unwrap();
         uninstall(&dir, true, &Nop).unwrap();
-        assert!(!dir.exists());
+        assert!(!dir.join("key").exists());
+        assert!(
+            dir.join("other.txt").exists(),
+            "purge keeps unrelated files"
+        );
+        std::fs::remove_file(dir.join("other.txt")).unwrap();
+        uninstall(&dir, true, &Nop).unwrap();
+        assert!(!dir.exists(), "an empty directory goes");
     }
 }

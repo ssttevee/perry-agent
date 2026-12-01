@@ -262,8 +262,8 @@ fn cmd_quote(text: &str) -> String {
 /// Scheduled Task has no log redirect, so `cmd` makes it.
 pub fn task_cmd_arguments(spec: &ServiceSpec) -> String {
     format!(
-        "/d /c \"set PERRY_EXECUTOR_HOME={home}&& {exe} run >> {log} 2>&1\"",
-        home = spec.home.display(),
+        "/d /c \"set \"PERRY_EXECUTOR_HOME={home}\"&& {exe} run >> {log} 2>&1\"",
+        home = spec.home.to_string_lossy().replace('"', ""),
         exe = cmd_quote(&spec.exe.to_string_lossy()),
         log = cmd_quote(&spec.log.to_string_lossy()),
     )
@@ -608,7 +608,7 @@ mod tests {
         assert!(text.contains("<RestartOnFailure>"));
         assert!(text.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
         assert!(text.contains("<Command>cmd.exe</Command>"));
-        assert!(text.contains("PERRY_EXECUTOR_HOME=C:\\Users\\Al &amp; Bo"));
+        assert!(text.contains("set &quot;PERRY_EXECUTOR_HOME=C:\\Users\\Al &amp; Bo"));
         assert!(text.contains("&gt;&gt;"));
     }
 

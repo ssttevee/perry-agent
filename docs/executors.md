@@ -40,7 +40,7 @@ A repeat of the command is safe. It replaces the service and keeps the key. With
 Other commands:
 
 - `perry-executor doctor` checks git, the shell, the directories, the key, the CA file, TLS and the connection to the server. Each line starts with `OK` or `FIX` and a one-line fix. The exit code is 1 when one check fails.
-- `perry-executor uninstall` removes the service. `perry-executor uninstall --purge` also deletes the config directory (the key, the config, the log) and the checkouts. Revoke the runner in the Runners page too.
+- `perry-executor uninstall` removes the service. `perry-executor uninstall --purge` also deletes the key, the config, the log and the checkouts. It keeps other files in the config directory. Revoke the runner in the Runners page too.
 
 To test the install without a release, set `PERRY_EXECUTOR_ARCHIVE=<archive>` and `PERRY_EXECUTOR_SHA256SUMS=<file>`, and run `scripts/install-executor.sh` (or `.ps1`). Build the archive with `scripts/release/executor.sh <target>`. The manual steps follow.
 
