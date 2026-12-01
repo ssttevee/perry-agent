@@ -178,6 +178,20 @@ The server and the runner report a build id: `<version>+<git sha>` with `.dirty`
 - The updater keeps the log in `.generated/update/<id>.log`.
 - Without the `dev` profile, the same steps work with release tags from `ghcr.io` (`{ "tag": "0.0.2" }`). This is the base for an "update available" feature later.
 
+### Implementation notes (WI-114)
+
+These points are different from, or more exact than, the steps above.
+
+- **The request answers at once.** `POST /api/v1/admin/update` writes the row in the state `pulling` and answers `202` with it. A task pulls the server, workspace and executor images and the updater image. A failed pull sets the row to `failed` with the reason. Nothing else changed, and the session gets the result prompt. The `409` check uses a unique index on the rows `pulling` and `started`.
+- **Images.** A tag means `<registry>/perry-<name>:<tag>`. The registry is `PERRY_UPDATE_REGISTRY`, or `localhost:5050` when the dev registry is on, or `ghcr.io/ssttevee`. A request can give the three images instead.
+- **The files of an update** are in `.generated/update/` (mounted in the server at `/var/lib/perry/update`): `<id>.params` (the server writes it before the updater starts), `<id>.state`, `<id>.env.prev`, `<id>.reason`, `<id>.log` and `<id>.result`. The first line of the result is `done`, `rolled_back` or `failed`.
+- **`update.sh` is POSIX `sh`.** The image `docker:<version>-cli` is Alpine and has no `bash`. The script needs `docker compose` and `wget`.
+- **The health check** does not compare the `build` field of `/api/v1/version`: the updater does not know the build id of the new image. It checks that the server container runs, does not restart, has the new image name in its config, and that `/api/v1/version` answers. It needs two good checks in a row.
+- **Rollback** stops the server, puts back `compose.env`, restores the database copy in the data volume with a helper container (`docker run` with the volume of the Compose label `com.docker.compose.volume=perry-data`), and starts the old server. The old server finds the row in the state `started` (the copy was made after the row was written) and the result file `rolled_back`.
+- **At start**, the server finishes a row that is `started`: it reads the result. With no result and no running updater container (`perry-updater-<id>`), it runs `update.sh --resume <id>`. After two launches with no result the row is `failed`. A row `pulling` at start is `failed`: the server stopped during the pull.
+- **Workspace images.** The newest `done` update gives the instance default workspace image (it replaces `[docker] workspace_image`). A workspace override that points to `perry-workspace` or `perry-workspace-dev` moves to the new tag. The rollout calls the image check of each workspace (a busy workspace is tried again for 120 seconds). When the new container does not get ready, the workspace gets its old image again (as an override) and is created again.
+- **The tell.** The server sends the result prompt after the rollout. An update that has a session and no `told_at` is told again at the next start. A session that is gone or archived counts as told.
+
 ## 8. Executor upgrade
 
 - `perry-executor upgrade --binary <path>`: check that the file runs (`<path> --version`), copy it next to the current program, and swap them when no command runs. Then start again:

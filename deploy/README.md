@@ -198,6 +198,38 @@ scripts/dev/registry-gc.sh --registry localhost:5050
 
 Do not push while `registry-gc.sh` runs. In a workspace container, the script deletes the tags only and prints the command for the garbage collection, because that container has its own Docker.
 
+## 1c. Self-update with rollback
+
+An instance admin can update the stack from Perry itself (design-v8, section 7). The update changes the server and the Linux executor container, and then moves the workspaces to the new workspace image. It rolls back when the new server does not start.
+
+Ways to start it:
+
+- Settings > Instance > Updates: type a tag and click "Update" two times.
+- `POST /api/v1/admin/update` with `{ "tag": "dev-1a2b3c4" }`, or with `server_image`, `workspace_image` and `executor_image`. `GET /api/v1/admin/updates` lists the updates.
+- The agent tool `perry_update` (sessions of an instance admin). The agent ends its turn after the call. Perry sends the result to the session as a message that starts with `[Perry]`.
+
+A tag means `<registry>/perry-server:<tag>`, `perry-workspace:<tag>` and `perry-executor:<tag>`. The registry is `localhost:5050` with the dev profile (`PERRY_UPDATE_REGISTRY` changes it), or `ghcr.io/ssttevee` without it. The images of the tag must exist. The server pulls them with the Docker of the host before it changes anything.
+
+What the stack needs (`deploy/setup.sh` and `deploy/compose.yaml` do this):
+
+- `PERRY_DEPLOY_DIR` in `.generated/compose.env`: the absolute deploy directory on the host. The updater container mounts it at the same path, so Compose resolves the relative paths. Without this value, the server reads the Compose labels of its own container.
+- The directory `.generated/update` (mounted at `/var/lib/perry/update` in the server). It holds the files of the updates.
+- The Docker socket in the server container, as before.
+- The updater image `docker:27.5.1-cli` (`PERRY_UPDATER_IMAGE` changes it). The server pulls it from Docker Hub.
+
+For a stack that exists, set `PERRY_DEPLOY_DIR` in `compose.env`, make `.generated/update`, and start the new server once with `docker compose ... up -d`. The first update needs the server of this version.
+
+What happens, in this order:
+
+1. The server pulls the images, writes the update to the database, and makes the database copy `perry.db.pre-<id>` in the data volume.
+2. The server starts the updater container. It runs `deploy/update.sh <id>`: it writes the new image names in `compose.env` (the old file is kept in `.generated/update/<id>.env.prev`), runs `docker compose up -d perry-server`, and waits up to 120 seconds until the new container runs with the new image and `/api/v1/version` answers.
+3. On a failure it stops the server, puts back `compose.env` and the database copy, starts the old server, and writes `.generated/update/<id>.result`.
+4. The server that starts (new, or old after a rollback) reads the result and sets the update to `done` or `rolled_back`. It moves the workspaces to the new image, and puts the old image back for a workspace that does not start. Then it tells the session.
+
+The log is `.generated/update/<id>.log`. If the updater stops in the middle, the server runs `deploy/update.sh --resume <id>` at its next start. An update that does not finish in 10 minutes is `failed`.
+
+Test `update.sh` without Docker: `bash deploy/tests/update.test.sh`.
+
 ## 2. Test on a phone (LAN mode)
 
 By default the proxy listens on loopback only, and Authelia needs a host name for its cookies. A phone cannot use `perry.localhost`. LAN mode gives the same stack a second name that a phone can resolve, and it publishes the ports on the LAN address. It keeps the database, the users, the sessions of the workspace containers and the CA.
