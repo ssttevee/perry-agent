@@ -173,6 +173,14 @@ fn xml_escape(text: &str) -> String {
     out
 }
 
+/// How many times `install` tries `launchctl bootstrap` again after a failure.
+const BOOTSTRAP_RETRIES: u32 = 20;
+/// The wait between two tries of `launchctl bootstrap`.
+#[cfg(not(test))]
+const BOOTSTRAP_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+#[cfg(test)]
+const BOOTSTRAP_WAIT: std::time::Duration = std::time::Duration::from_millis(1);
+
 /// The PATH of a launchd agent. launchd gives a short default, so list the usual places.
 pub const LAUNCHD_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -473,13 +481,18 @@ pub fn install_service(
                 &args(&["bootout", &format!("{domain}/{name}")]),
             );
             write(sys, &path, launchd_plist(spec).as_bytes())?;
-            check(
-                sys.run(
-                    "launchctl",
-                    &args(&["bootstrap", &domain, &path.to_string_lossy()]),
-                ),
-                "launchctl bootstrap",
-            )?;
+            // `bootout` returns before the old job has stopped. A `bootstrap` in that time
+            // fails with "5: Input/output error", so try again for some seconds.
+            let bootstrap = args(&["bootstrap", &domain, &path.to_string_lossy()]);
+            let mut result = sys.run("launchctl", &bootstrap);
+            for _ in 0..BOOTSTRAP_RETRIES {
+                if matches!(result, Ok(true)) {
+                    break;
+                }
+                std::thread::sleep(BOOTSTRAP_WAIT);
+                result = sys.run("launchctl", &bootstrap);
+            }
+            check(result, "launchctl bootstrap")?;
             check(
                 sys.run(
                     "launchctl",
@@ -779,6 +792,8 @@ mod tests {
         calls: RefCell<Vec<String>>,
         files: RefCell<Vec<(PathBuf, Vec<u8>)>>,
         removed: RefCell<Vec<PathBuf>>,
+        /// The number of `launchctl bootstrap` calls that fail before one works.
+        bootstrap_failures: std::cell::Cell<u32>,
     }
 
     impl System for Fake {
@@ -786,6 +801,13 @@ mod tests {
             self.calls
                 .borrow_mut()
                 .push(format!("{program} {}", args.join(" ")));
+            if args.first().map(String::as_str) == Some("bootstrap") {
+                let left = self.bootstrap_failures.get();
+                if left > 0 {
+                    self.bootstrap_failures.set(left - 1);
+                    return Ok(false);
+                }
+            }
             Ok(true)
         }
         fn output(&self, program: &str, args: &[String]) -> Option<String> {
@@ -816,6 +838,32 @@ mod tests {
         assert!(calls[2].starts_with("launchctl bootstrap gui/501 /home/u/Library/LaunchAgents/"));
         assert_eq!(calls[3], "launchctl kickstart -k gui/501/gg.perry.executor");
         assert_eq!(fake.files.borrow().len(), 1);
+    }
+
+    #[test]
+    fn launchd_install_tries_bootstrap_again_while_the_old_job_stops() {
+        let fake = Fake::default();
+        fake.bootstrap_failures.set(3);
+        let s = spec(ServiceKind::Launchd);
+        install_service(&fake, &s, Path::new("/home/u"), "u").unwrap();
+        let calls = fake.calls.borrow();
+        let tries = calls
+            .iter()
+            .filter(|c| c.starts_with("launchctl bootstrap"))
+            .count();
+        assert_eq!(tries, 4);
+        assert_eq!(
+            calls.last().unwrap(),
+            "launchctl kickstart -k gui/501/gg.perry.executor"
+        );
+    }
+
+    #[test]
+    fn launchd_install_fails_when_bootstrap_never_works() {
+        let fake = Fake::default();
+        fake.bootstrap_failures.set(u32::MAX);
+        let s = spec(ServiceKind::Launchd);
+        assert!(install_service(&fake, &s, Path::new("/home/u"), "u").is_err());
     }
 
     #[test]
