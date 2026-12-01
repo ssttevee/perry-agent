@@ -151,6 +151,12 @@ wait_healthy() {
     return 1
 }
 
+# True when the server container runs.
+server_runs() {
+    _sid="$(compose ps -q perry-server 2> /dev/null | head -n 1)"
+    [ -n "$_sid" ] && [ "$(docker inspect -f '{{.State.Running}}' "$_sid" 2> /dev/null)" = "true" ]
+}
+
 # True when the Linux executor container runs.
 executor_runs() {
     _eid="$(compose --profile executors ps -q executor-linux 2> /dev/null | head -n 1)"
@@ -190,7 +196,20 @@ rollback() {
     write_file "$REASON_FILE" "$1"
     set_state rolling_back
     log "roll back: $1"
+    # The new server must be stopped before the database is replaced. If it cannot be
+    # stopped, do not touch the database: the result is failed, and the files stay for repair.
     logged compose stop perry-server
+    if server_runs; then
+        log "the server still runs; stop it with docker"
+        _cid="$(compose ps -q perry-server 2> /dev/null | head -n 1)"
+        [ -z "$_cid" ] || logged docker kill "$_cid"
+        if server_runs; then
+            write_result failed "$1. The rollback failed: the new server cannot be stopped, so the database was not restored"
+            set_state failed
+            log "the new server cannot be stopped"
+            exit 1
+        fi
+    fi
     if [ -f "$PREV_FILE" ]; then
         cat "$PREV_FILE" > "$PERRY_UPDATE_ENV_FILE"
         log "compose.env is back"

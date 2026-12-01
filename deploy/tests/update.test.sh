@@ -14,6 +14,7 @@
 #   RESTORE_FAILS the helper container of the database restore fails
 #   EXECUTOR_UP   the executor container runs
 #   UP_FAILS      `compose up` fails for this image
+#   STOP_FAILS    `compose stop` and `docker kill` fail
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$HERE/../update.sh"
@@ -52,6 +53,7 @@ case "$1" in
                 [ -f "$SB/server.up" ] && echo srv1
                 exit 0;;
             *" stop perry-server"*)
+                [ -n "${STOP_FAILS:-}" ] && exit 1
                 rm -f "$SB/server.up"; echo stopped >> "$SB/events"; exit 0;;
             *" up "*"executor-linux"*)
                 echo "executor-up $(sed -n 's/^PERRY_EXECUTOR_IMAGE=//p' "$envfile")" >> "$SB/events"
@@ -75,9 +77,10 @@ case "$1" in
                     echo "true false"
                 fi;;
             *Config.Image*) cat "$SB/server.image";;
-            *State.Running*) echo true;;
+            *State.Running*) if [ -f "$SB/server.up" ]; then echo true; else echo false; fi;;
         esac
         exit 0;;
+    kill) [ -n "${STOP_FAILS:-}" ] && exit 1; rm -f "$SB/server.up"; echo killed >> "$SB/events"; exit 0;;
     volume) echo "perry_perry-data"; exit 0;;
     run)
         echo "restore" >> "$SB/events"
@@ -122,7 +125,7 @@ PARAMS
     export PATH="$BIN:$PATH"
     export PERRY_UPDATE_DIR="$UPD"
     export PERRY_UPDATE_POLL=1
-    unset BAD_IMAGE CRASH_IMAGE OLD_FAILS RESTORE_FAILS EXECUTOR_UP UP_FAILS
+    unset STOP_FAILS BAD_IMAGE CRASH_IMAGE OLD_FAILS RESTORE_FAILS EXECUTOR_UP UP_FAILS
 }
 
 run_update() { sh "$SCRIPT" "$@" > "$SB/out.log" 2>&1; }
@@ -234,6 +237,21 @@ run_update --resume u1
 check "resume from rolling_back: rolled_back" "$(head -n 1 "$UPD/u1.result" | grep -qx rolled_back; echo $?)"
 check "resume from rolling_back: the reason is kept" "$(contains "$UPD/u1.result" 'the new server did not answer'; echo $?)"
 check "resume from rolling_back: compose.env is back" "$(cmp -s "$SB/deploy/.generated/compose.env" "$UPD/u1.env.prev"; echo $?)"
+rm -rf "$SB"
+
+# 10b. The new server cannot be stopped: the database is not touched.
+new_sandbox
+BAD_IMAGE=reg/perry-server:new STOP_FAILS=1 run_update u1
+rc=$?
+check "stop failure: exit 1" "$([ $rc -eq 1 ]; echo $?)"
+check "stop failure: result is failed" "$(head -n 1 "$UPD/u1.result" | grep -qx failed; echo $?)"
+check "stop failure: no restore" "$(! contains "$SB/events" '^restore$'; echo $?)"
+rm -rf "$SB"
+
+# 10c. compose stop fails, but docker kill works: the rollback goes on.
+new_sandbox
+BAD_IMAGE=reg/perry-server:new run_update u1
+check "normal stop: no kill" "$(! contains "$SB/events" '^killed$'; echo $?)"
 rm -rf "$SB"
 
 # 11. Bad input.

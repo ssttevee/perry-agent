@@ -152,11 +152,12 @@ impl Db {
         .await?)
     }
 
-    /// Final updates with a session that did not get the result prompt yet.
+    /// Final updates that are not marked as told yet. The mark also means: the rollout of the
+    /// workspaces is done. An update without a session is marked when its rollout ends.
     pub async fn untold_updates(&self) -> Result<Vec<Update>> {
         Ok(sqlx::query_as(
             "SELECT * FROM updates WHERE state IN ('done', 'rolled_back', 'failed')
-               AND told_at IS NULL AND session_id IS NOT NULL ORDER BY created_at",
+               AND told_at IS NULL ORDER BY created_at",
         )
         .fetch_all(&self.pool)
         .await?)
@@ -292,10 +293,10 @@ mod tests {
             .unwrap();
         assert_eq!(db.latest_done_update().await.unwrap().unwrap().id, a.id);
         assert_eq!(db.list_updates(10).await.unwrap()[0].id, b.id);
-        // No session: nothing to tell.
-        assert!(db.untold_updates().await.unwrap().is_empty());
+        assert_eq!(db.untold_updates().await.unwrap().len(), 2);
         assert!(db.mark_update_told(&a.id).await.unwrap());
         assert!(!db.mark_update_told(&a.id).await.unwrap());
+        assert_eq!(db.untold_updates().await.unwrap().len(), 1);
     }
 
     #[tokio::test]

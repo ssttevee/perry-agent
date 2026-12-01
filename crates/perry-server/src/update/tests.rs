@@ -1124,3 +1124,121 @@ mod api {
         assert!(b.env.db.list_updates(5).await.unwrap().is_empty());
     }
 }
+
+// ---- review fixes ----
+
+fn plain(to_ws: &str) -> NewUpdate {
+    NewUpdate {
+        tag: Some("t".into()),
+        from_server_image: "s:o".into(),
+        to_server_image: "s:t".into(),
+        from_workspace_image: "w:o".into(),
+        to_workspace_image: to_ws.into(),
+        from_executor_image: "e:o".into(),
+        to_executor_image: "e:t".into(),
+        session_id: None,
+    }
+}
+
+#[tokio::test]
+async fn an_update_without_a_session_gets_its_rollout_after_a_restart() {
+    let e = env().await;
+    let (ws, _) = session(&e.db).await;
+    e.db.update_workspace(
+        &ws.id,
+        UpdateWorkspace {
+            image_override: Some(Some("perry-workspace:old".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let row =
+        e.db.create_update(plain("localhost:5050/perry-workspace:t"))
+            .await
+            .unwrap();
+    e.db.finish_update(&row.id, UpdateState::Done, None)
+        .await
+        .unwrap();
+    // The server stopped before the rollout ended: the row is final and not told.
+    e.mgr.recover().await;
+    assert!(e.rollout.checks.lock().unwrap().contains(&ws.id));
+    let w = e.db.get_workspace(&ws.id).await.unwrap().unwrap();
+    assert_eq!(
+        w.image_override.as_deref(),
+        Some("localhost:5050/perry-workspace:t")
+    );
+    assert!(
+        e.db.get_update(&row.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .told_at
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn an_old_result_does_not_undo_a_newer_update() {
+    let e = env().await;
+    let (_, sid) = session(&e.db).await;
+    let mut a = plain("w:a");
+    a.session_id = Some(sid);
+    let a = e.db.create_update(a).await.unwrap();
+    e.db.finish_update(&a.id, UpdateState::Done, None)
+        .await
+        .unwrap();
+    let b = e.db.create_update(plain("w:b")).await.unwrap();
+    e.db.finish_update(&b.id, UpdateState::Done, None)
+        .await
+        .unwrap();
+    e.db.mark_update_told(&b.id).await.unwrap();
+    e.mgr.recover().await;
+    // A is told, but its image is not the default.
+    assert_eq!(e.rollout.told.lock().unwrap().len(), 1);
+    assert_ne!(e.mgr.workspace_default(), "w:a");
+    assert_eq!(*e.host.default_image.lock().unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_workspace_that_stays_busy_falls_back_when_its_late_change_fails() {
+    let e = env().await;
+    let (ws, sid) = session(&e.db).await;
+    e.db.update_workspace(
+        &ws.id,
+        UpdateWorkspace {
+            image_override: Some(Some("perry-workspace-dev:dev".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    // Busy for the wait, then the new container does not start.
+    e.rollout.outcomes.lock().unwrap().insert(
+        ws.id.clone(),
+        vec![
+            DriftOutcome::Busy,
+            DriftOutcome::Busy,
+            DriftOutcome::Busy,
+            DriftOutcome::Busy,
+            DriftOutcome::Busy,
+            DriftOutcome::Busy,
+            DriftOutcome::Failed("late".into()),
+        ],
+    );
+    let row = e
+        .mgr
+        .start(StartInput {
+            session_id: Some(sid),
+            ..tag("dev-new")
+        })
+        .await
+        .unwrap();
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    e.write_result(&row.id, "done\n");
+    wait_for(|| async { !e.rollout.told.lock().unwrap().is_empty() }).await;
+    assert!(e.rollout.told.lock().unwrap()[0].1.contains("is busy"));
+    wait_for(|| async { !e.rollout.recreated.lock().unwrap().is_empty() }).await;
+    let w = e.db.get_workspace(&ws.id).await.unwrap().unwrap();
+    assert_eq!(w.image_override.as_deref(), Some("perry-workspace-dev:dev"));
+}

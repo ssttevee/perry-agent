@@ -108,6 +108,8 @@ pub struct UpdateManager {
     /// Updates for which this process runs a watch.
     watching: Mutex<std::collections::HashSet<String>>,
     start_lock: tokio::sync::Mutex<()>,
+    /// This manager, for the tasks that outlive a call.
+    me: std::sync::Weak<Self>,
 }
 
 /// The name of the updater container of an update.
@@ -125,7 +127,8 @@ impl UpdateManager {
         workspace_image: String,
         timing: Timing,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
             db,
             docker,
             host,
@@ -571,7 +574,13 @@ impl UpdateManager {
     }
 
     async fn after_final(&self, row: &Update) {
-        let notes = if row.state() == UpdateState::Done {
+        // Only the newest `done` update sets the default image and moves the workspaces. An
+        // older one that waited for its tell must not undo a newer update.
+        let latest = matches!(
+            self.db.latest_done_update().await,
+            Ok(Some(l)) if l.id == row.id
+        );
+        let notes = if row.state() == UpdateState::Done && latest {
             self.set_workspace_default(&row.to_workspace_image);
             self.run_rollout(row).await
         } else {
@@ -657,12 +666,43 @@ impl UpdateManager {
                     continue;
                 }
             }
-            let outcome = self.wait_for_idle_check(&ws.id).await;
-            if let crate::app::DriftOutcome::Failed(err) = outcome {
-                notes.push(self.fall_back(row, &ws, old_override, &err).await);
+            match self.wait_for_idle_check(&ws.id).await {
+                crate::app::DriftOutcome::Failed(err) => {
+                    notes.push(self.fall_back(row, &ws, old_override, &err).await);
+                }
+                crate::app::DriftOutcome::Busy => {
+                    // The workspace works. It keeps its old container for now. A later task
+                    // creates it again, and puts the old image back if that fails.
+                    notes.push(format!(
+                        "The workspace {} is busy. It changes to the new image when it is idle.",
+                        ws.slug
+                    ));
+                    self.settle_later(row.clone(), ws, old_override);
+                }
+                _ => {}
             }
         }
         notes
+    }
+
+    /// Check a busy workspace again and again (every `busy_wait`, 30 times at most). A failed
+    /// new container gets the old image back. The task stops with the server.
+    fn settle_later(&self, row: Update, ws: crate::db::Workspace, old_override: Option<String>) {
+        let Some(me) = self.me.upgrade() else { return };
+        tokio::spawn(async move {
+            for _ in 0..30 {
+                tokio::time::sleep(me.timing.busy_wait).await;
+                match me.rollout.check_workspace(&ws.id).await {
+                    crate::app::DriftOutcome::Busy => continue,
+                    crate::app::DriftOutcome::Failed(err) => {
+                        let note = me.fall_back(&row, &ws, old_override, &err).await;
+                        tracing::warn!(workspace = %ws.id, %note, "the late image change failed");
+                        return;
+                    }
+                    _ => return,
+                }
+            }
+        });
     }
 
     /// Check one workspace. A busy workspace is checked again for a while.
@@ -737,6 +777,7 @@ impl UpdateManager {
     /// gets no prompt, and the row counts as told.
     async fn tell(&self, row: &Update, notes: &[String]) {
         let Some(session) = &row.session_id else {
+            let _ = self.db.mark_update_told(&row.id).await;
             return;
         };
         let text = self.result_text(row, notes);
