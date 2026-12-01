@@ -515,7 +515,7 @@ impl Conn<'_> {
         // A side chat is a hidden fork: the entries that came from its parent do not show.
         let fork = self.inner.session_fork_entry_id(self.server, id);
         let entries = crate::session::entries_after_fork(response.entries, fork.as_deref());
-        let baseline = response.last_seq.or(baseline);
+        let mut baseline = response.last_seq.or(baseline);
         let running = matches!(
             self.inner.session_status(self.server, id),
             Some(SessionStatus::Running | SessionStatus::WaitingUi)
@@ -527,6 +527,13 @@ impl Conn<'_> {
                 // must not apply to the new one, and the new events must not look like
                 // their duplicates.
                 sync.buf = SeqBuffer::new(0);
+                // The entries do not hold what a running turn did not write to the pi file
+                // yet (a running tool call). The new runner process keeps all its events, so
+                // follow from its first one. Replayed events apply by message identity. This
+                // matters after a recreate: no `gap` comes before the new turn starts, so the
+                // turn is already running when this reload ends (WI-119).
+                tracing::debug!(session = %id, epoch, "new epoch: replay from the first event");
+                baseline = Some(0);
             }
             sync.set_epoch(epoch);
         }

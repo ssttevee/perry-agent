@@ -343,8 +343,9 @@ async fn a_restarted_runner_gives_a_new_epoch_and_the_client_reloads() {
             .is_some_and(|v| v.last_seq == 2 && v.sync == SyncStatus::Live)
     })
     .await;
-    // The view comes from the new entries.
-    assert_eq!(store.session_view(key).unwrap().messages.len(), 1);
+    // The view comes from the new entries. The resync of the new epoch replays its two events
+    // (the entries of this fake do not hold them), so they show too.
+    assert_eq!(store.session_view(key).unwrap().messages.len(), 3);
     // The client asked with the old epoch, and then with the new one. The second resync can
     // come a little after the view is live, so wait for it.
     let resyncs = || -> Vec<_> {
@@ -359,7 +360,7 @@ async fn a_restarted_runner_gives_a_new_epoch_and_the_client_reloads() {
             .collect()
     };
     wait_until("resync with the new epoch", || {
-        resyncs().contains(&(2, Some("b".to_owned())))
+        resyncs().contains(&(0, Some("b".to_owned())))
     })
     .await;
     assert!(
@@ -372,7 +373,7 @@ async fn a_restarted_runner_gives_a_new_epoch_and_the_client_reloads() {
         store.session_view(key).is_some_and(|v| v.last_seq == 3)
     })
     .await;
-    assert_eq!(store.session_view(key).unwrap().messages.len(), 2);
+    assert_eq!(store.session_view(key).unwrap().messages.len(), 4);
     store.shutdown();
 }
 
@@ -544,7 +545,7 @@ async fn buffered_events_of_an_old_epoch_do_not_leak_into_the_new_one() {
     wait_until("resync in b", || {
         fake.client_msgs()
             .iter()
-            .any(|m| matches!(m, ClientMsg::Resync { last_seq: 1, epoch: Some(e), .. } if e == "b"))
+            .any(|m| matches!(m, ClientMsg::Resync { last_seq: 0, epoch: Some(e), .. } if e == "b"))
     })
     .await;
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -1394,5 +1395,56 @@ async fn fork_session_adds_a_top_level_session_and_returns_the_text() {
     let err = store.fork_session(source, "bad").await.unwrap_err();
     assert!(err.to_string().contains("cancelled"), "{err}");
     assert_eq!(store.server_sessions(server).len(), 2);
+    store.shutdown();
+}
+
+/// A recreate (WI-119): the old runner sends the stop, no `gap` comes, and the new runner
+/// starts the continue turn at once. The first event of the new epoch makes the client load
+/// the entries. At that time the new turn has already sent `agent_start` and a tool call, and
+/// the entries (the pi file) do not hold a running tool call. The open page must still show
+/// "Working" and the running tool.
+#[tokio::test]
+async fn an_open_session_shows_the_running_turn_after_a_recreate() {
+    let fake = fake_with_sessions(vec![session_json(
+        10,
+        1,
+        2,
+        "running",
+        "2026-03-01T00:00:00Z",
+    )])
+    .await;
+    fake.set_epoch(sid(10), "a");
+    let (store, _, _) = new_store();
+    let (_server, key) = open_live(&fake, &store).await;
+    for seq in 1..=3 {
+        fake.publish(sid(10), seq, message_end(seq as f64, "x"));
+    }
+    wait_until("3", || {
+        store.session_view(key).is_some_and(|v| v.last_seq == 3)
+    })
+    .await;
+    // The new runner process has a new epoch. Its first events are already in its buffer.
+    fake.clear_events(sid(10));
+    fake.set_epoch(sid(10), "b");
+    fake.set_entries(
+        sid(10),
+        vec![
+            user_message(100.0, "before the stop"),
+            user_message(101.0, "continue"),
+        ],
+    );
+    let tool = json!({"type": "tool_execution_start", "toolCallId": "t1",
+        "toolName": "bash", "args": {"command": "sleep 300"}});
+    fake.log_event(sid(10), 1, json!({"type": "agent_start"}));
+    fake.log_event(sid(10), 2, tool.clone());
+    fake.send_event(sid(10), 1, json!({"type": "agent_start"}));
+    wait_until("the new turn shows", || {
+        store
+            .session_view(key)
+            .is_some_and(|v| v.running && v.sync == SyncStatus::Live && v.last_seq == 2)
+    })
+    .await;
+    let view = store.session_view(key).unwrap();
+    assert!(!view.tools.is_empty(), "{view:?}");
     store.shutdown();
 }
