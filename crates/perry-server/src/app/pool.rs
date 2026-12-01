@@ -409,6 +409,10 @@ fn holds_runner(status: SessionStatus) -> bool {
 type Slot = Arc<AsyncMutex<Option<Entry>>>;
 
 pub struct RunnerPool {
+    /// The pool itself, for the background tasks that the event pump starts.
+    me: std::sync::Weak<RunnerPool>,
+    /// The workspaces whose dead container the pool tries to start again now.
+    recovering: Mutex<std::collections::HashSet<WorkspaceId>>,
     host: Arc<dyn WorkspaceHost>,
     db: Db,
     slots: Mutex<HashMap<WorkspaceId, Slot>>,
@@ -471,7 +475,9 @@ impl RunnerPool {
         on_connect: Option<Arc<dyn RunnerConnectHook>>,
         hold_max_quiet: Duration,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            recovering: Mutex::new(Default::default()),
             host,
             db,
             slots: Mutex::new(HashMap::new()),
@@ -585,6 +591,7 @@ impl RunnerPool {
                         self.on_connect.clone(),
                         self.boots.clone(),
                         self.request_handler.clone(),
+                        self.me.clone(),
                     ));
                     self.senders
                         .lock()
@@ -671,6 +678,68 @@ impl RunnerPool {
             .remove(&ws);
         self.emit(RunnerEvent::RunnerStopped { workspace_id: ws });
         self.mark_stopped(&[ws.to_string()], reason).await;
+    }
+
+    /// Start a task that starts the dead container of a workspace again, with a back-off.
+    /// One task runs for each workspace at most.
+    fn spawn_recovery(&self, ws: WorkspaceId) {
+        let Some(pool) = self.me.upgrade() else {
+            return;
+        };
+        if !self
+            .recovering
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(ws)
+        {
+            return;
+        }
+        tokio::spawn(async move {
+            pool.recover_container(ws).await;
+            pool.recovering
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&ws);
+        });
+    }
+
+    /// Ask the host to start the container, wait, and ask again, until the host says that
+    /// nothing is needed, the start works, or the pool does not hold a connection any more
+    /// (an admin stop, an archive, a recreate and a delete evict it).
+    async fn recover_container(&self, ws: WorkspaceId) {
+        let backoff = self.host.recover_backoff();
+        let mut attempt = 0usize;
+        loop {
+            let wait = backoff
+                .get(attempt)
+                .or(backoff.last())
+                .copied()
+                .unwrap_or(Duration::from_secs(2));
+            tokio::time::sleep(wait).await;
+            if self.slot(ws).lock().await.is_none() {
+                return;
+            }
+            let lifecycle = self.lifecycle(ws);
+            let deleted = lifecycle.read().await;
+            if *deleted {
+                return;
+            }
+            // The lifecycle lock excludes a recreate and a delete. A recreate that ran
+            // while we waited evicted the connection, and the check above ended the task.
+            let result = self.host.recover(&ws.to_string()).await;
+            drop(deleted);
+            match result {
+                Ok(false) => return,
+                Ok(true) => {
+                    tracing::warn!(workspace = %ws, attempt, "the workspace container was dead; it is started again");
+                    return;
+                }
+                Err(err) => {
+                    tracing::warn!(workspace = %ws, attempt, %err, "cannot start the dead workspace container; it will be tried again");
+                    attempt += 1;
+                }
+            }
+        }
     }
 
     /// Start the runner of a workspace and do not connect. The `created` and `restored`
@@ -1178,6 +1247,7 @@ async fn pump(
     hook: Option<Arc<dyn RunnerConnectHook>>,
     boots: Arc<Mutex<HashMap<WorkspaceId, String>>>,
     handler: Arc<std::sync::OnceLock<Arc<dyn RunnerRequestHandler>>>,
+    pool: std::sync::Weak<RunnerPool>,
 ) {
     let mut connects = 0u64;
     let mut last_write: HashMap<SessionId, Instant> = HashMap::new();
@@ -1244,6 +1314,11 @@ async fn pump(
                 // lost. So release all guards. The next state event holds the runner again.
                 guards.clear();
                 guards.set_connected(false);
+                // The container can be dead (an out-of-memory kill, `docker kill`). Docker
+                // does not always start it again.
+                if let Some(pool) = pool.upgrade() {
+                    pool.spawn_recovery(ws);
+                }
                 None
             }
             ClientEvent::SessionEvent {
