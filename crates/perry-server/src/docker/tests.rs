@@ -102,6 +102,14 @@ impl DockerApi for FakeDocker {
         }
         Ok(())
     }
+    async fn connect_to_network(
+        &self,
+        container: &str,
+        network: &str,
+    ) -> Result<bool, DockerError> {
+        self.log(format!("connect_to_network {container} {network}"));
+        Ok(true)
+    }
     async fn create_volume(&self, spec: &VolumeSpec) -> Result<(), DockerError> {
         self.log(format!("create_volume {}", spec.name));
         self.state.lock().unwrap().volumes.insert(

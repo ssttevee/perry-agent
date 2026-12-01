@@ -80,6 +80,9 @@ COPY --from=build /out/perry-server /usr/local/bin/perry-server
 # server headless, without the web client (design-v7 section 2).
 COPY --from=web /out/web /usr/share/perry/web
 ENV PERRY_WEB_DIR=/usr/share/perry/web
+# Without a config file, the data directory is /data. The server keeps perry.db and the
+# secrets key (secrets.key) there. The image does not set PERRY_DATA_DIR, because a variable
+# would replace the data_dir of a mounted config file.
 
 # OCI labels. These build arguments change on each build, so keep them at the end of the
 # runtime stage. A change then does not invalidate the layers above.
@@ -94,11 +97,12 @@ LABEL org.opencontainers.image.title="perry-server" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.created="${CREATED}"
 
-# The config file, the secrets key and the data directory come from the
-# deployment. The server needs the Docker socket to manage runner containers.
+# The data directory comes from a volume. The server needs the Docker socket to manage the
+# workspace containers. The config file is optional: the server reads
+# /etc/perry/perry-server.toml when it exists (the Compose stack mounts it). Without that
+# file, it reads the PERRY_* environment variables (docs/install-manual.md).
 VOLUME ["/data"]
 EXPOSE 8080
 HEALTHCHECK --interval=5s --timeout=3s --start-period=10s --retries=12 \
     CMD curl -fsS http://127.0.0.1:8080/api/v1/version >/dev/null || exit 1
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/perry-server"]
-CMD ["--config", "/etc/perry/perry-server.toml"]

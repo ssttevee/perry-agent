@@ -132,13 +132,9 @@ impl App {
     pub async fn enable_self_update(
         &self,
         docker: Arc<dyn crate::docker::DockerApi>,
+        own: Option<crate::docker::ContainerInfo>,
         config: &ServerConfig,
     ) {
-        let hostname = std::env::var("HOSTNAME").ok().filter(|h| !h.is_empty());
-        let own = match hostname {
-            Some(name) => docker.inspect_container(&name).await.ok().flatten(),
-            None => None,
-        };
         let settings = crate::update::UpdateSettings::detect(
             &|name| std::env::var(name).ok(),
             own.as_ref(),

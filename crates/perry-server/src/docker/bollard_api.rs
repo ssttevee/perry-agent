@@ -7,8 +7,8 @@ use bollard::Docker;
 use bollard::errors::Error;
 use bollard::models::{
     ContainerCreateBody, ContainerInspectResponse, ContainerSummary, EndpointSettings, HostConfig,
-    NetworkCreateRequest, NetworkingConfig, RestartPolicy, RestartPolicyNameEnum,
-    VolumeCreateRequest,
+    NetworkConnectRequest, NetworkCreateRequest, NetworkingConfig, RestartPolicy,
+    RestartPolicyNameEnum, VolumeCreateRequest,
 };
 use bollard::query_parameters::{
     CreateImageOptions, ListContainersOptions, ListVolumesOptions, RemoveContainerOptions,
@@ -133,6 +133,48 @@ impl DockerApi for BollardDocker {
                 DockerError::Conflict(_) => Ok(()),
                 other => Err(other),
             },
+        }
+    }
+
+    async fn connect_to_network(
+        &self,
+        container: &str,
+        network: &str,
+    ) -> Result<bool, DockerError> {
+        let on_network = |c: &ContainerInspectResponse| {
+            c.network_settings
+                .as_ref()
+                .and_then(|n| n.networks.as_ref())
+                .is_some_and(|n| n.contains_key(network))
+        };
+        let current = self
+            .docker
+            .inspect_container(container, None)
+            .await
+            .map_err(map_err)?;
+        if on_network(&current) {
+            return Ok(false);
+        }
+        let req = NetworkConnectRequest {
+            container: container.to_owned(),
+            endpoint_config: None,
+        };
+        match self.docker.connect_network(network, req).await {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                // Another caller joined between the two calls: that is success.
+                let err = map_err(e);
+                let now = self
+                    .docker
+                    .inspect_container(container, None)
+                    .await
+                    .map_err(map_err)?;
+                if on_network(&now) {
+                    Ok(false)
+                } else {
+                    Err(err)
+                }
+            }
         }
     }
 

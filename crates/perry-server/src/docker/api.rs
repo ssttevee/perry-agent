@@ -119,6 +119,10 @@ impl std::fmt::Debug for ContainerInfo {
 pub trait DockerApi: Send + Sync {
     /// Create the network if it does not exist.
     async fn ensure_network(&self, name: &str) -> Result<(), DockerError>;
+    /// Connect a container to a network. Returns `true` when it joined now and `false` when it
+    /// was on the network already. The network must exist.
+    async fn connect_to_network(&self, container: &str, network: &str)
+    -> Result<bool, DockerError>;
     /// Create a volume. The call succeeds if the volume exists.
     async fn create_volume(&self, spec: &VolumeSpec) -> Result<(), DockerError>;
     /// List volumes that have all the given labels.

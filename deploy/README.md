@@ -6,6 +6,8 @@ This directory holds a `docker compose` stack for a home lab. It has three servi
 - `authelia`: the OIDC provider. Users are in a file. Optional: section 1d uses an existing Authelia.
 - `caddy`: the reverse proxy. It ends TLS for the main host, the Authelia host and the wildcard proxy hosts. Optional: section 1d uses an existing reverse proxy.
 
+To run the server as one container with no compose file and no setup script (you have an OIDC provider and a reverse proxy), see [docs/install-manual.md](../docs/install-manual.md).
+
 The default is the bundled mode: the stack has all three services. `PERRY_MODE` in `.generated/compose.env` selects the mode (section 1d).
 
 Perry creates the workspace containers itself. They are not in the compose file. They join the Docker network of the stack. The server reaches them as `perry-ws-<id>:7070`.
