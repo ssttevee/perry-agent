@@ -8,6 +8,9 @@ services:
     build:
       context: ..
       dockerfile: docker/server/Dockerfile
+      args:
+        # Optional: <version>+<git sha>, for example from `scripts/dev/images.sh`.
+        PERRY_BUILD_ID: ${PERRY_BUILD_ID:-}
   executor-linux:
     build:
       context: ..
