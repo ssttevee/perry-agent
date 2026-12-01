@@ -1978,7 +1978,10 @@ async fn without_a_dev_registry_the_container_env_has_no_registry() {
     e.rt.ensure_running(&id).await.unwrap();
     let (_, spec) = e.docker.container(&container_name(&id)).unwrap();
     assert!(
-        !spec.env.iter().any(|v| v.starts_with("PERRY_DEV_REGISTRY=")),
+        !spec
+            .env
+            .iter()
+            .any(|v| v.starts_with("PERRY_DEV_REGISTRY=")),
         "{:?}",
         spec.env
     );

@@ -117,6 +117,7 @@ mod tests {
             version: "0.0.1".to_owned(),
             protocol: 1,
             web_client,
+            build: None,
         }
     }
 

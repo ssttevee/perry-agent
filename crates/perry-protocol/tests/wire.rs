@@ -1070,7 +1070,10 @@ fn rest_responses() {
         json!({"type": "hello_ack", "runner_version": "0.1.0", "protocol": 1}),
     )
     .unwrap();
-    assert!(matches!(old_ack, RunnerToServer::HelloAck { build: None, .. }));
+    assert!(matches!(
+        old_ack,
+        RunnerToServer::HelloAck { build: None, .. }
+    ));
     check(
         EntriesResponse {
             entries: vec![json!({"id": "e1"})],
