@@ -1,0 +1,854 @@
+//! Tests of the self-update with a fake Docker, a fake host and a fake rollout.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+
+use super::*;
+use crate::app::{DriftOutcome, HostError, WorkspaceHost};
+use crate::db::{
+    NewSession, NewWorkspace, OidcLogin, SecretsKey, SessionTrigger, UpdateWorkspace,
+};
+use crate::docker::{
+    ContainerInfo, DockerError, Labels, RunnerEndpoint, VolumeInfo, VolumeSpec,
+};
+
+// ---- fakes ----
+
+#[derive(Default)]
+struct DockerState {
+    pulled: Vec<String>,
+    fail_pull: Option<String>,
+    containers: HashMap<String, (ContainerInfo, ContainerSpec)>,
+    created: Vec<ContainerSpec>,
+}
+
+#[derive(Default, Clone)]
+struct FakeDocker(Arc<Mutex<DockerState>>);
+
+impl FakeDocker {
+    fn state(&self) -> std::sync::MutexGuard<'_, DockerState> {
+        self.0.lock().unwrap()
+    }
+
+    /// The updater container stops (it ran and ended).
+    fn stop_updater(&self, id: &str) {
+        let name = updater_name(id);
+        self.state().containers.remove(&name);
+    }
+
+    fn updater_spec(&self, id: &str) -> Option<ContainerSpec> {
+        self.state()
+            .containers
+            .get(&updater_name(id))
+            .map(|(_, s)| s.clone())
+    }
+}
+
+#[async_trait]
+impl DockerApi for FakeDocker {
+    async fn ensure_network(&self, _: &str) -> Result<(), DockerError> {
+        Ok(())
+    }
+    async fn create_volume(&self, _: &VolumeSpec) -> Result<(), DockerError> {
+        Ok(())
+    }
+    async fn inspect_volume(&self, _: &str) -> Result<Option<VolumeInfo>, DockerError> {
+        Ok(None)
+    }
+    async fn list_volumes(&self, _: &Labels) -> Result<Vec<VolumeInfo>, DockerError> {
+        Ok(vec![])
+    }
+    async fn remove_volume(&self, _: &str) -> Result<(), DockerError> {
+        Ok(())
+    }
+    async fn inspect_image(&self, r: &str) -> Result<Option<String>, DockerError> {
+        Ok(self
+            .state()
+            .pulled
+            .iter()
+            .any(|p| p == r)
+            .then(|| format!("sha256:{r}")))
+    }
+    async fn pull_image(&self, r: &str) -> Result<(), DockerError> {
+        let mut s = self.state();
+        if let Some(bad) = &s.fail_pull
+            && r.contains(bad.as_str())
+        {
+            return Err(DockerError::Other("no such image".into()));
+        }
+        s.pulled.push(r.to_owned());
+        Ok(())
+    }
+    async fn create_container(&self, spec: &ContainerSpec) -> Result<String, DockerError> {
+        let mut s = self.state();
+        s.created.push(spec.clone());
+        let info = ContainerInfo {
+            id: format!("id-{}", spec.name),
+            name: spec.name.clone(),
+            image: spec.image.clone(),
+            image_id: String::new(),
+            labels: spec.labels.clone(),
+            env: vec![],
+            running: false,
+        };
+        s.containers.insert(spec.name.clone(), (info, spec.clone()));
+        Ok(format!("id-{}", spec.name))
+    }
+    async fn inspect_container(&self, n: &str) -> Result<Option<ContainerInfo>, DockerError> {
+        Ok(self.state().containers.get(n).map(|(i, _)| i.clone()))
+    }
+    async fn list_containers(&self, _: &Labels) -> Result<Vec<ContainerInfo>, DockerError> {
+        Ok(vec![])
+    }
+    async fn start_container(&self, id: &str) -> Result<(), DockerError> {
+        for (info, _) in self.state().containers.values_mut() {
+            if info.id == id {
+                info.running = true;
+            }
+        }
+        Ok(())
+    }
+    async fn stop_container(&self, _: &str, _: u64) -> Result<(), DockerError> {
+        Ok(())
+    }
+    async fn remove_container(&self, id: &str) -> Result<(), DockerError> {
+        self.state().containers.retain(|_, (i, _)| i.id != id);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct FakeHost {
+    default_image: Mutex<Option<String>>,
+}
+
+#[async_trait]
+impl WorkspaceHost for FakeHost {
+    async fn ensure_running(&self, _: &str) -> Result<RunnerEndpoint, HostError> {
+        Err(HostError("not used".into()))
+    }
+    async fn stop(&self, _: &str) -> Result<(), HostError> {
+        Ok(())
+    }
+    async fn remove(&self, _: &str) -> Result<(), HostError> {
+        Ok(())
+    }
+    async fn startup(&self) -> Result<Vec<String>, HostError> {
+        Ok(vec![])
+    }
+    fn set_default_workspace_image(&self, image: &str) {
+        *self.default_image.lock().unwrap() = Some(image.to_owned());
+    }
+}
+
+#[derive(Default)]
+struct FakeRollout {
+    /// The answer of `check_workspace` for each workspace. `Current` when missing.
+    outcomes: Mutex<HashMap<String, Vec<DriftOutcome>>>,
+    checks: Mutex<Vec<String>>,
+    recreated: Mutex<Vec<String>>,
+    told: Mutex<Vec<(String, String)>>,
+    tell_error: Mutex<Option<TellError>>,
+}
+
+#[async_trait]
+impl Rollout for FakeRollout {
+    async fn check_workspace(&self, ws: &str) -> DriftOutcome {
+        self.checks.lock().unwrap().push(ws.to_owned());
+        let mut map = self.outcomes.lock().unwrap();
+        match map.get_mut(ws) {
+            Some(list) if list.len() > 1 => list.remove(0),
+            Some(list) if list.len() == 1 => list[0].clone(),
+            _ => DriftOutcome::Current,
+        }
+    }
+    async fn recreate_workspace(&self, w: &crate::db::Workspace) -> Result<(), String> {
+        self.recreated.lock().unwrap().push(w.id.clone());
+        Ok(())
+    }
+    async fn tell(&self, session: &str, text: &str) -> Result<(), TellError> {
+        if let Some(err) = self.tell_error.lock().unwrap().clone() {
+            return Err(err);
+        }
+        self.told
+            .lock()
+            .unwrap()
+            .push((session.to_owned(), text.to_owned()));
+        Ok(())
+    }
+}
+
+struct Env {
+    mgr: Arc<UpdateManager>,
+    db: Db,
+    docker: FakeDocker,
+    host: Arc<FakeHost>,
+    rollout: Arc<FakeRollout>,
+    dir: tempfile::TempDir,
+}
+
+impl Env {
+    fn update_dir(&self) -> PathBuf {
+        self.dir.path().join("update")
+    }
+
+    fn write_result(&self, id: &str, text: &str) {
+        std::fs::write(self.update_dir().join(format!("{id}.result")), text).unwrap();
+    }
+}
+
+fn timing() -> Timing {
+    Timing {
+        poll: Duration::from_millis(10),
+        max_age: Duration::from_secs(600),
+        busy_wait: Duration::from_millis(50),
+        busy_poll: Duration::from_millis(10),
+    }
+}
+
+async fn env_with(timing: Timing, settings_ok: bool) -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let update_dir = dir.path().join("update");
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&update_dir).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let db = Db::open(
+        data_dir.join("perry.db"),
+        SecretsKey::from_slice(&[1u8; 32]).unwrap(),
+    )
+    .await
+    .unwrap();
+    db.migrate().await.unwrap();
+    let docker = FakeDocker::default();
+    let host = Arc::new(FakeHost::default());
+    let rollout = Arc::new(FakeRollout::default());
+    let settings = if settings_ok {
+        Ok(UpdateSettings {
+            deploy_dir: "/srv/perry/deploy".into(),
+            env_file: "/srv/perry/deploy/.generated/compose.env".into(),
+            project: "perry".into(),
+            update_dir,
+            host_update_dir: "/srv/perry/deploy/.generated/update".into(),
+            data_dir,
+            registry: "localhost:5050".into(),
+            server_image: "localhost:5050/perry-server:dev-old".into(),
+            updater_image: "docker:27.5.1-cli".into(),
+            network: "perry-net".into(),
+            health_url: "http://perry-server:8080/api/v1/version".into(),
+            docker_socket: "/var/run/docker.sock".into(),
+        })
+    } else {
+        Err("no stack".to_owned())
+    };
+    let mgr = UpdateManager::new(
+        db.clone(),
+        Arc::new(docker.clone()),
+        host.clone(),
+        rollout.clone(),
+        settings,
+        "localhost:5050/perry-workspace:dev-old".into(),
+        timing,
+    );
+    Env {
+        mgr,
+        db,
+        docker,
+        host,
+        rollout,
+        dir,
+    }
+}
+
+async fn env() -> Env {
+    env_with(timing(), true).await
+}
+
+fn tag(t: &str) -> StartInput {
+    StartInput {
+        tag: Some(t.to_owned()),
+        ..Default::default()
+    }
+}
+
+async fn wait_for<F, Fut>(mut f: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..500 {
+        if f().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the condition did not become true");
+}
+
+async fn state_of(e: &Env, id: &str) -> UpdateState {
+    e.db.get_update(id).await.unwrap().unwrap().state()
+}
+
+async fn wait_state(e: &Env, id: &str, want: UpdateState) {
+    let mut last = UpdateState::Pulling;
+    for _ in 0..500 {
+        last = state_of(e, id).await;
+        if last == want {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the state is {last:?}, not {want:?}");
+}
+
+async fn session(db: &Db) -> (crate::db::Workspace, String) {
+    let user = db
+        .upsert_user_from_oidc(OidcLogin {
+            issuer: "i".into(),
+            sub: "s".into(),
+            email: None,
+            display_name: None,
+            is_admin: true,
+        })
+        .await
+        .unwrap();
+    let ws = db
+        .create_workspace(NewWorkspace {
+            slug: "demo".into(),
+            name: "Demo".into(),
+            owner_id: user.id.clone(),
+            runner_image: None,
+        })
+        .await
+        .unwrap();
+    let s = db
+        .create_session(NewSession {
+            workspace_id: ws.id.clone(),
+            project_id: None,
+            title: None,
+            cwd: "/ws".into(),
+            worktree_id: None,
+            model: None,
+            trigger: SessionTrigger::Manual,
+            schedule_run_id: None,
+            created_by: user.id,
+            client_request_id: None,
+        })
+        .await
+        .unwrap();
+    (ws, s.id)
+}
+
+// ---- tests ----
+
+#[tokio::test]
+async fn an_update_pulls_records_backs_up_and_starts_the_updater() {
+    let e = env().await;
+    let (_, sid) = session(&e.db).await;
+    let row = e
+        .mgr
+        .start(StartInput {
+            session_id: Some(sid.clone()),
+            ..tag("dev-new")
+        })
+        .await
+        .unwrap();
+    assert_eq!(row.state(), UpdateState::Pulling);
+    assert_eq!(row.to_server_image, "localhost:5050/perry-server:dev-new");
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    // The pulls come first: the three images and the updater image.
+    {
+        let s = e.docker.state();
+        for image in [
+            "localhost:5050/perry-server:dev-new",
+            "localhost:5050/perry-workspace:dev-new",
+            "localhost:5050/perry-executor:dev-new",
+            "docker:27.5.1-cli",
+        ] {
+            assert!(s.pulled.iter().any(|p| p == image), "{image} not pulled");
+        }
+    }
+    assert_eq!(state_of(&e, &row.id).await, UpdateState::Started);
+    // The database copy exists and has the row in the state `started`.
+    let backup = e.dir.path().join("data").join(format!("perry.db.pre-{}", row.id));
+    assert!(backup.exists());
+    let copy = Db::open(&backup, SecretsKey::from_slice(&[1u8; 32]).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        copy.get_update(&row.id).await.unwrap().unwrap().state(),
+        UpdateState::Started
+    );
+    // The updater: the same path for the deploy directory, the socket, the command.
+    let spec = e.docker.updater_spec(&row.id).unwrap();
+    assert_eq!(spec.image, "docker:27.5.1-cli");
+    assert_eq!(
+        spec.command,
+        vec![
+            "sh".to_owned(),
+            "/srv/perry/deploy/update.sh".to_owned(),
+            row.id.clone()
+        ]
+    );
+    assert!(spec.binds.contains(&"/srv/perry/deploy:/srv/perry/deploy".to_owned()));
+    assert!(spec.binds.contains(&"/var/run/docker.sock:/var/run/docker.sock".to_owned()));
+    assert!(spec.auto_remove);
+    assert_eq!(spec.network, "perry-net");
+    // The parameter file.
+    let params = std::fs::read_to_string(e.update_dir().join(format!("{}.params", row.id))).unwrap();
+    assert!(params.contains(&format!("PERRY_UPDATE_ID='{}'", row.id)));
+    assert!(params.contains("PERRY_UPDATE_SERVER_IMAGE_TO='localhost:5050/perry-server:dev-new'"));
+    assert!(params.contains("PERRY_UPDATE_SERVER_IMAGE_FROM='localhost:5050/perry-server:dev-old'"));
+    assert!(params.contains("PERRY_UPDATE_DIR='/srv/perry/deploy/.generated/update'"));
+    // The result `done` finishes the row, moves the default image and tells the session.
+    e.write_result(&row.id, "done\n");
+    wait_state(&e, &row.id, UpdateState::Done).await;
+    wait_for(|| async { !e.rollout.told.lock().unwrap().is_empty() }).await;
+    assert_eq!(
+        e.host.default_image.lock().unwrap().as_deref(),
+        Some("localhost:5050/perry-workspace:dev-new")
+    );
+    assert_eq!(e.mgr.workspace_default(), "localhost:5050/perry-workspace:dev-new");
+    let told = e.rollout.told.lock().unwrap().clone();
+    assert_eq!(told[0].0, sid);
+    assert_eq!(told[0].1, "[Perry] The update to dev-new finished.");
+    wait_for(|| async { e.db.get_update(&row.id).await.unwrap().unwrap().told_at.is_some() }).await;
+}
+
+#[tokio::test]
+async fn a_second_update_gets_busy() {
+    let e = env().await;
+    let first = e.mgr.start(tag("a")).await.unwrap();
+    assert_eq!(e.mgr.start(tag("b")).await.unwrap_err(), StartError::Busy);
+    wait_for(|| async { e.docker.updater_spec(&first.id).is_some() }).await;
+    assert_eq!(e.mgr.start(tag("b")).await.unwrap_err(), StartError::Busy);
+    e.write_result(&first.id, "done\n");
+    wait_state(&e, &first.id, UpdateState::Done).await;
+    // A final update does not block the next one.
+    e.mgr.start(tag("b")).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_request_is_checked_before_any_row() {
+    let e = env().await;
+    for bad in ["", "a b", "-x", "x;y"] {
+        assert!(matches!(
+            e.mgr.start(tag(bad)).await.unwrap_err(),
+            StartError::Invalid(_)
+        ));
+    }
+    assert!(matches!(
+        e.mgr.start(StartInput::default()).await.unwrap_err(),
+        StartError::Invalid(_)
+    ));
+    assert!(matches!(
+        e.mgr
+            .start(StartInput {
+                server_image: Some("a b".into()),
+                workspace_image: Some("w:1".into()),
+                executor_image: Some("e:1".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err(),
+        StartError::Invalid(_)
+    ));
+    assert!(e.db.list_updates(10).await.unwrap().is_empty());
+    // A server without a stack cannot update.
+    let none = env_with(timing(), false).await;
+    assert!(matches!(
+        none.mgr.start(tag("a")).await.unwrap_err(),
+        StartError::Unavailable(_)
+    ));
+}
+
+#[tokio::test]
+async fn explicit_images_work_without_a_tag() {
+    let e = env().await;
+    let row = e
+        .mgr
+        .start(StartInput {
+            server_image: Some("ghcr.io/x/perry-server:1".into()),
+            workspace_image: Some("ghcr.io/x/perry-workspace:1".into()),
+            executor_image: Some("ghcr.io/x/perry-executor:1".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(row.to_server_image, "ghcr.io/x/perry-server:1");
+    assert_eq!(row.tag, None);
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+}
+
+#[tokio::test]
+async fn a_failed_pull_changes_nothing_and_ends_the_update() {
+    let e = env().await;
+    let (_, sid) = session(&e.db).await;
+    e.docker.state().fail_pull = Some("perry-server".into());
+    let row = e
+        .mgr
+        .start(StartInput {
+            session_id: Some(sid),
+            ..tag("nope")
+        })
+        .await
+        .unwrap();
+    wait_state(&e, &row.id, UpdateState::Failed).await;
+    let done = e.db.get_update(&row.id).await.unwrap().unwrap();
+    assert!(done.reason.unwrap().contains("cannot pull localhost:5050/perry-server:nope"));
+    assert!(e.docker.state().created.is_empty());
+    assert!(!e.update_dir().join(format!("{}.params", row.id)).exists());
+    assert!(!e.dir.path().join("data").join(format!("perry.db.pre-{}", row.id)).exists());
+    assert_eq!(*e.host.default_image.lock().unwrap(), None);
+    wait_for(|| async { !e.rollout.told.lock().unwrap().is_empty() }).await;
+    assert!(e.rollout.told.lock().unwrap()[0].1.contains("failed"));
+    // The next update can start.
+    e.docker.state().fail_pull = None;
+    e.mgr.start(tag("ok")).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_rolled_back_update_keeps_the_old_default_and_tells_the_reason() {
+    let e = env().await;
+    let (_, sid) = session(&e.db).await;
+    let row = e
+        .mgr
+        .start(StartInput {
+            session_id: Some(sid),
+            ..tag("bad")
+        })
+        .await
+        .unwrap();
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    e.write_result(&row.id, "rolled_back\nthe new server did not answer in 120 seconds\n");
+    wait_state(&e, &row.id, UpdateState::RolledBack).await;
+    wait_for(|| async { !e.rollout.told.lock().unwrap().is_empty() }).await;
+    let text = e.rollout.told.lock().unwrap()[0].1.clone();
+    assert!(text.starts_with("[Perry] The update to bad was rolled back: the new server did not answer in 120 seconds."));
+    assert!(text.contains(&format!(
+        "The log is in /srv/perry/deploy/.generated/update/{}.log.",
+        row.id
+    )));
+    assert_eq!(*e.host.default_image.lock().unwrap(), None);
+    assert_eq!(e.mgr.workspace_default(), "localhost:5050/perry-workspace:dev-old");
+    assert!(e.rollout.checks.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_missing_result_runs_the_updater_again_and_then_fails() {
+    let e = env().await;
+    let row = e.mgr.start(tag("lost")).await.unwrap();
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    // The updater ends without a result. The manager starts it again with --resume.
+    e.docker.stop_updater(&row.id);
+    wait_for(|| async {
+        e.docker
+            .updater_spec(&row.id)
+            .is_some_and(|s| s.command.contains(&"--resume".to_owned()))
+    })
+    .await;
+    let spec = e.docker.updater_spec(&row.id).unwrap();
+    assert_eq!(spec.command[1], "/srv/perry/deploy/update.sh");
+    // It ends again without a result: failed.
+    e.docker.stop_updater(&row.id);
+    wait_state(&e, &row.id, UpdateState::Failed).await;
+    let reason = e.db.get_update(&row.id).await.unwrap().unwrap().reason.unwrap();
+    assert!(reason.contains("stopped without a result"));
+}
+
+#[tokio::test]
+async fn an_update_that_takes_too_long_fails() {
+    let e = env_with(
+        Timing {
+            max_age: Duration::ZERO,
+            ..timing()
+        },
+        true,
+    )
+    .await;
+    let row = e.mgr.start(tag("slow")).await.unwrap();
+    wait_state(&e, &row.id, UpdateState::Failed).await;
+    let reason = e.db.get_update(&row.id).await.unwrap().unwrap().reason.unwrap();
+    assert!(reason.contains("10 minutes"));
+}
+
+#[tokio::test]
+async fn the_start_of_the_server_finishes_open_updates() {
+    // A row `started` with a result: the new server finishes it.
+    let e = env().await;
+    let (_, sid) = session(&e.db).await;
+    let row = e
+        .db
+        .create_update(NewUpdate {
+            tag: Some("t".into()),
+            from_server_image: "s:o".into(),
+            to_server_image: "s:t".into(),
+            from_workspace_image: "w:o".into(),
+            to_workspace_image: "localhost:5050/perry-workspace:t".into(),
+            from_executor_image: "e:o".into(),
+            to_executor_image: "e:t".into(),
+            session_id: Some(sid),
+        })
+        .await
+        .unwrap();
+    e.db.mark_update_started(&row.id, "/data/x").await.unwrap();
+    e.write_result(&row.id, "done\n");
+    e.mgr.recover().await;
+    assert_eq!(state_of(&e, &row.id).await, UpdateState::Done);
+    assert_eq!(e.rollout.told.lock().unwrap().len(), 1);
+    assert_eq!(
+        e.mgr.workspace_default(),
+        "localhost:5050/perry-workspace:t"
+    );
+
+    // A row `pulling`: the server stopped during the pull. Nothing changed.
+    let e = env().await;
+    let row = e.mgr.start(tag("x")).await.unwrap();
+    // Take the task away: use a second manager on the same database.
+    let again = UpdateManager::new(
+        e.db.clone(),
+        Arc::new(e.docker.clone()),
+        e.host.clone(),
+        e.rollout.clone(),
+        Ok(e.mgr.settings().unwrap().clone()),
+        "w".into(),
+        timing(),
+    );
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    // After the first manager started the updater, the row is `started` with no result, and
+    // the updater runs. The second manager waits for the result.
+    e.write_result(&row.id, "rolled_back\nnot good\n");
+    again.recover().await;
+    assert_eq!(state_of(&e, &row.id).await, UpdateState::RolledBack);
+}
+
+#[tokio::test]
+async fn a_pulling_row_at_start_fails() {
+    let e = env().await;
+    let row = e
+        .db
+        .create_update(NewUpdate {
+            tag: None,
+            from_server_image: "s:o".into(),
+            to_server_image: "s:t".into(),
+            from_workspace_image: "w:o".into(),
+            to_workspace_image: "w:t".into(),
+            from_executor_image: "e:o".into(),
+            to_executor_image: "e:t".into(),
+            session_id: None,
+        })
+        .await
+        .unwrap();
+    e.mgr.recover().await;
+    assert_eq!(state_of(&e, &row.id).await, UpdateState::Failed);
+}
+
+#[tokio::test]
+async fn an_untold_result_is_told_at_the_next_start() {
+    let e = env().await;
+    let (_, sid) = session(&e.db).await;
+    let row = e
+        .db
+        .create_update(NewUpdate {
+            tag: Some("t".into()),
+            from_server_image: "s:o".into(),
+            to_server_image: "s:t".into(),
+            from_workspace_image: "w:o".into(),
+            to_workspace_image: "w:t".into(),
+            from_executor_image: "e:o".into(),
+            to_executor_image: "e:t".into(),
+            session_id: Some(sid),
+        })
+        .await
+        .unwrap();
+    e.db.finish_update(&row.id, UpdateState::RolledBack, Some("r"))
+        .await
+        .unwrap();
+    e.mgr.recover().await;
+    assert_eq!(e.rollout.told.lock().unwrap().len(), 1);
+    // It is told once.
+    e.mgr.recover().await;
+    assert_eq!(e.rollout.told.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_session_that_is_gone_counts_as_told() {
+    let e = env().await;
+    let (_, sid) = session(&e.db).await;
+    *e.rollout.tell_error.lock().unwrap() = Some(TellError::Gone);
+    let row = e
+        .mgr
+        .start(StartInput {
+            session_id: Some(sid),
+            ..tag("g")
+        })
+        .await
+        .unwrap();
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    e.write_result(&row.id, "done\n");
+    wait_state(&e, &row.id, UpdateState::Done).await;
+    wait_for(|| async { e.db.get_update(&row.id).await.unwrap().unwrap().told_at.is_some() }).await;
+}
+
+#[tokio::test]
+async fn the_rollout_moves_workspace_images_and_falls_back() {
+    let e = env().await;
+    let (ws, sid) = session(&e.db).await;
+    // The workspace has an override from the dev image repository.
+    e.db.update_workspace(
+        &ws.id,
+        UpdateWorkspace {
+            image_override: Some(Some("perry-workspace-dev:dev".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    // A second workspace with an unrelated image stays as it is.
+    let owner = ws.owner_id.clone();
+    let other = e
+        .db
+        .create_workspace(NewWorkspace {
+            slug: "other".into(),
+            name: "Other".into(),
+            owner_id: owner,
+            runner_image: None,
+        })
+        .await
+        .unwrap();
+    e.db.update_workspace(
+        &other.id,
+        UpdateWorkspace {
+            image_override: Some(Some("example.com/custom:1".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    // The new container of the first workspace does not get ready.
+    e.rollout
+        .outcomes
+        .lock()
+        .unwrap()
+        .insert(ws.id.clone(), vec![DriftOutcome::Failed("no health".into())]);
+    let row = e
+        .mgr
+        .start(StartInput {
+            session_id: Some(sid),
+            ..tag("dev-new")
+        })
+        .await
+        .unwrap();
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    e.write_result(&row.id, "done\n");
+    wait_for(|| async { !e.rollout.told.lock().unwrap().is_empty() }).await;
+    // The first workspace went to the new tag, failed, and has its old image again.
+    let first = e.db.get_workspace(&ws.id).await.unwrap().unwrap();
+    assert_eq!(first.image_override.as_deref(), Some("perry-workspace-dev:dev"));
+    assert_eq!(*e.rollout.recreated.lock().unwrap(), vec![ws.id.clone()]);
+    let second = e.db.get_workspace(&other.id).await.unwrap().unwrap();
+    assert_eq!(second.image_override.as_deref(), Some("example.com/custom:1"));
+    let text = e.rollout.told.lock().unwrap()[0].1.clone();
+    assert!(text.contains("The update to dev-new finished."));
+    assert!(text.contains("The workspace demo did not start with the new image (no health)."));
+    assert!(text.contains("It uses perry-workspace-dev:dev again."));
+    // Both workspaces were checked.
+    let checks: HashSet<String> = e.rollout.checks.lock().unwrap().iter().cloned().collect();
+    assert_eq!(checks, HashSet::from([ws.id.clone(), other.id.clone()]));
+}
+
+#[tokio::test]
+async fn the_rollout_sets_the_new_tag_on_a_workspace_that_works() {
+    let e = env().await;
+    let (ws, sid) = session(&e.db).await;
+    e.db.update_workspace(
+        &ws.id,
+        UpdateWorkspace {
+            image_override: Some(Some("perry-workspace-dev:dev".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    // The workspace is busy at first, and then it is created again.
+    e.rollout.outcomes.lock().unwrap().insert(
+        ws.id.clone(),
+        vec![DriftOutcome::Busy, DriftOutcome::Recreated],
+    );
+    let row = e
+        .mgr
+        .start(StartInput {
+            session_id: Some(sid),
+            ..tag("dev-new")
+        })
+        .await
+        .unwrap();
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    e.write_result(&row.id, "done\n");
+    wait_for(|| async { !e.rollout.told.lock().unwrap().is_empty() }).await;
+    let first = e.db.get_workspace(&ws.id).await.unwrap().unwrap();
+    assert_eq!(
+        first.image_override.as_deref(),
+        Some("localhost:5050/perry-workspace-dev:dev-new")
+    );
+    assert!(e.rollout.recreated.lock().unwrap().is_empty());
+    assert_eq!(
+        e.rollout.told.lock().unwrap()[0].1,
+        "[Perry] The update to dev-new finished."
+    );
+}
+
+#[test]
+fn settings_come_from_the_environment_and_the_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let env_map: HashMap<&str, String> = HashMap::from([(
+        "PERRY_UPDATE_DIR",
+        dir.path().display().to_string(),
+    )]);
+    let getter = |name: &str| env_map.get(name).cloned();
+    let mut labels = Labels::new();
+    labels.insert(
+        "com.docker.compose.project.working_dir".into(),
+        "/h/perry/deploy".into(),
+    );
+    labels.insert("com.docker.compose.project".into(), "perry".into());
+    labels.insert(
+        "com.docker.compose.project.environment_file".into(),
+        "/h/perry/deploy/.generated/compose.env".into(),
+    );
+    let own = ContainerInfo {
+        id: "c".into(),
+        name: "perry-perry-server-1".into(),
+        image: "localhost:5050/perry-server:dev-1".into(),
+        image_id: String::new(),
+        labels,
+        env: vec![],
+        running: true,
+    };
+    let mut config: crate::config::ServerConfig = toml::from_str(
+        "listen = \"0.0.0.0:8080\"\nbase_url = \"https://x\"\ndata_dir = \"/data\"\nsecrets_key_file = \"/k\"\n[auth]\nmode = \"dev\"\n",
+    )
+    .unwrap_or_else(|e| panic!("config: {e}"));
+    config.docker.dev_registry = Some("perry-registry:5000".into());
+    let s = UpdateSettings::detect(&getter, Some(&own), &config).unwrap();
+    assert_eq!(s.deploy_dir, PathBuf::from("/h/perry/deploy"));
+    assert_eq!(s.project, "perry");
+    assert_eq!(s.host_update_dir, PathBuf::from("/h/perry/deploy/.generated/update"));
+    assert_eq!(s.registry, "localhost:5050");
+    assert_eq!(s.server_image, "localhost:5050/perry-server:dev-1");
+    assert_eq!(s.health_url, "http://perry-server:8080/api/v1/version");
+    assert_eq!(s.extra_mount(), None);
+    assert_eq!(
+        s.retag_workspace_image("perry-workspace-dev:dev", "t"),
+        Some("localhost:5050/perry-workspace-dev:t".into())
+    );
+    assert_eq!(s.retag_workspace_image("custom:1", "t"), None);
+    // The env wins. Without a deploy directory the settings are not available.
+    assert!(UpdateSettings::detect(&getter, None, &config).is_err());
+    // An update directory that is not mounted is not available.
+    let none = |_: &str| None;
+    assert!(UpdateSettings::detect(&none, Some(&own), &config).is_err());
+}
