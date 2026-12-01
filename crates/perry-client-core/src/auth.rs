@@ -79,7 +79,11 @@ pub async fn desktop_sign_in(
     let code = tokio::time::timeout(timeout, wait_for_callback(&listener, &state))
         .await
         .map_err(|_| Error::SignIn("timeout while the browser signs in".to_owned()))??;
-    api.exchange_code(&TokenRequest { code, name: None }).await
+    api.exchange_code(&TokenRequest {
+        code,
+        name: None,
+        code_verifier: None,
+    }).await
 }
 
 /// Accept connections until one has the callback. Other requests get `404`.
