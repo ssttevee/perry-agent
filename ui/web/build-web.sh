@@ -74,8 +74,12 @@ fi
 # The PWA files (design-v7 section 8). The manifest, the icons and the worker have fixed names.
 # Every URL in them is relative, so the bundle works under a path prefix.
 cp "$web_dir/web/manifest.webmanifest" "$dist/manifest.webmanifest"
+# The icons are the shared icon set of the project (assets/icon/).
+icon_dir=$web_dir/../../assets/icon/png
 mkdir -p "$dist/icons"
-cp "$web_dir"/web/icons/*.png "$web_dir"/web/icons/*.svg "$dist/icons/"
+for icon in perry-180.png perry-192.png perry-512.png perry-maskable-512.png; do
+  cp "$icon_dir/$icon" "$dist/icons/$icon"
+done
 # The files that the worker keeps. "./" is the shell (index.html). The version is the hash of
 # all of them, so a new build gives a new cache and the worker drops the old one.
 precache=("./" "manifest.webmanifest" "perry_web_bg.$wasm_hash.wasm" "perry_web.$js_hash.js")

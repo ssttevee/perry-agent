@@ -51,12 +51,12 @@ See `docs/design-v7.md` sections 2, 7 and 8. One web bundle works when a Perry s
   - "Add and sign in" goes to `<server>/api/v1/auth/login?client=hosted&redirect=<page>&state=...&code_challenge=...`. The local server uses dev mode, so it answers "OIDC sign-in is not enabled" (expected).
   - A return with a wrong state shows an error and removes `code` and `state` from the URL (other keys stay). A return with the right state reached the server over CORS (`POST /auth/token` answered 400 "code unknown": the browser could read the answer). A stray `?code=` without a pending sign-in is ignored.
   - Served mode (a local `perry-server` with `[web] dir`, and the `X-Perry-Dev-User` header set by CDP): the own server "Perry" is in the list, connected, and has no Remove and no Sign out.
-  - PWA: `getInstallabilityErrors` is empty, the manifest has no errors, the worker is `activated` with the scope of the prefix, the cache has the 7 app files, and a reload without network starts the app.
+  - PWA: `getInstallabilityErrors` is empty, the manifest has no errors, the worker is `activated` with the scope of the prefix, the cache has the 7 app files (with the placeholder icons), and a reload without network starts the app.
 
 ### What I did not do
 
 - I could not check a real sign-in and a bearer WebSocket. A local server in dev mode has no OIDC login, and I must not use the live stack. The unit tests cover the token exchange and the cookie-or-token rule (`crates/perry-client-core/tests/auth.rs`). The bearer WebSocket subprotocol has no test here.
-- The icons are placeholders (a white "P" on a dark square, SVG and PNG in `ui/web/web/icons/`). `assets/icon/` is not in `main` yet (WI-103). Replace the files when it is. The names must stay `icon-192.png`, `icon-512.png` and `icon-maskable-512.png`, or change `build-web.sh` and `manifest.webmanifest`.
+- The icons: I first made placeholders. `assets/icon/` of WI-103 came into `main` before the end, so after the merge `build-web.sh` copies `perry-180.png`, `perry-192.png`, `perry-512.png` and `perry-maskable-512.png` from `assets/icon/png/`. No placeholder stays in the tree. I did not look at the real icons in Chrome after this change; check them on the manifest page.
 - No `wasm-opt` run (I used `WASM_OPT=0`). The normal release build runs it.
 - I did not change `crates/perry-server`. The server already serves `sw.js`, the manifest and the icons as plain files (`sw.js` is not hashed, so it has `no-cache`, which the worker update check needs).
 
@@ -78,7 +78,6 @@ See `docs/design-v7.md` sections 2, 7 and 8. One web bundle works when a Perry s
 
 ## Follow-ups
 
-- Replace the placeholder icons with `assets/icon/` of WI-103 (and let `build-web.sh` read them from there).
 - A hosted server that needs a sign-in shows no hint in the sidebar (the user must open the server switcher to find "Sign in"). Add a visible "Sign in" state on the empty sidebar.
 - Tokens are in `localStorage` (design-v7 section 7: hardening is deferred). A short token life and a refresh would help.
 - The cache keeps only the server list. Cache the sessions for an offline start (IndexedDB).
