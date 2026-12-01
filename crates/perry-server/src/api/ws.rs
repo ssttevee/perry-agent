@@ -28,7 +28,10 @@ pub async fn handler(
     Auth(user): Auth,
     upgrade: WebSocketUpgrade,
 ) -> Response {
+    // A browser client sends `perry.v1` and `perry.bearer.<token>`. The server selects only
+    // `perry.v1`, so it never sends the token back.
     upgrade
+        .protocols([crate::auth::WS_PROTOCOL])
         .max_message_size(MAX_MESSAGE)
         .on_upgrade(move |socket| run(st, user, socket))
 }

@@ -110,11 +110,74 @@ fn login_redirect(uri: &Uri) -> Option<Response> {
     )
 }
 
+/// The WebSocket subprotocol that the browser client always offers.
+pub const WS_PROTOCOL: &str = "perry.v1";
+/// The prefix of the subprotocol that carries a bearer token (design-v7 section 7).
+const WS_BEARER_PREFIX: &str = "perry.bearer.";
+
+fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+}
+
+/// The offered subprotocols of an upgrade request.
+fn ws_protocols(headers: &HeaderMap) -> Vec<&str> {
+    headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// The bearer token of the subprotocol `perry.bearer.<token>`. `Ok(None)` when the client
+/// offers none. An upgrade must offer at most one, and must offer `perry.v1` too.
+fn ws_bearer(headers: &HeaderMap) -> Result<Option<&str>, AuthError> {
+    let protocols = ws_protocols(headers);
+    let mut bearers = protocols
+        .iter()
+        .filter_map(|p| p.strip_prefix(WS_BEARER_PREFIX));
+    let Some(token) = bearers.next() else {
+        return Ok(None);
+    };
+    if bearers.next().is_some() {
+        return Err(AuthError::Unauthorized("more than one bearer subprotocol"));
+    }
+    if token.is_empty() {
+        return Err(AuthError::Unauthorized("the bearer subprotocol is empty"));
+    }
+    if !protocols.contains(&WS_PROTOCOL) {
+        return Err(AuthError::BadRequest(
+            "offer the subprotocol perry.v1 next to the bearer subprotocol".into(),
+        ));
+    }
+    Ok(Some(token))
+}
+
 async fn identify(
     service: &AuthService,
     method: &Method,
     headers: &HeaderMap,
 ) -> Result<(AuthenticatedUser, AuthSession), AuthError> {
+    // 0. A WebSocket upgrade from a browser: the origin must be trusted. A native client sends
+    // no `Origin` header.
+    let upgrade = is_websocket_upgrade(headers);
+    if upgrade {
+        let mut origins = headers.get_all(header::ORIGIN).iter();
+        if let Some(origin) = origins.next() {
+            let ok = origins.next().is_none()
+                && origin
+                    .to_str()
+                    .is_ok_and(|o| service.is_upgrade_origin_allowed(o));
+            if !ok {
+                return Err(AuthError::Forbidden("the request origin is not allowed"));
+            }
+        }
+    }
     // 1. The dev header, in dev mode only.
     if service.is_dev()
         && let Some(value) = headers.get(DEV_USER_HEADER)
@@ -136,6 +199,22 @@ async fn identify(
             .ok_or(AuthError::Unauthorized(
                 "the Authorization header is not a bearer token",
             ))?;
+        let (user, token) = service
+            .validate_token(raw, &[TokenKind::Desktop, TokenKind::Cli])
+            .await?;
+        return Ok((
+            AuthenticatedUser {
+                user_id: user.id,
+                is_admin: user.is_admin,
+                method: AuthMethod::Bearer,
+            },
+            AuthSession {
+                token_id: Some(token.id),
+            },
+        ));
+    }
+    // 2b. A bearer token in the WebSocket subprotocol (a browser cannot set headers).
+    if upgrade && let Some(raw) = ws_bearer(headers)? {
         let (user, token) = service
             .validate_token(raw, &[TokenKind::Desktop, TokenKind::Cli])
             .await?;

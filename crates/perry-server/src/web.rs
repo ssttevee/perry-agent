@@ -34,14 +34,62 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::auth::{self, AuthService};
 
+/// The origin of the official hosted client.
+pub const DEFAULT_HOSTED_ORIGIN: &str = "https://ssttevee.github.io";
+
+/// The name of the environment variable that sets or clears `web.dir`.
+pub const WEB_DIR_ENV: &str = "PERRY_WEB_DIR";
+
 /// The `[web]` config section.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebConfig {
     /// The directory with the web build. It must have `index.html`. Without it the server
     /// does not serve the web app.
     #[serde(default)]
     pub dir: Option<PathBuf>,
+    /// Serve the web app. The default is true when `dir` is set. `false` gives a headless
+    /// server: `dir` is not checked and no file is served.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// Origins of hosted web clients that may sign in to this server and call the API.
+    /// An empty list turns the hosted client off. The origin of `base_url` is always trusted.
+    #[serde(default = "default_trusted_client_origins")]
+    pub trusted_client_origins: Vec<String>,
+}
+
+fn default_trusted_client_origins() -> Vec<String> {
+    vec![DEFAULT_HOSTED_ORIGIN.to_owned()]
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            enabled: None,
+            trusted_client_origins: default_trusted_client_origins(),
+        }
+    }
+}
+
+impl WebConfig {
+    /// Apply the value of `PERRY_WEB_DIR`. `None` (not set) changes nothing. An empty value
+    /// turns the web client off. Other values replace `dir`.
+    pub fn apply_env_dir(&mut self, env: Option<&str>) {
+        match env.map(str::trim) {
+            None => {}
+            Some("") => {
+                self.dir = None;
+                self.enabled = Some(false);
+            }
+            Some(dir) => self.dir = Some(PathBuf::from(dir)),
+        }
+    }
+
+    /// True when the server serves the web client.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(self.dir.is_some()) && self.dir.is_some()
+    }
 }
 
 /// An error in the web config.
@@ -51,6 +99,8 @@ pub enum WebError {
     NotADirectory(PathBuf),
     #[error("web.dir {0} has no index.html")]
     NoIndex(PathBuf),
+    #[error("web.enabled is true but web.dir is not set")]
+    EnabledWithoutDir,
 }
 
 /// The checked web settings.
@@ -59,8 +109,22 @@ pub struct Web {
     dir: Option<PathBuf>,
 }
 
+impl Web {
+    /// True when the server serves the web client.
+    pub fn is_enabled(&self) -> bool {
+        self.dir.is_some()
+    }
+}
+
 /// Check the config. A configured directory must exist and must have `index.html`.
+/// With `enabled = false` the directory is not checked.
 pub fn prepare(config: &WebConfig) -> Result<Web, WebError> {
+    if config.enabled == Some(true) && config.dir.is_none() {
+        return Err(WebError::EnabledWithoutDir);
+    }
+    if !config.is_enabled() {
+        return Ok(Web { dir: None });
+    }
     if let Some(dir) = &config.dir {
         if !dir.is_dir() {
             return Err(WebError::NotADirectory(dir.clone()));
@@ -359,6 +423,7 @@ mod tests {
     async fn app(dir: Option<&std::path::Path>) -> Router {
         let web = prepare(&WebConfig {
             dir: dir.map(Into::into),
+            ..WebConfig::default()
         })
         .unwrap();
         Router::new()
@@ -404,19 +469,22 @@ mod tests {
         let missing = dir.path().join("none");
         let err = prepare(&WebConfig {
             dir: Some(missing.clone()),
+            ..WebConfig::default()
         })
         .unwrap_err();
         assert!(err.to_string().contains("not a directory"), "{err}");
         assert!(err.to_string().contains(missing.to_str().unwrap()));
         let err = prepare(&WebConfig {
             dir: Some(dir.path().into()),
+            ..WebConfig::default()
         })
         .unwrap_err();
         assert!(err.to_string().contains("no index.html"), "{err}");
         std::fs::write(dir.path().join("index.html"), "x").unwrap();
         assert!(
             prepare(&WebConfig {
-                dir: Some(dir.path().into())
+                dir: Some(dir.path().into()),
+                ..WebConfig::default()
             })
             .is_ok()
         );
