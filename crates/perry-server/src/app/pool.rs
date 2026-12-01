@@ -318,6 +318,18 @@ impl SessionGuards {
         }
     }
 
+    /// Like `set_terminal(terminal, true)`. Returns `true` when this call took the guard, and
+    /// `false` when the terminal held one already.
+    fn hold_terminal(&self, terminal: TerminalId) -> bool {
+        let fresh = !self
+            .terminals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&terminal);
+        self.set_terminal(terminal, true);
+        fresh
+    }
+
     /// Note output of a terminal that holds a guard.
     fn touch_terminal(&self, terminal: TerminalId) {
         if let Some(entry) = self
@@ -1875,11 +1887,14 @@ impl RunnerClient for RunnerPool {
         // A watched terminal holds the runner, like a running session. Take the guard before
         // the call: the exit event of the terminal can come before this call returns, and
         // the pump then releases the guard. A guard set after that event would stay.
-        guards.set_terminal(terminal, true);
+        let fresh = guards.hold_terminal(terminal);
         let replay = match client.terminal_subscribe(terminal).await {
             Ok(replay) => replay,
             Err(err) => {
-                guards.set_terminal(terminal, false);
+                // Another watcher can hold the guard already. Keep it for that watcher.
+                if fresh {
+                    guards.set_terminal(terminal, false);
+                }
                 return Err(map_err(err));
             }
         };
@@ -2332,6 +2347,15 @@ mod tests {
         g.set_terminal(t, false); // the pump: TerminalExited
         assert_eq!(live.load(Ordering::SeqCst), 0);
         assert_eq!(g.holder(), None);
+    }
+
+    #[test]
+    fn hold_terminal_tells_if_the_guard_is_new() {
+        let (g, live) = guards();
+        let t = tid();
+        assert!(g.hold_terminal(t));
+        assert!(!g.hold_terminal(t));
+        assert_eq!(live.load(Ordering::SeqCst), 1);
     }
 
     #[test]
