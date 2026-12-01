@@ -44,6 +44,10 @@ checks() {
     docker exec "$NAME" docker compose version
     step "PI_CODING_AGENT_DIR"
     test "$(docker exec "$NAME" printenv PI_CODING_AGENT_DIR)" = "/ws/.agent"
+    step "gh and GH_CONFIG_DIR"
+    docker exec "$NAME" gh --version
+    test "$(docker exec "$NAME" printenv GH_CONFIG_DIR)" = "/ws/.config/gh"
+    docker exec "$NAME" git config --system --get credential.https://github.com.helper | grep -q "gh auth git-credential"
     step "runner daemon: /healthz"
     out="$(docker exec "$NAME" curl -fsS http://127.0.0.1:7070/healthz)"
     grep -q "^ok" <<<"$out"

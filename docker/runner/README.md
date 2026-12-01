@@ -18,6 +18,8 @@ Build args:
 | `RUST_VERSION` | `1.100.0` | Rust image tag for the build stage. |
 | `NODE_VERSION` | `22.23.5` | Node image tag. pi needs Node 22.19 or newer. |
 | `PI_VERSION` | `1.7.0` | Version of `@earendil-works/pi-coding-agent`. |
+| `GH_VERSION` | `2.106.0` | Version of the apt package `gh`. |
+| `GH_KEYRING_SHA256` | (SHA-256) | Checksum of the GitHub apt signing key. Change it when GitHub rotates the key. |
 | `CACHE_SUFFIX` | `main` | Suffix of the BuildKit cache id of the `target` directory (`perry-runner-target-<suffix>`). |
 
 The build stage sets `RUSTUP_TOOLCHAIN`, so rustup does not read `rust-toolchain.toml` and does not download the `wasm32` target. BuildKit cache mounts keep the Cargo registry and the `target` directory between builds. The Cargo registry cache (`perry-cargo-registry`, `perry-cargo-git`) is shared. The `target` cache has the id `perry-runner-target-<CACHE_SUFFIX>`. A `target` cache of another branch can hold stale build output, so use one suffix for each branch: `docker build --build-arg CACHE_SUFFIX=my-branch ...`. `scripts/check-all.sh --docker` does this with the branch name (or `PERRY_CACHE_SUFFIX`; `detached` for a detached HEAD). The server image (`docker/server/Dockerfile`) has the same arg, for `perry-server-target-<suffix>`, `perry-ui-target-<suffix>` and `perry-ui-tools-<suffix>`. Remove old caches with `docker builder prune`.
@@ -61,6 +63,18 @@ Runner environment variables:
 - Port 7070 is for the runner protocol (WebSocket, `GET /healthz` for a plain HTTP check).
 
 Arguments after the image name go to `dockerd`.
+
+## GitHub access (`gh` and git)
+
+The image has the GitHub CLI `gh` (the version is the build arg `GH_VERSION`, from the official GitHub apt repository). Agents use it for pull requests, issues and CI logs. There are two ways to give the workspace access to GitHub. You can use both.
+
+1. Sign in one time. Open a Perry terminal in the workspace and run `gh auth login`.
+   - `GH_CONFIG_DIR` is `/ws/.config/gh`. This is on the volume `/ws`. The sign-in stays after a recreate of the container and after a self-update. `HOME` (`/root`) is not on the volume, so do not keep the sign-in there.
+   - The container has no keyring, so `gh` writes the token as plain text to `/ws/.config/gh/hosts.yml`.
+   - Do not run `gh auth setup-git`. The system git config of the image already makes git use `gh auth git-credential` for `https://github.com` and `https://gist.github.com`.
+2. Set a `git.github.com` secret (a token) in the workspace settings. Git uses it for `git push` and `git fetch`. It does not sign in the `gh` command. For `gh`, sign in or set `GH_TOKEN` as a secret.
+
+Order of the git credential helpers: git asks the system helper (`gh`) first. The Perry helper (`credential.helper` with `store --file=/ws/.config/git-credentials`, set through `GIT_CONFIG_*` variables) comes last. When `gh` is signed in, its token wins for github.com. When `gh` is not signed in, it returns nothing, and the `git.github.com` secret is used. Other hosts use only the Perry helper. Do not add an empty `helper =` line to the image config: it would remove the Perry helper.
 
 ## Delegates
 

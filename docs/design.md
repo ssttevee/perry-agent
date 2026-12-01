@@ -359,7 +359,7 @@ Pi has two layers: the agent dir and the project `.pi/` directory. Perry adds a 
 Secret names (WI-018):
 
 - `provider.<name>`: an API key. It goes into `auth.json`.
-- `git.<host>`: a git credential (`user:password` or a token). The runner writes it to a credential file (mode 0600). Its own git operations and the git of pi sessions use it, through `GIT_CONFIG_*` variables that name the file (the variables hold no secret).
+- `git.<host>`: a git credential (`user:password` or a token). The runner writes it to a credential file (mode 0600). Its own git operations and the git of pi sessions use it, through `GIT_CONFIG_*` variables that name the file (the variables hold no secret). The image also has `gh` with `GH_CONFIG_DIR=/ws/.config/gh`, and the system git config uses `gh` as the helper for github.com. The `gh` helper runs first and gives nothing when `gh` is not signed in, so the secret still works. See `docker/runner/README.md`.
 - `perry.*`: reserved for Perry (for example `perry.runner_token`). The API hides these names and rejects writes.
 
 Pi settings endpoints (WI-057). The writes stay on the config file API.
