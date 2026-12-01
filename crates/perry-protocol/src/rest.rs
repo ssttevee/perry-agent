@@ -132,6 +132,18 @@ pub struct UpdateWorkspaceRequest {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_image: Option<String>,
+    /// The image of the workspace. Only an instance admin can set it. An empty string clears
+    /// it, so that the workspace uses `[docker] workspace_image` again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_override: Option<String>,
+    /// The CPU limit, for example `"3.5"`. Only an instance admin can set it. An empty string
+    /// clears it. A change takes effect when the workspace container is created again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus_override: Option<String>,
+    /// The memory limit, for example `"12g"`. Only an instance admin can set it. An empty string
+    /// clears it. A change takes effect when the workspace container is created again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_override: Option<String>,
     /// `true` archives the workspace. `false` restores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,

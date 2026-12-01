@@ -219,16 +219,7 @@ impl DockerApi for BollardDocker {
     }
 
     async fn create_container(&self, spec: &ContainerSpec) -> Result<String, DockerError> {
-        let host_config = HostConfig {
-            privileged: Some(spec.privileged),
-            binds: Some(spec.binds.clone()),
-            network_mode: Some(spec.network.clone()),
-            restart_policy: spec.restart_unless_stopped.then_some(RestartPolicy {
-                name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
-                maximum_retry_count: None,
-            }),
-            ..Default::default()
-        };
+        let host_config = host_config(spec);
         let networking = NetworkingConfig {
             endpoints_config: Some(HashMap::from([(
                 spec.network.clone(),
@@ -313,5 +304,61 @@ impl DockerApi for BollardDocker {
             .remove_container(id, Some(options))
             .await
             .map_err(map_err)
+    }
+}
+
+/// The `HostConfig` of a container spec. The limits are `None` (no limit) by default.
+fn host_config(spec: &ContainerSpec) -> HostConfig {
+    HostConfig {
+        privileged: Some(spec.privileged),
+        binds: Some(spec.binds.clone()),
+        network_mode: Some(spec.network.clone()),
+        nano_cpus: spec.limits.nano_cpus,
+        memory: spec.limits.memory_bytes,
+        restart_policy: spec.restart_unless_stopped.then_some(RestartPolicy {
+            name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
+            maximum_retry_count: None,
+        }),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod host_config_tests {
+    use super::*;
+    use crate::docker::ResourceLimits;
+
+    fn spec(limits: ResourceLimits) -> ContainerSpec {
+        ContainerSpec {
+            name: "n".into(),
+            image: "i".into(),
+            env: vec![],
+            labels: Default::default(),
+            network: "net".into(),
+            network_alias: "n".into(),
+            binds: vec!["v:/ws".into()],
+            privileged: true,
+            stop_timeout_secs: 45,
+            restart_unless_stopped: true,
+            limits,
+        }
+    }
+
+    #[test]
+    fn limits_go_into_nano_cpus_and_memory() {
+        let hc = host_config(&spec(ResourceLimits {
+            nano_cpus: Some(3_500_000_000),
+            memory_bytes: Some(12 << 30),
+        }));
+        assert_eq!(hc.nano_cpus, Some(3_500_000_000));
+        assert_eq!(hc.memory, Some(12 << 30));
+        assert_eq!(hc.privileged, Some(true));
+    }
+
+    #[test]
+    fn no_limit_leaves_the_fields_unset() {
+        let hc = host_config(&spec(ResourceLimits::default()));
+        assert_eq!(hc.nano_cpus, None);
+        assert_eq!(hc.memory, None);
     }
 }

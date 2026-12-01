@@ -39,6 +39,19 @@ Use these words in the same way each time:
 
 The agent (pi) always runs in a workspace container. An executor only runs commands for the agent.
 
+## The development image and the resource limits
+
+The image `perry-workspace-dev` is the workspace image plus the tools that build and test Perry: Rust (the pinned `stable` and the `ui/` toolchain), Zig, the Linux packages of the UI, `actionlint`, `shellcheck`, `cargo-zigbuild` and `sccache`. The release does not publish it. Build it with the commands in `docker/workspace-dev/README.md`.
+
+An instance admin chooses the image of a workspace in Settings > Workspace > General ("Image"). Empty means the image of the instance (`[docker] workspace_image`). The caches (`CARGO_HOME`, `SCCACHE_DIR`) are on the data volume `/ws/cache`, so they stay after a recreate.
+
+A cargo build can use all CPUs and memory of the host. Set a limit to protect the server:
+
+- `[docker] cpus` (for example `3.5`) and `[docker] memory` (for example `"12g"`) limit all workspace containers. The default is no limit.
+- An instance admin can set `CPU limit` and `Memory limit` for one workspace in Settings > Workspace > General. This value wins over the instance value. An empty value clears it.
+- Memory uses binary units: `512m` is 512 MiB and `12g` is 12 GiB.
+- A change takes effect when the workspace container is created again ("Recreate container"). A running container keeps its old limits.
+
 ## Requirements
 
 | Part | Needs |

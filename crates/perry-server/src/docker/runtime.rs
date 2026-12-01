@@ -201,6 +201,8 @@ impl WorkspaceRuntime {
                 "session_guard_max_quiet_secs must be at least 1".to_owned(),
             ));
         }
+        super::limits::resolve(config.cpus, config.memory.as_deref(), None, None)
+            .map_err(|e| RuntimeError::InvalidConfig(format!("[docker] {e}")))?;
         Ok(Self {
             db,
             docker,
@@ -437,7 +439,7 @@ impl WorkspaceRuntime {
     ) -> Result<(ReconcileReport, Option<tokio::task::JoinHandle<()>>), RuntimeError> {
         // Pull a missing workspace image now, so the first workspace starts fast. A failure only
         // gets logged (it is logged in `ensure_image`). A later start tries again.
-        let _ = self.ensure_image().await;
+        let _ = self.ensure_image(&self.config.workspace_image).await;
         let report = self.reconcile().await?;
         let handle = self
             .idle_check_interval()
@@ -656,11 +658,22 @@ impl WorkspaceRuntime {
         // A stopped container with an old image is replaced. The volumes and the token stay.
         // A running container is never replaced here: the replacement would end its sessions.
         // Use `recreate` for that.
+        let workspace = self
+            .db
+            .get_workspace(id)
+            .await?
+            .ok_or(RuntimeError::WorkspaceNotFound)?;
+        let image = self.image_of(&workspace);
+        // A workspace image that is not local must be pulled before the comparison, or the
+        // old container would start. A failed pull is an error for an override.
+        if workspace.image_override.is_some() {
+            self.ensure_image(&image).await?;
+        }
         if let Some(c) = &existing
             && !c.running
-            && self.image_changed(c).await == Some(true)
+            && self.image_changed(c, &image).await == Some(true)
         {
-            tracing::info!(workspace = %id, image = %self.config.workspace_image,
+            tracing::info!(workspace = %id, image = %image,
                 "the workspace image changed; the container is created again");
             ignore_not_found(self.docker.remove_container(&c.id).await)?;
             existing = None;
@@ -669,7 +682,7 @@ impl WorkspaceRuntime {
         self.set_state(id, RunnerState::Starting, None).await?;
         let container_id = match existing {
             Some(c) => c,
-            None => self.create(id, &token).await?,
+            None => self.create(id, &token, &image).await?,
         };
         self.set_state(
             id,
@@ -686,19 +699,22 @@ impl WorkspaceRuntime {
         Ok(self.endpoint(id, token))
     }
 
-    /// True if the image of the container is not the local image of `docker.workspace_image`.
+    /// The image of a workspace: its own image, or `docker.workspace_image`.
+    fn image_of(&self, w: &crate::db::Workspace) -> String {
+        w.image_override
+            .clone()
+            .unwrap_or_else(|| self.config.workspace_image.clone())
+    }
+
+    /// True if the image of the container is not the local image of `image`.
     /// The container keeps the ID of the image from its creation. A tag that points to a new
     /// build gets a new ID. `None` if this cannot be checked (the image is not present, the
     /// container has no image ID, or Docker failed). Then the container stays as it is.
-    async fn image_changed(&self, c: &ContainerInfo) -> Option<bool> {
-        let want = match self
-            .docker
-            .inspect_image(&self.config.workspace_image)
-            .await
-        {
+    async fn image_changed(&self, c: &ContainerInfo, image: &str) -> Option<bool> {
+        let want = match self.docker.inspect_image(image).await {
             Ok(Some(id)) => id,
             Ok(None) => {
-                tracing::warn!(image = %self.config.workspace_image,
+                tracing::warn!(image = %image,
                     "the workspace image is not present; the runner keeps its container");
                 return None;
             }
@@ -728,13 +744,13 @@ impl WorkspaceRuntime {
         if self.check_owner(&c.labels, id).is_err() {
             return None;
         }
-        self.image_changed(&c).await
+        let workspace = self.db.get_workspace(id).await.ok().flatten()?;
+        self.image_changed(&c, &self.image_of(&workspace)).await
     }
 
     /// Pull `docker.workspace_image` when it is not present locally. A present image is never
     /// pulled again here, so a local `perry-workspace:dev` build stays in use.
-    async fn ensure_image(&self) -> Result<(), RuntimeError> {
-        let image = &self.config.workspace_image;
+    async fn ensure_image(&self, image: &str) -> Result<(), RuntimeError> {
         let present = match self.docker.inspect_image(image).await {
             Ok(found) => found.is_some(),
             Err(e) => return Err(e.into()),
@@ -753,7 +769,7 @@ impl WorkspaceRuntime {
                 tracing::error!(image = %image, error = %reason,
                     "cannot pull the workspace image; set [docker] workspace_image to an image that exists");
                 Err(RuntimeError::ImagePull {
-                    image: image.clone(),
+                    image: image.to_owned(),
                     reason,
                 })
             }
@@ -761,8 +777,25 @@ impl WorkspaceRuntime {
     }
 
     /// Create the network, the volumes and the container.
-    async fn create(&self, id: &str, token: &str) -> Result<ContainerInfo, RuntimeError> {
-        self.ensure_image().await?;
+    async fn create(
+        &self,
+        id: &str,
+        token: &str,
+        image: &str,
+    ) -> Result<ContainerInfo, RuntimeError> {
+        self.ensure_image(image).await?;
+        let workspace = self
+            .db
+            .get_workspace(id)
+            .await?
+            .ok_or(RuntimeError::WorkspaceNotFound)?;
+        let limits = super::limits::resolve(
+            self.config.cpus,
+            self.config.memory.as_deref(),
+            workspace.cpus_override,
+            workspace.memory_override.as_deref(),
+        )
+        .map_err(|e| RuntimeError::InvalidConfig(e.to_string()))?;
         self.docker.ensure_network(&self.config.network).await?;
         let data = data_volume_name(id);
         let docker_vol = docker_volume_name(id);
@@ -781,7 +814,7 @@ impl WorkspaceRuntime {
         }
         let spec = ContainerSpec {
             name: container_name(id),
-            image: self.config.workspace_image.clone(),
+            image: image.to_owned(),
             env: vec![
                 format!("PERRY_RUNNER_TOKEN={token}"),
                 format!("PERRY_RUNNER_LISTEN=0.0.0.0:{}", self.config.runner_port),
@@ -799,6 +832,7 @@ impl WorkspaceRuntime {
             // The runner comes back after a crash or a restart of the host. The reconcile
             // and the continue of the sessions find it ready.
             restart_unless_stopped: true,
+            limits,
         };
         let container_id = self.docker.create_container(&spec).await?;
         let image_id = self

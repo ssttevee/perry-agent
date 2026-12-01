@@ -27,7 +27,7 @@ pub mod secrets;
 pub mod servers;
 
 use crate::model::mailbox::WorkspaceKey;
-use crate::model::settings::{Caps, caps, error_text};
+use crate::model::settings::{Caps, OverrideField, build_override_request, caps, error_text};
 use crate::theme::theme;
 use crate::views::store_model::StoreModel;
 use crate::views::workspace_switcher::{
@@ -187,6 +187,8 @@ pub struct SettingsPane {
     switcher_focus: gpui::FocusHandle,
     /// The new name that the user types in Workspace > General.
     renaming: Option<(Entity<TextInput>, Subscription)>,
+    /// The image or limit that an instance admin edits in Workspace > General.
+    editing_override: Option<(OverrideField, Entity<TextInput>, Subscription)>,
     confirm_archive: bool,
     archiving: bool,
     recreating: bool,
@@ -238,6 +240,7 @@ impl SettingsPane {
             switcher_filter,
             switcher_focus: cx.focus_handle(),
             renaming: None,
+            editing_override: None,
             confirm_archive: false,
             archiving: false,
             recreating: false,
@@ -476,6 +479,7 @@ impl SettingsPane {
         self.secrets = None;
         self.child_subs.clear();
         self.renaming = None;
+        self.editing_override = None;
         self.confirm_archive = false;
         self.recreating = false;
         self.confirm_recreate = false;
@@ -681,6 +685,7 @@ impl SettingsPane {
             return true;
         }
         let mut closed = self.renaming.take().is_some();
+        closed |= self.editing_override.take().is_some();
         closed |= std::mem::take(&mut self.confirm_archive);
         closed |= std::mem::take(&mut self.confirm_recreate);
         if closed {
@@ -781,6 +786,135 @@ impl SettingsPane {
             },
         );
         cx.notify();
+    }
+
+    /// Start to edit the image or a limit of the workspace (instance admin).
+    fn start_override_edit(
+        &mut self,
+        field: OverrideField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self.workspace(cx) else {
+            return;
+        };
+        if self.is_admin != Some(true) {
+            return;
+        }
+        let (label, current) = match field {
+            OverrideField::Image => ("Image", ws.image_override),
+            OverrideField::Cpus => ("CPUs", ws.cpus_override),
+            OverrideField::Memory => ("Memory", ws.memory_override),
+        };
+        let input = cx.new(|cx| TextInput::single_line(label, cx));
+        input.update(cx, |i, cx| {
+            i.set_text(current.as_deref().unwrap_or(""), window, cx)
+        });
+        focus_input(&input, window, cx);
+        let sub = cx.subscribe_in(&input, window, |this, _, _: &Submitted, window, cx| {
+            this.finish_override_edit(window, cx)
+        });
+        self.editing_override = Some((field, input, sub));
+        cx.notify();
+    }
+
+    /// Send the new value. An empty text clears the override.
+    fn finish_override_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let SettingsTarget::Workspace(server, ws) = self.target else {
+            return;
+        };
+        let Some((field, input, _)) = &self.editing_override else {
+            return;
+        };
+        let field = *field;
+        let request = match build_override_request(field, input.read(cx).text()) {
+            Ok(r) => r,
+            Err(message) => {
+                self.flash = Some(Flash::Error(message));
+                cx.notify();
+                return;
+            }
+        };
+        self.editing_override = None;
+        let store = self.model.read(cx).store.clone();
+        spawn_op(
+            window,
+            cx,
+            async move { store.update_workspace(server, ws, request).await },
+            |this, result, _, cx| {
+                this.flash = Some(match result {
+                    Ok(_) => Flash::Info(
+                        "Saved. The change takes effect when the workspace container is created again."
+                            .to_owned(),
+                    ),
+                    Err(e) => Flash::Error(format!("Cannot save: {}", error_text(&e))),
+                });
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    /// One row of the instance admin: the value, and an editor.
+    fn override_row(
+        &self,
+        field: OverrideField,
+        title: &'static str,
+        value: Option<String>,
+        hint: &'static str,
+        stack: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = match field {
+            OverrideField::Image => "ws-image",
+            OverrideField::Cpus => "ws-cpus",
+            OverrideField::Memory => "ws-memory",
+        };
+        let control: AnyElement = match &self.editing_override {
+            Some((f, input, _)) if *f == field => div()
+                .flex()
+                .flex_row()
+                .gap_1()
+                .items_center()
+                .child(div().flex_1().min_w(px(160.)).child(input.clone()))
+                .child(
+                    button(format!("{id}-save"), "Save", Kind::Primary, cx).on_click(
+                        cx.listener(|this, _, window, cx| this.finish_override_edit(window, cx)),
+                    ),
+                )
+                .child(
+                    button(format!("{id}-cancel"), "Cancel", Kind::Plain, cx).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.editing_override = None;
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .into_any_element(),
+            _ => div()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .child(value.unwrap_or_else(|| "Instance default".to_owned())),
+                )
+                .child(
+                    button(format!("{id}-edit"), "Change", Kind::Plain, cx).on_click(cx.listener(
+                        move |this, _, window, cx| this.start_override_edit(field, window, cx),
+                    )),
+                )
+                .into_any_element(),
+        };
+        common::settings_row(
+            title,
+            Some(muted(hint, cx).into_any_element()),
+            control,
+            stack,
+        )
+        .into_any_element()
     }
 
     /// Archive the workspace (owner or admin). Two presses: ask, then do it. The pane goes to
@@ -1370,6 +1504,32 @@ impl SettingsPane {
             .into_any_element(),
         );
         if self.is_admin == Some(true) {
+            rows.push(self.override_row(
+                OverrideField::Image,
+                "Image",
+                ws.image_override.clone(),
+                "The workspace container image. Empty: the image of the instance. Applies at the next recreate.",
+                stack,
+                cx,
+            ));
+            rows.push(self.override_row(
+                OverrideField::Cpus,
+                "CPU limit",
+                ws.cpus_override.clone(),
+                "The most CPUs that the container can use, for example 3.5. Empty: the instance value, or no limit. Applies at the next recreate.",
+                stack,
+                cx,
+            ));
+            rows.push(self.override_row(
+                OverrideField::Memory,
+                "Memory limit",
+                ws.memory_override.clone(),
+                "The most memory that the container can use, for example 12g. Empty: the instance value, or no limit. Applies at the next recreate.",
+                stack,
+                cx,
+            ));
+        }
+        if self.is_admin == Some(true) {
             let label = if self.recreating {
                 "Recreating…"
             } else if self.confirm_recreate {
@@ -1677,6 +1837,20 @@ impl SettingsPane {
         self.finish_rename(window, cx);
     }
     /// Press "Archive workspace" once (asks) or twice (archives).
+    /// Edit one override as an instance admin and send it. An empty text clears it.
+    pub(crate) fn test_set_override(
+        &mut self,
+        field: OverrideField,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_override_edit(field, window, cx);
+        if let Some((_, input, _)) = &self.editing_override {
+            input.update(cx, |i, cx| i.set_text(text, window, cx));
+        }
+        self.finish_override_edit(window, cx);
+    }
     pub(crate) fn test_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.archive(window, cx);
     }

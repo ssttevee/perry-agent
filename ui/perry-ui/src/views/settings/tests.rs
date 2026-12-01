@@ -838,6 +838,74 @@ async fn an_admin_recreates_the_runner_after_a_confirm(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn an_admin_sets_and_clears_the_image_and_the_limits(cx: &mut TestAppContext) {
+    use crate::model::settings::OverrideField;
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| f.set_admin(true));
+    let pane = open(&env, ws_target(&env), cx);
+    wait_for(cx, "me", |cx| {
+        pane.read_with(cx, |p, _| p.test_admin() == Some(true))
+    });
+    let ws = |env: &Env| env.store.workspaces(env.server)[0].clone();
+    pane.update_in(cx, |p, window, cx| {
+        p.test_set_override(OverrideField::Cpus, "3.5", window, cx)
+    });
+    wait_for(cx, "cpus", |_| {
+        ws(&env).cpus_override.as_deref() == Some("3.5")
+    });
+    pane.update_in(cx, |p, window, cx| {
+        p.test_set_override(OverrideField::Memory, "12g", window, cx)
+    });
+    wait_for(cx, "memory", |_| {
+        ws(&env).memory_override.as_deref() == Some("12g")
+    });
+    pane.update_in(cx, |p, window, cx| {
+        p.test_set_override(OverrideField::Image, "perry-workspace-dev:dev", window, cx)
+    });
+    wait_for(cx, "image", |_| {
+        ws(&env).image_override.as_deref() == Some("perry-workspace-dev:dev")
+    });
+    // The note says when the change applies.
+    wait_for(cx, "flash", |cx| {
+        pane.read_with(
+            cx,
+            |p, _| matches!(p.test_flash(), Some(Flash::Info(t)) if t.contains("created again")),
+        )
+    });
+    // An empty text clears one field and keeps the others.
+    pane.update_in(cx, |p, window, cx| {
+        p.test_set_override(OverrideField::Cpus, "", window, cx)
+    });
+    wait_for(cx, "cleared", |_| ws(&env).cpus_override.is_none());
+    assert_eq!(ws(&env).memory_override.as_deref(), Some("12g"));
+    // A bad value does not reach the server.
+    pane.update_in(cx, |p, window, cx| {
+        p.test_set_override(OverrideField::Memory, "lots", window, cx)
+    });
+    draw(cx);
+    assert_eq!(ws(&env).memory_override.as_deref(), Some("12g"));
+    assert!(pane.read_with(cx, |p, _| matches!(p.test_flash(), Some(Flash::Error(_)))));
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_user_who_is_not_an_admin_cannot_change_the_limits(cx: &mut TestAppContext) {
+    use crate::model::settings::OverrideField;
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |_| {});
+    let pane = open(&env, ws_target(&env), cx);
+    wait_for(cx, "me", |cx| {
+        pane.read_with(cx, |p, _| p.test_admin() == Some(false))
+    });
+    pane.update_in(cx, |p, window, cx| {
+        p.test_set_override(OverrideField::Cpus, "2", window, cx)
+    });
+    draw(cx);
+    assert!(env.store.workspaces(env.server)[0].cpus_override.is_none());
+    env.store.shutdown();
+}
+
+#[gpui::test]
 async fn the_servers_page_adds_renames_signs_out_and_removes(cx: &mut TestAppContext) {
     use super::common::SectionEvent;
     let rt = runtime();

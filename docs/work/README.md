@@ -148,7 +148,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-108](WI-108-release-workflow-readme.md) | Release workflow, GitHub Pages and README | 32 | 102–107 | done |
 | [WI-109](WI-109-settings-runners-blank.md) | Settings: blank page after Servers, then Runners | 31 | — | done |
 | [WI-110](WI-110-names.md) | One name for each thing: workspace container and executor | 32 | 109 | done |
-| [WI-111](WI-111-dev-workspace-image.md) | Dev workspace image, cache dirs and resource limits | 33 | — | todo |
+| [WI-111](WI-111-dev-workspace-image.md) | Dev workspace image, cache dirs and resource limits | 33 | — | review |
 | [WI-112](WI-112-continue-after-restart.md) | Continue the turns that a restart stopped; keep the queue | 33 | — | todo |
 | [WI-113](WI-113-dev-registry-images.md) | Local registry, dev image builds and the build id | 34 | 111 | todo |
 | [WI-114](WI-114-self-update.md) | Self-update with rollback | 35 | 112, 113 | todo |

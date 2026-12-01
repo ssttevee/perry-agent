@@ -55,7 +55,7 @@ A commit, a push or a release still needs the approval of the user. The agent as
 
 The image is not part of the release. `scripts/dev/images.sh` builds it, and the release workflow does not.
 
-A workspace uses it through the existing per-workspace image (`workspaces.runner_image`). The admin sets it in Settings > Workspace > General ("Image").
+A workspace uses it through the existing per-workspace image (`workspaces.runner_image`). The admin sets it in Settings > Workspace > General ("Image"). The override is the column `workspaces.image_override`. It is not `runner_image`, because the server writes the image of the last created container to `runner_image`.
 
 ### Resource limits
 

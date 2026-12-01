@@ -2698,3 +2698,69 @@ async fn a_continue_that_pi_refuses_keeps_the_record_for_the_button() {
     let (_, v) = h.get(&alice, &format!("/sessions/{s}")).await;
     assert_eq!(v["interruption"]["continue_state"], "manual", "{v}");
 }
+
+#[tokio::test]
+async fn the_image_and_the_limits_are_for_an_instance_admin() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let root = h.user("root", true).await;
+    let ws = h.workspace(&alice, "team").await;
+    let path = format!("/workspaces/{ws}");
+    // A workspace owner is not enough.
+    for body in [
+        json!({"image_override": "perry-workspace-dev:dev"}),
+        json!({"cpus_override": "2"}),
+        json!({"memory_override": "4g"}),
+        json!({"name": "New", "memory_override": "4g"}),
+    ] {
+        let (st, v) = h.patch(&alice, &path, body).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+    }
+    let (_, v) = h.get(&alice, &path).await;
+    assert_eq!(v["name"], "team");
+    assert!(v.get("memory_override").is_none(), "{v}");
+    // An instance admin sets them.
+    let (st, v) = h
+        .patch(
+            &root,
+            &path,
+            json!({"image_override": "perry-workspace-dev:dev", "cpus_override": "3.5", "memory_override": "12g"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["image_override"], "perry-workspace-dev:dev");
+    assert_eq!(v["cpus_override"], "3.5");
+    assert_eq!(v["memory_override"], "12g");
+    // A field that is not in the body stays. An empty string clears the field.
+    let (st, v) = h.patch(&root, &path, json!({"cpus_override": ""})).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(v.get("cpus_override").is_none(), "{v}");
+    assert_eq!(v["memory_override"], "12g");
+    assert_eq!(v["image_override"], "perry-workspace-dev:dev");
+    // The owner still reads the values.
+    let (_, v) = h.get(&alice, &path).await;
+    assert_eq!(v["memory_override"], "12g");
+}
+
+#[tokio::test]
+async fn bad_limits_and_images_are_refused() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let root = h.user("root", true).await;
+    let ws = h.workspace(&alice, "team").await;
+    let path = format!("/workspaces/{ws}");
+    for body in [
+        json!({"cpus_override": "0"}),
+        json!({"cpus_override": "-1"}),
+        json!({"cpus_override": "many"}),
+        json!({"cpus_override": "NaN"}),
+        json!({"memory_override": "lots"}),
+        json!({"memory_override": "1m"}),
+        json!({"image_override": "a b"}),
+    ] {
+        let (st, v) = h.patch(&root, &path, body.clone()).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{body}: {v}");
+    }
+    let (_, v) = h.get(&root, &path).await;
+    assert!(v.get("cpus_override").is_none() && v.get("memory_override").is_none());
+}

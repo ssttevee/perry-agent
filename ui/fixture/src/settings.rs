@@ -267,12 +267,26 @@ pub(crate) async fn update_workspace(
 ) -> Response {
     auth!(h);
     let mut st = sh.state.lock().unwrap();
-    let allowed = st.settings.is_admin || st.settings.role.as_deref() == Some("owner");
+    let is_admin = st.settings.is_admin;
+    let allowed = is_admin || st.settings.role.as_deref() == Some("owner");
     let Some(item) = st.workspaces.iter_mut().find(|w| w["id"] == ws.as_str()) else {
         return err(StatusCode::NOT_FOUND, "not_found", "no such workspace");
     };
     if !allowed {
         return err(StatusCode::FORBIDDEN, "forbidden", "owners only");
+    }
+    // The image and the limits are for an instance admin. An empty string clears the field.
+    for key in ["image_override", "cpus_override", "memory_override"] {
+        if let Some(text) = req[key].as_str() {
+            if !is_admin {
+                return err(StatusCode::FORBIDDEN, "forbidden", "instance admins only");
+            }
+            if text.is_empty() {
+                item.as_object_mut().unwrap().remove(key);
+            } else {
+                item[key] = json!(text);
+            }
+        }
     }
     if let Some(name) = req["name"].as_str() {
         if name.trim().is_empty() {

@@ -50,6 +50,10 @@ mode = "dev"
 # server logs a warning for it. Do not set both keys.
 # workspace_image = "perry-workspace:dev"
 # network = "perry-net"
+# cpus = 3.5      # the most CPUs of one workspace container. Default: no limit.
+# memory = "12g"  # the most memory of one workspace container (binary units). Default: no limit.
+#                 # An instance admin can set both values for one workspace in the settings.
+#                 # A change takes effect when the container is created again.
 # stop_timeout_secs = 45
 # runner_port = 7070
 # health_timeout_secs = 120

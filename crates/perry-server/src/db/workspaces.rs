@@ -77,7 +77,10 @@ impl Db {
                 runner_state = COALESCE(?, runner_state),
                 runner_container_id = CASE WHEN ? THEN ? ELSE runner_container_id END,
                 runner_image = CASE WHEN ? THEN ? ELSE runner_image END,
-                auto_continue = COALESCE(?, auto_continue)
+                auto_continue = COALESCE(?, auto_continue),
+                image_override = CASE WHEN ? THEN ? ELSE image_override END,
+                cpus_override = CASE WHEN ? THEN ? ELSE cpus_override END,
+                memory_override = CASE WHEN ? THEN ? ELSE memory_override END
              WHERE id = ? RETURNING *",
         )
         .bind(&u.name)
@@ -87,6 +90,12 @@ impl Db {
         .bind(u.runner_image.is_some())
         .bind(u.runner_image.flatten())
         .bind(u.auto_continue)
+        .bind(u.image_override.is_some())
+        .bind(u.image_override.flatten())
+        .bind(u.cpus_override.is_some())
+        .bind(u.cpus_override.flatten())
+        .bind(u.memory_override.is_some())
+        .bind(u.memory_override.flatten())
         .bind(id)
         .fetch_optional(&self.pool)
         .await?
