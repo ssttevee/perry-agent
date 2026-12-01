@@ -66,6 +66,12 @@ The executor on this Mac was not touched. Steps for the live check (use the buil
 - On a Windows executor: `perry-executor upgrade --binary <new .exe>` while the Scheduled Task runs. Check that the executor comes back online with the new version, that `perry-executor.exe.old` goes at the next start, and that a Task restart still works. Task Scheduler may stop child processes when the task ends; if the new program does not stay up, report it (follow-up below).
 - `perry-executor upgrade --release 0.0.1` on macOS and Linux against the real GitHub release.
 
+### Orchestrator check (2026-12-01)
+
+- On this Mac, a release build ran as the executor `mac` from a scratch copy (`PERRY_EXECUTOR_HOME` = the test root), against the live server (old code, protocol 1 only). It connected with protocol 1.
+- `upgrade --binary target/debug/perry-executor` on the running executor: the swap came 1 s later, the process id stayed the same (36287), the installed file got the hash of the new build, `.old` was removed, and the executor connected again 0.6 s after the swap.
+- Not checked yet: the upgrade from inside a `run_on` command and `PERRY_CACHE_DIR` in a command. They need an agent session; do them in WI-116 or WI-117.
+
 ## Follow-ups
 
 - Windows: confirm that the Scheduled Task keeps the process that the old one starts. If it does not, use `schtasks /End` and `/Run` for a task-based service (or a helper process).
