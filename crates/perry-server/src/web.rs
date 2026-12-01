@@ -498,6 +498,49 @@ mod tests {
         assert!(toml::from_str::<WebConfig>("dirr = \"/x\"").is_err());
     }
 
+    #[test]
+    fn the_hosted_origin_is_trusted_by_default_and_the_list_can_be_empty() {
+        let c: WebConfig = toml::from_str("").unwrap();
+        assert_eq!(c.trusted_client_origins, vec![DEFAULT_HOSTED_ORIGIN]);
+        assert_eq!(WebConfig::default().trusted_client_origins, c.trusted_client_origins);
+        let c: WebConfig = toml::from_str("trusted_client_origins = []").unwrap();
+        assert!(c.trusted_client_origins.is_empty());
+    }
+
+    #[test]
+    fn enabled_and_the_env_decide_if_the_client_is_served() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.html"), "x").unwrap();
+        let with_dir = || WebConfig {
+            dir: Some(dir.path().into()),
+            ..WebConfig::default()
+        };
+        assert!(prepare(&with_dir()).unwrap().is_enabled());
+        assert!(!prepare(&WebConfig::default()).unwrap().is_enabled());
+        // `enabled = false` is headless, and the directory is not checked.
+        let mut c = WebConfig {
+            dir: Some("/no/such/dir".into()),
+            enabled: Some(false),
+            ..WebConfig::default()
+        };
+        assert!(!prepare(&c).unwrap().is_enabled());
+        // `enabled = true` needs a directory.
+        c = WebConfig {
+            enabled: Some(true),
+            ..WebConfig::default()
+        };
+        assert!(prepare(&c).unwrap_err().to_string().contains("web.dir"));
+        // The environment: not set keeps the config, empty turns it off, a value replaces `dir`.
+        let mut c = with_dir();
+        c.apply_env_dir(None);
+        assert!(prepare(&c).unwrap().is_enabled());
+        c.apply_env_dir(Some(""));
+        assert!(!prepare(&c).unwrap().is_enabled());
+        let mut c = WebConfig::default();
+        c.apply_env_dir(Some(dir.path().to_str().unwrap()));
+        assert!(prepare(&c).unwrap().is_enabled());
+    }
+
     #[tokio::test]
     async fn without_a_directory_the_root_says_not_installed() {
         let app = app(None).await;

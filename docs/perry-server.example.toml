@@ -74,11 +74,6 @@ mode = "dev"
 # max_entries = 10000
 # max_per_user = 200
 
-[web]
-# The directory of the built web app. The server serves it at `/`. The server image has the
-# files in this directory. Without `dir`, the server does not serve a web app.
-# dir = "/usr/share/perry/web"
-
 [scheduler]
 # The schedule loop (design section 12).
 # enabled = true
@@ -94,3 +89,14 @@ mode = "dev"
 # index.html needs a session: a browser without one goes to the login. The other files
 # (JS, wasm, fonts) are public. Do not put secrets in the directory.
 # dir = "/usr/share/perry/web"
+# `enabled = false` makes a headless server: it serves no web client and does not check
+# `dir`. The default is true when `dir` is set. The environment variable PERRY_WEB_DIR
+# replaces `dir` when it is set. An empty PERRY_WEB_DIR turns the web client off.
+# enabled = true
+
+# Origins of hosted web clients (the client on GitHub Pages) that may sign in to this server
+# and call the API from a browser. The server answers these origins with CORS headers and
+# accepts them as the redirect of `GET /api/v1/auth/login?client=hosted`. The origin of
+# `base_url` is always trusted. Use an empty list to turn the hosted client off.
+# Each value is an origin: scheme://host[:port], without a path.
+# trusted_client_origins = ["https://ssttevee.github.io"]

@@ -1863,3 +1863,169 @@ async fn a_delegate_runs_through_the_runner_request_path() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
 }
+
+#[tokio::test]
+async fn the_version_says_if_the_server_serves_a_web_client() {
+    let web = TempDir::new().unwrap();
+    std::fs::write(web.path().join("index.html"), "<html></html>").unwrap();
+    for (extra, served) in [
+        (String::new(), false),
+        (format!("[web]\ndir = \"{}\"\n", web.path().display()), true),
+        // Headless: `enabled = false` turns the client off, and the directory is not checked.
+        (
+            format!(
+                "[web]\ndir = \"{}\"\nenabled = false\n",
+                web.path().display()
+            ),
+            false,
+        ),
+        (
+            "[web]\ndir = \"/no/such/dir\"\nenabled = false\n".to_owned(),
+            false,
+        ),
+    ] {
+        let s = Server::with_options(&extra, None).await;
+        let res = s
+            .http
+            .get(format!("http://{}/api/v1/version", s.addr))
+            .header("origin", "https://any.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        // The version answers any origin.
+        assert_eq!(
+            res.headers()["access-control-allow-origin"],
+            "https://any.example"
+        );
+        let v = res.json::<Value>().await.unwrap();
+        assert_eq!(v["web_client"], served, "{extra}");
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        if !served {
+            // No web client: the root is the "not installed" page, not the app.
+            let res = s
+                .http
+                .get(format!("http://{}/", s.addr))
+                .header("accept", "text/html")
+                .header("x-perry-dev-user", "alice")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_api_answers_the_default_hosted_origin_only() {
+    let s = Server::new().await;
+    let url = format!("http://{}/api/v1/workspaces", s.addr);
+    // The preflight needs no credential. The default list has the official hosted client.
+    let res = s
+        .http
+        .request(Method::OPTIONS, &url)
+        .header("origin", "https://ssttevee.github.io")
+        .header("access-control-request-method", "GET")
+        .header("access-control-request-headers", "authorization")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        res.headers()["access-control-allow-origin"],
+        "https://ssttevee.github.io"
+    );
+    // Another origin gets no CORS headers.
+    let res = s
+        .http
+        .get(&url)
+        .header("origin", "https://evil.example")
+        .header("x-perry-dev-user", "alice")
+        .send()
+        .await
+        .unwrap();
+    assert!(res.headers().get("access-control-allow-origin").is_none());
+}
+
+#[tokio::test]
+async fn a_browser_websocket_signs_in_with_the_bearer_subprotocol() {
+    use perry_server::db::{NewApiToken, TokenKind};
+    use sha2::{Digest, Sha256};
+    let s = Server::new().await;
+    let db = &s.app.state.db;
+    let user = db
+        .upsert_user_from_oidc(perry_server::db::OidcLogin {
+            issuer: "test".into(),
+            sub: "ws-user".into(),
+            email: None,
+            display_name: None,
+            is_admin: false,
+        })
+        .await
+        .unwrap();
+    let raw = "pry_wstokenwstokenwstokenwstokenwstokenwstoken1";
+    db.create_api_token(NewApiToken {
+        user_id: user.id,
+        kind: TokenKind::Desktop,
+        token_hash: Sha256::digest(raw.as_bytes()).to_vec(),
+        name: None,
+        expires_at: None,
+    })
+    .await
+    .unwrap();
+    let connect = |origin: Option<&str>, protocols: String| {
+        let mut req = format!("ws://{}/api/v1/ws", s.addr)
+            .into_client_request()
+            .unwrap();
+        if let Some(o) = origin {
+            req.headers_mut().insert("origin", o.parse().unwrap());
+        }
+        req.headers_mut()
+            .insert("sec-websocket-protocol", protocols.parse().unwrap());
+        tokio_tungstenite::connect_async(req)
+    };
+    // A trusted origin: the server selects `perry.v1` only.
+    let (mut stream, res) = connect(
+        Some("https://ssttevee.github.io"),
+        format!("perry.v1, perry.bearer.{raw}"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.headers()["sec-websocket-protocol"], "perry.v1");
+    stream
+        .send(Message::Text(
+            serde_json::to_string(&ClientMsg::Ping).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+    let reply = stream.next().await.unwrap().unwrap();
+    assert!(reply.to_text().unwrap().contains("pong"), "{reply:?}");
+    // An untrusted origin, a wrong token, and a missing `perry.v1` fail.
+    assert!(
+        connect(
+            Some("https://evil.example"),
+            format!("perry.v1, perry.bearer.{raw}")
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        connect(
+            Some("https://ssttevee.github.io"),
+            "perry.v1, perry.bearer.pry_bad".into()
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        connect(
+            Some("https://ssttevee.github.io"),
+            format!("perry.bearer.{raw}")
+        )
+        .await
+        .is_err()
+    );
+    // A native client has no `Origin` and uses a header. The dev header still works.
+    let ws = s.ws("alice").await;
+    drop(ws);
+}
