@@ -1,0 +1,289 @@
+//! `perry-executor doctor`: check the machine and print OK or a fix for each check.
+
+use std::path::Path;
+use std::time::Duration;
+
+use crate::config::{self, Config};
+use crate::enroll;
+use crate::error::format_error_chain;
+use crate::exec::ShellSpec;
+use crate::tls::TlsOptions;
+use crate::urls;
+
+/// The result of one check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Check {
+    pub name: &'static str,
+    /// `Ok` has a detail, `Err` has a one-line fix.
+    pub result: Result<String, String>,
+}
+
+impl Check {
+    fn ok(name: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            name,
+            result: Ok(detail.into()),
+        }
+    }
+
+    fn fix(name: &'static str, fix: impl Into<String>) -> Self {
+        Self {
+            name,
+            result: Err(fix.into()),
+        }
+    }
+
+    pub fn is_ok(&self) -> bool {
+        self.result.is_ok()
+    }
+
+    /// The line that `doctor` prints.
+    pub fn line(&self) -> String {
+        match &self.result {
+            Ok(detail) => format!("OK   {}: {detail}", self.name),
+            Err(fix) => format!("FIX  {}: {fix}", self.name),
+        }
+    }
+}
+
+/// The minimum git version.
+pub const MIN_GIT: (u32, u32) = (2, 30);
+
+/// Parse `2.47.1` or `2.39.5.windows.1` into major and minor.
+pub fn parse_git_version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+pub fn check_git(version: Option<&str>) -> Check {
+    let Some(version) = version else {
+        return Check::fix("git", "git is not installed. Install git 2.30 or later.");
+    };
+    match parse_git_version(version) {
+        Some(v) if v >= MIN_GIT => Check::ok("git", format!("version {version}")),
+        Some(_) => Check::fix(
+            "git",
+            format!("git {version} is too old. Install git 2.30 or later."),
+        ),
+        None => Check::fix("git", format!("cannot read the git version {version:?}.")),
+    }
+}
+
+pub fn check_shell(shell: &ShellSpec, exists: impl Fn(&str) -> bool) -> Check {
+    if exists(&shell.program) {
+        Check::ok("shell", shell.program.clone())
+    } else {
+        Check::fix(
+            "shell",
+            format!(
+                "the shell {} is not found. Set `shell` in config.toml (Windows) or $SHELL.",
+                shell.program
+            ),
+        )
+    }
+}
+
+/// A directory must exist (or be creatable) and accept a file.
+pub fn check_dir(name: &'static str, dir: &Path) -> Check {
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        return Check::fix(name, format!("cannot create {}: {e}", dir.display()));
+    }
+    let probe = dir.join(".doctor-probe");
+    match std::fs::write(&probe, b"x") {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&probe);
+            Check::ok(name, dir.display().to_string())
+        }
+        Err(e) => Check::fix(name, format!("cannot write to {}: {e}", dir.display())),
+    }
+}
+
+pub fn check_url(url: &str) -> Check {
+    match urls::http_base(url) {
+        Ok(base) => Check::ok("server URL", base),
+        Err(e) => Check::fix(
+            "server URL",
+            format!("{e}. Use https://host or http://host."),
+        ),
+    }
+}
+
+/// The config and the key.
+pub fn check_key(dir: &Path) -> Check {
+    if !config::key_path(dir).exists() {
+        return Check::fix(
+            "key",
+            "this machine is not enrolled. Run `perry-executor install --url <server> --token <token>`.",
+        );
+    }
+    match config::load_key(dir) {
+        Ok(_) => Check::ok("key", config::key_path(dir).display().to_string()),
+        Err(e) => Check::fix("key", format!("{e}. Enroll again with a new token.")),
+    }
+}
+
+/// Turn a failed request text into a fix line.
+pub fn classify_connection_error(error: &str, has_ca: bool) -> String {
+    let lower = error.to_lowercase();
+    if lower.contains("unknownissuer")
+        || lower.contains("unknown issuer")
+        || lower.contains("certificate")
+    {
+        if has_ca {
+            "TLS fails with the configured CA file. Download the CA file again and restart the service."
+                .to_owned()
+        } else {
+            "this machine does not trust the server CA. Install with --ca-url <url> or --ca-cert <file>."
+                .to_owned()
+        }
+    } else if lower.contains("dns") || lower.contains("lookup") || lower.contains("resolve") {
+        format!("the host name does not resolve. Check the server URL and the network ({error}).")
+    } else {
+        format!("cannot reach the server ({error}). Check the URL, the firewall and the network.")
+    }
+}
+
+/// Run all checks. It does network I/O for the connection check.
+pub async fn run(dir: &Path) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let git = crate::git::git_version().await;
+    checks.push(check_git(git.as_deref()));
+    let cfg = Config::load(dir).ok();
+    let shell = ShellSpec::from_config(cfg.as_ref().and_then(|c| c.shell.as_deref()));
+    checks.push(check_shell(&shell, |p| {
+        crate::caps::on_path(p) || Path::new(p).exists()
+    }));
+    checks.push(check_dir("data directory", dir));
+    if let Some(cfg) = &cfg {
+        checks.push(check_dir("checkout directory", &cfg.checkouts_dir()));
+    }
+    checks.push(check_key(dir));
+    let Some(cfg) = cfg else {
+        checks.push(Check::fix(
+            "config",
+            "no config.toml. Run `perry-executor install --url <server> --token <token>`.",
+        ));
+        return checks;
+    };
+    let url_check = check_url(&cfg.server_url);
+    let url_ok = url_check.is_ok();
+    checks.push(url_check);
+    if !url_ok {
+        return checks;
+    }
+    if let Some(ca) = &cfg.ca_cert {
+        checks.push(match crate::tls::read_pem_certs(ca) {
+            Ok(certs) => Check::ok(
+                "CA file",
+                format!("{} ({} certificate(s))", ca.display(), certs.len()),
+            ),
+            Err(e) => Check::fix("CA file", format!("{e}. Download the CA file again.")),
+        });
+    }
+    let tls = TlsOptions {
+        ca_cert: cfg.ca_cert.clone(),
+        insecure: false,
+    };
+    let endpoint = format!(
+        "{}/api/v1/version",
+        urls::http_base(&cfg.server_url).unwrap_or_default()
+    );
+    checks.push(match enroll::http_client(&tls) {
+        Err(e) => Check::fix("connection", e.to_string()),
+        Ok(client) => {
+            match tokio::time::timeout(Duration::from_secs(15), client.get(&endpoint).send()).await
+            {
+                Err(_) => Check::fix(
+                    "connection",
+                    "the server did not answer in 15 seconds. Check the network.",
+                ),
+                Ok(Err(e)) => Check::fix(
+                    "connection",
+                    classify_connection_error(&format_error_chain(&e), cfg.ca_cert.is_some()),
+                ),
+                Ok(Ok(r)) if r.status().is_success() => {
+                    Check::ok("connection", format!("{endpoint} answers {}", r.status()))
+                }
+                Ok(Ok(r)) => Check::fix(
+                    "connection",
+                    format!(
+                        "{endpoint} answers {}. Check that this is a Perry server.",
+                        r.status()
+                    ),
+                ),
+            }
+        }
+    });
+    checks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_versions() {
+        assert_eq!(parse_git_version("2.47.1"), Some((2, 47)));
+        assert_eq!(parse_git_version("2.39.5.windows.1"), Some((2, 39)));
+        assert_eq!(parse_git_version("x"), None);
+        assert!(check_git(Some("2.30.0")).is_ok());
+        assert!(check_git(Some("2.29.9")).line().starts_with("FIX"));
+        assert!(check_git(None).line().starts_with("FIX"));
+        assert!(check_git(Some("garbage")).line().starts_with("FIX"));
+    }
+
+    #[test]
+    fn shell_check() {
+        let shell = ShellSpec {
+            program: "zsh".into(),
+            args: vec![],
+        };
+        assert!(check_shell(&shell, |_| true).is_ok());
+        assert!(!check_shell(&shell, |_| false).is_ok());
+    }
+
+    #[test]
+    fn dir_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(check_dir("data directory", &tmp.path().join("a/b")).is_ok());
+        // A file in place of the directory cannot be used.
+        let file = tmp.path().join("f");
+        std::fs::write(&file, "x").unwrap();
+        assert!(!check_dir("data directory", &file.join("sub")).is_ok());
+    }
+
+    #[test]
+    fn url_check() {
+        assert!(check_url("https://perry.example").is_ok());
+        assert!(!check_url("perry.example").is_ok());
+        assert!(!check_url("ftp://x").is_ok());
+    }
+
+    #[test]
+    fn key_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(!check_key(tmp.path()).is_ok());
+        config::generate_key(tmp.path()).unwrap();
+        assert!(check_key(tmp.path()).is_ok());
+        std::fs::write(config::key_path(tmp.path()), "not base64!").unwrap();
+        assert!(!check_key(tmp.path()).is_ok());
+    }
+
+    #[test]
+    fn connection_errors_give_fixes() {
+        assert!(
+            classify_connection_error("invalid peer certificate: UnknownIssuer", false)
+                .contains("--ca-url")
+        );
+        assert!(
+            classify_connection_error("invalid peer certificate: UnknownIssuer", true)
+                .contains("Download the CA")
+        );
+        assert!(
+            classify_connection_error("dns error: failed to lookup", false).contains("resolve")
+        );
+        assert!(classify_connection_error("connection refused", false).contains("firewall"));
+    }
+}
