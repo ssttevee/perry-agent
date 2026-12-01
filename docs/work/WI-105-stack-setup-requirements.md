@@ -1,6 +1,6 @@
 # WI-105: Server stack setup and the requirements docs
 
-- Status: in-progress
+- Status: done
 - Wave: 30
 - Depends on: —
 - Path: `deploy/`, `docs/concepts.md`, `docs/executors.md` (not the install section), `[docker]` config and the runner pool start check in `crates/perry-server`
@@ -38,12 +38,17 @@ See `docs/design-v7.md` sections 3 and 6. A new user must be able to start the s
 - Docs: new `docs/concepts.md` (names, picture, requirements). `docs/executors.md` intro uses the same names. `deploy/README.md` has the "First run (release archive)" section, and the old section 1 is now 1a "Build from a checkout".
 - Checks I ran on this Mac (arm64, OrbStack): `setup.sh --check` passes with free ports and fails with the fix line for a used port (9443 of the live stack, 7443). The archive unpacked in a temp directory, `setup.sh` ran there with other ports (18643, 17643), a temp `PERRY_GEN_DIR`, project `perry105` and local images; the stack started healthy, `/api/v1/version` answered through Caddy, and I removed it with `down -v` (no `perry105` network or volume is left). The pull of an image that does not exist prints the error and the fix.
 
+### Check results
+
+- `scripts/check-all.sh`: fmt, clippy and the root tests pass (the root run had one flaky failure of `terminal_input_over_the_rate_limit_gets_an_error_and_is_dropped`, a timing test; the host load was above 130; it passes alone, and a second full `cargo test --all-features` passed). The UI wasm check passes. The UI tests had only the known flaky tests fail (`a_one_mebibyte_single_line_draws_in_wrap_mode` in each run, `manage_servers_keeps_the_workspace_and_instance_groups` in some); I did not change UI code. The `--docker` step did not run.
+- The codex review gave four findings. I fixed three (the `--build` pull, the bash 3.2 array in `executor.sh`, the upgrade steps). The fourth (the startup pull failure has no UI text) is in Follow-ups.
+
 ### What I did not do
 
 - I did not pull real `ghcr.io` images. They are not published yet, so the default pull path is tested only with a name that does not exist.
 - The startup pull failure is only in the log. The workspace has no error text field, so the UI sees the failure only as the runner state `error` after a start. A field in the DB and API needs a schema change (see Follow-ups).
 - I did not change UI strings (WI-104 owns them), the root README (WI-108), or `docs/executors.md` install section.
-- Not tested: `executor.sh linux` with the release image, and the macOS bash 3.2 path of `executor.sh` after the review fix (checked with `bash -n` only; `setup.sh` ran on the macOS bash 3.2).
+- Not tested: `executor.sh linux` with the release image, and the macOS bash 3.2 path of `executor.sh` after the review fix (checked with `bash -n` only). `setup.sh --check` and `deploy-archive.sh` ran with `/bin/bash` 3.2.57.
 
 ### Settings UI names that differ from `docs/concepts.md`
 
