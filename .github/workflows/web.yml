@@ -1,0 +1,73 @@
+name: web
+
+# Build the web client (the PWA and the hosted client) and upload it as an artifact.
+# The build logic is in scripts/release/web.sh.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Archive version, for example 0.0.1. Empty: the version of Cargo.toml."
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Archive version, for example 0.0.1. Empty: the version of Cargo.toml."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  ZIG_VERSION: "0.17.0"
+  # From https://ziglang.org/download/index.json (x86_64 Linux).
+  ZIG_SHA256: 1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026
+
+jobs:
+  web:
+    name: build the web client
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Install Zig
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          echo "${ZIG_SHA256}  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - name: Cache the build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ui/target
+            ui/web/.tools
+          key: web-${{ runner.os }}-${{ hashFiles('ui/Cargo.lock', 'ui/rust-toolchain.toml') }}
+          restore-keys: web-${{ runner.os }}-
+
+      - name: Build the archive
+        env:
+          VERSION: ${{ inputs.version }}
+        run: scripts/release/web.sh "$VERSION" "$RUNNER_TEMP/out"
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: perry-web
+          path: ${{ runner.temp }}/out/perry-web-*.tar.gz
+          if-no-files-found: error
+
+      # The directory itself, for a deploy to GitHub Pages.
+      - name: Upload the site
+        uses: actions/upload-artifact@v4
+        with:
+          name: perry-web-site
+          path: ui/web/dist
+          if-no-files-found: error
