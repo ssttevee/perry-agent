@@ -605,6 +605,8 @@ async fn container_with_foreign_labels_is_not_adopted_or_removed() {
             privileged: false,
             stop_timeout_secs: 1,
             restart_unless_stopped: false,
+            command: Vec::new(),
+            auto_remove: false,
             limits: Default::default(),
         })
         .await
@@ -1311,6 +1313,8 @@ async fn recreate_does_not_touch_a_foreign_container() {
             privileged: false,
             stop_timeout_secs: 1,
             restart_unless_stopped: false,
+            command: Vec::new(),
+            auto_remove: false,
             limits: Default::default(),
         };
         s.containers.insert(name.clone(), (info, spec));
@@ -1350,6 +1354,8 @@ impl FakeDocker {
             privileged: true,
             stop_timeout_secs: 45,
             restart_unless_stopped: false,
+            command: Vec::new(),
+            auto_remove: false,
             limits: Default::default(),
         };
         let id = self.create_container(&spec).await.unwrap();

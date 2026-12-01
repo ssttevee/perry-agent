@@ -870,6 +870,8 @@ impl WorkspaceRuntime {
             // The runner comes back after a crash or a restart of the host. The reconcile
             // and the continue of the sessions find it ready.
             restart_unless_stopped: true,
+            command: Vec::new(),
+            auto_remove: false,
             limits,
         };
         let container_id = self.docker.create_container(&spec).await?;

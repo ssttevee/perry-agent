@@ -59,6 +59,10 @@ pub struct ContainerSpec {
     /// Docker starts the container again after a crash, a Docker restart or a host restart,
     /// unless someone stopped it (`unless-stopped`). WI-112.
     pub restart_unless_stopped: bool,
+    /// The command (arguments for the image entrypoint). Empty means the image default. WI-114.
+    pub command: Vec<String>,
+    /// Docker removes the container when it exits (a one-shot updater). WI-114.
+    pub auto_remove: bool,
     /// The CPU and memory limits. The default is no limit.
     pub limits: super::ResourceLimits,
 }
