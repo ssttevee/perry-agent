@@ -15,7 +15,7 @@ use super::service::AuthService;
 /// The path of the version route.
 const VERSION_PATH: &str = "/api/v1/version";
 const ALLOW_METHODS: &str = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
-const ALLOW_HEADERS: &str = "Authorization, Content-Type, If-Match";
+const ALLOW_HEADERS: &str = "Authorization, Content-Type, If-Match, If-None-Match";
 const MAX_AGE: &str = "600";
 
 /// True for `/api/v1` and the paths below it.

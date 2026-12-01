@@ -1757,7 +1757,7 @@ async fn hosted_code_works_once() {
 async fn desktop_code_needs_no_verifier() {
     let h = harness().await;
     let code = desktop_code(&h).await;
-    let res = exchange_with(&h, json!({"code": code, "code_verifier": VERIFIER})).await;
+    let res = exchange_with(&h, json!({"code": code})).await;
     assert_eq!(res.status(), StatusCode::OK);
 }
 
@@ -1799,6 +1799,7 @@ async fn cors_preflight_for_a_trusted_origin() {
     );
     let headers = header_str(&res, "access-control-allow-headers").unwrap();
     assert!(headers.contains("Authorization") && headers.contains("Content-Type"));
+    assert!(headers.contains("If-None-Match"));
     assert!(
         header_str(&res, "access-control-allow-methods")
             .unwrap()
