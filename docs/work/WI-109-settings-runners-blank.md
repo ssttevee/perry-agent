@@ -1,10 +1,10 @@
 # WI-109: Settings: blank page after Servers, then Runners
 
-- Status: todo
+- Status: in-progress
 - Wave: 31
 - Depends on: —
 - Path: `ui/perry-ui/src/views/settings/`, the web host if necessary
-- Branch:
+- Branch: ssttevee/fix-settings-runners-blank
 
 ## Goal
 
