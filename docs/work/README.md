@@ -159,7 +159,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-119](WI-119-live-view-after-recreate.md) | The open session page after a recreate | 35 | 118 | done |
 | [WI-120](WI-120-gh-in-workspace.md) | The GitHub CLI in the workspace image, sign-in kept on /ws | 36 | 111 | done |
 | [WI-121](WI-121-executor-service-env.md) | The environment of the executor service (`[env]`, captured PATH) | 36 | 115 | done |
-| [WI-122](WI-122-update-rollout-fixes.md) | Self-update rollout: pull override images, find the "busy" idle workspace | 36 | 114 | todo |
+| [WI-122](WI-122-update-rollout-fixes.md) | Self-update rollout: pull override images, find the "busy" idle workspace | 36 | 114 | review |
 
 ## Backlog (not yet in a wave)
 

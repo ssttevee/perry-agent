@@ -1,10 +1,10 @@
 # WI-122: Fixes for the rollout of a self-update to the workspaces
 
-- Status: todo
+- Status: review
 - Wave: 36
 - Depends on: 114
 - Path: `crates/perry-server/src/update/`, `crates/perry-server/src/app/pool.rs`, `crates/perry-server/src/docker/`, tests
-- Branch:
+- Branch: ssttevee/fix-update-rollout
 
 ## Goal
 
@@ -29,4 +29,36 @@ After a self-update, each idle workspace moves to the new image, also a workspac
 
 ## Log
 
+What I did:
+
+- Override images. The pull phase (`prepare_and_launch`) now pulls each new override image before the swap. The code uses the shared helper `new_override_of`. A failed pull there only logs a warning. The update goes on.
+- The rollout calls `ensure_image` before it sets a new override. It pulls the image when it is not present. When this fails, the workspace keeps its old override, and the result text gets a note ("The workspace X keeps Y because the new image is not available").
+- Decision: I did not store the pull results in a migration (the plan of the design child proposed it). The rollout runs after the server restart, and the Docker daemon keeps the pulled images. So the rollout checks the image again with `inspect_image`. This needs no migration and is simpler.
+- Busy reasons. `runner_busy` now returns `Option<BusyReason>` (recent use, no connection, connection down, new connection, session guard, terminal guard, session status in the index, index error). Each result is logged at `debug`. A change of the kind is logged at `info` ("the busy reason of the runner changed"), also the change to idle.
+- Terminal guard race. `terminal_subscribe` took its guard after the runner call. An exit event of the terminal during the call released nothing, and the guard then stayed until the 6 hour limit. The guard is now taken before the call. A failed subscribe releases it only if this call took it (a second watcher keeps the guard of the first). The review found the second case.
+- Tests: `an_update_pulls_the_new_image_of_a_retagged_override_before_the_swap`, `a_failed_pull_of_an_override_keeps_the_old_override_and_adds_a_note`, `the_rollout_pulls_an_override_image_that_the_pull_phase_missed`, and guard tests in `app/pool.rs`.
+
+What I did not do:
+
+- I did not prove the cause of the busy Demo workspace. The code has no test harness for the pool with a real runner connection, so I could not make a test of the full path. The live log only shows one reason line, so the cause stays open.
+- I did not change `last_use`. Each call of `RunnerPool::client` (also the passive reads of a UI, for example `git` and `fs`) sets it, and then the workspace is busy for 30 seconds. A UI that polls more often than every 30 seconds keeps the workspace busy for ever. This is a strong candidate. A fix needs a split between passive reads and operations that start work.
+- Other candidates in the code: a watched terminal in an open client (by design busy, quiet limit 6 hours), a stale `running` row in the index, a workspace with no connection (`NoConnection` is busy, and the check only covers workspaces that have a pool slot).
+- Checks: only `scripts/check-all.sh` on macOS (no `run_on` tool). The test `removes_only_old_checkouts` failed once, and passed on the next run (known flaky). `a_restart_during_a_turn_sends_exactly_one_continue_prompt` failed once under load and passed three times alone.
+
+What the orchestrator must check (live):
+
+- Do the update to a new tag. Set the log level of `perry_server::app::pool` to `debug` if possible. Search the server log for "the busy reason of the runner changed" and "the image check: the runner is busy". The `kind` field names the reason.
+- If the kind is `recent_use`: find the client that calls the runner at an interval under 30 seconds (UI polling). Then do the `last_use` follow-up.
+- If it is `terminal_guard`: look at the `terminal` and `quiet` fields. Look for an open terminal tab or an old watcher.
+- If it is `session_status`: the index has a session with `running` or `waiting_ui` that has no guard. Look at the row.
+- Check that Perry dev gets the new override image, and that the pull phase logs "pull an image for the update" for it.
+
+What the user must test:
+
+- Update with an idle Demo and Perry dev, with no browser tab open on them. Both must move in 5 minutes. Then open a terminal in Demo and check that it stays busy while the tab is open.
+
 ## Follow-ups
+
+- Split `last_use`: passive reads must not set it.
+- A test harness for `RunnerPool` with a fake runner connection, to test `busy_reason` end to end.
+- Check workspaces that have no pool slot or no connection in the image check (a running idle container with no connection stays busy).

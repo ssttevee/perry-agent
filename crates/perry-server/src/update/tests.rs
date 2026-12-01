@@ -1242,3 +1242,96 @@ async fn a_workspace_that_stays_busy_falls_back_when_its_late_change_fails() {
     let w = e.db.get_workspace(&ws.id).await.unwrap().unwrap();
     assert_eq!(w.image_override.as_deref(), Some("perry-workspace-dev:dev"));
 }
+
+async fn override_env() -> (Env, crate::db::Workspace, String) {
+    let e = env().await;
+    let (ws, sid) = session(&e.db).await;
+    e.db.update_workspace(
+        &ws.id,
+        UpdateWorkspace {
+            image_override: Some(Some("localhost:5050/perry-workspace-dev:dev-good".into())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    (e, ws, sid)
+}
+
+#[tokio::test]
+async fn an_update_pulls_the_new_image_of_a_retagged_override_before_the_swap() {
+    let (e, ws, sid) = override_env().await;
+    let row = e
+        .mgr
+        .start(StartInput {
+            session_id: Some(sid),
+            ..tag("dev-new")
+        })
+        .await
+        .unwrap();
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    // The pull happened in the pull phase, before the result of the updater.
+    let new = "localhost:5050/perry-workspace-dev:dev-new";
+    assert!(e.docker.state().pulled.iter().any(|i| i == new));
+    // The override changes only in the rollout, after `done`.
+    let before = e.db.get_workspace(&ws.id).await.unwrap().unwrap();
+    assert_eq!(
+        before.image_override.as_deref(),
+        Some("localhost:5050/perry-workspace-dev:dev-good")
+    );
+    e.write_result(&row.id, "done\n");
+    wait_for(|| async { !e.rollout.told.lock().unwrap().is_empty() }).await;
+    let after = e.db.get_workspace(&ws.id).await.unwrap().unwrap();
+    assert_eq!(after.image_override.as_deref(), Some(new));
+}
+
+#[tokio::test]
+async fn a_failed_pull_of_an_override_keeps_the_old_override_and_adds_a_note() {
+    let (e, ws, sid) = override_env().await;
+    e.docker.state().fail_pull = Some("perry-workspace-dev".into());
+    let row = e
+        .mgr
+        .start(StartInput {
+            session_id: Some(sid),
+            ..tag("dev-new")
+        })
+        .await
+        .unwrap();
+    // The update itself goes on.
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    e.write_result(&row.id, "done\n");
+    wait_for(|| async { !e.rollout.told.lock().unwrap().is_empty() }).await;
+    let after = e.db.get_workspace(&ws.id).await.unwrap().unwrap();
+    assert_eq!(
+        after.image_override.as_deref(),
+        Some("localhost:5050/perry-workspace-dev:dev-good")
+    );
+    let text = e.rollout.told.lock().unwrap()[0].1.clone();
+    assert!(text.contains("The update to dev-new finished."));
+    assert!(text.contains("The workspace demo keeps localhost:5050/perry-workspace-dev:dev-good"));
+    assert!(text.contains("the new image is not available"));
+}
+
+#[tokio::test]
+async fn the_rollout_pulls_an_override_image_that_the_pull_phase_missed() {
+    let (e, ws, sid) = override_env().await;
+    // The pull in the pull phase fails once. The rollout pulls again.
+    e.docker.state().fail_pull = Some("perry-workspace-dev".into());
+    let row = e
+        .mgr
+        .start(StartInput {
+            session_id: Some(sid),
+            ..tag("dev-new")
+        })
+        .await
+        .unwrap();
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    e.docker.state().fail_pull = None;
+    e.write_result(&row.id, "done\n");
+    wait_for(|| async { !e.rollout.told.lock().unwrap().is_empty() }).await;
+    let after = e.db.get_workspace(&ws.id).await.unwrap().unwrap();
+    assert_eq!(
+        after.image_override.as_deref(),
+        Some("localhost:5050/perry-workspace-dev:dev-new")
+    );
+}

@@ -318,6 +318,18 @@ impl SessionGuards {
         }
     }
 
+    /// Like `set_terminal(terminal, true)`. Returns `true` when this call took the guard, and
+    /// `false` when the terminal held one already.
+    fn hold_terminal(&self, terminal: TerminalId) -> bool {
+        let fresh = !self
+            .terminals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&terminal);
+        self.set_terminal(terminal, true);
+        fresh
+    }
+
     /// Note output of a terminal that holds a guard.
     fn touch_terminal(&self, terminal: TerminalId) {
         if let Some(entry) = self
@@ -368,18 +380,29 @@ impl SessionGuards {
             });
     }
 
-    /// True if a session or a watched terminal holds the runner.
-    fn any(&self) -> bool {
-        !self
+    /// The oldest guard that holds the runner, for the log.
+    fn holder(&self) -> Option<BusyReason> {
+        if let Some((session, (_, at))) = self
             .held
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
-            || !self
-                .terminals
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_empty()
+            .iter()
+            .min_by_key(|(_, (_, at))| *at)
+        {
+            return Some(BusyReason::SessionGuard {
+                session: *session,
+                held: at.elapsed(),
+            });
+        }
+        self.terminals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .min_by_key(|(_, (_, at))| *at)
+            .map(|(terminal, (_, at))| BusyReason::TerminalGuard {
+                terminal: *terminal,
+                quiet: at.elapsed(),
+            })
     }
 
     fn clear(&self) {
@@ -423,6 +446,73 @@ pub enum DriftOutcome {
     Unknown,
 }
 
+/// Why the image check treats a runner as busy (see `RunnerPool::runner_busy`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BusyReason {
+    /// A request got the client of the workspace a short time ago.
+    RecentUse { ago: Duration },
+    /// The pool has no connection to the runner.
+    NoConnection,
+    /// The connection is down.
+    ConnectionDown,
+    /// The connection came up a short time ago.
+    NewConnection { up: Duration },
+    /// A running session holds the runner with a guard.
+    SessionGuard { session: SessionId, held: Duration },
+    /// A watched terminal holds the runner with a guard.
+    TerminalGuard {
+        terminal: TerminalId,
+        quiet: Duration,
+    },
+    /// The index has a session that works, and no guard holds it.
+    SessionStatus {
+        session: String,
+        status: db::SessionStatus,
+    },
+    /// The index cannot be read.
+    IndexError(String),
+}
+
+impl BusyReason {
+    /// A short name of the kind. The log shows a change of the kind at `info` level.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::RecentUse { .. } => "recent_use",
+            Self::NoConnection => "no_connection",
+            Self::ConnectionDown => "connection_down",
+            Self::NewConnection { .. } => "new_connection",
+            Self::SessionGuard { .. } => "session_guard",
+            Self::TerminalGuard { .. } => "terminal_guard",
+            Self::SessionStatus { .. } => "session_status",
+            Self::IndexError(_) => "index_error",
+        }
+    }
+}
+
+impl std::fmt::Display for BusyReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RecentUse { ago } => write!(f, "a request used the runner {ago:?} ago"),
+            Self::NoConnection => f.write_str("there is no connection to the runner"),
+            Self::ConnectionDown => f.write_str("the connection to the runner is down"),
+            Self::NewConnection { up } => {
+                write!(f, "the connection to the runner is new ({up:?} old)")
+            }
+            Self::SessionGuard { session, held } => {
+                write!(f, "the session {session} holds the runner ({held:?})")
+            }
+            Self::TerminalGuard { terminal, quiet } => write!(
+                f,
+                "the watched terminal {terminal} holds the runner (no output for {quiet:?})"
+            ),
+            Self::SessionStatus { session, status } => {
+                write!(f, "the index says that the session {session} is {status:?}")
+            }
+            Self::IndexError(err) => write!(f, "the session index cannot be read ({err})"),
+        }
+    }
+}
+
 pub struct RunnerPool {
     /// The pool itself, for the background tasks that the event pump starts.
     me: std::sync::Weak<RunnerPool>,
@@ -446,6 +536,8 @@ pub struct RunnerPool {
     image_drift: Mutex<HashMap<WorkspaceId, bool>>,
     /// When a request last got a client of each workspace (see `runner_busy`).
     last_use: Mutex<HashMap<WorkspaceId, Instant>>,
+    /// The kind of the last busy reason of each workspace, to log a change at `info` level.
+    busy_log: Mutex<HashMap<WorkspaceId, &'static str>>,
     /// The time after a request or a connect in which the image check does not replace the
     /// runner, in milliseconds. A prompt can be on its way, and the guards can be incomplete.
     settle_ms: std::sync::atomic::AtomicU64,
@@ -505,6 +597,7 @@ impl RunnerPool {
             hold_max_quiet,
             image_drift: Mutex::new(HashMap::new()),
             last_use: Mutex::new(HashMap::new()),
+            busy_log: Mutex::new(HashMap::new()),
             settle_ms: std::sync::atomic::AtomicU64::new(IMAGE_CHECK_SETTLE.as_millis() as u64),
             boots: Arc::default(),
             lifecycle: Mutex::new(HashMap::new()),
@@ -867,15 +960,46 @@ impl RunnerPool {
             .copied()
     }
 
-    /// True if the runner of the workspace works for a session or a terminal, or if the pool
-    /// cannot tell. "Cannot tell" is busy. These cases are busy:
+    /// Why the runner of the workspace counts as busy, or `None` when it is idle. A runner
+    /// works for a session or a terminal, or the pool cannot tell. "Cannot tell" is busy.
+    /// These cases are busy:
     ///
     /// - a request got the client of the workspace a short time ago (a prompt can be on its way);
     /// - there is no connection, the connection is down, or it came up a short time ago (the
     ///   resync of the sessions may not be done, so the guards may be incomplete);
     /// - a guard is held, or the index has a `running` or `waiting_ui` session, or the index
     ///   cannot be read.
-    async fn runner_busy(&self, ws: WorkspaceId) -> bool {
+    ///
+    /// The result is logged: each reason at `debug` level, and a change of the kind at `info`.
+    async fn runner_busy(&self, ws: WorkspaceId) -> Option<BusyReason> {
+        let reason = self.busy_reason(ws).await;
+        self.log_busy(ws, reason.as_ref());
+        reason
+    }
+
+    fn log_busy(&self, ws: WorkspaceId, reason: Option<&BusyReason>) {
+        let kind = reason.map_or("idle", BusyReason::kind);
+        let before = {
+            let mut log = self.busy_log.lock().unwrap_or_else(|e| e.into_inner());
+            log.insert(ws, kind)
+        };
+        match reason {
+            Some(reason) => {
+                tracing::debug!(workspace = %ws, kind, %reason, "the image check: the runner is busy");
+                if before != Some(kind) {
+                    tracing::info!(workspace = %ws, kind, %reason, "the busy reason of the runner changed");
+                }
+            }
+            None => {
+                tracing::debug!(workspace = %ws, "the image check: the runner is idle");
+                if before.is_some_and(|b| b != "idle") {
+                    tracing::info!(workspace = %ws, "the runner is not busy any more");
+                }
+            }
+        }
+    }
+
+    async fn busy_reason(&self, ws: WorkspaceId) -> Option<BusyReason> {
         let settle =
             Duration::from_millis(self.settle_ms.load(std::sync::atomic::Ordering::SeqCst));
         let used = self
@@ -883,9 +1007,10 @@ impl RunnerPool {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&ws)
-            .is_some_and(|t| t.elapsed() < settle);
-        if used {
-            return true;
+            .map(|t| t.elapsed())
+            .filter(|ago| *ago < settle);
+        if let Some(ago) = used {
+            return Some(BusyReason::RecentUse { ago });
         }
         let entry = {
             let slot = self.slot(ws);
@@ -893,13 +1018,18 @@ impl RunnerPool {
             guard.as_ref().map(|e| (e.client.clone(), e.guards.clone()))
         };
         let Some((client, guards)) = entry else {
-            return true;
+            return Some(BusyReason::NoConnection);
         };
         if !matches!(client.state(), ConnectionState::Connected { .. }) {
-            return true;
+            return Some(BusyReason::ConnectionDown);
         }
-        if guards.connected_for().is_none_or(|up| up < settle) || guards.any() {
-            return true;
+        match guards.connected_for() {
+            None => return Some(BusyReason::ConnectionDown),
+            Some(up) if up < settle => return Some(BusyReason::NewConnection { up }),
+            Some(_) => {}
+        }
+        if let Some(holder) = guards.holder() {
+            return Some(holder);
         }
         match self
             .db
@@ -910,15 +1040,21 @@ impl RunnerPool {
             })
             .await
         {
-            Ok(rows) => rows.iter().any(|row| {
-                matches!(
-                    row.status,
-                    db::SessionStatus::Running | db::SessionStatus::WaitingUi
-                )
-            }),
+            Ok(rows) => rows
+                .iter()
+                .find(|row| {
+                    matches!(
+                        row.status,
+                        db::SessionStatus::Running | db::SessionStatus::WaitingUi
+                    )
+                })
+                .map(|row| BusyReason::SessionStatus {
+                    session: row.id.clone(),
+                    status: row.status,
+                }),
             Err(err) => {
                 tracing::warn!(workspace = %ws, %err, "cannot read the sessions for the image check");
-                true
+                Some(BusyReason::IndexError(err.to_string()))
             }
         }
     }
@@ -942,7 +1078,7 @@ impl RunnerPool {
             self.set_drift(ws, Some(false));
             return DriftOutcome::Current;
         }
-        if self.runner_busy(ws).await {
+        if self.runner_busy(ws).await.is_some() {
             if self.image_drift(ws) != Some(true) {
                 tracing::warn!(workspace = %ws,
                     "the runner uses an old image; it is busy, so it keeps running");
@@ -956,7 +1092,7 @@ impl RunnerPool {
         let deleted = lifecycle.write().await;
         if *deleted
             || self.host.runner_image_outdated(&id).await != Some(true)
-            || self.runner_busy(ws).await
+            || self.runner_busy(ws).await.is_some()
         {
             drop(deleted);
             self.set_drift(ws, Some(true));
@@ -1748,9 +1884,20 @@ impl RunnerClient for RunnerPool {
         terminal: TerminalId,
     ) -> Result<TerminalReplay, RunnerError> {
         let (client, guards) = self.existing_with_guards(workspace).await?;
-        let replay = client.terminal_subscribe(terminal).await.map_err(map_err)?;
-        // A watched terminal holds the runner, like a running session.
-        guards.set_terminal(terminal, true);
+        // A watched terminal holds the runner, like a running session. Take the guard before
+        // the call: the exit event of the terminal can come before this call returns, and
+        // the pump then releases the guard. A guard set after that event would stay.
+        let fresh = guards.hold_terminal(terminal);
+        let replay = match client.terminal_subscribe(terminal).await {
+            Ok(replay) => replay,
+            Err(err) => {
+                // Another watcher can hold the guard already. Keep it for that watcher.
+                if fresh {
+                    guards.set_terminal(terminal, false);
+                }
+                return Err(map_err(err));
+            }
+        };
         Ok(TerminalReplay {
             offset: replay.offset,
             data: replay.data,
@@ -2166,6 +2313,48 @@ mod tests {
         g.sweep(Duration::from_millis(40));
         assert_eq!(live.load(Ordering::SeqCst), 1);
         g.touch_terminal(quiet); // does not create a guard
+        assert_eq!(live.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_holder_names_the_guard_that_holds_the_runner() {
+        let (g, _live) = guards();
+        assert_eq!(g.holder(), None);
+        let t = tid();
+        g.set_terminal(t, true);
+        assert!(matches!(
+            g.holder(),
+            Some(BusyReason::TerminalGuard { terminal, .. }) if terminal == t
+        ));
+        let s = sid();
+        g.set(s, true);
+        // A session guard is named first.
+        let reason = g.holder().unwrap();
+        assert!(matches!(&reason, BusyReason::SessionGuard { session, .. } if *session == s));
+        assert_eq!(reason.kind(), "session_guard");
+        assert!(reason.to_string().contains(&s.to_string()));
+        g.clear();
+        assert_eq!(g.holder(), None);
+    }
+
+    #[test]
+    fn a_terminal_that_ends_during_the_subscribe_does_not_leave_a_guard() {
+        // The order of `terminal_subscribe`: guard, call, exit event of the pump. The exit
+        // event releases the guard that the subscribe took before its call.
+        let (g, live) = guards();
+        let t = tid();
+        g.set_terminal(t, true);
+        g.set_terminal(t, false); // the pump: TerminalExited
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+        assert_eq!(g.holder(), None);
+    }
+
+    #[test]
+    fn hold_terminal_tells_if_the_guard_is_new() {
+        let (g, live) = guards();
+        let t = tid();
+        assert!(g.hold_terminal(t));
+        assert!(!g.hold_terminal(t));
         assert_eq!(live.load(Ordering::SeqCst), 1);
     }
 

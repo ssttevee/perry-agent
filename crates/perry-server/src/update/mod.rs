@@ -280,6 +280,40 @@ impl UpdateManager {
             .map_err(|e| format!("cannot pull {image}: {e}"))
     }
 
+    /// Pull `image` when it is not present locally.
+    async fn ensure_image(&self, image: &str) -> Result<(), String> {
+        match self.docker.inspect_image(image).await {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => self.pull(image).await,
+            Err(err) => Err(format!("cannot look for {image}: {err}")),
+        }
+    }
+
+    /// The new override images of the workspaces for the update `row`, without repeats.
+    async fn override_images(&self, settings: &UpdateSettings, row: &Update) -> Vec<String> {
+        let workspaces = match self
+            .db
+            .list_workspaces(crate::db::WorkspaceFilter::default())
+            .await
+        {
+            Ok(list) => list,
+            Err(err) => {
+                tracing::warn!(%err, "cannot list the workspaces for the override images");
+                return Vec::new();
+            }
+        };
+        let mut images: Vec<String> = Vec::new();
+        for ws in &workspaces {
+            if let Some(new) = new_override_of(settings, row, ws)
+                && Some(&new) != ws.image_override.as_ref()
+                && !images.contains(&new)
+            {
+                images.push(new);
+            }
+        }
+        images
+    }
+
     async fn prepare_and_launch(&self, row: &Update) -> Result<(), String> {
         let settings = self.settings().map_err(str::to_owned)?;
         // 1. Check: pull first. A failure changes nothing.
@@ -292,6 +326,14 @@ impl UpdateManager {
         images.dedup();
         for image in images {
             self.pull(image).await?;
+        }
+        // The new override images of the workspaces. A failed pull here does not stop the
+        // update: the rollout tries again and keeps the old override when that fails too.
+        for image in self.override_images(settings, row).await {
+            if let Err(reason) = self.pull(&image).await {
+                tracing::warn!(update = %row.id, %reason,
+                    "cannot pull a workspace override image; the rollout tries again");
+            }
         }
         // 2. Record, 3. back up. The copy has the row in the state `started`: a rollback gives
         // the old server a database in which the update is still `started`.
@@ -638,25 +680,23 @@ impl UpdateManager {
         let Some(settings) = self.settings.as_ref().ok() else {
             return notes;
         };
-        let tag = crate::update::image_tag(&row.to_workspace_image).map(str::to_owned);
         for ws in workspaces {
             let old_override = ws.image_override.clone();
-            // A workspace image of this stack moves with the update.
-            let new_override = match (&old_override, &tag) {
-                (Some(current), Some(tag)) => {
-                    settings.retag_workspace_image(current, tag).or_else(|| {
-                        (current == &row.from_workspace_image)
-                            .then(|| row.to_workspace_image.clone())
-                    })
-                }
-                (Some(current), None) => {
-                    (current == &row.from_workspace_image).then(|| row.to_workspace_image.clone())
-                }
-                _ => None,
-            };
+            let new_override = new_override_of(settings, row, &ws);
             if let Some(new) = &new_override
                 && Some(new) != old_override.as_ref()
             {
+                // The new image must be here before the workspace uses it. A pull that fails
+                // keeps the old override.
+                if let Err(reason) = self.ensure_image(new).await {
+                    tracing::warn!(workspace = %ws.id, %reason, "the new workspace image is not available");
+                    notes.push(format!(
+                        "The workspace {} keeps {} because the new image is not available ({reason}).",
+                        ws.slug,
+                        old_override.as_deref().unwrap_or("its image")
+                    ));
+                    continue;
+                }
                 let changes = crate::db::UpdateWorkspace {
                     image_override: Some(Some(new.clone())),
                     ..Default::default()
@@ -807,6 +847,24 @@ pub enum TellError {
     /// The session does not exist or is archived. There is nobody to tell.
     Gone,
     Failed(String),
+}
+
+/// The image override that a workspace gets with the update `row`. `None` if it keeps its
+/// override. A workspace image of this stack moves with the update.
+fn new_override_of(
+    settings: &UpdateSettings,
+    row: &Update,
+    ws: &crate::db::Workspace,
+) -> Option<String> {
+    let current = ws.image_override.as_ref()?;
+    let moved_default =
+        || (current == &row.from_workspace_image).then(|| row.to_workspace_image.clone());
+    match crate::update::image_tag(&row.to_workspace_image) {
+        Some(tag) => settings
+            .retag_workspace_image(current, tag)
+            .or_else(moved_default),
+        None => moved_default(),
+    }
 }
 
 /// The age of an update.
