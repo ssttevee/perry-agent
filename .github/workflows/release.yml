@@ -6,7 +6,7 @@ name: release
 # and makes a draft release with SHA256SUMS. The maintainer publishes the draft by hand. The
 # publish starts pages.yml, which deploys the hosted client.
 #
-# A manual run (workflow_dispatch) is a dry run: it builds everything, does not push images and
+# A manual run (workflow_dispatch), also on a tag, is a dry run: it builds everything, does not push images and
 # does not make a release. It uploads the release files as the artifact "release-files".
 #
 # The build logic is in scripts/release/. See docs/release.md.
@@ -35,11 +35,11 @@ jobs:
       - name: Check that the tag and the Cargo versions are equal
         id: version
         env:
-          REF_TYPE: ${{ github.ref_type }}
+          EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [ "$REF_TYPE" = tag ]; then
+          if [ "$EVENT_NAME" = push ]; then
             version="$(scripts/release/check-version.sh "$REF_NAME")"
             publish=true
           else

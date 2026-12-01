@@ -64,8 +64,10 @@ A runner lets the agent run commands on another machine. In the client, open Set
 For a Linux or macOS machine, the command looks like this:
 
 ```sh
-curl -fsSL https://github.com/ssttevee/perry-agent/releases/download/v0.0.1/install-executor.sh | sh -s -- --url https://<server> --token <token>
+curl -fsSL https://github.com/ssttevee/perry-agent/releases/download/v0.0.1/install-executor.sh | sh -s -- --url https://perry.example.com --token TOKEN
 ```
+
+Replace `https://perry.example.com` with the URL of your server and `TOKEN` with the token that the dialog shows. The dialog fills in both values for you.
 
 ## Downloads
 
