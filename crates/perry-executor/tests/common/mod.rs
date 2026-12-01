@@ -288,6 +288,7 @@ pub fn test_shell() -> ShellSpec {
     ShellSpec {
         program: "/bin/sh".into(),
         args: vec!["-c".into()],
+        env: Default::default(),
     }
 }
 

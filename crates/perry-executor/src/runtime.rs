@@ -34,7 +34,7 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(config: Config, key: SigningKey, tls: TlsOptions) -> Arc<Self> {
-        let shell = ShellSpec::from_config(config.shell.as_deref());
+        let shell = ShellSpec::from_full_config(Some(&config));
         Self::with_shell(config, key, tls, shell)
     }
 

@@ -12,6 +12,7 @@ fn plist_passes_plutil() {
         exe: "/Users/a b/.local/bin/perry-executor".into(),
         home: "/Users/a b/.config/perry-executor".into(),
         log: "/Users/a b/Library/Logs/gg.perry.executor.log".into(),
+        path: None,
     };
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("x.plist");

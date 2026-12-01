@@ -376,6 +376,9 @@ pub fn spawn_pty(
     let mut cmd = CommandBuilder::new(&program);
     cmd.args(&args);
     cmd.cwd(cwd);
+    for (key, value) in shell.child_env() {
+        cmd.env(key, value);
+    }
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     // Get the reader and the writer before the shell starts. Then no output of the shell can

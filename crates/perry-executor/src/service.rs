@@ -61,6 +61,9 @@ pub struct ServiceSpec {
     pub home: PathBuf,
     /// The log file.
     pub log: PathBuf,
+    /// The PATH for the service (launchd and systemd). `None` keeps the default of the manager.
+    /// See [`merge_path`].
+    pub path: Option<String>,
 }
 
 /// What is saved in `service.toml`.
@@ -173,6 +176,33 @@ fn xml_escape(text: &str) -> String {
 /// The PATH of a launchd agent. launchd gives a short default, so list the usual places.
 pub const LAUNCHD_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
+/// The PATH for a Unix service: the entries of `captured` (the PATH of the shell that ran
+/// `install`) first, then the entries of [`LAUNCHD_PATH`]. The first copy of an entry stays,
+/// later copies go. Empty entries go too.
+pub fn merge_path(captured: Option<&str>) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    for entry in captured
+        .unwrap_or("")
+        .split(':')
+        .chain(LAUNCHD_PATH.split(':'))
+    {
+        if !entry.is_empty() && !seen.contains(&entry) {
+            seen.push(entry);
+        }
+    }
+    seen.join(":")
+}
+
+/// Check a PATH for a service file: a line break cannot go into a unit or a plist value.
+pub fn check_service_path(path: &str) -> Result<()> {
+    if path.chars().any(char::is_control) {
+        return Err(Error::Config(
+            "the PATH has a control character; fix it or use --no-capture-path".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The launchd plist. It starts at login, restarts on exit, and writes a log file.
 pub fn launchd_plist(spec: &ServiceSpec) -> String {
     format!(
@@ -201,7 +231,7 @@ pub fn launchd_plist(spec: &ServiceSpec) -> String {
 "#,
         label = xml_escape(&spec.name),
         exe = xml_escape(&spec.exe.to_string_lossy()),
-        path = xml_escape(LAUNCHD_PATH),
+        path = xml_escape(spec.path.as_deref().unwrap_or(LAUNCHD_PATH)),
         home = xml_escape(&spec.home.to_string_lossy()),
         log = xml_escape(&spec.log.to_string_lossy()),
     )
@@ -224,6 +254,21 @@ fn systemd_quote(text: &str) -> String {
     out
 }
 
+/// Quote a value for a systemd `Environment=` line. `$` is not special there, but `%` is.
+fn systemd_env_quote(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '%' => out.push_str("%%"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// The systemd unit. `user` makes a user unit (it needs linger to start at boot).
 pub fn systemd_unit(spec: &ServiceSpec) -> String {
     let wanted_by = if spec.kind == ServiceKind::SystemdUser {
@@ -239,6 +284,7 @@ pub fn systemd_unit(spec: &ServiceSpec) -> String {
          \n\
          [Service]\n\
          Environment={env}\n\
+         {path_line}\
          ExecStart={exe} run\n\
          Restart=always\n\
          RestartSec=5\n\
@@ -248,6 +294,11 @@ pub fn systemd_unit(spec: &ServiceSpec) -> String {
          [Install]\n\
          WantedBy={wanted_by}\n",
         env = systemd_quote(&format!("PERRY_EXECUTOR_HOME={}", spec.home.display())),
+        path_line = spec
+            .path
+            .as_deref()
+            .map(|p| format!("Environment={}\n", systemd_env_quote(&format!("PATH={p}"))))
+            .unwrap_or_default(),
         exe = systemd_quote(&spec.exe.to_string_lossy()),
         log = spec.log.display(),
     )
@@ -327,6 +378,47 @@ pub fn utf16_le_with_bom(text: &str) -> Vec<u8> {
 // ---------------------------------------------------------------------------------------------
 // Paths and commands
 // ---------------------------------------------------------------------------------------------
+
+/// The PATH that a service file sets: the `PATH` of a plist or the `Environment=` line of a
+/// unit. `None` when the file sets no PATH (the manager default applies).
+pub fn path_of_service_text(kind: ServiceKind, text: &str) -> Option<String> {
+    match kind {
+        ServiceKind::Launchd => {
+            let rest = text.split("<key>PATH</key>").nth(1)?;
+            let value = rest.trim_start().strip_prefix("<string>")?;
+            let value = &value[..value.find("</string>")?];
+            Some(
+                value
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&apos;", "'")
+                    .replace("&amp;", "&"),
+            )
+        }
+        ServiceKind::SystemdSystem | ServiceKind::SystemdUser => text.lines().find_map(|line| {
+            let quoted = line.strip_prefix("Environment=")?.strip_prefix('"')?;
+            let inner = quoted.strip_suffix('"')?;
+            let mut out = String::new();
+            let mut chars = inner.chars().peekable();
+            while let Some(c) = chars.next() {
+                match (c, chars.peek()) {
+                    ('\\', Some(&n)) => {
+                        out.push(n);
+                        chars.next();
+                    }
+                    ('%', Some('%')) => {
+                        out.push('%');
+                        chars.next();
+                    }
+                    (c, _) => out.push(c),
+                }
+            }
+            out.strip_prefix("PATH=").map(str::to_owned)
+        }),
+        ServiceKind::Task => None,
+    }
+}
 
 /// Where the service file of a kind goes. `home` is the home directory of the user.
 pub fn service_file_path(kind: ServiceKind, name: &str, home: &Path) -> Option<PathBuf> {
@@ -528,7 +620,71 @@ mod tests {
             exe: "/Users/a b/.local/bin/perry-executor".into(),
             home: "/Users/a b/.config/perry-executor".into(),
             log: "/Users/a b/Library/Logs/gg.perry.executor.log".into(),
+            path: None,
         }
+    }
+
+    #[test]
+    fn merged_path_keeps_the_order_and_drops_copies() {
+        assert_eq!(merge_path(None), LAUNCHD_PATH);
+        assert_eq!(merge_path(Some("")), LAUNCHD_PATH);
+        assert_eq!(
+            merge_path(Some("/home/u/zig::/usr/bin:/home/u/zig:/x y")),
+            "/home/u/zig:/usr/bin:/x y:/opt/homebrew/bin:/usr/local/bin:/bin:/usr/sbin:/sbin"
+        );
+    }
+
+    #[test]
+    fn plist_uses_the_captured_path() {
+        let mut s = spec(ServiceKind::Launchd);
+        assert!(
+            launchd_plist(&s).contains(&format!("<key>PATH</key><string>{LAUNCHD_PATH}</string>"))
+        );
+        s.path = Some(merge_path(Some("/Users/a/zig & co")));
+        let text = launchd_plist(&s);
+        assert!(text.contains("<key>PATH</key><string>/Users/a/zig &amp; co:/opt/homebrew/bin:"));
+    }
+
+    #[test]
+    fn unit_has_the_path_only_when_it_is_set() {
+        let mut s = spec(ServiceKind::SystemdUser);
+        assert!(!systemd_unit(&s).contains("PATH="));
+        s.path = Some("/a/$b:/c\"d%e".into());
+        let text = systemd_unit(&s);
+        assert!(
+            text.contains("Environment=\"PATH=/a/$b:/c\\\"d%%e\"\n"),
+            "{text}"
+        );
+        assert!(text.contains("ExecStart="));
+    }
+
+    #[test]
+    fn the_path_is_read_back_from_the_service_text() {
+        let path = "/a b/zig & co:/c\"d%e:/usr/bin";
+        let mut s = spec(ServiceKind::Launchd);
+        s.path = Some(path.into());
+        let plist = launchd_plist(&s);
+        assert_eq!(
+            path_of_service_text(ServiceKind::Launchd, &plist).as_deref(),
+            Some(path)
+        );
+        let mut s = spec(ServiceKind::SystemdUser);
+        assert_eq!(
+            path_of_service_text(ServiceKind::SystemdUser, &systemd_unit(&s)),
+            None
+        );
+        s.path = Some(path.into());
+        assert_eq!(
+            path_of_service_text(ServiceKind::SystemdUser, &systemd_unit(&s)).as_deref(),
+            Some(path)
+        );
+        assert_eq!(path_of_service_text(ServiceKind::Task, "x"), None);
+    }
+
+    #[test]
+    fn path_with_a_line_break_is_refused() {
+        assert!(check_service_path("/a:/b").is_ok());
+        assert!(check_service_path("/a\n/b").is_err());
     }
 
     #[test]

@@ -188,6 +188,7 @@ mod tests {
         let shell = ShellSpec {
             program: "/bin/sh".into(),
             args: vec!["-c".into()],
+            env: Default::default(),
         };
         let report = run(&shell, dir.path(), 4).unwrap();
         assert!(report.marker_seen, "{}", report.summary());
