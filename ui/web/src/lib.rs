@@ -23,8 +23,8 @@ mod storage;
 mod terminal_demo;
 
 use perry_client_core::{
-    Cache as _, ClientMode, ClientStore, ConnectionStatus, CredentialStore, KeyValue, KeyValueCredentials,
-    Options, PersistentCache, ServerId,
+    Cache as _, ClientMode, ClientStore, ConnectionStatus, CredentialStore, KeyValue,
+    KeyValueCredentials, Options, PersistentCache, ServerId,
 };
 use std::rc::Rc;
 use std::sync::Arc;
