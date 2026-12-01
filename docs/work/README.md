@@ -146,7 +146,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-106](WI-106-hosted-client-auth.md) | Server: hosted client sign-in, CORS and headless mode | 30 | — | done |
 | [WI-107](WI-107-web-hosted-pwa.md) | Web client: hosted mode, many servers and PWA | 31 | 106 | done |
 | [WI-108](WI-108-release-workflow-readme.md) | Release workflow, GitHub Pages and README | 32 | 102–107 | done |
-| [WI-109](WI-109-settings-runners-blank.md) | Settings: blank page after Servers, then Runners | 31 | — | todo |
+| [WI-109](WI-109-settings-runners-blank.md) | Settings: blank page after Servers, then Runners | 31 | — | review |
 | [WI-110](WI-110-names.md) | One name for each thing: workspace container and executor | 32 | 109 | todo |
 
 ## Backlog (not yet in a wave)
