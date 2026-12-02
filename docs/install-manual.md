@@ -146,12 +146,59 @@ Set `PERRY_APPS_DOMAIN=apps.example.org`. You need the DNS name `*.apps.example.
 
 `PERRY_DEV_REGISTRY=perry-registry:5000` tells the workspace containers about a registry. You must run that registry yourself, on the network `perry-net`, with the alias `perry-registry`. This is only for development.
 
-## 8. What this mode does not have
+## 8. Self-update
 
-- **Self-update.** The self-update needs the Compose stack. Settings > Instance > Updates and the API say that it is not available. To update, pull the new image, remove the container and run the same `docker run` again with the new version. The volume keeps your data. A server of a new version can migrate the database. Take a backup before.
+The server in one container can update itself, with an automatic rollback. The behavior for the user is the same as in the Compose stack: Settings > Instance > Updates, `POST /api/v1/admin/update`, the `perry_update` tool and the move of the workspaces to the new workspace image. See `deploy/README.md`, section 1c.
+
+### How the update works
+
+1. The server pulls the new server image and the new workspace image. A tag means `ghcr.io/ssttevee/perry-server:<tag>` and `perry-workspace:<tag>`. `PERRY_UPDATE_REGISTRY` changes the registry. A failed pull changes nothing.
+2. The server writes the update to the database and makes the database copy `perry.db.pre-<id>` in the data volume.
+3. The server starts a helper container. It uses the image of the server that runs now (the old image, which works). It has the same volumes as the server, it has the Docker socket, and it joins the workspace network. It runs `perry-server update-container`.
+4. The helper copies the settings of the server container (inspect data) to a new container with the new image. It stops the old container, renames it to `<name>-pre-<id>`, creates the new container with the old name, and starts it.
+5. The helper waits up to 120 seconds until the new container runs the new image and `/api/v1/version` answers two times.
+6. On success the helper writes the result and removes the old container. On a failure it removes the new container, puts back the database copy, renames the old container back, starts it and writes the result `rolled_back`.
+7. The server that starts (new, or old after a rollback) reads the result, sets the update to `done` or `rolled_back`, moves the workspaces to the new image and tells the session.
+
+The helper and the files of the update are in `/data/update` (`<id>.log` is the log, `<id>.result` is the result). The log path in the result message is a path inside the container.
+
+### What the new container gets
+
+The new container has the same name, environment, labels, command, user, ports, volumes, restart policy and networks as the old one. A value that the old image gave (for example `PERRY_BUILD_ID` or the health check of the image) is left out, so that the new image gives its own value. `PERRY_WORKSPACE_IMAGE`, `PERRY_RUNNER_IMAGE` and `PERRY_SERVER_IMAGE` get the new image when you set them. Docker does not tell whether you typed a value that is equal to the image default. Such a value counts as a default.
+
+### What the update needs
+
+- The Docker socket in the server container (as for the workspaces).
+- The data directory (`/data`) on a volume or a bind mount. The helper sees the same files.
+- The server on the workspace network (`PERRY_NETWORK`). The server joins it by itself at start.
+- The server must listen on an address that is not the loopback address (the default `0.0.0.0:8080` is right).
+- A container without `--rm` and without `--network host`.
+
+If one of these is missing, the update stops before the first change and the row shows the reason.
+
+### If the helper stops in the middle
+
+Each step of the helper is safe to run again. Docker starts the helper again after a failure. When the server runs, it starts the helper again with `--resume` if the helper has no result. When no server runs, start the container `<name>-pre-<id>` (the old server). It finds the open update and resumes it. The old server always comes back if the new one does not work.
+
+### Update by hand
+
+You can still update without the helper:
+
+```sh
+docker pull ghcr.io/ssttevee/perry-server:<version>
+docker stop perry-server && docker rename perry-server perry-server-old
+# run the same docker run command again with the new version
+docker rm perry-server-old
+```
+
+The volume keeps your data. A server of a new version can migrate the database. Take a backup before.
+
+## 9. What this mode does not have
+
+- The Linux executor container of the stack. Use an executor on another machine (section 7).
 - The sample users, the local CA and the phone test of `deploy/lan.sh`.
 
-## 9. Check the result
+## 10. Check the result
 
 ```sh
 docker logs perry-server | head -20

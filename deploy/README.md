@@ -207,6 +207,8 @@ Do not push while `registry-gc.sh` runs. In a workspace container, the script de
 
 ## 1c. Self-update with rollback
 
+A server that runs as one container (no Compose, [docs/install-manual.md](../docs/install-manual.md), section 8) updates itself in the same way, with a helper container instead of `update.sh`. The rest of this section is for the Compose stack.
+
 An instance admin can update the stack from Perry itself (design-v8, section 7). The update changes the server and the Linux executor container, and then moves the workspaces to the new workspace image. It rolls back when the new server does not start.
 
 Ways to start it:

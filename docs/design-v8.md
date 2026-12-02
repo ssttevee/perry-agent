@@ -192,6 +192,17 @@ These points are different from, or more exact than, the steps above.
 - **Workspace images.** The newest `done` update gives the instance default workspace image (it replaces `[docker] workspace_image`). A workspace override that points to `perry-workspace` or `perry-workspace-dev` moves to the new tag. The rollout calls the image check of each workspace (a busy workspace is tried again for 120 seconds). When the new container does not get ready, the workspace gets its old image again (as an override) and is created again.
 - **The tell.** The server sends the result prompt after the rollout. An update that has a session and no `told_at` is told again at the next start. A session that is gone or archived counts as told.
 
+### Implementation notes (WI-125): a server in one container
+
+A server that runs as one `docker run` container (WI-124) has no Compose project, so step 4 differs. The other steps, the update row, the files, the result format, the resume, the rollout and the tell are the same code.
+
+- **Mode.** The server uses the Compose path when `PERRY_DEPLOY_DIR` or the Compose labels exist. Otherwise it uses the one-container mode when it finds its own container. A listen address on the loopback interface turns the update off.
+- **Helper.** The updater is a container from the image of the running server (by image ID), with `VolumesFrom` the server container (same data volume and Docker socket), the same user, and the workspace network. It runs `perry-server update-container --dir <update dir> --id <id> [--resume]`. It uses the Docker API (bollard), not a shell. It has the restart policy `on-failure`. The server removes it when the update is final.
+- **Swap.** The helper makes the plan (the create body from the inspect data, with the defaults of the old image left out), stops the old container, sets its restart policy to `no`, renames it to `<name>-pre-<id>`, creates the new container with the label `perry.update.server=<id>`, connects its other networks and starts it. It checks the new server by the address of the container on the workspace network, with the image ID check and two good answers.
+- **Rollback.** It removes the new container (it must be stopped first), puts back the database copy only when the new container ran (and removes `perry.db-wal` and `perry.db-shm`), renames the old container back, puts its restart policy back, starts it and checks it. When the old container is gone the result is `failed`.
+- **Safety.** The helper acts only on the old container (the full ID in the parameter file) and on a container with the server name that has the label of its own update. Another container with that name is never changed. The plan file has the environment of the server. It has the mode 0600 and the helper removes it at the end.
+- **Resume.** The Docker state decides each step, and the file `<id>.state` is a log. A state `rolling_back` stays until the rollback ends.
+
 ## 8. Executor upgrade
 
 - `perry-executor upgrade --binary <path>`: check that the file runs (`<path> --version`), copy it next to the current program, and swap them when no command runs. Then start again:
