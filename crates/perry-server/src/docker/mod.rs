@@ -20,6 +20,7 @@ mod limits;
 mod live_tests;
 pub mod own_container;
 mod runtime;
+pub mod spec_copy;
 #[cfg(test)]
 mod tests;
 

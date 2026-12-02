@@ -7,7 +7,7 @@ use bollard::Docker;
 use bollard::errors::Error;
 use bollard::models::{
     ContainerCreateBody, ContainerInspectResponse, ContainerSummary, EndpointSettings, HostConfig,
-    NetworkConnectRequest, NetworkCreateRequest, NetworkingConfig, RestartPolicy,
+    ImageInspect, NetworkConnectRequest, NetworkCreateRequest, NetworkingConfig, RestartPolicy,
     RestartPolicyNameEnum, VolumeCreateRequest,
 };
 use bollard::query_parameters::{
@@ -347,6 +347,90 @@ impl DockerApi for BollardDocker {
             .remove_container(id, Some(options))
             .await
             .map_err(map_err)
+    }
+
+    async fn inspect_container_full(
+        &self,
+        name_or_id: &str,
+    ) -> Result<Option<ContainerInspectResponse>, DockerError> {
+        match self.docker.inspect_container(name_or_id, None).await {
+            Ok(c) => Ok(Some(c)),
+            Err(e) => match map_err(e) {
+                DockerError::NotFound => Ok(None),
+                other => Err(other),
+            },
+        }
+    }
+
+    async fn inspect_image_full(
+        &self,
+        reference: &str,
+    ) -> Result<Option<ImageInspect>, DockerError> {
+        match self.docker.inspect_image(reference).await {
+            Ok(image) => Ok(Some(image)),
+            Err(e) => match map_err(e) {
+                DockerError::NotFound => Ok(None),
+                other => Err(other),
+            },
+        }
+    }
+
+    async fn create_container_body(
+        &self,
+        name: &str,
+        body: ContainerCreateBody,
+    ) -> Result<String, DockerError> {
+        let options = bollard::query_parameters::CreateContainerOptions {
+            name: Some(name.to_owned()),
+            platform: String::new(),
+        };
+        let res = self
+            .docker
+            .create_container(Some(options), body)
+            .await
+            .map_err(map_err)?;
+        Ok(res.id)
+    }
+
+    async fn rename_container(&self, id: &str, new_name: &str) -> Result<(), DockerError> {
+        let options = bollard::query_parameters::RenameContainerOptions {
+            name: new_name.to_owned(),
+        };
+        self.docker
+            .rename_container(id, options)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn set_restart_policy(&self, id: &str, policy: RestartPolicy) -> Result<(), DockerError> {
+        let body = bollard::models::ContainerUpdateBody {
+            restart_policy: Some(policy),
+            ..Default::default()
+        };
+        self.docker
+            .update_container(id, body)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn connect_to_network_with(
+        &self,
+        container: &str,
+        network: &str,
+        endpoint: EndpointSettings,
+    ) -> Result<(), DockerError> {
+        let req = NetworkConnectRequest {
+            container: container.to_owned(),
+            endpoint_config: Some(endpoint),
+        };
+        self.docker
+            .connect_network(network, req)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn kill_container(&self, id: &str) -> Result<(), DockerError> {
+        self.docker.kill_container(id, None).await.map_err(map_err)
     }
 }
 

@@ -4,6 +4,9 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+use bollard::models::{
+    ContainerCreateBody, ContainerInspectResponse, EndpointSettings, ImageInspect, RestartPolicy,
+};
 
 /// Labels as a sorted map.
 pub type Labels = BTreeMap<String, String>;
@@ -147,4 +150,60 @@ pub trait DockerApi: Send + Sync {
     async fn start_container(&self, id: &str) -> Result<(), DockerError>;
     async fn stop_container(&self, id: &str, timeout_secs: u64) -> Result<(), DockerError>;
     async fn remove_container(&self, id: &str) -> Result<(), DockerError>;
+
+    // ---- the calls of the self-update of a one-container server (WI-125) ----
+    //
+    // They have a default body that fails, so that a fake needs them only when it tests the
+    // update.
+
+    /// The full inspect data of a container, by name or ID. `None` if it does not exist.
+    async fn inspect_container_full(
+        &self,
+        _name_or_id: &str,
+    ) -> Result<Option<ContainerInspectResponse>, DockerError> {
+        Err(unsupported())
+    }
+    /// The full inspect data of a local image, by reference or ID. `None` if it is not present.
+    async fn inspect_image_full(
+        &self,
+        _reference: &str,
+    ) -> Result<Option<ImageInspect>, DockerError> {
+        Err(unsupported())
+    }
+    /// Create a container from a complete create body. Returns its ID.
+    async fn create_container_body(
+        &self,
+        _name: &str,
+        _body: ContainerCreateBody,
+    ) -> Result<String, DockerError> {
+        Err(unsupported())
+    }
+    async fn rename_container(&self, _id: &str, _new_name: &str) -> Result<(), DockerError> {
+        Err(unsupported())
+    }
+    /// Change the restart policy of a container.
+    async fn set_restart_policy(
+        &self,
+        _id: &str,
+        _policy: RestartPolicy,
+    ) -> Result<(), DockerError> {
+        Err(unsupported())
+    }
+    /// Connect a container to a network with endpoint settings (aliases, fixed addresses).
+    async fn connect_to_network_with(
+        &self,
+        _container: &str,
+        _network: &str,
+        _endpoint: EndpointSettings,
+    ) -> Result<(), DockerError> {
+        Err(unsupported())
+    }
+    /// Send SIGKILL to a container.
+    async fn kill_container(&self, _id: &str) -> Result<(), DockerError> {
+        Err(unsupported())
+    }
+}
+
+fn unsupported() -> DockerError {
+    DockerError::Other("this Docker connection does not support the call".to_owned())
 }
