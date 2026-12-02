@@ -20,6 +20,9 @@ struct DockerState {
     fail_pull: Option<String>,
     containers: HashMap<String, (ContainerInfo, ContainerSpec)>,
     created: Vec<ContainerSpec>,
+    /// WI-125: the inspect data of containers by ID, and the bodies of the raw creates.
+    full: HashMap<String, bollard::models::ContainerInspectResponse>,
+    bodies: Vec<(String, bollard::models::ContainerCreateBody)>,
 }
 
 #[derive(Default, Clone)]
@@ -118,6 +121,56 @@ impl DockerApi for FakeDocker {
         self.state().containers.retain(|_, (i, _)| i.id != id);
         Ok(())
     }
+    async fn inspect_container_full(
+        &self,
+        n: &str,
+    ) -> Result<Option<bollard::models::ContainerInspectResponse>, DockerError> {
+        Ok(self.state().full.get(n).cloned())
+    }
+    async fn inspect_image_full(
+        &self,
+        r: &str,
+    ) -> Result<Option<bollard::models::ImageInspect>, DockerError> {
+        Ok(Some(bollard::models::ImageInspect {
+            id: Some(r.to_owned()),
+            config: Some(Default::default()),
+            ..Default::default()
+        }))
+    }
+    async fn create_container_body(
+        &self,
+        name: &str,
+        body: bollard::models::ContainerCreateBody,
+    ) -> Result<String, DockerError> {
+        let mut s = self.state();
+        s.bodies.push((name.to_owned(), body.clone()));
+        let info = ContainerInfo {
+            id: format!("id-{name}"),
+            name: name.to_owned(),
+            image: body.image.clone().unwrap_or_default(),
+            image_id: String::new(),
+            labels: Labels::new(),
+            env: vec![],
+            running: false,
+        };
+        let spec = ContainerSpec {
+            name: name.to_owned(),
+            image: info.image.clone(),
+            env: vec![],
+            labels: Labels::new(),
+            network: String::new(),
+            network_alias: String::new(),
+            binds: vec![],
+            privileged: false,
+            stop_timeout_secs: 0,
+            restart_unless_stopped: false,
+            command: body.cmd.clone().unwrap_or_default(),
+            auto_remove: false,
+            limits: Default::default(),
+        };
+        s.containers.insert(name.to_owned(), (info, spec));
+        Ok(format!("id-{name}"))
+    }
 }
 
 #[derive(Default)]
@@ -210,6 +263,30 @@ fn timing() -> Timing {
 }
 
 async fn env_with(timing: Timing, settings_ok: bool) -> Env {
+    env_build(timing, |update_dir, data_dir| {
+        settings_ok.then(|| UpdateSettings {
+            deploy_dir: "/srv/perry/deploy".into(),
+            env_file: "/srv/perry/deploy/.generated/compose.env".into(),
+            project: "perry".into(),
+            update_dir,
+            host_update_dir: "/srv/perry/deploy/.generated/update".into(),
+            data_dir,
+            registry: "localhost:5050".into(),
+            server_image: "localhost:5050/perry-server:dev-old".into(),
+            updater_image: "docker:27.5.1-cli".into(),
+            network: "perry-net".into(),
+            health_url: "http://perry-server:8080/api/v1/version".into(),
+            docker_socket: "/var/run/docker.sock".into(),
+            container: None,
+        })
+    })
+    .await
+}
+
+async fn env_build(
+    timing: Timing,
+    make_settings: impl FnOnce(PathBuf, PathBuf) -> Option<UpdateSettings>,
+) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let update_dir = dir.path().join("update");
     let data_dir = dir.path().join("data");
@@ -225,24 +302,7 @@ async fn env_with(timing: Timing, settings_ok: bool) -> Env {
     let docker = FakeDocker::default();
     let host = Arc::new(FakeHost::default());
     let rollout = Arc::new(FakeRollout::default());
-    let settings = if settings_ok {
-        Ok(UpdateSettings {
-            deploy_dir: "/srv/perry/deploy".into(),
-            env_file: "/srv/perry/deploy/.generated/compose.env".into(),
-            project: "perry".into(),
-            update_dir,
-            host_update_dir: "/srv/perry/deploy/.generated/update".into(),
-            data_dir,
-            registry: "localhost:5050".into(),
-            server_image: "localhost:5050/perry-server:dev-old".into(),
-            updater_image: "docker:27.5.1-cli".into(),
-            network: "perry-net".into(),
-            health_url: "http://perry-server:8080/api/v1/version".into(),
-            docker_socket: "/var/run/docker.sock".into(),
-        })
-    } else {
-        Err("no stack".to_owned())
-    };
+    let settings = make_settings(update_dir, data_dir).ok_or_else(|| "no stack".to_owned());
     let mgr = UpdateManager::new(
         db.clone(),
         Arc::new(docker.clone()),
@@ -1358,4 +1418,315 @@ async fn the_rollout_pulls_an_override_image_that_the_pull_phase_missed() {
         after.image_override.as_deref(),
         Some("localhost:5050/perry-workspace-dev:dev-new")
     );
+}
+
+// ---- a server in one container (WI-125) ----
+
+mod container_mode {
+    use super::*;
+    use bollard::models::{
+        ContainerConfig, ContainerInspectResponse, EndpointSettings, HostConfig, MountPoint,
+        NetworkSettings,
+    };
+
+    const OWN_ID: &str = "3f2a9c0b1d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccdde";
+
+    fn own_inspect(network: &str, mount: &str, network_mode: &str) -> ContainerInspectResponse {
+        ContainerInspectResponse {
+            id: Some(OWN_ID.into()),
+            name: Some("/perry-server".into()),
+            image: Some("sha256:ownimage".into()),
+            config: Some(ContainerConfig {
+                user: Some("perry".into()),
+                image: Some("localhost:5050/perry-server:dev-old".into()),
+                ..Default::default()
+            }),
+            host_config: Some(HostConfig {
+                network_mode: Some(network_mode.into()),
+                group_add: Some(vec!["999".into()]),
+                ..Default::default()
+            }),
+            network_settings: Some(NetworkSettings {
+                networks: Some(HashMap::from([(
+                    network.to_owned(),
+                    EndpointSettings::default(),
+                )])),
+                ..Default::default()
+            }),
+            mounts: Some(vec![MountPoint {
+                destination: Some(mount.into()),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }
+    }
+
+    /// An env whose server runs in one container. `inspect` is the inspect data of it.
+    async fn env_container(
+        inspect: impl FnOnce(&std::path::Path) -> ContainerInspectResponse,
+    ) -> Env {
+        let dir_for_mount = std::cell::RefCell::new(PathBuf::new());
+        let e = env_build(timing(), |update_dir, data_dir| {
+            *dir_for_mount.borrow_mut() = data_dir.clone();
+            Some(UpdateSettings {
+                deploy_dir: PathBuf::new(),
+                env_file: PathBuf::new(),
+                project: String::new(),
+                host_update_dir: update_dir.clone(),
+                update_dir,
+                data_dir,
+                registry: "localhost:5050".into(),
+                server_image: "localhost:5050/perry-server:dev-old".into(),
+                updater_image: String::new(),
+                network: "perry-net".into(),
+                health_url: String::new(),
+                docker_socket: String::new(),
+                container: Some(ContainerMode {
+                    id: OWN_ID.into(),
+                    name: "perry-server".into(),
+                    image_id: "sha256:ownimage".into(),
+                    port: 8080,
+                }),
+            })
+        })
+        .await;
+        let data = dir_for_mount.borrow().clone();
+        e.docker
+            .state()
+            .full
+            .insert(OWN_ID.to_owned(), inspect(&data));
+        e
+    }
+
+    fn good(data: &std::path::Path) -> ContainerInspectResponse {
+        // The temporary directory is below its parent. The mount is the parent.
+        let mount = data.parent().unwrap().display().to_string();
+        own_inspect("perry-net", &mount, "perry-net")
+    }
+
+    #[tokio::test]
+    async fn an_update_starts_a_helper_with_the_mounts_of_the_server() {
+        let e = env_container(good).await;
+        let row = e.mgr.start(tag("dev-new")).await.unwrap();
+        wait_for(|| async {
+            e.docker
+                .state()
+                .containers
+                .contains_key(&updater_name(&row.id))
+        })
+        .await;
+        // Only the server and the workspace image are pulled.
+        {
+            let s = e.docker.state();
+            assert!(
+                s.pulled
+                    .contains(&"localhost:5050/perry-server:dev-new".to_owned())
+            );
+            assert!(
+                s.pulled
+                    .contains(&"localhost:5050/perry-workspace:dev-new".to_owned())
+            );
+            assert!(
+                s.pulled
+                    .iter()
+                    .all(|p| !p.contains("executor") && !p.contains("docker:"))
+            );
+        }
+        assert_eq!(state_of(&e, &row.id).await, UpdateState::Started);
+        assert!(
+            e.dir
+                .path()
+                .join("data")
+                .join(format!("perry.db.pre-{}", row.id))
+                .exists()
+        );
+        let (name, body) = e.docker.state().bodies[0].clone();
+        assert_eq!(name, updater_name(&row.id));
+        // The image is the image of the running server (not a name that can move).
+        assert_eq!(body.image.as_deref(), Some("sha256:ownimage"));
+        assert_eq!(
+            body.cmd.unwrap(),
+            [
+                "update-container".to_owned(),
+                "--dir".to_owned(),
+                e.update_dir().display().to_string(),
+                "--id".to_owned(),
+                row.id.clone()
+            ]
+        );
+        assert_eq!(body.user.as_deref(), Some("perry"));
+        let host = body.host_config.unwrap();
+        assert_eq!(host.volumes_from.unwrap(), [OWN_ID]);
+        assert_eq!(host.group_add.unwrap(), ["999"]);
+        assert_eq!(host.network_mode.as_deref(), Some("perry-net"));
+        assert_eq!(host.auto_remove, None);
+        // The parameter file names the container by its full ID.
+        let text =
+            std::fs::read_to_string(container::params_path(&e.update_dir(), &row.id)).unwrap();
+        let params: container::Params = serde_json::from_str(&text).unwrap();
+        assert_eq!(params.old_container_id, OWN_ID);
+        assert_eq!(params.old_image_id, "sha256:ownimage");
+        assert_eq!(params.name, "perry-server");
+        assert_eq!(
+            params.to_server_image,
+            "localhost:5050/perry-server:dev-new"
+        );
+        assert_eq!(
+            params.to_workspace_image,
+            "localhost:5050/perry-workspace:dev-new"
+        );
+        assert_eq!(params.network, "perry-net");
+        assert_eq!(params.port, 8080);
+        // A result of the helper finishes the row. The helper container is removed.
+        e.docker
+            .state()
+            .containers
+            .get_mut(&updater_name(&row.id))
+            .unwrap()
+            .0
+            .running = false;
+        e.write_result(&row.id, "rolled_back\nthe new server did not answer\n");
+        wait_state(&e, &row.id, UpdateState::RolledBack).await;
+        wait_for(|| async {
+            !e.docker
+                .state()
+                .containers
+                .contains_key(&updater_name(&row.id))
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_missing_result_runs_the_helper_again_with_resume() {
+        let e = env_container(good).await;
+        let row = e.mgr.start(tag("dev-new")).await.unwrap();
+        wait_for(|| async { e.docker.state().bodies.len() == 1 }).await;
+        // The helper container is gone with no result.
+        e.docker.stop_updater(&row.id);
+        wait_for(|| async { e.docker.state().bodies.len() == 2 }).await;
+        let cmd = e.docker.state().bodies[1].1.cmd.clone().unwrap();
+        assert_eq!(cmd.last().map(String::as_str), Some("--resume"));
+    }
+
+    async fn failed_before_any_change(e: &Env, needle: &str) {
+        let row = e.mgr.start(tag("dev-new")).await.unwrap();
+        wait_state(e, &row.id, UpdateState::Failed).await;
+        let reason =
+            e.db.get_update(&row.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .reason
+                .unwrap();
+        assert!(reason.contains(needle), "{reason}");
+        assert!(e.docker.state().bodies.is_empty());
+        assert!(
+            !e.dir
+                .path()
+                .join("data")
+                .join(format!("perry.db.pre-{}", row.id))
+                .exists()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_container_that_cannot_be_copied_fails_before_the_backup() {
+        let e = env_container(|d| {
+            let mount = d.parent().unwrap().display().to_string();
+            own_inspect("perry-net", &mount, "host")
+        })
+        .await;
+        failed_before_any_change(&e, "cannot be updated").await;
+    }
+
+    #[tokio::test]
+    async fn a_server_that_is_not_on_the_workspace_network_fails_before_the_backup() {
+        let e = env_container(|d| {
+            let mount = d.parent().unwrap().display().to_string();
+            own_inspect("bridge", &mount, "bridge")
+        })
+        .await;
+        failed_before_any_change(&e, "not on the network perry-net").await;
+    }
+
+    #[tokio::test]
+    async fn a_data_directory_off_the_mounts_fails_before_the_backup() {
+        let e = env_container(|_| own_inspect("perry-net", "/somewhere/else", "perry-net")).await;
+        failed_before_any_change(&e, "not on a volume or a bind mount").await;
+    }
+
+    #[test]
+    fn a_path_is_under_a_mount() {
+        let mounts = vec!["/data".to_owned(), "/".to_owned()];
+        assert!(under_mount(Path::new("/data/update"), &mounts));
+        assert!(under_mount(Path::new("/data"), &mounts));
+        assert!(!under_mount(Path::new("/database"), &mounts));
+        assert!(!under_mount(Path::new("/tmp/x"), &mounts));
+    }
+
+    fn config(listen: &str) -> crate::config::ServerConfig {
+        toml::from_str(&format!(
+            "listen = \"{listen}\"\nbase_url = \"https://x\"\ndata_dir = \"/nonexistent\"\nsecrets_key_file = \"/k\"\n[auth]\nmode = \"dev\"\n"
+        ))
+        .unwrap_or_else(|e| panic!("config: {e}"))
+    }
+
+    fn own() -> ContainerInfo {
+        ContainerInfo {
+            id: OWN_ID.into(),
+            name: "perry-server".into(),
+            image: "ghcr.io/ssttevee/perry-server:0.1.0".into(),
+            image_id: "sha256:ownimage".into(),
+            labels: Labels::new(),
+            env: vec![],
+            running: true,
+        }
+    }
+
+    #[test]
+    fn a_server_in_one_container_finds_its_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config("0.0.0.0:8080");
+        config.data_dir = dir.path().join("data");
+        let none = |_: &str| None;
+        let s = UpdateSettings::detect(&none, Some(&own()), &config).unwrap();
+        let c = s.container.clone().unwrap();
+        assert_eq!((c.id.as_str(), c.port), (OWN_ID, 8080));
+        assert_eq!(s.update_dir, dir.path().join("data").join("update"));
+        assert!(s.update_dir.is_dir());
+        assert_eq!(s.server_image, "ghcr.io/ssttevee/perry-server:0.1.0");
+        assert_eq!(s.registry, "ghcr.io/ssttevee");
+        assert_eq!(
+            s.images_for_tag("0.2.0").workspace,
+            "ghcr.io/ssttevee/perry-workspace:0.2.0"
+        );
+        // A server that listens on the loopback address cannot be checked.
+        config.listen = "127.0.0.1:8080".parse().unwrap();
+        assert!(
+            UpdateSettings::detect(&none, Some(&own()), &config)
+                .unwrap_err()
+                .contains("0.0.0.0")
+        );
+        // No own container: not available.
+        config.listen = "0.0.0.0:8080".parse().unwrap();
+        assert_eq!(
+            UpdateSettings::detect(&none, None, &config).unwrap_err(),
+            super::super::settings::SINGLE_CONTAINER_REASON
+        );
+        // The Compose labels win over the one-container mode.
+        let mut with_labels = own();
+        with_labels.labels.insert(
+            "com.docker.compose.project.working_dir".into(),
+            "/h/deploy".into(),
+        );
+        with_labels
+            .labels
+            .insert("com.docker.compose.project".into(), "perry".into());
+        let env = |n: &str| {
+            (n == "PERRY_UPDATE_DIR").then(|| dir.path().join("data").display().to_string())
+        };
+        let s = UpdateSettings::detect(&env, Some(&with_labels), &config).unwrap();
+        assert!(s.container.is_none());
+        assert_eq!(s.project, "perry");
+    }
 }

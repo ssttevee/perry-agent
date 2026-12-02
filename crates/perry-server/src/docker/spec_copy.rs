@@ -43,7 +43,7 @@ pub struct NewContainer {
     /// The create body. It has only the first network.
     pub body: ContainerCreateBody,
     /// The other networks. Connect them after the create and before the start.
-    pub extra_networks: Vec<(String, EndpointSettings)>,
+    pub extra_networks: Vec<NamedEndpoint>,
 }
 
 /// Make the create body of the new container.
@@ -133,7 +133,7 @@ pub fn build(
         ..Default::default()
     };
 
-    let (first, extra) = networks_of(old, &mode, &old_id)?;
+    let (first, extra) = networks_of(old, &mode, &old_id);
     let mut body = body;
     body.networking_config = first.map(|(name, endpoint)| NetworkingConfig {
         endpoints_config: Some(HashMap::from([(name, endpoint)])),
@@ -228,18 +228,15 @@ fn merged_binds(old: &ContainerInspectResponse, host: &bollard::models::HostConf
     binds
 }
 
+/// A network name and the settings of the endpoint on it.
+type NamedEndpoint = (String, EndpointSettings);
+
 /// The first network and the other networks, with cleaned endpoint settings.
 fn networks_of(
     old: &ContainerInspectResponse,
     mode: &str,
     old_id: &str,
-) -> Result<
-    (
-        Option<(String, EndpointSettings)>,
-        Vec<(String, EndpointSettings)>,
-    ),
-    String,
-> {
+) -> (Option<NamedEndpoint>, Vec<NamedEndpoint>) {
     let networks: BTreeMap<String, EndpointSettings> = old
         .network_settings
         .as_ref()
@@ -248,7 +245,7 @@ fn networks_of(
         .into_iter()
         .collect();
     if networks.is_empty() {
-        return Ok((None, Vec::new()));
+        return (None, Vec::new());
     }
     // The network of the network mode goes first. "default" means "bridge".
     let wanted = if mode.is_empty() || mode == "default" {
@@ -271,7 +268,7 @@ fn networks_of(
             extra.push((name, clean));
         }
     }
-    Ok((first, extra))
+    (first, extra)
 }
 
 /// Keep what the user chose: aliases, fixed addresses, links and driver options. Leave out
