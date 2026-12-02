@@ -1,10 +1,10 @@
 # WI-126: Fix two flaky server tests on Linux
 
-- Status: todo
+- Status: in-progress
 - Wave: 39
 - Depends on: 112
 - Path: `crates/perry-server/tests/app.rs`, and the server code that the tests find to be wrong
-- Branch:
+- Branch: `ssttevee/fix-flaky-app-tests`
 
 ## Goal
 
