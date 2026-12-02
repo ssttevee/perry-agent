@@ -1,10 +1,10 @@
 # WI-125: Self-update for a server in one container
 
-- Status: todo
+- Status: done
 - Wave: 39
 - Depends on: 114, 122, 124
 - Path: `crates/perry-server` (`update/`, `main.rs`, `docker/`), `docs/install-manual.md`, `deploy/README.md` (section 1c, only a pointer), `docs/design-v8.md` (section 7, a short note)
-- Branch:
+- Branch: ssttevee/single-container-update
 
 ## Goal
 
@@ -47,4 +47,37 @@ WI-124 made a server that runs as one container (`docker run`, no Compose). Its 
 
 ## Log
 
+What I did:
+
+- `docker/api.rs`, `bollard_api.rs`: new `DockerApi` calls with a default body that fails (so old fakes still compile): `inspect_container_full`, `inspect_image_full`, `create_container_body`, `rename_container`, `set_restart_policy`, `connect_to_network_with` and `kill_container`. `start_container` now treats HTTP 304 as success.
+- `docker/spec_copy.rs` (new, pure): `build(old inspect, old image config, new image, update id, env replace)` gives the create body of the new container. It keeps env, labels, command, entrypoint, user, working directory, stop settings and the full `HostConfig`. It leaves out each value that equals a default of the OLD image, so the new image gives its own (`PERRY_BUILD_ID`, labels, health check). It replaces `PERRY_WORKSPACE_IMAGE`, `PERRY_RUNNER_IMAGE` and `PERRY_SERVER_IMAGE` when the old container has them. It binds the anonymous volumes of the old container by name (the image has `VOLUME /data`). It keeps the networks with user aliases and fixed addresses, and drops the short id alias, the MAC and the addresses. It refuses `--rm`, `host` and `container:` network modes.
+- `update/container.rs` (new): the helper engine and `perry-server update-container --dir <dir> --id <id> [--resume]` (`main.rs`; it runs before the config load). It mirrors `update.sh`: plan (file `<id>.plan.json`, mode 0600, removed at the end), stop, restart policy `no`, rename to `<name>-pre-<id>`, create, connect the other networks, start, wait (image id check, no early exit, two good answers on the container address on the workspace network), result, remove the old container. Rollback: remove the new container, put back the database copy and delete the WAL files (only when the marker `<id>.newran` exists), rename back, put back the restart policy, start, check. The files and the result format are the same as in the Compose path. The Docker state decides each step, so a run after a stop continues. The helper acts only on the full id of the old container and on a container with the server name and the label `perry.update.server=<id>`.
+- `update/settings.rs`, `update/mod.rs`: the mode. Compose labels or `PERRY_DEPLOY_DIR` give the old path (not changed). Otherwise the own container gives the one-container mode (`UpdateSettings.container`). The files are in `<data dir>/update`. Before the backup, `check_container_plan` checks that the container can be copied, that it is on the workspace network, and that the data and update directories are on mounts. The helper runs from the image id of the running server, with `VolumesFrom` the server container, the same user and groups, the workspace network and the restart policy `on-failure:5`. The watch, the resume (`--resume`), the rollout and the tell are the same code. The server removes a finished helper. It acts only on a helper container with the label of the update.
+- Docs: `docs/install-manual.md` (section 8), `deploy/README.md` (pointer in 1c), `docs/design-v8.md` (notes for WI-125).
+- Tests: 8 tests of the spec copy, 17 tests of the helper (good update, create fails, new server exits, no answer, stop fails, start of the old server fails, old container gone, container that cannot be copied, other image, missing new image, foreign container with the name, resume after the rename, resume with an existing new container, resume in `rolling_back`, old container started again, existing result, parameter check), 8 tests of the manager and the settings in the one-container mode.
+- Review by a codex child: I fixed the write error of the marker file, the 304 on start, and the label check of the helper container. I did not change one finding: a database restore that fails is a warning and a note in the result, like `update.sh`. The migration rules of AGENTS.md say that the old server works with the database of the new version.
+- Checks on this machine (macOS): `scripts/check-all.sh` passed (all 8 steps, before the review fixes; the Rust tests and clippy ran again after them). `bash deploy/tests/*.test.sh` passed (28, 68, 51). `deploy/e2e.sh` passed in 133 s.
+- Live check (own names, a registry on an own port, a bind-mounted dev-auth config; see "What I did not do"): a server as one `docker run` with a bind-mounted config file and the volume. (1) An update to a new tag ended `done`: same name, ports, binds and restart policy, new image defaults (`PERRY_BUILD_ID`, label), `PERRY_WORKSPACE_IMAGE` replaced, old container and helper removed. A workspace with an override moved to the new workspace image. (2) An update to an image that exits at start ended `rolled_back` (the old container with its old id and restart policy, the database copy back). (3) A stop of the helper (`docker stop`, `docker kill`) in the middle: the new server started, and the update resumed and ended `done`; a stop during the rollback: the old server resumed it and ended `rolled_back`. I removed all containers, volumes, network, registry image and image tags of the check.
+
+What I did not do:
+
+- I ran `scripts/check-all.sh` on macOS only (the host of this run), not on Linux and Windows.
+- The live check used the dev auth mode (a bind-mounted TOML file with `[auth] mode = "dev"`) and not an OIDC provider. The update code does not depend on the sign-in. The user was made an admin in the database.
+- I did not run the Compose update (`deploy/update.sh` did not change; `deploy/tests/update.test.sh` and `deploy/e2e.sh` passed).
+- No UI change. The Updates page shows the rows as before; the log path in a result is a path inside the container (`/data/update/<id>.log`).
+- The BuildKit cache records with the ids `lw125-*` (about 1.4 GB) are still in the shared cache. `docker builder prune --filter id=...` is not accepted here. A `docker builder prune --filter until=1h` removes them later.
+
+What the orchestrator must check:
+
+- `scripts/check-all.sh` on Linux and Windows. `container.rs` has `cfg(unix)` code for the mode 0600 of the plan file.
+- A server with a mounted config file whose `data_dir` is not `/data` (the check needs the data and update directories on mounts).
+- A real OIDC sign-in in the one-container mode (WI-124 did this) and the Updates page in the browser.
+- That the helper works with an image whose entrypoint passes the arguments to `perry-server` (the image of this repository does). An entrypoint that ignores the arguments starts a second server in the helper container. I saw this with a test image.
+- The old and the new server container have the same published ports. While a new container exists and holds the ports, the old container cannot start by hand. A helper that stops with no server must be started again by Docker (the restart policy) or by the new server.
+
 ## Follow-ups
+
+- Make the helper refuse to start when its entrypoint does not run `update-container` (for example an env flag that the server checks at start), so that a wrong entrypoint cannot start a second server on the same data.
+- Show the mode (Compose or one container) and a log path that the user can read in Settings > Instance > Updates.
+- A Linux executor container for the one-container mode, and the update of an executor.
+- Remove a leftover `<name>-pre-<id>` container (a failed removal after `done`) at the next server start.

@@ -13,10 +13,18 @@
 //! - After `done`, the rollout moves the workspaces to the new image (with a fallback), and
 //!   then the server tells the session of the update.
 //!
+//! A server in one container (WI-125, no Compose) has the same flow. The updater is a helper
+//! container from the image of the server itself. It runs `perry-server update-container`
+//! ([`container`]) and recreates the server container with the Docker API. The parameters are
+//! in `<id>.container.json`. The files are in `<data dir>/update`.
+//!
 //! The files of an update are in the directory `update_dir`: `<id>.params`, `<id>.state`,
 //! `<id>.env.prev`, `<id>.log` and `<id>.result`. The first line of the result is `done`,
 //! `rolled_back` or `failed`. The next lines are the reason.
 
+pub mod container;
+#[cfg(test)]
+mod container_tests;
 mod rollout;
 mod settings;
 #[cfg(test)]
@@ -29,13 +37,13 @@ use std::time::Duration;
 
 pub use rollout::{Rollout, StateRollout};
 pub use settings::{
-    DEFAULT_UPDATER_IMAGE, ImageSet, UpdateSettings, image_tag, repository_name, valid_image,
-    valid_tag,
+    ContainerMode, DEFAULT_UPDATER_IMAGE, ImageSet, UpdateSettings, image_tag, repository_name,
+    valid_image, valid_tag,
 };
 
 use crate::app::WorkspaceHost;
 use crate::db::{Db, DbError, NewUpdate, Update, UpdateState};
-use crate::docker::{ContainerSpec, DockerApi};
+use crate::docker::{ContainerInfo, ContainerSpec, DockerApi};
 
 /// How long an update may run, from its start. After this time the row is `failed`.
 pub const MAX_UPDATE_AGE: Duration = Duration::from_secs(10 * 60);
@@ -316,13 +324,16 @@ impl UpdateManager {
 
     async fn prepare_and_launch(&self, row: &Update) -> Result<(), String> {
         let settings = self.settings().map_err(str::to_owned)?;
-        // 1. Check: pull first. A failure changes nothing.
+        // 1. Check: pull first. A failure changes nothing. A server in one container has no
+        // executor container and no updater image: the helper uses the image of the server.
         let mut images = vec![
             row.to_server_image.as_str(),
             row.to_workspace_image.as_str(),
-            row.to_executor_image.as_str(),
         ];
-        images.push(settings.updater_image.as_str());
+        if settings.container.is_none() {
+            images.push(row.to_executor_image.as_str());
+            images.push(settings.updater_image.as_str());
+        }
         images.dedup();
         for image in images {
             self.pull(image).await?;
@@ -334,6 +345,10 @@ impl UpdateManager {
                 tracing::warn!(update = %row.id, %reason,
                     "cannot pull a workspace override image; the rollout tries again");
             }
+        }
+        // A server in one container: check that its container can be copied, before any change.
+        if let Some(container) = &settings.container {
+            self.check_container_plan(settings, container, row).await?;
         }
         // 2. Record, 3. back up. The copy has the row in the state `started`: a rollback gives
         // the old server a database in which the update is still `started`.
@@ -351,8 +366,114 @@ impl UpdateManager {
             .await
             .map_err(|e| format!("cannot make the database copy: {e}"))?;
         // 4. Swap: the updater.
-        self.write_params(settings, row)?;
+        if let Some(container) = &settings.container {
+            self.write_container_params(settings, container, row)
+                .await?;
+        } else {
+            self.write_params(settings, row)?;
+        }
         self.launch_updater(&row.id, false).await
+    }
+
+    /// The inspect data of the own container, and the config of its image.
+    async fn own_inspect(
+        &self,
+        container: &ContainerMode,
+    ) -> Result<
+        (
+            bollard::models::ContainerInspectResponse,
+            bollard::models::ImageConfig,
+        ),
+        String,
+    > {
+        let own = self
+            .docker
+            .inspect_container_full(&container.id)
+            .await
+            .map_err(|e| format!("cannot inspect the server container: {e}"))?
+            .ok_or("the server container does not exist")?;
+        let image = self
+            .docker
+            .inspect_image_full(&container.image_id)
+            .await
+            .map_err(|e| format!("cannot inspect the server image: {e}"))?
+            .ok_or("the image of the server container is not present")?;
+        Ok((own, image.config.unwrap_or_default()))
+    }
+
+    /// Check before the first change that the helper can do its work: the container can be
+    /// copied, it is on the workspace network, and the data directory and the update
+    /// directory are on mounts (the helper gets the same mounts).
+    async fn check_container_plan(
+        &self,
+        settings: &UpdateSettings,
+        container: &ContainerMode,
+        row: &Update,
+    ) -> Result<(), String> {
+        let (own, image_config) = self.own_inspect(container).await?;
+        crate::docker::spec_copy::build(
+            &own,
+            &image_config,
+            &row.to_server_image,
+            &row.id,
+            &crate::docker::spec_copy::EnvReplace::default(),
+        )
+        .map_err(|e| format!("this server container cannot be updated: {e}"))?;
+        let on_network = own
+            .network_settings
+            .as_ref()
+            .and_then(|n| n.networks.as_ref())
+            .is_some_and(|n| n.contains_key(&settings.network));
+        if !on_network {
+            return Err(format!(
+                "the server container is not on the network {}. The update must reach the new server there",
+                settings.network
+            ));
+        }
+        let mounts: Vec<String> = own
+            .mounts
+            .iter()
+            .flatten()
+            .filter_map(|m| m.destination.clone())
+            .collect();
+        for dir in [&settings.data_dir, &settings.update_dir] {
+            if !under_mount(dir, &mounts) {
+                return Err(format!(
+                    "the directory {} is not on a volume or a bind mount. The update helper could not see its files",
+                    dir.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn write_container_params(
+        &self,
+        settings: &UpdateSettings,
+        container: &ContainerMode,
+        row: &Update,
+    ) -> Result<(), String> {
+        let (own, _) = self.own_inspect(container).await?;
+        let params = container::Params {
+            id: row.id.clone(),
+            name: own
+                .name
+                .clone()
+                .unwrap_or_default()
+                .trim_start_matches('/')
+                .to_owned(),
+            old_container_id: own.id.clone().unwrap_or_default(),
+            old_image_id: own.image.clone().unwrap_or_default(),
+            to_server_image: row.to_server_image.clone(),
+            to_workspace_image: row.to_workspace_image.clone(),
+            data_dir: settings.data_dir.display().to_string(),
+            network: settings.network.clone(),
+            port: container.port,
+            timeout_secs: 120,
+        };
+        params.check()?;
+        container::write_params(&settings.update_dir, &params)
+            .map_err(|e| format!("cannot write the update parameters: {e}"))
     }
 
     fn write_params(&self, settings: &UpdateSettings, row: &Update) -> Result<(), String> {
@@ -413,6 +534,9 @@ impl UpdateManager {
     /// Start the updater container. It does nothing when the container runs already.
     async fn launch_updater(&self, id: &str, resume: bool) -> Result<(), String> {
         let settings = self.settings().map_err(str::to_owned)?;
+        if let Some(container) = &settings.container {
+            return self.launch_helper(settings, container, id, resume).await;
+        }
         let name = updater_name(id);
         match self.docker.inspect_container(&name).await {
             Ok(Some(c)) if c.running => return Ok(()),
@@ -482,6 +606,128 @@ impl UpdateManager {
             .or_default() += 1;
         tracing::info!(update = %id, resume, "the updater started");
         Ok(())
+    }
+
+    /// Start the helper container of a server in one container. It runs from the image of
+    /// this server with the same mounts (`VolumesFrom`), and it joins the workspace network.
+    /// It does nothing when the helper runs already.
+    async fn launch_helper(
+        &self,
+        settings: &UpdateSettings,
+        container: &ContainerMode,
+        id: &str,
+        resume: bool,
+    ) -> Result<(), String> {
+        use bollard::models::{
+            ContainerCreateBody, EndpointSettings, HostConfig, NetworkingConfig, RestartPolicy,
+            RestartPolicyNameEnum,
+        };
+        let name = updater_name(id);
+        match self.docker.inspect_container(&name).await {
+            // Only a container with the label of this update is the helper. Another container
+            // with this name is not ours: do not use it and do not remove it.
+            Ok(Some(c)) if !is_helper(&c, id) => {
+                return Err(format!(
+                    "a container with the name {name} exists, and it is not the helper of this update"
+                ));
+            }
+            Ok(Some(c)) if c.running => return Ok(()),
+            Ok(Some(c)) => {
+                let _ = self.docker.remove_container(&c.id).await;
+            }
+            Ok(None) => {}
+            Err(e) => return Err(format!("cannot look for the helper: {e}")),
+        }
+        let (own, _) = self.own_inspect(container).await?;
+        let mut command = vec![
+            "update-container".to_owned(),
+            "--dir".to_owned(),
+            settings.update_dir.display().to_string(),
+            "--id".to_owned(),
+            id.to_owned(),
+        ];
+        if resume {
+            command.push("--resume".to_owned());
+        }
+        let user = own
+            .config
+            .as_ref()
+            .and_then(|c| c.user.clone())
+            .filter(|u| !u.is_empty());
+        let env: Vec<String> = ["DOCKER_HOST", "DOCKER_API_VERSION"]
+            .iter()
+            .filter_map(|k| std::env::var(k).ok().map(|v| format!("{k}={v}")))
+            .collect();
+        let body = ContainerCreateBody {
+            image: Some(container.image_id.clone()),
+            cmd: Some(command),
+            user,
+            env: (!env.is_empty()).then_some(env),
+            labels: Some(
+                [(
+                    crate::docker::spec_copy::LABEL_UPDATE.to_owned(),
+                    id.to_owned(),
+                )]
+                .into(),
+            ),
+            host_config: Some(HostConfig {
+                // The same volumes, binds and the Docker socket as the server.
+                volumes_from: Some(vec![container.id.clone()]),
+                group_add: own.host_config.as_ref().and_then(|h| h.group_add.clone()),
+                network_mode: Some(settings.network.clone()),
+                // Docker starts the helper again after a failure, so that a stop in the middle
+                // does not leave the update open.
+                restart_policy: Some(RestartPolicy {
+                    name: Some(RestartPolicyNameEnum::ON_FAILURE),
+                    maximum_retry_count: Some(5),
+                }),
+                ..Default::default()
+            }),
+            networking_config: Some(NetworkingConfig {
+                endpoints_config: Some(
+                    [(
+                        settings.network.clone(),
+                        EndpointSettings {
+                            aliases: Some(vec![name.clone()]),
+                            ..Default::default()
+                        },
+                    )]
+                    .into(),
+                ),
+            }),
+            ..Default::default()
+        };
+        let created = self
+            .docker
+            .create_container_body(&name, body)
+            .await
+            .map_err(|e| format!("cannot create the helper: {e}"))?;
+        if let Err(e) = self.docker.start_container(&created).await {
+            let _ = self.docker.remove_container(&created).await;
+            return Err(format!("cannot start the helper: {e}"));
+        }
+        *self
+            .launches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(id.to_owned())
+            .or_default() += 1;
+        tracing::info!(update = %id, resume, "the helper started");
+        Ok(())
+    }
+
+    /// Remove the helper container of an update when it does not run. Only a server in one
+    /// container has such a container (the Compose updater removes itself).
+    async fn remove_helper(&self, id: &str) {
+        if !matches!(&self.settings, Ok(s) if s.container.is_some()) {
+            return;
+        }
+        if let Ok(Some(c)) = self.docker.inspect_container(&updater_name(id)).await
+            && !c.running
+            && is_helper(&c, id)
+        {
+            let _ = self.docker.remove_container(&c.id).await;
+        }
     }
 
     // ---- finish ----
@@ -574,11 +820,12 @@ impl UpdateManager {
     /// two launches in this process, give up.
     async fn restart_updater(&self, row: &Update) -> Result<(), String> {
         let settings = self.settings().map_err(str::to_owned)?;
-        if !settings
-            .update_dir
-            .join(format!("{}.params", row.id))
-            .exists()
-        {
+        let params = if settings.container.is_some() {
+            container::params_path(&settings.update_dir, &row.id)
+        } else {
+            settings.update_dir.join(format!("{}.params", row.id))
+        };
+        if !params.exists() {
             return Err("the update did not start: it has no parameter file".to_owned());
         }
         let launches = self
@@ -609,6 +856,7 @@ impl UpdateManager {
             }
         }
         tracing::info!(update = %row.id, state = state.as_str(), ?reason, "the update is final");
+        self.remove_helper(&row.id).await;
         let Ok(Some(row)) = self.db.get_update(&row.id).await else {
             return;
         };
@@ -865,6 +1113,20 @@ fn new_override_of(
             .or_else(moved_default),
         None => moved_default(),
     }
+}
+
+/// True when the container is the helper of the update `id` (it has the label of the update).
+fn is_helper(c: &ContainerInfo, id: &str) -> bool {
+    c.labels
+        .get(crate::docker::spec_copy::LABEL_UPDATE)
+        .is_some_and(|v| v == id)
+}
+
+/// True when `path` is a mount destination or is below one.
+fn under_mount(path: &Path, mounts: &[String]) -> bool {
+    mounts
+        .iter()
+        .any(|m| path.starts_with(Path::new(m)) && Path::new(m) != Path::new("/"))
 }
 
 /// The age of an update.

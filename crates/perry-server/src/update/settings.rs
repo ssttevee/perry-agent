@@ -20,7 +20,7 @@ pub const DEFAULT_RELEASE_REGISTRY: &str = "ghcr.io/ssttevee";
 pub const DEFAULT_UPDATE_DIR: &str = "/var/lib/perry/update";
 
 /// The reason when the server does not run in a Compose stack (one `docker run`, WI-124).
-pub const SINGLE_CONTAINER_REASON: &str = "Self-update is not available for a single-container installation (no Compose stack). To update, pull the new server image and start the container again. The data volume keeps your data. See docs/install-manual.md.";
+pub const SINGLE_CONTAINER_REASON: &str = "Self-update is not available: the server does not run in a Compose stack, and it cannot find its own container. To update, pull the new server image and start the container again. The data volume keeps your data. See docs/install-manual.md.";
 
 /// The three images of a stack.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,12 +53,38 @@ pub struct UpdateSettings {
     pub network: String,
     pub health_url: String,
     pub docker_socket: String,
+    /// Set for a server in one container (WI-125). The Compose fields above are empty then.
+    pub container: Option<ContainerMode>,
+}
+
+/// What the update needs to know about a server in one container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerMode {
+    /// The full ID of the container of this server process.
+    pub id: String,
+    pub name: String,
+    /// The ID of the image of this container. The helper starts from it.
+    pub image_id: String,
+    /// The port of the server inside the container.
+    pub port: u16,
 }
 
 fn label<'a>(own: Option<&'a ContainerInfo>, name: &str) -> Option<&'a str> {
     own.and_then(|c| c.labels.get(name))
         .map(String::as_str)
         .filter(|v| !v.is_empty())
+}
+
+/// The registry of the images that a tag means.
+fn registry_of(env: &dyn Fn(&str) -> Option<String>, config: &ServerConfig) -> String {
+    let registry = non_empty(env("PERRY_UPDATE_REGISTRY")).unwrap_or_else(|| {
+        if config.docker.dev_registry.is_some() {
+            DEFAULT_DEV_UPDATE_REGISTRY.to_owned()
+        } else {
+            DEFAULT_RELEASE_REGISTRY.to_owned()
+        }
+    });
+    registry.trim_end_matches('/').to_owned()
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
@@ -74,9 +100,11 @@ impl UpdateSettings {
         own: Option<&ContainerInfo>,
         config: &ServerConfig,
     ) -> Result<Self, String> {
-        let deploy_dir = non_empty(env("PERRY_DEPLOY_DIR"))
+        let Some(deploy_dir) = non_empty(env("PERRY_DEPLOY_DIR"))
             .or_else(|| label(own, "com.docker.compose.project.working_dir").map(str::to_owned))
-            .ok_or_else(|| SINGLE_CONTAINER_REASON.to_owned())?;
+        else {
+            return Self::detect_container(env, own, config);
+        };
         let deploy_dir = PathBuf::from(deploy_dir);
         let project = non_empty(env("PERRY_PROJECT"))
             .or_else(|| label(own, "com.docker.compose.project").map(str::to_owned))
@@ -103,14 +131,7 @@ impl UpdateSettings {
                 update_dir.display()
             ));
         }
-        let registry = non_empty(env("PERRY_UPDATE_REGISTRY")).unwrap_or_else(|| {
-            if config.docker.dev_registry.is_some() {
-                DEFAULT_DEV_UPDATE_REGISTRY.to_owned()
-            } else {
-                DEFAULT_RELEASE_REGISTRY.to_owned()
-            }
-        });
-        let registry = registry.trim_end_matches('/').to_owned();
+        let registry = registry_of(env, config);
         let settings = Self {
             deploy_dir,
             env_file,
@@ -129,9 +150,63 @@ impl UpdateSettings {
             ),
             docker_socket: non_empty(env("PERRY_DOCKER_SOCKET"))
                 .unwrap_or_else(|| "/var/run/docker.sock".to_owned()),
+            container: None,
         };
         settings.check()?;
         Ok(settings)
+    }
+
+    /// The settings of a server in one container (WI-125). There is no deploy directory. The
+    /// files of the update are in `<data dir>/update`.
+    fn detect_container(
+        env: &dyn Fn(&str) -> Option<String>,
+        own: Option<&ContainerInfo>,
+        config: &ServerConfig,
+    ) -> Result<Self, String> {
+        let own = own
+            .filter(|c| !c.id.is_empty() && !c.image_id.is_empty())
+            .ok_or_else(|| SINGLE_CONTAINER_REASON.to_owned())?;
+        let server_image = non_empty(env("PERRY_SERVER_IMAGE"))
+            .or_else(|| Some(own.image.clone()).filter(|i| !i.is_empty()))
+            .ok_or_else(|| "the server does not know its own image".to_owned())?;
+        valid_image(&server_image)?;
+        let ip = config.listen.ip();
+        if ip.is_loopback() {
+            return Err(format!(
+                "the server listens on {ip}, so the update cannot check the new server. Listen on 0.0.0.0."
+            ));
+        }
+        let update_dir = non_empty(env("PERRY_UPDATE_DIR"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| config.data_dir.join("update"));
+        std::fs::create_dir_all(&update_dir).map_err(|e| {
+            format!(
+                "cannot make the update directory {}: {e}",
+                update_dir.display()
+            )
+        })?;
+        let registry = registry_of(env, config);
+        valid_registry(&registry)?;
+        Ok(Self {
+            deploy_dir: PathBuf::new(),
+            env_file: PathBuf::new(),
+            project: String::new(),
+            host_update_dir: update_dir.clone(),
+            update_dir,
+            data_dir: config.data_dir.clone(),
+            registry,
+            server_image,
+            updater_image: String::new(),
+            network: config.docker.network.clone(),
+            health_url: String::new(),
+            docker_socket: String::new(),
+            container: Some(ContainerMode {
+                id: own.id.clone(),
+                name: own.name.clone(),
+                image_id: own.image_id.clone(),
+                port: config.listen.port(),
+            }),
+        })
     }
 
     /// The paths and names go into a shell file. Refuse what would need quoting.

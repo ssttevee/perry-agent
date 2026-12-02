@@ -46,6 +46,19 @@ enum Command {
         #[arg(long)]
         allow_empty_database: bool,
     },
+    /// Update the server container (the helper of the self-update, WI-125). The server starts
+    /// it in a helper container. It does not read the config.
+    UpdateContainer {
+        /// The directory of the update files.
+        #[arg(long)]
+        dir: PathBuf,
+        /// The update id.
+        #[arg(long)]
+        id: String,
+        /// Continue an update that stopped in the middle.
+        #[arg(long)]
+        resume: bool,
+    },
 }
 
 /// Read the config file (if there is one) and the environment.
@@ -180,6 +193,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let cli = Cli::parse();
+    // The helper of the self-update has no server config and needs none.
+    if let Some(Command::UpdateContainer { dir, id, resume }) = &cli.command {
+        let code = perry_server::update::container::run_helper(dir, id, *resume).await?;
+        std::process::exit(code);
+    }
     let config = load_config(&cli)?;
 
     if let Some(Command::CleanupOrphans {
@@ -326,6 +344,24 @@ mod tests {
                 apply: true,
                 allow_empty_database: false
             })
+        ));
+    }
+
+    #[test]
+    fn the_helper_command_needs_no_config() {
+        let cli = Cli::try_parse_from([
+            "perry-server",
+            "update-container",
+            "--dir",
+            "/data/update",
+            "--id",
+            "u1",
+            "--resume",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::UpdateContainer { resume: true, .. })
         ));
     }
 }
