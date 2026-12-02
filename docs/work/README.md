@@ -163,7 +163,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-123](WI-123-external-auth-and-proxy.md) | Use an existing OIDC provider and an existing reverse proxy | 37 | 114, 122 | done |
 | [WI-124](WI-124-single-container-server.md) | Run the server as one container (config from the environment) | 38 | 123 | done |
 | [WI-125](WI-125-single-container-update.md) | Self-update for a server in one container (helper container, rollback) | 39 | 114, 122, 124 | done |
-| [WI-126](WI-126-flaky-app-tests.md) | Fix two flaky server tests on Linux (continue prompt, runner guards) | 39 | 112 | todo |
+| [WI-126](WI-126-flaky-app-tests.md) | Fix two flaky server tests on Linux (continue prompt, runner guards) | 39 | 112 | done |
 
 ## Backlog (not yet in a wave)
 
