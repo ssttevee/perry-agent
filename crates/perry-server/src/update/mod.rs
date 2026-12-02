@@ -43,7 +43,7 @@ pub use settings::{
 
 use crate::app::WorkspaceHost;
 use crate::db::{Db, DbError, NewUpdate, Update, UpdateState};
-use crate::docker::{ContainerSpec, DockerApi};
+use crate::docker::{ContainerInfo, ContainerSpec, DockerApi};
 
 /// How long an update may run, from its start. After this time the row is `failed`.
 pub const MAX_UPDATE_AGE: Duration = Duration::from_secs(10 * 60);
@@ -624,6 +624,13 @@ impl UpdateManager {
         };
         let name = updater_name(id);
         match self.docker.inspect_container(&name).await {
+            // Only a container with the label of this update is the helper. Another container
+            // with this name is not ours: do not use it and do not remove it.
+            Ok(Some(c)) if !is_helper(&c, id) => {
+                return Err(format!(
+                    "a container with the name {name} exists, and it is not the helper of this update"
+                ));
+            }
             Ok(Some(c)) if c.running => return Ok(()),
             Ok(Some(c)) => {
                 let _ = self.docker.remove_container(&c.id).await;
@@ -717,6 +724,7 @@ impl UpdateManager {
         }
         if let Ok(Some(c)) = self.docker.inspect_container(&updater_name(id)).await
             && !c.running
+            && is_helper(&c, id)
         {
             let _ = self.docker.remove_container(&c.id).await;
         }
@@ -1105,6 +1113,13 @@ fn new_override_of(
             .or_else(moved_default),
         None => moved_default(),
     }
+}
+
+/// True when the container is the helper of the update `id` (it has the label of the update).
+fn is_helper(c: &ContainerInfo, id: &str) -> bool {
+    c.labels
+        .get(crate::docker::spec_copy::LABEL_UPDATE)
+        .is_some_and(|v| v == id)
 }
 
 /// True when `path` is a mount destination or is below one.

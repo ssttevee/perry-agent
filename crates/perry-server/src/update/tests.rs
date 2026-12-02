@@ -149,7 +149,12 @@ impl DockerApi for FakeDocker {
             name: name.to_owned(),
             image: body.image.clone().unwrap_or_default(),
             image_id: String::new(),
-            labels: Labels::new(),
+            labels: body
+                .labels
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
             env: vec![],
             running: false,
         };
@@ -1594,6 +1599,30 @@ mod container_mode {
                 .contains_key(&updater_name(&row.id))
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn a_container_with_the_helper_name_but_no_label_is_not_used_or_removed() {
+        let e = env_container(good).await;
+        let row = e.mgr.start(tag("dev-new")).await.unwrap();
+        wait_for(|| async { e.docker.state().bodies.len() == 1 }).await;
+        // Put a stranger with the same name and no label in the place of the helper.
+        let name = updater_name(&row.id);
+        {
+            let mut s = e.docker.state();
+            let (info, spec) = s.containers.get(&name).cloned().unwrap();
+            let mut stranger = info;
+            stranger.labels = Labels::new();
+            stranger.running = false;
+            s.containers.insert(name.clone(), (stranger, spec));
+        }
+        let before = e.docker.state().bodies.len();
+        // The watch finds no result and no running helper. It must not remove the stranger.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(e.docker.state().bodies.len(), before);
+        assert!(e.docker.state().containers.contains_key(&name));
+        wait_state(&e, &row.id, UpdateState::Failed).await;
+        assert!(e.docker.state().containers.contains_key(&name));
     }
 
     #[tokio::test]

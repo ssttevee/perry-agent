@@ -321,7 +321,8 @@ impl DockerApi for BollardDocker {
     }
 
     async fn start_container(&self, id: &str) -> Result<(), DockerError> {
-        self.docker.start_container(id, None).await.map_err(map_err)
+        // Docker answers 304 when the container runs already. That is success.
+        not_modified_ok(self.docker.start_container(id, None).await.map_err(map_err))
     }
 
     async fn stop_container(&self, id: &str, timeout_secs: u64) -> Result<(), DockerError> {

@@ -415,7 +415,13 @@ impl Helper<'_> {
         }
         // 3. The new container.
         let new_id = self.create_new(&plan).await?;
-        let _ = self.write_file("newran", "1\n", false);
+        // The marker says that the new server can have changed the database. Without it a
+        // rollback would not put the database copy back, so a failed write stops here.
+        self.write_file("newran", "1\n", false).map_err(|e| {
+            Fail::Rollback(format!(
+                "cannot write the marker file of the new server: {e}"
+            ))
+        })?;
         self.docker
             .start_container(&new_id)
             .await
