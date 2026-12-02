@@ -208,7 +208,7 @@ docker network inspect perry-net --format '{{range .Containers}}{{.Name}} {{end}
 
 The network must list `perry-server`. Open `https://perry.example.org` and sign in.
 
-## 10. Problems
+## 11. Problems
 
 - `the public base URL is not set`: set `PERRY_BASE_URL`.
 - The server does not start and the log names the OIDC provider: the container cannot reach the issuer. Check DNS and the CA.
