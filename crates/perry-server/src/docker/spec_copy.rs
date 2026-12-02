@@ -36,8 +36,9 @@ pub struct EnvReplace {
     pub server_image: Option<String>,
 }
 
-/// The new container.
-#[derive(Debug, Clone)]
+/// The new container. It can go to a file, so that a helper that starts again makes the same
+/// container.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NewContainer {
     /// The create body. It has only the first network.
     pub body: ContainerCreateBody,

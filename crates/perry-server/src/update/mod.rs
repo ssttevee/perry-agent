@@ -17,6 +17,9 @@
 //! `<id>.env.prev`, `<id>.log` and `<id>.result`. The first line of the result is `done`,
 //! `rolled_back` or `failed`. The next lines are the reason.
 
+pub mod container;
+#[cfg(test)]
+mod container_tests;
 mod rollout;
 mod settings;
 #[cfg(test)]
