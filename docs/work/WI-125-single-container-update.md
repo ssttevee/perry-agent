@@ -75,6 +75,13 @@ What the orchestrator must check:
 - That the helper works with an image whose entrypoint passes the arguments to `perry-server` (the image of this repository does). An entrypoint that ignores the arguments starts a second server in the helper container. I saw this with a test image.
 - The old and the new server container have the same published ports. While a new container exists and holds the ports, the old container cannot start by hand. A helper that stops with no server must be started again by Docker (the restart policy) or by the new server.
 
+### Orchestrator checks after the merge
+
+- `deploy/tests/*.test.sh`: all passed (28, 68, 51).
+- `deploy/e2e.sh`: passed in 176 s.
+- `scripts/check-all.sh` on Linux (dev workspace container): all steps ok except two tests in `crates/perry-server/tests/app.rs`: `a_restart_during_a_turn_sends_exactly_one_continue_prompt` and `a_runner_that_goes_away_releases_the_guards`. Both also fail about 2 times in 5 on the commit before this merge, so this item did not cause them. WI-126 fixes them.
+- Windows: not run. The Windows executor is offline.
+
 ## Follow-ups
 
 - Make the helper refuse to start when its entrypoint does not run `update-container` (for example an env flag that the server checks at start), so that a wrong entrypoint cannot start a second server on the same data.
