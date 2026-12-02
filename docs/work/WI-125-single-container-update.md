@@ -1,10 +1,10 @@
 # WI-125: Self-update for a server in one container
 
-- Status: todo
+- Status: in-progress
 - Wave: 39
 - Depends on: 114, 122, 124
 - Path: `crates/perry-server` (`update/`, `main.rs`, `docker/`), `docs/install-manual.md`, `deploy/README.md` (section 1c, only a pointer), `docs/design-v8.md` (section 7, a short note)
-- Branch:
+- Branch: ssttevee/single-container-update
 
 ## Goal
 
