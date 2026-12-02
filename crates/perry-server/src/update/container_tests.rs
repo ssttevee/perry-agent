@@ -647,6 +647,23 @@ async fn a_run_after_the_swap_continues_and_does_not_stop_the_old_container_agai
 }
 
 #[tokio::test]
+async fn an_old_container_that_was_started_again_is_stopped_before_the_new_one_starts() {
+    let e = Env::new();
+    // The helper stopped after the rename. Someone started the old container again.
+    e.docker.mutate("perry-server", |c| {
+        c.name = Some("/perry-server-pre-u1".into());
+    });
+    assert_eq!(e.helper().run(true).await, Some(Final::Done));
+    let calls = e.docker.calls();
+    let stop = calls
+        .iter()
+        .position(|c| c == &format!("stop {OLD_ID}"))
+        .unwrap();
+    let start = calls.iter().position(|c| c == "start new").unwrap();
+    assert!(stop < start, "{calls:?}");
+}
+
+#[tokio::test]
 async fn a_created_but_not_started_new_container_is_used_again() {
     let e = Env::new();
     // Run until the new container is created, then stop the helper: a failed start.

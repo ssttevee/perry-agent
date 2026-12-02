@@ -355,6 +355,17 @@ impl Helper<'_> {
                     }
                 } else if name_now == p.pre_name() {
                     swapped = true;
+                    // Someone started the old container again (a server start after a stop of
+                    // the helper). It must not run beside the new one.
+                    if running(o) {
+                        self.log("the old container runs again; stop it");
+                        self.docker
+                            .stop_container(&p.old_container_id, self.timing.stop_secs)
+                            .await
+                            .map_err(|e| {
+                                Fail::Rollback(docker_err("cannot stop the old container", e))
+                            })?;
+                    }
                 } else {
                     return Err(Fail::Fatal(format!(
                         "the old container has the unexpected name {name_now}"

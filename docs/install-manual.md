@@ -178,7 +178,7 @@ If one of these is missing, the update stops before the first change and the row
 
 ### If the helper stops in the middle
 
-Each step of the helper is safe to run again. Docker starts the helper again after a failure. When the server runs, it starts the helper again with `--resume` if the helper has no result. When no server runs, start the container `<name>-pre-<id>` (the old server). It finds the open update and resumes it. The old server always comes back if the new one does not work.
+Each step of the helper is safe to run again. Docker starts the helper again after a failure. When the server runs, it starts the helper again with `--resume` if the helper has no result. A new server that starts does the same, so a stop of the helper does not leave the update open. When no server answers and the helper does not run, remove the new container (if it exists) and start the container `<name>-pre-<id>` (the old server). It finds the open update and resumes it, or rolls it back.
 
 ### Update by hand
 
