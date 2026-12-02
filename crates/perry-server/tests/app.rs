@@ -65,6 +65,8 @@ struct Running {
 struct Forwarder {
     addr: SocketAddr,
     conns: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    /// While set, the forwarder drops each new connection at once.
+    paused: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Forwarder {
@@ -73,8 +75,13 @@ impl Forwarder {
         let addr = listener.local_addr().unwrap();
         let conns: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> = Arc::default();
         let list = conns.clone();
+        let paused: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+        let pause = paused.clone();
         tokio::spawn(async move {
             while let Ok((mut inbound, _)) = listener.accept().await {
+                if pause.load(std::sync::atomic::Ordering::SeqCst) {
+                    continue;
+                }
                 let task = tokio::spawn(async move {
                     if let Ok(mut outbound) = tokio::net::TcpStream::connect(target).await {
                         let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
@@ -83,7 +90,16 @@ impl Forwarder {
                 list.lock().unwrap().push(task);
             }
         });
-        Self { addr, conns }
+        Self {
+            addr,
+            conns,
+            paused,
+        }
+    }
+
+    fn pause(&self, paused: bool) {
+        self.paused
+            .store(paused, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn cut(&self) {
@@ -199,6 +215,21 @@ impl FakeHost {
         let addr = self.running.lock().unwrap().get(id).unwrap().addr;
         self.halt(id).await;
         self.start(id, addr).await;
+    }
+
+    /// Restart the runner like a container restart: the connection ends first, and no client
+    /// reaches the old daemon again. So the client never sees the exit of the agent process
+    /// from the old daemon. It sees a new daemon with no sessions.
+    async fn restart_cut(&self, id: &str) {
+        let forwarder = self.forwarders.lock().unwrap().get(id).cloned();
+        if let Some(f) = &forwarder {
+            f.pause(true);
+            f.cut();
+        }
+        self.restart(id).await;
+        if let Some(f) = &forwarder {
+            f.pause(false);
+        }
     }
 }
 
@@ -1056,11 +1087,18 @@ async fn a_runner_that_goes_away_releases_the_guards() {
         )
         .await;
     assert_eq!(st, StatusCode::OK);
+    // The run must have started. A restart before it leaves nothing to stop: the session
+    // stays `idle`. The guard exists before the run starts, so the guard is not enough.
+    s.wait_status("alice", &sid, "running").await;
     wait_guards(&s.host, 1).await;
     // The runner restarts and forgets the session. The pool learns it and marks the session.
-    s.host.restart(&ws).await;
-    s.host.forwarders.lock().unwrap().get(&ws).unwrap().cut();
-    s.wait_status("alice", &sid, "stopped").await;
+    s.host.restart_cut(&ws).await;
+    // The pool marks the session `stopped` with the loss. The server then sends the continue
+    // prompt at once, and the fake turn ends in a few milliseconds. So the test cannot rely
+    // on a poll that sees `stopped`. It waits for the continue prompt and the end of its turn.
+    wait_continue_prompts(&s, &sid, 1).await;
+    s.wait_status("alice", &sid, "idle").await;
+    // No guard of the lost run stays. The continue turn is over and released its own guard.
     wait_guards(&s.host, 0).await;
     s.app.shutdown().await;
 }
@@ -1149,8 +1187,7 @@ async fn a_runner_restart_stops_the_session_and_a_prompt_starts_it_again() {
     assert!(before["last_seq"].as_u64().unwrap() > 1);
 
     // The runner restarts on the same address. It forgets all sessions.
-    s.host.restart(&ws).await;
-    s.host.forwarders.lock().unwrap().get(&ws).unwrap().cut();
+    s.host.restart_cut(&ws).await;
     // The client reconnects and the pool marks the session as stopped.
     s.wait_status("alice", &sid, "stopped").await;
 
@@ -2150,8 +2187,7 @@ async fn working_session(s: &Server, prompt: &str) -> (String, String) {
 
 /// Restart the runner: a new daemon with no sessions, and the old connection ends.
 async fn restart_runner(s: &Server, ws: &str) {
-    s.host.restart(ws).await;
-    s.host.forwarders.lock().unwrap().get(ws).unwrap().cut();
+    s.host.restart_cut(ws).await;
 }
 
 #[tokio::test]
