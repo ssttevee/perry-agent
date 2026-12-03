@@ -229,11 +229,13 @@ run() {
   else
     results+=(FAILED)
     failures=$((failures + 1))
-    # Test names come from the lines "test <name> ... FAILED" of the test harness.
+    # Test names come from the lines "test <name> ... FAILED" of the Rust test harness, and
+    # from the top-level lines "not ok <n> - <name>" of the TAP output of `node --test`.
     local t
     while IFS= read -r t; do
       [ -n "$t" ] && failed_tests+=("$t ($name)")
-    done < <(sed -n 's/\r$//; s/^test \(.*\) \.\.\. FAILED$/\1/p' "$log")
+    done < <(sed -n -e 's/\r$//' -e 's/^test \(.*\) \.\.\. FAILED$/\1/p' \
+      -e 's/^not ok [0-9][0-9]* - \(.*\)$/\1/p' "$log")
   fi
 }
 
@@ -284,6 +286,16 @@ run "deploy: update.sh test" "$root" bash deploy/tests/update.test.sh
 # The test of scripts/dev/linux-deps.sh uses a fake sudo and a fake apt-get. It also checks that
 # mise.toml and docker/workspace-dev/Dockerfile name the same tool versions.
 run "dev: tools test" "$root" bash scripts/dev/tests/dev-tools.test.sh
+# The tests of the Perry pi extension (docker/runner/pi/perry). They use fake servers on
+# 127.0.0.1 and need Node 22 or later (mise.toml), which runs the TypeScript files directly.
+node_major=$(node --version 2>/dev/null | tr -d '\r' | sed -n 's/^v\([0-9][0-9]*\)\..*/\1/p')
+if [ -n "$node_major" ] && [ "$node_major" -ge 22 ]; then
+  run "pi extension: node test" "$root" node --test docker/runner/pi/perry/*.test.mjs
+elif [ -z "$node_major" ]; then
+  fail "pi extension: node test" "Node is missing. Run 'mise install' (mise.toml)"
+else
+  fail "pi extension: node test" "Node 22 or later is needed, but node is version $node_major"
+fi
 
 # libghostty-vt builds with Zig 0.17. The build script of libghostty-vt-sys reads ZIG, or uses
 # `zig` from PATH. Stop early with a clear message instead of a build script error.
