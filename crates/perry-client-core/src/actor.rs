@@ -110,6 +110,9 @@ struct SessionSync {
     old_epochs: Vec<String>,
     /// A `gap` came while a resync was in flight. Resync again when it ends.
     gap_again: bool,
+    /// The highest `seq` of a `perry_event_too_large` event that caused a reload in the current
+    /// epoch. The replay of the same event must not cause a second reload (WI-137).
+    too_large_seq: Option<u64>,
 }
 
 /// How many old epochs a session remembers.
@@ -125,6 +128,7 @@ impl SessionSync {
             epoch: None,
             old_epochs: Vec::new(),
             gap_again: false,
+            too_large_seq: None,
         }
     }
 
@@ -138,6 +142,8 @@ impl SessionSync {
         if self.epoch.as_deref() == Some(epoch) {
             return;
         }
+        // The numbers of the old epoch mean nothing now.
+        self.too_large_seq = None;
         if let Some(old) = self.epoch.take() {
             self.old_epochs.push(old);
             if self.old_epochs.len() > OLD_EPOCHS {
@@ -511,10 +517,18 @@ impl Conn<'_> {
     /// keeps the baseline that the buffer has.
     async fn load_entries(&mut self, id: SessionId, baseline: Option<u64>) -> Result<(), Error> {
         let key = self.key(id);
-        let response = self.api.entries(id).await?;
+        // Only the newest page (WI-137). The user loads the older pages by scrolling up. An
+        // older server sends all entries (`paged` is false): then there is no older page.
+        let response = self.api.entries_page(id, None, None).await?;
         // A side chat is a hidden fork: the entries that came from its parent do not show.
+        // When this page has the fork entry, the older pages are the parent's history.
         let fork = self.inner.session_fork_entry_id(self.server, id);
-        let entries = crate::session::entries_after_fork(response.entries, fork.as_deref());
+        let (entries, fork_found) = crate::session::cut_at_fork(response.entries, fork.as_deref());
+        let next_before = if response.paged && !fork_found {
+            response.next_before
+        } else {
+            None
+        };
         let mut baseline = response.last_seq.or(baseline);
         let running = matches!(
             self.inner.session_status(self.server, id),
@@ -541,7 +555,7 @@ impl Conn<'_> {
             Some(seq) => sync.buf.reset_to(seq),
             None => Vec::new(),
         };
-        let mut view = SessionView::from_entries(&entries);
+        let mut view = SessionView::from_page(&entries, next_before);
         // The queue at the baseline. The events after it (`ready` and the live ones) replace
         // it. An answer without a queue (an older server) keeps what the view had.
         match response.queue {
@@ -554,8 +568,14 @@ impl Conn<'_> {
         }
         // The parity state (stats, extension status) does not come from the entries. The events
         // after the baseline update it.
-        if let Some(old) = self.inner.update_view(key, |v| v.parity.clone()) {
-            view.parity = old;
+        if let Some((parity, history_gen)) = self
+            .inner
+            .update_view(key, |v| (v.parity.clone(), v.history_gen))
+        {
+            view.parity = parity;
+            // A request for an older page that started before this load must not change
+            // this view.
+            view.history_gen = history_gen + 1;
         }
         view.running = running;
         view.last_seq = sync.buf.last_seq;
@@ -591,6 +611,7 @@ impl Conn<'_> {
                 sync.epoch = None;
                 sync.old_epochs.clear();
                 sync.gap_again = false;
+                sync.too_large_seq = None;
                 sync.set_pending(false);
             }
             return Err(e);
@@ -915,6 +936,25 @@ impl Conn<'_> {
                 });
                 if ended {
                     self.inner.save_view(key);
+                }
+                // The runner replaced an event that was too large for the link. The view
+                // misses what it said. The entries have it: reload once. The replaced event
+                // keeps its `seq`, so a replay brings it again. Reload only for a `seq` above
+                // the last one that caused a reload.
+                let too_large = events
+                    .iter()
+                    .filter(|(_, e)| {
+                        e.get("type").and_then(|t| t.as_str()) == Some("perry_event_too_large")
+                    })
+                    .map(|(seq, _)| *seq)
+                    .max();
+                if let Some(seq) = too_large
+                    && sync.too_large_seq.is_none_or(|last| seq > last)
+                {
+                    sync.too_large_seq = Some(seq);
+                    let last_seq = sync.buf.last_seq;
+                    tracing::warn!(session = %id, seq, "event too large: reload the entries");
+                    self.reload(id, last_seq, false).await?;
                 }
             }
             Pushed::Hole => {

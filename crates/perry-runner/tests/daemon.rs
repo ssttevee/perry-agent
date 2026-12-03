@@ -1958,6 +1958,72 @@ async fn a_large_history_loads_in_pages() {
     fx.finish().await;
 }
 
+/// The runner asks pi once for the pages of one read (WI-137). The test removes the entries
+/// of the file after the first page: the older pages still come, so they come from the cache.
+#[tokio::test]
+async fn the_older_pages_come_from_the_cache_of_the_first_page() {
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    let sid = SessionId::new();
+    let started = client
+        .start_session(
+            sid,
+            StartSession {
+                cwd: fx.dir.path().display().to_string(),
+                env: [("FAKE_PI_REAL_ENTRIES".to_owned(), "1".to_owned())].into(),
+                ..StartSession::default()
+            },
+        )
+        .await
+        .unwrap();
+    let file = started.pi_session_file.unwrap();
+    let original = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut content = original.clone();
+    for i in 0..30 {
+        content.push_str(&format!(
+            "{}\n",
+            json!({"type": "message", "id": format!("e{i}"), "text": "x".repeat(1000)})
+        ));
+    }
+    std::fs::write(&file, &content).unwrap();
+    let page = |before: Option<&str>| {
+        let mut command = json!({"type": "get_entries", "perry_page_bytes": 10_000});
+        if let Some(before) = before {
+            command["before"] = json!(before);
+        }
+        client.rpc(sid, command)
+    };
+    let first = page(None).await.unwrap();
+    assert_eq!(first["data"]["paged"], true, "{first}");
+    let next = first["data"]["next_before"].as_str().unwrap().to_owned();
+    // Pi has no entries now. A read of pi would find no `next` entry.
+    std::fs::write(&file, &original).unwrap();
+    let second = page(Some(&next)).await.unwrap();
+    assert_eq!(second["success"], true, "{second}");
+    let ids: Vec<&str> = second["data"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert!(!ids.is_empty());
+    // A read command keeps the cache.
+    client.rpc(sid, json!({"type": "get_state"})).await.unwrap();
+    let again = page(Some(&next)).await.unwrap();
+    assert_eq!(again["success"], true, "{again}");
+    // A command that can change the history drops it: pi answers, and the id is gone.
+    let _ = client
+        .rpc(sid, json!({"type": "set_thinking_level", "level": "low"}))
+        .await;
+    let gone = page(Some(&next)).await.unwrap();
+    assert_eq!(gone["success"], false, "{gone}");
+    // A first page asks pi again.
+    let fresh = page(None).await.unwrap();
+    assert_eq!(fresh["data"]["entries"].as_array().unwrap().len(), 0);
+    client.shutdown().await;
+    fx.finish().await;
+}
+
 #[tokio::test]
 async fn a_too_large_answer_is_refused_and_the_link_stays() {
     let fx = Fixture::new().await;
