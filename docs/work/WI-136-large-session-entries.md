@@ -62,6 +62,12 @@ Confirmed with a test. The fake pi sends an answer of 20 MiB through the runner 
 - One entry over 15 MiB still cannot load: accepted. It gets a clear `message_too_large` error. See the follow-ups.
 - A replaced event leaves the view incomplete: not fixed. A reload on `perry_event_too_large` would loop: a reload resyncs, the replay brings the same replaced event, and the client would reload again. See the follow-ups.
 
+### Orchestrator checks after the merge
+
+- `scripts/check-all.sh` on Windows: all 9 steps ok.
+- `scripts/check-all.sh` on macOS: all 9 steps ok.
+- `scripts/check-all.sh` on Linux: 9 of 10 steps ok. `root: cargo test` failed in `the_ring_trim_keeps_the_size_at_the_replay_start` (a terminal test). WI-136 did not change the terminal code. The test file failed 1 time in 5 on a rerun. This is an older flaky test: WI-138.
+
 ## Follow-ups
 
 - UI: load the history lazily (the newest page first, older pages on scroll up). It needs a prepend operation in the session view that keeps the live events and the baseline.
