@@ -509,6 +509,12 @@ POST  /sessions/{s}/side-chats         {prompt?, client_request_id?} → Session
 POST  /sessions/{s}/fork               {entry_id} → Session + text (201); UseSessions right. A new top-level session from a user message (section 9.7).
                                        409 if s is archived, a child, or has no pi file yet; 409 fork_cancelled (an extension cancelled);
                                        409 invalid_entry (pi does not accept the entry); 501 runner_outdated.
+POST  /workspaces/{ws}/imports         body: a `perry-import-v1` tar file (`docs/import-format.md`) → {sessions: [{key, session_id}], warnings, source} (201); UseSessions right.
+                                       Imports the root threads (WI-129). Each root becomes an idle session with its pi file, worktree and original times. Child threads are skipped with a warning (WI-130).
+                                       The body limit is `api.max_import_bytes` (256 MiB): 413 too_large. 400 invalid_bundle (the validator codes are in the message),
+                                       400 project_not_found (a root has no project with its git remote in the workspace; the route makes no project), 409 ambiguous_project,
+                                       409 already_imported (the thread has the same `source.app` and `source_id` as a session of the workspace), 501 runner_outdated.
+                                       All or nothing: a failure removes the rows, worktrees and files of this request.
 (Thread links have no route of their own: `links` is a field of the prompt and create requests, and `Session.links` shows them. Section 9.2.3.)
 GET   /sessions/{s}/entries?since=     {entries, cursor, epoch?, last_seq?, queue?: {steering, follow_up}}
 POST  /sessions/{s}/prompt             {text, behavior: prompt|steer|follow_up, images?}
