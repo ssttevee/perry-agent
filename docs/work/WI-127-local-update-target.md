@@ -75,6 +75,7 @@ What the user must test:
 - A server in the one-container mode ran `0.0.2-dev.2`. I built amd64 dev images `0.0.2-dev.4` from `main` (with WI-133), saved them with `docker save` and loaded them on the server host with `docker load`. No registry had these images.
 - The update with the full server image name in Settings > Instance > Updates used the local images and finished with success.
 - A second update, `0.0.2-dev.4` to `0.0.2-dev.5`, also finished with success. The update kept a new environment variable of the server container.
+- A third update, `0.0.2-dev.5` to `0.0.2-dev.6`, started with `POST /admin/update` (a desktop token of an admin), finished in about 8 s. The workspace container moved to the new image at its next start.
 - Not checked yet: a rollback with a broken image.
 
 ## Follow-ups

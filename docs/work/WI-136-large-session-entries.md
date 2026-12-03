@@ -68,6 +68,13 @@ Confirmed with a test. The fake pi sends an answer of 20 MiB through the runner 
 - `scripts/check-all.sh` on macOS: all 9 steps ok.
 - `scripts/check-all.sh` on Linux: 9 of 10 steps ok. `root: cargo test` failed in `the_ring_trim_keeps_the_size_at_the_replay_start` (a terminal test). WI-136 did not change the terminal code. The test file failed 1 time in 5 on a rerun. This is an older flaky test: WI-138.
 
+### Live check (2026-12-03, `0.0.2-dev.6`)
+
+- The server and the workspace container run dev.6. The root session of the import has a session file of 59 MB.
+- A read without `paged` gives 502 `message_too_large` ("the answer has 59285726 bytes, the limit of a message is 15728640"). The runner link stays up.
+- With `paged=true`, the first page has the newest 1471 entries (4.2 MB) in 0.5 s. All 15 pages (6428 entries, 59 MB) load in 7.2 s, about 0.5 s for each page.
+- The server log has no lost link, warning or error during the reads.
+
 ## Follow-ups
 
 - UI: load the history lazily (the newest page first, older pages on scroll up). It needs a prepend operation in the session view that keeps the live events and the baseline.
