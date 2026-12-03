@@ -66,7 +66,7 @@ WI-136 pages `get_entries` by size, newest first, but `ApiClient::entries` loads
 
 ### Checks
 
-- `scripts/check-all.sh` on macOS: see the result in the final report of the agent. In one run the test `a_too_large_event_is_replaced_and_a_replay_does_not_close_the_link` (WI-136) failed one time with `ResetWithoutClosingHandshake` while the machine was busy, and passed in 25 of 25 reruns on this branch and 25 of 25 on the code of main. It is a rare timing flake of that test (WI-136 code, not changed here).
+- `scripts/check-all.sh` on macOS: all 9 steps ok (the final run, at `d39c27f4`). In one run the test `a_too_large_event_is_replaced_and_a_replay_does_not_close_the_link` (WI-136) failed one time with `ResetWithoutClosingHandshake` while the machine was busy, and passed in 25 of 25 reruns on this branch and 25 of 25 on the code of main. It is a rare timing flake of that test (WI-136 code, not changed here).
 
 ## Follow-ups
 
