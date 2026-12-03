@@ -1449,9 +1449,24 @@ async fn an_open_session_shows_the_running_turn_after_a_recreate() {
     store.shutdown();
 }
 
-/// The client loads a history that the server sends in pages (WI-136): all pages, in order.
+fn texts_of(view: &perry_client_core::SessionView) -> Vec<String> {
+    view.messages
+        .iter()
+        .map(|m| format!("{m:?}"))
+        .map(|t| {
+            let at = t.find('m').unwrap_or(0);
+            t[at..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric())
+                .collect()
+        })
+        .collect()
+}
+
+/// A paged history (WI-137): the session opens with the newest page only. Older pages load on
+/// request, in order, until the first entry.
 #[tokio::test]
-async fn a_paged_history_loads_in_order() {
+async fn only_the_newest_page_loads_and_older_pages_load_on_request() {
     let fake =
         fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
     let entries: Vec<_> = (0..25)
@@ -1460,21 +1475,166 @@ async fn a_paged_history_loads_in_order() {
     fake.set_entries(sid(10), entries);
     fake.set_entries_page_size(Some(10));
     let (store, _, _) = new_store();
-    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
-    wait_until("list", || !store.server_sessions(server).is_empty()).await;
-    let key = SessionKey::new(server, sid(10));
-    store.open_session(key).await.unwrap();
+    let (_, key) = open_live(&fake, &store).await;
+    let view = store.session_view(key).unwrap();
+    assert_eq!(view.messages.len(), 10);
+    assert_eq!(fake.entries_requests(), 1, "only the newest page");
+    assert!(view.older_before.is_some());
+    store.load_older_entries(key).await.unwrap();
+    let view = store.session_view(key).unwrap();
+    assert_eq!(view.messages.len(), 20);
+    assert!(view.older_before.is_some() && !view.older_loading);
+    store.load_older_entries(key).await.unwrap();
+    let view = store.session_view(key).unwrap();
+    assert_eq!(view.messages.len(), 25);
+    assert_eq!(view.older_before, None);
+    let expected: Vec<String> = (0..25).map(|i| format!("m{i}")).collect();
+    assert_eq!(texts_of(&view), expected);
+    // The history is complete: a call does nothing.
+    store.load_older_entries(key).await.unwrap();
+    assert_eq!(fake.entries_requests(), 3);
+    store.shutdown();
+}
+
+/// An older page that arrives during live events keeps them, and a replayed event does not
+/// make a duplicate (design section 9.2: replay by message identity).
+#[tokio::test]
+async fn an_older_page_keeps_the_live_events_and_the_identity_of_messages() {
+    let fake =
+        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
+    fake.set_epoch(sid(10), "a");
+    let entries: Vec<_> = (0..25)
+        .map(|i| user_message(f64::from(i), &format!("m{i}")))
+        .collect();
+    fake.set_entries(sid(10), entries);
+    fake.set_entries_page_size(Some(10));
+    let (store, _, _) = new_store();
+    let (_, key) = open_live(&fake, &store).await;
+    fake.publish(sid(10), 1, message_end(500.0, "live1"));
+    wait_until("1", || {
+        store.session_view(key).is_some_and(|v| v.last_seq == 1)
+    })
+    .await;
+    store.load_older_entries(key).await.unwrap();
+    fake.publish(sid(10), 2, message_end(501.0, "live2"));
+    // The same message again with a new `seq`: a replay of an event that the view has.
+    fake.publish(sid(10), 3, message_end(500.0, "live1"));
+    wait_until("3", || {
+        store.session_view(key).is_some_and(|v| v.last_seq == 3)
+    })
+    .await;
+    let view = store.session_view(key).unwrap();
+    assert_eq!(view.messages.len(), 22, "20 entries and 2 live messages");
+    assert_eq!(view.sync, SyncStatus::Live);
+    let texts = texts_of(&view);
+    assert_eq!(&texts[..3], ["m5", "m6", "m7"]);
+    assert!(
+        view.messages[20..]
+            .iter()
+            .all(|m| matches!(m, perry_client_core::session::Message::Assistant { .. })),
+        "{:?}",
+        &view.messages[20..]
+    );
+    store.shutdown();
+}
+
+/// A reload after a gap loads the newest page again, not all pages, and a request for an older
+/// page that started before the reload does not change the new view.
+#[tokio::test]
+async fn a_reload_after_a_gap_loads_the_newest_page_only() {
+    let fake =
+        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
+    fake.set_epoch(sid(10), "a");
+    let entries: Vec<_> = (0..25)
+        .map(|i| user_message(f64::from(i), &format!("m{i}")))
+        .collect();
+    fake.set_entries(sid(10), entries);
+    fake.set_entries_page_size(Some(10));
+    let (store, _, _) = new_store();
+    let (_, key) = open_live(&fake, &store).await;
+    store.load_older_entries(key).await.unwrap();
+    assert_eq!(store.session_view(key).unwrap().messages.len(), 20);
+    let before = store.session_view(key).unwrap().history_gen;
+    let requests = fake.entries_requests();
+    fake.clear_events(sid(10));
+    fake.set_resync_unknown(true);
+    fake.send(ServerMsg::Gap {
+        session_id: sid(10),
+    });
+    wait_until("reloaded", || {
+        store
+            .session_view(key)
+            .is_some_and(|v| v.history_gen > before && v.sync == SyncStatus::Live)
+    })
+    .await;
+    let view = store.session_view(key).unwrap();
+    assert_eq!(view.messages.len(), 10, "the newest page only");
+    assert!(view.older_before.is_some());
+    assert_eq!(fake.entries_requests(), requests + 1, "one request");
+    // The older pages load again from the new cursor.
+    store.load_older_entries(key).await.unwrap();
+    assert_eq!(store.session_view(key).unwrap().messages.len(), 20);
+    store.shutdown();
+}
+
+/// A failed request for an older page shows in the view, changes nothing else, and the next
+/// call is a new try.
+#[tokio::test]
+async fn a_failed_older_page_can_be_tried_again() {
+    let fake =
+        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
+    let entries: Vec<_> = (0..25)
+        .map(|i| user_message(f64::from(i), &format!("m{i}")))
+        .collect();
+    fake.set_entries(sid(10), entries);
+    fake.set_entries_page_size(Some(10));
+    let (store, _, _) = new_store();
+    let (_, key) = open_live(&fake, &store).await;
+    fake.fail_entries(true);
+    assert!(store.load_older_entries(key).await.is_err());
+    let view = store.session_view(key).unwrap();
+    assert!(view.older_failed && !view.older_loading);
+    assert_eq!(view.messages.len(), 10);
+    assert!(view.older_before.is_some());
+    fake.fail_entries(false);
+    store.load_older_entries(key).await.unwrap();
+    let view = store.session_view(key).unwrap();
+    assert!(!view.older_failed);
+    assert_eq!(view.messages.len(), 20);
+    store.shutdown();
+}
+
+/// The runner replaced an event that was too large. The client reloads the entries one time.
+/// Later events and a later replaced event are separate.
+#[tokio::test]
+async fn an_event_that_was_too_large_makes_one_reload() {
+    let fake =
+        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
+    fake.set_epoch(sid(10), "a");
+    fake.set_entries(sid(10), vec![user_message(1.0, "m1")]);
+    let (store, _, _) = new_store();
+    let (_, key) = open_live(&fake, &store).await;
+    let too_large =
+        json!({"type": "perry_event_too_large", "original_type": "message_end", "bytes": 99});
+    let requests = fake.entries_requests();
+    fake.publish(sid(10), 1, too_large.clone());
+    wait_until("reload", || fake.entries_requests() == requests + 1).await;
     wait_until("live", || {
         store
             .session_view(key)
             .is_some_and(|v| v.sync == SyncStatus::Live)
     })
     .await;
-    let view = store.session_view(key).unwrap();
-    assert_eq!(view.messages.len(), 25);
-    assert_eq!(fake.entries_requests(), 3, "25 entries in pages of 10");
-    let texts: Vec<String> = view.messages.iter().map(|m| format!("{m:?}")).collect();
-    for (i, text) in texts.iter().enumerate() {
-        assert!(text.contains(&format!("m{i}\"")), "{i}: {text}");
-    }
+    // The same event again (a replay) and a normal event: no reload.
+    fake.send_event(sid(10), 1, too_large.clone());
+    fake.publish(sid(10), 2, message_end(2.0, "x"));
+    wait_until("2", || {
+        store.session_view(key).is_some_and(|v| v.last_seq == 2)
+    })
+    .await;
+    assert_eq!(fake.entries_requests(), requests + 1);
+    // A new replaced event is a new reload.
+    fake.publish(sid(10), 3, too_large);
+    wait_until("second reload", || fake.entries_requests() == requests + 2).await;
+    store.shutdown();
 }

@@ -255,10 +255,15 @@ impl Message {
     }
 }
 
-/// The ids of the entries on the active branch: the last entry and its chain of `parentId`.
-/// Pi appends each new entry to the active leaf, so the last entry is the leaf. The result is
-/// empty when the entries have no ids.
-fn active_branch(entries: &[Value]) -> std::collections::HashSet<String> {
+/// The ids of the entries on the active branch: the chain of `parentId` from the leaf. The
+/// leaf is `start` when it is given, else the last entry (pi appends each new entry to the active
+/// leaf). The second result is the id where the chain leaves the entries (a parent that is not
+/// in them), if it does: the leaf of the next older page. The first result is empty when the
+/// entries have no ids.
+fn active_branch(
+    entries: &[Value],
+    start: Option<&str>,
+) -> (std::collections::HashSet<String>, Option<String>) {
     let parents: std::collections::HashMap<&str, Option<&str>> = entries
         .iter()
         .filter_map(|e| {
@@ -267,18 +272,25 @@ fn active_branch(entries: &[Value]) -> std::collections::HashSet<String> {
         })
         .collect();
     let mut active = std::collections::HashSet::new();
-    let mut at = entries
-        .iter()
-        .rev()
-        .find_map(|e| e.get("id").and_then(Value::as_str));
+    let mut at = start.or_else(|| {
+        entries
+            .iter()
+            .rev()
+            .find_map(|e| e.get("id").and_then(Value::as_str))
+    });
+    let mut exit = None;
     while let Some(id) = at {
+        let Some(parent) = parents.get(id) else {
+            exit = Some(id.to_owned());
+            break;
+        };
         // A cycle cannot happen in a pi file, but a bad file must not loop for ever.
         if !active.insert(id.to_owned()) {
             break;
         }
-        at = parents.get(id).copied().flatten();
+        at = *parent;
     }
-    active
+    (active, exit)
 }
 
 /// Text of a pi `content` value: a string, or an array of blocks.
@@ -400,6 +412,23 @@ pub struct SessionView {
     /// pi for the same command replaces it. Not stored.
     #[serde(skip)]
     pub bash_answer: Option<usize>,
+    /// The cursor of the next older page of the history. `None`: the view starts at the first
+    /// entry (or the history is not known to be longer). Not stored.
+    #[serde(skip)]
+    pub older_before: Option<String>,
+    /// The leaf of the active branch for the next older page. Not stored.
+    #[serde(skip)]
+    pub older_parent: Option<String>,
+    /// An older page is on its way.
+    #[serde(skip)]
+    pub older_loading: bool,
+    /// The last request for an older page failed. The user can try again.
+    #[serde(skip)]
+    pub older_failed: bool,
+    /// Counts the loads of the newest page. A request for an older page that started before a
+    /// reload must not change the view that the reload made. Not stored.
+    #[serde(skip)]
+    pub history_gen: u64,
 }
 
 pub use perry_protocol::QueuedPrompts;
@@ -408,65 +437,135 @@ pub use perry_protocol::QueuedPrompts;
 /// that has the id `fork_entry_id`. When `fork_entry_id` is `None`, or no entry has this id,
 /// all entries stay (the history is never cut by a guess).
 pub fn entries_after_fork(entries: Vec<Value>, fork_entry_id: Option<&str>) -> Vec<Value> {
+    cut_at_fork(entries, fork_entry_id).0
+}
+
+/// Like [`entries_after_fork`] for one page of the history. The second result is `true` when the
+/// page has the fork entry. The older pages are then the history of the parent, and the client
+/// must not load them. A page without the fork entry has only entries after the fork, if the
+/// fork is on an older page, so it stays whole.
+pub fn cut_at_fork(entries: Vec<Value>, fork_entry_id: Option<&str>) -> (Vec<Value>, bool) {
     let Some(fork) = fork_entry_id else {
-        return entries;
+        return (entries, false);
     };
     match entries
         .iter()
         .position(|e| e.get("id").and_then(Value::as_str) == Some(fork))
     {
-        Some(at) => entries.into_iter().skip(at + 1).collect(),
-        None => entries,
+        Some(at) => (entries.into_iter().skip(at + 1).collect(), true),
+        None => (entries, false),
     }
+}
+
+/// The messages of raw pi entries, in order. A user message gets the entry id when the entry
+/// is in `active`.
+fn messages_from_entries(
+    entries: &[Value],
+    active: &std::collections::HashSet<String>,
+) -> Vec<Message> {
+    let mut messages = Vec::new();
+    for entry in entries {
+        let message = message_from_entry(entry).or_else(|| {
+            let raw = match entry.get("type").and_then(Value::as_str) {
+                Some("message") => entry.get("message"),
+                _ if entry.get("role").is_some() => Some(entry),
+                _ => None,
+            };
+            raw.and_then(|m| serde_json::from_value::<PiMessage>(m.clone()).ok())
+                .and_then(|m| Message::from_pi(&m))
+        });
+        // Entries are the durable history. Keep every message.
+        let Some(mut message) = message else { continue };
+        if let Message::User { entry_id, .. } = &mut message
+            && let Some(id) = entry.get("id").and_then(Value::as_str)
+            && active.contains(id)
+        {
+            *entry_id = Some(id.to_owned());
+        }
+        messages.push(message);
+    }
+    messages
 }
 
 impl SessionView {
     /// Build a view from raw pi session entries. An entry has `"type": "message"` and a
     /// `message` field. A bare message with a `role` is also accepted. Other entries are skipped.
+    /// The view has all the history: it has no older page.
     pub fn from_entries(entries: &[Value]) -> Self {
-        let mut view = Self::default();
-        let active = active_branch(entries);
-        for entry in entries {
-            let message = message_from_entry(entry).or_else(|| {
-                let raw = match entry.get("type").and_then(Value::as_str) {
-                    Some("message") => entry.get("message"),
-                    _ if entry.get("role").is_some() => Some(entry),
-                    _ => None,
-                };
-                raw.and_then(|m| serde_json::from_value::<PiMessage>(m.clone()).ok())
-                    .and_then(|m| Message::from_pi(&m))
-            });
-            // Entries are the durable history. Keep every message.
-            let Some(mut message) = message else { continue };
-            if let Message::User { entry_id, .. } = &mut message
-                && let Some(id) = entry.get("id").and_then(Value::as_str)
-                && active.contains(id)
-            {
-                *entry_id = Some(id.to_owned());
-            }
-            view.messages.push(message);
+        Self::from_page(entries, None)
+    }
+
+    /// Build a view from the newest page of the history. `next_before` is the cursor of the
+    /// next older page, or `None` when the page starts at the first entry. See
+    /// [`SessionView::prepend_entries`].
+    pub fn from_page(entries: &[Value], next_before: Option<String>) -> Self {
+        let (active, exit) = active_branch(entries, None);
+        Self {
+            messages: messages_from_entries(entries, &active),
+            older_before: next_before,
+            older_parent: exit,
+            ..Self::default()
         }
-        view
+    }
+
+    /// Add an older page of the history before the messages of the view. `entries` is the page
+    /// in file order, and `next_before` is the cursor of the next older page (`None`: the page
+    /// starts at the first entry). The live state stays: the streaming message, the tools, the
+    /// queue, `last_seq` and the parity state. Replayed events apply by message identity
+    /// (`push_unique`), which looks at all messages, so a prepend cannot make a duplicate. The
+    /// entry ids of the user messages follow the active branch from the point where the newer
+    /// page left it.
+    pub fn prepend_entries(&mut self, entries: &[Value], next_before: Option<String>) {
+        let (active, exit) = active_branch(entries, self.older_parent.as_deref());
+        let mut older = messages_from_entries(entries, &active);
+        let count = older.len();
+        older.append(&mut self.messages);
+        self.messages = older;
+        if let Some(at) = &mut self.bash_answer {
+            *at += count;
+        }
+        self.older_before = next_before;
+        self.older_parent = exit;
+        self.older_loading = false;
+        self.older_failed = false;
     }
 
     /// Give the user messages that came from live events the entry ids of `fresh` (a view made
-    /// from the entries of the server). The n-th user message is matched with the n-th user
-    /// message of `fresh`, and only when their texts are the same. Returns true when an id was
+    /// from the entries of the server). The last user message is matched with the last user
+    /// message of `fresh`, and so on back, and only when their texts are the same. Returns true when an id was
     /// set. The fork of a message needs the id (WI-064).
     pub fn adopt_entry_ids(&mut self, fresh: &SessionView) -> bool {
-        let ids = fresh.messages.iter().filter_map(|m| match m {
-            Message::User { text, entry_id, .. } => Some((text, entry_id)),
-            _ => None,
-        });
+        // `fresh` can be the newest page only, so the two lists align at their ends. The view
+        // can end with messages that the server did not store yet (a prompt just sent): skip
+        // them to the first one that has the text of the last user message of `fresh`.
+        let ids: Vec<(&String, &Option<String>)> = fresh
+            .messages
+            .iter()
+            .rev()
+            .filter_map(|m| match m {
+                Message::User { text, entry_id, .. } => Some((text, entry_id)),
+                _ => None,
+            })
+            .collect();
+        let Some((last_text, _)) = ids.first() else {
+            return false;
+        };
+        let mut mine: Vec<(&String, &mut Option<String>)> = self
+            .messages
+            .iter_mut()
+            .rev()
+            .filter_map(|m| match m {
+                Message::User { text, entry_id, .. } => Some((&*text, entry_id)),
+                _ => None,
+            })
+            .collect();
+        let Some(skip) = mine.iter().position(|(text, _)| text == last_text) else {
+            return false;
+        };
         let mut changed = false;
-        let mine = self.messages.iter_mut().filter_map(|m| match m {
-            Message::User { text, entry_id, .. } => Some((text, entry_id)),
-            _ => None,
-        });
-        for ((text, entry_id), (fresh_text, fresh_id)) in mine.zip(ids) {
+        for ((text, entry_id), (fresh_text, fresh_id)) in mine.drain(skip..).zip(ids) {
             if text != fresh_text {
-                // The histories differ from here (an entry that is not yet stored, or a branch
-                // jump). Do not guess.
+                // The histories differ from here (a branch jump). Do not guess.
                 break;
             }
             if entry_id.is_none() && fresh_id.is_some() {
@@ -1028,11 +1127,108 @@ mod tests {
         assert_eq!(ids, [Some("e1"), Some("e2"), None]);
         // A second call changes nothing. A text that differs stops the match.
         assert!(!view.adopt_entry_ids(&fresh));
+        // The lists align at their ends: `fresh` can be only the newest page. A text that
+        // differs stops the match there.
         let mut other = SessionView {
-            messages: vec![live("zero"), live("two")],
+            messages: vec![live("one"), live("zero"), live("two")],
             ..Default::default()
         };
-        assert!(!other.adopt_entry_ids(&fresh));
+        assert!(other.adopt_entry_ids(&fresh));
+        let ids: Vec<Option<&str>> = other
+            .messages
+            .iter()
+            .map(|m| match m {
+                Message::User { entry_id, .. } => entry_id.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, [None, None, Some("e2")]);
+        // A view with older messages than the page: the page matches the end.
+        let mut longer = SessionView {
+            messages: vec![live("old"), live("one"), live("two")],
+            ..Default::default()
+        };
+        assert!(longer.adopt_entry_ids(&fresh));
+        assert!(!longer.adopt_entry_ids(&SessionView::default()));
+    }
+
+    fn user_entry(id: &str, parent: Option<&str>, text: &str, ts: f64) -> Value {
+        json!({"type": "message", "id": id, "parentId": parent,
+               "message": {"role": "user", "content": text, "timestamp": ts}})
+    }
+
+    fn user_ids(view: &SessionView) -> Vec<Option<String>> {
+        view.messages
+            .iter()
+            .map(|m| match m {
+                Message::User { entry_id, .. } => entry_id.clone(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_prepend_keeps_the_live_state_and_follows_the_active_branch() {
+        // The file: e1 - e2 - e3 (dead branch) and e2 - e4 - e5 (active). Page 1 has e4 and e5,
+        // page 2 has e1 to e3.
+        let page1 = [
+            user_entry("e4", Some("e2"), "four", 4.0),
+            user_entry("e5", Some("e4"), "five", 5.0),
+        ];
+        let page2 = [
+            user_entry("e1", None, "one", 1.0),
+            user_entry("e2", Some("e1"), "two", 2.0),
+            user_entry("e3", Some("e2"), "dead", 3.0),
+        ];
+        let mut view = SessionView::from_page(&page1, Some("e4".into()));
+        assert_eq!(view.older_before.as_deref(), Some("e4"));
+        assert_eq!(view.older_parent.as_deref(), Some("e2"));
+        // The state of a running turn and a bash answer index.
+        view.running = true;
+        view.last_seq = 7;
+        view.streaming = Some(vec![]);
+        view.messages.push(Message::Bash {
+            command: "ls".into(),
+            output: String::new(),
+            exit_code: Some(0),
+            timestamp: 0.0,
+        });
+        view.bash_answer = Some(2);
+        view.older_loading = true;
+        view.prepend_entries(&page2, None);
+        assert_eq!(view.messages.len(), 6);
+        assert_eq!(view.older_before, None);
+        assert!(!view.older_loading);
+        assert_eq!(view.bash_answer, Some(5));
+        assert!(matches!(&view.messages[5], Message::Bash { .. }));
+        assert!(view.running && view.last_seq == 7 && view.streaming.is_some());
+        // The dead branch has no entry id.
+        let ids = user_ids(&view);
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(
+            ids[..5],
+            [some("e1"), some("e2"), None, some("e4"), some("e5")]
+        );
+        // The same message from a replayed event is not added again.
+        view.apply_event(
+            8,
+            &json!({"type": "message_end", "message":
+                {"role": "user", "content": "five", "timestamp": 5.0}}),
+        );
+        assert_eq!(view.messages.len(), 6);
+    }
+
+    #[test]
+    fn the_fork_cut_works_for_a_page() {
+        let page = vec![json!({"id": "a"}), json!({"id": "b"}), json!({"id": "c"})];
+        let (cut, found) = cut_at_fork(page.clone(), Some("b"));
+        assert!(found);
+        assert_eq!(cut, vec![json!({"id": "c"})]);
+        // A page without the fork entry is whole, and the history goes on.
+        let (whole, found) = cut_at_fork(page.clone(), Some("zz"));
+        assert!(!found);
+        assert_eq!(whole, page);
+        assert!(!cut_at_fork(page, None).1);
     }
 
     #[test]

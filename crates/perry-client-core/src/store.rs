@@ -1987,6 +1987,7 @@ impl ClientStore {
 mod executors;
 mod extensions;
 mod fork;
+mod history;
 mod panel_tabs;
 pub use panel_tabs::PanelTabsPut;
 mod parity;
