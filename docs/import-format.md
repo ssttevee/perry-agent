@@ -1,0 +1,402 @@
+# Session import format: `perry-import-v1`
+
+This document is the spec of the bundle that Perry reads to import agent sessions from other tools. Any tool can write a bundle. Perry does not know which tool made it.
+
+- The manifest has a JSON Schema: [`import-format.schema.json`](import-format.schema.json).
+- The Rust types and the pure rules are in `crates/perry-protocol/src/import.rs`.
+- The validator of a bundle is `perry_server::import::validate_bundle` (`crates/perry-server/src/import/`).
+- The fixture bundles are in `crates/perry-server/tests/fixtures/import/`. The builder is `crates/perry-server/tests/import_format/builder.rs`.
+- The route that installs a bundle is a separate work item (WI-129). Child threads are WI-130. This document gives the format of both.
+
+A writer can implement the format from this document and the schema alone. Use the fixtures to test a writer.
+
+## 1. Words
+
+- **Bundle**: one tar file in the format of this document.
+- **Thread**: one conversation. A thread has one session file.
+- **Root**: a thread that has no parent. It becomes a top-level session in Perry.
+- **Delegate**: a thread that a root made with its `delegate` tool. It becomes a delegate session.
+- **Side chat**: a thread that starts as a copy of its parent up to a point, and that Perry shows next to the parent. It becomes a side chat session.
+- **Fork**: a thread that starts as a copy of its parent up to a point and that is a top-level session in Perry.
+- **Writer**: the tool that makes a bundle.
+- **Key**: a short name of a project or a thread. It is local to the bundle.
+
+## 2. The tar file
+
+The bundle is a plain tar file. Do not compress it. The transport can compress it.
+
+```
+manifest.json
+sessions/<thread key>.jsonl        one for each thread
+attachments/<thread key>/<name>    zero or more
+```
+
+Rules:
+
+- `manifest.json` must be the first file in the tar file. Perry reads the tar file one time from start to end, and it needs the manifest first.
+- A directory entry (`sessions/`, `attachments/`, `attachments/<thread key>/`) is allowed. It is not needed.
+- A file entry must be a regular file. Perry refuses a link, a device and all other entry types.
+- Each path is unique. Perry refuses a duplicate.
+- A path must be ASCII. It must not start with `/`. It must not have an empty part, a part `.` or `..`, a backslash, a colon or a control character.
+- A path of a file must be one of the three forms above. A file in another place is an error. A file in a listed place that the manifest does not name (a session of an unknown thread) is an error too.
+- Perry never extracts a file to a path that it takes from the bundle. It uses the paths only to read.
+
+### 2.1 Limits
+
+Perry applies these limits while it reads. Perry stops at the first limit that the bundle breaks.
+
+| Limit | Value |
+|---|---|
+| Size of the tar file | 256 MiB (268,435,456 bytes) |
+| Number of files | 10,000 |
+| Size of `manifest.json` | 1 MiB |
+| One line of a session file, without the line end | 8 MiB (8,388,608 bytes) |
+| One attachment | 25 MiB |
+| Length of a path | 240 bytes |
+| Projects | 1,000 |
+| Threads | 5,000 |
+| Warnings | 10,000 |
+| A free text field | 4,096 characters |
+| A title | 1,024 characters |
+
+A length in characters means Unicode code points, as in JSON Schema. A writer that needs more room must write more than one bundle. A later version of the format can change the limits. A server can use lower limits (it will say so in its answer).
+
+Tip for writers: cut each tool result to about 50 KB when you convert it, and replace a large image with a text note. A session file then stays far below the line limit.
+
+## 3. `manifest.json`
+
+The file is UTF-8 JSON. The top level is an object. **All fields in this section are required.** A field that can be empty is `null` and not absent. An unknown field is an error, at all levels. This lets a later version add fields with a new format name.
+
+### 3.1 Top level
+
+| Field | Type | Rule |
+|---|---|---|
+| `format` | string | The value is `perry-import-v1`. |
+| `harness` | string | The value is `pi`. The harness is the agent program that reads the session files. |
+| `session_format` | string | The value is `pi-session-v3`. It names the format of the files in `sessions/`. |
+| `source` | object | The writer. See 3.2. |
+| `projects` | array | At least 1 and at most 1,000 projects. See 3.3. |
+| `threads` | array | At least 1 and at most 5,000 threads. See 3.4. |
+| `warnings` | array of string | Notes of the writer for the user (for example, "2 images were too large and are text notes"). The array can be empty. Each string has 1 to 4,096 characters. |
+| `counts` | object | See 3.5. |
+
+### 3.2 `source`
+
+Perry shows these fields to the user. Perry does not use them to decide anything.
+
+| Field | Type | Rule |
+|---|---|---|
+| `app` | string | The name of the writing tool. Free text, for example `example-app`. This is the only place for the name of a source tool. |
+| `version` | string | The version of the writing tool. Free text. |
+| `exported_at` | string | The time of the export. See section 3.7. |
+
+### 3.3 `projects[]`
+
+A project names the repository that a thread worked in.
+
+| Field | Type | Rule |
+|---|---|---|
+| `key` | string | The key. See 3.6. Unique in `projects`. |
+| `name` | string | A name for the user. |
+| `git_remote` | string or null | The git remote URL of the repository. Perry uses it to find the project in the workspace. |
+| `default_branch` | string or null | The default branch, if the writer knows it. |
+| `source_id` | string or null | The id of the project in the source tool. |
+
+A `git_remote` of `null` is valid in the format. Perry cannot match such a project. The route refuses its threads (section 7).
+
+### 3.4 `threads[]`
+
+| Field | Type | Rule |
+|---|---|---|
+| `key` | string | The key. See 3.6. Unique in `threads`. |
+| `project_key` | string | The `key` of a project in `projects`. |
+| `title` | string | The title. 1 to 1,024 characters, no control character. |
+| `created_at` | string | The original time that the thread started. See 3.7. |
+| `updated_at` | string | The original time of the last activity. It must not be before `created_at`. |
+| `kind` | string | `root`, `delegate`, `side_chat` or `fork`. |
+| `parent_key` | string or null | The `key` of the parent thread. See the table below. |
+| `parent_tool_call_id` | string or null | For a delegate: the id of the `delegate` tool call in the file of the parent. |
+| `fork_entry_id` | string or null | For a side chat and a fork: the id of the last entry that comes from the parent. |
+| `file` | string | The path of the session file. It must be `sessions/<key>.jsonl`. |
+| `model_hint` | string or null | The model that the source used, as text. Perry shows it only. |
+| `archived` | boolean | `true` when the thread is archived in the source. |
+| `branch` | string or null | The git branch that the thread worked on in the source. |
+| `source_id` | string or null | The id of the thread in the source tool. |
+
+Rules for the kinds. A cell shows what the field must be.
+
+| `kind` | `parent_key` | `parent_tool_call_id` | `fork_entry_id` |
+|---|---|---|---|
+| `root` | `null` | `null` | `null` |
+| `delegate` | a key | an id | `null` |
+| `side_chat` | a key | `null` | an entry id |
+| `fork` | a key | `null` | an entry id |
+
+More rules:
+
+- A parent must be in `threads` before its children. A parent that comes later is an error.
+- A parent must be a `root` or a `fork`. A delegate or a side chat cannot be a parent. A writer must flatten deeper trees before it writes the bundle. A good way: attach a deeper thread to the root, and write the old parent in its title.
+- A child must have the same `project_key` as its parent.
+- `parent_tool_call_id` must name exactly one tool call with the name `delegate` in the file of the parent. Two delegates cannot have the same parent and the same call id.
+- `fork_entry_id` has 8 lower case hex characters. The entry must be in the file of the child and in the file of the parent (section 4.5).
+- A fork keeps `parent_key` as information about where it came from. In Perry, a fork is a top-level session.
+- `source_id` and `source.app` together are the stable identity of a thread. A second import of the same thread can use them. A writer must keep `source_id` the same in each export of the same thread, and must set it when it can.
+- Keep the original times. Do not write the time of the export in `created_at` or `updated_at`.
+
+### 3.5 `counts`
+
+| Field | Type | Rule |
+|---|---|---|
+| `projects` | integer | Must equal the length of `projects`. |
+| `threads` | integer | Must equal the length of `threads`. |
+| `attachments` | integer | Must equal the number of files under `attachments/`. |
+
+### 3.6 Keys
+
+A key matches `^[a-z0-9][a-z0-9_-]{0,63}$`. A key has no upper case letter, because it is part of a file name and some file systems do not tell upper case and lower case apart. The key of a thread is also in `file` and in the paths of its attachments.
+
+### 3.7 Times
+
+A time in the manifest is RFC 3339 text with these limits:
+
+- `T` and `Z` are upper case.
+- The seconds are 00 to 59.
+- A fraction of a second has 1 to 9 digits.
+- The zone is `Z` or an offset `+HH:MM` or `-HH:MM`.
+
+Example: `2026-11-01T10:00:00Z`, `2026-11-01T11:30:00.250+01:00`.
+
+## 4. Session files
+
+Each file `sessions/<key>.jsonl` is a finished pi session file, version 3. The file is UTF-8. It has one JSON object on each line. A line ends with `\n`. A blank line is an error. The last line can end without `\n`.
+
+This section lists what Perry checks. Perry does not check that the content makes sense for a model.
+
+### 4.1 Header (line 1)
+
+```json
+{"type":"session","version":3,"id":"sess-root","timestamp":"2026-11-01T10:00:00.000Z","cwd":"/original/path"}
+```
+
+| Field | Rule |
+|---|---|
+| `type` | `"session"`. |
+| `version` | The number `3`. |
+| `id` | The pi session id. It matches `^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$` and has at most 128 characters. It is unique in the bundle. |
+| `timestamp` | An RFC 3339 time (section 3.7). |
+| `cwd` | A string. Perry does not use it. It never checks that the directory exists. Perry replaces it with the directory of the new session before pi starts. |
+| `parentSession` | Optional string. Perry does not use it as a path. Perry replaces it or removes it. |
+
+Perry can give the installed file another name and another `id`. It will not tell the writer.
+
+### 4.2 Entries (line 2 and later)
+
+Each entry is an object with these fields:
+
+| Field | Rule |
+|---|---|
+| `type` | One of the types in 4.3. Any other type is an error. |
+| `id` | Exactly 8 lower case hex characters. Unique in the file. |
+| `parentId` | `null` for the first entry. For all other entries, the `id` of the line before. The file is one linear chain. |
+| `timestamp` | An RFC 3339 time. |
+
+The file must have at least one `session_info` entry with a `name` that is a non-empty string. Write the title of the thread there.
+
+A thread with no entries other than `session_info` is valid.
+
+### 4.3 Entry types
+
+Perry checks the fields in this table. It does not check other fields. Pi can need more fields for its own use, so write full entries as pi writes them.
+
+| `type` | Required fields |
+|---|---|
+| `message` | `message`, an object. See 4.4. |
+| `session_info` | `name` (string). |
+| `model_change` | `provider`, `modelId` (strings). |
+| `thinking_level_change` | `thinkingLevel` (string). |
+| `label` | `targetId` (string). `label` is a string or `null`. |
+| `usage` | `kind`, `provider`, `model` (strings). `usage`: a complete usage object (see 4.4). |
+| `compaction` | `summary` (string). `tokensBefore` (number). `firstKeptEntryId`: the `id` of an earlier entry in the same file. |
+| `branch_summary` | `fromId`, `summary` (strings). |
+| `custom` | `customType` (string). |
+| `custom_message` | `customType` (string). `display` (boolean). `content`: a string or an array of content blocks. |
+| `context_edit` | `targetId` (string). `replacement`: `null`, or an object with `content`. |
+
+A writer should add one `custom_message` at the start of the history with `display: true`. It tells the model that the thread comes from another tool and that the paths in old tool calls name another machine.
+
+A writer that wants to keep a long history inside a model context can write a `compaction` entry. Pi then shows the whole history and sends only the summary and the entries from `firstKeptEntryId` to the model.
+
+### 4.4 Messages
+
+`message.role` is one of the values below. Any other value is an error. Each message except `system` has `timestamp`, a number (milliseconds since the Unix epoch).
+
+| `role` | Required fields |
+|---|---|
+| `user` | `content`: a string, or an array of content blocks. |
+| `assistant` | `content`: an array of blocks. `api`, `provider`, `model`: strings. `usage`: a complete usage object. `stopReason`: `stop`, `length`, `toolUse`, `error` or `aborted`. |
+| `toolResult` | `toolCallId`: a tool call id. `toolName`: string. `content`: an array of content blocks. `isError`: boolean. |
+| `bashExecution` | `command`, `output`: strings. `exitCode`, if present, is a number or `null`. |
+| `system` | No required field. |
+
+Content blocks:
+
+- `{"type":"text","text":"..."}` in `user`, `toolResult`, `custom_message` and `assistant`.
+- `{"type":"image","data":"<base64>","mimeType":"image/png"}` in `user`, `toolResult` and `custom_message`. `data` is standard base64 (RFC 4648, with padding) and is not empty. `mimeType` is `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
+- `{"type":"thinking","thinking":"..."}` in `assistant`. A signature is optional.
+- `{"type":"toolCall","id":"...","name":"...","arguments":{...}}` in `assistant`. `arguments` is an object.
+
+A **complete usage object** has the numbers `input`, `output`, `cacheRead`, `cacheWrite` and `totalTokens`, and an object `cost` with the numbers `input`, `output`, `cacheRead`, `cacheWrite` and `total`. The numbers are zero or more. Zeros are fine.
+
+A **tool call id** has 1 to 256 characters and no control character. It does not need to look like an entry id. A tool call id is unique among the tool calls of one file.
+
+Advice for writers that convert history from another tool:
+
+- Give each assistant message a `provider`, an `api` and a `model` that never equal a real model that pi can use (for example `provider` `imported`, `api` `import`). Pi then treats the history as foreign. It drops thinking blocks and repairs tool call ids for the provider API.
+- Write a `toolResult` for each tool call.
+- Use the pi tool names `bash`, `read`, `edit` and `write` for the matching tools. Other tool names can stay as they are.
+
+### 4.5 Fork files
+
+A side chat or a fork starts as a copy of the file of its parent. The file of the child must meet these rules:
+
+- The entry with the id `fork_entry_id` is in the file of the child and in the file of the parent.
+- It is at the same place in both files (the same number of entries before it).
+- All lines up to and including that entry are the same in both files, byte for byte. This includes the entry ids and the `parentId` values.
+- The header of the child is its own. It has its own `id`. It can have `parentSession`.
+- After the fork entry, the child has its own entries. Their ids must differ from the ids in the copied part.
+
+So: build the file of the parent first, then copy its lines.
+
+### 4.6 Delegate files
+
+A delegate has its own file with its own entries. The file of the parent has the `delegate` tool call (an `assistant` message with a `toolCall` named `delegate`) and a `toolResult` with the result of the delegate. `parent_tool_call_id` is the id of that tool call.
+
+### 4.7 Tool calls without a result
+
+A tool call with no `toolResult` is a **warning**, not an error. Pi adds an error result for it. A `toolResult` with no call before it is also a warning. A writer should avoid both.
+
+### 4.8 References to attachments
+
+A text in a session file can refer to an attachment of its own thread with this exact form, with the angle brackets:
+
+```
+<perry-import://attachments/<thread key>/<name>>
+```
+
+- The text can be in a `user` message, a `toolResult` or a `custom_message`, as a string or in a `text` block.
+- The thread key must be the key of the thread of the file. The file `attachments/<thread key>/<name>` must be in the bundle.
+- A reference with a bad form, or with a name that is not in the bundle, is an error.
+- Perry replaces each reference with the path of the installed file when it installs the bundle. The text around the reference stays.
+- An attachment that no text refers to is valid. Perry stores it, but no message points to it.
+
+## 5. Attachments
+
+- Path: `attachments/<thread key>/<name>`. The thread key must be in the manifest.
+- A name matches `^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$`. A name has no space, no non-ASCII character and no leading dot. The writer must make a safe name (and can keep the real name in the text of the message).
+- The size limit is 25 MiB for each file.
+- Images that a user message shows to the model go inside the session file as `image` blocks. Use an attachment for other files.
+- Perry does not need the media type of an attachment. It finds the type from the name.
+
+## 6. What Perry does with the fields
+
+This describes what the import route will do (WI-129 and WI-130). The route is not built yet. The validator in this repository only checks, and it writes nothing. If the route needs a change in the format, it must update this document.
+
+| Field | What Perry does |
+|---|---|
+| `format`, `harness`, `session_format` | Perry refuses a value that it does not support. |
+| `source` | Perry shows `app`, `version` and `exported_at` in the import result. It stores them with the imported session as information. |
+| `projects[].git_remote` | Perry looks for a project of the workspace with this remote. It refuses the thread when there is none. The route does not make projects or workspaces. |
+| `projects[].default_branch`, `name` | Information. A client can use them to make a project before it calls the route. |
+| `projects[].source_id`, `threads[].source_id` | With `source.app`, these ids tell Perry that a thread was imported before. A second import of the same thread gives the same session or the answer 409. |
+| `threads[].title` | The title of the session. |
+| `threads[].created_at`, `updated_at` | The original times of the session. Perry does not change them to the time of the import. |
+| `threads[].kind`, `parent_key`, `parent_tool_call_id`, `fork_entry_id` | Perry makes the links of its session tree from them: delegate (`delegate_key`), side chat and fork (`fork_entry_id`, `forked_from`). |
+| `threads[].file` | The session file. Perry writes it to the session directory of the runner under its own name. It rewrites `cwd` and `parentSession` of the header. It never overwrites a file. |
+| `threads[].model_hint` | Information. Perry does not select a model from it. |
+| `threads[].archived` | Perry archives the imported session when the value is `true`. |
+| `threads[].branch` | Perry makes the worktree of the session on this branch when the project has it, and else on the default branch. Changes that were not committed in the source are not in the import. |
+| `warnings` | Perry shows the warnings to the user. |
+| `counts` | Perry checks them. They have no other use. |
+
+The imported sessions are idle. The first prompt starts pi with the installed file.
+
+## 7. What Perry refuses
+
+The validator gives an error with a **code**, a **location** and a short message. The location is a path, a line (`sessions/root.jsonl:14`) or a manifest field (`threads[2].parent_key`). The message never holds content of a session. The validator collects up to 200 errors. It stops at the first error for problems in the tar structure.
+
+| Code | Meaning |
+|---|---|
+| `bundle_too_large` | The tar file is larger than the limit. |
+| `invalid_tar` | The data is not a readable tar file. |
+| `too_many_files` | More files than the limit. |
+| `invalid_entry_type` | An entry is not a regular file or a directory. |
+| `invalid_path` | A path has a bad form (absolute, `..`, backslash, empty part, too long, not ASCII, bad attachment name). |
+| `duplicate_path` | The same path is in the tar file two times. |
+| `file_too_large` | The manifest or an attachment is larger than its limit. |
+| `missing_manifest` | The first file is not `manifest.json`, or there is none. |
+| `invalid_manifest_json` | The manifest is not valid JSON. |
+| `invalid_manifest` | The manifest breaks the schema (a field is absent, has the wrong type, is too long, or is unknown). |
+| `unsupported_format` | `format` is not `perry-import-v1`. |
+| `unsupported_harness` | `harness` is not a supported harness. |
+| `unsupported_session_format` | `session_format` is not a supported format. |
+| `invalid_key` | A key has a bad form. |
+| `duplicate_key` | A key is used two times. |
+| `invalid_reference` | A thread names a project or a parent that is not in the manifest. |
+| `invalid_thread_relation` | The fields of the kind are wrong, the parent has a wrong kind or project, or two delegates share a call. |
+| `invalid_order` | A parent comes after its child in `threads`. |
+| `invalid_timestamp` | A time has a bad form, or `updated_at` is before `created_at`. |
+| `count_mismatch` | A value in `counts` is not the real number. |
+| `missing_session` | A thread has no session file in the bundle. |
+| `unexpected_file` | A file is in a place that the format does not use, or belongs to an unknown thread. |
+| `invalid_session_json` | A line of a session file is not a JSON object (or is blank). |
+| `line_too_large` | A line is longer than the limit. |
+| `invalid_session_header` | The header is wrong. |
+| `duplicate_session_id` | Two files have the same header `id`. |
+| `invalid_entry` | An entry has an unknown type, a bad `id`, or a missing or wrong field. A file has no title. |
+| `duplicate_entry_id` | An entry id is used two times in a file. |
+| `invalid_parent_chain` | The `parentId` values are not one linear chain. |
+| `invalid_message` | A message has a wrong or missing field. |
+| `invalid_image` | An image has a bad type or bad base64 data. |
+| `invalid_tool_call` | A tool call or a tool call id is wrong, or the delegate call is not found exactly one time. |
+| `invalid_attachment_ref` | A reference to an attachment is wrong or names an unknown file. |
+| `invalid_fork` | The fork entry is not in both files, is at another place, or the copied lines differ. |
+| `io_error` | The validator cannot read the data. |
+
+Warnings (they do not refuse the bundle): `unmatched_tool_call`, `unmatched_tool_result`.
+
+The route (WI-129) adds its own refusals. The main ones:
+
+- A thread whose project is not in the workspace (no project with the same git remote).
+- A thread that was imported before, if the request does not allow the same session again.
+- A runner that is too old to install session files.
+
+The route never makes a workspace or a project.
+
+## 8. What a schema cannot check
+
+The JSON Schema checks each field alone and the rules of the kinds. It cannot check these rules. Perry checks them, and a writer must meet them:
+
+- A key is unique in `projects` and in `threads`.
+- `project_key` and `parent_key` name an entry that exists.
+- A parent comes before its child, has the kind `root` or `fork`, and has the same project.
+- `file` is `sessions/<key>.jsonl` for the key of the same thread.
+- `updated_at` is not before `created_at`.
+- `counts` equal the real numbers.
+- All rules about the tar file and the session files (sections 2, 4 and 5).
+
+The tests of this repository check that the schema and the Rust rules agree on a table of changed manifests (`tests/import_format/main.rs`). The schema does not refuse a manifest that the Rust rules accept. It refuses each fault that the fields of one object can show.
+
+## 9. Writer checklist
+
+1. Write `manifest.json` first. Then write the session files and the attachments.
+2. Use only the keys, names and paths of this document.
+3. Give each thread its original times, a `source_id` and a title.
+4. Flatten delegate and side chat trees to one level under a `root` or a `fork`.
+5. Write session files as pi version 3: one linear chain, 8 hex entry ids, complete assistant messages, a `session_info` with the title.
+6. Copy the lines of the parent for a fork or a side chat. Do not rewrite them.
+7. Cut large tool results and replace large images or missing files with a short text note. Add a line to `warnings` for each such change.
+8. Check the manifest with `import-format.schema.json`, and the whole bundle with the fixtures as examples. Tell the user that a bundle holds full transcripts and can hold secrets.
+
+## 10. Versions
+
+The format name has the version: `perry-import-v1`. A change that breaks a v1 reader gets a new name (`perry-import-v2`). Perry can read more than one version. A writer must write the name of the version that it follows.

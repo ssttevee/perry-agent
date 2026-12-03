@@ -916,4 +916,79 @@ mod tests {
         assert!(r[1].is_err());
         assert!(find_attachment_refs("no ref").is_empty());
     }
+    fn sample() -> serde_json::Value {
+        let thread = |key: &str,
+                      kind: &str,
+                      parent: Option<&str>,
+                      call: Option<&str>,
+                      fork: Option<&str>| {
+            serde_json::json!({
+                "key": key, "project_key": "p", "title": "T", "created_at": "2026-11-01T10:00:00Z",
+                "updated_at": "2026-11-01T11:00:00Z", "kind": kind, "parent_key": parent,
+                "parent_tool_call_id": call, "fork_entry_id": fork, "file": format!("sessions/{key}.jsonl"),
+                "model_hint": null, "archived": false, "branch": null, "source_id": null
+            })
+        };
+        serde_json::json!({
+            "format": "perry-import-v1", "harness": "pi", "session_format": "pi-session-v3",
+            "source": {"app": "a", "version": "1", "exported_at": "2026-12-01T00:00:00Z"},
+            "projects": [{"key": "p", "name": "P", "git_remote": null, "default_branch": null, "source_id": null}],
+            "threads": [
+                thread("r", "root", None, None, None),
+                thread("d", "delegate", Some("r"), Some("c1"), None),
+                thread("s", "side_chat", Some("r"), None, Some("0000000a")),
+            ],
+            "warnings": [], "counts": {"projects": 1, "threads": 3, "attachments": 0}
+        })
+    }
+
+    fn codes(v: &serde_json::Value) -> Vec<ImportIssueCode> {
+        match parse_manifest(&serde_json::to_vec(v).unwrap()) {
+            Ok(m) => validate_manifest(&m, &ImportLimits::default())
+                .into_iter()
+                .map(|i| i.code)
+                .collect(),
+            Err(e) => vec![e.code],
+        }
+    }
+
+    #[test]
+    fn a_good_manifest_has_no_issue_and_round_trips() {
+        let v = sample();
+        assert!(codes(&v).is_empty());
+        let m = parse_manifest(&serde_json::to_vec(&v).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(&m).unwrap(), v);
+    }
+
+    #[test]
+    fn manifest_faults_have_their_codes() {
+        let mut v = sample();
+        v["harness"] = "x".into();
+        assert_eq!(codes(&v), [ImportIssueCode::UnsupportedHarness]);
+        let mut v = sample();
+        v["threads"][1]["parent_key"] = "nobody".into();
+        assert_eq!(codes(&v), [ImportIssueCode::InvalidReference]);
+        let mut v = sample();
+        v["threads"].as_array_mut().unwrap().swap(0, 1);
+        assert_eq!(codes(&v), [ImportIssueCode::InvalidOrder]);
+        let mut v = sample();
+        v["threads"][2]["parent_key"] = "d".into();
+        assert_eq!(codes(&v), [ImportIssueCode::InvalidThreadRelation]);
+        let mut v = sample();
+        v["threads"][0].as_object_mut().unwrap().remove("branch");
+        assert_eq!(codes(&v), [ImportIssueCode::InvalidManifest]);
+        let mut v = sample();
+        v["counts"]["threads"] = 4.into();
+        assert_eq!(codes(&v), [ImportIssueCode::CountMismatch]);
+        let mut v = sample();
+        v["threads"][0]["updated_at"] = "2026-10-01T00:00:00Z".into();
+        assert_eq!(codes(&v), [ImportIssueCode::InvalidTimestamp]);
+        let mut v = sample();
+        v["threads"][0]["key"] = "R".into();
+        assert!(codes(&v).contains(&ImportIssueCode::InvalidKey));
+        assert_eq!(
+            codes(&serde_json::json!([])),
+            [ImportIssueCode::InvalidManifest]
+        );
+    }
 }

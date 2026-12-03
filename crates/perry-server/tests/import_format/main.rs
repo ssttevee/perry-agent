@@ -500,3 +500,35 @@ fn the_schema_and_the_rust_rules_agree_on_changed_manifests() {
         assert_eq!(got, agree, "{name}: schema {schema_ok}, rust {rust_ok}");
     }
 }
+
+#[test]
+fn the_spec_lists_each_error_code_and_each_fixture_code_is_in_it() {
+    let doc = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/import-format.md"),
+    )
+    .unwrap();
+    let table: Vec<&str> = doc
+        .lines()
+        .skip_while(|l| !l.starts_with("| Code |"))
+        .skip(2)
+        .take_while(|l| l.starts_with('|'))
+        .collect();
+    let codes: Vec<String> = table
+        .iter()
+        .map(|l| l.split('`').nth(1).unwrap().to_owned())
+        .collect();
+    assert_eq!(codes.len(), 35, "the table of codes changed");
+    for c in &codes {
+        let parsed: Result<perry_protocol::import::ImportIssueCode, _> =
+            serde_json::from_value(json!(c));
+        assert!(
+            parsed.is_ok_and(|p| !p.is_warning()),
+            "{c} is not an error code"
+        );
+    }
+    for f in fixtures() {
+        if let Expect::Error(code) = f.expect {
+            assert!(codes.iter().any(|c| c == code), "{code} is not in the spec");
+        }
+    }
+}
