@@ -32,13 +32,13 @@ use axum::extract::State;
 use perry_protocol::WorkspaceId;
 use perry_protocol::rest::{
     PiGlobalSettingsResponse, PiKeyAnnotation, PiSettingValue, PiSettingsResponse,
-    PiSettingsSchemaResponse,
+    PiSettingsSchemaResponse, ProviderModelsRequest, ProviderModelsResponse,
 };
 use perry_protocol::runner::PiSchemas;
 use serde_json::{Map, Value};
 
 use super::error::{ApiErr, ApiResult};
-use super::extract::{Auth, Path};
+use super::extract::{Auth, Body, Path};
 use super::runner::RunnerError;
 use super::state::AppState;
 use crate::db::{Action, ConfigScope};
@@ -395,6 +395,46 @@ pub async fn values(
         }
     }
     Ok(Json(PiSettingsResponse { values: out }))
+}
+
+/// `POST /workspaces/{ws}/pi/provider-models` (WI-139): the runner asks an endpoint for its
+/// model ids. It needs the right to change the config files, because the runner can reach
+/// private hosts. The body can hold a key that the user typed. The server never logs it and
+/// never reads a stored key for this request.
+pub async fn provider_models(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(ws): Path<WorkspaceId>,
+    Body(req): Body<ProviderModelsRequest>,
+) -> ApiResult<Json<ProviderModelsResponse>> {
+    st.authorize(&user, &ws.to_string(), Action::ManageWorkspaceConfig)
+        .await?;
+    if req.base_url.trim().is_empty() {
+        return Err(ApiErr::bad_request("base_url is empty"));
+    }
+    match st
+        .runner
+        .list_provider_models(ws, req.base_url, req.api_key)
+        .await
+    {
+        Ok(model_ids) => Ok(Json(ProviderModelsResponse { model_ids })),
+        // An old runner does not know the request.
+        Err(RunnerError::Rejected { code, .. }) if code == "unsupported" => Err(ApiErr::new(
+            axum::http::StatusCode::NOT_IMPLEMENTED,
+            "runner_unsupported",
+            "this workspace container is too old to list models; \
+             recreate the workspace container from the current image",
+        )),
+        // The endpoint failed. The text has no key and no path of the runner.
+        Err(RunnerError::Rejected { code, message }) if code == "provider_models_failed" => {
+            Err(ApiErr::new(
+                axum::http::StatusCode::BAD_GATEWAY,
+                "provider_models_failed",
+                message,
+            ))
+        }
+        Err(other) => Err(other.into()),
+    }
 }
 
 /// `GET /pi/settings`: the global layer for instance admins. No redaction.

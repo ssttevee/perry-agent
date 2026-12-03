@@ -2237,6 +2237,19 @@ impl RunnerClient for RunnerPool {
             .map_err(map_err)
     }
 
+    async fn list_provider_models(
+        &self,
+        workspace: WorkspaceId,
+        base_url: String,
+        api_key: Option<String>,
+    ) -> Result<Vec<String>, RunnerError> {
+        self.client(workspace)
+            .await?
+            .list_provider_models(base_url, api_key)
+            .await
+            .map_err(map_err)
+    }
+
     async fn write_layers(
         &self,
         workspace: WorkspaceId,

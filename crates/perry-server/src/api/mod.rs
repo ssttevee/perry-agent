@@ -170,6 +170,10 @@ pub fn router(state: AppState) -> Router {
             get(pi_settings::schema),
         )
         .route("/workspaces/{ws}/pi/settings", get(pi_settings::values))
+        .route(
+            "/workspaces/{ws}/pi/provider-models",
+            post(pi_settings::provider_models),
+        )
         .route("/pi/settings", get(pi_settings::global_values))
         .route("/sessions/{s}/marks", axum::routing::put(marks::put))
         .route(
@@ -224,6 +228,11 @@ pub fn router(state: AppState) -> Router {
             get(config::get_global)
                 .put(config::put_global)
                 .delete(config::delete_global),
+        )
+        .route("/config/global/secrets", get(secrets::list_global))
+        .route(
+            "/config/global/secrets/{name}",
+            axum::routing::put(secrets::put_global).delete(secrets::delete_global),
         )
         .route("/workspaces/{ws}/config/files", get(config::list_workspace))
         .route(

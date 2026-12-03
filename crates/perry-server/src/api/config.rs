@@ -50,7 +50,7 @@ fn view(row: &db::ConfigFile) -> ApiResult<p::ConfigFile> {
     })
 }
 
-async fn require_admin(st: &AppState, user: &AuthenticatedUser) -> ApiResult<()> {
+pub(super) async fn require_admin(st: &AppState, user: &AuthenticatedUser) -> ApiResult<()> {
     if st
         .db
         .can(&user.user_id, Action::EditGlobalConfig, None)
@@ -65,7 +65,7 @@ async fn require_admin(st: &AppState, user: &AuthenticatedUser) -> ApiResult<()>
 }
 
 /// Push after a change. Return the sync header.
-async fn push(st: &AppState, scope: ConfigScope, ws: Option<WorkspaceId>) -> HeaderMap {
+pub(super) async fn push(st: &AppState, scope: ConfigScope, ws: Option<WorkspaceId>) -> HeaderMap {
     let ok = match (scope, ws) {
         (ConfigScope::Workspace, Some(ws)) => {
             match layers::push_workspace(&st.db, st.runner.as_ref(), ws).await {

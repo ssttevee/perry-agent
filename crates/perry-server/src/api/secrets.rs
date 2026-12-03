@@ -110,6 +110,74 @@ pub async fn delete(
     Ok((StatusCode::NO_CONTENT, headers))
 }
 
+// ---- global secrets (WI-139) ----
+//
+// Instance admins manage the global secrets. A global `provider.<name>` secret gives a key to
+// all workspaces. A workspace secret with the same name wins (design section 10).
+
+fn global_view(meta: &SecretMeta) -> p::SecretInfo {
+    p::SecretInfo {
+        scope: p::SecretScope::Global,
+        ..view(meta)
+    }
+}
+
+/// `GET /config/global/secrets`: the names of the global secrets. Never a value.
+pub async fn list_global(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+) -> ApiResult<Json<List<p::SecretInfo>>> {
+    super::config::require_admin(&st, &user).await?;
+    let rows = st.db.list_secrets(SecretScope::Global, None).await?;
+    let items = rows
+        .iter()
+        .filter(|m| !rules::is_hidden(&m.name))
+        .map(global_view)
+        .collect();
+    Ok(Json(List { items }))
+}
+
+/// `PUT /config/global/secrets/{name}`.
+pub async fn put_global(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(name): Path<String>,
+    Body(req): Body<PutSecretRequest>,
+) -> ApiResult<(HeaderMap, Json<p::SecretInfo>)> {
+    super::config::require_admin(&st, &user).await?;
+    let kind = rules::check_secret_name(&name).map_err(ApiErr::bad_request)?;
+    rules::check_secret_value(&kind, &req.value).map_err(ApiErr::bad_request)?;
+    let meta = st
+        .db
+        .put_secret(SecretScope::Global, None, &name, req.value.as_bytes())
+        .await?;
+    let headers = super::config::push(&st, crate::db::ConfigScope::Global, None).await;
+    Ok((headers, Json(global_view(&meta))))
+}
+
+/// `DELETE /config/global/secrets/{name}`.
+pub async fn delete_global(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(name): Path<String>,
+) -> ApiResult<(StatusCode, HeaderMap)> {
+    super::config::require_admin(&st, &user).await?;
+    if rules::is_hidden(&name) {
+        return Err(ApiErr::bad_request(
+            "names that start with perry. are reserved",
+        ));
+    }
+    st.db
+        .delete_secret(SecretScope::Global, None, &name)
+        .await
+        .map_err(|e| match e {
+            DbError::NotFound => ApiErr::not_found("secret"),
+            other => other.into(),
+        })?;
+    let headers = super::config::push(&st, crate::db::ConfigScope::Global, None).await;
+    Ok((StatusCode::NO_CONTENT, headers))
+}
+
 async fn push(st: &AppState, ws: WorkspaceId) -> HeaderMap {
     match layers::push_workspace(&st.db, st.runner.as_ref(), ws).await {
         Ok(()) => sync_headers(true),
