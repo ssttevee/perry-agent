@@ -1,9 +1,11 @@
 //! Headless tests of the Model providers page (WI-139). They use the fixture server: it keeps
 //! the config files and the secrets in memory, and it plays the runner of the model list.
 
+use super::common::Flash;
 use super::providers::ProvidersView;
 use super::tests::{Env, draw, open, runtime, show, start, wait_for, ws_target};
 use super::{Section, SettingsPane};
+use crate::model::providers::KeyChoice;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
@@ -584,5 +586,187 @@ async fn a_list_answer_does_not_reach_another_form(cx: &mut TestAppContext) {
     });
     draw(cx);
     assert_eq!(page.read_with(cx, |p, _| p.test_listed()), None);
+    env.store.shutdown();
+}
+
+const KEYS: &str = r#"{"providers": {
+  "nokey": {"baseUrl": "http://llm.example.org/v1", "api": "openai-completions",
+            "models": [{"id": "m"}]},
+  "mine": {"baseUrl": "http://mine.example.org/v1", "api": "openai-completions",
+           "apiKey": "$MINE_KEY", "models": [{"id": "m"}]},
+  "free": {"baseUrl": "http://free.example.org/v1", "api": "openai-completions",
+           "apiKey": "none", "models": [{"id": "m"}]}
+}}"#;
+
+fn with_keys(f: &perry_fixture::FixtureServer) {
+    f.change_config_file("workspace", "models.json", KEYS);
+}
+
+#[gpui::test]
+async fn no_key_needed_writes_the_placeholder_and_no_secret(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, with_file);
+    let (pane, page) = page(&env, cx);
+    page.update_in(cx, |p, window, cx| p.test_new(window, cx));
+    // A new form needs a key, as before.
+    assert_eq!(
+        page.read_with(cx, |p, _| p.test_key_choice()),
+        Some(KeyChoice::NeedsKey)
+    );
+    page.update_in(cx, |p, window, cx| {
+        p.test_fill(
+            "llm",
+            "http://llm.example.org/v1",
+            "openai-completions",
+            "sk-typed",
+            &[("qwen", "", "", "")],
+            window,
+            cx,
+        );
+        // The typed key goes away when the user chooses "No key needed".
+        p.test_set_key_choice(KeyChoice::NoKey, window, cx);
+    });
+    assert_eq!(page.read_with(cx, |p, cx| p.test_key_text(cx)), "");
+    draw(cx);
+    save(&page, cx);
+    assert_eq!(
+        page.read_with(cx, |p, _| p.test_error().map(str::to_owned)),
+        None
+    );
+
+    let saved = file(&env, "workspace");
+    assert_eq!(saved["providers"]["llm"]["apiKey"], "none");
+    assert_eq!(saved["providers"]["other"]["apiKey"], "$OTHER_KEY");
+    assert!(
+        env.fixture
+            .secret_names()
+            .iter()
+            .all(|n| n != "provider.llm")
+    );
+    // The message says when the change applies.
+    match pane.read_with(cx, |p, _| p.test_flash()) {
+        Some(Flash::Info(text)) => assert!(text.contains("/reload"), "{text}"),
+        other => panic!("{other:?}"),
+    }
+    // The saved provider opens with the same choice.
+    wait_for(cx, "the reload", |cx| {
+        page.read_with(cx, |p, _| p.test_ids().contains(&"llm".to_owned()))
+    });
+    page.update_in(cx, |p, window, cx| p.test_edit("llm", window, cx));
+    assert_eq!(
+        page.read_with(cx, |p, _| p.test_key_choice()),
+        Some(KeyChoice::NoKey)
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_provider_without_a_key_is_warned_and_one_click_fixes_it(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, with_keys);
+    let (pane, page) = page(&env, cx);
+    // Only the provider with no key at all has the warning. A hand-written key and the
+    // placeholder have none.
+    assert_eq!(page.read_with(cx, |p, _| p.test_warned()), ["nokey"]);
+    page.update_in(cx, |p, window, cx| p.test_use_no_key("nokey", window, cx));
+    wait_for(cx, "the fix", |cx| {
+        page.read_with(cx, |p, _| !p.test_busy() && p.test_warned().is_empty())
+    });
+    let saved = file(&env, "workspace");
+    assert_eq!(saved["providers"]["nokey"]["apiKey"], "none");
+    assert_eq!(saved["providers"]["nokey"]["models"], json!([{"id": "m"}]));
+    assert_eq!(saved["providers"]["mine"]["apiKey"], "$MINE_KEY");
+    assert_eq!(saved["providers"]["free"]["apiKey"], "none");
+    assert!(matches!(
+        pane.read_with(cx, |p, _| p.test_flash()),
+        Some(Flash::Info(text)) if text.contains("/reload")
+    ));
+    // A second click on a provider that has a key changes nothing.
+    let before = env.fixture.config_file("workspace", "models.json");
+    page.update_in(cx, |p, window, cx| p.test_use_no_key("mine", window, cx));
+    assert!(!page.read_with(cx, |p, _| p.test_busy()));
+    assert_eq!(env.fixture.config_file("workspace", "models.json"), before);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_hand_written_api_key_stays_for_both_choices(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, with_keys);
+    let (_pane, page) = page(&env, cx);
+    for choice in [KeyChoice::NoKey, KeyChoice::NeedsKey] {
+        page.update_in(cx, |p, window, cx| p.test_edit("mine", window, cx));
+        page.update_in(cx, |p, window, cx| {
+            p.test_set_key_choice(choice, window, cx)
+        });
+        save(&page, cx);
+        assert_eq!(
+            file(&env, "workspace")["providers"]["mine"]["apiKey"],
+            "$MINE_KEY",
+            "{choice:?}"
+        );
+        wait_for(cx, "the page", |cx| {
+            page.read_with(cx, |p, _| p.test_ready())
+        });
+    }
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn needs_a_key_removes_only_the_placeholder(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, with_keys);
+    let (_pane, page) = page(&env, cx);
+    page.update_in(cx, |p, window, cx| p.test_edit("free", window, cx));
+    assert_eq!(
+        page.read_with(cx, |p, _| p.test_key_choice()),
+        Some(KeyChoice::NoKey)
+    );
+    page.update_in(cx, |p, window, cx| {
+        p.test_set_key_choice(KeyChoice::NeedsKey, window, cx)
+    });
+    assert!(page.read_with(cx, |p, cx| p.is_dirty(cx)));
+    save(&page, cx);
+    let saved = file(&env, "workspace");
+    assert!(saved["providers"]["free"].get("apiKey").is_none());
+    assert_eq!(saved["providers"]["mine"]["apiKey"], "$MINE_KEY");
+    // The provider has no key now, so the page warns again.
+    wait_for(cx, "the warning", |cx| {
+        page.read_with(cx, |p, _| p.test_warned().contains(&"free".to_owned()))
+    });
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn an_editor_without_the_secret_right_can_choose_no_key(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| {
+        with_keys(f);
+        f.set_role(Some("editor"))
+    });
+    let pane = open(&env, ws_target(&env), cx);
+    wait_for(cx, "me", |cx| {
+        pane.read_with(cx, |p, _| p.test_admin().is_some())
+    });
+    show(&pane, Section::ModelProviders, cx);
+    let page = pane.read_with(cx, |p, _| p.test_providers()).unwrap();
+    wait_for(cx, "the page", |cx| {
+        page.read_with(cx, |p, _| p.test_ready() && p.test_ids().len() == 3)
+    });
+    // The page does not know the secrets, so it makes no claim about a missing key.
+    assert!(page.read_with(cx, |p, _| p.test_warned().is_empty()));
+    page.update_in(cx, |p, window, cx| p.test_edit("nokey", window, cx));
+    page.update_in(cx, |p, window, cx| {
+        p.test_set_key_choice(KeyChoice::NoKey, window, cx)
+    });
+    save(&page, cx);
+    assert_eq!(
+        page.read_with(cx, |p, _| p.test_error().map(str::to_owned)),
+        None
+    );
+    assert_eq!(
+        file(&env, "workspace")["providers"]["nokey"]["apiKey"],
+        "none"
+    );
     env.store.shutdown();
 }

@@ -8,9 +8,15 @@
 //! The page edits only the fields that its form shows. All other content stays as it is:
 //! other providers, `modelOverrides`, unknown fields of a provider and unknown fields of a
 //! model. The order of the keys stays too (the crate uses `serde_json` with `preserve_order`).
-//! The page never writes `apiKey`. The key of a provider is the secret `provider.<id>` (design
-//! section 10): Perry puts it into `auth.json`, and pi uses a key of `auth.json` before the
-//! `apiKey` of `models.json`.
+//! The key of a provider is the secret `provider.<id>` (design section 10): Perry puts it into
+//! `auth.json`, and pi uses a key of `auth.json` before the `apiKey` of `models.json`.
+//!
+//! Pi 1.7 lists the models of a provider only when the provider has a key (WI-140). For a server
+//! that needs no key, the page writes the placeholder `"apiKey": "none"` (`NO_KEY`). It does so
+//! in the file, not in `auth.json`: the runner and the wire stay the same, and a secret that the
+//! user sets later still wins, because pi reads `auth.json` first. The page owns an `apiKey`
+//! only when its value is exactly the placeholder. Any other `apiKey` is the user's: the page
+//! keeps it.
 
 use serde_json::{Map, Value, json};
 
@@ -28,6 +34,30 @@ pub const API_TYPES: [(&str, &str); 6] = [
     ("mistral-conversations", "Mistral Conversations"),
     ("azure-openai-responses", "Azure OpenAI Responses"),
 ];
+
+/// The placeholder `apiKey` for a server that needs no key. Pi only needs a value to list the
+/// models. A server that needs no key ignores it.
+pub const NO_KEY: &str = "none";
+
+/// Does the provider need a key?
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyChoice {
+    /// The server needs a key: the secret `provider.<id>`.
+    #[default]
+    NeedsKey,
+    /// The server needs no key: the file has the placeholder `apiKey`.
+    NoKey,
+}
+
+/// The `apiKey` that the file has for a provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileApiKey {
+    Missing,
+    /// The value is the string `NO_KEY`. The page wrote it.
+    Placeholder,
+    /// Any other value (also an empty or a non-string value). The user wrote it.
+    Other,
+}
 
 /// One model, as the form shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -56,6 +86,8 @@ pub struct ProviderForm {
     /// Header lines: `(name, value)`.
     pub headers: Vec<(String, String)>,
     pub models: Vec<ModelForm>,
+    /// `NoKey` when the file has the placeholder `apiKey`.
+    pub key_choice: KeyChoice,
 }
 
 /// The parsed file. It holds the whole JSON object, so that a write keeps everything.
@@ -109,12 +141,23 @@ impl ModelsFile {
             .unwrap_or_default()
     }
 
-    /// `true` if the provider has an `apiKey` in the file. The page keeps it. A key in
-    /// `auth.json` (the secret) has priority over it.
-    pub fn has_api_key(&self, id: &str) -> bool {
-        self.providers()
+    /// The `apiKey` of the provider in the file. A key in `auth.json` (the secret) has priority
+    /// over it.
+    pub fn api_key_state(&self, id: &str) -> FileApiKey {
+        match self
+            .providers()
             .and_then(|p| p.get(id))
-            .is_some_and(|p| p.get("apiKey").is_some())
+            .and_then(|p| p.get("apiKey"))
+        {
+            None => FileApiKey::Missing,
+            Some(Value::String(s)) if s == NO_KEY => FileApiKey::Placeholder,
+            Some(_) => FileApiKey::Other,
+        }
+    }
+
+    /// `true` if the provider has an `apiKey` in the file (the placeholder or the user's).
+    pub fn has_api_key(&self, id: &str) -> bool {
+        self.api_key_state(id) != FileApiKey::Missing
     }
 
     /// The form values of a provider.
@@ -147,6 +190,11 @@ impl ModelsFile {
             api: text("api"),
             headers,
             models,
+            key_choice: if self.api_key_state(id) == FileApiKey::Placeholder {
+                KeyChoice::NoKey
+            } else {
+                KeyChoice::NeedsKey
+            },
         })
     }
 
@@ -172,6 +220,16 @@ impl ModelsFile {
         set_text(p, "name", &form.name);
         set_text(p, "baseUrl", &form.base_url);
         set_text(p, "api", &form.api);
+        // The page owns only the placeholder. Another `apiKey` stays.
+        match (form.key_choice, p.get("apiKey")) {
+            (KeyChoice::NoKey, None) => {
+                p.insert("apiKey".to_owned(), json!(NO_KEY));
+            }
+            (KeyChoice::NeedsKey, Some(Value::String(s))) if s == NO_KEY => {
+                p.shift_remove("apiKey");
+            }
+            _ => {}
+        }
         if form.headers.is_empty() {
             p.remove("headers");
         } else {
@@ -553,6 +611,7 @@ mod tests {
                 id: "m".into(),
                 ..ModelForm::default()
             }],
+            key_choice: KeyChoice::NeedsKey,
         };
         f.set_provider(&form);
         assert_eq!(f.provider_ids(), ["other", "llm", "new"]);
@@ -613,12 +672,117 @@ mod tests {
     }
 
     #[test]
-    fn the_api_key_of_the_file_is_never_written_or_removed() {
+    fn the_api_key_of_the_file_stays_when_the_form_changes_other_fields() {
         let mut f = file();
         let mut form = f.provider("other").unwrap();
         form.name = "Other".into();
         f.set_provider(&form);
         assert_eq!(json_of(&f)["providers"]["other"]["apiKey"], "$OTHER_KEY");
+    }
+
+    fn api_key_of(f: &ModelsFile, id: &str) -> Option<Value> {
+        json_of(f)["providers"][id].get("apiKey").cloned()
+    }
+
+    #[test]
+    fn the_file_api_key_state_has_three_values() {
+        let f = ModelsFile::parse(
+            r#"{"providers": {
+                "a": {}, "b": {"apiKey": "none"}, "c": {"apiKey": "$K"},
+                "d": {"apiKey": ""}, "e": {"apiKey": 5}, "f": {"apiKey": "None"}}}"#,
+        )
+        .unwrap();
+        let state = |id| f.api_key_state(id);
+        assert_eq!(state("a"), FileApiKey::Missing);
+        assert_eq!(state("b"), FileApiKey::Placeholder);
+        assert_eq!(state("c"), FileApiKey::Other);
+        assert_eq!(state("d"), FileApiKey::Other);
+        assert_eq!(state("e"), FileApiKey::Other);
+        assert_eq!(state("f"), FileApiKey::Other);
+        assert_eq!(state("missing"), FileApiKey::Missing);
+        assert!(f.has_api_key("b") && !f.has_api_key("a"));
+        // The form choice follows the placeholder only.
+        assert_eq!(f.provider("b").unwrap().key_choice, KeyChoice::NoKey);
+        for id in ["a", "c", "d", "e", "f"] {
+            assert_eq!(
+                f.provider(id).unwrap().key_choice,
+                KeyChoice::NeedsKey,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_key_writes_the_placeholder_once() {
+        let mut f = file();
+        let mut form = f.provider("llm").unwrap();
+        assert_eq!(form.key_choice, KeyChoice::NeedsKey);
+        form.key_choice = KeyChoice::NoKey;
+        f.set_provider(&form);
+        assert_eq!(api_key_of(&f, "llm"), Some(json!("none")));
+        // The unknown fields stay, and a second write changes nothing.
+        let once = f.to_text();
+        let form = f.provider("llm").unwrap();
+        assert_eq!(form.key_choice, KeyChoice::NoKey);
+        f.set_provider(&form);
+        assert_eq!(f.to_text(), once);
+        assert_eq!(json_of(&f)["providers"]["llm"]["authHeader"], true);
+    }
+
+    #[test]
+    fn no_key_also_works_for_a_new_provider_without_models() {
+        let mut f = ModelsFile::new_file();
+        f.set_provider(&ProviderForm {
+            id: "p".into(),
+            base_url: "http://llm.example.org/v1".into(),
+            api: "openai-completions".into(),
+            key_choice: KeyChoice::NoKey,
+            ..ProviderForm::default()
+        });
+        assert_eq!(api_key_of(&f, "p"), Some(json!("none")));
+        assert!(json_of(&f)["providers"]["p"].get("models").is_none());
+    }
+
+    #[test]
+    fn needs_a_key_removes_only_the_placeholder() {
+        let mut f = file();
+        let mut form = f.provider("llm").unwrap();
+        form.key_choice = KeyChoice::NoKey;
+        f.set_provider(&form);
+        let mut form = f.provider("llm").unwrap();
+        form.key_choice = KeyChoice::NeedsKey;
+        f.set_provider(&form);
+        assert_eq!(api_key_of(&f, "llm"), None);
+        assert_eq!(f.to_text(), {
+            // Back to the first state: only the key order of the file matters here.
+            let mut g = file();
+            let form = g.provider("llm").unwrap();
+            g.set_provider(&form);
+            g.to_text()
+        });
+    }
+
+    #[test]
+    fn a_hand_written_api_key_is_kept_for_both_choices() {
+        for value in [json!("$OTHER_KEY"), json!(""), json!(5), json!("None")] {
+            for choice in [KeyChoice::NoKey, KeyChoice::NeedsKey] {
+                let mut f = ModelsFile::parse(
+                    &json!({"providers": {"p": {"baseUrl": "http://llm.example.org/v1",
+                        "apiKey": value}}})
+                    .to_string(),
+                )
+                .unwrap();
+                let mut form = f.provider("p").unwrap();
+                form.name = "P".into();
+                form.key_choice = choice;
+                f.set_provider(&form);
+                assert_eq!(
+                    api_key_of(&f, "p"),
+                    Some(value.clone()),
+                    "{value} {choice:?}"
+                );
+            }
+        }
     }
 
     #[test]
