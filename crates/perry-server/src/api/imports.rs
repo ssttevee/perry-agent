@@ -18,8 +18,21 @@
 //! The import is all or nothing: when a step fails, the route removes the rows, the worktrees
 //! and the files that this request made. Sessions of earlier imports stay.
 //!
-//! Child threads (delegates, side chats and forks) are WI-130. The route skips them and adds a
-//! warning for each.
+//! The route imports all kinds of threads, in the order of the manifest, so a parent is
+//! always before its children (WI-130):
+//!
+//! - A delegate and a side chat use the directory of the parent. They have no worktree of
+//!   their own. A fork is a top-level session, so it gets its own worktree like a root.
+//! - The row has the links of the Perry thread tree: `parent_session_id` and `delegate_key`
+//!   for a delegate, `parent_session_id` and `fork_entry_id` for a side chat, `forked_from` for
+//!   a fork.
+//! - The header of a side chat file and of a fork file gets `parentSession`: the installed
+//!   file of the parent. A delegate file has no `parentSession`.
+//! - A delegate or a side chat of an archived parent is archived too (Perry has no active
+//!   child of an archived parent), and the route adds a warning.
+//!
+//! The writer has flattened deeper trees before it wrote the bundle (the validator refuses a
+//! delegate or a side chat as a parent).
 //!
 //! Imports of one workspace run one after the other. So the check for an earlier import and
 //! the store of the row are one step. The unique index of `sessions.imported_from` is the last
@@ -49,7 +62,7 @@ use super::mapping;
 use super::runner::RunnerError;
 use super::sessions::{new_slug, remove_worktree_best_effort, undo_worktree};
 use super::state::AppState;
-use crate::db::{self, Action, NewImport, NewSession, NewWorktree, SessionTrigger};
+use crate::db::{self, Action, ImportLink, NewImport, NewSession, NewWorktree, SessionTrigger};
 
 /// The bytes of one `put` (4 MiB, about 5.6 MB as base64).
 const CHUNK: usize = 4 * 1024 * 1024;
@@ -65,15 +78,6 @@ const MAX_ISSUES_IN_ERROR: usize = 10;
 /// A JSON array has no delimiter that two different pairs can share.
 pub(crate) fn imported_from_key(app: &str, source_id: &str) -> String {
     serde_json::to_string(&[app, source_id]).expect("two strings are JSON")
-}
-
-fn kind_name(kind: ThreadKind) -> &'static str {
-    match kind {
-        ThreadKind::Root => "root",
-        ThreadKind::Delegate => "delegate",
-        ThreadKind::SideChat => "side_chat",
-        ThreadKind::Fork => "fork",
-    }
 }
 
 fn issue_text(issue: &ImportIssue) -> String {
@@ -117,8 +121,10 @@ fn import_err(err: RunnerError) -> ApiErr {
     }
 }
 
-/// What the route made for one root. `rollback` removes it.
+/// What the route made for one thread. `rollback` removes it.
 struct Created {
+    /// The index of the parent thread in the list of planned threads. `None` for a root.
+    parent: Option<usize>,
     import_id: String,
     pi_session_file: Option<String>,
     row_id: Option<String>,
@@ -141,13 +147,26 @@ enum Place {
     Worktree(Box<(db::Project, db::Worktree)>),
 }
 
-/// One root thread that the route imports.
+/// One thread that the route imports.
 struct Root<'a> {
     thread: &'a ManifestThread,
     project: db::Project,
-    /// The branch that the new worktree starts at.
+    /// The branch that the new worktree starts at. A delegate and a side chat have no worktree.
     base_branch: String,
     imported_from: Option<String>,
+    /// The index of the parent in the planned list. `None` for a root.
+    parent: Option<usize>,
+    /// The session is archived: the thread is archived, or it is a delegate or a side chat of
+    /// an archived parent.
+    archived: bool,
+}
+
+impl Root<'_> {
+    /// A root and a fork are top-level sessions. They have their own worktree when they are
+    /// not archived.
+    fn has_worktree(&self) -> bool {
+        !self.archived && matches!(self.thread.kind, ThreadKind::Root | ThreadKind::Fork)
+    }
 }
 
 /// `POST /workspaces/{ws}/imports`
@@ -215,7 +234,8 @@ async fn execute(
 
     let mut created: Vec<Created> = roots
         .iter()
-        .map(|_| Created {
+        .map(|root| Created {
+            parent: root.parent,
             import_id: db::new_id(),
             pi_session_file: None,
             row_id: None,
@@ -303,17 +323,11 @@ async fn plan<'a>(
     }
     let mut roots: Vec<Root<'a>> = Vec::new();
     let mut seen_identity: HashMap<String, &str> = HashMap::new();
+    // The index of each planned thread, to find the parent of a child.
+    let mut index_of: HashMap<&str, usize> = HashMap::new();
     let mut base_cache: HashMap<(String, Option<String>), (String, Option<String>)> =
         HashMap::new();
     for thread in &manifest.threads {
-        if thread.kind != ThreadKind::Root {
-            warnings.push(format!(
-                "thread `{}` ({}) was not imported: the import of child threads is not supported yet",
-                thread.key,
-                kind_name(thread.kind)
-            ));
-            continue;
-        }
         let project = manifest
             .projects
             .iter()
@@ -386,8 +400,30 @@ async fn plan<'a>(
                 None
             }
         };
-        // An archived thread gets no worktree, so it needs no branch.
-        let base_branch = if thread.archived {
+        let parent = match &thread.parent_key {
+            Some(key) => Some(
+                *index_of
+                    .get(key.as_str())
+                    .expect("the validator checked that the parent comes first"),
+            ),
+            None => None,
+        };
+        let mut archived = thread.archived;
+        if let Some(p) = parent
+            && roots[p].archived
+            && matches!(thread.kind, ThreadKind::Delegate | ThreadKind::SideChat)
+            && !archived
+        {
+            archived = true;
+            warnings.push(format!(
+                "thread `{}` is archived: its parent `{}` is archived",
+                thread.key, roots[p].thread.key
+            ));
+        }
+        let wants_worktree =
+            !archived && matches!(thread.kind, ThreadKind::Root | ThreadKind::Fork);
+        // A thread without a worktree needs no branch.
+        let base_branch = if !wants_worktree {
             target
                 .default_branch
                 .clone()
@@ -404,11 +440,14 @@ async fn plan<'a>(
             }
             base
         };
+        index_of.insert(thread.key.as_str(), roots.len());
         roots.push(Root {
             thread,
             project: target,
             base_branch,
             imported_from,
+            parent,
+            archived,
         });
     }
     Ok(roots)
@@ -576,19 +615,34 @@ async fn run(
     }
     read.map_err(|e| ApiErr::internal(format!("cannot read the spooled bundle: {e}")))?;
 
-    // Place, install and store each root.
-    let mut rows = Vec::with_capacity(roots.len());
-    for (root, made) in roots.iter().zip(created.iter_mut()) {
+    // Place, install and store each thread. A parent comes before its children, so the row,
+    // the directory and the installed file of a parent are known when a child needs them.
+    let mut rows: Vec<db::Session> = Vec::with_capacity(roots.len());
+    // For each stored thread: the cwd and the installed file.
+    let mut parents: Vec<(String, String)> = Vec::with_capacity(roots.len());
+    for (i, (root, made)) in roots.iter().zip(created.iter_mut()).enumerate() {
         let thread = root.thread;
-        let (cwd, worktree_id) = if thread.archived {
-            made.place = Some(Place::Checkout);
-            (root.project.path.clone(), None)
-        } else {
+        let parent = root.parent.map(|p| (&rows[p], &parents[p]));
+        let (cwd, worktree_id) = if root.has_worktree() {
             let (project, worktree) = make_worktree(st, ws, root, made).await?;
             let cwd = worktree.path.clone();
             let id = worktree.id.clone();
             made.place = Some(Place::Worktree(Box::new((project, worktree))));
             (cwd, Some(id))
+        } else if let Some((_, (parent_cwd, _))) = parent
+            && matches!(thread.kind, ThreadKind::Delegate | ThreadKind::SideChat)
+        {
+            // A delegate and a side chat work in the directory of the parent.
+            made.place = Some(Place::Checkout);
+            (parent_cwd.clone(), None)
+        } else {
+            made.place = Some(Place::Checkout);
+            (root.project.path.clone(), None)
+        };
+        // Only a side chat and a fork are a copy of the file of the parent.
+        let parent_file = match thread.kind {
+            ThreadKind::SideChat | ThreadKind::Fork => parent.map(|(_, (_, file))| file.clone()),
+            _ => None,
         };
         let installed = st
             .runner
@@ -597,12 +651,15 @@ async fn run(
                 ImportOp::Commit {
                     import_id: made.import_id.clone(),
                     cwd: cwd.clone(),
+                    parent_session_file: parent_file,
                 },
             )
             .await
             .map_err(import_err)?
             .ok_or_else(|| ApiErr::internal("the runner did not answer the commit"))?;
         made.pi_session_file = Some(installed.pi_session_file.clone());
+        let installed_file = installed.pi_session_file.clone();
+        let (trigger, link) = child_link(thread, parent.map(|(row, _)| row.id.as_str()))?;
         let new = NewSession {
             workspace_id: ws_id.clone(),
             project_id: Some(root.project.id.clone()),
@@ -610,7 +667,7 @@ async fn run(
             cwd,
             worktree_id,
             model: None,
-            trigger: SessionTrigger::Manual,
+            trigger,
             schedule_run_id: None,
             created_by: user.user_id.clone(),
             client_request_id: None,
@@ -622,7 +679,8 @@ async fn run(
             pi_session_file: installed.pi_session_file,
             created_at: storage_time(&thread.created_at)?,
             last_activity_at: storage_time(&thread.updated_at)?,
-            archived: thread.archived,
+            archived: root.archived,
+            link,
         };
         let row = match st.db.create_imported_session(new, import).await {
             Ok(row) => row,
@@ -636,9 +694,60 @@ async fn run(
             Err(err) => return Err(err.into()),
         };
         made.row_id = Some(row.id.clone());
+        debug_assert_eq!(rows.len(), i);
+        parents.push((row.cwd.clone(), installed_file));
         rows.push(row);
     }
     Ok(rows)
+}
+
+/// The trigger and the link of the row of a thread. `parent` is the id of the row of its
+/// parent. A child always has one: the validator checked it.
+fn child_link(
+    thread: &ManifestThread,
+    parent: Option<&str>,
+) -> ApiResult<(SessionTrigger, Option<ImportLink>)> {
+    let missing = |what: &str| ApiErr::internal(format!("thread `{}` has no {what}", thread.key));
+    Ok(match thread.kind {
+        ThreadKind::Root => (SessionTrigger::Manual, None),
+        ThreadKind::Delegate => {
+            let parent = parent.ok_or_else(|| missing("parent"))?;
+            let call = thread
+                .parent_tool_call_id
+                .as_deref()
+                .ok_or_else(|| missing("parent_tool_call_id"))?;
+            (
+                SessionTrigger::Delegate,
+                Some(ImportLink::Delegate {
+                    parent_session_id: parent.to_owned(),
+                    delegate_key: format!("{parent}/{call}"),
+                }),
+            )
+        }
+        ThreadKind::SideChat => {
+            let parent = parent.ok_or_else(|| missing("parent"))?;
+            let entry = thread
+                .fork_entry_id
+                .as_deref()
+                .ok_or_else(|| missing("fork_entry_id"))?;
+            (
+                SessionTrigger::SideChat,
+                Some(ImportLink::SideChat {
+                    parent_session_id: parent.to_owned(),
+                    fork_entry_id: entry.to_owned(),
+                }),
+            )
+        }
+        ThreadKind::Fork => {
+            let parent = parent.ok_or_else(|| missing("parent"))?;
+            (
+                SessionTrigger::Manual,
+                Some(ImportLink::Fork {
+                    forked_from: parent.to_owned(),
+                }),
+            )
+        }
+    })
 }
 
 /// Convert a time of the manifest to the storage format (UTC, milliseconds).
@@ -708,15 +817,33 @@ async fn make_worktree(
 
 /// Remove what the request made: the rows, the files of the runner and the worktrees. A step
 /// that fails is logged, and the next steps still run.
+///
+/// The threads go in reverse order, so a child goes before its parent. A row that exists no
+/// more counts as removed (the delete of a parent row removes its children rows too). When a
+/// row cannot be removed, the route keeps it with its files and its worktree. It keeps the
+/// parent chain of that row too, so no row points to nothing.
 async fn rollback(st: &AppState, ws: WorkspaceId, created: Vec<Created>) {
-    for made in created.into_iter().rev() {
-        if let Some(row_id) = &made.row_id
-            && let Err(err) = st.db.delete_session(row_id).await
-        {
-            tracing::error!(%err, session = %row_id, "cannot roll back an imported session");
-            // The row stays with its files and its worktree. Do not remove them: the row
-            // would point to nothing.
+    let mut kept: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for (i, made) in created.iter().enumerate().rev() {
+        if kept.contains(&i) {
+            if let Some(parent) = made.parent {
+                kept.insert(parent);
+            }
             continue;
+        }
+        if let Some(row_id) = &made.row_id {
+            match st.db.delete_session(row_id).await {
+                Ok(()) | Err(db::DbError::NotFound) => {}
+                Err(err) => {
+                    tracing::error!(%err, session = %row_id, "cannot roll back an imported session");
+                    // The row stays with its files and its worktree. Do not remove them: the
+                    // row would point to nothing. Its parents stay too.
+                    if let Some(parent) = made.parent {
+                        kept.insert(parent);
+                    }
+                    continue;
+                }
+            }
         }
         if let Err(err) = st
             .runner

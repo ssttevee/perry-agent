@@ -6,7 +6,7 @@ This document is the spec of the bundle that Perry reads to import agent session
 - The Rust types and the pure rules are in `crates/perry-protocol/src/import.rs`.
 - The validator of a bundle is `perry_server::import::validate_bundle` (`crates/perry-server/src/import/`).
 - The fixture bundles are in `crates/perry-server/tests/fixtures/import/`. The builder is `crates/perry-server/tests/import_format/builder.rs`.
-- The route that installs a bundle is `POST /workspaces/{ws}/imports` (WI-129, `crates/perry-server/src/api/imports.rs`). It installs the root threads. Child threads are WI-130. This document gives the format of both.
+- The route that installs a bundle is `POST /workspaces/{ws}/imports` (WI-129, `crates/perry-server/src/api/imports.rs`). It installs all threads: roots, delegates, side chats and forks (WI-129, WI-130).
 
 A writer can implement the format from this document and the schema alone. Use the fixtures to test a writer.
 
@@ -299,11 +299,11 @@ A text in a session file can refer to an attachment of its own thread with this 
 
 ## 6. What Perry does with the fields
 
-This describes what the import route does. WI-129 does it for **root** threads. WI-130 will do it for the child threads. Until then the route skips a delegate, a side chat and a fork, and adds one warning for each.
+This describes what the import route does for each thread kind.
 
 The route is `POST /workspaces/{ws}/imports`. The body is the tar file. The right is `UseSessions` (as for a new session). The size limit is `api.max_import_bytes` (default 256 MiB). The route reads the bundle in two passes from a temporary file, so the bundle is never in memory as a whole.
 
-The route is all or nothing. When one root fails, the route removes the rows, the worktrees and the files of this request. Sessions of earlier imports stay. Imports of one workspace run one after the other.
+The route is all or nothing. When one thread fails, the route removes the rows, the worktrees and the files of this request. Sessions of earlier imports stay. Imports of one workspace run one after the other.
 
 | Field | What Perry does |
 |---|---|
@@ -315,13 +315,35 @@ The route is all or nothing. When one root fails, the route removes the rows, th
 | `projects[].source_id` | Information. |
 | `threads[].title` | The title of the session. |
 | `threads[].created_at`, `updated_at` | The original times of the session. Perry does not change them to the time of the import. |
-| `threads[].kind`, `parent_key`, `parent_tool_call_id`, `fork_entry_id` | Perry makes the links of its session tree from them: delegate (`delegate_key`), side chat and fork (`fork_entry_id`, `forked_from`). |
-| `threads[].file` | The session file. The runner writes it to the session directory as `<header time>_<id>.jsonl`. It sets `cwd` of the header to the directory of the new session and removes `parentSession`. When another session file has the same header `id`, the runner gives the new file a new `id`. It never overwrites a file. |
+| `threads[].kind`, `parent_key`, `parent_tool_call_id`, `fork_entry_id` | Perry makes the links of its session tree from them. See the table after this one. |
+| `threads[].file` | The session file. The runner writes it to the session directory as `<header time>_<id>.jsonl`. It sets `cwd` of the header to the directory of the new session. For a side chat and a fork it sets `parentSession` to the installed file of the parent. For all other threads it removes `parentSession`. When another session file has the same header `id`, the runner gives the new file a new `id`. It never overwrites a file. |
 | `threads[].model_hint` | Information. Perry does not select a model from it. |
-| `threads[].archived` | When the value is `true`, the session is archived and `stopped`. It has no worktree (its `cwd` is the project directory). Archive is final in Perry, so the session stays archived. |
-| `threads[].branch` | Perry makes the worktree of the session on a new branch `perry/<slug>` that starts at this branch when the project has it (a local branch, or a remote-tracking branch `<remote>/<branch>`), and else at the default branch, with a warning. An error of git is an error of the request, not a missing branch. Changes that were not committed in the source are not in the import. |
+| `threads[].archived` | When the value is `true`, the session is archived and `stopped`. It has no worktree. Its `cwd` is the project directory, or the `cwd` of the parent for a delegate and a side chat. Archive is final in Perry, so the session stays archived. A delegate or a side chat of an archived parent is archived too, with a warning, because Perry has no active child of an archived parent. A fork has its own state. |
+| `threads[].branch` | Perry makes the worktree of a root and of a fork on a new branch `perry/<slug>` that starts at this branch when the project has it (a local branch, or a remote-tracking branch `<remote>/<branch>`), and else at the default branch, with a warning. An error of git is an error of the request, not a missing branch. Changes that were not committed in the source are not in the import. |
 | `warnings` | Perry returns the warnings of the manifest, of the validator and of the route in the answer. |
 | `counts` | Perry checks them. They have no other use. |
+
+### 6.1 Thread kinds
+
+The route imports the threads in the order of the manifest, so a parent is always stored before its children. It treats each thread alone for the rules of the table above (identity, title, times, file, archive state). The kind decides the rest:
+
+| Kind | Perry session | Directory | Links | `parentSession` |
+|---|---|---|---|---|
+| `root` | Top-level session. | A new worktree. | None. | None. |
+| `fork` | Top-level session (it is not a child). | A new worktree, like a root. | `forked_from` is the session of the parent. | The installed file of the parent. |
+| `delegate` | Delegate session (trigger `delegate`). | The `cwd` of the parent. No worktree. | `parent_session_id` and `delegate_key` = `<parent session id>/<parent_tool_call_id>`. | None. |
+| `side_chat` | Side chat session (trigger `side_chat`). | The `cwd` of the parent. No worktree. | `parent_session_id` and `fork_entry_id`. | The installed file of the parent. |
+
+More rules:
+
+- A parent can be a root or a fork. The writer flattens deeper trees (section 3.4), for example with the old parent in the title. The route uses the title as it is.
+- A delegate or a side chat of a fork is a child of the fork session.
+- A fork does not store `fork_entry_id`, as the fork route of Perry does not. The file of the fork has the fork point.
+- The parent of a child is in the same import. The route does not link a child to a session of an earlier import.
+- A child counts for `child_count` of its parent unless it is archived.
+- The side chat uses its file and its stored `fork_entry_id` when it starts. The delegate has its own file and no pi process until the first prompt.
+- The identity of a child (`source.app` and `source_id`) is checked as for a root. A child that was imported before gives 409 `already_imported`, and the route imports nothing.
+- If one thread fails, the route removes all threads of the request, the children first.
 
 The imported sessions are `idle`. The import starts no pi process. The first prompt starts pi with the installed file. The route does not choose a model.
 
@@ -378,9 +400,9 @@ The route (WI-129) adds its own refusals:
 | Status | Code | Meaning |
 |---|---|---|
 | 400 | `invalid_bundle` | The validator refused the bundle, or the runner refused a session file. The message has the codes and locations of up to 10 issues. It has no content of a session. |
-| 400 | `project_not_found` | A root thread has a project with no `git_remote`, or the workspace has no project with this remote. |
-| 409 | `ambiguous_project` | More than one project of the workspace has the git remote. |
-| 409 | `already_imported` | A thread has the same `source.app` and `source_id` as a session of the workspace. |
+| 400 | `project_not_found` | A thread has a project with no `git_remote`, or the workspace has no project with this remote. |
+| 409 | `ambiguous_project` | For a thread: more than one project of the workspace has the git remote. |
+| 409 | `already_imported` | A thread (of any kind) has the same `source.app` and `source_id` as a session of the workspace. |
 | 413 | `too_large` | The body is larger than `api.max_import_bytes`. |
 | 501 | `runner_outdated` | The runner is too old to install session files. Recreate the workspace container. |
 

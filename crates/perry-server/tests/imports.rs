@@ -269,6 +269,61 @@ fn two_roots() -> Bundle {
     .session("other", &second)
 }
 
+/// The bundle of `valid-tree`, built again so that a test can change it.
+fn builder_tree() -> Bundle {
+    let mut root = Session::new("sess-root", 0x1000);
+    root.session_info("Fix the build");
+    root.user("Please run the tests.");
+    root.text("The tests pass.");
+    root.user("Ask a helper to check the docs.");
+    root.call(
+        "deleg-1",
+        "delegate",
+        json!({ "task": "Check the docs", "title": "Docs check" }),
+    );
+    root.result("deleg-1", "delegate", "The docs are fine.");
+    let last = root.text("The helper says the docs are fine.");
+    let mut delegate = Session::new("sess-delegate", 0x2000);
+    delegate.session_info("Docs check");
+    delegate.user("Check the docs");
+    delegate.text("The docs are fine.");
+    let mut side = root.fork("sess-side", &last, 0x3000);
+    side.user("What did the helper check?");
+    side.text("It checked the docs.");
+    let mut side_thread = thread("side", "side_chat", "Side chat about the docs");
+    side_thread["parent_key"] = json!("root");
+    side_thread["fork_entry_id"] = json!(last);
+    let mut delegate_thread = thread("delegate", "delegate", "Docs check");
+    delegate_thread["parent_key"] = json!("root");
+    delegate_thread["parent_tool_call_id"] = json!("deleg-1");
+    Bundle::new(vec![
+        thread("root", "root", "Fix the build"),
+        delegate_thread,
+        side_thread,
+    ])
+    .session("root", &root)
+    .session("delegate", &delegate)
+    .session("side", &side)
+}
+
+/// The bundle of `valid-fork`, changed by `f`.
+fn fork_bundle_with(f: impl FnOnce(&mut Value)) -> Bundle {
+    let mut root = Session::new("sess-root", 0x1000);
+    root.session_info("Fix the build");
+    root.user("Please run the tests.");
+    let last = root.text("The tests pass.");
+    let mut fork = root.fork("sess-fork", &last, 0x4000);
+    fork.user("Try another way.");
+    fork.text("I will try another way.");
+    let mut t = thread("forked", "fork", "Fix the build (fork)");
+    t["parent_key"] = json!("root");
+    t["fork_entry_id"] = json!(last);
+    Bundle::new(vec![thread("root", "root", "Fix the build"), t])
+        .session("root", &root)
+        .session("forked", &fork)
+        .edit(f)
+}
+
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!(
         "{}/tests/fixtures/import/{name}.tar",
@@ -310,7 +365,7 @@ fn staged(ops: &[ImportOp], import_id: &str, wanted: &ImportFile) -> Vec<u8> {
 fn commits(ops: &[ImportOp]) -> Vec<(String, String)> {
     ops.iter()
         .filter_map(|op| match op {
-            ImportOp::Commit { import_id, cwd } => Some((import_id.clone(), cwd.clone())),
+            ImportOp::Commit { import_id, cwd, .. } => Some((import_id.clone(), cwd.clone())),
             _ => None,
         })
         .collect()
@@ -580,28 +635,314 @@ async fn two_projects_with_the_same_remote_are_ambiguous() {
     assert_eq!(h.session_count().await, 0);
 }
 
-#[tokio::test]
-async fn children_are_skipped_with_a_warning_each() {
-    for (name, children) in [("valid-tree", 2), ("valid-fork", 1)] {
-        let h = H::new().await;
-        let (st, v) = h.import(fixture(name)).await;
-        assert_eq!(st, StatusCode::CREATED, "{name}: {v}");
-        let sessions = v["sessions"].as_array().unwrap();
-        assert_eq!(sessions.len(), 1, "{name}: only the root");
-        assert_eq!(sessions[0]["key"], "root");
-        // One warning for each child (the other warning is about the branch of the root).
-        let skipped: Vec<_> = v["warnings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|w| w.as_str().unwrap().contains("not imported"))
-            .collect();
-        assert_eq!(skipped.len(), children, "{name}: {v}");
-        assert_eq!(h.session_count().await, 1, "{name}");
-        // Only the file of the root is sent.
-        let ops = h.import_ops();
-        assert_eq!(commits(&ops).len(), 1, "{name}");
+/// The parent file that each commit got, by import id.
+fn parent_files(ops: &[ImportOp]) -> Vec<Option<String>> {
+    ops.iter()
+        .filter_map(|op| match op {
+            ImportOp::Commit {
+                parent_session_file,
+                ..
+            } => Some(parent_session_file.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The rows of the answer by thread key.
+async fn rows_by_key(
+    h: &H,
+    v: &Value,
+) -> std::collections::HashMap<String, perry_server::db::Session> {
+    let mut map = std::collections::HashMap::new();
+    for item in v["sessions"].as_array().unwrap() {
+        let row =
+            h.db.get_session(item["session_id"].as_str().unwrap())
+                .await
+                .unwrap()
+                .unwrap();
+        map.insert(item["key"].as_str().unwrap().to_owned(), row);
     }
+    map
+}
+
+async fn all_rows(h: &H) -> usize {
+    h.db.list_sessions(perry_server::db::SessionFilter {
+        workspace_id: Some(h.ws.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap()
+    .len()
+}
+
+#[tokio::test]
+async fn a_delegate_and_a_side_chat_link_to_the_root_and_share_its_directory() {
+    let h = H::new().await;
+    let (st, v) = h.import(fixture("valid-tree")).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let keys: Vec<&str> = v["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["root", "delegate", "side"]);
+    let rows = rows_by_key(&h, &v).await;
+    let (root, delegate, side) = (&rows["root"], &rows["delegate"], &rows["side"]);
+
+    assert!(root.parent_session_id.is_none());
+    assert!(root.worktree_id.is_some());
+    assert_eq!(root.child_count, 2);
+
+    assert_eq!(delegate.trigger.to_string(), "delegate");
+    assert_eq!(
+        delegate.parent_session_id.as_deref(),
+        Some(root.id.as_str())
+    );
+    assert_eq!(
+        delegate.delegate_key.as_deref(),
+        Some(format!("{}/deleg-1", root.id).as_str())
+    );
+    assert_eq!(delegate.title.as_deref(), Some("Docs check"));
+    assert_eq!(delegate.cwd, root.cwd);
+    assert!(delegate.worktree_id.is_none());
+    assert_eq!(delegate.status.to_string(), "idle");
+    assert_eq!(
+        delegate.imported_from.as_deref(),
+        Some(r#"["example-app","src-delegate"]"#)
+    );
+    assert_eq!(delegate.created_at, "2026-11-01T10:00:00.000Z");
+
+    assert_eq!(side.trigger.to_string(), "side_chat");
+    assert_eq!(side.parent_session_id.as_deref(), Some(root.id.as_str()));
+    let entry = side.fork_entry_id.as_deref().unwrap();
+    assert_eq!(entry.len(), 8);
+    assert!(delegate.fork_entry_id.is_none());
+    assert_eq!(side.cwd, root.cwd);
+    assert!(side.worktree_id.is_none());
+    assert!(side.pi_session_file.is_some());
+    assert_eq!(side.status.to_string(), "idle");
+
+    // One worktree only: the one of the root.
+    assert_eq!(h.worktree_adds().len(), 1);
+    // The files of all three threads are sent, and the commits come in the order of the
+    // manifest. The side chat gets the installed file of the root as its parent. The root and
+    // the delegate get none.
+    let ops = h.import_ops();
+    assert_eq!(commits(&ops).len(), 3);
+    assert_eq!(
+        parent_files(&ops),
+        vec![None, None, root.pi_session_file.clone()]
+    );
+    assert!(aborts(&ops).is_empty());
+    // No warning about skipped threads.
+    assert!(!v["warnings"].to_string().contains("not imported"));
+}
+
+#[tokio::test]
+async fn a_fork_is_a_top_level_session_with_its_own_worktree() {
+    let h = H::new().await;
+    let (st, v) = h.import(fixture("valid-fork")).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let rows = rows_by_key(&h, &v).await;
+    let (root, fork) = (&rows["root"], &rows["forked"]);
+    assert_eq!(fork.forked_from.as_deref(), Some(root.id.as_str()));
+    assert!(fork.parent_session_id.is_none());
+    assert!(fork.delegate_key.is_none());
+    assert_eq!(fork.trigger.to_string(), "manual");
+    assert_eq!(root.child_count, 0);
+    assert!(fork.worktree_id.is_some());
+    assert_ne!(fork.worktree_id, root.worktree_id);
+    assert_ne!(fork.cwd, root.cwd);
+    assert_eq!(h.worktree_adds().len(), 2);
+    let ops = h.import_ops();
+    assert_eq!(parent_files(&ops), vec![None, root.pi_session_file.clone()]);
+    // The commit of the fork has the cwd of its own worktree.
+    assert_eq!(commits(&ops)[1].1, fork.cwd);
+}
+
+/// A root, a fork of it and a side chat of the fork. A fork can be a parent.
+fn fork_with_side_chat() -> Bundle {
+    let mut root = Session::new("sess-root", 0x1000);
+    root.session_info("Fix the build");
+    root.user("Please run the tests.");
+    let last = root.text("The tests pass.");
+    let mut fork = root.fork("sess-fork", &last, 0x4000);
+    fork.user("Try another way.");
+    let fork_last = fork.text("I will try another way.");
+    let mut side = fork.fork("sess-side", &fork_last, 0x5000);
+    side.user("A question.");
+    side.text("An answer.");
+    let mut fork_thread = thread("forked", "fork", "Fix the build (fork)");
+    fork_thread["parent_key"] = json!("root");
+    fork_thread["fork_entry_id"] = json!(last);
+    let mut side_thread = thread("side", "side_chat", "Side chat");
+    side_thread["parent_key"] = json!("forked");
+    side_thread["fork_entry_id"] = json!(fork_last);
+    Bundle::new(vec![
+        thread("root", "root", "Fix the build"),
+        fork_thread,
+        side_thread,
+    ])
+    .session("root", &root)
+    .session("forked", &fork)
+    .session("side", &side)
+}
+
+#[tokio::test]
+async fn a_side_chat_of_a_fork_links_to_the_fork() {
+    let h = H::new().await;
+    let (st, v) = h.import(fork_with_side_chat().tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let rows = rows_by_key(&h, &v).await;
+    let (root, fork, side) = (&rows["root"], &rows["forked"], &rows["side"]);
+    assert_eq!(side.parent_session_id.as_deref(), Some(fork.id.as_str()));
+    assert_eq!(side.cwd, fork.cwd);
+    assert_eq!(fork.child_count, 1);
+    assert_eq!(root.child_count, 0);
+    assert_eq!(
+        parent_files(&h.import_ops()),
+        vec![
+            None,
+            root.pi_session_file.clone(),
+            fork.pi_session_file.clone()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_children_of_an_archived_parent_are_archived_with_a_warning() {
+    let h = H::new().await;
+    let bundle = builder_tree().edit(|m| m["threads"][0]["archived"] = json!(true));
+    let (st, v) = h.import(bundle.tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let rows = rows_by_key(&h, &v).await;
+    let (root, delegate, side) = (&rows["root"], &rows["delegate"], &rows["side"]);
+    for row in [root, delegate, side] {
+        assert!(row.archived_at.is_some());
+        assert_eq!(row.status.to_string(), "stopped");
+        assert!(row.worktree_id.is_none());
+    }
+    assert_eq!(root.child_count, 0);
+    assert_eq!(delegate.cwd, root.cwd);
+    assert!(h.worktree_adds().is_empty());
+    let warnings = v["warnings"].as_array().unwrap();
+    let forced: Vec<_> = warnings
+        .iter()
+        .filter(|w| w.as_str().unwrap().contains("parent `root` is archived"))
+        .collect();
+    assert_eq!(forced.len(), 2, "{v}");
+}
+
+#[tokio::test]
+async fn an_archived_child_of_an_active_parent_stays_archived_and_is_not_counted() {
+    let h = H::new().await;
+    let bundle = builder_tree().edit(|m| m["threads"][1]["archived"] = json!(true));
+    let (st, v) = h.import(bundle.tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let rows = rows_by_key(&h, &v).await;
+    assert!(rows["delegate"].archived_at.is_some());
+    assert!(rows["side"].archived_at.is_none());
+    assert!(rows["root"].archived_at.is_none());
+    assert_eq!(rows["root"].child_count, 1);
+    // No warning: the writer said that the delegate is archived.
+    assert!(!v["warnings"].to_string().contains("is archived"));
+}
+
+#[tokio::test]
+async fn an_archived_fork_of_an_active_root_does_not_archive_the_root() {
+    let h = H::new().await;
+    let bundle = fork_bundle_with(|m| m["threads"][1]["archived"] = json!(true));
+    let (st, v) = h.import(bundle.tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let rows = rows_by_key(&h, &v).await;
+    assert!(rows["forked"].archived_at.is_some());
+    assert!(rows["forked"].worktree_id.is_none());
+    assert!(rows["root"].archived_at.is_none());
+    assert_eq!(h.worktree_adds().len(), 1);
+}
+
+#[tokio::test]
+async fn a_fork_of_an_archived_root_gets_its_own_state() {
+    let h = H::new().await;
+    let bundle = fork_bundle_with(|m| m["threads"][0]["archived"] = json!(true));
+    let (st, v) = h.import(bundle.tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let rows = rows_by_key(&h, &v).await;
+    assert!(rows["root"].archived_at.is_some());
+    assert!(rows["forked"].archived_at.is_none());
+    assert!(rows["forked"].worktree_id.is_some());
+    assert_eq!(
+        rows["forked"].forked_from.as_deref(),
+        Some(rows["root"].id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_repeat_of_a_child_identity_gets_409_and_changes_nothing() {
+    let h = H::new().await;
+    let (st, v) = h.import(fixture("valid-tree")).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let rows_before = all_rows(&h).await;
+    let ops_before = h.import_ops().len();
+    // The roots have a new identity. The delegate keeps its identity.
+    let bundle = builder_tree().edit(|m| m["threads"][0]["source_id"] = json!("src-root-2"));
+    let (st, v) = h.import(bundle.tar()).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "already_imported");
+    assert!(v["message"].as_str().unwrap().contains("delegate"), "{v}");
+    assert_eq!(all_rows(&h).await, rows_before);
+    assert_eq!(h.import_ops().len(), ops_before, "nothing is sent");
+    // The same identity twice in one bundle is refused too.
+    let bundle = builder_tree().edit(|m| {
+        m["threads"][0]["source_id"] = json!("src-root-2");
+        m["threads"][1]["source_id"] = json!("src-new");
+        m["threads"][2]["source_id"] = json!("src-new");
+    });
+    let (st, v) = h.import(bundle.tar()).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+}
+
+#[tokio::test]
+async fn a_failed_commit_of_a_child_removes_the_whole_tree() {
+    let h = H::new().await;
+    h.runner.fail_import_after(
+        "commit",
+        2,
+        RunnerError::Rejected {
+            code: "io_error".into(),
+            message: "disk full".into(),
+        },
+    );
+    let (st, v) = h.import(fixture("valid-tree")).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY, "{v}");
+    assert_eq!(all_rows(&h).await, 0);
+    assert_eq!(h.worktree_removes(), 1);
+    // All three imports are aborted. The two that have an installed file say its name.
+    let aborted = aborts(&h.import_ops());
+    assert_eq!(aborted.len(), 3);
+    assert_eq!(aborted.iter().filter(|(_, file)| file.is_some()).count(), 2);
+    // Nothing blocks a new import.
+    let (st, v) = h.import(fixture("valid-tree")).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(all_rows(&h).await, 3);
+}
+
+#[tokio::test]
+async fn a_refused_parent_file_of_a_side_chat_removes_the_whole_tree() {
+    let h = H::new().await;
+    h.runner.fail_import_after(
+        "commit",
+        2,
+        RunnerError::Rejected {
+            code: "not_found".into(),
+            message: "the parent file does not exist".into(),
+        },
+    );
+    let (st, _) = h.import(fixture("valid-tree")).await;
+    assert!(!st.is_success());
+    assert_eq!(all_rows(&h).await, 0);
+    assert_eq!(h.worktree_removes(), 1);
 }
 
 #[tokio::test]
