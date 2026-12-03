@@ -33,10 +33,12 @@ RUN --mount=type=cache,id=perry-cargo-registry,target=/usr/local/cargo/registry 
 # The UI workspace has its own lock file and toolchain. The script ui/web/build-web.sh
 # installs wasm-bindgen-cli and wasm-opt into ui/web/.tools, so no tool is global. Zig 0.17
 # builds libghostty-vt for the terminal (WI-040).
-FROM rust:${RUST_VERSION}-${DEBIAN_VERSION} AS web
+# The output is wasm, the same for each platform. So the stage runs on the platform of the build
+# machine: Zig does not run under the x86_64 emulation (Rosetta) of an arm64 Mac.
+FROM --platform=$BUILDPLATFORM rust:${RUST_VERSION}-${DEBIAN_VERSION} AS web
 ARG RUST_VERSION
 ARG CACHE_SUFFIX
-ARG TARGETARCH
+ARG BUILDARCH
 ENV RUSTUP_TOOLCHAIN=${RUST_VERSION}
 RUN rustup target add wasm32-unknown-unknown --toolchain ${RUST_VERSION}
 # Zig 0.17: libghostty-vt (the terminal of ui/terminal) builds with Zig. The build checks the
@@ -47,7 +49,7 @@ ARG ZIG_SHA256_ARM64=9e8d11661d4ae3bd57702a3832781e23ad151dde5798e16a5ccd503f652
 RUN set -eux; \
     apt-get update && apt-get install -y --no-install-recommends xz-utils \
     && rm -rf /var/lib/apt/lists/*; \
-    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+    case "${BUILDARCH:-$(dpkg --print-architecture)}" in \
       amd64) zig_arch=x86_64; zig_sha=${ZIG_SHA256_AMD64} ;; \
       arm64) zig_arch=aarch64; zig_sha=${ZIG_SHA256_ARM64} ;; \
       *) echo "unsupported architecture" >&2; exit 1 ;; \
@@ -62,8 +64,8 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,id=perry-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=perry-cargo-git,target=/usr/local/cargo/git \
-    --mount=type=cache,id=perry-ui-target-${CACHE_SUFFIX}-${TARGETARCH},target=/src/ui/target \
-    --mount=type=cache,id=perry-ui-tools-${CACHE_SUFFIX}-${TARGETARCH},target=/src/ui/web/.tools \
+    --mount=type=cache,id=perry-ui-target-${CACHE_SUFFIX}-${BUILDARCH},target=/src/ui/target \
+    --mount=type=cache,id=perry-ui-tools-${CACHE_SUFFIX}-${BUILDARCH},target=/src/ui/web/.tools \
     ui/web/build-web.sh release \
     && mkdir -p /out && cp -r ui/web/dist /out/web
 
