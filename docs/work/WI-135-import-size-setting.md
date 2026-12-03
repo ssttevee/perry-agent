@@ -1,6 +1,6 @@
 # WI-135: A setting for the size limit of an import
 
-- Status: todo
+- Status: in-progress
 - Wave: 44
 - Depends on: 129
 - Path: `crates/perry-server/src/api/state.rs`, the server config (`crates/perry-server/src/main.rs` and the config module), `crates/perry-protocol/src/import.rs`, `crates/perry-runner/src/daemon/import_ops.rs`, `docs/import-format.md`, `docs/install-manual.md`, `deploy/README.md`
