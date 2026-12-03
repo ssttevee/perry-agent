@@ -835,7 +835,10 @@ mod tests {
         install_service(&fake, &s, Path::new("/home/u"), "u").unwrap();
         let calls = fake.calls.borrow();
         assert_eq!(calls[1], "launchctl bootout gui/501/gg.perry.executor");
-        assert!(calls[2].starts_with("launchctl bootstrap gui/501 /home/u/Library/LaunchAgents/"));
+        // Path::join uses the separator of the host, so build the prefix the same way.
+        let agents = Path::new("/home/u").join("Library/LaunchAgents");
+        let prefix = format!("launchctl bootstrap gui/501 {}", agents.display());
+        assert!(calls[2].starts_with(&prefix), "{}", calls[2]);
         assert_eq!(calls[3], "launchctl kickstart -k gui/501/gg.perry.executor");
         assert_eq!(fake.files.borrow().len(), 1);
     }

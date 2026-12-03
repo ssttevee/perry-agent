@@ -225,6 +225,9 @@ fn stage_file(root: &Path, rel: &str, bytes: &[u8], private: bool) -> Result<Pat
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(if private { 0o600 } else { 0o644 });
         }
+        // Windows has no Unix mode bits. The file gets the ACL of its directory.
+        #[cfg(not(unix))]
+        let _ = private;
         let mut f = opts.open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()
