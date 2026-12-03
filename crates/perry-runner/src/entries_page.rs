@@ -76,6 +76,11 @@ pub fn apply(response: &mut Value, request: &PageRequest) {
         size += next;
         start -= 1;
     }
+    // The boundary needs an id for the cursor. Pi gives each entry an id, but do not drop the
+    // older history if one has none: take more entries until the first one has an id.
+    while start > 0 && all[start].get("id").and_then(Value::as_str).is_none() {
+        start -= 1;
+    }
     let next_before = if start > 0 {
         all[start].get("id").cloned().unwrap_or(Value::Null)
     } else {
@@ -187,6 +192,37 @@ mod tests {
         );
         assert_eq!(ids(&r), vec!["e2"]);
         assert_eq!(r["data"]["next_before"], "e2");
+    }
+
+    #[test]
+    fn a_boundary_without_an_id_moves_back() {
+        let mut full = response(6, "a");
+        // The entry that would start the page has no id.
+        full["data"]["entries"][3] = json!({"text": "no id"});
+        let mut r = full.clone();
+        apply(
+            &mut r,
+            &PageRequest {
+                bytes: 65,
+                before: None,
+            },
+        );
+        let page = r["data"]["entries"].as_array().unwrap();
+        assert!(page[0]["id"].is_string(), "{page:?}");
+        assert!(page.len() >= 3, "{page:?}");
+        assert_eq!(r["data"]["next_before"], page[0]["id"]);
+        // All entries without an id: the page grows to the start and the history ends.
+        let mut none =
+            json!({"success": true, "data": {"entries": [{"a": 1}, {"a": 2}, {"a": 3}]}});
+        apply(
+            &mut none,
+            &PageRequest {
+                bytes: 1,
+                before: None,
+            },
+        );
+        assert_eq!(none["data"]["entries"].as_array().unwrap().len(), 3);
+        assert_eq!(none["data"]["next_before"], Value::Null);
     }
 
     #[test]

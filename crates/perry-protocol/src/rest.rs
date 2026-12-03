@@ -493,6 +493,10 @@ pub struct EntriesQuery {
     /// page. `since` and `before` do not work together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
+    /// Ask for a page. A request without `since`, `before` and `paged` gets all entries in one
+    /// answer, like before WI-136, so that an older client sees the whole history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paged: bool,
 }
 
 /// Response of `GET /sessions/{s}/entries`.

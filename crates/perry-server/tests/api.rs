@@ -2821,7 +2821,19 @@ async fn entries_are_read_in_pages_and_an_old_runner_still_works() {
         json!({"success": true, "data": {"entries": [{"id": "e5"}, {"id": "e6"}],
             "cursor": null, "paged": true, "next_before": "e5"}}),
     );
-    let (st, v) = h.get(&alice, &format!("/sessions/{s}/entries")).await;
+    // A request without `paged` is the old one: all entries, no page keys.
+    let (st, _) = h.get(&alice, &format!("/sessions/{s}/entries")).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        h.runner
+            .calls()
+            .iter()
+            .all(|c| !matches!(c, Call::Rpc { command, .. }
+            if command.get("perry_page_bytes").is_some()))
+    );
+    let (st, v) = h
+        .get(&alice, &format!("/sessions/{s}/entries?paged=true"))
+        .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["paged"], true);
     assert_eq!(v["next_before"], "e5");
@@ -2837,10 +2849,10 @@ async fn entries_are_read_in_pages_and_an_old_runner_still_works() {
             _ => None,
         })
         .collect();
-    assert_eq!(commands.len(), 2);
-    assert_eq!(commands[0]["perry_page_bytes"], 4 * 1024 * 1024);
-    assert!(commands[0].get("before").is_none());
-    assert_eq!(commands[1]["before"], "e5");
+    assert_eq!(commands.len(), 3);
+    assert_eq!(commands[1]["perry_page_bytes"], 4 * 1024 * 1024);
+    assert!(commands[1].get("before").is_none());
+    assert_eq!(commands[2]["before"], "e5");
     // `since` is the old way and asks for no page.
     let (st, _) = h
         .get(&alice, &format!("/sessions/{s}/entries?since=e6"))
@@ -2863,7 +2875,9 @@ async fn entries_are_read_in_pages_and_an_old_runner_still_works() {
         "get_entries",
         json!({"success": true, "data": {"entries": [{"id": "e1"}], "cursor": "c"}}),
     );
-    let (st, v) = h.get(&alice, &format!("/sessions/{s}/entries")).await;
+    let (st, v) = h
+        .get(&alice, &format!("/sessions/{s}/entries?paged=true"))
+        .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert!(v.get("paged").is_none(), "{v}");
     assert!(v.get("next_before").is_none(), "{v}");

@@ -1242,7 +1242,7 @@ pub async fn entries(
     let mut command = json!({"type": "get_entries"});
     if let Some(since) = q.since {
         command["since"] = json!(since);
-    } else {
+    } else if q.paged || q.before.is_some() {
         // One page of the history (WI-136): the newest entries, or the entries before
         // `before`. A runner that does not know paging ignores the keys and sends all entries.
         // Then `data.paged` is not set, and the answer has `paged: false`.

@@ -339,7 +339,11 @@ impl Api {
     ) -> Result<EntriesResponse> {
         let rb = self
             .request(Method::GET, &format!("/sessions/{session}/entries"))
-            .query(&EntriesQuery { since, before });
+            .query(&EntriesQuery {
+                paged: since.is_none(),
+                since,
+                before,
+            });
         self.send(rb).await
     }
 
