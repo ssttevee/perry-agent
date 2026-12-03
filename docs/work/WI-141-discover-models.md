@@ -1,6 +1,6 @@
 # WI-141: Discover the models of a custom provider
 
-- Status: todo
+- Status: done
 - Wave: 46
 - Depends on: 140
 - Path: the Perry pi extension (`docker/runner/pi/perry/`), `ui/perry-ui/src/views/settings/providers.rs`, `ui/perry-ui/src/model/providers.rs`, the runner code that writes the config files, `docs/design.md` section 10
@@ -37,3 +37,29 @@ Facts from pi 1.7 (`@earendil-works/pi-coding-agent`, `docs/models.md` and `docs
 - On the live server, a custom endpoint in discovery mode shows its models with metadata in a session, and a prompt works.
 
 ## Log
+
+- Done (macOS checks pass; Linux and Windows are for the orchestrator). Code: `docker/runner/pi/perry/discovery.ts` (+ `index.ts`, tests in `discovery.test.mjs`), `crates/perry-layers/src/plan.rs` and `apply.rs`, `crates/perry-runner/src/daemon/layer_ops.rs`, `ui/perry-ui/src/model/discovery.rs`, `ui/perry-ui/src/views/settings/providers.rs`, `docs/design.md` section 10, `docs/dev-with-perry.md` step 4 and 5, `ui/README.md`.
+  - Storage: a Perry file `perry-providers.json` in the layers, not `models.json`. Pi 1.7.0 does not refuse unknown fields (the TypeBox schema has no `additionalProperties: false`). But pi reads a `models.json` provider as its own provider and composes `models.json` above an extension provider, so the same entry would get two meanings. A Perry file is safe from pi changes, and an old runner and an old extension ignore it. The runner joins it by provider id with the same code as `models.json` (the workspace entry wins) and writes `.agent/perry-providers.json`. A change of it restarts an idle pi (`startup_files`).
+  - Extension: for each provider it reads the key from `auth.json` (`provider.<id>`), or uses the placeholder `none`. It fetches `GET <baseUrl>/models` (10 s, no redirect, 4 MiB), maps the metadata, filters, and calls `pi.registerProvider` from an async factory. A failed fetch gives the last good list from a cache file for each provider (the same base URL), else no models. The extension warns on stderr and in the pi UI at `session_start`. `refreshModels` fetches at most once in five minutes, shares a request in flight, and keeps the last list on a failure. No key goes to a file, the cache or a log.
+  - Server forms (field names checked in the docs of each server): OpenRouter (`name`, `context_length`, `top_provider.max_completion_tokens`, `architecture.input_modalities`, `supported_parameters` with `reasoning`), vLLM (`max_model_len`, confirmed only as a field name in the docs; the vLLM source file was not readable by the tool), llama.cpp server (`meta.n_ctx_train`, `architecture.input_modalities`), LM Studio (`/api/v0/models`: `max_context_length`, `type` `vlm` and `embeddings`).
+  - Page: a new provider discovers its models by default; "List by hand" is a choice. A discovery provider has the key choice, defaults, include and exclude patterns (default exclude list for embedding, tts, whisper, dall-e, moderation), and an override table. "List models" feeds a preview of the ids that the filters keep. The page edits two files, each with its own revision.
+  - Tests: extension (mapping of each form, source order, filters, key and header handling, cache on a failed fetch, one cache file for each provider, throttle and shared request, no key in the cache), layers (merge), runner daemon (restart on a change), model (`model/discovery.rs`, 6 tests), page (7 tests: default mode, mode change, id in both files, preview and removal, bad file, remove from the right file). A fake HTTP server serves the extension tests.
+  - Codex plan (`gpt-6.1-terra`, high): sound, I used it. Codex review: three real findings, all fixed: (1) a failed fetch did not start the five minute wait; (2) two pi processes could erase each other's cache entry in one shared file: now one file for each provider; (3) "Remove" on a row used the discovery file when the same id was in both files: the row now gives the file. Review of the fixes: one finding (read the old shared cache file after an upgrade). Not done: that file never shipped, it existed only in this branch. A fix of mine while I fixed (1): a call during a request waits for it (the test caught it).
+- Decisions:
+  - A discovery provider is stored in a Perry file (see above). The mode of an existing provider does not change on the page: remove it and add it again.
+  - The preview shows the filters and the overrides, not the metadata of the endpoint. The runner answer of "List models" has only ids. To show the metadata, the wire needs a change in about seven crates and a second copy of the mapping in Rust. The extension is the only place that maps the metadata.
+  - An override box that is checked forces a capability on. An unchecked box leaves it to the endpoint (no way to force it off in the page).
+- Not done:
+  - The pi catalog as a source. The extension API gives no catalog to a provider extension (checked in the 1.7.0 types), so a known model id gets no data from it. Defaults and overrides cover this. llama.cpp `/props` and Ollama `/api/show` (one POST for each model) are not supported.
+  - The Instance discovery providers do not show in the block "From the Instance" of a workspace page (only the `models.json` ones do).
+  - The live check on a real server (acceptance criterion 2) and the Linux and Windows checks. The orchestrator does them after the merge. Check also: a discovery provider with and without a key, a failed endpoint (the last list), and the model picker after a new model appears.
+  - The extension tests are not in `scripts/check-all.sh`. I ran them with `node --test docker/runner/pi/perry/*.test.mjs` (57 pass). The sandbox of Codex could not run them (no local listen), so its reviews did not run the fake server tests.
+
+## Follow-ups
+
+- Run the extension tests in `scripts/check-all.sh` and in CI (`node --test docker/runner/pi/perry/*.test.mjs`).
+- Show the endpoint metadata in the preview (the runner answer needs the fields; share the mapping).
+- Show the Instance discovery providers on the workspace page, and let a workspace hide an Instance provider.
+- Let the user change the mode of an existing provider, and force a capability off in an override (a three state box).
+- Use the pi catalog for a known model id when pi gives extensions access to it, and support llama.cpp `/props` and Ollama `/api/show`.
+- A user doc page for the settings (today only `docs/dev-with-perry.md` and the design describe the page).

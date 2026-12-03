@@ -1682,6 +1682,17 @@ async fn a_new_key_restarts_the_idle_pi_before_the_next_prompt() {
         .unwrap();
     client.rpc(sid, json!({"type": "get_state"})).await.unwrap();
     assert_eq!(pi_starts(tmp.path()).len(), 3);
+    // So does a change of `perry-providers.json` (the extension reads it at start, WI-141).
+    client
+        .write_layers(vec![layer(
+            ConfigScope::Global,
+            "perry-providers.json",
+            Some(r#"{"providers": {"disc": {"baseUrl": "http://llm.example.org/v1"}}}"#),
+        )])
+        .await
+        .unwrap();
+    client.rpc(sid, json!({"type": "get_state"})).await.unwrap();
+    assert_eq!(pi_starts(tmp.path()).len(), 4);
     client.shutdown().await;
     fx.finish().await;
 }

@@ -7,11 +7,13 @@
 // - `threads.ts`: the `read_thread` tool, for all sessions (design-v5 section 7.2).
 // - `runners.ts`: the `list_runners` and `run_on` tools, for all sessions (design-v6 section 5).
 // - `update.ts`: the `perry_update` tool, for the sessions of an instance admin (design-v8 section 7).
+// - `discovery.ts`: the model discovery of custom providers, for all sessions (WI-141).
 //
 // The code uses only syntax that Node can run without a build step, so the tests can load it
 // without pi.
 
 import { registerDelegate } from "./delegate.ts";
+import { registerDiscovery } from "./discovery.ts";
 import { registerLinks } from "./links.ts";
 import { registerRunners } from "./runners.ts";
 import { registerSideChat } from "./side-chat.ts";
@@ -20,11 +22,14 @@ import { registerUpdate } from "./update.ts";
 
 export * from "./delegate.ts";
 
-export default function (pi: any) {
+// The factory is async: pi waits for it, so the discovered models are there at the start. All
+// other parts register before the first `await`.
+export default async function (pi: any) {
   registerDelegate(pi);
   registerSideChat(pi);
   registerLinks(pi);
   registerThreads(pi);
   registerRunners(pi);
   registerUpdate(pi);
+  await registerDiscovery(pi);
 }

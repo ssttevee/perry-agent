@@ -825,3 +825,257 @@ async fn a_member_who_is_no_admin_sees_no_instance_providers(cx: &mut TestAppCon
     assert_eq!(page.read_with(cx, |p, _| p.test_ids()), ["other"]);
     env.store.shutdown();
 }
+
+// ---- discovery (WI-141)
+
+fn disc_file(env: &Env, scope: &str) -> Value {
+    serde_json::from_str(
+        &env.fixture
+            .config_file(scope, "perry-providers.json")
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+#[gpui::test]
+async fn a_new_provider_discovers_its_models_by_default(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, with_file);
+    let (_pane, page) = page(&env, cx);
+    page.update_in(cx, |p, window, cx| p.test_new_discovery(window, cx));
+    page.update_in(cx, |p, window, cx| {
+        p.test_fill(
+            "llm",
+            "http://llm.example.org/v1",
+            "openai-completions",
+            "sk-typed-key",
+            &[("qwen", "Qwen", "32000", "")],
+            window,
+            cx,
+        );
+        p.test_fill_discovery(["64000", "", "qwen*, llama*", ""], window, cx);
+    });
+    draw(cx);
+    save(&page, cx);
+    assert_eq!(
+        page.read_with(cx, |p, _| p.test_error().map(str::to_owned)),
+        None
+    );
+    // The discovery file has the provider. models.json did not change.
+    let saved = disc_file(&env, "workspace");
+    assert_eq!(
+        saved["providers"]["llm"],
+        json!({"baseUrl": "http://llm.example.org/v1", "api": "openai-completions",
+               "defaults": {"contextWindow": 64000},
+               "include": ["qwen*", "llama*"], "exclude": [],
+               "overrides": {"qwen": {"name": "Qwen", "contextWindow": 32000}}})
+    );
+    assert_eq!(
+        file(&env, "workspace")["providers"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    // The key goes to the secret, never into the file.
+    assert!(env.fixture.secret_equals("provider.llm", "sk-typed-key"));
+    assert!(
+        !env.fixture
+            .config_file("workspace", "perry-providers.json")
+            .unwrap()
+            .contains("sk-typed")
+    );
+    wait_for(cx, "the reload", |cx| {
+        page.read_with(cx, |p, _| !p.test_editing() && p.test_disc_ids() == ["llm"])
+    });
+    // The provider opens as a discovery provider, with the same values.
+    page.update_in(cx, |p, window, cx| p.test_edit("llm", window, cx));
+    page.update_in(cx, |p, window, cx| {
+        p.test_fill_discovery(["64000", "", "qwen*, llama*", ""], window, cx)
+    });
+    assert!(!page.read_with(cx, |p, cx| p.is_dirty(cx)));
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_mode_of_a_new_provider_can_change_and_the_default_filter_is_set(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, with_file);
+    let (_pane, page) = page(&env, cx);
+    page.update_in(cx, |p, window, cx| p.test_new(window, cx));
+    page.update_in(cx, |p, window, cx| p.test_set_mode(true, window, cx));
+    page.update_in(cx, |p, window, cx| {
+        p.test_fill(
+            "llm",
+            "http://llm.example.org/v1",
+            "openai-completions",
+            "",
+            &[],
+            window,
+            cx,
+        )
+    });
+    save(&page, cx);
+    // The default exclude list is written. models.json has no new provider.
+    let saved = disc_file(&env, "workspace");
+    assert_eq!(
+        saved["providers"]["llm"]["exclude"],
+        json!(["*embed*", "*tts*", "*whisper*", "*dall-e*", "*moderation*"])
+    );
+    assert_eq!(
+        file(&env, "workspace")["providers"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn an_id_cannot_be_in_both_files(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, with_file);
+    let (_pane, page) = page(&env, cx);
+    // A discovery provider with the id of a hand-written provider.
+    page.update_in(cx, |p, window, cx| p.test_new_discovery(window, cx));
+    page.update_in(cx, |p, window, cx| {
+        p.test_fill(
+            "other",
+            "http://x.example.org/v1",
+            "openai-completions",
+            "",
+            &[],
+            window,
+            cx,
+        )
+    });
+    save(&page, cx);
+    assert!(page.read_with(cx, |p, _| p.test_error().is_some()));
+    assert!(
+        env.fixture
+            .config_file("workspace", "perry-providers.json")
+            .is_none()
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn the_preview_applies_the_filters_and_a_provider_is_removed_from_its_file(
+    cx: &mut TestAppContext,
+) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| {
+        f.change_config_file("workspace", "models.json", FILE);
+        f.change_config_file(
+            "workspace",
+            "perry-providers.json",
+            r#"{"x-note": 1, "providers": {
+                "disc": {"baseUrl": "http://llm.example.org/v1", "key": "none", "x-keep": true},
+                "gone": {"baseUrl": "http://g.example.org/v1", "key": "none"}}}"#,
+        );
+    });
+    env.fixture
+        .set_provider_models(&["gpt-4o", "text-embedding-3", "llama"]);
+    let (_pane, page) = page(&env, cx);
+    assert_eq!(
+        page.read_with(cx, |p, _| p.test_disc_ids()),
+        ["disc", "gone"]
+    );
+    page.update_in(cx, |p, window, cx| p.test_edit("disc", window, cx));
+    // The file has no exclude list: the default list applies.
+    page.update_in(cx, |p, window, cx| p.test_list(window, cx));
+    wait_for(cx, "the list", |cx| {
+        page.read_with(cx, |p, _| p.test_listed().is_some())
+    });
+    assert_eq!(
+        page.read_with(cx, |p, cx| p.test_preview(cx)),
+        [
+            ("gpt-4o".to_owned(), true),
+            ("text-embedding-3".to_owned(), false),
+            ("llama".to_owned(), true)
+        ]
+    );
+    page.update_in(cx, |p, window, cx| {
+        p.test_fill_discovery(["", "", "gpt*", ""], window, cx)
+    });
+    assert_eq!(
+        page.read_with(cx, |p, cx| p.test_preview(cx))
+            .iter()
+            .filter(|(_, shown)| *shown)
+            .count(),
+        1
+    );
+    // Close the form and remove one provider: only the discovery file changes.
+    page.update_in(cx, |p, window, cx| p.test_remove("gone", window, cx));
+    wait_for(cx, "the removal", |cx| {
+        page.read_with(cx, |p, _| p.test_disc_ids() == ["disc"])
+    });
+    let saved = disc_file(&env, "workspace");
+    assert_eq!(saved["x-note"], 1);
+    assert_eq!(saved["providers"]["disc"]["x-keep"], true);
+    assert!(saved["providers"].get("gone").is_none());
+    assert_eq!(page.read_with(cx, |p, _| p.test_ids()), ["other"]);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_bad_discovery_file_is_not_overwritten(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| {
+        f.change_config_file("workspace", "perry-providers.json", "not json");
+    });
+    let pane = open(&env, ws_target(&env), cx);
+    wait_for(cx, "me", |cx| {
+        pane.read_with(cx, |p, _| p.test_admin().is_some())
+    });
+    show(&pane, Section::ModelProviders, cx);
+    let page = pane
+        .read_with(cx, |p, _| p.test_providers())
+        .expect("the page");
+    wait_for(cx, "the bad file", |cx| {
+        page.read_with(cx, |p, _| p.test_bad_file().is_some())
+    });
+    assert!(
+        page.read_with(cx, |p, _| p.test_bad_file().map(str::to_owned))
+            .unwrap()
+            .contains("perry-providers.json")
+    );
+    assert_eq!(
+        env.fixture
+            .config_file("workspace", "perry-providers.json")
+            .as_deref(),
+        Some("not json")
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn remove_changes_the_file_of_the_row_when_an_id_is_in_both_files(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| {
+        f.change_config_file("workspace", "models.json", FILE);
+        f.change_config_file(
+            "workspace",
+            "perry-providers.json",
+            r#"{"providers": {"other": {"baseUrl": "http://llm.example.org/v1"}}}"#,
+        );
+    });
+    let (_pane, page) = page(&env, cx);
+    // The id "other" is in both files (a hand edit). Remove the row of models.json.
+    page.update_in(cx, |p, window, cx| {
+        p.test_remove_from("other", false, window, cx)
+    });
+    wait_for(cx, "the removal", |cx| {
+        page.read_with(cx, |p, _| p.test_ids().is_empty())
+    });
+    assert_eq!(page.read_with(cx, |p, _| p.test_disc_ids()), ["other"]);
+    assert!(
+        disc_file(&env, "workspace")["providers"]
+            .get("other")
+            .is_some()
+    );
+    env.store.shutdown();
+}

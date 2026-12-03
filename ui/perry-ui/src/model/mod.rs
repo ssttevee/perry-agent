@@ -4,6 +4,7 @@ pub mod attachments;
 pub mod children;
 pub mod command_menu;
 pub mod dialog;
+pub mod discovery;
 pub mod extensions;
 pub mod file_diff;
 pub mod files;
