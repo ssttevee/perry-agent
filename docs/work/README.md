@@ -174,6 +174,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-134](WI-134-import-status-stopped.md) | An imported session does not start | 44 | 129 | done |
 | [WI-135](WI-135-import-size-setting.md) | A setting for the size limit of an import | 44 | 129 | done |
 | [WI-136](WI-136-large-session-entries.md) | The history of a large session does not load | 45 | 134 | done |
+| [WI-137](WI-137-lazy-history.md) | Load the history of a session lazily | 45 | 136 | todo |
 
 ## Backlog (not yet in a wave)
 
