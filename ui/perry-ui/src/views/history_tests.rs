@@ -102,6 +102,10 @@ async fn the_session_opens_with_the_newest_page_and_older_pages_load_on_scroll(
     // The user scrolls to the top: the next older page loads and goes before the rows.
     scroll_to_top(&app, cx);
     wait_for(cx, "the second page", |_| messages(&rig, key) == 200);
+    // The pane builds the rows after the store notifies. Wait for them.
+    wait_for(cx, "the new rows", |cx| {
+        pane(&app, cx).read_with(cx, |p, _| p.transcript().rows.len() > rows_before)
+    });
     let requests = rig.fixture.entries_requests();
     assert_eq!(requests.len(), 2);
     assert!(requests[1].is_some(), "the second request has a cursor");
