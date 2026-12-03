@@ -59,6 +59,8 @@ pub struct UpdateInfo {
 /// comes from the tag.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartUpdateRequest {
+    /// A tag, or a full server image name (a value with `/` or `:`). A tag pulls the images. A
+    /// server image name uses the local image and pulls only when it is missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
