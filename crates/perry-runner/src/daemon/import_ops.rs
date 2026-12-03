@@ -356,6 +356,7 @@ struct Written {
 }
 
 /// Write the session file for the session directory: new header, new references.
+#[allow(clippy::too_many_arguments)]
 fn write_session(
     source: &Path,
     temp: &Path,
