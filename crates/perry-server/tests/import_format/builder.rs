@@ -586,6 +586,44 @@ pub fn fixtures() -> Vec<Fixture> {
         s.user(&"x".repeat(2048));
         Bundle::new(vec![thread("root", "root", "Long line")]).session("root", &s)
     }));
+    v.push(bad("bad-duplicate-directory", "duplicate_path", {
+        let mut b = simple_root();
+        for _ in 0..2 {
+            b.files.push(File {
+                path: "sessions/".into(),
+                data: Vec::new(),
+                kind: tar::EntryType::Directory,
+            });
+        }
+        b
+    }));
+    v.push(bad("bad-compaction-self", "invalid_entry", {
+        let mut s = Session::new("sess-comp", 0xa000);
+        s.session_info("Compaction");
+        s.user("Hello");
+        let next = format!("{:08x}", s.next);
+        s.compaction(&next);
+        Bundle::new(vec![thread("root", "root", "Compaction")]).session("root", &s)
+    }));
+    v.push(bad("bad-session-info-null", "invalid_entry", {
+        let mut s = root_session();
+        s.push("session_info", json!({ "name": null }));
+        Bundle::new(vec![thread("root", "root", "Null name")]).session("root", &s)
+    }));
+    // A result that comes before its call gives two warnings (the result and the open call).
+    v.push(Fixture {
+        name: "valid-result-before-call",
+        tar: {
+            let mut s = Session::new("sess-order", 0xb000);
+            s.session_info("Order");
+            s.result("call-x", "bash", "early");
+            s.call("call-x", "bash", json!({ "command": "true" }));
+            Bundle::new(vec![thread("root", "root", "Order")])
+                .session("root", &s)
+                .tar()
+        },
+        expect: Expect::Valid(2),
+    });
     v.push(Fixture {
         name: "bad-missing-manifest",
         tar: simple_root().tar_without_manifest(),

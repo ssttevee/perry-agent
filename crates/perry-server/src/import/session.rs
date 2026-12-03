@@ -231,15 +231,6 @@ pub(crate) fn scan_session<R: Read>(
             );
         }
     }
-    for id in &result_ids {
-        if !call_ids.contains(id) {
-            issues.warn(
-                C::UnmatchedToolResult,
-                path,
-                "a tool result has no call before it",
-            );
-        }
-    }
     if keep_lines {
         scan.lines = Some(kept);
     }
@@ -321,7 +312,6 @@ fn check_entry(obj: &Map<String, Value>, ty: &str, c: &mut EntryCtx, has_title: 
         }
         "session_info" => match obj.get("name") {
             Some(Value::String(s)) if !s.is_empty() => *has_title = true,
-            None | Some(Value::Null) => {}
             Some(Value::String(_)) => {}
             _ => c.err(C::InvalidEntry, "`name` must be a string"),
         },
@@ -360,7 +350,9 @@ fn check_entry(obj: &Map<String, Value>, ty: &str, c: &mut EntryCtx, has_title: 
                 );
             }
             match obj.get("firstKeptEntryId").and_then(Value::as_str) {
-                Some(id) if c.earlier.contains(id) => {}
+                Some(id)
+                    if c.earlier.contains(id)
+                        && obj.get("id").and_then(Value::as_str) != Some(id) => {}
                 _ => c.err(
                     C::InvalidEntry,
                     "`firstKeptEntryId` must be the id of an earlier entry",
@@ -441,7 +433,15 @@ fn check_message(m: &Map<String, Value>, c: &mut EntryCtx) {
         "toolResult" => {
             match m.get("toolCallId").and_then(Value::as_str) {
                 Some(id) if is_valid_tool_call_id(id) => {
-                    c.result_ids.insert(id.to_owned());
+                    if c.call_ids.contains(id) {
+                        c.result_ids.insert(id.to_owned());
+                    } else {
+                        c.issues.warn(
+                            C::UnmatchedToolResult,
+                            c.loc,
+                            "a tool result has no call before it",
+                        );
+                    }
                 }
                 _ => c.err(
                     C::InvalidToolCall,

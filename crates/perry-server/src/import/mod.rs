@@ -206,6 +206,13 @@ fn run<R: Read>(
             }
         };
         if matches!(class, ArchivePath::Directory) {
+            if !seen_paths.insert(path.trim_end_matches('/').to_owned()) {
+                return Err(ImportIssue::new(
+                    C::DuplicatePath,
+                    path,
+                    "the path is in the bundle twice",
+                ));
+            }
             continue;
         }
         if !seen_paths.insert(path.clone()) {
@@ -246,7 +253,7 @@ fn run<R: Read>(
                     .map_err(|e| io_issue(&path, &e))?;
                 let m = parse_manifest(&buf)?;
                 for issue in validate_manifest(&m, limits) {
-                    issues.errors.push(issue);
+                    issues.error(issue.code, issue.location, issue.message);
                 }
                 for (i, t) in m.threads.iter().enumerate() {
                     thread_index.entry(t.key.clone()).or_insert(i);
@@ -310,6 +317,12 @@ fn run<R: Read>(
             }
             ArchivePath::Directory => unreachable!("directories are skipped above"),
         }
+    }
+
+    // The tar reader stops at the end marker. Read the rest, so that the size limit counts it.
+    if !issues.full() {
+        let mut rest = archive.into_inner();
+        std::io::copy(&mut rest, &mut std::io::sink()).map_err(|e| io_issue("bundle", &e))?;
     }
 
     let Some(manifest) = manifest else {

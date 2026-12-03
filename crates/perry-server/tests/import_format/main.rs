@@ -532,3 +532,53 @@ fn the_spec_lists_each_error_code_and_each_fixture_code_is_in_it() {
         }
     }
 }
+
+#[test]
+fn trailing_data_after_the_tar_end_counts_for_the_size_limit() {
+    let mut tar = fixtures()
+        .into_iter()
+        .find(|f| f.name == "valid-root")
+        .unwrap()
+        .tar;
+    let limits = ImportLimits {
+        max_bundle_bytes: tar.len() as u64 + 100,
+        ..ImportLimits::default()
+    };
+    assert!(validate_bundle(tar.as_slice(), &limits).is_ok());
+    tar.extend(std::iter::repeat_n(0u8, 200));
+    assert_eq!(
+        code_name(validate_bundle(tar.as_slice(), &limits).unwrap_err()[0].code),
+        "bundle_too_large"
+    );
+}
+
+#[test]
+fn a_manifest_with_many_faults_gives_at_most_200_errors() {
+    let base = first_manifest(
+        &fixtures()
+            .into_iter()
+            .find(|f| f.name == "valid-root")
+            .unwrap()
+            .tar,
+    )
+    .unwrap();
+    let mut m = base.clone();
+    let t = base["threads"][0].clone();
+    let threads: Vec<Value> = (0..300)
+        .map(|i| {
+            let mut t = t.clone();
+            t["key"] = json!(format!("t{i}"));
+            t["file"] = json!(format!("sessions/t{i}.jsonl"));
+            t["created_at"] = json!("bad");
+            t
+        })
+        .collect();
+    m["counts"]["threads"] = json!(300);
+    m["threads"] = json!(threads);
+    let b = builder::Bundle {
+        manifest: m,
+        files: Vec::new(),
+    };
+    let errors = validate_bundle(b.tar().as_slice(), &ImportLimits::default()).unwrap_err();
+    assert!(errors.len() <= 200, "{}", errors.len());
+}
