@@ -289,6 +289,7 @@ A text in a session file can refer to an attachment of its own thread with this 
 - Perry replaces each reference with the path of the installed file when it installs the bundle. The text around the reference stays.
 - An attachment that no text refers to is valid. Perry stores it, but no message points to it.
 - A line that a side chat or a fork copies from its parent (section 4.5) is the same in both files. So a reference in the copied part names a thread of the parent line: the parent itself, or, for a fork of a fork, a thread whose line the parent copied. This reference is valid in the child when it is valid in the parent line. Perry installs it with the path of the attachment of that thread, so the bundle holds the file one time and both sessions point to the same file.
+- The copied part ends at the fork entry. A reference there that names the child itself is refused, because the same line in the parent file cannot name the child.
 - A line of the child after the copied part can only name the thread of the child. A wrong reference gives `invalid_attachment_ref`, and a copied line that differs gives `invalid_fork`.
 
 ## 5. Attachments
@@ -406,7 +407,7 @@ The route (WI-129) adds its own refusals:
 | 409 | `ambiguous_project` | For a thread: more than one project of the workspace has the git remote. |
 | 409 | `already_imported` | A thread (of any kind) has the same `source.app` and `source_id` as a session of the workspace. |
 | 413 | `too_large` | The body is larger than `api.max_import_bytes`. |
-| 501 | `runner_outdated` | The runner is too old to install session files. Recreate the workspace container. |
+| 501 | `runner_outdated` | The runner is too old to install session files, or to install a fork that refers to an attachment of its parent in the copied part (the runner command `commit_linked`). Recreate the workspace container. |
 
 The usual codes for a missing right (403, 404), an archived workspace (409) and a runner that is not available (503, 504) also apply. The route never makes a workspace or a project.
 

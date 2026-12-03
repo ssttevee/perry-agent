@@ -1014,20 +1014,60 @@ async fn an_attachment_reference_in_the_copied_part_of_a_fork_follows_the_spec()
     let h = H::new().await;
     let reference = "See <perry-import://attachments/root/notes.txt> please.";
     let note = "See the attachment notes.txt (not in this copy) please.";
-    // The fork copies the line with the reference. The reference names the thread `root`, not
-    // the thread of the file: the bundle is refused (spec 4.8).
+    // The fork copies the line with the reference. The reference names the thread `root`. It
+    // is valid in the parent line, so it is valid in the copy (spec 4.8).
     let (st, v) = h
         .import(attachment_in_copied_part(reference, reference).tar())
         .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
-    assert_eq!(v["code"], "invalid_bundle");
-    assert!(
-        v["message"]
-            .as_str()
-            .unwrap()
-            .contains("invalid_attachment_ref"),
-        "{v}"
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(all_rows(&h).await, 2);
+    // The attachment is staged one time, for the root. The commit of the fork names the
+    // import of the root, so the runner uses the same installed file.
+    let ops = h.import_ops();
+    let root_commit = ops
+        .iter()
+        .find_map(|op| match op {
+            ImportOp::Commit { import_id, .. } => Some(import_id.clone()),
+            _ => None,
+        })
+        .expect("the root has a plain commit");
+    let attachment_puts = |id: &str| {
+        ops.iter()
+            .filter(|op| {
+                matches!(op, ImportOp::Put { import_id, file: ImportFile::Attachment { .. }, .. }
+                    if import_id == id)
+            })
+            .count()
+    };
+    assert_eq!(attachment_puts(&root_commit), 1);
+    let linked: Vec<_> = ops
+        .iter()
+        .filter_map(|op| match op {
+            ImportOp::CommitLinked {
+                import_id,
+                linked,
+                parent_session_file,
+                ..
+            } => Some((
+                import_id.clone(),
+                linked.clone(),
+                parent_session_file.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(linked.len(), 1, "{ops:?}");
+    assert_eq!(
+        attachment_puts(&linked[0].0),
+        0,
+        "the file is not sent again"
     );
+    assert_eq!(
+        linked[0].1,
+        std::collections::BTreeMap::from([("root".to_owned(), root_commit)])
+    );
+    assert!(linked[0].2.is_some());
+
     // The fork has a text note and the parent has the reference: the lines differ (spec 4.5).
     let (st, v) = h
         .import(attachment_in_copied_part(reference, note).tar())
@@ -1037,11 +1077,53 @@ async fn an_attachment_reference_in_the_copied_part_of_a_fork_follows_the_spec()
         v["message"].as_str().unwrap().contains("invalid_fork"),
         "{v}"
     );
-    assert_eq!(all_rows(&h).await, 0);
+    // The reference names the fork itself, in a line that the fork copies: refused.
+    let own = "See <perry-import://attachments/forked/notes.txt> please.";
+    let bundle = attachment_in_copied_part(own, own).attachment("forked", "notes.txt", b"x");
+    let (st, v) = h.import(bundle.tar()).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid_attachment_ref"),
+        "{v}"
+    );
+    assert_eq!(all_rows(&h).await, 2);
     // Both files have the text note: the bundle is valid. The attachment stays with the root.
+    let h = H::new().await;
     let (st, v) = h.import(attachment_in_copied_part(note, note).tar()).await;
     assert_eq!(st, StatusCode::CREATED, "{v}");
     assert_eq!(all_rows(&h).await, 2);
+    assert!(
+        h.import_ops()
+            .iter()
+            .all(|op| !matches!(op, ImportOp::CommitLinked { .. }))
+    );
+}
+
+#[tokio::test]
+async fn a_failed_linked_commit_removes_the_fork_and_the_parent() {
+    let h = H::new().await;
+    h.runner.fail_import_after(
+        "commit",
+        1,
+        RunnerError::Rejected {
+            code: "not_found".into(),
+            message: "an attachment that the session file names does not exist".into(),
+        },
+    );
+    let reference = "See <perry-import://attachments/root/notes.txt> please.";
+    let (st, v) = h
+        .import(attachment_in_copied_part(reference, reference).tar())
+        .await;
+    assert!(!st.is_success(), "{v}");
+    assert_eq!(all_rows(&h).await, 0);
+    // The fork aborts first, then the root with its installed file.
+    let aborted = aborts(&h.import_ops());
+    assert_eq!(aborted.len(), 2);
+    assert!(aborted[0].1.is_none());
+    assert!(aborted[1].1.is_some());
 }
 
 #[tokio::test]

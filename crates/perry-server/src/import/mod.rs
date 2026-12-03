@@ -8,8 +8,8 @@
 mod session;
 
 use perry_protocol::import::{
-    ArchivePath, ImportIssue, ImportIssueCode as C, ImportLimits, Manifest, ThreadKind,
-    classify_archive_path, parse_manifest, validate_manifest,
+    ArchivePath, ImportIssue, ImportIssueCode as C, ImportLimits, Manifest, ManifestThread,
+    ThreadKind, classify_archive_path, parse_manifest, validate_manifest,
 };
 use session::{SessionScan, scan_session};
 use std::cell::Cell;
@@ -31,6 +31,9 @@ pub struct SessionInfo {
     pub entry_count: usize,
     /// The id of the last entry (`None` for a file with no entry).
     pub last_entry_id: Option<String>,
+    /// The keys of other threads that valid references in this file name (WI-133). These
+    /// references are in the copied part of a side chat or a fork. The list has no repeat.
+    pub linked_keys: Vec<String>,
 }
 
 /// An attachment file of the bundle.
@@ -348,6 +351,26 @@ fn run<R: Read>(
         .map(|a| (a.key.as_str(), a.name.as_str()))
         .collect();
 
+    // The line of the fork entry of each side chat and fork. A line up to this one is a copy
+    // of the line with the same number in the file of the parent (spec 4.5).
+    let mut fork_lines: HashMap<&str, usize> = HashMap::new();
+    for (i, t) in manifest.threads.iter().enumerate() {
+        if matches!(t.kind, ThreadKind::SideChat | ThreadKind::Fork)
+            && let (Some(pk), Some(fork_id), Some(k)) =
+                (&t.parent_key, &t.fork_entry_id, kept.get(&t.key))
+            && let Some(p) = kept.get(pk)
+            && let Some(line) = check_fork(issues, i, t.file.as_str(), fork_id, &k.scan, &p.scan)
+        {
+            fork_lines.insert(t.key.as_str(), line);
+        }
+    }
+    let threads_by_key: HashMap<&str, &ManifestThread> = manifest
+        .threads
+        .iter()
+        .map(|t| (t.key.as_str(), t))
+        .collect();
+
+    let mut linked_keys: HashMap<&str, Vec<String>> = HashMap::new();
     for (i, t) in manifest.threads.iter().enumerate() {
         let Some(k) = kept.get(&t.key) else {
             issues.error(
@@ -358,15 +381,20 @@ fn run<R: Read>(
             continue;
         };
         // Attachment references.
+        let mut linked = std::collections::BTreeSet::new();
         for r in &k.scan.attachment_refs {
-            if r.key != t.key || !attachment_set.contains(&(r.key.as_str(), r.name.as_str())) {
+            let allowed = reference_allowed(&threads_by_key, &fork_lines, t, r.line, &r.key);
+            if !allowed || !attachment_set.contains(&(r.key.as_str(), r.name.as_str())) {
                 issues.error(
                     C::InvalidAttachmentRef,
                     format!("{}:{}", t.file, r.line),
-                    "the reference names a file that this thread does not have",
+                    "the reference names a file that is not valid for this line",
                 );
+            } else if r.key != t.key {
+                linked.insert(r.key.clone());
             }
         }
+        linked_keys.insert(t.key.as_str(), linked.into_iter().collect());
         match t.kind {
             ThreadKind::Root => {}
             ThreadKind::Delegate => {
@@ -401,13 +429,8 @@ fn run<R: Read>(
                     );
                 }
             }
-            ThreadKind::SideChat | ThreadKind::Fork => {
-                let (Some(pk), Some(fork_id)) = (&t.parent_key, &t.fork_entry_id) else {
-                    continue;
-                };
-                let Some(p) = kept.get(pk) else { continue };
-                check_fork(issues, i, t.file.as_str(), fork_id, &k.scan, &p.scan);
-            }
+            // The fork point is checked before this loop.
+            ThreadKind::SideChat | ThreadKind::Fork => {}
         }
     }
 
@@ -419,6 +442,7 @@ fn run<R: Read>(
                 header_id: k.scan.header_id.clone().unwrap_or_default(),
                 entry_count: k.scan.entry_count,
                 last_entry_id: k.scan.last_entry_id.clone(),
+                linked_keys: linked_keys.remove(t.key.as_str()).unwrap_or_default(),
             });
         }
     }
@@ -439,8 +463,35 @@ fn empty_report(manifest: Manifest) -> BundleReport {
     }
 }
 
+/// True when a reference with the thread key `ref_key` is valid on `line` of the file of
+/// thread `t` (spec 4.8). A line of the copied part of a side chat or a fork is valid when it
+/// is valid on the same line of the parent. Any other line can only name its own thread.
+fn reference_allowed(
+    threads: &HashMap<&str, &ManifestThread>,
+    fork_lines: &HashMap<&str, usize>,
+    t: &ManifestThread,
+    line: usize,
+    ref_key: &str,
+) -> bool {
+    let mut t = t;
+    // A parent chain is not longer than the number of threads, so the loop ends.
+    for _ in 0..=threads.len() {
+        let copied = fork_lines
+            .get(t.key.as_str())
+            .is_some_and(|fork_line| line <= *fork_line);
+        if !copied {
+            return t.key == ref_key;
+        }
+        let Some(parent) = t.parent_key.as_deref().and_then(|k| threads.get(k)) else {
+            return false;
+        };
+        t = parent;
+    }
+    false
+}
+
 /// The fork point must be in both files at the same place, and the entries before it must be
-/// the same lines.
+/// the same lines. It returns the line number of the fork entry when the check passes.
 fn check_fork(
     issues: &mut Issues,
     i: usize,
@@ -448,18 +499,18 @@ fn check_fork(
     fork_id: &str,
     child: &SessionScan,
     parent: &SessionScan,
-) {
+) -> Option<usize> {
     let loc = format!("threads[{i}].fork_entry_id");
     let (Some(ce), Some(pe)) = (&child.lines, &parent.lines) else {
-        return;
+        return None;
     };
     let Some(ci) = ce.iter().position(|(id, _)| id == fork_id) else {
         issues.error(C::InvalidFork, loc, format!("the entry is not in {file}"));
-        return;
+        return None;
     };
     let Some(pi) = pe.iter().position(|(id, _)| id == fork_id) else {
         issues.error(C::InvalidFork, loc, "the entry is not in the parent file");
-        return;
+        return None;
     };
     if ci != pi || ce[..=ci] != pe[..=pi] {
         issues.error(
@@ -467,7 +518,10 @@ fn check_fork(
             loc,
             "the entries up to the fork point are not the same lines as in the parent file",
         );
+        return None;
     }
+    // Line 1 is the header. The entry with the index `ci` is on line `ci + 2`.
+    Some(ci + 2)
 }
 
 fn shorten(s: &str) -> String {

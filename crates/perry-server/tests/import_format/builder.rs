@@ -383,6 +383,41 @@ fn with_attachment() -> Bundle {
         .attachment("root", "notes.txt", b"example notes\n")
 }
 
+/// A root with an attachment, a fork of the root and a fork of that fork (WI-133). The copied
+/// lines hold references to the attachments of the threads that wrote them. `root_ref` is the
+/// text of the line of the root (a reference to an attachment of the root), `fork_ref` is the
+/// text of the line that the first fork adds, and `deep_ref` is the line that the second fork
+/// adds.
+fn fork_chain(root_ref: &str, fork_ref: &str, deep_ref: &str) -> Bundle {
+    let mut root = Session::new("sess-root", 0x1000);
+    root.session_info("Look at the files");
+    root.user(root_ref);
+    let last = root.text("Seen.");
+    let mut fork = root.fork("sess-fork", &last, 0x4000);
+    fork.user(fork_ref);
+    let fork_last = fork.text("Seen again.");
+    let mut deep = fork.fork("sess-deep", &fork_last, 0x5000);
+    deep.user(deep_ref);
+    deep.text("Seen a third time.");
+    let mut t = thread("forked", "fork", "Fork");
+    t["parent_key"] = json!("root");
+    t["fork_entry_id"] = json!(last);
+    let mut d = thread("deep", "fork", "Fork of the fork");
+    d["parent_key"] = json!("forked");
+    d["fork_entry_id"] = json!(fork_last);
+    Bundle::new(vec![thread("root", "root", "Look at the files"), t, d])
+        .session("root", &root)
+        .session("forked", &fork)
+        .session("deep", &deep)
+        .attachment("root", "notes.txt", b"example notes\n")
+        .attachment("forked", "own.txt", b"own notes\n")
+        .attachment("deep", "mine.txt", b"mine\n")
+}
+
+const ROOT_REF: &str = "See <perry-import://attachments/root/notes.txt> please.";
+const FORK_REF: &str = "And <perry-import://attachments/forked/own.txt> too.";
+const DEEP_REF: &str = "Also <perry-import://attachments/deep/mine.txt>.";
+
 fn simple_root() -> Bundle {
     Bundle::new(vec![thread("root", "root", "Fix the build")]).session("root", &root_session())
 }
@@ -411,6 +446,11 @@ pub fn fixtures() -> Vec<Fixture> {
         Fixture {
             name: "valid-fork",
             tar: fork_bundle().tar(),
+            expect: Expect::Valid(0),
+        },
+        Fixture {
+            name: "valid-fork-attachment-refs",
+            tar: fork_chain(ROOT_REF, FORK_REF, DEEP_REF).tar(),
             expect: Expect::Valid(0),
         },
         Fixture {
@@ -565,6 +605,38 @@ pub fn fixtures() -> Vec<Fixture> {
         s.user("See <perry-import://attachments/root/missing.txt>.");
         Bundle::new(vec![thread("root", "root", "Ref")]).session("root", &s)
     }));
+    // The new line of a fork can only name the thread of the fork.
+    v.push(bad(
+        "bad-fork-new-line-names-parent",
+        "invalid_attachment_ref",
+        fork_chain(ROOT_REF, ROOT_REF, DEEP_REF),
+    ));
+    // The new line of a fork of a fork can only name its own thread.
+    v.push(bad(
+        "bad-fork-new-line-names-root",
+        "invalid_attachment_ref",
+        fork_chain(ROOT_REF, FORK_REF, ROOT_REF),
+    ));
+    // A copied line must name an attachment that the bundle has.
+    v.push(bad(
+        "bad-fork-copied-ref-missing-file",
+        "invalid_attachment_ref",
+        fork_chain(
+            "See <perry-import://attachments/root/missing.txt>.",
+            FORK_REF,
+            DEEP_REF,
+        ),
+    ));
+    // The parent line names the thread of the child: it is not valid in the parent.
+    v.push(bad(
+        "bad-fork-copied-ref-names-child",
+        "invalid_attachment_ref",
+        fork_chain(
+            "See <perry-import://attachments/forked/own.txt>.",
+            FORK_REF,
+            DEEP_REF,
+        ),
+    ));
     v.push(bad("bad-no-title", "invalid_entry", {
         let mut s = Session::new("sess-title", 0x9000);
         s.user("Hello");
