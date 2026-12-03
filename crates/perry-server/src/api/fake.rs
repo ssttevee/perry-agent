@@ -706,7 +706,7 @@ impl RunnerClient for FakeRunner {
         use perry_protocol::runner::ImportOp;
         let kind = match &op {
             ImportOp::Put { .. } => "put",
-            ImportOp::Commit { .. } => "commit",
+            ImportOp::Commit { .. } | ImportOp::CommitLinked { .. } => "commit",
             ImportOp::Abort { .. } => "abort",
         };
         self.record(Call::ImportSession {
@@ -723,12 +723,14 @@ impl RunnerClient for FakeRunner {
             }
         }
         Ok(match op {
-            ImportOp::Commit { import_id, .. } => Some(super::runner::SessionImported {
-                pi_session_id: format!("pi-{import_id}"),
-                pi_session_file: format!(
-                    "/ws/sessions/2026-11-01T10-00-00-000Z_pi-{import_id}.jsonl"
-                ),
-            }),
+            ImportOp::Commit { import_id, .. } | ImportOp::CommitLinked { import_id, .. } => {
+                Some(super::runner::SessionImported {
+                    pi_session_id: format!("pi-{import_id}"),
+                    pi_session_file: format!(
+                        "/ws/sessions/2026-11-01T10-00-00-000Z_pi-{import_id}.jsonl"
+                    ),
+                })
+            }
             _ => None,
         })
     }

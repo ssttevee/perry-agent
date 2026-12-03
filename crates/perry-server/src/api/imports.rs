@@ -159,6 +159,9 @@ struct Root<'a> {
     /// The session is archived: the thread is archived, or it is a delegate or a side chat of
     /// an archived parent.
     archived: bool,
+    /// The keys of the ancestor threads that the copied part of the file names in references
+    /// to attachments (WI-133). The route sends their import ids with the commit.
+    linked_keys: Vec<String>,
 }
 
 impl Root<'_> {
@@ -230,7 +233,12 @@ async fn execute(
 
     let mut warnings: Vec<String> = manifest.warnings.clone();
     warnings.extend(report.warnings.iter().map(issue_text));
-    let roots = plan(&st, ws, &ws_id, &manifest, &mut warnings).await?;
+    let mut roots = plan(&st, ws, &ws_id, &manifest, &mut warnings).await?;
+    for info in &report.sessions {
+        if let Some(root) = roots.iter_mut().find(|r| r.thread.key == info.key) {
+            root.linked_keys = info.linked_keys.clone();
+        }
+    }
 
     let mut created: Vec<Created> = roots
         .iter()
@@ -462,6 +470,7 @@ async fn plan<'a>(
             imported_from,
             parent,
             archived,
+            linked_keys: Vec::new(),
         });
     }
     Ok(roots)
@@ -632,6 +641,7 @@ async fn run(
     // Place, install and store each thread. A parent comes before its children, so the row,
     // the directory and the installed file of a parent are known when a child needs them.
     let mut rows: Vec<db::Session> = Vec::with_capacity(roots.len());
+    let import_ids: Vec<String> = created.iter().map(|c| c.import_id.clone()).collect();
     // For each stored thread: the cwd and the installed file.
     let mut parents: Vec<(String, String)> = Vec::with_capacity(roots.len());
     for (i, (root, made)) in roots.iter().zip(created.iter_mut()).enumerate() {
@@ -658,16 +668,23 @@ async fn run(
             ThreadKind::SideChat | ThreadKind::Fork => parent.map(|(_, (_, file))| file.clone()),
             _ => None,
         };
+        let op = if root.linked_keys.is_empty() {
+            ImportOp::Commit {
+                import_id: made.import_id.clone(),
+                cwd: cwd.clone(),
+                parent_session_file: parent_file,
+            }
+        } else {
+            ImportOp::CommitLinked {
+                import_id: made.import_id.clone(),
+                cwd: cwd.clone(),
+                parent_session_file: parent_file,
+                linked: linked_imports(roots, &import_ids, root)?,
+            }
+        };
         let installed = st
             .runner
-            .import_session(
-                ws,
-                ImportOp::Commit {
-                    import_id: made.import_id.clone(),
-                    cwd: cwd.clone(),
-                    parent_session_file: parent_file,
-                },
-            )
+            .import_session(ws, op)
             .await
             .map_err(import_err)?
             .ok_or_else(|| ApiErr::internal("the runner did not answer the commit"))?;
@@ -713,6 +730,32 @@ async fn run(
         rows.push(row);
     }
     Ok(rows)
+}
+
+/// The import ids of the ancestors that the references of a copied part name. The validator
+/// allowed only keys of the parent chain, so a key that is not in it is a bug.
+fn linked_imports(
+    roots: &[Root<'_>],
+    import_ids: &[String],
+    root: &Root<'_>,
+) -> ApiResult<std::collections::BTreeMap<String, String>> {
+    let mut chain: HashMap<&str, &str> = HashMap::new();
+    let mut next = root.parent;
+    while let Some(p) = next {
+        chain.insert(roots[p].thread.key.as_str(), import_ids[p].as_str());
+        next = roots[p].parent;
+    }
+    root.linked_keys
+        .iter()
+        .map(|key| {
+            chain
+                .get(key.as_str())
+                .map(|id| (key.clone(), (*id).to_owned()))
+                .ok_or_else(|| {
+                    ApiErr::internal("a reference names a thread that is not an ancestor")
+                })
+        })
+        .collect()
 }
 
 /// The trigger and the link of the row of a thread. `parent` is the id of the row of its

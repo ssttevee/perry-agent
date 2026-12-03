@@ -17,6 +17,7 @@ use base64::Engine;
 use perry_protocol::import::{is_valid_attachment_name, is_valid_pi_session_id};
 use perry_protocol::runner::{ImportFile, ImportOp};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use super::OpError;
 use super::attachment_ops::{check_id, ensure_dir, upload_dir};
@@ -103,6 +104,20 @@ pub fn run(ws_root: &Path, session_dir: &Path, op: ImportOp) -> Result<Output, O
             &import_id,
             &cwd,
             parent_session_file.as_deref(),
+            &BTreeMap::new(),
+        ),
+        ImportOp::CommitLinked {
+            import_id,
+            cwd,
+            parent_session_file,
+            linked,
+        } => commit(
+            ws_root,
+            session_dir,
+            &import_id,
+            &cwd,
+            parent_session_file.as_deref(),
+            &linked,
         ),
         ImportOp::Abort {
             import_id,
@@ -270,12 +285,12 @@ fn read_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> Result<bool, OpErr
 }
 
 /// Replace the references to attachments in all strings of a value. True when it changed one.
-fn rewrite_refs(value: &mut Value, new_path: &dyn Fn(&str) -> Option<String>) -> bool {
+fn rewrite_refs(value: &mut Value, new_path: &dyn Fn(&str, &str) -> Option<String>) -> bool {
     match value {
         Value::String(text) => {
             let mut changed = false;
-            let new = perry_protocol::import::replace_attachment_refs(text, |_, name| {
-                let path = new_path(name);
+            let new = perry_protocol::import::replace_attachment_refs(text, |key, name| {
+                let path = new_path(key, name);
                 changed |= path.is_some();
                 path
             });
@@ -294,6 +309,46 @@ fn rewrite_refs(value: &mut Value, new_path: &dyn Fn(&str) -> Option<String>) ->
     }
 }
 
+/// The attachments of earlier imports that the references of a file can name (WI-133).
+struct Linked<'a> {
+    ws_root: &'a Path,
+    /// Thread key to import id.
+    map: &'a BTreeMap<String, String>,
+}
+
+/// The installed path of the attachment `name` of the import `import_id`. The file must be a
+/// regular file. No part of the path can be a link, so the path stays inside the attachment
+/// directory of the runner.
+fn linked_path(ws_root: &Path, import_id: &str, name: &str) -> Result<PathBuf, OpError> {
+    check_id(import_id)?;
+    if !is_valid_attachment_name(name) {
+        return Err(OpError::new(
+            "invalid_input",
+            "the attachment name is not valid",
+        ));
+    }
+    let missing = || {
+        OpError::new(
+            "not_found",
+            "an attachment that the session file names does not exist",
+        )
+    };
+    let perry = ws_root.join(".perry");
+    let root = perry.join("attachments");
+    let dir = root.join(import_id);
+    for part in [&perry, &root, &dir] {
+        match std::fs::symlink_metadata(part) {
+            Ok(meta) if meta.is_dir() => {}
+            _ => return Err(missing()),
+        }
+    }
+    let path = dir.join(name);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => Ok(path),
+        _ => Err(missing()),
+    }
+}
+
 /// What `write_session` found in the header.
 struct Written {
     pi_session_id: String,
@@ -309,6 +364,7 @@ fn write_session(
     parent_session_file: Option<&str>,
     attachments_dir: &Path,
     attachments: &[String],
+    linked: &Linked,
 ) -> Result<Written, OpError> {
     let input = std::fs::File::open(source).map_err(io)?;
     let mut reader = std::io::BufReader::new(input);
@@ -355,7 +411,20 @@ fn write_session(
     serde_json::to_writer(&mut out, &header)
         .map_err(|e| OpError::new("internal", e.to_string()))?;
     out.write_all(b"\n").map_err(io)?;
-    let new_path = |name: &str| {
+    // A reference with a key of `linked` names the attachment of an earlier import. Any other
+    // reference names an attachment of this import. The first error of a linked file stops
+    // the commit after the line.
+    let link_error: std::cell::RefCell<Option<OpError>> = std::cell::RefCell::new(None);
+    let new_path = |key: &str, name: &str| {
+        if let Some(import_id) = linked.map.get(key) {
+            return match linked_path(linked.ws_root, import_id, name) {
+                Ok(path) => Some(path.display().to_string()),
+                Err(err) => {
+                    link_error.borrow_mut().get_or_insert(err);
+                    None
+                }
+            };
+        }
         attachments
             .iter()
             .any(|a| a == name)
@@ -365,7 +434,11 @@ fn write_session(
         let body = line.strip_suffix(b"\n").unwrap_or(&line);
         let mut value: Value = serde_json::from_slice(body)
             .map_err(|_| OpError::new("invalid_session", "a line is not JSON"))?;
-        if rewrite_refs(&mut value, &new_path) {
+        let changed = rewrite_refs(&mut value, &new_path);
+        if let Some(err) = link_error.borrow_mut().take() {
+            return Err(err);
+        }
+        if changed {
             serde_json::to_writer(&mut out, &value)
                 .map_err(|e| OpError::new("internal", e.to_string()))?;
         } else {
@@ -387,8 +460,18 @@ fn commit(
     id: &str,
     cwd: &str,
     parent_session_file: Option<&str>,
+    linked: &BTreeMap<String, String>,
 ) -> Result<Output, OpError> {
     check_id(id)?;
+    for import_id in linked.values() {
+        check_id(import_id)?;
+        if import_id == id {
+            return Err(OpError::new(
+                "invalid_input",
+                "an import cannot link to itself",
+            ));
+        }
+    }
     if !Path::new(cwd).is_absolute() || cwd.chars().any(char::is_control) {
         return Err(OpError::new("invalid_input", "cwd is not an absolute path"));
     }
@@ -427,7 +510,14 @@ fn commit(
         temp: &temp,
         installed: &installed,
     };
-    let result = install(ws_root, &places, cwd, parent_session_file, &attachments);
+    let result = install(
+        ws_root,
+        &places,
+        cwd,
+        parent_session_file,
+        &attachments,
+        linked,
+    );
     // The temporary file is not needed after the publish or after a failure.
     let _ = std::fs::remove_file(&temp);
     match result {
@@ -491,6 +581,7 @@ fn install(
     cwd: &str,
     parent_session_file: Option<&str>,
     attachments: &[String],
+    linked: &BTreeMap<String, String>,
 ) -> Result<Output, OpError> {
     let Places {
         session_dir,
@@ -520,6 +611,10 @@ fn install(
         parent_session_file,
         installed,
         attachments,
+        &Linked {
+            ws_root,
+            map: linked,
+        },
     )?;
     for name in attachments {
         std::fs::rename(

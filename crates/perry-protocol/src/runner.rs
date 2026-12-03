@@ -837,6 +837,21 @@ pub enum ImportOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_session_file: Option<String>,
     },
+    /// Like `Commit`, and a reference in the file can name an attachment of an earlier import
+    /// (WI-133). `linked` maps the thread key of such a reference to the import id that the
+    /// runner staged for that thread. The runner replaces the reference with the installed
+    /// path of the attachment of that import, and it never copies the file. A reference with
+    /// another key names an attachment of this import, as for `Commit`.
+    ///
+    /// This is a new operation (and not a new field of `Commit`): a runner that is too old
+    /// refuses it with `unsupported`, so it never writes a wrong path.
+    CommitLinked {
+        import_id: String,
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_session_file: Option<String>,
+        linked: std::collections::BTreeMap<String, String>,
+    },
     Abort {
         import_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
