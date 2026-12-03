@@ -33,6 +33,10 @@ Cases of the converter (message of the orchestrator):
 5. `source_id` of children: the same rule as for roots. Tested.
 6. Large bundles: the limit is for the whole bundle (256 MiB). The route streams each file in 4 MiB chunks, so memory stays small. A test copies a 6 MiB parent into two forks and checks the offsets.
 
+Checks: `scripts/check-all.sh` on macOS: all 9 steps ok (the first two runs failed on test code that built `ImportOp::Commit` and on one clippy hint; both are fixed). No flaky test failed.
+
+The change also touches `crates/perry-protocol/` (the new field), `crates/perry-server/src/db/` (the link) and `docs/`, beyond the paths of the header. There is no migration: the columns exist.
+
 What I did not do:
 
 - No capability check for an old runner that has `import_session` but not `parent_session_file`. Such a runner drops `parentSession` and the child still works (pi does not need it to resume). The runner and the server of one release have both.
