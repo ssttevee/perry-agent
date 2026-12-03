@@ -68,7 +68,7 @@ What the user must test:
 - `scripts/check-all.sh` on Linux (a dev executor, with mise): all 10 steps ok.
 - `scripts/check-all.sh` on Windows: all 9 steps ok. This run also covers WI-132.
 - macOS: the child run on the branch passed.
-- Open decision for the user: refuse the whole request for a project that does not match (now), or skip only those threads.
+- Decision (2026-12-03): keep it. A project that does not match refuses the whole request, so a request never half-imports. The converter picks the threads of one project.
 
 ## Follow-ups
 

@@ -63,7 +63,7 @@ What the user must test:
 - `scripts/check-all.sh` on Linux (a dev executor, with mise): all 10 steps ok.
 - `scripts/check-all.sh` on Windows: all 9 steps ok.
 - macOS: the child run on the branch passed.
-- Open decision for the user: allow a reference to the attachment of the parent in the copied part of a fork (recommended), or keep the spec.
+- Decision of the user (2026-12-03): allow the reference. Work item: WI-133.
 
 ## Follow-ups
 
