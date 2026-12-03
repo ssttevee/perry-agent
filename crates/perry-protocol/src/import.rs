@@ -559,6 +559,94 @@ pub fn find_attachment_refs(text: &str) -> Vec<Result<(String, String), String>>
     out
 }
 
+/// Replace each valid reference to an attachment in a text. `f` gets `(thread key, file name)`
+/// and returns the new text of the reference, or `None` to keep the old text. A bad reference
+/// stays as it is.
+pub fn replace_attachment_refs(
+    text: &str,
+    mut f: impl FnMut(&str, &str) -> Option<String>,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(ATTACHMENT_REF_PREFIX) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + ATTACHMENT_REF_PREFIX.len()..];
+        let Some(end) = after.find('>') else {
+            // No end: keep the rest.
+            out.push_str(&rest[at..]);
+            return out;
+        };
+        let whole = &rest[at..at + ATTACHMENT_REF_PREFIX.len() + end + 1];
+        let replacement = match after[..end].split_once('/') {
+            Some((key, name)) if is_valid_key(key) && is_valid_attachment_name(name) => {
+                f(key, name)
+            }
+            _ => None,
+        };
+        match replacement {
+            Some(new) => out.push_str(&new),
+            None => out.push_str(whole),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The identity of a git remote, so that two spellings of the same remote are equal. Perry uses
+/// it to find the project of a thread (`docs/import-format.md` section 6).
+///
+/// The rules: remove spaces, the user name, the scheme, the `.git` suffix and slashes at the
+/// end; write the host in lower case. The SSH port is not part of the identity (it is not the
+/// port of HTTPS). The port of HTTP and HTTPS is, unless it is the default port. So
+/// `git@example.org:team/app.git`, `ssh://git@example.org/team/app` and
+/// `https://example.org/team/app/` are the same remote. The result is `host/path`. The case of
+/// the path stays. An empty text, or a text with no path, gives `None`.
+pub fn normalize_git_remote(remote: &str) -> Option<String> {
+    let text = remote.trim();
+    if text.is_empty() || text.chars().any(char::is_control) {
+        return None;
+    }
+    let (host, path) = if let Some((scheme, rest)) = text.split_once("://") {
+        let scheme = scheme.to_ascii_lowercase();
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        let (host, port) = match authority.rsplit_once(':') {
+            // An IPv6 host has colons in brackets. Keep it whole.
+            Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h, Some(p)),
+            _ => (authority, None),
+        };
+        let keep_port = match (scheme.as_str(), port) {
+            ("http", Some("80")) | ("https", Some("443")) => None,
+            ("http" | "https", p) => p,
+            _ => None,
+        };
+        let host = host.to_ascii_lowercase();
+        let host = match keep_port {
+            Some(p) => format!("{host}:{p}"),
+            None => host,
+        };
+        (Some(host), path.to_owned())
+    } else if let Some((left, path)) = text.split_once(':')
+        && !left.contains('/')
+        && !left.is_empty()
+    {
+        // The scp form: `[user@]host:path`.
+        let host = left.rsplit_once('@').map_or(left, |(_, h)| h);
+        (Some(host.to_ascii_lowercase()), path.to_owned())
+    } else {
+        (None, text.to_owned())
+    };
+    let mut path = path.trim_matches('/');
+    path = path.strip_suffix(".git").unwrap_or(path);
+    let path = path.trim_end_matches('/');
+    match host {
+        Some(host) if !host.is_empty() && !path.is_empty() => Some(format!("{host}/{path}")),
+        Some(_) => None,
+        None => (!path.is_empty()).then(|| path.to_owned()),
+    }
+}
+
 fn too_long(s: &str, max: usize) -> bool {
     s.chars().count() > max
 }
@@ -990,5 +1078,72 @@ mod tests {
             codes(&serde_json::json!([])),
             [ImportIssueCode::InvalidManifest]
         );
+    }
+
+    #[test]
+    fn spellings_of_one_remote_are_equal() {
+        let same = [
+            "git@Example.org:team/app.git",
+            "ssh://git@example.org/team/app",
+            "ssh://git@example.org:2222/team/app.git/",
+            "https://example.org/team/app/",
+            "  https://user:pw@EXAMPLE.org/team/app.git  ",
+            "https://example.org:443/team/app",
+            "git@example.org:/team/app",
+        ];
+        for text in same {
+            assert_eq!(
+                normalize_git_remote(text).as_deref(),
+                Some("example.org/team/app"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn different_remotes_stay_different() {
+        let a = normalize_git_remote("https://example.org/team/app");
+        assert_ne!(a, normalize_git_remote("https://example.org/team/other"));
+        assert_ne!(a, normalize_git_remote("https://example.net/team/app"));
+        assert_ne!(a, normalize_git_remote("https://example.org/Team/app"));
+        assert_ne!(a, normalize_git_remote("https://example.org:8443/team/app"));
+        assert_eq!(
+            normalize_git_remote("https://example.org:8443/team/app").as_deref(),
+            Some("example.org:8443/team/app")
+        );
+    }
+
+    #[test]
+    fn a_remote_with_no_identity_is_none() {
+        for text in [
+            "",
+            "   ",
+            "https://example.org",
+            "https://example.org/",
+            "git@h:",
+            "a\nb",
+        ] {
+            assert_eq!(normalize_git_remote(text), None, "{text:?}");
+        }
+        assert_eq!(
+            normalize_git_remote("/srv/git/app.git").as_deref(),
+            Some("srv/git/app")
+        );
+    }
+
+    #[test]
+    fn references_are_replaced_and_bad_ones_stay() {
+        let text = "a <perry-import://attachments/root/a.txt> b <perry-import://attachments/root/x.txt> \
+                    c <perry-import://attachments/BAD/a.txt> d <perry-import://attachments/root/a.txt";
+        let out = replace_attachment_refs(text, |key, name| {
+            assert_eq!(key, "root");
+            (name == "a.txt").then(|| "/store/a.txt".to_owned())
+        });
+        assert_eq!(
+            out,
+            "a /store/a.txt b <perry-import://attachments/root/x.txt> \
+             c <perry-import://attachments/BAD/a.txt> d <perry-import://attachments/root/a.txt"
+        );
+        assert_eq!(replace_attachment_refs("none", |_, _| None), "none");
     }
 }
