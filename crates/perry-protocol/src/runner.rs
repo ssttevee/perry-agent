@@ -826,6 +826,12 @@ pub enum ImportOp {
         /// The bytes of this chunk, in base64.
         data: String,
         last: bool,
+        /// The largest size of the session file, in bytes. The server sets it on each chunk
+        /// of a session file when its import limit is above the default. Without it, the
+        /// runner uses the default limit (256 MiB). An older runner ignores it. It has no
+        /// effect on an attachment.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_session_bytes: Option<u64>,
     },
     Commit {
         import_id: String,

@@ -22,8 +22,8 @@ use std::collections::BTreeMap;
 use super::OpError;
 use super::attachment_ops::{check_id, ensure_dir, upload_dir};
 
-/// The largest session file (the limit of the bundle).
-const MAX_SESSION_BYTES: u64 = 256 * 1024 * 1024;
+/// The largest session file when the server sends no limit (the default limit of the bundle).
+const MAX_SESSION_BYTES: u64 = perry_protocol::import::DEFAULT_MAX_BUNDLE_BYTES;
 /// The largest attachment (the limit of the bundle).
 const MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 /// The longest line of a session file (the limit of the bundle, with room for the end).
@@ -90,8 +90,18 @@ pub fn run(ws_root: &Path, session_dir: &Path, op: ImportOp) -> Result<Output, O
             offset,
             data,
             last,
+            max_session_bytes,
         } => {
-            put(ws_root, &import_id, &file, offset, &data, last)?;
+            let session_limit = max_session_bytes.unwrap_or(MAX_SESSION_BYTES);
+            put(
+                ws_root,
+                &import_id,
+                &file,
+                offset,
+                &data,
+                last,
+                session_limit,
+            )?;
             Ok(Output::Ack)
         }
         ImportOp::Commit {
@@ -136,6 +146,7 @@ fn put(
     offset: u64,
     data: &str,
     last: bool,
+    session_limit: u64,
 ) -> Result<(), OpError> {
     check_id(id)?;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -146,7 +157,7 @@ fn put(
         ImportFile::Session => (
             dir.join(PART_SESSION),
             dir.join(SESSION_FILE),
-            MAX_SESSION_BYTES,
+            session_limit,
         ),
         ImportFile::Attachment { name } => {
             if !is_valid_attachment_name(name) {
@@ -773,6 +784,7 @@ mod tests {
             offset,
             data: base64::engine::general_purpose::STANDARD.encode(data),
             last,
+            max_session_bytes: None,
         }
     }
 
@@ -1081,6 +1093,49 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new");
     }
 
+    /// A session chunk with the limit that the server sends (WI-135).
+    fn limited(id: &str, offset: u64, data: &[u8], last: bool, limit: u64) -> ImportOp {
+        match put(id, ImportFile::Session, offset, data, last) {
+            ImportOp::Put {
+                import_id,
+                file,
+                offset,
+                data,
+                last,
+                ..
+            } => ImportOp::Put {
+                import_id,
+                file,
+                offset,
+                data,
+                last,
+                max_session_bytes: Some(limit),
+            },
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn the_limit_of_the_session_file_follows_the_server() {
+        let fx = fx();
+        // A file of exactly the limit goes in; one byte more does not.
+        run(&fx.ws, &fx.sessions, limited(ID, 0, b"abcd", false, 6)).unwrap();
+        run(&fx.ws, &fx.sessions, limited(ID, 4, b"ef", true, 6)).unwrap();
+        let e = run(&fx.ws, &fx.sessions, limited(ID2, 0, b"abcdefg", true, 6)).unwrap_err();
+        assert_eq!(e.code, "too_large");
+        let e = run(&fx.ws, &fx.sessions, limited(ID2, 0, b"abcd", false, 6)).unwrap();
+        assert!(matches!(e, Output::Ack));
+        let e = run(&fx.ws, &fx.sessions, limited(ID2, 4, b"efg", true, 6)).unwrap_err();
+        assert_eq!(e.code, "too_large");
+        // The limit does not apply to an attachment.
+        run(
+            &fx.ws,
+            &fx.sessions,
+            put(ID2, att("a.txt"), 0, b"0123456789", true),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn chunks_are_checked() {
         let fx = fx();
@@ -1139,6 +1194,7 @@ mod tests {
             offset: 0,
             data: "***".into(),
             last: true,
+            max_session_bytes: None,
         };
         assert_eq!(
             run(&fx.ws, &fx.sessions, bad_data).unwrap_err().code,

@@ -61,6 +61,7 @@ impl Fixture {
                 offset,
                 data: base64::engine::general_purpose::STANDARD.encode(data),
                 last,
+                max_session_bytes: None,
             })
             .await
             .map(|answer| assert!(answer.is_none()))
@@ -162,6 +163,7 @@ async fn bad_requests_get_a_code_and_write_nothing_outside_the_workspace() {
             offset: 0,
             data: String::new(),
             last: true,
+            max_session_bytes: None,
         })
         .await
         .unwrap_err();
