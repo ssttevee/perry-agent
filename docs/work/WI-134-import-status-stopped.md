@@ -1,6 +1,6 @@
 # WI-134: An imported session does not start
 
-- Status: todo
+- Status: in-progress
 - Wave: 44
 - Depends on: 129
 - Path: `crates/perry-server/src/db/sessions.rs`, `crates/perry-server/src/api/imports.rs`, the fake runner of the route tests, `docs/import-format.md`
