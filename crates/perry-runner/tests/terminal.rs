@@ -412,6 +412,8 @@ async fn a_non_ascii_character_reaches_the_shell_whole() {
 }
 
 /// Read events until the output holds `text`. Returns the resizes with their offsets.
+/// Read events until `text` is in the output. `start` is the offset of the first live byte:
+/// the end of the replay, which is `replay.offset + replay.data.len()`. Returns the resizes.
 async fn events_until(sub: &mut Subscription, start: u64, text: &str) -> Vec<(u64, u16, u16)> {
     let mut bytes = Vec::new();
     let mut resizes = Vec::new();
@@ -508,7 +510,8 @@ async fn the_ring_trim_keeps_the_size_at_the_replay_start() {
             b"i=0; while [ $i -lt 400 ]; do echo line-$i; i=$((i+1)); done; echo done-$((6*7))\n",
         )
         .unwrap();
-    let resizes = events_until(&mut sub, replay.offset, "done-42\r\n").await;
+    let live_start = replay.offset + replay.data.len() as u64;
+    let resizes = events_until(&mut sub, live_start, "done-42\r\n").await;
     assert_eq!(resizes.len(), 1);
     let (late, _sub) = terminals.subscribe(id).unwrap();
     assert!(
@@ -517,5 +520,27 @@ async fn the_ring_trim_keeps_the_size_at_the_replay_start() {
     );
     assert_eq!((late.start_size.cols, late.start_size.rows), (100, 30));
     assert!(late.resizes.is_empty());
+    terminals.close(id, TerminalExitReason::Closed);
+}
+
+#[tokio::test]
+async fn live_events_start_at_the_end_of_the_replay() {
+    let terminals = Terminals::new(config());
+    let id = open(&terminals, 80, 24).unwrap();
+    // Wait for the prompt of the shell, so that it is in the replay and not in the stream.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while terminals.replay(id).unwrap().data.is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "no prompt");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (replay, mut sub) = terminals.subscribe(id).unwrap();
+    assert!(!replay.data.is_empty());
+    terminals.resize(id, 100, 30).unwrap();
+    terminals.input(id, b"echo live-$((6*7))\n").unwrap();
+    let live_start = replay.offset + replay.data.len() as u64;
+    let resizes = events_until(&mut sub, live_start, "live-42\r\n").await;
+    assert_eq!(resizes.len(), 1);
+    // The resize is at or after the end of the replay, in order with the output.
+    assert!(resizes[0].0 >= live_start);
     terminals.close(id, TerminalExitReason::Closed);
 }
