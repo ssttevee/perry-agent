@@ -752,6 +752,7 @@ async fn the_navigation_has_groups_and_the_instance_group_is_for_admins(cx: &mut
             Section::Projects,
             Section::Schedules,
             Section::PiSettings,
+            Section::ModelProviders,
             Section::Extensions,
             Section::Config,
             Section::Secrets

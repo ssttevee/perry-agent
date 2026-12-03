@@ -24,6 +24,14 @@ pub(crate) struct Settings {
     /// Files: `(scope, path, content, revision)`. The scope is `global` or `workspace`.
     pub files: Vec<(String, String, String, u64)>,
     pub secrets: Vec<(String, String)>,
+    /// The global secrets (instance admins).
+    pub global_secrets: Vec<(String, String)>,
+    /// The ids that `POST .../pi/provider-models` answers.
+    pub provider_models: Vec<String>,
+    /// The error text that the next provider models call answers with 502.
+    pub provider_models_error: Option<String>,
+    /// The provider models calls: `(base_url, api_key)`.
+    pub provider_model_calls: Vec<(String, Option<String>)>,
     pub schedules: Vec<Value>,
     pub runs: Vec<Value>,
     /// How many times an admin recreated the runner.
@@ -77,6 +85,10 @@ impl Settings {
                 ("provider.openai".into(), "sk-fixture-1".into()),
                 ("perry.runner_token".into(), "hidden".into()),
             ],
+            global_secrets: Vec::new(),
+            provider_models: vec!["model-a".into(), "model-b".into()],
+            provider_models_error: None,
+            provider_model_calls: Vec::new(),
             schedules: vec![schedule_json(1, "Nightly tests", 1)],
             runs: vec![
                 run_json(1, 1, Some("success")),
@@ -1028,4 +1040,101 @@ pub(crate) async fn delete_secret(
         return err(StatusCode::NOT_FOUND, "not_found", "secret");
     }
     with_sync(pending, StatusCode::NO_CONTENT.into_response())
+}
+
+// ---- global secrets and provider models (WI-139) ----
+
+pub(crate) async fn list_global_secrets(State(sh): St, h: HeaderMap) -> Response {
+    auth!(h);
+    let st = sh.state.lock().unwrap();
+    if !st.settings.is_admin {
+        return forbidden();
+    }
+    let items: Vec<Value> = st
+        .settings
+        .global_secrets
+        .iter()
+        .map(|(n, _)| json!({"scope": "global", "name": n, "updated_at": T0}))
+        .collect();
+    axum::Json(json!({ "items": items })).into_response()
+}
+
+pub(crate) async fn put_global_secret(
+    State(sh): St,
+    h: HeaderMap,
+    Path(name): Path<String>,
+    axum::Json(req): axum::Json<Value>,
+) -> Response {
+    auth!(h);
+    let mut st = sh.state.lock().unwrap();
+    if !st.settings.is_admin {
+        return forbidden();
+    }
+    if let Some(m) = secret_name_error(&name) {
+        return bad(m);
+    }
+    let value = req["value"].as_str().unwrap_or("");
+    if value.is_empty() {
+        return bad("the value must not be empty");
+    }
+    let pending = st.settings.sync_pending;
+    match st
+        .settings
+        .global_secrets
+        .iter_mut()
+        .find(|(n, _)| *n == name)
+    {
+        Some(s) => s.1 = value.to_owned(),
+        None => st
+            .settings
+            .global_secrets
+            .push((name.clone(), value.to_owned())),
+    }
+    with_sync(
+        pending,
+        axum::Json(json!({"scope": "global", "name": name, "updated_at": T0})).into_response(),
+    )
+}
+
+pub(crate) async fn delete_global_secret(
+    State(sh): St,
+    h: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    auth!(h);
+    let mut st = sh.state.lock().unwrap();
+    if !st.settings.is_admin {
+        return forbidden();
+    }
+    let pending = st.settings.sync_pending;
+    let before = st.settings.global_secrets.len();
+    st.settings.global_secrets.retain(|(n, _)| *n != name);
+    if st.settings.global_secrets.len() == before {
+        return err(StatusCode::NOT_FOUND, "not_found", "secret");
+    }
+    with_sync(pending, StatusCode::NO_CONTENT.into_response())
+}
+
+/// `POST /workspaces/{ws}/pi/provider-models`: the fixture records the call and answers the
+/// ids that the test set, or a 502 with the error text that the test set.
+pub(crate) async fn provider_models(
+    State(sh): St,
+    h: HeaderMap,
+    Path(_ws): Path<String>,
+    axum::Json(req): axum::Json<Value>,
+) -> Response {
+    auth!(h);
+    let mut st = sh.state.lock().unwrap();
+    if !allowed(&st.settings, Need::Content) {
+        return forbidden();
+    }
+    let call = (
+        req["base_url"].as_str().unwrap_or("").to_owned(),
+        req["api_key"].as_str().map(str::to_owned),
+    );
+    st.settings.provider_model_calls.push(call);
+    if let Some(message) = st.settings.provider_models_error.take() {
+        return err(StatusCode::BAD_GATEWAY, "provider_models_failed", &message);
+    }
+    axum::Json(json!({"model_ids": st.settings.provider_models})).into_response()
 }

@@ -16,6 +16,12 @@ Use any install mode: the Compose stack (`deploy/README.md`) or one container (`
    - Open a terminal tab and run `gh auth login`. The login stays in `/ws/.config/gh`.
    - Add the secret `git.github.com` (Settings > workspace > Secrets) with a token.
 4. Add a model key: Settings > workspace > Secrets, kind "API key (provider.<name>)", for example `provider.anthropic`. A subscription login with pi in a terminal tab also works.
+5. To use a custom model endpoint (for example a local OpenAI-compatible server), add a model provider: Settings > workspace > Model providers > "Add a provider".
+   - Enter an id (for example `llm`), the base URL (for example `http://llm.example.org/v1`) and the API type (usually "OpenAI Chat Completions").
+   - Type the API key if the endpoint needs one. Perry stores it as the secret `provider.<id>`, and it never shows it again. Leave the field empty for an endpoint without a key.
+   - Press "List models" to pick the model ids from the endpoint. The workspace container asks the endpoint, so a host that only the container can reach works. If the list fails, type the model ids. The list call sends your typed key only when you turn on "Send the key I typed".
+   - Save. New sessions can use the models at once. A session that is already open needs `/reload`.
+   - The page changes only the providers that you edit. The rest of `models.json` stays. Settings > workspace > Config files still has the raw editor. A workspace `models.json` replaces the Instance one.
 
 The default workspace image has no Rust toolchains. You can use the dev workspace image (`perry-workspace-dev`, see `deploy/README.md`) as the image override of the workspace. Or you can run all builds on executors (section 1.3).
 

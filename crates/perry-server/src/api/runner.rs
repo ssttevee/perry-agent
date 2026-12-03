@@ -430,6 +430,19 @@ pub trait RunnerClient: Send + Sync + 'static {
         ))
     }
 
+    /// Ask a model endpoint for its model ids through the runner (WI-139). A runner that is
+    /// too old answers `Rejected` with the code `unsupported`.
+    async fn list_provider_models(
+        &self,
+        _workspace: WorkspaceId,
+        _base_url: String,
+        _api_key: Option<String>,
+    ) -> Result<Vec<String>, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot list provider models".to_owned(),
+        ))
+    }
+
     /// Write config layer files to the runner of the workspace. The runner builds the agent
     /// dir again (design section 10). A file with `content: None` is deleted.
     async fn write_layers(

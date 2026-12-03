@@ -908,6 +908,33 @@ pub struct PiKeyAnnotation {
     pub warning: Option<String>,
 }
 
+/// Body of `POST /workspaces/{ws}/pi/provider-models` (WI-139).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderModelsRequest {
+    /// The base URL of the endpoint, as in `models.json`. The runner asks `<base_url>/models`.
+    pub base_url: String,
+    /// A key that the user typed for this request. The runner sends it as a bearer token to
+    /// `base_url`. It is never a stored key. `None` sends no key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+}
+
+// The key must not show in logs.
+impl std::fmt::Debug for ProviderModelsRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderModelsRequest")
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+/// Response of `POST /workspaces/{ws}/pi/provider-models`: the model ids of the endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderModelsResponse {
+    pub model_ids: Vec<String>,
+}
+
 /// Response of `GET /workspaces/{ws}/pi/settings-schema`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PiSettingsSchemaResponse {

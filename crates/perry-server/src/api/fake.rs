@@ -94,6 +94,11 @@ pub enum Call {
     PiSchemas {
         workspace: WorkspaceId,
     },
+    ListProviderModels {
+        workspace: WorkspaceId,
+        base_url: String,
+        api_key: Option<String>,
+    },
     WriteLayers {
         workspace: WorkspaceId,
         files: Vec<LayerFile>,
@@ -161,6 +166,8 @@ struct Inner {
     fail_models: Option<RunnerError>,
     fail_pi_schemas: Option<RunnerError>,
     pi_schemas_reply: Option<perry_protocol::runner::PiSchemas>,
+    fail_provider_models: Option<RunnerError>,
+    provider_models_reply: Vec<String>,
     fail_chat_dir: Option<RunnerError>,
     fail_attachment: Option<RunnerError>,
     /// The next `import_session` call of this kind (`put`, `commit` or `abort`) fails.
@@ -349,6 +356,16 @@ impl FakeRunner {
     /// Make the next `pi_schemas` call fail.
     pub fn fail_next_pi_schemas(&self, error: RunnerError) {
         self.lock().fail_pi_schemas = Some(error);
+    }
+
+    /// Make the next `list_provider_models` call fail.
+    pub fn fail_next_provider_models(&self, error: RunnerError) {
+        self.lock().fail_provider_models = Some(error);
+    }
+
+    /// Set the answer of the `list_provider_models` calls.
+    pub fn set_provider_models(&self, ids: Vec<String>) {
+        self.lock().provider_models_reply = ids;
     }
 
     /// Set the answer of the `pi_schemas` calls. The default answer is a small schema.
@@ -878,6 +895,23 @@ impl RunnerClient for FakeRunner {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+
+    async fn list_provider_models(
+        &self,
+        workspace: WorkspaceId,
+        base_url: String,
+        api_key: Option<String>,
+    ) -> Result<Vec<String>, RunnerError> {
+        self.record(Call::ListProviderModels {
+            workspace,
+            base_url,
+            api_key,
+        })?;
+        if let Some(err) = self.lock().fail_provider_models.take() {
+            return Err(err);
+        }
+        Ok(self.lock().provider_models_reply.clone())
     }
 
     async fn pi_schemas(

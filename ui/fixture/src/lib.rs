@@ -646,6 +646,52 @@ impl FixtureServer {
             .collect()
     }
 
+    /// The names of the global secrets.
+    pub fn global_secret_names(&self) -> Vec<String> {
+        let st = self.shared.state.lock().unwrap();
+        st.settings
+            .global_secrets
+            .iter()
+            .map(|(n, _)| n.clone())
+            .collect()
+    }
+
+    /// `true` if the stored value of a global secret is `value`.
+    pub fn global_secret_equals(&self, name: &str, value: &str) -> bool {
+        let st = self.shared.state.lock().unwrap();
+        st.settings
+            .global_secrets
+            .iter()
+            .any(|(n, v)| n == name && v == value)
+    }
+
+    /// Set the ids that the provider models call answers.
+    pub fn set_provider_models(&self, ids: &[&str]) {
+        self.shared.state.lock().unwrap().settings.provider_models =
+            ids.iter().map(|s| (*s).to_owned()).collect();
+    }
+
+    /// Make the next provider models call answer `502` with this text.
+    pub fn fail_next_provider_models(&self, message: &str) {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .settings
+            .provider_models_error = Some(message.to_owned());
+    }
+
+    /// The provider models calls so far: `(base_url, api_key)`.
+    pub fn provider_model_calls(&self) -> Vec<(String, Option<String>)> {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .settings
+            .provider_model_calls
+            .clone()
+    }
+
     /// `true` if the stored value of a secret is `value`. It does not reveal the value.
     pub fn secret_equals(&self, name: &str, value: &str) -> bool {
         let st = self.shared.state.lock().unwrap();
@@ -702,6 +748,15 @@ fn settings_routes() -> Router<Arc<Shared>> {
         .route(
             "/api/v1/workspaces/{ws}/config/files/{*path}",
             axum::routing::put(put_workspace_file).delete(delete_workspace_file),
+        )
+        .route("/api/v1/config/global/secrets", get(list_global_secrets))
+        .route(
+            "/api/v1/config/global/secrets/{name}",
+            axum::routing::put(put_global_secret).delete(delete_global_secret),
+        )
+        .route(
+            "/api/v1/workspaces/{ws}/pi/provider-models",
+            post(provider_models),
         )
         .route("/api/v1/workspaces/{ws}/secrets", get(list_secrets))
         .route(

@@ -550,3 +550,95 @@ async fn merged_values_include_the_resource_directories_of_the_layers() {
     // The file text of the global layer does not show.
     assert!(!v.to_string().contains("secret skill text"), "{v}");
 }
+
+// ---- provider models (WI-139) ----
+
+fn models_path(t: &Team) -> String {
+    format!("/workspaces/{}/pi/provider-models", t.ws)
+}
+
+fn model_calls(h: &H) -> Vec<(String, Option<String>)> {
+    h.runner
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::ListProviderModels {
+                base_url, api_key, ..
+            } => Some((base_url, api_key)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn provider_models_need_the_config_right() {
+    let t = team().await;
+    let body = json!({"base_url": "http://llm.example.org/v1"});
+    let (st, _) = t.h.post(&t.viewer, &models_path(&t), body.clone()).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = t.h.post(&t.outsider, &models_path(&t), body.clone()).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) =
+        t.h.call(None, Method::POST, &models_path(&t), Some(body.clone()))
+            .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert!(model_calls(&t.h).is_empty(), "no call reached the runner");
+    let (st, _) = t.h.post(&t.editor, &models_path(&t), body).await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn provider_models_give_the_ids_and_pass_the_key_only_when_given() {
+    let t = team().await;
+    t.h.runner
+        .set_provider_models(vec!["m1".to_owned(), "m2".to_owned()]);
+    let (st, v) =
+        t.h.post(
+            &t.owner,
+            &models_path(&t),
+            json!({"base_url": "http://llm.example.org/v1"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v, json!({"model_ids": ["m1", "m2"]}));
+    let (st, _) =
+        t.h.post(
+            &t.owner,
+            &models_path(&t),
+            json!({"base_url": "http://llm.example.org/v1", "api_key": "sk-typed"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let calls = model_calls(&t.h);
+    assert_eq!(calls[0], ("http://llm.example.org/v1".to_owned(), None));
+    assert_eq!(calls[1].1.as_deref(), Some("sk-typed"));
+    // An empty URL does not reach the runner.
+    let (st, _) =
+        t.h.post(&t.owner, &models_path(&t), json!({"base_url": " "}))
+            .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(model_calls(&t.h).len(), 2);
+}
+
+#[tokio::test]
+async fn provider_models_map_the_runner_errors() {
+    let t = team().await;
+    let body = json!({"base_url": "http://llm.example.org/v1"});
+    t.h.runner.fail_next_provider_models(RunnerError::Rejected {
+        code: "unsupported".to_owned(),
+        message: "unknown variant `list_provider_models`".to_owned(),
+    });
+    let (st, v) = t.h.post(&t.owner, &models_path(&t), body.clone()).await;
+    assert_eq!(st, StatusCode::NOT_IMPLEMENTED, "{v}");
+    t.h.runner.fail_next_provider_models(RunnerError::Rejected {
+        code: "provider_models_failed".to_owned(),
+        message: "the endpoint answered with 401 Unauthorized".to_owned(),
+    });
+    let (st, v) = t.h.post(&t.owner, &models_path(&t), body.clone()).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY, "{v}");
+    assert!(v["message"].as_str().unwrap().contains("401"), "{v}");
+    t.h.runner
+        .fail_next_provider_models(RunnerError::Unavailable("down".to_owned()));
+    let (st, _) = t.h.post(&t.owner, &models_path(&t), body).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+}

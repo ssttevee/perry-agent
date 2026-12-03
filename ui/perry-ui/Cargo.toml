@@ -15,7 +15,8 @@ base64 = "0.22"
 pulldown-cmark = { version = "0.13", default-features = false }
 futures.workspace = true
 serde = "1.0"
-serde_json.workspace = true
+# `preserve_order`: the Model providers page keeps the key order of models.json (WI-139).
+serde_json = { workspace = true, features = ["preserve_order"] }
 tracing.workspace = true
 unicode-segmentation.workspace = true
 

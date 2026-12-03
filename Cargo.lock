@@ -2828,6 +2828,7 @@ dependencies = [
  "perry-protocol",
  "pi-codes",
  "portable-pty",
+ "reqwest",
  "rustix",
  "serde",
  "serde_json",

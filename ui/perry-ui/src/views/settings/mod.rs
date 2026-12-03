@@ -21,6 +21,7 @@ pub mod extensions;
 pub mod members;
 pub mod pi_settings;
 pub mod projects;
+pub mod providers;
 pub mod runners;
 pub mod schedules;
 pub mod secrets;
@@ -49,6 +50,7 @@ use perry_protocol::rest::UpdateWorkspaceRequest;
 use perry_protocol::{Role, Workspace, WorkspaceId};
 use pi_settings::{PiScope, PiSettingsView};
 use projects::ProjectsView;
+use providers::ProvidersView;
 use runners::RunnersView;
 use schedules::SchedulesView;
 use secrets::SecretsView;
@@ -100,12 +102,16 @@ pub enum Section {
     Schedules,
     /// Workspace > Pi settings: the form of the workspace layer (WI-058).
     PiSettings,
+    /// Workspace > Model providers: the custom providers of the workspace `models.json` (WI-139).
+    ModelProviders,
     /// Workspace > Extensions: packages and extension options of the workspace layer (WI-059).
     Extensions,
     Config,
     Secrets,
     /// Instance > Pi settings: the form of the global layer (instance admins).
     GlobalPiSettings,
+    /// Instance > Model providers: the custom providers of the global `models.json` (WI-139).
+    GlobalModelProviders,
     /// Instance > Extensions: packages and extension options of the global layer (WI-059).
     GlobalExtensions,
     /// Instance > Config files, the global layer (instance admins).
@@ -125,6 +131,7 @@ impl Section {
             Section::Projects => "Projects",
             Section::Schedules => "Schedules",
             Section::PiSettings | Section::GlobalPiSettings => "Pi settings",
+            Section::ModelProviders | Section::GlobalModelProviders => "Model providers",
             Section::Extensions | Section::GlobalExtensions => "Extensions",
             Section::Config => "Config files",
             Section::Secrets => "Secrets",
@@ -140,6 +147,7 @@ impl Section {
             self,
             Section::GlobalConfig
                 | Section::GlobalPiSettings
+                | Section::GlobalModelProviders
                 | Section::GlobalExtensions
                 | Section::GlobalRunners
                 | Section::GlobalUpdates
@@ -183,6 +191,9 @@ pub struct SettingsPane {
     /// The pi settings form of the workspace layer and of the global layer.
     pi: Option<Entity<PiSettingsView>>,
     global_pi: Option<Entity<PiSettingsView>>,
+    /// The Model providers page of the workspace layer and of the global layer (WI-139).
+    providers: Option<Entity<ProvidersView>>,
+    global_providers: Option<Entity<ProvidersView>>,
     /// The Extensions page of the workspace layer and of the global layer (WI-059).
     ext: Option<Entity<ExtensionsView>>,
     global_ext: Option<Entity<ExtensionsView>>,
@@ -243,6 +254,8 @@ impl SettingsPane {
             global: None,
             pi: None,
             global_pi: None,
+            providers: None,
+            global_providers: None,
             ext: None,
             global_ext: None,
             runners: None,
@@ -379,6 +392,10 @@ impl SettingsPane {
                 .into_iter()
                 .flatten()
                 .any(|c| c.read(cx).is_dirty(cx))
+            || [&self.providers, &self.global_providers]
+                .into_iter()
+                .flatten()
+                .any(|c| c.read(cx).is_dirty(cx))
             || [&self.ext, &self.global_ext]
                 .into_iter()
                 .flatten()
@@ -400,6 +417,7 @@ impl SettingsPane {
             // The page needs the right to change the config files.
             if self.caps(cx).manage_content {
                 items.push(Section::PiSettings);
+                items.push(Section::ModelProviders);
             }
             items.push(Section::Extensions);
             items.push(Section::Config);
@@ -429,6 +447,7 @@ impl SettingsPane {
                 title: format!("Instance · {name}"),
                 items: vec![
                     Section::GlobalPiSettings,
+                    Section::GlobalModelProviders,
                     Section::GlobalExtensions,
                     Section::GlobalConfig,
                     Section::GlobalRunners,
@@ -463,7 +482,8 @@ impl SettingsPane {
         }
         self.workspace(cx).is_some()
             && (section != Section::Secrets || self.caps(cx).manage_secrets)
-            && (section != Section::PiSettings || self.caps(cx).manage_content)
+            && (!matches!(section, Section::PiSettings | Section::ModelProviders)
+                || self.caps(cx).manage_content)
     }
 
     /// The server or the workspace of the target is gone (the user removed the server): fall
@@ -493,6 +513,8 @@ impl SettingsPane {
         self.global = None;
         self.pi = None;
         self.global_pi = None;
+        self.providers = None;
+        self.global_providers = None;
         self.ext = None;
         self.global_ext = None;
         self.runners = None;
@@ -550,6 +572,14 @@ impl SettingsPane {
             let admin = self.is_admin == Some(true);
             v.update(cx, |v, cx| v.set_can_write(admin, cx));
         }
+        if let Some(v) = &self.providers {
+            let secrets = caps.manage_secrets;
+            v.update(cx, |v, cx| v.set_access(write, secrets, window, cx));
+        }
+        if let Some(v) = &self.global_providers {
+            let admin = self.is_admin == Some(true);
+            v.update(cx, |v, cx| v.set_access(admin, admin, window, cx));
+        }
         if let Some(v) = &self.ext {
             v.update(cx, |v, cx| v.set_can_write(write, window, cx));
         }
@@ -564,7 +594,9 @@ impl SettingsPane {
         if self.section == Section::Secrets && !caps.manage_secrets {
             self.section = Section::WorkspaceGeneral;
         }
-        if self.section == Section::PiSettings && !caps.manage_content {
+        if matches!(self.section, Section::PiSettings | Section::ModelProviders)
+            && !caps.manage_content
+        {
             self.section = Section::WorkspaceGeneral;
         }
     }
@@ -686,6 +718,14 @@ impl SettingsPane {
                 .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
             Section::Secrets => self
                 .secrets
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::ModelProviders => self
+                .providers
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::GlobalModelProviders => self
+                .global_providers
                 .clone()
                 .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
             Section::Config => self
@@ -1040,6 +1080,35 @@ impl SettingsPane {
                     .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
                 self.pi = Some(view);
             }
+            (Section::ModelProviders, Some(ctx), Some(ws))
+                if self.providers.is_none() && caps.manage_content =>
+            {
+                let (write, secrets) = (caps.manage_content, caps.manage_secrets);
+                let view = cx.new(|cx| {
+                    ProvidersView::new(ctx, PiScope::Workspace(ws), write, secrets, window, cx)
+                });
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.providers = Some(view);
+            }
+            (Section::GlobalModelProviders, Some(ctx), _)
+                if self.global_providers.is_none() && self.is_admin == Some(true) =>
+            {
+                let schema_workspace = ws.or_else(|| self.first_workspace(ctx.server, cx));
+                let view = cx.new(|cx| {
+                    ProvidersView::new(
+                        ctx,
+                        PiScope::Global { schema_workspace },
+                        true,
+                        true,
+                        window,
+                        cx,
+                    )
+                });
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.global_providers = Some(view);
+            }
             (Section::GlobalPiSettings, Some(ctx), _)
                 if self.global_pi.is_none() && self.is_admin == Some(true) =>
             {
@@ -1120,6 +1189,17 @@ impl SettingsPane {
             && let Some(v) = &self.secrets
         {
             v.update(cx, |v, cx| v.clear_value(window, cx));
+        }
+        // The same for a key that the user typed on a Model providers page.
+        if section != self.section {
+            let leaving = match self.section {
+                Section::ModelProviders => self.providers.clone(),
+                Section::GlobalModelProviders => self.global_providers.clone(),
+                _ => None,
+            };
+            if let Some(v) = leaving {
+                v.update(cx, |v, cx| v.clear_value(window, cx));
+            }
         }
         self.section = section;
         self.show_list = false;
@@ -1675,6 +1755,15 @@ impl SettingsPane {
                     .into_any_element(),
                 (None, _) => loading(cx),
             },
+            Section::GlobalModelProviders => match (self.is_admin, &self.global_providers) {
+                (Some(true), Some(view)) => view.clone().into_any_element(),
+                (Some(_), _) => muted(
+                    "Only instance admins can change the Instance model providers.",
+                    cx,
+                )
+                .into_any_element(),
+                (None, _) => loading(cx),
+            },
             Section::GlobalExtensions => match (self.is_admin, &self.global_ext) {
                 (Some(true), Some(view)) => view.clone().into_any_element(),
                 (Some(_), _) => muted(
@@ -1719,6 +1808,9 @@ impl SettingsPane {
                     Section::Projects => self.projects.clone().map(IntoElement::into_any_element),
                     Section::Schedules => self.schedules.clone().map(IntoElement::into_any_element),
                     Section::PiSettings => self.pi.clone().map(IntoElement::into_any_element),
+                    Section::ModelProviders => {
+                        self.providers.clone().map(IntoElement::into_any_element)
+                    }
                     Section::Extensions => self.ext.clone().map(IntoElement::into_any_element),
                     Section::Config => self.config.clone().map(IntoElement::into_any_element),
                     Section::Secrets => self.secrets.clone().map(IntoElement::into_any_element),
@@ -1817,6 +1909,8 @@ mod ext_tests;
 #[cfg(test)]
 mod pi_tests;
 #[cfg(test)]
+mod providers_tests;
+#[cfg(test)]
 mod runner_tests;
 #[cfg(test)]
 mod tests;
@@ -1842,6 +1936,12 @@ impl SettingsPane {
     }
     pub(crate) fn test_pi(&self) -> Option<Entity<PiSettingsView>> {
         self.pi.clone()
+    }
+    pub(crate) fn test_providers(&self) -> Option<Entity<ProvidersView>> {
+        self.providers.clone()
+    }
+    pub(crate) fn test_global_providers(&self) -> Option<Entity<ProvidersView>> {
+        self.global_providers.clone()
     }
     pub(crate) fn test_ext(&self) -> Option<Entity<ExtensionsView>> {
         self.ext.clone()

@@ -694,6 +694,54 @@ async fn reserved_secrets_stay_hidden_and_never_reach_the_runner() {
 }
 
 #[tokio::test]
+async fn global_secrets_are_for_admins_and_show_no_values() {
+    let t = team().await;
+    let name = "/config/global/secrets/provider.llm";
+    for who in [&t.owner, &t.editor, &t.stranger] {
+        assert_eq!(
+            t.h.get(who, "/config/global/secrets").await.status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            t.h.put(who, name, json!({"value": "k"})).await.status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(t.h.delete(who, name).await.status, StatusCode::FORBIDDEN);
+    }
+    let r =
+        t.h.put(&t.admin, name, json!({"value": "sk-GLOBAL-KEY"}))
+            .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.body["scope"], "global");
+    assert_eq!(r.body["name"], "provider.llm");
+    assert!(!r.text.contains("GLOBAL-KEY"));
+    let list = t.h.get(&t.admin, "/config/global/secrets").await;
+    assert_eq!(list.status, StatusCode::OK);
+    assert_eq!(list.body["items"][0]["name"], "provider.llm");
+    assert!(!list.text.contains("GLOBAL-KEY"));
+    // The runner gets the key of the global secret.
+    let (_, _, secrets) = t.h.syncs().pop().unwrap();
+    assert_eq!(secrets.provider_keys["llm"], "sk-GLOBAL-KEY");
+    // A bad name and a reserved name are refused.
+    let r =
+        t.h.put(
+            &t.admin,
+            "/config/global/secrets/perry.x",
+            json!({"value": "k"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        t.h.delete(&t.admin, name).await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        t.h.delete(&t.admin, name).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn workspace_secret_replaces_a_global_secret() {
     let t = team().await;
     for (name, value) in [

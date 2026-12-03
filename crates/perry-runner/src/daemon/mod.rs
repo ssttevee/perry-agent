@@ -18,6 +18,7 @@ pub mod git_ops;
 mod import_ops;
 pub mod layer_ops;
 pub(crate) mod pi_schemas;
+pub(crate) mod provider_models;
 pub mod secret_ops;
 mod terminal_ops;
 

@@ -590,6 +590,18 @@ impl Core {
                     core.reply(id, result).await;
                 });
             }
+            ServerToRunner::ListProviderModels {
+                id,
+                base_url,
+                api_key,
+            } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let result =
+                        super::provider_models::list(id, base_url, api_key.map(|k| k.0)).await;
+                    core.reply(id, result).await;
+                });
+            }
             ServerToRunner::TerminalOpen {
                 id,
                 terminal_id,

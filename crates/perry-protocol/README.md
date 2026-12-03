@@ -237,6 +237,7 @@ Response map:
 | `chat_dir` | `ack` |
 | `fs` | `fs_result` |
 | `models` | `models_result` |
+| `list_provider_models` | `list_provider_models_result` (`model_ids`; error code `provider_models_failed`; an old runner answers `unsupported`) |
 | `ping` | `pong` |
 | `terminal_open`, `terminal_close`, `terminal_unsubscribe` | `ack` |
 | `terminal_subscribe` | `terminal_replay` (error code `unknown_terminal`) |
