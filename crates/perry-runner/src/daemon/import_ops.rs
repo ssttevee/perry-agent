@@ -830,6 +830,130 @@ mod tests {
         v
     }
 
+    /// A session file with one user line that holds `text`.
+    fn text_session(header_id: &str, text: &str) -> String {
+        [
+            format!(
+                r#"{{"type":"session","version":3,"id":"{header_id}","timestamp":"2026-11-01T10:00:00.000Z","cwd":"/old/path"}}"#
+            ),
+            r#"{"type":"session_info","id":"00000001","parentId":null,"timestamp":"2026-11-01T10:00:00.000Z","name":"T"}"#.to_owned(),
+            format!(
+                r#"{{"type":"message","id":"00000002","parentId":"00000001","timestamp":"2026-11-01T10:00:01.000Z","message":{{"role":"user","content":"{text}","timestamp":1}}}}"#
+            ),
+        ]
+        .join("\n")
+            + "\n"
+    }
+
+    fn linked_op(id: &str, key: &str, parent_id: &str) -> ImportOp {
+        ImportOp::CommitLinked {
+            import_id: id.to_owned(),
+            cwd: "/ws/worktrees/app/w1".to_owned(),
+            parent_session_file: None,
+            linked: BTreeMap::from([(key.to_owned(), parent_id.to_owned())]),
+        }
+    }
+
+    fn installed_text(output: Output) -> String {
+        let Output::Imported {
+            pi_session_file, ..
+        } = output
+        else {
+            panic!("no import answer");
+        };
+        std::fs::read_to_string(pi_session_file).unwrap()
+    }
+
+    const REF: &str = "see <perry-import://attachments/root/a.txt> now";
+
+    #[test]
+    fn a_linked_commit_uses_the_installed_file_of_the_parent() {
+        let fx = fx();
+        send(
+            &fx,
+            ID,
+            ImportFile::Session,
+            text_session("sess-1", REF).as_bytes(),
+        );
+        send(&fx, ID, att("a.txt"), b"hello");
+        let parent = installed_text(run(&fx.ws, &fx.sessions, commit_op(ID)).unwrap());
+        // The child has an attachment with the same name. It has its own key, so the copied
+        // reference still names the file of the parent.
+        let child_text = format!("{REF} and <perry-import://attachments/forked/a.txt>");
+        send(
+            &fx,
+            ID2,
+            ImportFile::Session,
+            text_session("sess-2", &child_text).as_bytes(),
+        );
+        send(&fx, ID2, att("a.txt"), b"other");
+        let child = installed_text(run(&fx.ws, &fx.sessions, linked_op(ID2, "root", ID)).unwrap());
+        let shared = fx.ws.join(".perry/attachments").join(ID).join("a.txt");
+        let own = fx.ws.join(".perry/attachments").join(ID2).join("a.txt");
+        let last = |text: &str| -> String {
+            let line: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+            line["message"]["content"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(last(&parent), format!("see {} now", shared.display()));
+        assert_eq!(
+            last(&child),
+            format!("see {} now and {}", shared.display(), own.display())
+        );
+        // The file is stored one time for the parent.
+        assert_eq!(std::fs::read(&shared).unwrap(), b"hello");
+        assert_eq!(std::fs::read(&own).unwrap(), b"other");
+    }
+
+    #[test]
+    fn a_linked_file_that_does_not_exist_installs_nothing() {
+        let fx = fx();
+        send(
+            &fx,
+            ID2,
+            ImportFile::Session,
+            text_session("sess-2", REF).as_bytes(),
+        );
+        send(&fx, ID2, att("b.txt"), b"x");
+        let err = run(&fx.ws, &fx.sessions, linked_op(ID2, "root", ID)).unwrap_err();
+        assert_eq!(err.code, "not_found");
+        assert!(jsonl_files(&fx.sessions).is_empty());
+        assert!(!fx.ws.join(".perry/attachments").join(ID2).exists());
+        // The import id of the other import must be a valid id, and not the same id.
+        assert!(run(&fx.ws, &fx.sessions, linked_op(ID2, "root", "../x")).is_err());
+        assert!(run(&fx.ws, &fx.sessions, linked_op(ID2, "root", ID2)).is_err());
+    }
+
+    #[test]
+    fn a_linked_file_that_is_a_link_is_refused() {
+        let fx = fx();
+        let dir = fx.ws.join(".perry/attachments").join(ID);
+        std::fs::create_dir_all(&dir).unwrap();
+        let outside = fx.ws.join("outside.txt");
+        std::fs::write(&outside, b"secret").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("a.txt")).unwrap();
+        send(
+            &fx,
+            ID2,
+            ImportFile::Session,
+            text_session("sess-2", REF).as_bytes(),
+        );
+        let err = run(&fx.ws, &fx.sessions, linked_op(ID2, "root", ID)).unwrap_err();
+        assert_eq!(err.code, "not_found");
+        assert!(jsonl_files(&fx.sessions).is_empty());
+    }
+
+    #[test]
+    fn the_wire_form_of_a_commit_is_unchanged_and_a_linked_commit_is_new() {
+        let plain = serde_json::to_value(commit_op(ID)).unwrap();
+        assert_eq!(plain["op"], "commit");
+        assert!(plain.get("linked").is_none());
+        let linked = serde_json::to_value(linked_op(ID2, "root", ID)).unwrap();
+        assert_eq!(linked["op"], "commit_linked");
+        assert_eq!(linked["linked"]["root"], ID);
+        let back: ImportOp = serde_json::from_value(linked.clone()).unwrap();
+        assert_eq!(serde_json::to_value(back).unwrap(), linked);
+    }
+
     #[test]
     fn commit_installs_the_file_and_rewrites_header_and_references() {
         let fx = fx();
