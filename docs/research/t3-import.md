@@ -423,6 +423,8 @@ The split follows option B of section 5.2. The bundle is the only contract betwe
 
 I1 comes first, because both sides use it. After I1, I2 and I4 can run in parallel.
 
+Perry work items: I1 is WI-128, I2 is WI-129, I3 is WI-130. The converter items (I4, I5) are tracked in its own repository.
+
 ### 9.3 Repository and language
 
 - Repository: `ssttevee/perry-agent-importer-t3` (decision of the user).

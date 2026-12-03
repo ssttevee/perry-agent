@@ -164,7 +164,10 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-124](WI-124-single-container-server.md) | Run the server as one container (config from the environment) | 38 | 123 | done |
 | [WI-125](WI-125-single-container-update.md) | Self-update for a server in one container (helper container, rollback) | 39 | 114, 122, 124 | done |
 | [WI-126](WI-126-flaky-app-tests.md) | Fix two flaky server tests on Linux (continue prompt, runner guards) | 39 | 112 | done |
-| [WI-127](WI-127-local-update-target.md) | Self-update to a local image (no pull, tag or image name) | 40 | 114, 125 | todo |
+| [WI-127](WI-127-local-update-target.md) | Self-update to a local image (no pull, tag or image name) | 40 | 114, 125 | done |
+| [WI-128](WI-128-import-format.md) | Session import format perry-import-v1 (spec, schema, fixtures, validator) | 41 | – | todo |
+| [WI-129](WI-129-import-route.md) | Session import route and runner request (root threads) | 42 | 128 | todo |
+| [WI-130](WI-130-import-children.md) | Child threads in the session import | 43 | 129 | todo |
 
 ## Backlog (not yet in a wave)
 
