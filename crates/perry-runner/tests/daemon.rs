@@ -2047,3 +2047,66 @@ async fn a_too_large_event_is_replaced_and_a_replay_does_not_close_the_link() {
     client.shutdown().await;
     fx.finish().await;
 }
+
+/// A runner from before WI-136 can send an answer over 16 MiB. The client reads it and the link
+/// stays open (the default limit of the library would close it).
+#[tokio::test]
+async fn the_client_reads_a_large_answer_of_an_old_runner() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let sid = SessionId::new();
+    let old_runner = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let send = |msg: RunnerToServer| Message::text(serde_json::to_string(&msg).unwrap());
+        loop {
+            let Some(Ok(Message::Text(text))) = ws.next().await else {
+                return;
+            };
+            match serde_json::from_str::<ServerToRunner>(text.as_str()).unwrap() {
+                ServerToRunner::Hello { .. } => {
+                    ws.send(send(RunnerToServer::HelloAck {
+                        runner_version: "0.0.1".into(),
+                        protocol: RUNNER_PROTOCOL_VERSION,
+                        boot_id: None,
+                        build: None,
+                    }))
+                    .await
+                    .unwrap();
+                }
+                ServerToRunner::Rpc { id, session_id, .. } => {
+                    let big = "x".repeat(20 * 1024 * 1024);
+                    ws.send(send(RunnerToServer::RpcResult {
+                        id,
+                        session_id,
+                        response: json!({"success": true, "data": {"entries": [big]}}),
+                        epoch: None,
+                        last_seq: None,
+                        queue: None,
+                    }))
+                    .await
+                    .unwrap();
+                }
+                ServerToRunner::Ping { id } => {
+                    ws.send(send(RunnerToServer::Pong { id })).await.unwrap();
+                }
+                _ => {}
+            }
+        }
+    });
+    let mut config = ClientConfig::new(url, TOKEN);
+    config.connect_timeout = Duration::from_secs(5);
+    let (client, mut rx) = RunnerClient::connect(config).await.unwrap();
+    assert!(matches!(next(&mut rx).await, ClientEvent::Connected { .. }));
+    let response = client
+        .rpc(sid, json!({"type": "get_entries"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        response["data"]["entries"][0].as_str().unwrap().len(),
+        20 * 1024 * 1024
+    );
+    client.ping().await.unwrap();
+    client.shutdown().await;
+    old_runner.abort();
+}

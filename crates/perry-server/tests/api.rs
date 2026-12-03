@@ -2800,3 +2800,94 @@ async fn bad_limits_and_images_are_refused() {
     let (_, v) = h.get(&root, &path).await;
     assert!(v.get("cpus_override").is_none() && v.get("memory_override").is_none());
 }
+
+/// The entries are read in pages (WI-136): the server asks the runner for a page, passes
+/// `before`, and tells the client whether the answer is a page.
+#[tokio::test]
+async fn entries_are_read_in_pages_and_an_old_runner_still_works() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "checkout"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A runner that pages.
+    h.runner.set_rpc_reply(
+        "get_entries",
+        json!({"success": true, "data": {"entries": [{"id": "e5"}, {"id": "e6"}],
+            "cursor": null, "paged": true, "next_before": "e5"}}),
+    );
+    let (st, v) = h.get(&alice, &format!("/sessions/{s}/entries")).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["paged"], true);
+    assert_eq!(v["next_before"], "e5");
+    let (st, v) = h
+        .get(&alice, &format!("/sessions/{s}/entries?before=e5"))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let calls = h.runner.calls();
+    let commands: Vec<_> = calls
+        .iter()
+        .filter_map(|c| match c {
+            Call::Rpc { command, .. } if command["type"] == "get_entries" => Some(command),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0]["perry_page_bytes"], 4 * 1024 * 1024);
+    assert!(commands[0].get("before").is_none());
+    assert_eq!(commands[1]["before"], "e5");
+    // `since` is the old way and asks for no page.
+    let (st, _) = h
+        .get(&alice, &format!("/sessions/{s}/entries?since=e6"))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let calls = h.runner.calls();
+    let last = calls
+        .iter()
+        .rev()
+        .find_map(|c| match c {
+            Call::Rpc { command, .. } if command["type"] == "get_entries" => Some(command),
+            _ => None,
+        })
+        .unwrap();
+    assert!(last.get("perry_page_bytes").is_none());
+
+    // A runner from before the paging ignores the keys and sends all entries. The answer has
+    // no `paged` flag, so the client knows that it is complete.
+    h.runner.set_rpc_reply(
+        "get_entries",
+        json!({"success": true, "data": {"entries": [{"id": "e1"}], "cursor": "c"}}),
+    );
+    let (st, v) = h.get(&alice, &format!("/sessions/{s}/entries")).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(v.get("paged").is_none(), "{v}");
+    assert!(v.get("next_before").is_none(), "{v}");
+}
+
+/// A lost link is not a timeout (WI-136).
+#[tokio::test]
+async fn a_lost_runner_link_gives_its_own_error() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let ws = h.workspace(&alice, "team").await;
+    let project = h.project(&alice, &ws, "app").await;
+    let s = h
+        .session(&alice, &project, json!({"mode": "checkout"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    h.runner.fail_next_rpc(RunnerError::Disconnected);
+    let (st, v) = h.get(&alice, &format!("/sessions/{s}/entries")).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY, "{v}");
+    assert_eq!(v["code"], "runner_disconnected");
+    h.runner.fail_next_rpc(RunnerError::Timeout);
+    let (st, v) = h.get(&alice, &format!("/sessions/{s}/entries")).await;
+    assert_eq!(st, StatusCode::GATEWAY_TIMEOUT, "{v}");
+    assert_eq!(v["code"], "runner_timeout");
+}

@@ -74,6 +74,10 @@ struct FakeState {
     projects: Vec<Value>,
     sessions: Vec<Value>,
     entries: HashMap<SessionId, Vec<Value>>,
+    /// Page the entries by this count (a server with paging, WI-136). `None`: all in one answer.
+    entries_page_size: Option<usize>,
+    /// The number of requests of `GET /sessions/{s}/entries`.
+    entries_requests: usize,
     /// The events that the "ring buffer" holds, in order.
     events: HashMap<SessionId, Vec<(u64, Value)>>,
     /// The epoch of the event stream of a session. A session without an epoch behaves like
@@ -295,6 +299,15 @@ impl Fake {
     /// Remove a session from the lists of the server.
     pub fn remove_session(&self, session: &str) {
         self.with(|s| s.sessions.retain(|x| x["id"] != session));
+    }
+
+    /// Page the entries by `size` entries, newest first, like a server with paging.
+    pub fn set_entries_page_size(&self, size: Option<usize>) {
+        self.with(|s| s.entries_page_size = size);
+    }
+
+    pub fn entries_requests(&self) -> usize {
+        self.with(|s| s.entries_requests)
     }
 
     pub fn set_entries(&self, session: SessionId, entries: Vec<Value>) {
@@ -805,13 +818,14 @@ async fn create_chat(
 #[derive(serde::Deserialize)]
 struct Since {
     since: Option<String>,
+    before: Option<String>,
 }
 
 async fn entries(
     State(sh): St,
     h: HeaderMap,
     Path(s): Path<String>,
-    Query(_q): Query<Since>,
+    Query(q): Query<Since>,
 ) -> Response {
     auth!(sh, h);
     if sh.fail_entries.load(Ordering::SeqCst) {
@@ -821,10 +835,26 @@ async fn entries(
         )
             .into_response();
     }
-    let st = sh.state.lock().unwrap();
+    let mut st = sh.state.lock().unwrap();
     let session: SessionId = s.parse().unwrap();
     let entries = st.entries.get(&session).cloned().unwrap_or_default();
     let mut body = json!({"entries": entries, "cursor": "c"});
+    st.entries_requests += 1;
+    // A server that pages (WI-136): `before` is the index of an entry in this fake.
+    if let (Some(size), None) = (st.entries_page_size, &q.since) {
+        let end = q
+            .before
+            .as_deref()
+            .map_or(entries.len(), |b| b.parse::<usize>().unwrap());
+        let start = end.saturating_sub(size);
+        body["entries"] = json!(entries[start..end]);
+        body["paged"] = json!(true);
+        body["next_before"] = if start > 0 {
+            json!(start.to_string())
+        } else {
+            Value::Null
+        };
+    }
     if let Some(epoch) = st.epochs.get(&session) {
         let newest = st
             .events
