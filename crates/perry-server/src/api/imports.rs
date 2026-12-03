@@ -417,14 +417,11 @@ async fn plan<'a>(
                 None
             }
         };
-        let parent = match &thread.parent_key {
-            Some(key) => Some(
-                *index_of
-                    .get(key.as_str())
-                    .expect("the validator checked that the parent comes first"),
-            ),
-            None => None,
-        };
+        let parent = thread.parent_key.as_ref().map(|key| {
+            *index_of
+                .get(key.as_str())
+                .expect("the validator checked that the parent comes first")
+        });
         let mut archived = thread.archived;
         if let Some(p) = parent
             && roots[p].archived

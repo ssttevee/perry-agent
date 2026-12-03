@@ -878,6 +878,211 @@ async fn a_fork_of_an_archived_root_gets_its_own_state() {
     );
 }
 
+/// A root whose delegate calls are at the end of its file, with call ids that a converter
+/// made (`t3-link-`). The second delegate has the first one as its old parent, so it is
+/// flattened: a plain delegate of the root with no copied history.
+fn flattened_delegates() -> Bundle {
+    let mut root = Session::new("sess-root", 0x1000);
+    root.session_info("Fix the build");
+    root.user("Please run the tests.");
+    root.text("The tests pass.");
+    for (call, text) in [
+        ("t3-link-a", "First helper."),
+        ("t3-link-b", "Second helper."),
+    ] {
+        root.call(call, "delegate", json!({ "task": text }));
+        root.result(call, "delegate", text);
+    }
+    let mut first = Session::new("sess-first", 0x2000);
+    first.session_info("First helper");
+    first.user("Do it");
+    first.text("Done");
+    let mut second = Session::new("sess-second", 0x3000);
+    second.session_info("Second helper (of First helper)");
+    second.user("Do more");
+    second.text("Done");
+    let mut a = thread("first", "delegate", "First helper");
+    a["parent_key"] = json!("root");
+    a["parent_tool_call_id"] = json!("t3-link-a");
+    let mut b = thread("second", "delegate", "Second helper (of First helper)");
+    b["parent_key"] = json!("root");
+    b["parent_tool_call_id"] = json!("t3-link-b");
+    Bundle::new(vec![thread("root", "root", "Fix the build"), a, b])
+        .session("root", &root)
+        .session("first", &first)
+        .session("second", &second)
+}
+
+#[tokio::test]
+async fn flattened_delegates_with_calls_at_the_end_of_the_parent_file_import() {
+    let h = H::new().await;
+    let (st, v) = h.import(flattened_delegates().tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let rows = rows_by_key(&h, &v).await;
+    let root = &rows["root"];
+    assert_eq!(root.child_count, 2);
+    for (key, call) in [("first", "t3-link-a"), ("second", "t3-link-b")] {
+        let row = &rows[key];
+        assert_eq!(row.parent_session_id.as_deref(), Some(root.id.as_str()));
+        assert_eq!(
+            row.delegate_key.as_deref(),
+            Some(format!("{}/{call}", root.id).as_str())
+        );
+        assert_eq!(row.cwd, root.cwd);
+    }
+    assert_eq!(
+        rows["second"].title.as_deref(),
+        Some("Second helper (of First helper)")
+    );
+    assert_eq!(h.worktree_adds().len(), 1);
+}
+
+/// A root, a fork of the root and a fork of that fork.
+fn fork_of_fork() -> Bundle {
+    let mut root = Session::new("sess-root", 0x1000);
+    root.session_info("Fix the build");
+    root.user("Please run the tests.");
+    let last = root.text("The tests pass.");
+    let mut one = root.fork("sess-one", &last, 0x4000);
+    one.user("Try another way.");
+    let one_last = one.text("Another way.");
+    let mut two = one.fork("sess-two", &one_last, 0x5000);
+    two.user("And a third way.");
+    two.text("A third way.");
+    let mut t1 = thread("one", "fork", "Fork one");
+    t1["parent_key"] = json!("root");
+    t1["fork_entry_id"] = json!(last);
+    let mut t2 = thread("two", "fork", "Fork two");
+    t2["parent_key"] = json!("one");
+    t2["fork_entry_id"] = json!(one_last);
+    Bundle::new(vec![thread("root", "root", "Fix the build"), t1, t2])
+        .session("root", &root)
+        .session("one", &one)
+        .session("two", &two)
+}
+
+#[tokio::test]
+async fn a_fork_of_a_fork_links_to_the_fork_and_has_its_own_worktree() {
+    let h = H::new().await;
+    let (st, v) = h.import(fork_of_fork().tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let rows = rows_by_key(&h, &v).await;
+    let (root, one, two) = (&rows["root"], &rows["one"], &rows["two"]);
+    assert_eq!(one.forked_from.as_deref(), Some(root.id.as_str()));
+    assert_eq!(two.forked_from.as_deref(), Some(one.id.as_str()));
+    for fork in [one, two] {
+        assert!(fork.parent_session_id.is_none());
+        assert!(fork.worktree_id.is_some());
+    }
+    assert_eq!(h.worktree_adds().len(), 3);
+    assert_eq!(
+        parent_files(&h.import_ops()),
+        vec![
+            None,
+            root.pi_session_file.clone(),
+            one.pi_session_file.clone()
+        ]
+    );
+}
+
+/// A root with an attachment and a fork. `parent_text` and `fork_text` are the text of the
+/// line that comes before the fork point, in the parent file and in the fork file.
+fn attachment_in_copied_part(parent_text: &str, fork_text: &str) -> Bundle {
+    let mut root = Session::new("sess-root", 0x1000);
+    root.session_info("Fix the build");
+    let mut fork_base = root.clone();
+    root.user(parent_text);
+    let last = root.text("Seen.");
+    // The fork file has the same lines as the parent file up to `last`, except when the test
+    // gives other text for the fork.
+    fork_base.user(fork_text);
+    fork_base.text("Seen.");
+    let mut fork = fork_base.fork("sess-fork", &last, 0x4000);
+    fork.user("More.");
+    fork.text("Ok.");
+    let mut t = thread("forked", "fork", "Fork");
+    t["parent_key"] = json!("root");
+    t["fork_entry_id"] = json!(last);
+    Bundle::new(vec![thread("root", "root", "Fix the build"), t])
+        .session("root", &root)
+        .session("forked", &fork)
+        .attachment("root", "notes.txt", b"notes\n")
+}
+
+#[tokio::test]
+async fn an_attachment_reference_in_the_copied_part_of_a_fork_follows_the_spec() {
+    let h = H::new().await;
+    let reference = "See <perry-import://attachments/root/notes.txt> please.";
+    let note = "See the attachment notes.txt (not in this copy) please.";
+    // The fork copies the line with the reference. The reference names the thread `root`, not
+    // the thread of the file: the bundle is refused (spec 4.8).
+    let (st, v) = h
+        .import(attachment_in_copied_part(reference, reference).tar())
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "invalid_bundle");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid_attachment_ref"),
+        "{v}"
+    );
+    // The fork has a text note and the parent has the reference: the lines differ (spec 4.5).
+    let (st, v) = h
+        .import(attachment_in_copied_part(reference, note).tar())
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["message"].as_str().unwrap().contains("invalid_fork"),
+        "{v}"
+    );
+    assert_eq!(all_rows(&h).await, 0);
+    // Both files have the text note: the bundle is valid. The attachment stays with the root.
+    let (st, v) = h.import(attachment_in_copied_part(note, note).tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(all_rows(&h).await, 2);
+}
+
+#[tokio::test]
+async fn forks_that_copy_a_large_parent_stream_in_chunks_with_exact_offsets() {
+    let h = H::new().await;
+    // A parent of about 6 MiB (6 lines of 1 MiB) and two forks that copy all of it.
+    let mut root = Session::new("sess-root", 0x1000);
+    root.session_info("Big");
+    let chunk = "x".repeat(1024 * 1024);
+    root.user("start");
+    let mut last = String::new();
+    for _ in 0..6 {
+        last = root.text(&chunk);
+    }
+    let mut threads = vec![thread("root", "root", "Big")];
+    let mut bundle_files = Vec::new();
+    for (i, key) in ["fork-a", "fork-b"].iter().enumerate() {
+        let mut fork = root.fork(&format!("sess-{key}"), &last, 0x4000 + 0x100 * i as u32);
+        fork.user("More.");
+        fork.text("Ok.");
+        let mut t = thread(key, "fork", key);
+        t["parent_key"] = json!("root");
+        t["fork_entry_id"] = json!(last);
+        threads.push(t);
+        bundle_files.push((key.to_string(), fork));
+    }
+    let mut bundle = Bundle::new(threads).session("root", &root);
+    for (key, fork) in &bundle_files {
+        bundle = bundle.session(key, fork);
+    }
+    let (st, v) = h.import(bundle.tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let ops = h.import_ops();
+    let ids: Vec<String> = commits(&ops).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(staged(&ops, &ids[0], &ImportFile::Session), root.bytes());
+    for (id, (_, fork)) in ids[1..].iter().zip(&bundle_files) {
+        assert_eq!(staged(&ops, id, &ImportFile::Session), fork.bytes());
+    }
+}
+
 #[tokio::test]
 async fn a_repeat_of_a_child_identity_gets_409_and_changes_nothing() {
     let h = H::new().await;

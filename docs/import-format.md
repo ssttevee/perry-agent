@@ -288,6 +288,7 @@ A text in a session file can refer to an attachment of its own thread with this 
 - A reference with a bad form, or with a name that is not in the bundle, is an error.
 - Perry replaces each reference with the path of the installed file when it installs the bundle. The text around the reference stays.
 - An attachment that no text refers to is valid. Perry stores it, but no message points to it.
+- A line that a side chat or a fork copies from its parent (section 4.5) is the same in both files, so it can not hold a reference: the reference names the thread of the parent, and the file of the child is not that thread. A writer that wants no attachment in the copied part must write a text note in the parent file too. A reference in the copied part gives `invalid_attachment_ref`, and a copied line that differs gives `invalid_fork`.
 
 ## 5. Attachments
 
