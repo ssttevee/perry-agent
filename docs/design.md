@@ -467,6 +467,8 @@ Common shapes:
 - An error body is `{code, message}`.
 - A list response is `{items}`.
 - The `entries` cursor is an opaque string.
+- Pages of the history (WI-136): pi answers `get_entries` with all entries in one message, and a session file of 59 MB made an answer over the frame limit of the runner link (16 MiB). The server now asks for pages. `GET /sessions/{s}/entries` without `since` sends `perry_page_bytes` (4 MiB) in the pi command, and `before` when the client passes it. The runner (`entries_page.rs`) cuts the answer of pi to the newest entries before `before` that fit the size, with at least one entry. It sets `data.paged: true` and `data.next_before` (the id of the first entry of the page, `null` at the start of the history). The response has `paged` and `next_before`. `epoch`, `last_seq` and `queue` are those of the newest page. The client (`ApiClient::entries`) loads all pages and joins them. A runner without paging ignores the keys and sends all entries without `paged`, so the client treats the answer as complete. `since` keeps its old meaning and asks for no page. A page is not smaller than one entry, so a single entry over 15 MiB still gets `message_too_large`. Open follow-up: the UI loads all pages at once, not on scroll, and pi still builds the full answer for each page.
+- Limits of the runner link (WI-136): a message over a limit closes the link and all sessions of the workspace with it. Two rules keep it open. A sender refuses a message over 15 MiB (`MAX_LINK_MESSAGE_BYTES`, under the 16 MiB frame limit of an older peer). The runner then sends the error `message_too_large` for a request, and a small `perry_event_too_large` event with the same `seq` for an event (a replay would send the big event again and loop). Both ends read up to 256 MiB (`link.rs`), so a peer without the rule does not close the link. The client and the runner log the reason of a read error at WARN. A lost link gives 502 `runner_disconnected` (before: 504 `runner_timeout`). The outcome of the request is still unknown.
 - A prompt image is base64 data with a `mime_type`.
 
 ```
@@ -516,7 +518,7 @@ POST  /workspaces/{ws}/imports         body: a `perry-import-v1` tar file (`docs
                                        409 already_imported (the thread has the same `source.app` and `source_id` as a session of the workspace), 501 runner_outdated.
                                        All or nothing: a failure removes the rows, worktrees and files of this request.
 (Thread links have no route of their own: `links` is a field of the prompt and create requests, and `Session.links` shows them. Section 9.2.3.)
-GET   /sessions/{s}/entries?since=     {entries, cursor, epoch?, last_seq?, queue?: {steering, follow_up}}
+GET   /sessions/{s}/entries?since=|before=  {entries, cursor, paged?, next_before?, epoch?, last_seq?, queue?: {steering, follow_up}}
 POST  /sessions/{s}/prompt             {text, behavior: prompt|steer|follow_up, images?}
 POST  /sessions/{s}/abort
 POST  /sessions/{s}/model              {provider, model_id, thinking?}
