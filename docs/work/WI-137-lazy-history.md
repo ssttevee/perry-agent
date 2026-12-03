@@ -1,6 +1,6 @@
 # WI-137: Load the history of a session lazily
 
-- Status: todo
+- Status: in-progress
 - Wave: 45
 - Depends on: 136
 - Path: `crates/perry-client-core/src/actor.rs`, `crates/perry-client-core/src/http.rs`, `crates/perry-client-core/src/cache.rs`, the session view in `ui/perry-ui`, `crates/perry-runner/src/daemon/entries_page.rs`
