@@ -371,6 +371,15 @@ Pi settings endpoints (WI-057). The writes stay on the config file API.
 - Write format: the full `settings.json` as plain JSON, two-space indents, sorted top-level keys, a final newline, all unknown keys kept. Use `If-Match`.
 - The server never sends the pi RPC commands `set_steering_mode`, `set_follow_up_mode`, `set_auto_compaction` and `set_auto_retry`. They write `/ws/.agent/settings.json`, which Perry generates. A test checks the server source.
 
+Model providers (WI-139). The page Settings > Model providers (workspace group, and Instance group for admins) edits the custom providers in `models.json` of one layer. It uses the config file API and the secret API. It adds no new storage.
+
+- Format: pi 1.7 `models.json` (`providers.<id>` with `name`, `baseUrl`, `api`, `headers`, `models`, and more). The page writes only the fields of its form in `providers.<id>`. All other content stays: other providers, `modelOverrides`, unknown fields of a provider and of a model, and the order of the keys. The page never writes `apiKey` and never removes an `apiKey` that the file has. A file that is not valid is not changed (the user fixes it in Config files).
+- Key: the secret `provider.<id>` of the same layer, with the same `<id>` as in `providers`. Perry writes it to `auth.json`. Pi (checked in 1.7.0) uses a credential of `auth.json` before the `apiKey` of `models.json`, so a custom provider needs no `apiKey` in the file. The page shows only if the key is set. A workspace secret replaces a global secret with the same name.
+- Global secrets: `GET /config/global/secrets`, `PUT|DELETE /config/global/secrets/{name}` (instance admins). They have the same rules as the workspace secrets and send no value back. A change pushes to all runners.
+- Layer rule: the `models.json` of a workspace replaces the global file. It does not merge with it. The page says this.
+- List models: `POST /workspaces/{ws}/pi/provider-models` with `{base_url, api_key?}` gives `{model_ids}`. It needs the config edit right. The server sends the runner request `list_provider_models {base_url, api_key?}`, and the runner does `GET <base_url>/models` (no redirect, no proxy, 10 s, 1 MiB, OpenAI format `data[].id`). The runner can reach private hosts. This is on purpose, so the right is limited to users who can change the config. The client sends a key only when the user types one and turns on "Send the key". A stored key is never read for this call. An old runner answers `unsupported`, and the server answers 501. An error of the endpoint gives 502 with the code `provider_models_failed`.
+- When a change applies: the write pushes the layers to the runner, which builds the agent dir. New sessions and the model list of the workspace use the change at once. A live session needs `/reload` or a restart.
+
 A config or secret write returns the header `x-perry-sync: ok` or `pending`. `pending` means that the push to the runner failed; the next runner connect pushes again.
 
 When a layer changes, the server sends the new files to the runner. The runner writes them and builds the agent dir again. New sessions get the change at once. Live sessions get it after `/reload` or a restart.
@@ -496,6 +505,7 @@ GET               /extensions?workspace=         the same for the runner of a wo
 GET               /workspaces/{ws}/pi/settings-schema  {pi_version, schema, perry: {key: {hidden, forced?, group, warning?}}}; View; 501 for an old runner
 GET               /workspaces/{ws}/pi/settings   {values: {key: {global?, workspace?, merged?}}}; config edit right; redacted
 GET               /pi/settings                   {settings: {…}} global layer; instance admins; not redacted
+POST              /workspaces/{ws}/pi/provider-models  {base_url, api_key?} → {model_ids}; config edit right; 501 for an old runner; 502 when the endpoint fails (WI-139)
 PUT               /sessions/{s}/marks            {settled?, seen?} → SessionMarks; View right
 POST  /projects/{p}/initial-commit     (editor or owner) -> {created}
 
@@ -551,6 +561,8 @@ GET             /config/global/files
 GET|PUT|DELETE  /config/global/files/{path}
 GET             /workspaces/{ws}/config/files
 GET|PUT|DELETE  /workspaces/{ws}/config/files/{path}
+GET             /config/global/secrets              names only, never values; instance admins (WI-139)
+PUT|DELETE      /config/global/secrets/{name}      instance admins (WI-139)
 GET             /workspaces/{ws}/secrets            names only, never values
 GET|PUT|DELETE  /workspaces/{ws}/secrets/{name}
 
@@ -572,7 +584,7 @@ Client WebSocket messages:
 
 Runner protocol (server to runner WebSocket, JSON):
 
-- Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `fs {cwd, op}`, `write_layers {files}`, `sync_config {layers, secrets}`, `remove_session {session_id}`, `ping`, `terminal_open`, `terminal_input`, `terminal_resize`, `terminal_close`, `terminal_subscribe`, `terminal_unsubscribe`, `response {rid, result}`.
+- Server to runner: `hello {token, protocol}`, `start_session`, `stop_session`, `rpc {session_id, command}`, `ui_response`, `resync {session_id, since_seq}`, `git {op}`, `fs {cwd, op}`, `write_layers {files}`, `sync_config {layers, secrets}`, `remove_session {session_id}`, `list_provider_models {base_url, api_key?}`, `ping`, `terminal_open`, `terminal_input`, `terminal_resize`, `terminal_close`, `terminal_subscribe`, `terminal_unsubscribe`, `response {rid, result}`.
 - `sync_config` carries the full layers and the merged secrets in one message, so that layers and secrets do not get out of step. The server sends it when a runner connects and after each change.
 - Runner to server: `hello_ack {runner_version, protocol, boot_id}`, `session_event {session_id, epoch, seq, event}`, `session_state`, `ui_request`, `git_result`, `fs_result`, `error`, `pong`, `terminal_replay`, `terminal_output`, `terminal_exited`, `request {rid, body}`.
 - `git` has the ops `clone`, `init`, `worktree_add` (the result has `base_commit`), `worktree_restore` (the result has `restored_from`), `worktree_remove`, `status`, `initial_commit` and `checkout` (the result has `commit`). Rejection codes that the server maps to 409: `base_not_commit`, `worktree_path_exists`, `base_missing`, `branch_missing`, `dirty_tree`, `branch_in_use`.
