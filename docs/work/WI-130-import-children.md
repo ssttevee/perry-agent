@@ -58,6 +58,13 @@ What the user must test:
 - Send a prompt to the side chat and to the delegate, and check that pi continues from the imported history (needs a live pi).
 - Import the same bundle again: 409.
 
+### Orchestrator checks after the merge
+
+- `scripts/check-all.sh` on Linux (a dev executor, with mise): all 10 steps ok.
+- `scripts/check-all.sh` on Windows: all 9 steps ok.
+- macOS: the child run on the branch passed.
+- Open decision for the user: allow a reference to the attachment of the parent in the copied part of a fork (recommended), or keep the spec.
+
 ## Follow-ups
 
 - A cleanup job for installed files and attachment directories without a row (from WI-129, still open).
