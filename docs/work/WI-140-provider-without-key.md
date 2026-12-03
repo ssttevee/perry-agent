@@ -46,6 +46,7 @@ The live check of WI-139 (2026-12-03, dev.8): the user added a custom OpenAI-com
 ### Orchestrator review and fix after the merge
 
 - Codex (`gpt-6.1-terra`, high) reviewed `817145c4` (items A and B). One finding: `start_live` cleared `config_stale` after the start, so a config push that came while pi started (after pi read the old files) was lost. Fix: a `config_gen` counter. `config_changed` raises it, `start_live` reads it before the args hook and the start, and clears the stale mark only when the counter did not change. Test: `a_config_change_during_the_start_keeps_the_new_process_stale` (it fails without the fix).
+- Checks: the merge commit passed `scripts/check-all.sh` on Linux (10 steps) and Windows (9 steps). The fix commit passed on Linux (10 steps) and macOS (9 steps). The runner and layers crates do not run on Windows.
 
 ## Follow-ups
 
