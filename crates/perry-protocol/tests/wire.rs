@@ -1972,6 +1972,35 @@ fn pi_schemas_messages() {
     );
 }
 
+/// WI-139: list the models of an endpoint. The key is optional.
+#[test]
+fn list_provider_models_messages() {
+    check(
+        ServerToRunner::ListProviderModels {
+            id: RequestId(6),
+            base_url: "http://llm.example.org/v1".to_owned(),
+            api_key: None,
+        },
+        json!({"type": "list_provider_models", "id": 6, "base_url": "http://llm.example.org/v1"}),
+    );
+    check(
+        ServerToRunner::ListProviderModels {
+            id: RequestId(6),
+            base_url: "http://llm.example.org/v1".to_owned(),
+            api_key: Some("k".to_owned()),
+        },
+        json!({"type": "list_provider_models", "id": 6, "base_url": "http://llm.example.org/v1",
+            "api_key": "k"}),
+    );
+    check(
+        RunnerToServer::ListProviderModelsResult {
+            id: RequestId(6),
+            model_ids: vec!["a".to_owned(), "b".to_owned()],
+        },
+        json!({"type": "list_provider_models_result", "id": 6, "model_ids": ["a", "b"]}),
+    );
+}
+
 /// WI-064: the fork request, its answer and the new session field.
 #[test]
 fn fork_from_message_types() {

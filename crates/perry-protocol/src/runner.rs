@@ -321,6 +321,19 @@ pub enum ServerToRunner {
     /// files only and starts no pi process. Response: `pi_schemas_result`. A runner that does
     /// not know this request answers `error` with the code `unsupported`.
     PiSchemas { id: RequestId },
+    /// Ask a model endpoint for its model ids (`GET <base_url>/models`, WI-139). The runner
+    /// does the request, because the workspace container can reach hosts that the browser
+    /// cannot. It follows no redirect, uses no proxy, waits 10 seconds at most and reads
+    /// 1 MiB at most. `api_key` is sent as a bearer token only when it is set. Response:
+    /// `list_provider_models_result`. A runner that does not know this request answers
+    /// `error` with the code `unsupported`. A failed request answers `error` with the code
+    /// `provider_models_failed`.
+    ListProviderModels {
+        id: RequestId,
+        base_url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        api_key: Option<String>,
+    },
     /// Response: `pong`.
     Ping { id: RequestId },
     /// Make the home runner sync a snapshot of a session to an executor, so that the server can
@@ -589,6 +602,11 @@ pub enum RunnerToServer {
         /// `schemas/models.schema.json`. It is absent when the package has no such file.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         models: Option<Value>,
+    },
+    /// The answer to `list_provider_models`: the unique model ids, in the order of the endpoint.
+    ListProviderModelsResult {
+        id: RequestId,
+        model_ids: Vec<String>,
     },
     Error {
         /// Set when the error answers a request.
