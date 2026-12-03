@@ -210,6 +210,27 @@ impl Api {
             .await
     }
 
+    /// Ask a model endpoint for its model ids through the runner of a workspace (WI-139).
+    /// `api_key` is a key that the user typed for this call. It is never a stored key.
+    pub async fn provider_models(
+        &self,
+        workspace: WorkspaceId,
+        base_url: &str,
+        api_key: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let body = perry_protocol::rest::ProviderModelsRequest {
+            base_url: base_url.to_owned(),
+            api_key: api_key.map(str::to_owned),
+        };
+        let response: perry_protocol::rest::ProviderModelsResponse = self
+            .post(
+                &format!("/workspaces/{workspace}/pi/provider-models"),
+                &body,
+            )
+            .await?;
+        Ok(response.model_ids)
+    }
+
     /// The global pi settings layer (instance admins).
     pub async fn global_pi_settings(&self) -> Result<PiGlobalSettingsResponse> {
         self.get("/pi/settings").await
@@ -747,6 +768,34 @@ impl Api {
         let rb = self.request(
             Method::DELETE,
             &format!("/workspaces/{workspace}/secrets/{}", encode_path(name)),
+        );
+        Ok(self.send_raw(rb).await?.0)
+    }
+
+    /// The names of the global secrets (instance admins). The server never sends a value.
+    pub async fn global_secrets(&self) -> Result<Vec<SecretInfo>> {
+        Ok(self
+            .get::<List<SecretInfo>>("/config/global/secrets")
+            .await?
+            .items)
+    }
+
+    pub async fn put_global_secret(&self, name: &str, value: &str) -> Result<Synced<SecretInfo>> {
+        let rb = self
+            .request(
+                Method::PUT,
+                &format!("/config/global/secrets/{}", encode_path(name)),
+            )
+            .json(&PutSecretRequest {
+                value: value.to_owned(),
+            });
+        self.send_synced(rb).await
+    }
+
+    pub async fn delete_global_secret(&self, name: &str) -> Result<SyncState> {
+        let rb = self.request(
+            Method::DELETE,
+            &format!("/config/global/secrets/{}", encode_path(name)),
         );
         Ok(self.send_raw(rb).await?.0)
     }

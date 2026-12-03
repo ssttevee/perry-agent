@@ -1941,6 +1941,45 @@ impl ClientStore {
         result
     }
 
+    /// The names of the global secrets (instance admins). There is no call that reads a value.
+    pub async fn global_secrets(&self, server: ServerId) -> Result<Vec<SecretInfo>> {
+        self.inner.require_api(server)?.global_secrets().await
+    }
+
+    /// Set a global secret. The store does not keep the value.
+    pub async fn put_global_secret(
+        &self,
+        server: ServerId,
+        name: &str,
+        value: &str,
+    ) -> Result<Synced<SecretInfo>> {
+        let api = self.inner.require_api(server)?;
+        let result = api.put_global_secret(name, value).await;
+        self.invalidate_models(server);
+        result
+    }
+
+    pub async fn delete_global_secret(&self, server: ServerId, name: &str) -> Result<SyncState> {
+        let api = self.inner.require_api(server)?;
+        let result = api.delete_global_secret(name).await;
+        self.invalidate_models(server);
+        result
+    }
+
+    /// Ask a model endpoint for its model ids through the runner of a workspace (WI-139).
+    pub async fn provider_models(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        base_url: &str,
+        api_key: Option<&str>,
+    ) -> Result<Vec<String>> {
+        self.inner
+            .require_api(server)?
+            .provider_models(workspace, base_url, api_key)
+            .await
+    }
+
     /// Finish the sign-in of a hosted web client: exchange the one-time code with the PKCE
     /// verifier (design-v7 section 7), store the token and connect.
     pub async fn finish_hosted_sign_in(

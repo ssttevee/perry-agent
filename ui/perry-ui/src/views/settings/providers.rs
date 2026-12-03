@@ -1,0 +1,1404 @@
+//! The Model providers page (WI-139): add, change and remove a custom model provider (for
+//! example a local OpenAI-compatible server) in the `models.json` of one layer.
+//!
+//! - The page reads and writes the real `models.json` of the layer (the config file API). It
+//!   changes only `providers.<id>` and keeps all other content (see `model::providers`).
+//! - The API key is the secret `provider.<id>` of the layer. Perry puts it into `auth.json`, and
+//!   pi uses it before an `apiKey` of `models.json`. The server never sends a key back, so the
+//!   page shows only that a key is set.
+//! - "List models" asks the runner of a workspace to call `GET <base url>/models`. The runner
+//!   can reach hosts that this app cannot. The page sends a key that the user typed only when
+//!   the user turns on "Send the key". It never sends a stored key.
+//! - A save writes with `If-Match`. On a 412 the edits stay and the user loads the file again.
+
+use super::common::{
+    Ctx, Flash, Load, SectionEvent, button_row, card, choice, load_state, muted, rows_card,
+    rows_stack, section_card, settings_row, spawn_op, title,
+};
+use super::pi_settings::PiScope;
+use crate::model::providers::{
+    API_TYPES, ModelForm, ModelsFile, ProviderForm, add_models, check, headers_text, parse_headers,
+    secret_name,
+};
+use crate::model::settings::{CHANGED_BY_SOMEONE_ELSE, error_text, sync_note};
+use crate::theme::theme;
+use crate::views::dialogs::error_line;
+use crate::widgets::{Kind, TextInput, button};
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, Window, div,
+    prelude::*, px,
+};
+use perry_client_core::{ConfigTarget, ConfigWrite, Error};
+use perry_protocol::WorkspaceId;
+
+/// The file that the page edits.
+const FILE: &str = "models.json";
+
+/// The API type of a new provider.
+const DEFAULT_API: &str = "openai-completions";
+
+enum Phase {
+    Loading,
+    Ready,
+    /// A load failed. The text is for the user.
+    Failed(String),
+    /// The file is not valid. The page must not write it.
+    BadFile(String),
+}
+
+/// One model row of the form.
+struct ModelRow {
+    id: Entity<TextInput>,
+    name: Entity<TextInput>,
+    context_window: Entity<TextInput>,
+    max_tokens: Entity<TextInput>,
+    reasoning: bool,
+    image_input: bool,
+}
+
+/// The form of one provider.
+struct Editor {
+    is_new: bool,
+    /// The values when the form opened. A form that equals them is not dirty.
+    baseline: ProviderForm,
+    id: Entity<TextInput>,
+    name: Entity<TextInput>,
+    base_url: Entity<TextInput>,
+    api: String,
+    headers: Entity<TextInput>,
+    key: Entity<TextInput>,
+    models: Vec<ModelRow>,
+    /// Send the key that the user typed with "List models".
+    send_key: bool,
+    /// The ids that the endpoint listed, each with its pick state.
+    listed: Option<Load<Vec<(String, bool)>>>,
+    /// The file has an `apiKey` for this provider. The page keeps it.
+    file_has_api_key: bool,
+}
+
+pub struct ProvidersView {
+    ctx: Ctx,
+    scope: PiScope,
+    can_write: bool,
+    /// The user can set and remove secrets of this layer.
+    can_secrets: bool,
+    phase: Phase,
+    file: Option<ModelsFile>,
+    /// The revision of the file. `None` if the file does not exist (the save creates it).
+    revision: Option<u64>,
+    /// The names of the secrets of the layer.
+    secrets: Load<Vec<String>>,
+    generation: u64,
+    editor: Option<Editor>,
+    confirm_remove: Option<String>,
+    confirm_remove_key: bool,
+    busy: bool,
+    error: Option<String>,
+    conflict: bool,
+}
+
+impl EventEmitter<SectionEvent> for ProvidersView {}
+
+impl ProvidersView {
+    pub fn new(
+        ctx: Ctx,
+        scope: PiScope,
+        can_write: bool,
+        can_secrets: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self {
+            ctx,
+            scope,
+            can_write,
+            can_secrets,
+            phase: Phase::Loading,
+            file: None,
+            revision: None,
+            secrets: Load::Loading,
+            generation: 0,
+            editor: None,
+            confirm_remove: None,
+            confirm_remove_key: false,
+            busy: false,
+            error: None,
+            conflict: false,
+        };
+        view.reload(window, cx);
+        view
+    }
+
+    pub fn set_access(
+        &mut self,
+        can_write: bool,
+        can_secrets: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let secrets_changed = self.can_secrets != can_secrets;
+        if self.can_write != can_write || secrets_changed {
+            self.can_write = can_write;
+            self.can_secrets = can_secrets;
+            if !can_secrets && let Some(editor) = &self.editor {
+                editor.key.update(cx, |i, cx| i.set_text("", window, cx));
+            }
+            if secrets_changed {
+                self.reload(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// `true` if the form has edits that are not saved, or a key that is not sent.
+    pub fn is_dirty(&self, cx: &gpui::App) -> bool {
+        let Some(editor) = &self.editor else {
+            return false;
+        };
+        if !editor.key.read(cx).text().is_empty() {
+            return true;
+        }
+        match self.form_values(editor, cx) {
+            Ok(form) | Err((form, _)) => form != editor.baseline,
+        }
+    }
+
+    /// Close the open confirm, or the form when it has no edits (`Escape`). Returns `true` if
+    /// something closed. A form with edits stays, like the other pages.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = if self.confirm_remove.take().is_some() || self.confirm_remove_key {
+            self.confirm_remove_key = false;
+            true
+        } else if self.editor.is_some() && !self.is_dirty(cx) {
+            self.editor = None;
+            true
+        } else {
+            false
+        };
+        if closed {
+            self.error = None;
+            cx.notify();
+        }
+        closed
+    }
+
+    /// Drop the key that the user typed. The settings pane calls this when the user leaves
+    /// the section.
+    pub fn clear_value(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = &self.editor {
+            editor.key.update(cx, |i, cx| i.set_text("", window, cx));
+        }
+        cx.notify();
+    }
+
+    fn target(&self) -> ConfigTarget {
+        match self.scope {
+            PiScope::Workspace(ws) => ConfigTarget::Workspace(ws),
+            PiScope::Global { .. } => ConfigTarget::Global,
+        }
+    }
+
+    /// The workspace whose runner lists the models.
+    fn runner_workspace(&self) -> Option<WorkspaceId> {
+        match self.scope {
+            PiScope::Workspace(ws) => Some(ws),
+            PiScope::Global { schema_workspace } => schema_workspace,
+        }
+    }
+
+    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
+        let (store, server, target) = (self.ctx.store.clone(), self.ctx.server, self.target());
+        let global = matches!(self.scope, PiScope::Global { .. });
+        let ws = self.runner_workspace();
+        let want_secrets = self.can_secrets;
+        spawn_op(
+            window,
+            cx,
+            async move {
+                let files = store.config_files(server, target).await?;
+                let file = files
+                    .into_iter()
+                    .find(|f| f.path == FILE)
+                    .map(|f| (f.content, f.revision));
+                let secrets = if !want_secrets {
+                    Vec::new()
+                } else if global {
+                    store.global_secrets(server).await?
+                } else if let Some(ws) = ws {
+                    store.secrets(server, ws).await?
+                } else {
+                    Vec::new()
+                };
+                let names = secrets.into_iter().map(|s| s.name).collect();
+                Ok((file, names))
+            },
+            move |this, result, _, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok((file, names)) => {
+                        this.secrets = Load::Ready(names);
+                        this.apply_file(file);
+                    }
+                    Err(e) => this.phase = Phase::Failed(error_text(&e)),
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    fn apply_file(&mut self, file: Option<(String, u64)>) {
+        let (text, revision) = match &file {
+            Some((content, revision)) => (content.as_str(), Some(*revision)),
+            None => ("", None),
+        };
+        match ModelsFile::parse(text) {
+            Ok(parsed) => {
+                self.file = Some(parsed);
+                self.revision = revision;
+                self.conflict = false;
+                self.phase = Phase::Ready;
+            }
+            Err(message) => {
+                self.file = None;
+                self.editor = None;
+                self.phase =
+                    Phase::BadFile(format!("{message} Fix models.json in Config files first."));
+            }
+        }
+    }
+
+    fn key_is_set(&self, id: &str) -> bool {
+        self.secrets
+            .ready()
+            .is_some_and(|names| names.contains(&secret_name(id)))
+    }
+
+    // ---- the form ----
+
+    fn model_row(form: &ModelForm, window: &mut Window, cx: &mut Context<Self>) -> ModelRow {
+        let input = |placeholder: &str, text: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let e = cx.new(|cx| TextInput::single_line(placeholder, cx));
+            e.update(cx, |i, cx| i.set_text(text, window, cx));
+            e
+        };
+        ModelRow {
+            id: input("Model id", &form.id, window, cx),
+            name: input("Display name (optional)", &form.name, window, cx),
+            context_window: input("Context window (128000)", &form.context_window, window, cx),
+            max_tokens: input("Max output tokens (16384)", &form.max_tokens, window, cx),
+            reasoning: form.reasoning,
+            image_input: form.image_input,
+        }
+    }
+
+    fn open_editor(
+        &mut self,
+        form: ProviderForm,
+        is_new: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = |placeholder: &str, text: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let e = cx.new(|cx| TextInput::single_line(placeholder, cx));
+            e.update(cx, |i, cx| i.set_text(text, window, cx));
+            e
+        };
+        let headers = cx.new(|cx| TextInput::multiline("Name: value (one on each line)", 3, cx));
+        headers.update(cx, |i, cx| {
+            i.set_text(&headers_text(&form.headers), window, cx)
+        });
+        let key = cx.new(|cx| {
+            let mut i = TextInput::single_line("The key (it is not shown again)", cx);
+            i.set_masked(true, cx);
+            i
+        });
+        let models = form
+            .models
+            .iter()
+            .map(|m| Self::model_row(m, window, cx))
+            .collect();
+        let file_has_api_key = self.file.as_ref().is_some_and(|f| f.has_api_key(&form.id));
+        self.editor = Some(Editor {
+            is_new,
+            id: input("llm", &form.id, window, cx),
+            name: input("Display name (optional)", &form.name, window, cx),
+            base_url: input("http://llm.example.org/v1", &form.base_url, window, cx),
+            api: form.api.clone(),
+            headers,
+            key,
+            models,
+            send_key: false,
+            listed: None,
+            file_has_api_key,
+            baseline: form,
+        });
+        self.error = None;
+        self.confirm_remove = None;
+        cx.notify();
+    }
+
+    fn new_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_write || !matches!(self.phase, Phase::Ready) {
+            return;
+        }
+        let form = ProviderForm {
+            api: DEFAULT_API.to_owned(),
+            ..ProviderForm::default()
+        };
+        self.open_editor(form, true, window, cx);
+    }
+
+    fn edit_provider(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.file.as_ref().and_then(|f| f.provider(id)) else {
+            return;
+        };
+        self.open_editor(form, false, window, cx);
+    }
+
+    /// The values of the inputs. `Err` has the values that parse and the text for the user.
+    fn form_values(
+        &self,
+        editor: &Editor,
+        cx: &gpui::App,
+    ) -> Result<ProviderForm, (ProviderForm, String)> {
+        let text = |e: &Entity<TextInput>| e.read(cx).text().to_owned();
+        let mut form = ProviderForm {
+            id: if editor.is_new {
+                text(&editor.id).trim().to_owned()
+            } else {
+                editor.baseline.id.clone()
+            },
+            name: text(&editor.name),
+            base_url: text(&editor.base_url),
+            api: editor.api.clone(),
+            headers: Vec::new(),
+            models: editor
+                .models
+                .iter()
+                .map(|m| ModelForm {
+                    id: text(&m.id),
+                    name: text(&m.name),
+                    context_window: text(&m.context_window),
+                    max_tokens: text(&m.max_tokens),
+                    reasoning: m.reasoning,
+                    image_input: m.image_input,
+                })
+                .collect(),
+        };
+        match parse_headers(&text(&editor.headers)) {
+            Ok(headers) => {
+                form.headers = headers;
+                Ok(form)
+            }
+            Err(message) => Err((form, message)),
+        }
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.can_write || !matches!(self.phase, Phase::Ready) {
+            return;
+        }
+        let (Some(editor), Some(file)) = (&self.editor, &self.file) else {
+            return;
+        };
+        let form = match self.form_values(editor, cx) {
+            Ok(form) => form,
+            Err((_, message)) => {
+                self.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        if let Some(message) = check(&form, editor.is_new, file) {
+            self.error = Some(message);
+            cx.notify();
+            return;
+        }
+        let key = editor.key.read(cx).text().to_owned();
+        if !key.is_empty() && !self.can_secrets {
+            self.error = Some("You cannot set secrets. Clear the key field.".to_owned());
+            cx.notify();
+            return;
+        }
+        let mut next = file.clone();
+        next.set_provider(&form);
+        let text = next.to_text();
+        let when = self
+            .revision
+            .map_or(ConfigWrite::Create, ConfigWrite::Replace);
+        // Clear the key input now. The value then lives only in the request.
+        if !key.is_empty() {
+            editor.key.update(cx, |i, cx| i.set_text("", window, cx));
+        }
+        self.busy = true;
+        self.error = None;
+        let (store, server, target) = (self.ctx.store.clone(), self.ctx.server, self.target());
+        let global = matches!(self.scope, PiScope::Global { .. });
+        let ws = self.runner_workspace();
+        let name = secret_name(&form.id);
+        let id = form.id.clone();
+        spawn_op(
+            window,
+            cx,
+            async move {
+                let saved = store
+                    .put_config_file(server, target, FILE, &text, when)
+                    .await?;
+                // The file is saved. A failed key is a second result.
+                let key_result = if key.is_empty() {
+                    None
+                } else if global {
+                    Some(
+                        store
+                            .put_global_secret(server, &name, &key)
+                            .await
+                            .map(|s| s.sync),
+                    )
+                } else if let Some(ws) = ws {
+                    Some(
+                        store
+                            .put_secret(server, ws, &name, &key)
+                            .await
+                            .map(|s| s.sync),
+                    )
+                } else {
+                    None
+                };
+                Ok((saved, key_result))
+            },
+            move |this, result, window, cx| this.after_save(&id, result, window, cx),
+        );
+        cx.notify();
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn after_save(
+        &mut self,
+        id: &str,
+        result: perry_client_core::Result<(
+            perry_client_core::Synced<perry_protocol::ConfigFile>,
+            Option<perry_client_core::Result<perry_client_core::SyncState>>,
+        )>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        match result {
+            Ok((saved, key_result)) => {
+                let mut notes = Vec::new();
+                match sync_note(saved.sync, "Provider") {
+                    Some(note) => notes.push(note),
+                    None => notes.push(format!("Provider {id} saved.")),
+                }
+                let mut warn = sync_note(saved.sync, "Provider").is_some();
+                match key_result {
+                    Some(Ok(sync)) => {
+                        if let Some(note) = sync_note(sync, "Key") {
+                            notes.push(note);
+                            warn = true;
+                        } else {
+                            notes.push("The key is set.".to_owned());
+                        }
+                    }
+                    Some(Err(e)) => {
+                        notes.push(format!(
+                            "The key was not saved: {} Enter it again.",
+                            error_text(&e)
+                        ));
+                        warn = true;
+                    }
+                    None => {}
+                }
+                let text = notes.join(" ");
+                cx.emit(SectionEvent::Flash(if warn {
+                    Flash::Warn(text)
+                } else {
+                    Flash::Info(text)
+                }));
+                self.editor = None;
+                self.reload(window, cx);
+            }
+            Err(e) if e.is_precondition_failed() => self.conflict = true,
+            Err(e) => self.error = Some(error_text(&e)),
+        }
+        cx.notify();
+    }
+
+    fn remove_provider(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.can_write {
+            return;
+        }
+        let Some(file) = &self.file else {
+            return;
+        };
+        let mut next = file.clone();
+        if !next.remove_provider(&id) {
+            return;
+        }
+        let text = next.to_text();
+        let when = self
+            .revision
+            .map_or(ConfigWrite::Create, ConfigWrite::Replace);
+        self.confirm_remove = None;
+        self.busy = true;
+        self.error = None;
+        let (store, server, target) = (self.ctx.store.clone(), self.ctx.server, self.target());
+        spawn_op(
+            window,
+            cx,
+            async move {
+                store
+                    .put_config_file(server, target, FILE, &text, when)
+                    .await
+            },
+            move |this, result, window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(saved) => {
+                        let flash = match sync_note(saved.sync, "Provider") {
+                            Some(note) => Flash::Warn(note),
+                            None => Flash::Info(format!(
+                                "Provider {id} removed. Its key secret stays; delete it on the \
+                                 Secrets page if you do not need it."
+                            )),
+                        };
+                        cx.emit(SectionEvent::Flash(flash));
+                        if this.editor.as_ref().is_some_and(|e| e.baseline.id == id) {
+                            this.editor = None;
+                        }
+                        this.reload(window, cx);
+                    }
+                    Err(e) if e.is_precondition_failed() => this.conflict = true,
+                    Err(e) => this.error = Some(error_text(&e)),
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    fn remove_key(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.can_secrets {
+            return;
+        }
+        self.confirm_remove_key = false;
+        self.busy = true;
+        self.error = None;
+        let (store, server) = (self.ctx.store.clone(), self.ctx.server);
+        let global = matches!(self.scope, PiScope::Global { .. });
+        let ws = self.runner_workspace();
+        let name = secret_name(&id);
+        spawn_op(
+            window,
+            cx,
+            async move {
+                if global {
+                    store.delete_global_secret(server, &name).await
+                } else if let Some(ws) = ws {
+                    store.delete_secret(server, ws, &name).await
+                } else {
+                    Ok(perry_client_core::SyncState::Ok)
+                }
+            },
+            move |this, result, window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(sync) => {
+                        let flash = match sync_note(sync, "Deletion") {
+                            Some(note) => Flash::Warn(note),
+                            None => Flash::Info(format!("The key of {id} is removed.")),
+                        };
+                        cx.emit(SectionEvent::Flash(flash));
+                    }
+                    Err(e) => this.error = Some(error_text(&e)),
+                }
+                this.reload(window, cx);
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    // ---- list models ----
+
+    fn list_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = self.runner_workspace() else {
+            return;
+        };
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let base_url = editor.base_url.read(cx).text().trim().to_owned();
+        if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+            self.error = Some("Enter a base URL that starts with http:// or https://.".to_owned());
+            cx.notify();
+            return;
+        }
+        let typed = editor.key.read(cx).text().to_owned();
+        let key = (editor.send_key && !typed.is_empty()).then_some(typed);
+        editor.listed = Some(Load::Loading);
+        self.error = None;
+        let (store, server) = (self.ctx.store.clone(), self.ctx.server);
+        spawn_op(
+            window,
+            cx,
+            async move {
+                store
+                    .provider_models(server, ws, &base_url, key.as_deref())
+                    .await
+            },
+            move |this, result, _, cx| {
+                let Some(editor) = &mut this.editor else {
+                    return;
+                };
+                editor.listed = Some(match result {
+                    Ok(ids) => Load::Ready(ids.into_iter().map(|id| (id, false)).collect()),
+                    Err(Error::Api { status: 501, .. }) => Load::Failed(
+                        "The workspace container is too old to list models. Recreate it, or \
+                         type the model ids."
+                            .to_owned(),
+                    ),
+                    Err(e) => {
+                        Load::Failed(format!("{} You can type the model ids.", error_text(&e)))
+                    }
+                });
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    /// Add the picked ids of the list to the model rows.
+    fn add_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let Some(Load::Ready(listed)) = &editor.listed else {
+            return;
+        };
+        let picked: Vec<String> = listed
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let Ok(mut form) = self
+            .form_values(editor, cx)
+            .or_else(|(f, _)| Ok::<_, ()>(f))
+        else {
+            return;
+        };
+        add_models(&mut form.models, &picked);
+        let rows: Vec<ModelRow> = form
+            .models
+            .iter()
+            .map(|m| Self::model_row(m, window, cx))
+            .collect();
+        if let Some(editor) = &mut self.editor {
+            editor.models = rows;
+            if let Some(Load::Ready(listed)) = &mut editor.listed {
+                for (_, on) in listed.iter_mut() {
+                    *on = false;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn add_model_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let row = Self::model_row(&ModelForm::default(), window, cx);
+        if let Some(editor) = &mut self.editor {
+            editor.models.push(row);
+        }
+        cx.notify();
+    }
+
+    // ---- render ----
+
+    fn render_list(&self, stack: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some(file) = &self.file else {
+            return div().into_any_element();
+        };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let ids = file.provider_ids();
+        if ids.is_empty() {
+            rows.push(
+                div()
+                    .px_4()
+                    .py_3()
+                    .child(muted("No providers in models.json yet.", cx))
+                    .into_any_element(),
+            );
+        }
+        for (i, id) in ids.iter().enumerate() {
+            let form = file.provider(id).unwrap_or_default();
+            let key = match (&self.secrets, self.key_is_set(id)) {
+                (Load::Ready(_), true) => "key set",
+                (Load::Ready(_), false) if file.has_api_key(id) => "key in the file",
+                (Load::Ready(_), false) => "no key",
+                _ => "",
+            };
+            let detail = format!(
+                "{} · {} model{}{}{}",
+                if form.base_url.is_empty() {
+                    "no base URL"
+                } else {
+                    form.base_url.as_str()
+                },
+                form.models.len(),
+                if form.models.len() == 1 { "" } else { "s" },
+                if key.is_empty() { "" } else { " · " },
+                key
+            );
+            let edit_id = id.clone();
+            let remove_id = id.clone();
+            let confirming = self.confirm_remove.as_deref() == Some(id.as_str());
+            let mut actions =
+                button_row().child(
+                    button(
+                        ("edit-provider", i),
+                        if self.can_write { "Edit" } else { "View" },
+                        Kind::Plain,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_provider(&edit_id, window, cx)
+                    })),
+                );
+            if self.can_write {
+                actions = actions.child(
+                    button(
+                        ("remove-provider", i),
+                        if confirming {
+                            "Confirm remove"
+                        } else {
+                            "Remove"
+                        },
+                        Kind::Danger,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.confirm_remove.as_deref() == Some(remove_id.as_str()) {
+                            this.remove_provider(remove_id.clone(), window, cx);
+                        } else {
+                            this.confirm_remove = Some(remove_id.clone());
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
+            rows.push(
+                settings_row(
+                    id.clone(),
+                    Some(muted(detail, cx).into_any_element()),
+                    actions,
+                    stack,
+                )
+                .into_any_element(),
+            );
+        }
+        rows_card(rows, cx).into_any_element()
+    }
+
+    fn text_row(
+        &self,
+        label: &str,
+        description: Option<&str>,
+        input: &Entity<TextInput>,
+        stack: bool,
+        cx: &gpui::App,
+    ) -> AnyElement {
+        settings_row(
+            label.to_owned(),
+            description.map(|d| muted(d.to_owned(), cx).into_any_element()),
+            div().w(px(320.)).max_w_full().child(input.clone()),
+            stack,
+        )
+        .into_any_element()
+    }
+
+    fn render_editor(&self, editor: &Editor, stack: bool, cx: &mut Context<Self>) -> AnyElement {
+        let id_text = editor.baseline.id.clone();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if editor.is_new {
+            rows.push(self.text_row(
+                "Provider id",
+                Some(
+                    "Lower case letters, digits, `-`, `.` and `_`. The key secret is \
+                     provider.<id>.",
+                ),
+                &editor.id,
+                stack,
+                cx,
+            ));
+        } else {
+            rows.push(
+                settings_row("Provider id", None, muted(id_text.clone(), cx), stack)
+                    .into_any_element(),
+            );
+        }
+        rows.push(self.text_row("Display name", None, &editor.name, stack, cx));
+        rows.push(self.text_row(
+            "Base URL",
+            Some("The URL of the API, for example http://llm.example.org/v1."),
+            &editor.base_url,
+            stack,
+            cx,
+        ));
+        let mut types = button_row();
+        for (value, label) in API_TYPES {
+            types = types.child(
+                choice(format!("api-{value}"), label, editor.api == value, cx).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(e) = &mut this.editor {
+                            e.api = value.to_owned();
+                        }
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        if !API_TYPES.iter().any(|(v, _)| *v == editor.api) && !editor.api.is_empty() {
+            types = types.child(muted(format!("Other: {}", editor.api), cx));
+        }
+        rows.push(
+            settings_row(
+                "API type",
+                Some(muted("How pi talks to the endpoint.", cx).into_any_element()),
+                types,
+                true,
+            )
+            .into_any_element(),
+        );
+        rows.push(self.text_row(
+            "Headers",
+            Some(
+                "Optional. The file keeps them as plain text. A value can be $NAME to read an \
+                 environment variable.",
+            ),
+            &editor.headers,
+            stack,
+            cx,
+        ));
+        rows.push(self.render_key_row(editor, &id_text, stack, cx));
+        let mut col = div().flex().flex_col().gap_4();
+        col = col.child(title(if editor.is_new {
+            "New provider"
+        } else {
+            "Edit provider"
+        }));
+        col = col.child(rows_card(rows, cx));
+        col = col.child(self.render_models(editor, cx));
+        let mut bar = button_row();
+        if self.can_write {
+            bar = bar.child(
+                button(
+                    "save-provider",
+                    if self.busy {
+                        "Saving…"
+                    } else {
+                        "Save provider"
+                    },
+                    Kind::Primary,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+            );
+        }
+        bar = bar.child(
+            button("cancel-provider", "Close", Kind::Plain, cx).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.editor = None;
+                    this.error = None;
+                    cx.notify();
+                },
+            )),
+        );
+        if self.is_dirty(cx) {
+            bar = bar.child(muted("Unsaved changes", cx));
+        }
+        col = col.child(bar);
+        if !self.can_write {
+            col = col.child(muted(
+                "You can read these providers, but not change them.",
+                cx,
+            ));
+        }
+        col.into_any_element()
+    }
+
+    fn render_key_row(
+        &self,
+        editor: &Editor,
+        id: &str,
+        stack: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !self.can_secrets {
+            return settings_row(
+                "API key",
+                Some(
+                    muted(
+                        "Only owners and instance admins can set the key of a provider.",
+                        cx,
+                    )
+                    .into_any_element(),
+                ),
+                div(),
+                stack,
+            )
+            .into_any_element();
+        }
+        let set = !editor.is_new && self.key_is_set(id);
+        let status = if set {
+            "A key is set. It is not shown. Type a new key to replace it."
+        } else if editor.file_has_api_key {
+            "No key is set here. models.json has an apiKey for this provider, and pi uses it."
+        } else {
+            "No key is set. Leave this empty for an endpoint that needs no key."
+        };
+        let mut control = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().w(px(320.)).max_w_full().child(editor.key.clone()));
+        let mut actions = button_row();
+        if set {
+            let remove_id = id.to_owned();
+            actions = actions.child(
+                button(
+                    "remove-key",
+                    if self.confirm_remove_key {
+                        "Confirm remove key"
+                    } else {
+                        "Remove key"
+                    },
+                    Kind::Danger,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.confirm_remove_key {
+                        this.remove_key(remove_id.clone(), window, cx);
+                    } else {
+                        this.confirm_remove_key = true;
+                        cx.notify();
+                    }
+                })),
+            );
+        }
+        control = control.child(actions);
+        settings_row(
+            "API key",
+            Some(
+                muted(
+                    format!(
+                        "{status} The key is the secret {}. Save the provider to store it.",
+                        secret_name(if id.is_empty() { "<id>" } else { id })
+                    ),
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            control,
+            stack,
+        )
+        .into_any_element()
+    }
+
+    fn render_models(&self, editor: &Editor, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (i, row) in editor.models.iter().enumerate() {
+            let small = |input: &Entity<TextInput>| div().w(px(150.)).child(input.clone());
+            let controls = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap_2()
+                .items_center()
+                .child(div().w(px(200.)).child(row.id.clone()))
+                .child(div().w(px(200.)).child(row.name.clone()))
+                .child(small(&row.context_window))
+                .child(small(&row.max_tokens))
+                .child(
+                    choice(("model-reasoning", i), "Reasoning", row.reasoning, cx).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(r) = this.editor.as_mut().and_then(|e| e.models.get_mut(i))
+                            {
+                                r.reasoning = !r.reasoning;
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    choice(("model-image", i), "Images", row.image_input, cx).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(r) = this.editor.as_mut().and_then(|e| e.models.get_mut(i))
+                            {
+                                r.image_input = !r.image_input;
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    button(("model-remove", i), "Remove", Kind::Danger, cx).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(e) = &mut this.editor
+                                && i < e.models.len()
+                            {
+                                e.models.remove(i);
+                            }
+                            cx.notify();
+                        },
+                    )),
+                );
+            rows.push(div().px_4().py_3().child(controls).into_any_element());
+        }
+        if editor.models.is_empty() {
+            rows.push(
+                div()
+                    .px_4()
+                    .py_3()
+                    .child(muted(
+                        "No models. Add a model, or list the models of the endpoint.",
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
+        }
+        let can_list = self.runner_workspace().is_some();
+        let typed_key = !editor.key.read(cx).text().is_empty();
+        let mut actions = button_row();
+        if self.can_write {
+            actions = actions.child(
+                button("add-model", "Add a model", Kind::Plain, cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.add_model_row(window, cx))),
+            );
+        }
+        if can_list {
+            actions = actions.child(
+                button("list-models", "List models", Kind::Plain, cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.list_models(window, cx))),
+            );
+            if typed_key {
+                actions = actions.child(
+                    choice("send-key", "Send the key I typed", editor.send_key, cx).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(e) = &mut this.editor {
+                                e.send_key = !e.send_key;
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+        } else {
+            actions = actions.child(muted(
+                "Make a workspace to list models. The workspace container asks the endpoint.",
+                cx,
+            ));
+        }
+        rows.push(div().px_4().py_3().child(actions).into_any_element());
+        if can_list {
+            rows.push(
+                div()
+                    .px_4()
+                    .py_2()
+                    .child(muted(
+                        "\"List models\" asks the endpoint from the workspace container, with no \
+                         key unless you turn on \"Send the key I typed\". The key then goes to the \
+                         base URL above. A stored key is never sent.",
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if let Some(listed) = &editor.listed {
+            let mut body = div().px_4().py_3().flex().flex_col().gap_2();
+            if let Some(state) = load_state(listed, cx) {
+                body = body.child(state);
+            }
+            if let Load::Ready(ids) = listed {
+                if ids.is_empty() {
+                    body = body.child(muted("The endpoint listed no models.", cx));
+                }
+                let mut pick = button_row();
+                for (i, (id, on)) in ids.iter().enumerate() {
+                    pick = pick.child(choice(("pick-model", i), id.clone(), *on, cx).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(Load::Ready(l)) =
+                                this.editor.as_mut().and_then(|e| e.listed.as_mut())
+                                && let Some(item) = l.get_mut(i)
+                            {
+                                item.1 = !item.1;
+                            }
+                            cx.notify();
+                        }),
+                    ));
+                }
+                body = body.child(pick);
+                if !ids.is_empty() && self.can_write {
+                    body = body.child(button_row().child(
+                        button("add-picked", "Add the picked models", Kind::Primary, cx).on_click(
+                            cx.listener(|this, _, window, cx| this.add_picked(window, cx)),
+                        ),
+                    ));
+                }
+            }
+            rows.push(body.into_any_element());
+        }
+        section_card("Models", rows, cx)
+            .child(muted(
+                "Columns: id, display name, context window, max output tokens. \
+                 Other model fields in the file stay as they are.",
+                cx,
+            ))
+            .into_any_element()
+    }
+}
+
+impl Render for ProvidersView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx).clone();
+        let stack = rows_stack(window);
+        let mut col = div().flex().flex_col().gap_4();
+        match &self.phase {
+            Phase::Loading => return col.child(muted("Loading…", cx)),
+            Phase::Failed(message) => {
+                return col
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(t.error)
+                            .child(message.clone()),
+                    )
+                    .child(
+                        button_row().child(
+                            button("providers-retry", "Retry", Kind::Plain, cx).on_click(
+                                cx.listener(|this, _, window, cx| this.reload(window, cx)),
+                            ),
+                        ),
+                    );
+            }
+            Phase::BadFile(message) => {
+                return col.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(t.error)
+                        .child(message.clone()),
+                );
+            }
+            Phase::Ready => {}
+        }
+        col = col.child(muted(
+            match self.scope {
+                PiScope::Workspace(_) => {
+                    "These providers are in the models.json of this workspace. A workspace \
+                     models.json replaces the Instance models.json. New sessions use a change \
+                     at once. A live session needs /reload."
+                }
+                PiScope::Global { .. } => {
+                    "These providers are in the Instance models.json. A workspace that has \
+                     its own models.json does not use it. New sessions use a change at once. \
+                     A live session needs /reload."
+                }
+            },
+            cx,
+        ));
+        if self.conflict {
+            col =
+                col.child(
+                    card(cx)
+                        .child(
+                            div()
+                                .text_color(t.warn)
+                                .child(format!("{CHANGED_BY_SOMEONE_ELSE} Your changes are kept.")),
+                        )
+                        .child(button_row().child(
+                            button("providers-reload", "Reload", Kind::Primary, cx).on_click(
+                                cx.listener(|this, _, window, cx| this.reload(window, cx)),
+                            ),
+                        )),
+                );
+        }
+        col = col.child(self.render_list(stack, cx));
+        if self.can_write && self.editor.is_none() {
+            col = col.child(
+                button_row().child(
+                    button("new-provider", "Add a provider", Kind::Primary, cx)
+                        .on_click(cx.listener(|this, _, window, cx| this.new_provider(window, cx))),
+                ),
+            );
+        }
+        if let Some(editor) = &self.editor {
+            col = col.child(self.render_editor(editor, stack, cx));
+        }
+        col.children(error_line(&self.error, cx))
+    }
+}
+
+#[cfg(test)]
+impl ProvidersView {
+    pub(crate) fn test_ready(&self) -> bool {
+        matches!(self.phase, Phase::Ready)
+    }
+
+    pub(crate) fn test_bad_file(&self) -> Option<&str> {
+        match &self.phase {
+            Phase::BadFile(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn test_ids(&self) -> Vec<String> {
+        self.file
+            .as_ref()
+            .map(ModelsFile::provider_ids)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn test_secrets(&self) -> Vec<String> {
+        self.secrets.ready().cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn test_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_provider(window, cx);
+    }
+
+    pub(crate) fn test_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_provider(id, window, cx);
+    }
+
+    pub(crate) fn test_editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    /// Set the inputs of the form. A model row is `(id, name, context window, max tokens)`.
+    pub(crate) fn test_fill(
+        &mut self,
+        id: &str,
+        base_url: &str,
+        api: &str,
+        key: &str,
+        models: &[(&str, &str, &str, &str)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows: Vec<ModelRow> = models
+            .iter()
+            .map(|(i, n, c, m)| {
+                Self::model_row(
+                    &ModelForm {
+                        id: (*i).into(),
+                        name: (*n).into(),
+                        context_window: (*c).into(),
+                        max_tokens: (*m).into(),
+                        ..ModelForm::default()
+                    },
+                    window,
+                    cx,
+                )
+            })
+            .collect();
+        let Some(e) = &mut self.editor else {
+            return;
+        };
+        if e.is_new {
+            e.id.update(cx, |i, cx| i.set_text(id, window, cx));
+        }
+        e.base_url
+            .update(cx, |i, cx| i.set_text(base_url, window, cx));
+        e.api = api.to_owned();
+        e.key.update(cx, |i, cx| i.set_text(key, window, cx));
+        e.models = rows;
+    }
+
+    pub(crate) fn test_set_send_key(&mut self, on: bool) {
+        if let Some(e) = &mut self.editor {
+            e.send_key = on;
+        }
+    }
+
+    pub(crate) fn test_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(window, cx);
+    }
+
+    pub(crate) fn test_busy(&self) -> bool {
+        self.busy
+    }
+
+    pub(crate) fn test_error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub(crate) fn test_remove(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove_provider(id.to_owned(), window, cx);
+    }
+
+    pub(crate) fn test_remove_key(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remove_key(id.to_owned(), window, cx);
+    }
+
+    pub(crate) fn test_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list_models(window, cx);
+    }
+
+    /// The listed ids, or `None` while it loads or when there is no list. A failed list
+    /// gives the text of the error in `test_list_error`.
+    pub(crate) fn test_listed(&self) -> Option<Vec<String>> {
+        match self.editor.as_ref()?.listed.as_ref()? {
+            Load::Ready(ids) => Some(ids.iter().map(|(id, _)| id.clone()).collect()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn test_list_error(&self) -> Option<String> {
+        match self.editor.as_ref()?.listed.as_ref()? {
+            Load::Failed(e) => Some(e.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn test_pick(&mut self, id: &str) {
+        if let Some(Load::Ready(l)) = self.editor.as_mut().and_then(|e| e.listed.as_mut()) {
+            for (i, on) in l.iter_mut() {
+                if i == id {
+                    *on = true;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn test_add_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_picked(window, cx);
+    }
+
+    pub(crate) fn test_model_ids(&self, cx: &gpui::App) -> Vec<String> {
+        self.editor
+            .as_ref()
+            .map(|e| {
+                e.models
+                    .iter()
+                    .map(|m| m.id.read(cx).text().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn test_key_text(&self, cx: &gpui::App) -> String {
+        self.editor
+            .as_ref()
+            .map(|e| e.key.read(cx).text().to_owned())
+            .unwrap_or_default()
+    }
+}
