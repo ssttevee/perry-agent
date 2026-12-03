@@ -63,6 +63,13 @@ What the user must test:
 - Import the same bundle again and check for the 409.
 - Check an imported attachment path in the transcript.
 
+### Orchestrator checks after the merge
+
+- `scripts/check-all.sh` on Linux (a dev executor, with mise): all 10 steps ok.
+- `scripts/check-all.sh` on Windows: all 9 steps ok. This run also covers WI-132.
+- macOS: the child run on the branch passed.
+- Open decision for the user: refuse the whole request for a project that does not match (now), or skip only those threads.
+
 ## Follow-ups
 
 - WI-130: children. Use `imported_from` for the child identity too. Rewrite `parentSession`. Fork points and `delegate_key`.
