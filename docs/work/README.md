@@ -173,6 +173,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-133](WI-133-import-fork-attachments.md) | References to attachments in the copied part of a fork | 44 | 130 | done |
 | [WI-134](WI-134-import-status-stopped.md) | An imported session does not start | 44 | 129 | done |
 | [WI-135](WI-135-import-size-setting.md) | A setting for the size limit of an import | 44 | 129 | done |
+| [WI-136](WI-136-large-session-entries.md) | The history of a large session does not load | 45 | 134 | todo |
 
 ## Backlog (not yet in a wave)
 
