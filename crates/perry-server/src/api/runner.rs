@@ -78,6 +78,13 @@ pub struct SessionForked {
     pub text: String,
 }
 
+/// The answer to `import_session` with `commit` (WI-129).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionImported {
+    pub pi_session_id: String,
+    pub pi_session_file: String,
+}
+
 /// The answer to `start_session`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionStarted {
@@ -316,6 +323,19 @@ pub trait RunnerClient: Send + Sync + 'static {
     ) -> Result<(), RunnerError> {
         Err(RunnerError::Unavailable(
             "this runner client cannot store files".to_owned(),
+        ))
+    }
+
+    /// Stage a chunk of an imported file, install the staged files, or abort an import
+    /// (WI-129). `commit` answers `Some`, the other operations `None`. A runner that is too
+    /// old answers `Rejected` with the code `unsupported`. The default body fails.
+    async fn import_session(
+        &self,
+        _workspace: WorkspaceId,
+        _op: perry_protocol::runner::ImportOp,
+    ) -> Result<Option<SessionImported>, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot import sessions".to_owned(),
         ))
     }
 

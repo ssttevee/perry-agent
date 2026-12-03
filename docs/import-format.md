@@ -6,7 +6,7 @@ This document is the spec of the bundle that Perry reads to import agent session
 - The Rust types and the pure rules are in `crates/perry-protocol/src/import.rs`.
 - The validator of a bundle is `perry_server::import::validate_bundle` (`crates/perry-server/src/import/`).
 - The fixture bundles are in `crates/perry-server/tests/fixtures/import/`. The builder is `crates/perry-server/tests/import_format/builder.rs`.
-- The route that installs a bundle is a separate work item (WI-129). Child threads are WI-130. This document gives the format of both.
+- The route that installs a bundle is `POST /workspaces/{ws}/imports` (WI-129, `crates/perry-server/src/api/imports.rs`). It installs the root threads. Child threads are WI-130. This document gives the format of both.
 
 A writer can implement the format from this document and the schema alone. Use the fixtures to test a writer.
 
@@ -299,26 +299,35 @@ A text in a session file can refer to an attachment of its own thread with this 
 
 ## 6. What Perry does with the fields
 
-This describes what the import route will do (WI-129 and WI-130). The route is not built yet. The validator in this repository only checks, and it writes nothing. If the route needs a change in the format, it must update this document.
+This describes what the import route does. WI-129 does it for **root** threads. WI-130 will do it for the child threads. Until then the route skips a delegate, a side chat and a fork, and adds one warning for each.
+
+The route is `POST /workspaces/{ws}/imports`. The body is the tar file. The right is `UseSessions` (as for a new session). The size limit is `api.max_import_bytes` (default 256 MiB). The route reads the bundle in two passes from a temporary file, so the bundle is never in memory as a whole.
+
+The route is all or nothing. When one root fails, the route removes the rows, the worktrees and the files of this request. Sessions of earlier imports stay. Imports of one workspace run one after the other.
 
 | Field | What Perry does |
 |---|---|
 | `format`, `harness`, `session_format` | Perry refuses a value that it does not support. |
 | `source` | Perry shows `app`, `version` and `exported_at` in the import result. It stores them with the imported session as information. |
-| `projects[].git_remote` | Perry looks for a project of the workspace with this remote. It refuses the thread when there is none. The route does not make projects or workspaces. |
+| `projects[].git_remote` | Perry looks for a project of the workspace with this remote (not archived). It compares the normalized remote: the user name, the scheme, the SSH port, `.git` and slashes at the end are not part of it, and the host is lower case (`perry_protocol::import::normalize_git_remote`). `git@example.org:team/app.git` and `https://example.org/team/app` are the same remote. The route refuses the whole request when a root has no match (400 `project_not_found`) or more than one (409 `ambiguous_project`). The route does not make projects or workspaces. |
 | `projects[].default_branch`, `name` | Information. A client can use them to make a project before it calls the route. |
-| `projects[].source_id`, `threads[].source_id` | With `source.app`, these ids tell Perry that a thread was imported before. A second import of the same thread gives the same session or the answer 409. |
+| `threads[].source_id` | With `source.app`, this id tells Perry that a thread was imported before. Perry stores `[source.app, source_id]` (a JSON array) in `sessions.imported_from`. The index is unique for each workspace. A second import of the same thread gives the answer 409 `already_imported` (not the same session). A thread with `source_id` `null` has no such check: the route imports it each time and adds a warning. |
+| `projects[].source_id` | Information. |
 | `threads[].title` | The title of the session. |
 | `threads[].created_at`, `updated_at` | The original times of the session. Perry does not change them to the time of the import. |
 | `threads[].kind`, `parent_key`, `parent_tool_call_id`, `fork_entry_id` | Perry makes the links of its session tree from them: delegate (`delegate_key`), side chat and fork (`fork_entry_id`, `forked_from`). |
-| `threads[].file` | The session file. Perry writes it to the session directory of the runner under its own name. It rewrites `cwd` and `parentSession` of the header. It never overwrites a file. |
+| `threads[].file` | The session file. The runner writes it to the session directory as `<header time>_<id>.jsonl`. It sets `cwd` of the header to the directory of the new session and removes `parentSession`. When another session file has the same header `id`, the runner gives the new file a new `id`. It never overwrites a file. |
 | `threads[].model_hint` | Information. Perry does not select a model from it. |
-| `threads[].archived` | Perry archives the imported session when the value is `true`. |
-| `threads[].branch` | Perry makes the worktree of the session on this branch when the project has it, and else on the default branch. Changes that were not committed in the source are not in the import. |
-| `warnings` | Perry shows the warnings to the user. |
+| `threads[].archived` | When the value is `true`, the session is archived and `stopped`. It has no worktree (its `cwd` is the project directory). Archive is final in Perry, so the session stays archived. |
+| `threads[].branch` | Perry makes the worktree of the session on a new branch `perry/<slug>` that starts at this branch when the project has it (a local branch, or a remote-tracking branch `<remote>/<branch>`), and else at the default branch, with a warning. An error of git is an error of the request, not a missing branch. Changes that were not committed in the source are not in the import. |
+| `warnings` | Perry returns the warnings of the manifest, of the validator and of the route in the answer. |
 | `counts` | Perry checks them. They have no other use. |
 
-The imported sessions are idle. The first prompt starts pi with the installed file.
+The imported sessions are `idle`. The import starts no pi process. The first prompt starts pi with the installed file. The route does not choose a model.
+
+The attachments are stored in `<ws_root>/.perry/attachments/<import id>/<name>`, outside all worktrees. The route does not make attachment rows. The runner replaces the references in the session text with these paths.
+
+The answer is `{sessions: [{key, session_id}], warnings, source}` with the status 201.
 
 ## 7. What Perry refuses
 
@@ -364,13 +373,18 @@ The validator gives an error with a **code**, a **location** and a short message
 
 Warnings (they do not refuse the bundle): `unmatched_tool_call`, `unmatched_tool_result`.
 
-The route (WI-129) adds its own refusals. The main ones:
+The route (WI-129) adds its own refusals:
 
-- A thread whose project is not in the workspace (no project with the same git remote).
-- A thread that was imported before, if the request does not allow the same session again.
-- A runner that is too old to install session files.
+| Status | Code | Meaning |
+|---|---|---|
+| 400 | `invalid_bundle` | The validator refused the bundle, or the runner refused a session file. The message has the codes and locations of up to 10 issues. It has no content of a session. |
+| 400 | `project_not_found` | A root thread has a project with no `git_remote`, or the workspace has no project with this remote. |
+| 409 | `ambiguous_project` | More than one project of the workspace has the git remote. |
+| 409 | `already_imported` | A thread has the same `source.app` and `source_id` as a session of the workspace. |
+| 413 | `too_large` | The body is larger than `api.max_import_bytes`. |
+| 501 | `runner_outdated` | The runner is too old to install session files. Recreate the workspace container. |
 
-The route never makes a workspace or a project.
+The usual codes for a missing right (403, 404), an archived workspace (409) and a runner that is not available (503, 504) also apply. The route never makes a workspace or a project.
 
 ## 8. What a schema cannot check
 

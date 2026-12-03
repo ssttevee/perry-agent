@@ -32,6 +32,7 @@ pub mod fake;
 mod files;
 mod fork;
 mod hub;
+mod imports;
 pub(crate) mod links;
 pub(crate) mod mapping;
 mod marks;
@@ -179,6 +180,11 @@ pub fn router(state: AppState) -> Router {
         .route("/sessions/{s}/children", get(children::list))
         .route("/sessions/{s}/side-chats", post(children::create_side_chat))
         .route("/sessions/{s}/fork", post(fork::fork))
+        .route(
+            "/workspaces/{ws}/imports",
+            // The handler counts the bytes (`max_import_bytes`).
+            post(imports::import).layer(DefaultBodyLimit::disable()),
+        )
         .route("/sessions/{s}/prompts", get(prompts::list))
         .route("/sessions/{s}/entries", get(sessions::entries))
         .route(

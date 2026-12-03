@@ -2094,6 +2094,25 @@ impl RunnerClient for RunnerPool {
             .map_err(map_err)
     }
 
+    async fn import_session(
+        &self,
+        workspace: WorkspaceId,
+        op: perry_protocol::runner::ImportOp,
+    ) -> Result<Option<crate::api::runner::SessionImported>, RunnerError> {
+        Ok(self
+            .client(workspace)
+            .await?
+            .import_session(op)
+            .await
+            .map_err(map_err)?
+            .map(
+                |(pi_session_id, pi_session_file)| crate::api::runner::SessionImported {
+                    pi_session_id,
+                    pi_session_file,
+                },
+            ))
+    }
+
     async fn commands(
         &self,
         workspace: WorkspaceId,

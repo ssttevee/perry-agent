@@ -449,6 +449,30 @@ impl Core {
                     core.reply(id, result).await;
                 });
             }
+            ServerToRunner::ImportSession { id, op } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let root = core.state.config.ws_root.clone();
+                    let session_dir = core.state.config.session_dir();
+                    let result = tokio::task::spawn_blocking(move || {
+                        super::import_ops::run(&root, &session_dir, op)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())))
+                    .map(|out| match out {
+                        super::import_ops::Output::Ack => RunnerToServer::Ack { id },
+                        super::import_ops::Output::Imported {
+                            pi_session_id,
+                            pi_session_file,
+                        } => RunnerToServer::SessionImported {
+                            id,
+                            pi_session_id,
+                            pi_session_file,
+                        },
+                    });
+                    core.reply(id, result).await;
+                });
+            }
             ServerToRunner::Models { id, cwd } => {
                 let core = self.clone();
                 tokio::spawn(async move {

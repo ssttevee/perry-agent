@@ -63,6 +63,10 @@ pub enum Call {
         workspace: WorkspaceId,
         op: perry_protocol::runner::AttachmentOp,
     },
+    ImportSession {
+        workspace: WorkspaceId,
+        op: perry_protocol::runner::ImportOp,
+    },
     Models {
         workspace: WorkspaceId,
         cwd: String,
@@ -158,6 +162,8 @@ struct Inner {
     pi_schemas_reply: Option<perry_protocol::runner::PiSchemas>,
     fail_chat_dir: Option<RunnerError>,
     fail_attachment: Option<RunnerError>,
+    /// The next `import_session` call of this kind (`put`, `commit` or `abort`) fails.
+    fail_import: Vec<(&'static str, usize, RunnerError)>,
     models_reply: Option<Vec<perry_protocol::ModelInfo>>,
     fail_commands: Option<RunnerError>,
     commands_reply: Option<Vec<perry_protocol::SlashCommand>>,
@@ -378,6 +384,17 @@ impl FakeRunner {
     /// Make the next `reload_session` call fail.
     pub fn fail_next_reload(&self, error: RunnerError) {
         self.lock().fail_reload = Some(error);
+    }
+
+    /// Make the next `import_session` call with this operation (`put`, `commit` or `abort`)
+    /// fail.
+    pub fn fail_next_import(&self, op: &'static str, error: RunnerError) {
+        self.fail_import_after(op, 0, error);
+    }
+
+    /// Like [`Self::fail_next_import`], after `skip` calls with this operation succeeded.
+    pub fn fail_import_after(&self, op: &'static str, skip: usize, error: RunnerError) {
+        self.lock().fail_import.push((op, skip, error));
     }
 
     /// Make the next `fork_session` call fail.
@@ -679,6 +696,41 @@ impl RunnerClient for FakeRunner {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+
+    async fn import_session(
+        &self,
+        workspace: WorkspaceId,
+        op: perry_protocol::runner::ImportOp,
+    ) -> Result<Option<super::runner::SessionImported>, RunnerError> {
+        use perry_protocol::runner::ImportOp;
+        let kind = match &op {
+            ImportOp::Put { .. } => "put",
+            ImportOp::Commit { .. } => "commit",
+            ImportOp::Abort { .. } => "abort",
+        };
+        self.record(Call::ImportSession {
+            workspace,
+            op: op.clone(),
+        })?;
+        {
+            let mut inner = self.lock();
+            if let Some(at) = inner.fail_import.iter().position(|(k, _, _)| *k == kind) {
+                if inner.fail_import[at].1 == 0 {
+                    return Err(inner.fail_import.remove(at).2);
+                }
+                inner.fail_import[at].1 -= 1;
+            }
+        }
+        Ok(match op {
+            ImportOp::Commit { import_id, .. } => Some(super::runner::SessionImported {
+                pi_session_id: format!("pi-{import_id}"),
+                pi_session_file: format!(
+                    "/ws/sessions/2026-11-01T10-00-00-000Z_pi-{import_id}.jsonl"
+                ),
+            }),
+            _ => None,
+        })
     }
 
     async fn commands(

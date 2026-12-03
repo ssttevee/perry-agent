@@ -2836,3 +2836,71 @@ fn runner_update_messages() {
                "result": {"type": "update_started", "update_id": "u1"}}),
     );
 }
+
+/// WI-129: the import requests and their answer.
+#[test]
+fn import_session_types() {
+    check(
+        ServerToRunner::ImportSession {
+            id: RequestId(4),
+            op: ImportOp::Put {
+                import_id: SESSION.into(),
+                file: ImportFile::Attachment {
+                    name: "a.txt".into(),
+                },
+                offset: 3,
+                data: "aGk=".into(),
+                last: true,
+            },
+        },
+        json!({"type": "import_session", "id": 4, "op": {"op": "put", "import_id": SESSION,
+               "file": {"kind": "attachment", "name": "a.txt"}, "offset": 3, "data": "aGk=",
+               "last": true}}),
+    );
+    check(
+        ServerToRunner::ImportSession {
+            id: RequestId(5),
+            op: ImportOp::Commit {
+                import_id: SESSION.into(),
+                cwd: "/ws/chats/c-1".into(),
+            },
+        },
+        json!({"type": "import_session", "id": 5,
+               "op": {"op": "commit", "import_id": SESSION, "cwd": "/ws/chats/c-1"}}),
+    );
+    check(
+        ServerToRunner::ImportSession {
+            id: RequestId(6),
+            op: ImportOp::Abort {
+                import_id: SESSION.into(),
+                pi_session_file: None,
+            },
+        },
+        json!({"type": "import_session", "id": 6, "op": {"op": "abort", "import_id": SESSION}}),
+    );
+    check(
+        RunnerToServer::SessionImported {
+            id: RequestId(5),
+            pi_session_id: "pi-2".into(),
+            pi_session_file: "/ws/sessions/t_pi-2.jsonl".into(),
+        },
+        json!({"type": "session_imported", "id": 5, "pi_session_id": "pi-2",
+               "pi_session_file": "/ws/sessions/t_pi-2.jsonl"}),
+    );
+    check(
+        ImportResponse {
+            sessions: vec![ImportedSession {
+                key: "root".into(),
+                session_id: session(),
+            }],
+            warnings: vec!["w".into()],
+            source: ImportSource {
+                app: "app".into(),
+                version: "1".into(),
+                exported_at: "2026-11-01T10:00:00Z".into(),
+            },
+        },
+        json!({"sessions": [{"key": "root", "session_id": SESSION}], "warnings": ["w"],
+               "source": {"app": "app", "version": "1", "exported_at": "2026-11-01T10:00:00Z"}}),
+    );
+}

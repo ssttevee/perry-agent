@@ -30,6 +30,8 @@ pub struct ApiConfig {
     pub ws_root: String,
     /// The largest file of an upload, in bytes (WI-071). The default is 25 MiB.
     pub max_attachment_bytes: u64,
+    /// The largest session import bundle, in bytes (WI-129). The default is 256 MiB.
+    pub max_import_bytes: u64,
     /// The public URL of the server. The enrollment commands of executors use it. The app
     /// sets it from `base_url`.
     pub public_url: String,
@@ -50,6 +52,7 @@ impl Default for ApiConfig {
             ws_resync_buffer: limits.resync_buffer,
             ws_root: "/ws".to_owned(),
             max_attachment_bytes: 25 * 1024 * 1024,
+            max_import_bytes: 256 * 1024 * 1024,
             public_url: String::new(),
             executor_ca_url: None,
             executor_ca_file: None,
@@ -110,6 +113,8 @@ pub struct StateInner {
     pub ws_root: String,
     /// The largest upload in bytes.
     pub max_attachment_bytes: u64,
+    /// The largest session import bundle in bytes.
+    pub max_import_bytes: u64,
     /// The live executor connections and the exec relay (WI-088).
     pub executors: Arc<super::executor_hub::ExecutorHub>,
     /// The public URL of the server, for the enrollment commands.
@@ -162,6 +167,7 @@ impl AppState {
             pi_schemas: Default::default(),
             ws_root: config.ws_root.trim_end_matches('/').to_owned(),
             max_attachment_bytes: config.max_attachment_bytes,
+            max_import_bytes: config.max_import_bytes,
             executors,
             public_url: config.public_url.clone(),
             executor_ca: super::executors::ExecutorCa::from_config(config),

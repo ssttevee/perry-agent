@@ -236,6 +236,10 @@ pub enum ServerToRunner {
     ChatDir { id: RequestId, op: ChatDirOp },
     /// Store or remove an uploaded file of a workspace (WI-071). Response: `ack`.
     Attachment { id: RequestId, op: AttachmentOp },
+    /// Install an imported session file (WI-129). Response: `ack` for `put` and `abort`,
+    /// `session_imported` for `commit`. A runner that does not know this request answers
+    /// `error` with the code `unsupported`.
+    ImportSession { id: RequestId, op: ImportOp },
     /// Read the file system of a session `cwd` (design-v2 section 8.2). Response: `fs_result`.
     ///
     /// `cwd` is the working directory of the session. The runner needs no pi process.
@@ -470,6 +474,14 @@ pub enum RunnerToServer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_seq: Option<u64>,
         text: String,
+    },
+    /// The answer to `import_session` with `commit`.
+    SessionImported {
+        id: RequestId,
+        /// The id in the header of the installed file. It is the id of the thread when no
+        /// other session file has it. Else it is a new id.
+        pi_session_id: String,
+        pi_session_file: String,
     },
     /// The raw pi response to an `rpc` command.
     ///
@@ -777,6 +789,54 @@ pub enum AttachmentOp {
     },
     /// Remove the directory of the file. A missing directory is a success.
     Remove { attachment_id: String },
+}
+
+/// The file of an import that a `put` writes. The server never sends a path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ImportFile {
+    /// The pi session file of the thread.
+    Session,
+    /// An attachment of the thread. `name` is one file name (the attachment name rules).
+    Attachment { name: String },
+}
+
+/// An operation of a session import (WI-129). An import has an `import_id` (a UUID that the
+/// server makes). The runner keeps the staged files of an import in
+/// `<ws_root>/.perry/imports/<import_id>/`. It never takes a path from the server.
+///
+/// `put` sends a file in chunks. The first chunk has `offset` 0. Each next chunk has the offset
+/// where the last one ended; else the runner answers `bad_offset`. A file is complete when the
+/// chunk with `last` is in. A file cannot be sent two times (`exists`).
+///
+/// `commit` installs the staged files: it rewrites the session file for `cwd`, replaces the
+/// references to attachments, moves the attachments to
+/// `<ws_root>/.perry/attachments/<import_id>/` and publishes the session file in the session
+/// directory. It never overwrites a file. Response: `session_imported`.
+///
+/// `abort` removes the staged files of the import, the installed attachments and (when
+/// `pi_session_file` is set) the installed session file. It is safe to repeat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ImportOp {
+    Put {
+        import_id: String,
+        file: ImportFile,
+        offset: u64,
+        /// The bytes of this chunk, in base64.
+        data: String,
+        last: bool,
+    },
+    Commit {
+        import_id: String,
+        /// The working directory of the new session. The runner writes it to the header.
+        cwd: String,
+    },
+    Abort {
+        import_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pi_session_file: Option<String>,
+    },
 }
 
 /// A git operation for the runner. The `op` field selects the operation.

@@ -27,7 +27,7 @@ pub fn root(ws_root: &Path) -> PathBuf {
     ws_root.join(".perry").join("attachments")
 }
 
-fn check_id(id: &str) -> Result<(), OpError> {
+pub(super) fn check_id(id: &str) -> Result<(), OpError> {
     match uuid::Uuid::parse_str(id) {
         // The canonical text only: no braces, no `urn:` prefix.
         Ok(u) if u.hyphenated().to_string() == id => Ok(()),
@@ -53,7 +53,7 @@ pub fn check_name(name: &str) -> Result<(), OpError> {
 /// Make sure that `dir` is a real directory (not a symbolic link): make it if it is missing.
 /// A process of the workspace could replace a directory with a link and so point a write at
 /// another place.
-fn ensure_dir(dir: &Path, create: bool) -> Result<bool, OpError> {
+pub(super) fn ensure_dir(dir: &Path, create: bool) -> Result<bool, OpError> {
     let io = |e: std::io::Error| OpError::new("io_error", e.to_string());
     match std::fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() => Ok(true),
@@ -73,7 +73,11 @@ fn ensure_dir(dir: &Path, create: bool) -> Result<bool, OpError> {
 
 /// Check (and make) the directories above `<id>`, then `<id>` itself when `create` is set.
 /// Returns `false` when the directory of the upload does not exist and `create` is not set.
-fn upload_dir(ws_root: &Path, id: &str, create: bool) -> Result<Option<PathBuf>, OpError> {
+pub(super) fn upload_dir(
+    ws_root: &Path,
+    id: &str,
+    create: bool,
+) -> Result<Option<PathBuf>, OpError> {
     let perry = ws_root.join(".perry");
     let base = perry.join("attachments");
     let dir = base.join(id);

@@ -929,3 +929,30 @@ pub struct PiSettingsResponse {
 pub struct PiGlobalSettingsResponse {
     pub settings: serde_json::Map<String, serde_json::Value>,
 }
+
+/// One thread that `POST /workspaces/{ws}/imports` made into a session (WI-129).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedSession {
+    /// The key of the thread in the bundle.
+    pub key: String,
+    pub session_id: crate::SessionId,
+}
+
+/// What the manifest says about the writer of the bundle. Perry shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportSource {
+    pub app: String,
+    pub version: String,
+    pub exported_at: String,
+}
+
+/// Response of `POST /workspaces/{ws}/imports`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportResponse {
+    /// The sessions that the route made, in the order of the manifest.
+    pub sessions: Vec<ImportedSession>,
+    /// The warnings of the writer, of the validator and of the route (for example a thread
+    /// that the route skipped).
+    pub warnings: Vec<String>,
+    pub source: ImportSource,
+}
