@@ -19,7 +19,7 @@ impl Layout {
 }
 
 /// Files that the workspace layer overrides over the global layer.
-const SINGLE_FILES: [&str; 3] = ["models.json", "SYSTEM.md", "APPEND_SYSTEM.md"];
+const SINGLE_FILES: [&str; 2] = ["SYSTEM.md", "APPEND_SYSTEM.md"];
 
 /// One file to write.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +119,13 @@ pub fn build_plan(
     }
     if let Some(bytes) = workspace.get("AGENTS.md") {
         put(Layout::WORKSPACE_AGENTS.to_owned(), bytes.to_vec(), false);
+    }
+
+    // models.json: the `providers` of both files joined by id (WI-140).
+    if let Some(bytes) =
+        crate::models::merge_models(global.get("models.json"), workspace.get("models.json"))
+    {
+        put(format!("{}/models.json", Layout::AGENT_DIR), bytes, false);
     }
 
     // Single-file items: the workspace wins.

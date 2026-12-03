@@ -930,3 +930,61 @@ async fn removing_a_session_removes_its_queue_file() {
     assert!(!queue_file.exists());
     sup.shutdown().await;
 }
+
+#[tokio::test]
+async fn an_idle_process_restarts_before_the_next_command_when_the_config_changed() {
+    let fx = Fixture::new();
+    let sup = supervisor(cfg());
+    sup.create_session("c1", fx.config()).await.unwrap();
+    assert_eq!(fx.starts().len(), 1);
+    // No change: the process stays.
+    sup.send("c1", commands::get_state()).await.unwrap();
+    assert_eq!(fx.starts().len(), 1);
+    // A change marks the session. Nothing restarts until a command needs the process.
+    sup.config_changed();
+    assert_eq!(fx.starts().len(), 1);
+    sup.send("c1", commands::get_state()).await.unwrap();
+    let starts = fx.starts();
+    assert_eq!(starts.len(), 2);
+    // The new process resumes the same session file.
+    let file = sup.status("c1").await.unwrap().session_file.unwrap();
+    assert_eq!(starts[1]["sessionFile"], file.to_str().unwrap());
+    // The mark is gone after the restart.
+    sup.send("c1", commands::get_state()).await.unwrap();
+    assert_eq!(fx.starts().len(), 2);
+    sup.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_busy_process_is_not_cut_for_a_config_change() {
+    let fx = Fixture::new();
+    let sup = supervisor(cfg());
+    sup.create_session("c2", fx.config()).await.unwrap();
+    sup.send("c2", commands::prompt("long", None))
+        .await
+        .unwrap();
+    for _ in 0..200 {
+        if sup.status("c2").await.unwrap().busy {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(sup.status("c2").await.unwrap().busy);
+    sup.config_changed();
+    // A command during the turn does not restart the process.
+    sup.send("c2", commands::get_state()).await.unwrap();
+    assert_eq!(fx.starts().len(), 1);
+    assert!(sup.status("c2").await.unwrap().busy);
+    sup.send("c2", commands::abort()).await.unwrap();
+    for _ in 0..200 {
+        if !sup.status("c2").await.unwrap().busy {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!sup.status("c2").await.unwrap().busy);
+    // The session stays marked: the first command after the turn restarts the process.
+    sup.send("c2", commands::get_state()).await.unwrap();
+    assert_eq!(fx.starts().len(), 2);
+    sup.shutdown().await;
+}

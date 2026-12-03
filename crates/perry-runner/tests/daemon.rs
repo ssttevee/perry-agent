@@ -1620,6 +1620,73 @@ fn has_pair(args: &[String], flag: &str, value: &str) -> bool {
 }
 
 #[tokio::test]
+async fn a_new_key_restarts_the_idle_pi_before_the_next_prompt() {
+    let tmp = TempDir::new().unwrap();
+    let pi = logging_pi(tmp.path());
+    let fx = Fixture::with(move |c| c.pi_bin = pi).await;
+    let (client, _rx) = fx.client().await;
+    let sid = SessionId::new();
+    client
+        .start_session(
+            sid,
+            StartSession {
+                cwd: fx.ws().display().to_string(),
+                ..StartSession::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(pi_starts(tmp.path()).len(), 1);
+    // A sync that changes no startup file (a context file only) does not restart pi.
+    client
+        .sync_config(
+            vec![layer(ConfigScope::Global, "AGENTS.md", Some("# g"))],
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    client.rpc(sid, json!({"type": "get_state"})).await.unwrap();
+    assert_eq!(pi_starts(tmp.path()).len(), 1);
+    // A new key changes `auth.json`: the idle process restarts before the next command.
+    let keys = perry_protocol::runner::RunnerSecrets {
+        provider_keys: [("inst".to_owned(), "k".to_owned())].into(),
+        git_credentials: Vec::new(),
+    };
+    client
+        .sync_config(
+            vec![layer(ConfigScope::Global, "AGENTS.md", Some("# g"))],
+            keys.clone(),
+        )
+        .await
+        .unwrap();
+    client.rpc(sid, json!({"type": "get_state"})).await.unwrap();
+    assert_eq!(pi_starts(tmp.path()).len(), 2);
+    // The same push again changes nothing.
+    client
+        .sync_config(
+            vec![layer(ConfigScope::Global, "AGENTS.md", Some("# g"))],
+            keys,
+        )
+        .await
+        .unwrap();
+    client.rpc(sid, json!({"type": "get_state"})).await.unwrap();
+    assert_eq!(pi_starts(tmp.path()).len(), 2);
+    // A change of `models.json` restarts it too.
+    client
+        .write_layers(vec![layer(
+            ConfigScope::Global,
+            "models.json",
+            Some(r#"{"providers": {"inst": {}}}"#),
+        )])
+        .await
+        .unwrap();
+    client.rpc(sid, json!({"type": "get_state"})).await.unwrap();
+    assert_eq!(pi_starts(tmp.path()).len(), 3);
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
 async fn fork_start_makes_a_new_file_and_resumes_it_later() {
     let tmp = TempDir::new().unwrap();
     let pi = logging_pi(tmp.path());

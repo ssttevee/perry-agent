@@ -6,6 +6,10 @@
 //! - The API key is the secret `provider.<id>` of the layer. Perry puts it into `auth.json`, and
 //!   pi uses it before an `apiKey` of `models.json`. The server never sends a key back, so the
 //!   page shows only that a key is set.
+//! - Pi lists the models of a provider only when the provider has a key (WI-140). For a server
+//!   that needs no key, the form has the choice "No key needed": the page then writes the
+//!   placeholder `apiKey` (`NO_KEY`) into the file. A provider that has no key at all gets a
+//!   warning and a one-click fix. An `apiKey` that the user wrote stays as it is.
 //! - "List models" asks the runner of a workspace to call `GET <base url>/models`. The runner
 //!   can reach hosts that this app cannot. The page sends a key that the user typed only when
 //!   the user turns on "Send the key". It never sends a stored key.
@@ -17,8 +21,8 @@ use super::common::{
 };
 use super::pi_settings::PiScope;
 use crate::model::providers::{
-    API_TYPES, ModelForm, ModelsFile, ProviderForm, add_models, check, headers_text, parse_headers,
-    secret_name,
+    API_TYPES, FileApiKey, KeyChoice, ModelForm, ModelsFile, ProviderForm, add_models, check,
+    headers_text, parse_headers, secret_name,
 };
 use crate::model::settings::{CHANGED_BY_SOMEONE_ELSE, error_text, sync_note};
 use crate::theme::theme;
@@ -36,6 +40,15 @@ const FILE: &str = "models.json";
 
 /// The API type of a new provider.
 const DEFAULT_API: &str = "openai-completions";
+
+/// The text of the warning for a provider that has no key. Pi lists no model for it.
+const NO_KEY_WARNING: &str = "Pi shows no models for this provider until it has a key.";
+
+/// When a change applies. It follows the config layers (design section 10) and the restart of
+/// an idle pi process by the runner (WI-140).
+const APPLY_NOTE: &str = "New sessions use the change at once. A session that is idle restarts \
+                          its pi before the next prompt. A session that works now uses the \
+                          change at the next prompt after its turn (or after /reload).";
 
 enum Phase {
     Loading,
@@ -77,8 +90,10 @@ struct Editor {
     send_key: bool,
     /// The ids that the endpoint listed, each with its pick state.
     listed: Option<Load<Vec<(String, bool)>>>,
-    /// The file has an `apiKey` for this provider. The page keeps it.
-    file_has_api_key: bool,
+    /// The `apiKey` that the file has for this provider. The page keeps one that it did not write.
+    file_key: FileApiKey,
+    /// Does the server need a key?
+    key_choice: KeyChoice,
 }
 
 pub struct ProvidersView {
@@ -93,6 +108,10 @@ pub struct ProvidersView {
     revision: Option<u64>,
     /// The names of the secrets of the layer.
     secrets: Load<Vec<String>>,
+    /// The providers of the Instance `models.json`. Only a workspace page has them, and only
+    /// when the user can read the Instance files (the read is best effort). They apply to the
+    /// workspace too, and a provider with the same id in the workspace file replaces them.
+    inherited: Vec<ProviderForm>,
     generation: u64,
     editor: Option<Editor>,
     confirm_remove: Option<String>,
@@ -124,6 +143,7 @@ impl ProvidersView {
             file: None,
             revision: None,
             secrets: Load::Loading,
+            inherited: Vec::new(),
             generation: 0,
             editor: None,
             confirm_remove: None,
@@ -238,15 +258,35 @@ impl ProvidersView {
                     Vec::new()
                 };
                 let names = secrets.into_iter().map(|s| s.name).collect();
-                Ok((file, names))
+                // The Instance providers apply to a workspace. The read can fail for a user
+                // who is no admin. Then the page shows none.
+                let inherited = if global {
+                    Vec::new()
+                } else {
+                    store
+                        .config_files(server, ConfigTarget::Global)
+                        .await
+                        .ok()
+                        .and_then(|files| files.into_iter().find(|f| f.path == FILE))
+                        .and_then(|f| ModelsFile::parse(&f.content).ok())
+                        .map(|m| {
+                            m.provider_ids()
+                                .iter()
+                                .filter_map(|id| m.provider(id))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                Ok((file, names, inherited))
             },
             move |this, result, _, cx| {
                 if this.generation != generation {
                     return;
                 }
                 match result {
-                    Ok((file, names)) => {
+                    Ok((file, names, inherited)) => {
                         this.secrets = Load::Ready(names);
+                        this.inherited = inherited;
                         this.apply_file(file);
                     }
                     Err(e) => this.phase = Phase::Failed(error_text(&e)),
@@ -280,6 +320,24 @@ impl ProvidersView {
                     Phase::BadFile(format!("{message} Fix models.json in Config files first."));
             }
         }
+    }
+
+    /// `true` if the page knows the secrets of its layer. A user without the secret right, or a
+    /// failed load, does not know them: the page then makes no claim that a key is missing.
+    fn secrets_known(&self) -> bool {
+        self.can_secrets && self.secrets.ready().is_some()
+    }
+
+    /// `true` if pi will show no models for the provider: no `apiKey` in the file and no secret
+    /// of this layer. A global secret (for a workspace page) or a pi login can still give a key,
+    /// so this can be a false alarm. The text of the warning says so.
+    fn lacks_key(&self, id: &str) -> bool {
+        self.secrets_known()
+            && !self.key_is_set(id)
+            && self
+                .file
+                .as_ref()
+                .is_some_and(|f| f.api_key_state(id) == FileApiKey::Missing)
     }
 
     fn key_is_set(&self, id: &str) -> bool {
@@ -333,7 +391,10 @@ impl ProvidersView {
             .iter()
             .map(|m| Self::model_row(m, window, cx))
             .collect();
-        let file_has_api_key = self.file.as_ref().is_some_and(|f| f.has_api_key(&form.id));
+        let file_key = self
+            .file
+            .as_ref()
+            .map_or(FileApiKey::Missing, |f| f.api_key_state(&form.id));
         self.list_epoch += 1;
         self.editor = Some(Editor {
             is_new,
@@ -347,7 +408,8 @@ impl ProvidersView {
             models,
             send_key: false,
             listed: None,
-            file_has_api_key,
+            file_key,
+            key_choice: form.key_choice,
             baseline: form,
         });
         self.error = None;
@@ -400,6 +462,7 @@ impl ProvidersView {
                     image_input: m.image_input,
                 })
                 .collect(),
+            key_choice: editor.key_choice,
         };
         match parse_headers(&text(&editor.headers)) {
             Ok(headers) => {
@@ -436,6 +499,12 @@ impl ProvidersView {
         let key = editor.key.read(cx).text().to_owned();
         if !key.is_empty() && !self.can_secrets {
             self.error = Some("You cannot set secrets. Clear the key field.".to_owned());
+            cx.notify();
+            return;
+        }
+        if !key.is_empty() && form.key_choice == KeyChoice::NoKey {
+            self.error =
+                Some("Clear the key field, or choose that the server needs a key.".to_owned());
             cx.notify();
             return;
         }
@@ -528,6 +597,7 @@ impl ProvidersView {
                     }
                     None => {}
                 }
+                notes.push(APPLY_NOTE.to_owned());
                 let text = notes.join(" ");
                 cx.emit(SectionEvent::Flash(if warn {
                     Flash::Warn(text)
@@ -588,6 +658,66 @@ impl ProvidersView {
                             Some(e) => e.base_revision = Some(saved.value.revision),
                             None => {}
                         }
+                        this.reload(window, cx);
+                    }
+                    Err(e) if e.is_precondition_failed() => this.conflict = true,
+                    Err(e) => this.error = Some(error_text(&e)),
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    /// The one-click fix for a provider that has no key: choose "No key needed" and save. It
+    /// writes only the placeholder `apiKey` and keeps all other content of the file.
+    fn use_no_key(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        // An open form has edits and a base revision. The fix would make them out of date, so
+        // it needs a closed form. The list hides the button while a form is open.
+        if self.busy
+            || !self.can_write
+            || self.editor.is_some()
+            || !matches!(self.phase, Phase::Ready)
+        {
+            return;
+        }
+        let Some(file) = &self.file else {
+            return;
+        };
+        let mut next = file.clone();
+        // Only the placeholder changes. This does not rewrite the other fields of the provider.
+        if !next.add_placeholder_key(&id) {
+            return;
+        }
+        let text = next.to_text();
+        let when = self
+            .revision
+            .map_or(ConfigWrite::Create, ConfigWrite::Replace);
+        self.busy = true;
+        self.error = None;
+        let (store, server, target) = (self.ctx.store.clone(), self.ctx.server, self.target());
+        spawn_op(
+            window,
+            cx,
+            async move {
+                store
+                    .put_config_file(server, target, FILE, &text, when)
+                    .await
+            },
+            move |this, result, window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(saved) => {
+                        let pending = sync_note(saved.sync, "Provider");
+                        let head = pending
+                            .clone()
+                            .unwrap_or_else(|| format!("Provider {id} saved with no key."));
+                        let text = format!("{head} {APPLY_NOTE}");
+                        cx.emit(SectionEvent::Flash(if pending.is_some() {
+                            Flash::Warn(text)
+                        } else {
+                            Flash::Info(text)
+                        }));
                         this.reload(window, cx);
                     }
                     Err(e) if e.is_precondition_failed() => this.conflict = true,
@@ -753,12 +883,15 @@ impl ProvidersView {
         }
         for (i, id) in ids.iter().enumerate() {
             let form = file.provider(id).unwrap_or_default();
-            let key = match (&self.secrets, self.key_is_set(id)) {
-                (Load::Ready(_), true) => "key set",
-                (Load::Ready(_), false) if file.has_api_key(id) => "key in the file",
-                (Load::Ready(_), false) => "no key",
-                _ => "",
+            let state = file.api_key_state(id);
+            let key = match state {
+                _ if self.key_is_set(id) => "key set",
+                FileApiKey::Placeholder => "no key needed",
+                FileApiKey::Other => "key in the file",
+                FileApiKey::Missing if self.secrets_known() => "no key",
+                FileApiKey::Missing => "",
             };
+            let warn = self.lacks_key(id);
             let detail = format!(
                 "{} · {} model{}{}{}",
                 if form.base_url.is_empty() {
@@ -771,9 +904,22 @@ impl ProvidersView {
                 if key.is_empty() { "" } else { " · " },
                 key
             );
+            let mut description = div().flex().flex_col().gap_1().child(muted(detail, cx));
+            if warn {
+                description = description.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme(cx).warn)
+                        .child(format!(
+                            "{NO_KEY_WARNING} If the server needs no key, use no key. A key in a \
+                         global secret or a pi login also counts, and this page cannot see it."
+                        )),
+                );
+            }
             let edit_id = id.clone();
             let remove_id = id.clone();
             let confirming = self.confirm_remove.as_deref() == Some(id.as_str());
+            let fix_id = id.clone();
             let mut actions =
                 button_row().child(
                     button(
@@ -786,6 +932,13 @@ impl ProvidersView {
                         this.edit_provider(&edit_id, window, cx)
                     })),
                 );
+            if self.can_write && warn && self.editor.is_none() {
+                actions = actions.child(
+                    button(("use-no-key", i), "Use no key", Kind::Plain, cx).on_click(cx.listener(
+                        move |this, _, window, cx| this.use_no_key(fix_id.clone(), window, cx),
+                    )),
+                );
+            }
             if self.can_write {
                 actions = actions.child(
                     button(
@@ -811,7 +964,7 @@ impl ProvidersView {
             rows.push(
                 settings_row(
                     id.clone(),
-                    Some(muted(detail, cx).into_any_element()),
+                    Some(description.into_any_element()),
                     actions,
                     stack,
                 )
@@ -819,6 +972,56 @@ impl ProvidersView {
             );
         }
         rows_card(rows, cx).into_any_element()
+    }
+
+    /// The providers of the Instance layer, read only. A workspace provider with the same id
+    /// replaces them.
+    fn render_inherited(&self, stack: bool, cx: &mut Context<Self>) -> AnyElement {
+        let own = self
+            .file
+            .as_ref()
+            .map(|f| f.provider_ids())
+            .unwrap_or_default();
+        let rows: Vec<AnyElement> = self
+            .inherited
+            .iter()
+            .map(|form| {
+                let state = if own.contains(&form.id) {
+                    "replaced by the provider of this workspace"
+                } else {
+                    "applies to this workspace"
+                };
+                let detail = format!(
+                    "{} · {} model{} · {state}",
+                    if form.base_url.is_empty() {
+                        "no base URL"
+                    } else {
+                        form.base_url.as_str()
+                    },
+                    form.models.len(),
+                    if form.models.len() == 1 { "" } else { "s" },
+                );
+                settings_row(
+                    form.id.clone(),
+                    Some(muted(detail, cx).into_any_element()),
+                    div(),
+                    stack,
+                )
+                .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(title("From the Instance"))
+            .child(muted(
+                "An admin changes these on the Instance page. Their keys are the Instance \
+                 secrets, and a workspace secret with the same name replaces them.",
+                cx,
+            ))
+            .child(rows_card(rows, cx))
+            .into_any_element()
     }
 
     fn text_row(
@@ -901,7 +1104,7 @@ impl ProvidersView {
             stack,
             cx,
         ));
-        rows.push(self.render_key_row(editor, &id_text, stack, cx));
+        rows.extend(self.render_key_row(editor, &id_text, stack, cx));
         let mut col = div().flex().flex_col().gap_4();
         col = col.child(title(if editor.is_new {
             "New provider"
@@ -949,35 +1152,114 @@ impl ProvidersView {
         col.into_any_element()
     }
 
+    /// The rows for the key: the choice (needs a key, or no key needed), and the key field.
     fn render_key_row(
         &self,
         editor: &Editor,
         id: &str,
         stack: bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if !self.can_secrets {
-            return settings_row(
-                "API key",
-                Some(
-                    muted(
-                        "Only owners and instance admins can set the key of a provider.",
-                        cx,
+    ) -> Vec<AnyElement> {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        // A key that the user wrote in the file stays, so the choice would change nothing.
+        let own_key = editor.file_key == FileApiKey::Other;
+        if self.can_write && !own_key {
+            let pick =
+                |cx: &mut Context<Self>, key: &'static str, label: &str, value: KeyChoice| {
+                    choice(key, label, editor.key_choice == value, cx).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            if let Some(e) = &mut this.editor {
+                                e.key_choice = value;
+                                if value == KeyChoice::NoKey {
+                                    // A typed key is not for this choice. Do not keep it.
+                                    e.send_key = false;
+                                    e.key.update(cx, |i, cx| i.set_text("", window, cx));
+                                }
+                            }
+                            cx.notify();
+                        },
+                    ))
+                };
+            let choices = button_row()
+                .child(pick(
+                    cx,
+                    "key-needed",
+                    "The server needs a key",
+                    KeyChoice::NeedsKey,
+                ))
+                .child(pick(cx, "key-none", "No key needed", KeyChoice::NoKey));
+            rows.push(
+                settings_row(
+                    "API key",
+                    Some(
+                        muted(
+                            "Pi shows the models of a provider only when it has a key. For a \
+                             server with no key, Perry writes the placeholder apiKey \"none\" \
+                             into models.json. A secret still has priority over it.",
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                    choices,
+                    true,
+                )
+                .into_any_element(),
+            );
+        }
+        if editor.key_choice == KeyChoice::NoKey && !own_key {
+            if !editor.is_new && self.key_is_set(id) {
+                rows.push(
+                    settings_row(
+                        "Stored key",
+                        Some(
+                            muted(
+                                format!(
+                                    "The secret {} is still set. Pi uses it before the \
+                                     placeholder. Remove it on the Secrets page if the server \
+                                     needs no key.",
+                                    secret_name(id)
+                                ),
+                                cx,
+                            )
+                            .into_any_element(),
+                        ),
+                        div(),
+                        stack,
                     )
                     .into_any_element(),
-                ),
-                div(),
-                stack,
-            )
-            .into_any_element();
+                );
+            }
+            return rows;
+        }
+        if !self.can_secrets {
+            rows.push(
+                settings_row(
+                    if rows.is_empty() {
+                        "API key"
+                    } else {
+                        "Key secret"
+                    },
+                    Some(
+                        muted(
+                            "Only owners and instance admins can set the key of a provider.",
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                    div(),
+                    stack,
+                )
+                .into_any_element(),
+            );
+            return rows;
         }
         let set = !editor.is_new && self.key_is_set(id);
         let status = if set {
             "A key is set. It is not shown. Type a new key to replace it."
-        } else if editor.file_has_api_key {
+        } else if editor.file_key == FileApiKey::Other {
             "No key is set here. models.json has an apiKey for this provider, and pi uses it."
         } else {
-            "No key is set. Leave this empty for an endpoint that needs no key."
+            "No key is set."
         };
         let mut control = div()
             .flex()
@@ -1009,22 +1291,38 @@ impl ProvidersView {
             );
         }
         control = control.child(actions);
-        settings_row(
-            "API key",
-            Some(
-                muted(
-                    format!(
-                        "{status} The key is the secret {}. Save the provider to store it.",
-                        secret_name(if id.is_empty() { "<id>" } else { id })
-                    ),
-                    cx,
-                )
-                .into_any_element(),
+        let mut description = div().flex().flex_col().gap_1().child(muted(
+            format!(
+                "{status} The key is the secret {}. Save the provider to store it.",
+                secret_name(if id.is_empty() { "<id>" } else { id })
             ),
-            control,
-            stack,
-        )
-        .into_any_element()
+            cx,
+        ));
+        // The same warning as the list: no secret, no typed key and no key in the file.
+        let missing_key = !set
+            && editor.file_key == FileApiKey::Missing
+            && editor.key.read(cx).text().is_empty()
+            && self.secrets_known();
+        if missing_key {
+            description =
+                description.child(div().text_size(px(12.)).text_color(theme(cx).warn).child(
+                    format!("{NO_KEY_WARNING} Type a key, or choose that no key is needed."),
+                ));
+        }
+        rows.push(
+            settings_row(
+                if rows.is_empty() {
+                    "API key"
+                } else {
+                    "Key secret"
+                },
+                Some(description.into_any_element()),
+                control,
+                stack,
+            )
+            .into_any_element(),
+        );
+        rows
     }
 
     fn render_models(&self, editor: &Editor, cx: &mut Context<Self>) -> AnyElement {
@@ -1216,14 +1514,14 @@ impl Render for ProvidersView {
         col = col.child(muted(
             match self.scope {
                 PiScope::Workspace(_) => {
-                    "These providers are in the models.json of this workspace. A workspace \
-                     models.json replaces the Instance models.json. New sessions use a change \
-                     at once. A live session needs /reload."
+                    "These providers are in the models.json of this workspace. The providers \
+                     of the Instance models.json apply here too. A provider here with the \
+                     same id replaces the one of the Instance."
                 }
                 PiScope::Global { .. } => {
-                    "These providers are in the Instance models.json. A workspace that has \
-                     its own models.json does not use it. New sessions use a change at once. \
-                     A live session needs /reload."
+                    "These providers are in the Instance models.json. They apply to all \
+                     workspaces. A workspace provider with the same id replaces the one \
+                     here, in that workspace only."
                 }
             },
             cx,
@@ -1244,6 +1542,9 @@ impl Render for ProvidersView {
                 );
         }
         col = col.child(self.render_list(stack, cx));
+        if !self.inherited.is_empty() {
+            col = col.child(self.render_inherited(stack, cx));
+        }
         if self.can_write && self.editor.is_none() {
             col = col.child(
                 button_row().child(
@@ -1419,6 +1720,50 @@ impl ProvidersView {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub(crate) fn test_set_key_choice(
+        &mut self,
+        choice: KeyChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(e) = &mut self.editor {
+            e.key_choice = choice;
+            if choice == KeyChoice::NoKey {
+                e.send_key = false;
+                e.key.update(cx, |i, cx| i.set_text("", window, cx));
+            }
+        }
+    }
+
+    /// The ids of the Instance providers that the workspace page shows.
+    pub(crate) fn test_inherited(&self) -> Vec<String> {
+        self.inherited.iter().map(|f| f.id.clone()).collect()
+    }
+
+    pub(crate) fn test_key_choice(&self) -> Option<KeyChoice> {
+        self.editor.as_ref().map(|e| e.key_choice)
+    }
+
+    /// The ids of the providers that show the "no key" warning.
+    pub(crate) fn test_warned(&self) -> Vec<String> {
+        let Some(file) = &self.file else {
+            return Vec::new();
+        };
+        file.provider_ids()
+            .into_iter()
+            .filter(|id| self.lacks_key(id))
+            .collect()
+    }
+
+    pub(crate) fn test_use_no_key(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.use_no_key(id.to_owned(), window, cx);
     }
 
     pub(crate) fn test_key_text(&self, cx: &gpui::App) -> String {

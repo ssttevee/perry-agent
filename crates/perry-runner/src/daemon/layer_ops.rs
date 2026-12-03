@@ -235,3 +235,15 @@ pub fn sync_config(
     )?;
     Ok(())
 }
+
+/// The agent dir files that pi reads only when it starts: `auth.json` and `models.json`. A
+/// change of them makes a running pi process stale (see `SessionSupervisor::config_changed`).
+/// A missing `auth.json` counts as the empty one that the generator writes, so the first push
+/// with no key changes nothing. Run it in a blocking thread.
+pub fn startup_files(root: &Path) -> Vec<Option<Vec<u8>>> {
+    let read = |name: &str| std::fs::read(root.join(Layout::AGENT_DIR).join(name)).ok();
+    vec![
+        Some(read("auth.json").unwrap_or_else(|| b"{}\n".to_vec())),
+        read("models.json"),
+    ]
+}

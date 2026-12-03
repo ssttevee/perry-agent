@@ -199,6 +199,7 @@ fn relative_root_is_an_error() {
 
 #[test]
 fn single_files_workspace_wins_else_global() {
+    // `models.json` here is not JSON, so it is not merged: the workspace file wins as a whole.
     let g = files(&[
         ("models.json", "gm"),
         ("SYSTEM.md", "gs"),
@@ -217,6 +218,56 @@ fn single_files_workspace_wins_else_global() {
     )
     .unwrap();
     assert!(p.get(".agent/models.json").is_none());
+}
+
+#[test]
+fn models_json_joins_the_providers_of_both_layers() {
+    let g = files(&[(
+        "models.json",
+        r#"{"providers": {"inst": {"baseUrl": "http://llm.example.org/v1"},
+                          "both": {"baseUrl": "http://g.example.org"}}}"#,
+    )]);
+    let w = files(&[(
+        "models.json",
+        r#"{"providers": {"both": {"baseUrl": "http://w.example.org"},
+                          "mine": {"baseUrl": "http://mine.example.org"}}}"#,
+    )]);
+    let p = build_plan(Path::new("/ws"), &g, &w, &Secrets::default()).unwrap();
+    let v: serde_json::Value =
+        serde_json::from_slice(p.get(".agent/models.json").unwrap()).unwrap();
+    let providers = v["providers"].as_object().unwrap();
+    assert_eq!(providers.len(), 3);
+    assert_eq!(providers["inst"]["baseUrl"], "http://llm.example.org/v1");
+    assert_eq!(providers["both"]["baseUrl"], "http://w.example.org");
+    assert_eq!(providers["mine"]["baseUrl"], "http://mine.example.org");
+    // One layer only: the file is copied as it is.
+    let text = r#"{ "providers": {} }"#;
+    let p = build_plan(
+        Path::new("/ws"),
+        &files(&[("models.json", text)]),
+        &LayerFiles::new(),
+        &Secrets::default(),
+    )
+    .unwrap();
+    assert_eq!(p.get(".agent/models.json"), Some(text.as_bytes()));
+}
+
+#[test]
+fn a_global_key_and_a_global_provider_reach_a_workspace_with_its_own_file() {
+    let g = files(&[(
+        "models.json",
+        r#"{"providers": {"inst": {"baseUrl": "http://llm.example.org/v1"}}}"#,
+    )]);
+    let w = files(&[("models.json", r#"{"providers": {"mine": {}}}"#)]);
+    let mut secrets = Secrets::default();
+    secrets.global.insert("inst".into(), "gk".into());
+    let p = build_plan(Path::new("/ws"), &g, &w, &secrets).unwrap();
+    let models: serde_json::Value =
+        serde_json::from_slice(p.get(".agent/models.json").unwrap()).unwrap();
+    assert!(models["providers"]["inst"].is_object());
+    let auth: serde_json::Value =
+        serde_json::from_slice(p.get(".agent/auth.json").unwrap()).unwrap();
+    assert_eq!(auth["inst"]["key"], "gk");
 }
 
 #[test]
