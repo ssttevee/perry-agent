@@ -1,8 +1,10 @@
 //! Shared serde types for Perry.
 //!
-//! This crate has four groups of types. See `docs/design.md`, sections 5, 9 and 14, and
+//! This crate has five groups of types. See `docs/design.md`, sections 5, 9 and 14, and
 //! `docs/design-v6.md`, section 6.
 //!
+//! - [`import`]: the manifest of the session import bundle and its pure rules
+//!   (`docs/import-format.md`).
 //! - [`rest`]: request and response bodies of the REST API.
 //! - [`client_ws`]: messages on the client WebSocket (`GET /api/v1/ws`).
 //! - [`runner`]: messages on the server to runner WebSocket.
@@ -16,6 +18,7 @@ pub mod client_ws;
 pub mod executor;
 pub mod extensions;
 pub mod ids;
+pub mod import;
 pub mod model;
 pub mod parity;
 pub mod patch;
