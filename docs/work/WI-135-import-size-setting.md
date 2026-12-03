@@ -52,6 +52,13 @@ Now `ApiConfig.max_import_bytes` (256 MiB) goes to the route and the validator (
 - The new test with a bundle of about 257 MiB takes about 30 s and uses a few hundred MB of memory in the fake runner.
 - Merge note for WI-134: my edits in `crates/perry-server/tests/imports.rs` are the `..` in one `ImportOp::Put` pattern (in `staged`), the 413 test and new tests after it.
 
+### Orchestrator checks after the merge
+
+- Merge commit with WI-134 and WI-135 together.
+- `scripts/check-all.sh` on Linux (a dev executor): all 10 steps ok.
+- `scripts/check-all.sh` on Windows: all 9 steps ok.
+- `scripts/check-all.sh` on macOS: all 9 steps ok.
+
 ## Follow-ups
 
 - Pass `PERRY_API_MAX_IMPORT_BYTES` through `deploy/compose.yaml` and `setup.sh` if admins ask for it.

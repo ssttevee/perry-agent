@@ -171,8 +171,8 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-131](WI-131-mise-dev-tools.md) | Dev tools from mise.toml (check-all, doctor --dev, Linux packages) | 41 | 121 | done |
 | [WI-132](WI-132-windows-ui-tests.md) | Three UI tests fail on Windows (no Tokio reactor) | 41 | 116 | done |
 | [WI-133](WI-133-import-fork-attachments.md) | References to attachments in the copied part of a fork | 44 | 130 | done |
-| [WI-134](WI-134-import-status-stopped.md) | An imported session does not start | 44 | 129 | todo |
-| [WI-135](WI-135-import-size-setting.md) | A setting for the size limit of an import | 44 | 129 | todo |
+| [WI-134](WI-134-import-status-stopped.md) | An imported session does not start | 44 | 129 | done |
+| [WI-135](WI-135-import-size-setting.md) | A setting for the size limit of an import | 44 | 129 | done |
 
 ## Backlog (not yet in a wave)
 

@@ -44,6 +44,13 @@ The first live import (2026-12-03) made a session with the status `idle`. No pi 
 - On this Mac, the ui steps need `ghostty` from GitHub. The global git config rewrites the URL to SSH, which needs a hardware key. I ran the script with `GIT_CONFIG_GLOBAL=/dev/null` to use HTTPS. All steps passed.
 - Codex review: 2 findings fixed (`resync` strictness, stop that fails kept the session started) and 1 fixed (old `idle` text in `imports.rs` and the research note).
 
+### Orchestrator checks after the merge
+
+- Merge commit with WI-134 and WI-135 together.
+- `scripts/check-all.sh` on Linux (a dev executor): all 10 steps ok.
+- `scripts/check-all.sh` on Windows: all 9 steps ok.
+- `scripts/check-all.sh` on macOS: all 9 steps ok.
+
 ## Follow-ups
 
 - Rows of imports before this change keep `idle` and have no pi process. A one-time repair (set `stopped` where `imported_from` is set and no pi process runs) can be a later item.
