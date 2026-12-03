@@ -74,6 +74,12 @@ WI-136 pages `get_entries` by size, newest first, but `ApiClient::entries` loads
 - `scripts/check-all.sh` on Windows: all 9 steps ok.
 - macOS: the child run on the branch (the same code) passed.
 
+### Live check (2026-12-03, `0.0.2-dev.7`)
+
+- The images went to the server host as a stream (`ssh host 'gunzip -c | docker load' < file`), and the update with `POST /admin/update` finished in about 10 s.
+- The root session of the import (59 MB file): the first page (1471 entries, 4.2 MB) took 2.2 s, with the start of the workspace container and of pi. The 14 older pages took 0.10 to 0.15 s each from the runner cache (dev.6: about 0.5 s each). All pages: 4.0 s.
+- The server log has no lost link, warning or error.
+
 ## Follow-ups
 
 - Trigger the load of an older page also from the end of a keyboard scroll and from the scrollbar, and when the top row is reached without a further wheel step.
