@@ -1,10 +1,10 @@
 # WI-127: Self-update to a local image
 
-- Status: todo
+- Status: in-progress
 - Wave: 40
 - Depends on: 114, 125
 - Path: `crates/perry-server/src/update/`, `crates/perry-server/src/api/updates.rs`, the `perry_update` tool, `ui/perry-ui/src/views/settings/updates.rs`, `docs/install-manual.md`, `deploy/README.md`, `docs/design-v8.md`
-- Branch:
+- Branch: ssttevee/local-update-target
 
 ## Goal
 
