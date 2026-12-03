@@ -68,6 +68,12 @@ WI-136 pages `get_entries` by size, newest first, but `ApiClient::entries` loads
 
 - `scripts/check-all.sh` on macOS: all 9 steps ok (the final run, at `d39c27f4`). In one run the test `a_too_large_event_is_replaced_and_a_replay_does_not_close_the_link` (WI-136) failed one time with `ResetWithoutClosingHandshake` while the machine was busy, and passed in 25 of 25 reruns on this branch and 25 of 25 on the code of main. It is a rare timing flake of that test (WI-136 code, not changed here).
 
+### Orchestrator checks after the merge
+
+- `scripts/check-all.sh` on Linux (a dev executor): all 10 steps ok.
+- `scripts/check-all.sh` on Windows: all 9 steps ok.
+- macOS: the child run on the branch (the same code) passed.
+
 ## Follow-ups
 
 - Trigger the load of an older page also from the end of a keyboard scroll and from the scrollbar, and when the top row is reached without a further wheel step.
