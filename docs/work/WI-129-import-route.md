@@ -1,10 +1,10 @@
 # WI-129: Session import route and runner request
 
-- Status: todo
+- Status: in-progress
 - Wave: 42
 - Depends on: 128
 - Path: `crates/perry-server/src/api/`, `crates/perry-runner/`, `crates/perry-protocol/`, a migration `0129_*.sql`
-- Branch:
+- Branch: `ssttevee/import-route`
 
 ## Goal
 
