@@ -1,6 +1,6 @@
 # WI-140: A provider without a key has no models in pi
 
-- Status: todo
+- Status: in-progress
 - Wave: 45
 - Depends on: 139
 - Path: `ui/perry-ui/src/views/settings/providers.rs`, `ui/perry-ui/src/model/providers.rs`, the runner code that writes `auth.json` and `models.json`, `docs/design.md` section 10
