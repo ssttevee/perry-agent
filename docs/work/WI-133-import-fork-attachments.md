@@ -1,6 +1,6 @@
 # WI-133: References to attachments in the copied part of a fork
 
-- Status: todo
+- Status: in-progress
 - Wave: 44
 - Depends on: 130
 - Path: `crates/perry-protocol/src/import.rs` (validator), `crates/perry-server/src/api/imports.rs`, `crates/perry-runner/src/daemon/import_ops.rs`, `docs/import-format.md`, `docs/import-format.schema.json` (only if it changes)
