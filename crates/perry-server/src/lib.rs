@@ -11,6 +11,7 @@
 //! - `scheduler`: the schedule loop and run launcher (WI-016).
 //! - `update`: self-update with rollback (WI-114).
 //! - `web`: static files of the web app (WI-017).
+//! - `import`: validator of the session import bundle (WI-128).
 //! - `config`, `identity`: shared seams. Change them only in small, additive steps.
 
 pub mod api;
@@ -20,6 +21,7 @@ pub mod config;
 pub mod db;
 pub mod docker;
 pub mod identity;
+pub mod import;
 pub mod layers;
 pub mod proxy;
 pub mod scheduler;

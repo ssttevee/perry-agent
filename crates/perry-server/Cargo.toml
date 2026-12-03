@@ -33,6 +33,7 @@ serde_json = "1.0"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "derive"] }
 subtle = "2.6"
+tar = { version = "0.4", default-features = false }
 thiserror = "2.0"
 tokio = { version = "1.49", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util"] }
 toml = "1.0"
@@ -47,6 +48,7 @@ uuid = { version = "1.18", features = ["v7"] }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 axum = { version = "0.8", features = ["form"] }
 perry-executor = { path = "../perry-executor" }
+jsonschema = { version = "0.64", default-features = false }
 rcgen = "0.13"
 rsa = { version = "0.9", features = ["sha2", "pem"] }
 tempfile = "3.20"
