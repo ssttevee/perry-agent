@@ -13,6 +13,10 @@
 //! - "List models" asks the runner of a workspace to call `GET <base url>/models`. The runner
 //!   can reach hosts that this app cannot. The page sends a key that the user typed only when
 //!   the user turns on "Send the key". It never sends a stored key.
+//! - A provider can discover its models (WI-141): the page then writes `perry-providers.json`
+//!   (see `model::discovery`) and not `models.json`. The Perry pi extension reads that file. The
+//!   form has the defaults of the provider, the id filters and the overrides of single models.
+//!   Each file has its own revision.
 //! - A save writes with `If-Match`. On a 412 the edits stay and the user loads the file again.
 
 use super::common::{
@@ -20,9 +24,12 @@ use super::common::{
     rows_stack, section_card, settings_row, spawn_op, title,
 };
 use super::pi_settings::PiScope;
+use crate::model::discovery::{
+    DiscoveryFile, DiscoverySettings, FILE_NAME as DISCOVERY_FILE, default_exclude_text, preview,
+};
 use crate::model::providers::{
     API_TYPES, FileApiKey, KeyChoice, ModelForm, ModelsFile, ProviderForm, add_models, check,
-    headers_text, parse_headers, secret_name,
+    headers_text, is_valid_provider_id, parse_headers, secret_name,
 };
 use crate::model::settings::{CHANGED_BY_SOMEONE_ELSE, error_text, sync_note};
 use crate::theme::theme;
@@ -71,12 +78,26 @@ struct ModelRow {
     image_input: bool,
 }
 
+/// The inputs that only a provider with discovery has.
+struct DiscoveryInputs {
+    context_window: Entity<TextInput>,
+    max_tokens: Entity<TextInput>,
+    include: Entity<TextInput>,
+    exclude: Entity<TextInput>,
+    reasoning: bool,
+    image_input: bool,
+}
+
 /// The form of one provider.
 struct Editor {
     is_new: bool,
     /// The revision of the file that the form comes from. A save needs the same revision as
     /// the page has now: after a reload that found a newer file, the form is out of date.
     base_revision: Option<u64>,
+    /// The same for `perry-providers.json`. A discovery form needs this one.
+    base_disc_revision: Option<u64>,
+    /// `Some` for a provider that discovers its models. Then `models` are the overrides.
+    discovery: Option<DiscoveryInputs>,
     /// The values when the form opened. A form that equals them is not dirty.
     baseline: ProviderForm,
     id: Entity<TextInput>,
@@ -106,6 +127,9 @@ pub struct ProvidersView {
     file: Option<ModelsFile>,
     /// The revision of the file. `None` if the file does not exist (the save creates it).
     revision: Option<u64>,
+    /// `perry-providers.json` of the layer, and its revision.
+    disc: Option<DiscoveryFile>,
+    disc_revision: Option<u64>,
     /// The names of the secrets of the layer.
     secrets: Load<Vec<String>>,
     /// The providers of the Instance `models.json`. Only a workspace page has them, and only
@@ -142,6 +166,8 @@ impl ProvidersView {
             phase: Phase::Loading,
             file: None,
             revision: None,
+            disc: None,
+            disc_revision: None,
             secrets: Load::Loading,
             inherited: Vec::new(),
             generation: 0,
@@ -244,10 +270,14 @@ impl ProvidersView {
             cx,
             async move {
                 let files = store.config_files(server, target).await?;
-                let file = files
-                    .into_iter()
-                    .find(|f| f.path == FILE)
-                    .map(|f| (f.content, f.revision));
+                let find = |name: &str| {
+                    files
+                        .iter()
+                        .find(|f| f.path == name)
+                        .map(|f| (f.content.clone(), f.revision))
+                };
+                let file = find(FILE);
+                let disc = find(DISCOVERY_FILE);
                 let secrets = if !want_secrets {
                     Vec::new()
                 } else if global {
@@ -277,17 +307,17 @@ impl ProvidersView {
                         })
                         .unwrap_or_default()
                 };
-                Ok((file, names, inherited))
+                Ok((file, disc, names, inherited))
             },
             move |this, result, _, cx| {
                 if this.generation != generation {
                     return;
                 }
                 match result {
-                    Ok((file, names, inherited)) => {
+                    Ok((file, disc, names, inherited)) => {
                         this.secrets = Load::Ready(names);
                         this.inherited = inherited;
-                        this.apply_file(file);
+                        this.apply_file(file, disc);
                     }
                     Err(e) => this.phase = Phase::Failed(error_text(&e)),
                 }
@@ -297,27 +327,39 @@ impl ProvidersView {
         cx.notify();
     }
 
-    fn apply_file(&mut self, file: Option<(String, u64)>) {
-        let (text, revision) = match &file {
-            Some((content, revision)) => (content.as_str(), Some(*revision)),
-            None => ("", None),
+    fn apply_file(&mut self, file: Option<(String, u64)>, disc: Option<(String, u64)>) {
+        let split = |f: &Option<(String, u64)>| match f {
+            Some((content, revision)) => (content.clone(), Some(*revision)),
+            None => (String::new(), None),
         };
-        match ModelsFile::parse(text) {
-            Ok(parsed) => {
+        let (text, revision) = split(&file);
+        let (disc_text, disc_revision) = split(&disc);
+        match (ModelsFile::parse(&text), DiscoveryFile::parse(&disc_text)) {
+            (Ok(parsed), Ok(disc_parsed)) => {
                 self.file = Some(parsed);
                 self.revision = revision;
+                self.disc = Some(disc_parsed);
+                self.disc_revision = disc_revision;
                 // A form that comes from an older file stays, but it cannot be saved.
-                self.conflict = self
-                    .editor
-                    .as_ref()
-                    .is_some_and(|e| e.base_revision != revision);
+                self.conflict = self.editor.as_ref().is_some_and(|e| {
+                    if e.discovery.is_some() {
+                        e.base_disc_revision != disc_revision
+                    } else {
+                        e.base_revision != revision
+                    }
+                });
                 self.phase = Phase::Ready;
             }
-            Err(message) => {
+            (models, disc_result) => {
                 self.file = None;
+                self.disc = None;
                 self.editor = None;
-                self.phase =
-                    Phase::BadFile(format!("{message} Fix models.json in Config files first."));
+                let (message, name) = match (models, disc_result) {
+                    (Err(m), _) => (m, FILE),
+                    (_, Err(m)) => (m, DISCOVERY_FILE),
+                    _ => unreachable!("both files parsed"),
+                };
+                self.phase = Phase::BadFile(format!("{message} Fix {name} in Config files first."));
             }
         }
     }
@@ -395,10 +437,20 @@ impl ProvidersView {
             .file
             .as_ref()
             .map_or(FileApiKey::Missing, |f| f.api_key_state(&form.id));
+        let discovery = form.discovery.as_ref().map(|d| DiscoveryInputs {
+            context_window: input("Context window (128000)", &d.context_window, window, cx),
+            max_tokens: input("Max output tokens (16384)", &d.max_tokens, window, cx),
+            include: input("All ids", &d.include, window, cx),
+            exclude: input("No ids", &d.exclude, window, cx),
+            reasoning: d.reasoning,
+            image_input: d.image_input,
+        });
         self.list_epoch += 1;
         self.editor = Some(Editor {
             is_new,
             base_revision: self.revision,
+            base_disc_revision: self.disc_revision,
+            discovery,
             id: input("llm", &form.id, window, cx),
             name: input("Display name (optional)", &form.name, window, cx),
             base_url: input("http://llm.example.org/v1", &form.base_url, window, cx),
@@ -418,19 +470,29 @@ impl ProvidersView {
         cx.notify();
     }
 
-    fn new_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// A new provider. `discover`: the models come from the endpoint (the default of the page).
+    fn new_provider(&mut self, discover: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_write || !matches!(self.phase, Phase::Ready) {
             return;
         }
         let form = ProviderForm {
             api: DEFAULT_API.to_owned(),
+            discovery: discover.then(|| DiscoverySettings {
+                exclude: default_exclude_text(),
+                ..DiscoverySettings::default()
+            }),
             ..ProviderForm::default()
         };
         self.open_editor(form, true, window, cx);
     }
 
     fn edit_provider(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = self.file.as_ref().and_then(|f| f.provider(id)) else {
+        let form = self
+            .disc
+            .as_ref()
+            .and_then(|d| d.provider(id))
+            .or_else(|| self.file.as_ref().and_then(|f| f.provider(id)));
+        let Some(form) = form else {
             return;
         };
         self.open_editor(form, false, window, cx);
@@ -463,6 +525,14 @@ impl ProvidersView {
                 })
                 .collect(),
             key_choice: editor.key_choice,
+            discovery: editor.discovery.as_ref().map(|d| DiscoverySettings {
+                context_window: text(&d.context_window),
+                max_tokens: text(&d.max_tokens),
+                reasoning: d.reasoning,
+                image_input: d.image_input,
+                include: text(&d.include),
+                exclude: text(&d.exclude),
+            }),
         };
         match parse_headers(&text(&editor.headers)) {
             Ok(headers) => {
@@ -477,10 +547,16 @@ impl ProvidersView {
         if self.busy || !self.can_write || !matches!(self.phase, Phase::Ready) {
             return;
         }
-        let (Some(editor), Some(file)) = (&self.editor, &self.file) else {
+        let (Some(editor), Some(file), Some(disc)) = (&self.editor, &self.file, &self.disc) else {
             return;
         };
-        if editor.base_revision != self.revision {
+        let discovery = editor.discovery.is_some();
+        let stale = if discovery {
+            editor.base_disc_revision != self.disc_revision
+        } else {
+            editor.base_revision != self.revision
+        };
+        if stale {
             self.conflict = true;
             cx.notify();
             return;
@@ -491,7 +567,37 @@ impl ProvidersView {
             cx.notify();
             return;
         }
-        if let Some(message) = check(&form, editor.is_new, file) {
+        // A provider id is in one file only. A discovery provider is checked here, because
+        // `check` knows only `models.json`.
+        let problem = if discovery {
+            let used = |id: &str| {
+                file.provider_ids()
+                    .iter()
+                    .chain(&disc.provider_ids())
+                    .any(|i| i == id)
+            };
+            if editor.is_new && !is_valid_provider_id(&form.id) {
+                Some(
+                    "Enter a provider id with lower case letters, digits, `-`, `.` and `_`."
+                        .to_owned(),
+                )
+            } else if editor.is_new && used(&form.id) {
+                Some(format!(
+                    "There is a provider with the id {} already.",
+                    form.id
+                ))
+            } else {
+                check(&form, false, file)
+            }
+        } else if editor.is_new && disc.provider_ids().contains(&form.id) {
+            Some(format!(
+                "There is a provider with the id {} already.",
+                form.id
+            ))
+        } else {
+            check(&form, editor.is_new, file)
+        };
+        if let Some(message) = problem {
             self.error = Some(message);
             cx.notify();
             return;
@@ -508,12 +614,16 @@ impl ProvidersView {
             cx.notify();
             return;
         }
-        let mut next = file.clone();
-        next.set_provider(&form);
-        let text = next.to_text();
-        let when = self
-            .revision
-            .map_or(ConfigWrite::Create, ConfigWrite::Replace);
+        let (file_name, text, revision) = if discovery {
+            let mut next = disc.clone();
+            next.set_provider(&form);
+            (DISCOVERY_FILE, next.to_text(), self.disc_revision)
+        } else {
+            let mut next = file.clone();
+            next.set_provider(&form);
+            (FILE, next.to_text(), self.revision)
+        };
+        let when = revision.map_or(ConfigWrite::Create, ConfigWrite::Replace);
         // Clear the key input now. The value then lives only in the request.
         if !key.is_empty() {
             editor.key.update(cx, |i, cx| i.set_text("", window, cx));
@@ -530,7 +640,7 @@ impl ProvidersView {
             cx,
             async move {
                 let saved = store
-                    .put_config_file(server, target, FILE, &text, when)
+                    .put_config_file(server, target, file_name, &text, when)
                     .await?;
                 // The file is saved. A failed key is a second result.
                 let key_result = if key.is_empty() {
@@ -617,17 +727,22 @@ impl ProvidersView {
         if self.busy || !self.can_write {
             return;
         }
-        let Some(file) = &self.file else {
+        let (Some(file), Some(disc)) = (&self.file, &self.disc) else {
             return;
         };
-        let mut next = file.clone();
-        if !next.remove_provider(&id) {
-            return;
-        }
-        let text = next.to_text();
-        let when = self
-            .revision
-            .map_or(ConfigWrite::Create, ConfigWrite::Replace);
+        let in_disc = disc.provider_ids().contains(&id);
+        let (file_name, text, revision) = if in_disc {
+            let mut next = disc.clone();
+            next.remove_provider(&id);
+            (DISCOVERY_FILE, next.to_text(), self.disc_revision)
+        } else {
+            let mut next = file.clone();
+            if !next.remove_provider(&id) {
+                return;
+            }
+            (FILE, next.to_text(), self.revision)
+        };
+        let when = revision.map_or(ConfigWrite::Create, ConfigWrite::Replace);
         self.confirm_remove = None;
         self.busy = true;
         self.error = None;
@@ -637,7 +752,7 @@ impl ProvidersView {
             cx,
             async move {
                 store
-                    .put_config_file(server, target, FILE, &text, when)
+                    .put_config_file(server, target, file_name, &text, when)
                     .await
             },
             move |this, result, window, cx| {
@@ -655,6 +770,7 @@ impl ProvidersView {
                         match &mut this.editor {
                             Some(e) if e.baseline.id == id => this.editor = None,
                             // Our own write: the open form of another provider is current.
+                            Some(e) if in_disc => e.base_disc_revision = Some(saved.value.revision),
                             Some(e) => e.base_revision = Some(saved.value.revision),
                             None => {}
                         }
@@ -872,13 +988,104 @@ impl ProvidersView {
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         let ids = file.provider_ids();
-        if ids.is_empty() {
+        let disc_ids = self
+            .disc
+            .as_ref()
+            .map(|d| d.provider_ids())
+            .unwrap_or_default();
+        if ids.is_empty() && disc_ids.is_empty() {
             rows.push(
                 div()
                     .px_4()
                     .py_3()
-                    .child(muted("No providers in models.json yet.", cx))
+                    .child(muted("No providers yet.", cx))
                     .into_any_element(),
+            );
+        }
+        // The providers that discover their models come first. Their index follows the others.
+        for (n, id) in disc_ids.iter().enumerate() {
+            let i = ids.len() + n;
+            let form = self
+                .disc
+                .as_ref()
+                .and_then(|d| d.provider(id))
+                .unwrap_or_default();
+            let key = if form.key_choice == KeyChoice::NoKey {
+                "no key needed"
+            } else if self.key_is_set(id) {
+                "key set"
+            } else if self.secrets_known() {
+                "no key"
+            } else {
+                ""
+            };
+            let warn = form.key_choice == KeyChoice::NeedsKey
+                && self.secrets_known()
+                && !self.key_is_set(id);
+            let detail = format!(
+                "{} · discovers its models{}{}",
+                if form.base_url.is_empty() {
+                    "no base URL"
+                } else {
+                    form.base_url.as_str()
+                },
+                if key.is_empty() { "" } else { " · " },
+                key
+            );
+            let mut description = div().flex().flex_col().gap_1().child(muted(detail, cx));
+            if warn {
+                description =
+                    description.child(div().text_size(px(12.)).text_color(theme(cx).warn).child(
+                        "Perry skips this provider until it has a key. Set the key, or choose \
+                         that no key is needed. A key in a global secret also counts, and this \
+                         page cannot see it.",
+                    ));
+            }
+            let edit_id = id.clone();
+            let remove_id = id.clone();
+            let confirming = self.confirm_remove.as_deref() == Some(id.as_str());
+            let mut actions =
+                button_row().child(
+                    button(
+                        ("edit-provider", i),
+                        if self.can_write { "Edit" } else { "View" },
+                        Kind::Plain,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_provider(&edit_id, window, cx)
+                    })),
+                );
+            if self.can_write {
+                actions = actions.child(
+                    button(
+                        ("remove-provider", i),
+                        if confirming {
+                            "Confirm remove"
+                        } else {
+                            "Remove"
+                        },
+                        Kind::Danger,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.confirm_remove.as_deref() == Some(remove_id.as_str()) {
+                            this.remove_provider(remove_id.clone(), window, cx);
+                        } else {
+                            this.confirm_remove = Some(remove_id.clone());
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
+            rows.push(
+                settings_row(
+                    id.clone(),
+                    Some(description.into_any_element()),
+                    actions,
+                    stack,
+                )
+                .into_any_element(),
             );
         }
         for (i, id) in ids.iter().enumerate() {
@@ -1061,6 +1268,37 @@ impl ProvidersView {
                     .into_any_element(),
             );
         }
+        if editor.is_new {
+            let mode = |cx: &mut Context<Self>, key: &'static str, label: &str, discover: bool| {
+                choice(key, label, editor.discovery.is_some() == discover, cx).on_click(
+                    cx.listener(move |this, _, window, cx| this.set_mode(discover, window, cx)),
+                )
+            };
+            rows.push(
+                settings_row(
+                    "Models",
+                    Some(
+                        muted(
+                            "\"Discover\" asks the endpoint for its models each time a session \
+                             starts, and fills the metadata. \"List by hand\" writes each model \
+                             into models.json.",
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                    button_row()
+                        .child(mode(
+                            cx,
+                            "mode-discover",
+                            "Discover from the endpoint",
+                            true,
+                        ))
+                        .child(mode(cx, "mode-hand", "List by hand", false)),
+                    true,
+                )
+                .into_any_element(),
+            );
+        }
         rows.push(self.text_row("Display name", None, &editor.name, stack, cx));
         rows.push(self.text_row(
             "Base URL",
@@ -1105,6 +1343,9 @@ impl ProvidersView {
             cx,
         ));
         rows.extend(self.render_key_row(editor, &id_text, stack, cx));
+        if let Some(d) = &editor.discovery {
+            rows.extend(self.render_discovery_rows(d, stack, cx));
+        }
         let mut col = div().flex().flex_col().gap_4();
         col = col.child(title(if editor.is_new {
             "New provider"
@@ -1193,9 +1434,15 @@ impl ProvidersView {
                     "API key",
                     Some(
                         muted(
-                            "Pi shows the models of a provider only when it has a key. For a \
-                             server with no key, Perry writes the placeholder apiKey \"none\" \
-                             into models.json. A secret still has priority over it.",
+                            if editor.discovery.is_some() {
+                                "Pi shows the models of a provider only when it has a key. For \
+                                 a server with no key, the Perry extension gives pi the \
+                                 placeholder key \"none\". A secret still has priority over it."
+                            } else {
+                                "Pi shows the models of a provider only when it has a key. For a \
+                                 server with no key, Perry writes the placeholder apiKey \
+                                 \"none\" into models.json. A secret still has priority over it."
+                            },
                             cx,
                         )
                         .into_any_element(),
@@ -1325,7 +1572,120 @@ impl ProvidersView {
         rows
     }
 
+    /// The rows of a provider with discovery: the defaults and the id filters.
+    fn render_discovery_rows(
+        &self,
+        d: &DiscoveryInputs,
+        stack: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut rows = vec![
+            self.text_row(
+                "Default context window",
+                Some(
+                    "For a model whose endpoint gives no context window. Empty: 128000. \
+                     The page does not read the pi catalog.",
+                ),
+                &d.context_window,
+                stack,
+                cx,
+            ),
+            self.text_row(
+                "Default max output",
+                Some("For a model whose endpoint gives no limit. Empty: 16384."),
+                &d.max_tokens,
+                stack,
+                cx,
+            ),
+        ];
+        let flag =
+            |cx: &mut Context<Self>, key: &'static str, label: &str, on: bool, image: bool| {
+                choice(key, label, on, cx).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(d) = this.editor.as_mut().and_then(|e| e.discovery.as_mut()) {
+                        if image {
+                            d.image_input = !d.image_input;
+                        } else {
+                            d.reasoning = !d.reasoning;
+                        }
+                    }
+                    cx.notify();
+                }))
+            };
+        rows.push(
+            settings_row(
+                "Default capabilities",
+                Some(
+                    muted(
+                        "For a model whose endpoint does not say. An override below wins over \
+                         the endpoint.",
+                        cx,
+                    )
+                    .into_any_element(),
+                ),
+                button_row()
+                    .child(flag(
+                        cx,
+                        "default-reasoning",
+                        "Reasoning",
+                        d.reasoning,
+                        false,
+                    ))
+                    .child(flag(cx, "default-image", "Images", d.image_input, true)),
+                true,
+            )
+            .into_any_element(),
+        );
+        rows.push(self.text_row(
+            "Include ids",
+            Some(
+                "Patterns, separated by commas. `*` is any text. Empty: all ids. Not case \
+                 sensitive.",
+            ),
+            &d.include,
+            stack,
+            cx,
+        ));
+        rows.push(self.text_row(
+            "Exclude ids",
+            Some("Patterns, as above. The default leaves out embedding, tts, whisper, dall-e and moderation ids."),
+            &d.exclude,
+            stack,
+            cx,
+        ));
+        rows
+    }
+
+    /// Change how a new provider gets its models. The override rows stay as model rows.
+    fn set_mode(&mut self, discover: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        if !editor.is_new || editor.discovery.is_some() == discover {
+            return;
+        }
+        let input = |placeholder: &str, text: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let e = cx.new(|cx| TextInput::single_line(placeholder, cx));
+            e.update(cx, |i, cx| i.set_text(text, window, cx));
+            e
+        };
+        let inputs = discover.then(|| DiscoveryInputs {
+            context_window: input("Context window (128000)", "", window, cx),
+            max_tokens: input("Max output tokens (16384)", "", window, cx),
+            include: input("All ids", "", window, cx),
+            exclude: input("No ids", &default_exclude_text(), window, cx),
+            reasoning: false,
+            image_input: false,
+        });
+        if let Some(editor) = &mut self.editor {
+            editor.discovery = inputs;
+            editor.listed = None;
+        }
+        self.list_epoch += 1;
+        cx.notify();
+    }
+
     fn render_models(&self, editor: &Editor, cx: &mut Context<Self>) -> AnyElement {
+        let discovery = editor.discovery.is_some();
         let mut rows: Vec<AnyElement> = Vec::new();
         for (i, row) in editor.models.iter().enumerate() {
             let small = |input: &Entity<TextInput>| div().w(px(150.)).child(input.clone());
@@ -1381,7 +1741,11 @@ impl ProvidersView {
                     .px_4()
                     .py_3()
                     .child(muted(
-                        "No models. Add a model, or list the models of the endpoint.",
+                        if discovery {
+                            "No overrides. The models come from the endpoint."
+                        } else {
+                            "No models. Add a model, or list the models of the endpoint."
+                        },
                         cx,
                     ))
                     .into_any_element(),
@@ -1392,8 +1756,17 @@ impl ProvidersView {
         let mut actions = button_row();
         if self.can_write {
             actions = actions.child(
-                button("add-model", "Add a model", Kind::Plain, cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.add_model_row(window, cx))),
+                button(
+                    "add-model",
+                    if discovery {
+                        "Add an override"
+                    } else {
+                        "Add a model"
+                    },
+                    Kind::Plain,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.add_model_row(window, cx))),
             );
         }
         if can_list {
@@ -1458,23 +1831,77 @@ impl ProvidersView {
                     ));
                 }
                 body = body.child(pick);
-                if !ids.is_empty() && self.can_write {
-                    body = body.child(button_row().child(
-                        button("add-picked", "Add the picked models", Kind::Primary, cx).on_click(
-                            cx.listener(|this, _, window, cx| this.add_picked(window, cx)),
+                if discovery {
+                    let all: Vec<String> = ids.iter().map(|(id, _)| id.clone()).collect();
+                    let (form, _) = self.form_values(editor, cx);
+                    let rows = preview(&all, &form);
+                    let shown = rows.iter().filter(|r| r.shown).count();
+                    body = body.child(muted(
+                        format!(
+                            "Pi will offer {shown} of {} listed models. The endpoint's own \
+                             context window, output limit and capabilities are read when a \
+                             session starts. This preview shows the filters and your overrides.",
+                            rows.len()
                         ),
+                        cx,
                     ));
+                    for row in rows {
+                        let line = format!(
+                            "{} {}{}",
+                            if row.shown { "✓" } else { "–" },
+                            row.id,
+                            if row.note.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" ({})", row.note)
+                            }
+                        );
+                        body = body.child(muted(line, cx));
+                    }
+                }
+                if !ids.is_empty() && self.can_write {
+                    body = body.child(
+                        button_row().child(
+                            button(
+                                "add-picked",
+                                if discovery {
+                                    "Add overrides for the picked models"
+                                } else {
+                                    "Add the picked models"
+                                },
+                                Kind::Primary,
+                                cx,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.add_picked(window, cx)),
+                            ),
+                        ),
+                    );
                 }
             }
             rows.push(body.into_any_element());
         }
-        section_card("Models", rows, cx)
-            .child(muted(
+        section_card(
+            if discovery {
+                "Model overrides"
+            } else {
+                "Models"
+            },
+            rows,
+            cx,
+        )
+        .child(muted(
+            if discovery {
+                "Optional. One row changes one discovered model: id, display name, \
+                     context window, max output tokens. A checked box turns the capability on; \
+                     an unchecked box leaves it to the endpoint."
+            } else {
                 "Columns: id, display name, context window, max output tokens. \
-                 Other model fields in the file stay as they are.",
-                cx,
-            ))
-            .into_any_element()
+                     Other model fields in the file stay as they are."
+            },
+            cx,
+        ))
+        .into_any_element()
     }
 }
 
@@ -1514,14 +1941,17 @@ impl Render for ProvidersView {
         col = col.child(muted(
             match self.scope {
                 PiScope::Workspace(_) => {
-                    "These providers are in the models.json of this workspace. The providers \
-                     of the Instance models.json apply here too. A provider here with the \
-                     same id replaces the one of the Instance."
+                    "These providers are in this workspace: the models.json (models by hand) \
+                     and the perry-providers.json (models from the endpoint). The providers \
+                     of the Instance apply here too. A provider here with the same id \
+                     replaces the one of the Instance. A built-in provider such as openai \
+                     needs only a key on the Secrets page, not an entry here."
                 }
                 PiScope::Global { .. } => {
-                    "These providers are in the Instance models.json. They apply to all \
-                     workspaces. A workspace provider with the same id replaces the one \
-                     here, in that workspace only."
+                    "These providers are in the Instance models.json and \
+                     perry-providers.json. They apply to all workspaces. A workspace provider \
+                     with the same id replaces the one here, in that workspace only. A \
+                     built-in provider such as openai needs only a key, not an entry here."
                 }
             },
             cx,
@@ -1546,12 +1976,11 @@ impl Render for ProvidersView {
             col = col.child(self.render_inherited(stack, cx));
         }
         if self.can_write && self.editor.is_none() {
-            col = col.child(
-                button_row().child(
-                    button("new-provider", "Add a provider", Kind::Primary, cx)
-                        .on_click(cx.listener(|this, _, window, cx| this.new_provider(window, cx))),
+            col = col.child(button_row().child(
+                button("new-provider", "Add a provider", Kind::Primary, cx).on_click(
+                    cx.listener(|this, _, window, cx| this.new_provider(true, window, cx)),
                 ),
-            );
+            ));
         }
         if let Some(editor) = &self.editor {
             col = col.child(self.render_editor(editor, stack, cx));
@@ -1584,8 +2013,64 @@ impl ProvidersView {
         self.secrets.ready().cloned().unwrap_or_default()
     }
 
+    /// A new provider with the models listed by hand.
     pub(crate) fn test_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_provider(window, cx);
+        self.new_provider(false, window, cx);
+    }
+
+    /// A new provider that discovers its models (the default of the page).
+    pub(crate) fn test_new_discovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_provider(true, window, cx);
+    }
+
+    pub(crate) fn test_set_mode(
+        &mut self,
+        discover: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_mode(discover, window, cx);
+    }
+
+    pub(crate) fn test_disc_ids(&self) -> Vec<String> {
+        self.disc
+            .as_ref()
+            .map(DiscoveryFile::provider_ids)
+            .unwrap_or_default()
+    }
+
+    /// Set the inputs of a discovery form: context window, max tokens, include, exclude.
+    pub(crate) fn test_fill_discovery(
+        &mut self,
+        values: [&str; 4],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(d) = self.editor.as_mut().and_then(|e| e.discovery.as_mut()) else {
+            return;
+        };
+        for (input, text) in [&d.context_window, &d.max_tokens, &d.include, &d.exclude]
+            .into_iter()
+            .zip(values)
+        {
+            input.update(cx, |i, cx| i.set_text(text, window, cx));
+        }
+    }
+
+    /// The preview of the listed ids with the filters of the open form.
+    pub(crate) fn test_preview(&self, cx: &gpui::App) -> Vec<(String, bool)> {
+        let Some(editor) = &self.editor else {
+            return Vec::new();
+        };
+        let Some(Load::Ready(listed)) = &editor.listed else {
+            return Vec::new();
+        };
+        let all: Vec<String> = listed.iter().map(|(id, _)| id.clone()).collect();
+        let (form, _) = self.form_values(editor, cx);
+        preview(&all, &form)
+            .into_iter()
+            .map(|r| (r.id, r.shown))
+            .collect()
     }
 
     pub(crate) fn test_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

@@ -18,6 +18,7 @@
 //! only when its value is exactly the placeholder. Any other `apiKey` is the user's: the page
 //! keeps it.
 
+use super::discovery::DiscoverySettings;
 use serde_json::{Map, Value, json};
 
 /// The schema of the file. A new file gets it.
@@ -88,6 +89,9 @@ pub struct ProviderForm {
     pub models: Vec<ModelForm>,
     /// `NoKey` when the file has the placeholder `apiKey`.
     pub key_choice: KeyChoice,
+    /// `Some` for a provider that discovers its models (WI-141, `model::discovery`). Then
+    /// `models` holds the overrides of single models. `None`: the models are listed by hand.
+    pub discovery: Option<DiscoverySettings>,
 }
 
 /// The parsed file. It holds the whole JSON object, so that a write keeps everything.
@@ -195,6 +199,7 @@ impl ModelsFile {
             } else {
                 KeyChoice::NeedsKey
             },
+            discovery: None,
         })
     }
 
@@ -632,6 +637,7 @@ mod tests {
                 ..ModelForm::default()
             }],
             key_choice: KeyChoice::NeedsKey,
+            discovery: None,
         };
         f.set_provider(&form);
         assert_eq!(f.provider_ids(), ["other", "llm", "new"]);
