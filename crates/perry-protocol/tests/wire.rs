@@ -1987,7 +1987,7 @@ fn list_provider_models_messages() {
         ServerToRunner::ListProviderModels {
             id: RequestId(6),
             base_url: "http://llm.example.org/v1".to_owned(),
-            api_key: Some("k".to_owned()),
+            api_key: Some(perry_protocol::runner::ApiKey("k".to_owned())),
         },
         json!({"type": "list_provider_models", "id": 6, "base_url": "http://llm.example.org/v1",
             "api_key": "k"}),
@@ -1999,6 +1999,16 @@ fn list_provider_models_messages() {
         },
         json!({"type": "list_provider_models_result", "id": 6, "model_ids": ["a", "b"]}),
     );
+}
+
+#[test]
+fn the_runner_api_key_does_not_show_in_debug() {
+    let msg = ServerToRunner::ListProviderModels {
+        id: RequestId(6),
+        base_url: "http://llm.example.org/v1".to_owned(),
+        api_key: Some(perry_protocol::runner::ApiKey("sk-secret".to_owned())),
+    };
+    assert!(!format!("{msg:?}").contains("sk-secret"));
 }
 
 /// WI-064: the fork request, its answer and the new session field.

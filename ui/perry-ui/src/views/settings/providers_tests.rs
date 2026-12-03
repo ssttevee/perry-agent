@@ -528,3 +528,61 @@ async fn an_admin_edits_the_instance_layer_and_its_key(cx: &mut TestAppContext) 
     });
     env.store.shutdown();
 }
+
+#[gpui::test]
+async fn a_form_from_an_older_file_cannot_be_saved(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, with_file);
+    let (_pane, page) = page(&env, cx);
+    page.update_in(cx, |p, window, cx| p.test_edit("other", window, cx));
+    page.update_in(cx, |p, window, cx| {
+        p.test_fill(
+            "other",
+            "https://other.example.org/v9",
+            "openai-completions",
+            "",
+            &[("o1", "", "", "")],
+            window,
+            cx,
+        )
+    });
+    // Someone else changes the file. The user loads it again and the edits stay.
+    let changed = FILE.replace(
+        "https://other.example.org/v1",
+        "https://elsewhere.example.org",
+    );
+    env.fixture
+        .change_config_file("workspace", "models.json", &changed);
+    page.update_in(cx, |p, window, cx| p.test_reload(window, cx));
+    wait_for(cx, "the conflict", |cx| {
+        page.read_with(cx, |p, _| p.test_conflict())
+    });
+    assert!(page.read_with(cx, |p, _| p.test_editing()));
+    // A save does not overwrite the newer file.
+    page.update_in(cx, |p, window, cx| p.test_save(window, cx));
+    cx.run_until_parked();
+    assert!(
+        file(&env, "workspace")["providers"]["other"]["baseUrl"]
+            .as_str()
+            .unwrap()
+            .contains("elsewhere")
+    );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_list_answer_does_not_reach_another_form(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, with_file);
+    let (_pane, page) = page(&env, cx);
+    page.update_in(cx, |p, window, cx| p.test_edit("other", window, cx));
+    page.update_in(cx, |p, window, cx| p.test_list(window, cx));
+    // The user opens a new form before the answer comes.
+    page.update_in(cx, |p, window, cx| p.test_new(window, cx));
+    wait_for(cx, "the call", |_| {
+        env.fixture.provider_model_calls().len() == 1
+    });
+    draw(cx);
+    assert_eq!(page.read_with(cx, |p, _| p.test_listed()), None);
+    env.store.shutdown();
+}

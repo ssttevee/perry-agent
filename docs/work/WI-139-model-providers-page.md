@@ -1,6 +1,6 @@
 # WI-139: A settings page for model providers (custom endpoints)
 
-- Status: in-progress
+- Status: review
 - Wave: 45
 - Depends on: –
 - Path: `ui/perry-ui/src/views/settings/` (a new page), `ui/perry-ui/src/views/settings/config.rs` and `secrets.rs` (reuse), the config layer API of the server (`docs/design.md` section 10), `crates/perry-client-core`
@@ -29,3 +29,29 @@ Pi format (pi 1.7, `docs/models.md` and `docs/models-configuration.md` of `@eare
 - On the live server, the user adds a custom endpoint on the page and a session uses one of its models.
 
 ## Log
+
+- Done (macOS checks pass; Linux and Windows are for the orchestrator):
+  - A page "Model providers" in the workspace group (needs the config edit right) and in the Instance group (admins). It edits `providers.<id>` of the `models.json` of the layer: id, name, base URL, API type, headers, and models (id, name, context window, max tokens, reasoning, images). It adds and removes models and providers. It keeps all other content of the file, including the key order. Code: `ui/perry-ui/src/model/providers.rs` (no GPUI) and `views/settings/providers.rs`.
+  - The key: pi 1.7.0 uses a credential of `auth.json` before the `apiKey` of `models.json` (docs `models.md`, and `auth-storage` in the pi code). Thus the key is the secret `provider.<id>` of the layer. Perry already writes these secrets to `auth.json`. The page writes no `apiKey`, never removes one, and shows only "key set". A save with a typed key writes the file first and the secret second, and it reports each result.
+  - "List models": new runner request `list_provider_models` (`GET <base>/models` from the runner, no redirect, no proxy, 10 s, 1 MiB, OpenAI `data[].id`). New route `POST /workspaces/{ws}/pi/provider-models` (config edit right; 501 for an old runner; 502 for an endpoint error). The client sends a key only when the user typed one and turned on "Send the key I typed". A stored key is never used.
+  - New admin API `GET /config/global/secrets` and `PUT|DELETE /config/global/secrets/{name}`, because the Instance page needs a place for a global key. The secret rules are the same as for workspace secrets.
+  - Docs: `docs/design.md` section 10 and the API outline, `crates/perry-protocol/README.md`, `docs/dev-with-perry.md` section 1.2 step 5, `ui/README.md`.
+  - Tests: model module (16), page tests with the fixture (14), runner handler with a local fake HTTP server (9), server routes with the fake runner, wire tests.
+  - Codex review (`gpt-6.1-terra`, high) found four real issues. All are fixed: (1) a form from an older file could overwrite a newer file after a reload: the form now keeps its base revision and a save is refused when it differs; (2) a changed model id dropped the other fields of the model: a model keeps its `source_id`; (3) `Debug` of the runner message showed the key: the key is now a type that prints `<redacted>`; (4) a list answer could reach another form: answers carry an epoch.
+- Decisions:
+  - The API type list is fixed in the UI (6 values of pi 1.7). The pi schema has no enum for `api`. A value that the file has and the list does not have stays and shows as a text.
+  - The provider id is also the secret name, so it must use lower case letters, digits, `-`, `.` and `_`. The page does not rename a provider (remove it and add it again).
+  - Removing a provider does not delete its key secret. The flash says so.
+  - `perry-ui` now uses `serde_json` with `preserve_order`, to keep the key order of `models.json`.
+  - `perry-runner` now depends on `reqwest` (rustls, same as the server).
+  - The runner request can reach private hosts. This is on purpose (local model servers). Only users with the config edit right can use it.
+- Not done:
+  - The live check on a real server (acceptance criterion 2). The orchestrator does it after the merge.
+  - A workspace page does not show a global key that an admin set. It shows only the keys of its own layer.
+  - Changes in `perry-client-core/src/http.rs` and `store.rs` are additive (new methods at two places). WI-137 also edits these files, so a small merge conflict is possible.
+
+## Follow-ups
+
+- Show on the workspace page if the Instance layer has a key with the same name (needs a read-only list of names for non-admins).
+- Edit `modelOverrides` and `compat` in the page (today the raw editor does this).
+- Let the user rename a provider (move the file entry and the secret together).

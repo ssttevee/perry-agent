@@ -33,6 +33,9 @@ pub const API_TYPES: [(&str, &str); 6] = [
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ModelForm {
     pub id: String,
+    /// The id that the model has in the file. Empty for a new model. A write finds the
+    /// existing model by it, so a changed `id` keeps the other fields of the model.
+    pub source_id: String,
     /// The display name. Empty means no `name`.
     pub name: String,
     /// The context window as typed. Empty means the default of pi.
@@ -187,9 +190,14 @@ impl ModelsFile {
             .models
             .iter()
             .map(|m| {
+                let key = if m.source_id.is_empty() {
+                    m.id.trim()
+                } else {
+                    m.source_id.as_str()
+                };
                 let existing = old
                     .iter()
-                    .find(|o| o.get("id").and_then(Value::as_str) == Some(m.id.as_str()));
+                    .find(|o| o.get("id").and_then(Value::as_str) == Some(key));
                 write_model(m, existing)
             })
             .collect();
@@ -218,6 +226,7 @@ fn model_form(value: &Value) -> Option<ModelForm> {
             .unwrap_or_default()
     };
     Some(ModelForm {
+        source_id: id.clone(),
         id,
         name: m
             .get("name")
@@ -472,6 +481,7 @@ mod tests {
             p.models[0],
             ModelForm {
                 id: "a".into(),
+                source_id: "a".into(),
                 name: "A".into(),
                 context_window: "32000".into(),
                 max_tokens: String::new(),
@@ -579,6 +589,18 @@ mod tests {
         f.set_provider(&form);
         let models = json_of(&f)["providers"]["llm"]["models"].clone();
         assert_eq!(models, json!([{"id": "b"}]));
+    }
+
+    #[test]
+    fn a_changed_model_id_keeps_the_other_fields() {
+        let mut f = file();
+        let mut form = f.provider("llm").unwrap();
+        form.models[0].id = "a2".into();
+        f.set_provider(&form);
+        let a = json_of(&f)["providers"]["llm"]["models"][0].clone();
+        assert_eq!(a["id"], "a2");
+        assert_eq!(a["x-extra"], 1);
+        assert_eq!(a["thinkingLevelMap"], json!({"minimal": null}));
     }
 
     #[test]

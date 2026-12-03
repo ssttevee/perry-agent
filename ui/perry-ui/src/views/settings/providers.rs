@@ -48,6 +48,8 @@ enum Phase {
 
 /// One model row of the form.
 struct ModelRow {
+    /// The id of the model in the file. Empty for a new row.
+    source_id: String,
     id: Entity<TextInput>,
     name: Entity<TextInput>,
     context_window: Entity<TextInput>,
@@ -59,6 +61,9 @@ struct ModelRow {
 /// The form of one provider.
 struct Editor {
     is_new: bool,
+    /// The revision of the file that the form comes from. A save needs the same revision as
+    /// the page has now: after a reload that found a newer file, the form is out of date.
+    base_revision: Option<u64>,
     /// The values when the form opened. A form that equals them is not dirty.
     baseline: ProviderForm,
     id: Entity<TextInput>,
@@ -92,6 +97,8 @@ pub struct ProvidersView {
     editor: Option<Editor>,
     confirm_remove: Option<String>,
     confirm_remove_key: bool,
+    /// Counts the forms and the list calls. A list answer for an older count is dropped.
+    list_epoch: u64,
     busy: bool,
     error: Option<String>,
     conflict: bool,
@@ -121,6 +128,7 @@ impl ProvidersView {
             editor: None,
             confirm_remove: None,
             confirm_remove_key: false,
+            list_epoch: 0,
             busy: false,
             error: None,
             conflict: false,
@@ -258,7 +266,11 @@ impl ProvidersView {
             Ok(parsed) => {
                 self.file = Some(parsed);
                 self.revision = revision;
-                self.conflict = false;
+                // A form that comes from an older file stays, but it cannot be saved.
+                self.conflict = self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.base_revision != revision);
                 self.phase = Phase::Ready;
             }
             Err(message) => {
@@ -285,6 +297,7 @@ impl ProvidersView {
             e
         };
         ModelRow {
+            source_id: form.source_id.clone(),
             id: input("Model id", &form.id, window, cx),
             name: input("Display name (optional)", &form.name, window, cx),
             context_window: input("Context window (128000)", &form.context_window, window, cx),
@@ -321,8 +334,10 @@ impl ProvidersView {
             .map(|m| Self::model_row(m, window, cx))
             .collect();
         let file_has_api_key = self.file.as_ref().is_some_and(|f| f.has_api_key(&form.id));
+        self.list_epoch += 1;
         self.editor = Some(Editor {
             is_new,
+            base_revision: self.revision,
             id: input("llm", &form.id, window, cx),
             name: input("Display name (optional)", &form.name, window, cx),
             base_url: input("http://llm.example.org/v1", &form.base_url, window, cx),
@@ -336,6 +351,7 @@ impl ProvidersView {
             baseline: form,
         });
         self.error = None;
+        self.conflict = false;
         self.confirm_remove = None;
         cx.notify();
     }
@@ -375,6 +391,7 @@ impl ProvidersView {
                 .models
                 .iter()
                 .map(|m| ModelForm {
+                    source_id: m.source_id.clone(),
                     id: text(&m.id),
                     name: text(&m.name),
                     context_window: text(&m.context_window),
@@ -400,6 +417,11 @@ impl ProvidersView {
         let (Some(editor), Some(file)) = (&self.editor, &self.file) else {
             return;
         };
+        if editor.base_revision != self.revision {
+            self.conflict = true;
+            cx.notify();
+            return;
+        }
         let (form, problem) = self.form_values(editor, cx);
         if let Some(message) = problem {
             self.error = Some(message);
@@ -560,8 +582,11 @@ impl ProvidersView {
                             )),
                         };
                         cx.emit(SectionEvent::Flash(flash));
-                        if this.editor.as_ref().is_some_and(|e| e.baseline.id == id) {
-                            this.editor = None;
+                        match &mut this.editor {
+                            Some(e) if e.baseline.id == id => this.editor = None,
+                            // Our own write: the open form of another provider is current.
+                            Some(e) => e.base_revision = Some(saved.value.revision),
+                            None => {}
                         }
                         this.reload(window, cx);
                     }
@@ -634,6 +659,8 @@ impl ProvidersView {
         let typed = editor.key.read(cx).text().to_owned();
         let key = (editor.send_key && !typed.is_empty()).then_some(typed);
         editor.listed = Some(Load::Loading);
+        self.list_epoch += 1;
+        let epoch = self.list_epoch;
         self.error = None;
         let (store, server) = (self.ctx.store.clone(), self.ctx.server);
         spawn_op(
@@ -645,6 +672,9 @@ impl ProvidersView {
                     .await
             },
             move |this, result, _, cx| {
+                if this.list_epoch != epoch {
+                    return;
+                }
                 let Some(editor) = &mut this.editor else {
                     return;
                 };
@@ -901,6 +931,7 @@ impl ProvidersView {
                 |this, _, _, cx| {
                     this.editor = None;
                     this.error = None;
+                    this.conflict = false;
                     cx.notify();
                 },
             )),
@@ -1201,11 +1232,10 @@ impl Render for ProvidersView {
             col =
                 col.child(
                     card(cx)
-                        .child(
-                            div()
-                                .text_color(t.warn)
-                                .child(format!("{CHANGED_BY_SOMEONE_ELSE} Your changes are kept.")),
-                        )
+                        .child(div().text_color(t.warn).child(format!(
+                            "{CHANGED_BY_SOMEONE_ELSE} Your changes are kept, but this form \
+                                 is out of date. Close it and open the provider again to save."
+                        )))
                         .child(button_row().child(
                             button("providers-reload", "Reload", Kind::Primary, cx).on_click(
                                 cx.listener(|this, _, window, cx| this.reload(window, cx)),
@@ -1322,6 +1352,14 @@ impl ProvidersView {
 
     pub(crate) fn test_error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    pub(crate) fn test_conflict(&self) -> bool {
+        self.conflict
+    }
+
+    pub(crate) fn test_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload(window, cx);
     }
 
     pub(crate) fn test_remove(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

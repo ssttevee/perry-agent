@@ -1174,7 +1174,7 @@ impl RunnerClient {
                 |id| ServerToRunner::ListProviderModels {
                     id,
                     base_url,
-                    api_key,
+                    api_key: api_key.map(perry_protocol::runner::ApiKey),
                 },
                 self.config.request_timeout,
                 None,

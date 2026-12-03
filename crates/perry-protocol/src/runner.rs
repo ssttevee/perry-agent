@@ -105,6 +105,18 @@ pub struct PiSchemas {
     pub models: Option<Value>,
 }
 
+/// An API key on the wire. It is a plain JSON string. `Debug` never shows the value, so a log
+/// line with `{:?}` of a message does not leak it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ApiKey(pub String);
+
+impl std::fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ApiKey(<redacted>)")
+    }
+}
+
 /// The parent of a side chat, as the server gives it with `start_session`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SideChatOf {
@@ -332,7 +344,7 @@ pub enum ServerToRunner {
         id: RequestId,
         base_url: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        api_key: Option<String>,
+        api_key: Option<ApiKey>,
     },
     /// Response: `pong`.
     Ping { id: RequestId },
