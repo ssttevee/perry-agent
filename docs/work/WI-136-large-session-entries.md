@@ -1,6 +1,6 @@
 # WI-136: The history of a large session does not load
 
-- Status: todo
+- Status: in-progress
 - Wave: 45
 - Depends on: 134
 - Path: `crates/perry-runner/src/client.rs` (the server side of the runner link), `crates/perry-runner/src/daemon/conn.rs`, the pi command `get_entries` and its `cursor`, `crates/perry-server/src/api/sessions.rs` (`entries`), the UI loader of entries, `docs/design.md`
