@@ -1029,6 +1029,31 @@ impl RunnerClient {
         }
     }
 
+    /// Stage a chunk of an imported file, abort an import (both answer `ack`), or install the
+    /// staged files (`commit`, answer `session_imported`). See
+    /// [`perry_protocol::runner::ImportOp`].
+    pub async fn import_session(
+        &self,
+        op: perry_protocol::runner::ImportOp,
+    ) -> Result<Option<(String, String)>, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::ImportSession { id, op },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::Ack { .. } => Ok(None),
+            RunnerToServer::SessionImported {
+                pi_session_id,
+                pi_session_file,
+                ..
+            } => Ok(Some((pi_session_id, pi_session_file))),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// List the models of pi in `cwd`, with the thinking levels of each model.
     pub async fn models(&self, cwd: String) -> Result<Vec<ModelInfo>, ClientError> {
         let r = self

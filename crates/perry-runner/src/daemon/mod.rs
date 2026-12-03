@@ -15,6 +15,7 @@ mod fork_ops;
 mod forward;
 pub mod fs;
 pub mod git_ops;
+mod import_ops;
 pub mod layer_ops;
 pub(crate) mod pi_schemas;
 pub mod secret_ops;
@@ -151,6 +152,14 @@ impl Daemon {
         delegates
             .execs()
             .set_state_dir(config.ws_root.join(".perry").join("exec"));
+        // A server that died between two steps of an import never sends the abort.
+        {
+            let ws_root = config.ws_root.clone();
+            let session_dir = config.session_dir();
+            tokio::task::spawn_blocking(move || {
+                import_ops::sweep(&ws_root, &session_dir, std::time::Duration::from_secs(3600));
+            });
+        }
         let git = git_with_credentials(&config.ws_root);
         let terminals = Terminals::new(config.terminal.clone());
         let (generation, _) = watch::channel(0);
