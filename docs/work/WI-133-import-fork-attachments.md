@@ -55,6 +55,13 @@ What the orchestrator must check:
 
 - Run `scripts/check-all.sh` on Linux and Windows. The runner code is Unix only, as before.
 
+### Orchestrator checks after the merge
+
+- `scripts/check-all.sh` on Linux (a dev executor): all 10 steps ok.
+- `scripts/check-all.sh` on Windows: all 9 steps ok.
+- `scripts/check-all.sh` on macOS: all 9 steps ok.
+- The converter keeps the references in its WI-005.
+
 ## Follow-ups
 
 - A cleanup job for installed files and attachment directories without a row (open since WI-129).
