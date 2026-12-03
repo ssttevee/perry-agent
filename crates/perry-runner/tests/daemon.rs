@@ -1984,3 +1984,66 @@ async fn a_too_large_answer_is_refused_and_the_link_stays() {
     client.shutdown().await;
     fx.finish().await;
 }
+
+/// An event over the limit of a message does not close the link, and a reconnect with a replay
+/// does not loop on it (WI-136). The event is replaced with a small one with the same `seq`.
+#[tokio::test]
+async fn a_too_large_event_is_replaced_and_a_replay_does_not_close_the_link() {
+    let fx = Fixture::new().await;
+    let mut config = fx.client_config();
+    config.backoff_min = Duration::from_millis(1500);
+    config.backoff_max = Duration::from_millis(1500);
+    let (client, mut rx) = RunnerClient::connect(config).await.unwrap();
+    assert!(matches!(next(&mut rx).await, ClientEvent::Connected { .. }));
+    let sid = start(&client, fx.dir.path()).await;
+    // Another connection takes over. The client is away while the big event happens.
+    let mut other = raw(&fx).await;
+    until(&mut rx, |e| matches!(e, ClientEvent::Disconnected)).await;
+    raw_send(
+        &mut other,
+        ServerToRunner::Rpc {
+            id: RequestId(1),
+            session_id: sid,
+            command: prompt("bigevent"),
+        },
+    )
+    .await;
+    let mut live = Vec::new();
+    loop {
+        if let RunnerToServer::SessionEvent { seq, event, .. } = raw_next(&mut other).await {
+            live.push((seq, event["type"].as_str().unwrap_or_default().to_owned()));
+            if event["type"] == "agent_settled" {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        live.iter()
+            .filter(|(_, t)| t == "perry_event_too_large")
+            .count(),
+        1,
+        "{live:?}"
+    );
+    drop(other);
+
+    // The client reconnects and replays the events. The big event comes as the small one.
+    let replay = until(&mut rx, |e| {
+        is_settled(e) && matches!(e, ClientEvent::SessionEvent { replay: true, .. })
+    })
+    .await;
+    let replaced = replay
+        .iter()
+        .filter(|e| event_type(e) == Some("perry_event_too_large"))
+        .count();
+    assert_eq!(replaced, 1);
+    // The replay did not close the link again.
+    client.ping().await.unwrap();
+    while let Ok(event) = rx.try_recv() {
+        assert!(
+            !matches!(event, ClientEvent::Disconnected),
+            "the link closed"
+        );
+    }
+    client.shutdown().await;
+    fx.finish().await;
+}

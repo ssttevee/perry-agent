@@ -47,7 +47,11 @@ where
 {
     loop {
         match read.next().await {
-            None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return Frame::Closed,
+            None | Some(Ok(Message::Close(_))) => return Frame::Closed,
+            Some(Err(e)) => {
+                tracing::warn!(error = %e, "the link to the server failed while reading");
+                return Frame::Closed;
+            }
             Some(Ok(Message::Text(text))) => {
                 return match serde_json::from_str::<ServerToRunner>(text.as_str()) {
                     Ok(m) => Frame::Msg(Box::new(m)),
@@ -78,12 +82,19 @@ fn error_msg(id: Option<RequestId>, e: OpError) -> RunnerToServer {
     }
 }
 
+/// The limits for reading from the link. A message that the other side sends is not larger than
+/// [`MAX_LINK_MESSAGE_BYTES`] if it follows the rule. The limit here is higher, so that a peer
+/// without the rule does not close the link (WI-136).
+fn link_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    crate::link::websocket_config()
+}
+
 /// Handle one TCP connection from the first byte to the end.
 pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, peer: SocketAddr) {
     if serve_healthz(&stream, state.config.hello_timeout).await {
         return;
     }
-    let ws = match tokio_tungstenite::accept_async(stream).await {
+    let ws = match tokio_tungstenite::accept_async_with_config(stream, Some(link_config())).await {
         Ok(ws) => ws,
         Err(e) => {
             tracing::debug!(%peer, error = %e, "WebSocket handshake failed");
@@ -171,18 +182,38 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
                 // all sessions of the workspace. Refuse it. A request gets an error. Another
                 // message is lost; the sequence numbers show the gap and the server resyncs.
                 tracing::error!(bytes = text.len(), "refusing a message that is too large");
-                let RunnerToServer::RpcResult { id, .. } = &msg else {
-                    continue;
+                let bytes = text.len();
+                let replacement = match &msg {
+                    RunnerToServer::RpcResult { id, .. } => RunnerToServer::Error {
+                        id: Some(*id),
+                        code: "message_too_large".to_owned(),
+                        message: format!(
+                            "the answer has {bytes} bytes, the limit of a message is {MAX_LINK_MESSAGE_BYTES}"
+                        ),
+                    },
+                    // The event keeps its place in the sequence. A lost event would make a
+                    // gap, and a replay would send the same large event again.
+                    RunnerToServer::SessionEvent {
+                        session_id,
+                        epoch,
+                        seq,
+                        event,
+                        replay_of,
+                    } => RunnerToServer::SessionEvent {
+                        session_id: *session_id,
+                        epoch: epoch.clone(),
+                        seq: *seq,
+                        event: json!({
+                            "type": "perry_event_too_large",
+                            "original_type": event.get("type"),
+                            "bytes": bytes,
+                        }),
+                        replay_of: *replay_of,
+                    },
+                    // Another message is lost. It is not a request.
+                    _ => continue,
                 };
-                let error = RunnerToServer::Error {
-                    id: Some(*id),
-                    code: "message_too_large".to_owned(),
-                    message: format!(
-                        "the answer has {} bytes, the limit of a message is {MAX_LINK_MESSAGE_BYTES}",
-                        text.len()
-                    ),
-                };
-                text = serde_json::to_string(&error).expect("error serializes");
+                text = serde_json::to_string(&replacement).expect("replacement serializes");
             }
             if sink.send(Message::text(text)).await.is_err() {
                 break;

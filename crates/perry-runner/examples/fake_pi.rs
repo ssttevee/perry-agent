@@ -6,6 +6,8 @@
 //! - `uitimeout`: like `ui`, but the dialog has `timeout: 100` and pi ignores later answers.
 //! - `long`: the run lasts until `abort`.
 //! - `unicode`: the run sends text with U+2028 inside.
+//! - `bigevent`: the run sends one event with 20 MiB of text (more than a message of the runner
+//!   link can be), and ends.
 //! - `exit`: the process exits with code 3.
 //! - `fail`: a short run that ends with the stop reason `error`.
 //! - anything else: a short run (7 events).
@@ -394,6 +396,11 @@ fn main() {
                                 emit(json!({"type":"extension_ui_request","id":ui_id,
                                     "method":"confirm","title":"Run it?","message":"Sure?"}));
                                 run = Some(Run::Ui);
+                            }
+                            "bigevent" => {
+                                emit(json!({"type":"agent_start"}));
+                                emit(delta(&"x".repeat(20 * 1024 * 1024)));
+                                run = Some(Run::Short { left: 0 });
                             }
                             "unicode" => {
                                 emit(json!({"type":"agent_start"}));

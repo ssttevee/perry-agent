@@ -22,6 +22,7 @@ pub mod entries_page;
 pub mod error;
 pub mod exec;
 pub mod extensions;
+pub mod link;
 pub mod links;
 pub mod models;
 pub mod pi;
