@@ -1,7 +1,8 @@
 name: ci
 
 # Run scripts/check-all.sh (fmt, clippy and tests of both workspaces, and the wasm check) on
-# Linux. The Zig version and the Linux packages are the same as in desktop.yml.
+# Linux. The Zig version is the same as in desktop.yml and mise.toml. The Linux packages come from
+# scripts/dev/linux-deps.sh.
 on:
   pull_request:
   push:
@@ -36,12 +37,7 @@ jobs:
 
       - name: Install the build dependencies
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential clang cmake pkg-config xz-utils \
-            libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev \
-            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev
+          scripts/dev/linux-deps.sh --install
 
       - name: Install Zig
         run: |
