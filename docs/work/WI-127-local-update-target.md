@@ -70,6 +70,12 @@ What the user must test:
 - macOS: the child run on the branch passed. `main` had no other changes.
 - Windows: not run. The Windows executor is offline.
 
+### Live check (2026-12-03)
+
+- A server in the one-container mode ran `0.0.2-dev.2`. I built amd64 dev images `0.0.2-dev.4` from `main` (with WI-133), saved them with `docker save` and loaded them on the server host with `docker load`. No registry had these images.
+- The update with the full server image name in Settings > Instance > Updates used the local images and finished with success.
+- Not checked yet: a rollback with a broken image.
+
 ## Follow-ups
 
 - Show the image ID check and the local or pulled source of each image in the update log or in the row.
