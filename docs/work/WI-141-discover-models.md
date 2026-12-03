@@ -1,6 +1,6 @@
 # WI-141: Discover the models of a custom provider
 
-- Status: todo
+- Status: in-progress
 - Wave: 46
 - Depends on: 140
 - Path: the Perry pi extension (`docker/runner/pi/perry/`), `ui/perry-ui/src/views/settings/providers.rs`, `ui/perry-ui/src/model/providers.rs`, the runner code that writes the config files, `docs/design.md` section 10
