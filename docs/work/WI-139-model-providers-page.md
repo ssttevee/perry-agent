@@ -50,6 +50,14 @@ Pi format (pi 1.7, `docs/models.md` and `docs/models-configuration.md` of `@eare
   - A workspace page does not show a global key that an admin set. It shows only the keys of its own layer.
   - Changes in `perry-client-core/src/http.rs` and `store.rs` are additive (new methods at two places). WI-137 also edits these files, so a small merge conflict is possible.
 
+### Orchestrator checks after the merge
+
+- Merge commit with WI-137 and WI-139 together.
+- `scripts/check-all.sh` on Linux (a dev executor): all 10 steps ok.
+- `scripts/check-all.sh` on Windows: all 9 steps ok.
+- `scripts/check-all.sh` on macOS: all 9 steps ok.
+- Open: the live check (a session that uses a custom endpoint).
+
 ## Follow-ups
 
 - Show on the workspace page if the Instance layer has a key with the same name (needs a read-only list of names for non-admins).
