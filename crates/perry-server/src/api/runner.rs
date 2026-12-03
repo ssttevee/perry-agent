@@ -8,7 +8,7 @@
 //! Rules for an implementation:
 //!
 //! - A method returns when the runner answers, or fails with [`RunnerError`].
-//! - [`RunnerError::Timeout`] means the outcome is not known. The API does not retry it.
+//! - [`RunnerError::Timeout`] and [`RunnerError::Disconnected`] mean the outcome is not known. The API does not retry it.
 //! - `resync` returns the replayed events in `seq` order. It never sends them as live events.
 //! - `seq` is only valid inside one epoch. Live events carry the epoch. A resync with another
 //!   epoch is a gap.
@@ -35,6 +35,10 @@ pub enum RunnerError {
     /// The runner did not answer in time. The runner may or may not have done the work.
     #[error("runner request timed out")]
     Timeout,
+    /// The connection to the runner ended after the request was sent. The runner may or may
+    /// not have done the work.
+    #[error("the connection to the runner was lost")]
+    Disconnected,
     /// The runner answered with an `error` message.
     #[error("runner error `{code}`: {message}")]
     Rejected { code: String, message: String },

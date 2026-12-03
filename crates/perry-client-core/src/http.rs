@@ -328,15 +328,70 @@ impl Api {
         self.send(rb).await
     }
 
-    pub async fn entries(
+    /// One request of `GET /sessions/{s}/entries`. With `since` the answer has the entries after
+    /// that cursor. Without it the answer is one page of the history (the newest page, or the
+    /// page before `before`), if the server pages (see `EntriesResponse::paged`).
+    pub async fn entries_page(
         &self,
         session: SessionId,
         since: Option<String>,
+        before: Option<String>,
     ) -> Result<EntriesResponse> {
         let rb = self
             .request(Method::GET, &format!("/sessions/{session}/entries"))
-            .query(&EntriesQuery { since });
+            .query(&EntriesQuery {
+                paged: since.is_none(),
+                since,
+                before,
+            });
         self.send(rb).await
+    }
+
+    /// Load the whole history of a session. A server that pages (WI-136) answers with pages of
+    /// about 4 MiB, newest first, and this call asks for the older pages until the first entry.
+    /// The result has the entries in file order. Its `epoch`, `last_seq`, `queue` and `cursor`
+    /// come from the first request (the newest page), which the server read first. An older
+    /// server answers with all entries in one response, and this call returns it as it is.
+    pub async fn entries(&self, session: SessionId) -> Result<EntriesResponse> {
+        let mut result = self.entries_page(session, None, None).await?;
+        let mut older: Vec<Vec<serde_json::Value>> = Vec::new();
+        let mut next = if result.paged {
+            result.next_before.take()
+        } else {
+            None
+        };
+        while let Some(before) = next {
+            let page = self
+                .entries_page(session, None, Some(before.clone()))
+                .await?;
+            if !page.paged {
+                // The server or the runner changed to one that does not page, and it sent all
+                // entries. They replace what the client has.
+                result.entries = page.entries;
+                older.clear();
+                break;
+            }
+            // The cursor must move back. A server that repeats it would loop for ever.
+            if page.next_before.as_deref() == Some(before.as_str()) {
+                return Err(Error::Decode(format!(
+                    "the entries of session {session} did not move back"
+                )));
+            }
+            next = page.next_before;
+            older.push(page.entries);
+        }
+        if !older.is_empty() {
+            let mut all: Vec<serde_json::Value> = Vec::with_capacity(
+                older.iter().map(Vec::len).sum::<usize>() + result.entries.len(),
+            );
+            for page in older.into_iter().rev() {
+                all.extend(page);
+            }
+            all.append(&mut result.entries);
+            result.entries = all;
+        }
+        result.paged = false;
+        Ok(result)
     }
 
     /// List a directory of the session `cwd`. `None` or an empty path is the `cwd`.

@@ -14,6 +14,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use perry_protocol::client_ws::ServerMsg;
 use perry_protocol::rest::*;
+use perry_protocol::runner::ENTRIES_PAGE_BYTES_KEY;
 use perry_protocol::{self as p, ProjectId, SessionId, Topic, WorkspaceId};
 use serde_json::{Value, json};
 
@@ -1216,6 +1217,10 @@ pub async fn set_model(
     Ok(Json(st.session_view(&row).await?))
 }
 
+/// The size of one page of `GET /sessions/{s}/entries` (WI-136). It is well under the frame
+/// limit of the runner link.
+const ENTRIES_PAGE_BYTES: usize = 4 * 1024 * 1024;
+
 pub async fn entries(
     State(st): State<AppState>,
     Auth(user): Auth,
@@ -1237,6 +1242,14 @@ pub async fn entries(
     let mut command = json!({"type": "get_entries"});
     if let Some(since) = q.since {
         command["since"] = json!(since);
+    } else if q.paged || q.before.is_some() {
+        // One page of the history (WI-136): the newest entries, or the entries before
+        // `before`. A runner that does not know paging ignores the keys and sends all entries.
+        // Then `data.paged` is not set, and the answer has `paged: false`.
+        command[ENTRIES_PAGE_BYTES_KEY] = json!(ENTRIES_PAGE_BYTES);
+        if let Some(before) = q.before {
+            command["before"] = json!(before);
+        }
     }
     // The runner reads the position of the event stream before pi builds the entries. Live
     // events continue after `last_seq`.
@@ -1255,11 +1268,18 @@ pub async fn entries(
         .get("cursor")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let paged = data.get("paged").and_then(Value::as_bool) == Some(true);
+    let next_before = data
+        .get("next_before")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     // Links whose message the entries have are delivered (WI-072).
     super::links::reconcile(&st, &row, &entries).await;
     Ok(Json(EntriesResponse {
         entries,
         cursor,
+        next_before,
+        paged,
         epoch: mark.epoch,
         last_seq: mark.last_seq,
         queue: mark.queue,
@@ -1301,7 +1321,7 @@ pub async fn ui_response(
         .await
     {
         Ok(()) => {}
-        Err(err @ RunnerError::Timeout) => {
+        Err(err @ (RunnerError::Timeout | RunnerError::Disconnected)) => {
             // The runner may have forwarded the answer. Do not open the request again.
             return Err(err.into());
         }

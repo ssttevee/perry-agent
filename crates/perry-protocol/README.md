@@ -80,6 +80,8 @@ Server to client:
 
 ### Pi queue
 
+`EntriesQuery.before` and `EntriesResponse.paged` / `next_before` (WI-136) page the history: with `paged=true` and without `since`, the server returns the newest page of about 4 MiB, and `before` (the `next_before` of the last page) asks for the next older page. `paged` missing means that the answer has all entries (an older server or runner).
+
 `EntriesResponse.queue` is `{steering: [string], follow_up: [string]}`: the complete pi queue at `last_seq`. The runner keeps the last `queue_update` of the session under the lock of its event buffer, and returns it with `get_entries` (`RpcResult.queue`). The event stays in the event stream, so a resync replays it. A missing `queue` means "unknown" (an older server or runner), not "empty". The queue is empty after the pi process stops. The client shows the queue after a reload and later `queue_update` events replace it.
 
 ### Restore of an archived worktree session

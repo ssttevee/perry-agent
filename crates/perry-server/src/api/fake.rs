@@ -148,6 +148,7 @@ struct Inner {
     watermark: Watermark,
     fail_remove: Option<RunnerError>,
     rpc_replies: HashMap<String, Value>,
+    fail_rpc: Option<RunnerError>,
     fail_ui: Option<RunnerError>,
     fail_resync: Option<RunnerError>,
     fail_git: Option<RunnerError>,
@@ -293,6 +294,11 @@ impl FakeRunner {
         self.lock()
             .rpc_replies
             .insert(command_type.to_owned(), reply);
+    }
+
+    /// Make the next `rpc` call fail.
+    pub fn fail_next_rpc(&self, error: RunnerError) {
+        self.lock().fail_rpc = Some(error);
     }
 
     /// Make `resync` wait before it answers. Tests use this to let live events overtake it.
@@ -557,6 +563,9 @@ impl RunnerClient for FakeRunner {
             command: command.clone(),
         })?;
         self.check_started(session)?;
+        if let Some(error) = self.lock().fail_rpc.take() {
+            return Err(error);
+        }
         let kind = command
             .get("type")
             .and_then(Value::as_str)

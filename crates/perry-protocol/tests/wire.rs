@@ -1078,16 +1078,33 @@ fn rest_responses() {
         EntriesResponse {
             entries: vec![json!({"id": "e1"})],
             cursor: Some("e1".into()),
+            next_before: None,
+            paged: false,
             epoch: Some("ep".into()),
             last_seq: Some(12),
             queue: None,
         },
         json!({"entries": [{"id": "e1"}], "cursor": "e1", "epoch": "ep", "last_seq": 12}),
     );
+    // A page of the history (WI-136).
+    check(
+        EntriesResponse {
+            entries: vec![json!({"id": "e1"})],
+            cursor: None,
+            next_before: Some("e1".into()),
+            paged: true,
+            epoch: None,
+            last_seq: None,
+            queue: None,
+        },
+        json!({"entries": [{"id": "e1"}], "cursor": null, "next_before": "e1", "paged": true}),
+    );
     check(
         EntriesResponse {
             entries: vec![],
             cursor: None,
+            next_before: None,
+            paged: false,
             epoch: Some("ep".into()),
             last_seq: Some(12),
             queue: Some(QueuedPrompts {

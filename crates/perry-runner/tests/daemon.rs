@@ -1875,3 +1875,238 @@ async fn pi_schemas_errors_for_a_missing_or_broken_package() {
     client.shutdown().await;
     fx.finish().await;
 }
+
+/// Start a session whose fake pi answers `get_entries` from its file, and fill the file with
+/// `count` entries of `size` bytes each (WI-136). The data is made here; no fixture.
+async fn session_with_big_file(
+    client: &RunnerClient,
+    cwd: &Path,
+    count: usize,
+    size: usize,
+) -> SessionId {
+    let sid = SessionId::new();
+    let started = client
+        .start_session(
+            sid,
+            StartSession {
+                cwd: cwd.display().to_string(),
+                env: [("FAKE_PI_REAL_ENTRIES".to_owned(), "1".to_owned())].into(),
+                ..StartSession::default()
+            },
+        )
+        .await
+        .unwrap();
+    let file = started.pi_session_file.unwrap();
+    let text = "x".repeat(size);
+    let mut content = std::fs::read_to_string(&file).unwrap_or_default();
+    for i in 0..count {
+        content.push_str(&format!(
+            "{}\n",
+            json!({"type": "message", "id": format!("e{i}"), "text": text})
+        ));
+    }
+    std::fs::write(&file, content).unwrap();
+    sid
+}
+
+#[tokio::test]
+async fn a_large_history_loads_in_pages() {
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    // 40 entries of 512 KiB: 20 MiB, more than the frame limit of the link.
+    let sid = session_with_big_file(&client, fx.dir.path(), 40, 512 * 1024).await;
+    let page_bytes = 4 << 20;
+    let mut ids: Vec<String> = Vec::new();
+    let mut before: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let mut command = json!({"type": "get_entries", "perry_page_bytes": page_bytes});
+        if let Some(before) = &before {
+            command["before"] = json!(before);
+        }
+        let response = client.rpc(sid, command).await.unwrap();
+        assert_eq!(response["success"], true, "{response}");
+        assert_eq!(response["data"]["paged"], true);
+        assert!(response.to_string().len() < page_bytes + 4096);
+        let mut page: Vec<String> = response["data"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_str().unwrap().to_owned())
+            .collect();
+        page.extend(ids);
+        ids = page;
+        pages += 1;
+        match response["data"]["next_before"].as_str() {
+            Some(id) => before = Some(id.to_owned()),
+            None => break,
+        }
+    }
+    assert!(pages >= 5, "pages: {pages}");
+    let all: Vec<String> = (0..40).map(|i| format!("e{i}")).collect();
+    assert_eq!(ids, all);
+    // An unknown id is an error of pi style, not a closed link.
+    let bad = client
+        .rpc(
+            sid,
+            json!({"type": "get_entries", "perry_page_bytes": page_bytes, "before": "nope"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad["success"], false);
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn a_too_large_answer_is_refused_and_the_link_stays() {
+    let fx = Fixture::new().await;
+    let (client, mut rx) = fx.client().await;
+    let sid = session_with_big_file(&client, fx.dir.path(), 40, 512 * 1024).await;
+    // The old way: all entries in one answer. It is larger than the limit of the link.
+    let err = client
+        .rpc(sid, json!({"type": "get_entries"}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, perry_runner::client::ClientError::Remote { code, .. } if code == "message_too_large"),
+        "{err:?}"
+    );
+    // The link is still open: the same client works, and no disconnect event came.
+    let state = client.rpc(sid, json!({"type": "get_state"})).await.unwrap();
+    assert_eq!(state["success"], true);
+    while let Ok(event) = rx.try_recv() {
+        assert!(
+            !matches!(event, ClientEvent::Disconnected),
+            "the link closed"
+        );
+    }
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+/// An event over the limit of a message does not close the link, and a reconnect with a replay
+/// does not loop on it (WI-136). The event is replaced with a small one with the same `seq`.
+#[tokio::test]
+async fn a_too_large_event_is_replaced_and_a_replay_does_not_close_the_link() {
+    let fx = Fixture::new().await;
+    let mut config = fx.client_config();
+    config.backoff_min = Duration::from_millis(1500);
+    config.backoff_max = Duration::from_millis(1500);
+    let (client, mut rx) = RunnerClient::connect(config).await.unwrap();
+    assert!(matches!(next(&mut rx).await, ClientEvent::Connected { .. }));
+    let sid = start(&client, fx.dir.path()).await;
+    // Another connection takes over. The client is away while the big event happens.
+    let mut other = raw(&fx).await;
+    until(&mut rx, |e| matches!(e, ClientEvent::Disconnected)).await;
+    raw_send(
+        &mut other,
+        ServerToRunner::Rpc {
+            id: RequestId(1),
+            session_id: sid,
+            command: prompt("bigevent"),
+        },
+    )
+    .await;
+    let mut live = Vec::new();
+    loop {
+        if let RunnerToServer::SessionEvent { seq, event, .. } = raw_next(&mut other).await {
+            live.push((seq, event["type"].as_str().unwrap_or_default().to_owned()));
+            if event["type"] == "agent_settled" {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        live.iter()
+            .filter(|(_, t)| t == "perry_event_too_large")
+            .count(),
+        1,
+        "{live:?}"
+    );
+    drop(other);
+
+    // The client reconnects and replays the events. The big event comes as the small one.
+    let replay = until(&mut rx, |e| {
+        is_settled(e) && matches!(e, ClientEvent::SessionEvent { replay: true, .. })
+    })
+    .await;
+    let replaced = replay
+        .iter()
+        .filter(|e| event_type(e) == Some("perry_event_too_large"))
+        .count();
+    assert_eq!(replaced, 1);
+    // The replay did not close the link again.
+    client.ping().await.unwrap();
+    while let Ok(event) = rx.try_recv() {
+        assert!(
+            !matches!(event, ClientEvent::Disconnected),
+            "the link closed"
+        );
+    }
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+/// A runner from before WI-136 can send an answer over 16 MiB. The client reads it and the link
+/// stays open (the default limit of the library would close it).
+#[tokio::test]
+async fn the_client_reads_a_large_answer_of_an_old_runner() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let sid = SessionId::new();
+    let old_runner = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let send = |msg: RunnerToServer| Message::text(serde_json::to_string(&msg).unwrap());
+        loop {
+            let Some(Ok(Message::Text(text))) = ws.next().await else {
+                return;
+            };
+            match serde_json::from_str::<ServerToRunner>(text.as_str()).unwrap() {
+                ServerToRunner::Hello { .. } => {
+                    ws.send(send(RunnerToServer::HelloAck {
+                        runner_version: "0.0.1".into(),
+                        protocol: RUNNER_PROTOCOL_VERSION,
+                        boot_id: None,
+                        build: None,
+                    }))
+                    .await
+                    .unwrap();
+                }
+                ServerToRunner::Rpc { id, session_id, .. } => {
+                    let big = "x".repeat(20 * 1024 * 1024);
+                    ws.send(send(RunnerToServer::RpcResult {
+                        id,
+                        session_id,
+                        response: json!({"success": true, "data": {"entries": [big]}}),
+                        epoch: None,
+                        last_seq: None,
+                        queue: None,
+                    }))
+                    .await
+                    .unwrap();
+                }
+                ServerToRunner::Ping { id } => {
+                    ws.send(send(RunnerToServer::Pong { id })).await.unwrap();
+                }
+                _ => {}
+            }
+        }
+    });
+    let mut config = ClientConfig::new(url, TOKEN);
+    config.connect_timeout = Duration::from_secs(5);
+    let (client, mut rx) = RunnerClient::connect(config).await.unwrap();
+    assert!(matches!(next(&mut rx).await, ClientEvent::Connected { .. }));
+    let response = client
+        .rpc(sid, json!({"type": "get_entries"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        response["data"]["entries"][0].as_str().unwrap().len(),
+        20 * 1024 * 1024
+    );
+    client.ping().await.unwrap();
+    client.shutdown().await;
+    old_runner.abort();
+}

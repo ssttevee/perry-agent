@@ -1448,3 +1448,33 @@ async fn an_open_session_shows_the_running_turn_after_a_recreate() {
     assert!(!view.tools.is_empty(), "{view:?}");
     store.shutdown();
 }
+
+/// The client loads a history that the server sends in pages (WI-136): all pages, in order.
+#[tokio::test]
+async fn a_paged_history_loads_in_order() {
+    let fake =
+        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
+    let entries: Vec<_> = (0..25)
+        .map(|i| user_message(f64::from(i), &format!("m{i}")))
+        .collect();
+    fake.set_entries(sid(10), entries);
+    fake.set_entries_page_size(Some(10));
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_until("list", || !store.server_sessions(server).is_empty()).await;
+    let key = SessionKey::new(server, sid(10));
+    store.open_session(key).await.unwrap();
+    wait_until("live", || {
+        store
+            .session_view(key)
+            .is_some_and(|v| v.sync == SyncStatus::Live)
+    })
+    .await;
+    let view = store.session_view(key).unwrap();
+    assert_eq!(view.messages.len(), 25);
+    assert_eq!(fake.entries_requests(), 3, "25 entries in pages of 10");
+    let texts: Vec<String> = view.messages.iter().map(|m| format!("{m:?}")).collect();
+    for (i, text) in texts.iter().enumerate() {
+        assert!(text.contains(&format!("m{i}\"")), "{i}: {text}");
+    }
+}

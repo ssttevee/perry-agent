@@ -116,6 +116,11 @@ impl From<RunnerError> for ApiErr {
                 "runner_timeout",
                 "the workspace container or the executor did not answer in time",
             ),
+            RunnerError::Disconnected => Self::new(
+                StatusCode::BAD_GATEWAY,
+                "runner_disconnected",
+                "the connection to the workspace container or the executor was lost during the request",
+            ),
             // The user can fix this: the project has no commit for the base.
             RunnerError::Rejected { code, message } if code == "base_not_commit" => {
                 Self::new(StatusCode::CONFLICT, "base_not_commit", message)

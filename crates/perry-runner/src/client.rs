@@ -1303,9 +1303,13 @@ type Hello = (Ws, String, Option<String>, Option<String>);
 async fn connect_and_hello(config: &ClientConfig) -> Result<Hello, (String, String)> {
     let fail = |code: &str, message: String| (code.to_owned(), message);
     let attempt = async {
-        let (mut ws, _) = tokio_tungstenite::connect_async(config.url.as_str())
-            .await
-            .map_err(|e| fail("connect_failed", e.to_string()))?;
+        let (mut ws, _) = tokio_tungstenite::connect_async_with_config(
+            config.url.as_str(),
+            Some(crate::link::websocket_config()),
+            false,
+        )
+        .await
+        .map_err(|e| fail("connect_failed", e.to_string()))?;
         let hello = ServerToRunner::Hello {
             token: config.token.clone(),
             protocol: RUNNER_PROTOCOL_VERSION,
@@ -1872,7 +1876,12 @@ async fn run_connection(
         }
         tokio::select! {
             frame = stream.next() => match frame {
-                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break Exit::Lost,
+                None | Some(Ok(Message::Close(_))) => break Exit::Lost,
+                Some(Err(e)) => {
+                    // The reason is useful: a message over the limit looks like this.
+                    tracing::warn!(error = %e, "the runner link failed while reading");
+                    break Exit::Lost;
+                }
                 Some(Ok(Message::Text(t))) => {
                     last_rx = Instant::now();
                     conn.on_frame(t.as_str());

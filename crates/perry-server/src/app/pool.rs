@@ -564,7 +564,8 @@ fn map_err(err: ClientError) -> RunnerError {
         ClientError::NotConnected | ClientError::Closed => {
             RunnerError::Unavailable(err.to_string())
         }
-        ClientError::Disconnected | ClientError::Timeout => RunnerError::Timeout,
+        ClientError::Disconnected => RunnerError::Disconnected,
+        ClientError::Timeout => RunnerError::Timeout,
         ClientError::Remote { code, message } => RunnerError::Rejected { code, message },
         ClientError::UnexpectedResponse => RunnerError::Rejected {
             code: "unexpected_response".to_owned(),

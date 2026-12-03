@@ -29,7 +29,7 @@ impl ClientStore {
     /// their pi entry ids. A message without an id cannot be forked. Call it after a turn.
     pub async fn refresh_entry_ids(&self, key: SessionKey) -> Result<()> {
         let api = self.inner.require_api(key.server)?;
-        let response = api.entries(key.id, None).await?;
+        let response = api.entries(key.id).await?;
         let fresh = SessionView::from_entries(&response.entries);
         let changed = self
             .inner
