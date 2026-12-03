@@ -762,6 +762,8 @@ async fn a_failure_of_the_worktree_removes_the_staged_files() {
     let ops = h.import_ops();
     assert!(commits(&ops).is_empty());
     assert_eq!(aborts(&ops).len(), 1);
+    // The worktree can exist when its answer is lost, so the rollback removes it too.
+    assert_eq!(h.worktree_removes(), 1);
     assert_eq!(h.session_count().await, 0);
 }
 

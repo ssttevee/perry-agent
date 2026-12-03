@@ -123,6 +123,16 @@ struct Created {
     pi_session_file: Option<String>,
     row_id: Option<String>,
     place: Option<Place>,
+    /// A worktree whose creation started and has no answer yet. When the answer is lost, the
+    /// worktree can exist, so the rollback removes it too.
+    pending_worktree: Option<PendingWorktree>,
+}
+
+struct PendingWorktree {
+    project: db::Project,
+    path: String,
+    branch: String,
+    base: String,
 }
 
 enum Place {
@@ -171,11 +181,30 @@ pub async fn import(
     };
     let (file, report) = checked;
     let report = report.map_err(|issues| invalid_bundle(&issues))?;
+
+    // The rest runs in its own task. A client that disconnects cannot stop it half way, so
+    // the import is finished or rolled back, never left in the middle.
+    tokio::spawn(execute(st, user, ws, file, limits, report))
+        .await
+        .map_err(ApiErr::internal)?
+}
+
+async fn execute(
+    st: AppState,
+    user: crate::identity::AuthenticatedUser,
+    ws: WorkspaceId,
+    file: std::fs::File,
+    limits: ImportLimits,
+    report: crate::import::BundleReport,
+) -> ApiResult<(StatusCode, Json<ImportResponse>)> {
+    let ws_id = ws.to_string();
     let manifest = report.manifest;
 
     // One import of a workspace at a time.
-    let lock = st.parent_lock(&format!("import:{ws_id}"));
-    let _guard = lock.lock().await;
+    let _guard = st
+        .parent_lock(&format!("import:{ws_id}"))
+        .lock_owned()
+        .await;
     // The workspace can have changed while we waited.
     st.authorize_write(&user, &ws_id, Action::UseSessions)
         .await?;
@@ -191,6 +220,7 @@ pub async fn import(
             pi_session_file: None,
             row_id: None,
             place: None,
+            pending_worktree: None,
         })
         .collect();
     let rows = match run(
@@ -554,7 +584,7 @@ async fn run(
             made.place = Some(Place::Checkout);
             (root.project.path.clone(), None)
         } else {
-            let (project, worktree) = make_worktree(st, ws, root).await?;
+            let (project, worktree) = make_worktree(st, ws, root, made).await?;
             let cwd = worktree.path.clone();
             let id = worktree.id.clone();
             made.place = Some(Place::Worktree(Box::new((project, worktree))));
@@ -625,11 +655,18 @@ async fn make_worktree(
     st: &AppState,
     ws: WorkspaceId,
     root: &Root<'_>,
+    made: &mut Created,
 ) -> ApiResult<(db::Project, db::Worktree)> {
     let project = &root.project;
     let slug = new_slug();
     let path = format!("{}/worktrees/{}/{slug}", st.ws_root, project.slug);
     let branch = format!("perry/{slug}");
+    made.pending_worktree = Some(PendingWorktree {
+        project: project.clone(),
+        path: path.clone(),
+        branch: branch.clone(),
+        base: root.base_branch.clone(),
+    });
     let added = st
         .runner
         .git(
@@ -657,8 +694,12 @@ async fn make_worktree(
         })
         .await;
     match created {
-        Ok(worktree) => Ok((project.clone(), worktree)),
+        Ok(worktree) => {
+            made.pending_worktree = None;
+            Ok((project.clone(), worktree))
+        }
         Err(err) => {
+            made.pending_worktree = None;
             remove_worktree_best_effort(st, ws, project, &path, &branch, &root.base_branch).await;
             Err(err.into())
         }
@@ -692,6 +733,9 @@ async fn rollback(st: &AppState, ws: WorkspaceId, created: Vec<Created>) {
         }
         if let Some(Place::Worktree(parts)) = &made.place {
             undo_worktree(st, ws, &parts.0, Some(&parts.1)).await;
+        }
+        if let Some(p) = &made.pending_worktree {
+            remove_worktree_best_effort(st, ws, &p.project, &p.path, &p.branch, &p.base).await;
         }
     }
 }

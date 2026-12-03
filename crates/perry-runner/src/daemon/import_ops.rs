@@ -32,6 +32,8 @@ const MAX_ATTACHMENTS: usize = 10_000;
 
 const SESSION_FILE: &str = "session.jsonl";
 const ATTACHMENT_DIR: &str = "att";
+/// The file in the staging directory of a committed import. It holds the installed path.
+const INSTALLED_MARK: &str = "installed";
 /// The partial file of a session. A name of an attachment never starts with a dot.
 const PART_SESSION: &str = ".part-session";
 const PART_ATTACHMENT: &str = ".part";
@@ -380,6 +382,13 @@ fn commit(ws_root: &Path, session_dir: &Path, id: &str, cwd: &str) -> Result<Out
     std::fs::create_dir_all(session_dir).map_err(io)?;
     let temp = commit_temp(session_dir, id);
     let installed = upload_dir_path(ws_root, id);
+    // The cleanup after a failure removes this directory, so it must be new.
+    if std::fs::symlink_metadata(&installed).is_ok() {
+        return Err(OpError::new(
+            "exists",
+            "the attachments of this import exist",
+        ));
+    }
     let _lock = COMMIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
     let places = Places {
@@ -394,7 +403,16 @@ fn commit(ws_root: &Path, session_dir: &Path, id: &str, cwd: &str) -> Result<Out
     let _ = std::fs::remove_file(&temp);
     match result {
         Ok(output) => {
-            let _ = std::fs::remove_dir_all(&dir);
+            // Keep the name of the installed file, so that an abort after a lost answer can
+            // still remove it. The other staged files are not needed.
+            if let Output::Imported {
+                pi_session_file, ..
+            } = &output
+            {
+                let _ = std::fs::remove_file(&source);
+                let _ = std::fs::remove_dir_all(dir.join(ATTACHMENT_DIR));
+                let _ = std::fs::write(dir.join(INSTALLED_MARK), pi_session_file);
+            }
             Ok(output)
         }
         Err(err) => {
@@ -470,12 +488,29 @@ fn publish(temp: &Path, dest: &Path) -> Result<(), OpError> {
             Err(OpError::new("exists", "the session file exists"))
         }
         Err(_) => {
-            // No hard links here (for example on some mounts). The commit lock makes the
-            // check and the move one step for the imports of this runner.
-            if std::fs::symlink_metadata(dest).is_ok() {
-                return Err(OpError::new("exists", "the session file exists"));
+            // No hard links here (for example on some mounts). Make the destination with
+            // `create_new`, which fails when the name exists, and copy the bytes.
+            let mut out = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(dest)
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::AlreadyExists {
+                        OpError::new("exists", "the session file exists")
+                    } else {
+                        io(e)
+                    }
+                })?;
+            let copied = std::fs::File::open(temp)
+                .and_then(|mut src| std::io::copy(&mut src, &mut out))
+                .and_then(|_| out.sync_all());
+            if let Err(e) = copied {
+                // We made `dest`, so we may remove it.
+                let _ = std::fs::remove_file(dest);
+                return Err(io(e));
             }
-            std::fs::rename(temp, dest).map_err(io)
+            std::fs::remove_file(temp).map_err(io)
         }
     }
 }
@@ -491,7 +526,22 @@ fn abort(
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(e)),
         _ => Ok(()),
     };
+    let direct = |file: &Path| {
+        // Only a session file that is directly in the session directory.
+        file.parent() == Some(session_dir)
+            && file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".jsonl") && !n.starts_with('.'))
+    };
     if let Some(dir) = staging_dir(ws_root, id, false)? {
+        // A commit whose answer was lost: the staging directory names the installed file.
+        if let Ok(text) = std::fs::read_to_string(dir.join(INSTALLED_MARK)) {
+            let file = Path::new(text.trim());
+            if direct(file) {
+                ignore_missing(std::fs::remove_file(file))?;
+            }
+        }
         ignore_missing(std::fs::remove_dir_all(dir))?;
     }
     if let Some(dir) = upload_dir(ws_root, id, false)? {
@@ -500,13 +550,7 @@ fn abort(
     ignore_missing(std::fs::remove_file(commit_temp(session_dir, id)))?;
     if let Some(file) = pi_session_file {
         let file = Path::new(file);
-        // Only a session file that is directly in the session directory.
-        let direct = file.parent() == Some(session_dir)
-            && file
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".jsonl") && !n.starts_with('.'));
-        if !direct {
+        if !direct(file) {
             return Err(OpError::new(
                 "invalid_input",
                 "the file is not in the session directory",
@@ -678,7 +722,14 @@ mod tests {
             )
         );
         // The staged files and the temporary file are gone.
-        assert!(!fx.ws.join(".perry/imports").join(ID).exists());
+        // Only the mark of the installed file stays in the staging directory.
+        let staged = fx.ws.join(".perry/imports").join(ID);
+        assert_eq!(
+            std::fs::read_to_string(staged.join(INSTALLED_MARK)).unwrap(),
+            pi_session_file
+        );
+        assert!(!staged.join(SESSION_FILE).exists());
+        assert!(!staged.join(ATTACHMENT_DIR).exists());
         assert_eq!(jsonl_files(&fx.sessions).len(), 1);
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
@@ -987,5 +1038,55 @@ mod tests {
         assert!(!fx.ws.join(".perry/imports").join(ID).exists());
         assert!(!commit_temp(&fx.sessions, ID).exists());
         assert!(fx.sessions.join("keep.jsonl").exists());
+    }
+
+    #[test]
+    fn an_abort_without_the_file_name_removes_the_file_of_a_commit() {
+        let fx = fx();
+        send(
+            &fx,
+            ID,
+            ImportFile::Session,
+            session_text("sess-1").as_bytes(),
+        );
+        let Output::Imported {
+            pi_session_file, ..
+        } = run(&fx.ws, &fx.sessions, commit_op(ID)).unwrap()
+        else {
+            panic!("no import answer");
+        };
+        assert!(Path::new(&pi_session_file).exists());
+        run(
+            &fx.ws,
+            &fx.sessions,
+            ImportOp::Abort {
+                import_id: ID.into(),
+                pi_session_file: None,
+            },
+        )
+        .unwrap();
+        assert!(!Path::new(&pi_session_file).exists());
+        assert!(!fx.ws.join(".perry/imports").join(ID).exists());
+    }
+
+    #[test]
+    fn existing_attachments_of_an_import_id_are_never_removed() {
+        let fx = fx();
+        let dir = fx.ws.join(".perry/attachments").join(ID);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("keep.txt"), "keep").unwrap();
+        send(
+            &fx,
+            ID,
+            ImportFile::Session,
+            session_text("sess-1").as_bytes(),
+        );
+        let e = run(&fx.ws, &fx.sessions, commit_op(ID)).unwrap_err();
+        assert_eq!(e.code, "exists");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("keep.txt")).unwrap(),
+            "keep"
+        );
+        assert!(jsonl_files(&fx.sessions).is_empty());
     }
 }
