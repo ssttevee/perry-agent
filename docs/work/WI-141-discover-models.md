@@ -55,6 +55,12 @@ Facts from pi 1.7 (`@earendil-works/pi-coding-agent`, `docs/models.md` and `docs
   - The live check on a real server (acceptance criterion 2) and the Linux and Windows checks. The orchestrator does them after the merge. Check also: a discovery provider with and without a key, a failed endpoint (the last list), and the model picker after a new model appears.
   - The extension tests are not in `scripts/check-all.sh`. I ran them with `node --test docker/runner/pi/perry/*.test.mjs` (57 pass). The sandbox of Codex could not run them (no local listen), so its reviews did not run the fake server tests.
 
+### Orchestrator checks after the merge
+
+- `scripts/check-all.sh` now runs the extension tests (`pi extension: node test`, commit `463344ca`).
+- Linux (a dev executor): all 11 steps ok. Windows: all 10 steps ok. macOS: all 10 steps ok.
+- Open: the live check (a custom endpoint in discovery mode, then a prompt).
+
 ## Follow-ups
 
 - Run the extension tests in `scripts/check-all.sh` and in CI (`node --test docker/runner/pi/perry/*.test.mjs`).
