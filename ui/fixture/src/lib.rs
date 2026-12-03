@@ -57,6 +57,11 @@ struct State_ {
     projects: Vec<Value>,
     sessions: Vec<Value>,
     entries: HashMap<String, Vec<Value>>,
+    /// Page `GET /sessions/{s}/entries` by this count of entries, newest first (WI-136).
+    /// `None`: all entries in one answer.
+    entries_page_size: Option<usize>,
+    /// The number of requests of the entries, and the `before` cursors of them.
+    entries_requests: Vec<Option<String>>,
     events: HashMap<String, Vec<(u64, Value)>>,
     aborted: HashSet<String>,
     /// The IDs of the sessions that got a continue call (WI-112).
@@ -435,6 +440,17 @@ impl FixtureServer {
         self.shared.state.lock().unwrap().parity.calls.clone()
     }
 
+    /// Page the entries by `size` (newest first, with `before` as the id of an entry), like a
+    /// server with paging. `None`: all entries in one answer.
+    pub fn set_entries_page_size(&self, size: Option<usize>) {
+        self.shared.state.lock().unwrap().entries_page_size = size;
+    }
+
+    /// The `before` cursors of the paged entry requests so far (`None`: the newest page).
+    pub fn entries_requests(&self) -> Vec<Option<String>> {
+        self.shared.state.lock().unwrap().entries_requests.clone()
+    }
+
     /// The number of transcript entries of a session.
     pub fn entry_count(&self, session: &str) -> usize {
         self.shared
@@ -792,11 +808,36 @@ async fn sessions(
     list(items)
 }
 
-async fn entries(State(sh): St, h: HeaderMap, Path(s): Path<String>) -> Response {
+async fn entries(
+    State(sh): St,
+    h: HeaderMap,
+    Path(s): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     auth!(h);
-    let st = sh.state.lock().unwrap();
+    let mut st = sh.state.lock().unwrap();
     let entries = st.entries.get(&s).cloned().unwrap_or_default();
-    axum::Json(json!({"entries": entries, "cursor": "c"})).into_response()
+    let mut body = json!({"entries": entries, "cursor": "c"});
+    let paged = q.get("paged").is_some_and(|v| v == "true") || q.contains_key("before");
+    if let (Some(size), true, false) = (st.entries_page_size, paged, q.contains_key("since")) {
+        st.entries_requests.push(q.get("before").cloned());
+        let end = match q.get("before") {
+            None => entries.len(),
+            Some(before) => entries
+                .iter()
+                .position(|e| e["id"] == before.as_str())
+                .unwrap_or(0),
+        };
+        let start = end.saturating_sub(size);
+        body["entries"] = json!(entries[start..end]);
+        body["paged"] = json!(true);
+        body["next_before"] = if start > 0 {
+            entries[start]["id"].clone()
+        } else {
+            Value::Null
+        };
+    }
+    axum::Json(body).into_response()
 }
 
 fn publish_session(sh: &Shared, session: &Value) {

@@ -1638,3 +1638,38 @@ async fn an_event_that_was_too_large_makes_one_reload() {
     wait_until("second reload", || fake.entries_requests() == requests + 2).await;
     store.shutdown();
 }
+
+/// The user sees the newest page at once (WI-137): the session is live with the newest messages
+/// while no older page is available, and the actor asks for no older page by itself.
+#[tokio::test]
+async fn the_newest_page_shows_without_waiting_for_older_pages() {
+    let fake =
+        fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;
+    let entries: Vec<_> = (0..25)
+        .map(|i| user_message(f64::from(i), &format!("m{i}")))
+        .collect();
+    fake.set_entries(sid(10), entries);
+    fake.set_entries_page_size(Some(10));
+    // Any request for an older page would hang. The view must not need one.
+    fake.hang_older_entries(true);
+    let (store, _, _) = new_store();
+    let (_, key) = open_live(&fake, &store).await;
+    let view = store.session_view(key).unwrap();
+    assert_eq!(view.sync, SyncStatus::Live);
+    let expected: Vec<String> = (15..25).map(|i| format!("m{i}")).collect();
+    assert_eq!(texts_of(&view), expected, "the newest page, newest last");
+    assert_eq!(fake.entries_requests(), 1);
+    // The view stays as it is while an older page is pending.
+    let pending = {
+        let store = store.clone();
+        tokio::spawn(async move { store.load_older_entries(key).await })
+    };
+    wait_until("loading", || {
+        store.session_view(key).is_some_and(|v| v.older_loading)
+    })
+    .await;
+    // The live view does not change while the older page is pending.
+    assert_eq!(texts_of(&store.session_view(key).unwrap()), expected);
+    pending.abort();
+    store.shutdown();
+}

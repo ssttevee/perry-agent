@@ -115,6 +115,8 @@ pub struct Shared {
     tx: broadcast::Sender<Push>,
     blocked: AtomicBool,
     fail_entries: AtomicBool,
+    /// A request for an older page (`before`) never answers.
+    hang_older: AtomicBool,
     /// When set, `POST /projects/{p}/sessions` waits for this gate before it answers.
     create_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// When set, `GET /workspaces/{ws}/sessions` takes its snapshot, then waits for this gate.
@@ -176,6 +178,7 @@ impl Fake {
             tx,
             blocked: AtomicBool::new(false),
             fail_entries: AtomicBool::new(false),
+            hang_older: AtomicBool::new(false),
             create_gate: Mutex::new(None),
             list_gate: Mutex::new(None),
             children_gate: Mutex::new(None),
@@ -422,6 +425,12 @@ impl Fake {
     /// Refuse new WebSocket connections.
     pub fn block_ws(&self, blocked: bool) {
         self.shared.blocked.store(blocked, Ordering::SeqCst);
+    }
+
+    /// Make a request for an older page of the entries (`before`) hang. The newest page still
+    /// answers.
+    pub fn hang_older_entries(&self, hang: bool) {
+        self.shared.hang_older.store(hang, Ordering::SeqCst);
     }
 
     /// Make `GET /sessions/{s}/entries` fail with status 500.
@@ -828,6 +837,9 @@ async fn entries(
     Query(q): Query<Since>,
 ) -> Response {
     auth!(sh, h);
+    if q.before.is_some() && sh.hang_older.load(Ordering::SeqCst) {
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    }
     if sh.fail_entries.load(Ordering::SeqCst) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,

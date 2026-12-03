@@ -26,6 +26,7 @@ pub(crate) mod attachments;
 pub(crate) mod details;
 mod find;
 mod fork;
+mod history;
 mod parity;
 mod parity_view;
 mod prompt_box;
@@ -193,6 +194,13 @@ impl SessionPane {
     ) -> Self {
         let list_state = ListState::new(0, ListAlignment::Top, px(600.));
         list_state.set_follow_mode(FollowMode::Tail);
+        // The user scrolls to the top: load the next older page of the history (WI-137).
+        let weak = cx.weak_entity();
+        list_state.set_scroll_handler(move |event, _, app| {
+            if event.visible_range.start < history::TOP_ROWS {
+                let _ = weak.update(app, |this, cx| this.load_older(cx));
+            }
+        });
         let input = cx.new(|cx| {
             TextInput::multiline(
                 "Message the agent. Enter sends. Shift+Enter adds a line.",
@@ -500,8 +508,23 @@ impl SessionPane {
             {
                 self.active_row = None;
             }
+            let top = self.list_state.logical_scroll_top();
             self.list_state
                 .splice(d.start..d.start + d.removed, d.inserted);
+            // Older rows came in before the rows that the user reads (WI-137). The list keeps
+            // the position when the rows before it change. It cannot when the row at the top
+            // is one of the replaced rows (a turn that the new page continues). Show the last
+            // new row, where that content is now.
+            if d.start == 0
+                && d.inserted > d.removed
+                && top.item_ix < d.removed
+                && !self.list_state.is_following_tail()
+            {
+                self.list_state.scroll_to(gpui::ListOffset {
+                    item_ix: d.inserted - 1,
+                    offset_in_item: px(0.),
+                });
+            }
         }
         // Block numbers can move when the markdown of a streamed message changes. Keep the
         // selection only if the text under it is the same, or only grew at the end.
@@ -1158,6 +1181,7 @@ impl Render for SessionPane {
             )
         })
         .children(self.render_find_bar(cx))
+        .children(self.render_older_bar(cx))
         .child(
             // The transcript takes the focus on a mouse down, so the copy key reaches
             // this action. The prompt input is outside this element and keeps its own
