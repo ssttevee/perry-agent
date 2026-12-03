@@ -43,6 +43,10 @@ The live check of WI-139 (2026-12-03, dev.8): the user added a custom OpenAI-com
   - Linux and Windows checks.
   - The second review: the runner and layers changes of scopes 5 and 6 came after the Codex review and have no review of their own (the task allowed two Codex calls).
 
+### Orchestrator review and fix after the merge
+
+- Codex (`gpt-6.1-terra`, high) reviewed `817145c4` (items A and B). One finding: `start_live` cleared `config_stale` after the start, so a config push that came while pi started (after pi read the old files) was lost. Fix: a `config_gen` counter. `config_changed` raises it, `start_live` reads it before the args hook and the start, and clears the stale mark only when the counter did not change. Test: `a_config_change_during_the_start_keeps_the_new_process_stale` (it fails without the fix).
+
 ## Follow-ups
 
 - Let a workspace hide or turn off an Instance provider (today a workspace can only replace it by id).

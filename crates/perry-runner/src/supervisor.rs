@@ -155,6 +155,9 @@ struct Shared {
     /// process started. The next command restarts the process when it is idle (see
     /// `SessionSupervisor::config_changed`).
     config_stale: bool,
+    /// Counts the config changes. A start clears `config_stale` only when no change came
+    /// while pi started, because pi can read the old files before the change arrives.
+    config_gen: u64,
 }
 
 /// The file that keeps the prompt queue of a session: the session file name and `.queue.json`.
@@ -398,6 +401,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             queue: None,
             restored: None,
             config_stale: false,
+            config_gen: 0,
         }));
         let entry = Arc::new(Entry {
             id: id.clone(),
@@ -426,6 +430,8 @@ impl<B: AgentBackend> SessionSupervisor<B> {
     }
 
     async fn start_live(&self, entry: &Arc<Entry<B>>, slot: &mut Option<Live<B>>) -> Result<()> {
+        // Read before the hook and the start: pi reads the files during the start.
+        let config_gen = entry.shared.lock().expect("shared lock").config_gen;
         let mut config = entry.config.lock().expect("config lock").clone();
         // The hook makes the arguments that depend on the layers (the extension flags). A
         // failure starts pi with no such arguments and shows a warning in the session.
@@ -449,7 +455,10 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             shared.last_activity = Instant::now();
             shared.last_event = Instant::now();
             shared.crashed = false;
-            shared.config_stale = false;
+            // A change that came while pi started keeps the new process stale.
+            if shared.config_gen == config_gen {
+                shared.config_stale = false;
+            }
             shared.process_gen += 1;
             // A new process has an empty queue. The queue file of an earlier process stays
             // until pi accepts the first prompt (see `Shared::restored`).
@@ -626,7 +635,9 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             .cloned()
             .collect();
         for entry in entries {
-            entry.shared.lock().expect("shared lock").config_stale = true;
+            let mut shared = entry.shared.lock().expect("shared lock");
+            shared.config_stale = true;
+            shared.config_gen += 1;
         }
     }
 

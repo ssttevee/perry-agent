@@ -956,6 +956,45 @@ async fn an_idle_process_restarts_before_the_next_command_when_the_config_change
 }
 
 #[tokio::test]
+async fn a_config_change_during_the_start_keeps_the_new_process_stale() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, OnceLock, Weak};
+
+    let fx = Fixture::new();
+    let sup = Arc::new(supervisor(cfg()));
+    // The hook runs at each start. At the second start it sends a config change, as a push
+    // that arrives while pi starts and reads the old files.
+    let target: Arc<OnceLock<Weak<SessionSupervisor<PiBackend>>>> = Arc::new(OnceLock::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut config = fx.config();
+    {
+        let target = target.clone();
+        let calls = calls.clone();
+        config.args_hook = Some(perry_runner::backend::ArgsHook(Arc::new(move |_cwd| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 1
+                && let Some(sup) = target.get().and_then(Weak::upgrade)
+            {
+                sup.config_changed();
+            }
+            Box::pin(async { Ok(Vec::new()) })
+        })));
+    }
+    target.set(Arc::downgrade(&sup)).unwrap();
+    sup.create_session("c3", config).await.unwrap();
+    assert_eq!(fx.starts().len(), 1);
+    // The first change restarts the process. The change during that start keeps it stale.
+    sup.config_changed();
+    sup.send("c3", commands::get_state()).await.unwrap();
+    assert_eq!(fx.starts().len(), 2);
+    // So the next command restarts it one more time, and then it is fresh.
+    sup.send("c3", commands::get_state()).await.unwrap();
+    assert_eq!(fx.starts().len(), 3);
+    sup.send("c3", commands::get_state()).await.unwrap();
+    assert_eq!(fx.starts().len(), 3);
+    sup.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_busy_process_is_not_cut_for_a_config_change() {
     let fx = Fixture::new();
     let sup = supervisor(cfg());
