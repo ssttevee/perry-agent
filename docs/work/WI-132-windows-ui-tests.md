@@ -1,10 +1,10 @@
 # WI-132: Three UI tests fail on Windows (no Tokio reactor)
 
-- Status: todo
+- Status: in-progress
 - Wave: 41
 - Depends on: 116
 - Path: `ui/perry-ui/src/views/tests.rs`, `ui/perry-ui/src/views/settings/`, `crates/perry-client-core/src/http.rs`, and the code that the cause points to
-- Branch:
+- Branch: `ssttevee/windows-ui-tests`
 
 ## Goal
 
