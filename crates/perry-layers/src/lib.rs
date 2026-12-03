@@ -11,7 +11,7 @@
 //! AGENTS.md                      workspace context file (from the workspace layer)
 //! .agent/settings.json           merged settings
 //! .agent/AGENTS.md               global context file
-//! .agent/models.json             workspace file, else global file
+//! .agent/models.json             merged file: `providers` joined by id, workspace wins
 //! .agent/mcp.json                merged file: `mcpServers` joined by name, workspace wins
 //! .agent/SYSTEM.md               workspace file, else global file
 //! .agent/APPEND_SYSTEM.md        workspace file, else global file
@@ -24,11 +24,13 @@
 mod apply;
 mod mcp;
 mod merge;
+mod models;
 mod plan;
 
 pub use apply::ApplyReport;
 pub use mcp::merge_mcp;
 pub use merge::merged_settings_view;
+pub use models::merge_models;
 pub use plan::{Layout, Plan, PlannedFile, build_plan};
 
 use std::collections::BTreeMap;

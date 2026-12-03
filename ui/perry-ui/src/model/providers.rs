@@ -265,6 +265,26 @@ impl ModelsFile {
         p.insert("models".to_owned(), Value::Array(models));
     }
 
+    /// Add the placeholder `apiKey` to an existing provider that has no `apiKey`. It changes
+    /// nothing else (the one-click fix does not rewrite the form fields). Returns `true` if it
+    /// wrote the placeholder.
+    pub fn add_placeholder_key(&mut self, id: &str) -> bool {
+        let Some(p) = self
+            .root
+            .get_mut("providers")
+            .and_then(Value::as_object_mut)
+            .and_then(|p| p.get_mut(id))
+            .and_then(Value::as_object_mut)
+        else {
+            return false;
+        };
+        if p.contains_key("apiKey") {
+            return false;
+        }
+        p.insert("apiKey".to_owned(), json!(NO_KEY));
+        true
+    }
+
     /// Remove `providers.<id>`. Returns `true` if the provider was there.
     pub fn remove_provider(&mut self, id: &str) -> bool {
         self.root
@@ -727,6 +747,25 @@ mod tests {
         f.set_provider(&form);
         assert_eq!(f.to_text(), once);
         assert_eq!(json_of(&f)["providers"]["llm"]["authHeader"], true);
+    }
+
+    #[test]
+    fn the_fix_adds_only_the_placeholder() {
+        // A model with no id and a header that is not a string: the form would change them.
+        let text = r#"{"providers": {"p": {"baseUrl": "http://llm.example.org/v1",
+            "headers": {"X-N": 5}, "models": [{"name": "no id"}, {"id": "m"}]},
+            "q": {"apiKey": "$K"}}}"#;
+        let mut f = ModelsFile::parse(text).unwrap();
+        let before = json_of(&f);
+        assert!(f.add_placeholder_key("p"));
+        let mut expected = before.clone();
+        expected["providers"]["p"]["apiKey"] = json!("none");
+        assert_eq!(json_of(&f), expected);
+        // It does not touch an existing key, and it ignores an unknown provider.
+        assert!(!f.add_placeholder_key("p"));
+        assert!(!f.add_placeholder_key("q"));
+        assert!(!f.add_placeholder_key("missing"));
+        assert_eq!(json_of(&f), expected);
     }
 
     #[test]

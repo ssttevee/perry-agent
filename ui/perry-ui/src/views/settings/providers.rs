@@ -44,9 +44,11 @@ const DEFAULT_API: &str = "openai-completions";
 /// The text of the warning for a provider that has no key. Pi lists no model for it.
 const NO_KEY_WARNING: &str = "Pi shows no models for this provider until it has a key.";
 
-/// When a change applies. It follows the config layers (design section 10).
-const APPLY_NOTE: &str = "New sessions use the change at once. A running session needs /reload \
-                          or a restart.";
+/// When a change applies. It follows the config layers (design section 10) and the restart of
+/// an idle pi process by the runner (WI-140).
+const APPLY_NOTE: &str = "New sessions use the change at once. A session that is idle restarts \
+                          its pi before the next prompt. A session that works now uses the \
+                          change at the next prompt after its turn (or after /reload).";
 
 enum Phase {
     Loading,
@@ -106,6 +108,10 @@ pub struct ProvidersView {
     revision: Option<u64>,
     /// The names of the secrets of the layer.
     secrets: Load<Vec<String>>,
+    /// The providers of the Instance `models.json`. Only a workspace page has them, and only
+    /// when the user can read the Instance files (the read is best effort). They apply to the
+    /// workspace too, and a provider with the same id in the workspace file replaces them.
+    inherited: Vec<ProviderForm>,
     generation: u64,
     editor: Option<Editor>,
     confirm_remove: Option<String>,
@@ -137,6 +143,7 @@ impl ProvidersView {
             file: None,
             revision: None,
             secrets: Load::Loading,
+            inherited: Vec::new(),
             generation: 0,
             editor: None,
             confirm_remove: None,
@@ -251,15 +258,35 @@ impl ProvidersView {
                     Vec::new()
                 };
                 let names = secrets.into_iter().map(|s| s.name).collect();
-                Ok((file, names))
+                // The Instance providers apply to a workspace. The read can fail for a user
+                // who is no admin. Then the page shows none.
+                let inherited = if global {
+                    Vec::new()
+                } else {
+                    store
+                        .config_files(server, ConfigTarget::Global)
+                        .await
+                        .ok()
+                        .and_then(|files| files.into_iter().find(|f| f.path == FILE))
+                        .and_then(|f| ModelsFile::parse(&f.content).ok())
+                        .map(|m| {
+                            m.provider_ids()
+                                .iter()
+                                .filter_map(|id| m.provider(id))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                Ok((file, names, inherited))
             },
             move |this, result, _, cx| {
                 if this.generation != generation {
                     return;
                 }
                 match result {
-                    Ok((file, names)) => {
+                    Ok((file, names, inherited)) => {
                         this.secrets = Load::Ready(names);
+                        this.inherited = inherited;
                         this.apply_file(file);
                     }
                     Err(e) => this.phase = Phase::Failed(error_text(&e)),
@@ -645,22 +672,23 @@ impl ProvidersView {
     /// The one-click fix for a provider that has no key: choose "No key needed" and save. It
     /// writes only the placeholder `apiKey` and keeps all other content of the file.
     fn use_no_key(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || !self.can_write || !matches!(self.phase, Phase::Ready) {
+        // An open form has edits and a base revision. The fix would make them out of date, so
+        // it needs a closed form. The list hides the button while a form is open.
+        if self.busy
+            || !self.can_write
+            || self.editor.is_some()
+            || !matches!(self.phase, Phase::Ready)
+        {
             return;
         }
         let Some(file) = &self.file else {
             return;
         };
-        // Do not write over a key that is there now (the page may be out of date).
-        let Some(mut form) = file.provider(&id) else {
-            return;
-        };
-        if file.api_key_state(&id) != FileApiKey::Missing {
+        let mut next = file.clone();
+        // Only the placeholder changes. This does not rewrite the other fields of the provider.
+        if !next.add_placeholder_key(&id) {
             return;
         }
-        form.key_choice = KeyChoice::NoKey;
-        let mut next = file.clone();
-        next.set_provider(&form);
         let text = next.to_text();
         let when = self
             .revision
@@ -690,12 +718,6 @@ impl ProvidersView {
                         } else {
                             Flash::Info(text)
                         }));
-                        match &mut this.editor {
-                            // The open form of this provider is out of date now.
-                            Some(e) if e.baseline.id == id => this.editor = None,
-                            Some(e) => e.base_revision = Some(saved.value.revision),
-                            None => {}
-                        }
                         this.reload(window, cx);
                     }
                     Err(e) if e.is_precondition_failed() => this.conflict = true,
@@ -910,7 +932,7 @@ impl ProvidersView {
                         this.edit_provider(&edit_id, window, cx)
                     })),
                 );
-            if self.can_write && warn {
+            if self.can_write && warn && self.editor.is_none() {
                 actions = actions.child(
                     button(("use-no-key", i), "Use no key", Kind::Plain, cx).on_click(cx.listener(
                         move |this, _, window, cx| this.use_no_key(fix_id.clone(), window, cx),
@@ -950,6 +972,56 @@ impl ProvidersView {
             );
         }
         rows_card(rows, cx).into_any_element()
+    }
+
+    /// The providers of the Instance layer, read only. A workspace provider with the same id
+    /// replaces them.
+    fn render_inherited(&self, stack: bool, cx: &mut Context<Self>) -> AnyElement {
+        let own = self
+            .file
+            .as_ref()
+            .map(|f| f.provider_ids())
+            .unwrap_or_default();
+        let rows: Vec<AnyElement> = self
+            .inherited
+            .iter()
+            .map(|form| {
+                let state = if own.contains(&form.id) {
+                    "replaced by the provider of this workspace"
+                } else {
+                    "applies to this workspace"
+                };
+                let detail = format!(
+                    "{} · {} model{} · {state}",
+                    if form.base_url.is_empty() {
+                        "no base URL"
+                    } else {
+                        form.base_url.as_str()
+                    },
+                    form.models.len(),
+                    if form.models.len() == 1 { "" } else { "s" },
+                );
+                settings_row(
+                    form.id.clone(),
+                    Some(muted(detail, cx).into_any_element()),
+                    div(),
+                    stack,
+                )
+                .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(title("From the Instance"))
+            .child(muted(
+                "An admin changes these on the Instance page. Their keys are the Instance \
+                 secrets, and a workspace secret with the same name replaces them.",
+                cx,
+            ))
+            .child(rows_card(rows, cx))
+            .into_any_element()
     }
 
     fn text_row(
@@ -1442,14 +1514,14 @@ impl Render for ProvidersView {
         col = col.child(muted(
             match self.scope {
                 PiScope::Workspace(_) => {
-                    "These providers are in the models.json of this workspace. A workspace \
-                     models.json replaces the Instance models.json. New sessions use a change \
-                     at once. A live session needs /reload."
+                    "These providers are in the models.json of this workspace. The providers \
+                     of the Instance models.json apply here too. A provider here with the \
+                     same id replaces the one of the Instance."
                 }
                 PiScope::Global { .. } => {
-                    "These providers are in the Instance models.json. A workspace that has \
-                     its own models.json does not use it. New sessions use a change at once. \
-                     A live session needs /reload."
+                    "These providers are in the Instance models.json. They apply to all \
+                     workspaces. A workspace provider with the same id replaces the one \
+                     here, in that workspace only."
                 }
             },
             cx,
@@ -1470,6 +1542,9 @@ impl Render for ProvidersView {
                 );
         }
         col = col.child(self.render_list(stack, cx));
+        if !self.inherited.is_empty() {
+            col = col.child(self.render_inherited(stack, cx));
+        }
         if self.can_write && self.editor.is_none() {
             col = col.child(
                 button_row().child(
@@ -1660,6 +1735,11 @@ impl ProvidersView {
                 e.key.update(cx, |i, cx| i.set_text("", window, cx));
             }
         }
+    }
+
+    /// The ids of the Instance providers that the workspace page shows.
+    pub(crate) fn test_inherited(&self) -> Vec<String> {
+        self.inherited.iter().map(|f| f.id.clone()).collect()
     }
 
     pub(crate) fn test_key_choice(&self) -> Option<KeyChoice> {

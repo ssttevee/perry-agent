@@ -681,6 +681,17 @@ async fn a_provider_without_a_key_is_warned_and_one_click_fixes_it(cx: &mut Test
         pane.read_with(cx, |p, _| p.test_flash()),
         Some(Flash::Info(text)) if text.contains("/reload")
     ));
+    // The fix needs a closed form: with an open form it does nothing.
+    page.update_in(cx, |p, window, cx| p.test_edit("mine", window, cx));
+    let before = env.fixture.config_file("workspace", "models.json");
+    page.update_in(cx, |p, window, cx| p.test_use_no_key("free", window, cx));
+    assert!(!page.read_with(cx, |p, _| p.test_busy()));
+    assert_eq!(env.fixture.config_file("workspace", "models.json"), before);
+    assert!(page.read_with(cx, |p, _| p.test_editing()));
+    page.update_in(cx, |p, window, cx| {
+        p.dismiss(cx);
+        let _ = window;
+    });
     // A second click on a provider that has a key changes nothing.
     let before = env.fixture.config_file("workspace", "models.json");
     page.update_in(cx, |p, window, cx| p.test_use_no_key("mine", window, cx));
@@ -768,5 +779,49 @@ async fn an_editor_without_the_secret_right_can_choose_no_key(cx: &mut TestAppCo
         file(&env, "workspace")["providers"]["nokey"]["apiKey"],
         "none"
     );
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_workspace_page_lists_the_instance_providers(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| {
+        with_file(f);
+        f.set_admin(true);
+        f.change_config_file(
+            "global",
+            "models.json",
+            r#"{"providers": {"inst": {"baseUrl": "http://llm.example.org/v1",
+                "models": [{"id": "a"}]}, "other": {"baseUrl": "http://g.example.org"}}}"#,
+        );
+    });
+    let (_pane, page) = page(&env, cx);
+    wait_for(cx, "the Instance providers", |cx| {
+        page.read_with(cx, |p, _| !p.test_inherited().is_empty())
+    });
+    assert_eq!(
+        page.read_with(cx, |p, _| p.test_inherited()),
+        ["inst", "other"]
+    );
+    // The own list has only the providers of the workspace file.
+    assert_eq!(page.read_with(cx, |p, _| p.test_ids()), ["other"]);
+    draw(cx);
+    env.store.shutdown();
+}
+
+#[gpui::test]
+async fn a_member_who_is_no_admin_sees_no_instance_providers(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| {
+        with_file(f);
+        f.change_config_file(
+            "global",
+            "models.json",
+            r#"{"providers": {"inst": {"baseUrl": "http://llm.example.org/v1"}}}"#,
+        );
+    });
+    let (_pane, page) = page(&env, cx);
+    assert!(page.read_with(cx, |p, _| p.test_inherited().is_empty()));
+    assert_eq!(page.read_with(cx, |p, _| p.test_ids()), ["other"]);
     env.store.shutdown();
 }

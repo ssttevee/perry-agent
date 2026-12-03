@@ -151,6 +151,10 @@ struct Shared {
     /// prompt that pi accepts after the start (the "continue" prompt of a restart) sends these
     /// prompts to pi, so they run after it.
     restored: Option<QueuedPrompts>,
+    /// A file that pi reads only at start (`auth.json`, `models.json`) changed after the
+    /// process started. The next command restarts the process when it is idle (see
+    /// `SessionSupervisor::config_changed`).
+    config_stale: bool,
 }
 
 /// The file that keeps the prompt queue of a session: the session file name and `.queue.json`.
@@ -393,6 +397,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             process_gen: 0,
             queue: None,
             restored: None,
+            config_stale: false,
         }));
         let entry = Arc::new(Entry {
             id: id.clone(),
@@ -444,6 +449,7 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             shared.last_activity = Instant::now();
             shared.last_event = Instant::now();
             shared.crashed = false;
+            shared.config_stale = false;
             shared.process_gen += 1;
             // A new process has an empty queue. The queue file of an earlier process stays
             // until pi accepts the first prompt (see `Shared::restored`).
@@ -562,6 +568,9 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             .to_owned();
         let (session, guard) = {
             let mut slot = entry.live.lock().await;
+            if !NEEDS_RUNNING.contains(&kind.as_str()) {
+                self.stop_if_config_stale(&entry, &mut slot).await;
+            }
             self.ensure_running(&entry, &mut slot, !NEEDS_RUNNING.contains(&kind.as_str()))
                 .await?;
             let session = slot.as_ref().expect("running").session.clone();
@@ -597,6 +606,48 @@ impl<B: AgentBackend> SessionSupervisor<B> {
             }
             Ok(response)
         }))
+    }
+
+    /// Tell the supervisor that `auth.json` or `models.json` of the agent dir changed.
+    ///
+    /// Pi reads `auth.json` only when it starts (a key that arrives later gives "No API key
+    /// found"), and RPC has no reload command. So each session remembers that its process is
+    /// stale. The next command that needs a process stops a stale process when it is idle, and
+    /// starts a new one on the same session file, before the command runs. A process that runs
+    /// a turn, has a command in flight or waits for a dialog is never stopped: it stays stale
+    /// until a later command finds it idle. A session with no process starts fresh anyway.
+    pub fn config_changed(&self) {
+        let entries: Vec<_> = self
+            .inner
+            .sessions
+            .lock()
+            .expect("sessions lock")
+            .values()
+            .cloned()
+            .collect();
+        for entry in entries {
+            entry.shared.lock().expect("shared lock").config_stale = true;
+        }
+    }
+
+    /// Stop the process when its config is stale and it is idle. The caller holds the lock of
+    /// the process, so no command can start between the check and the stop. `ensure_running`
+    /// then starts a new process.
+    async fn stop_if_config_stale(&self, entry: &Arc<Entry<B>>, slot: &mut Option<Live<B>>) {
+        if slot
+            .as_ref()
+            .is_none_or(|live| live.exited.load(Ordering::Acquire))
+        {
+            return;
+        }
+        {
+            let shared = entry.shared.lock().expect("shared lock");
+            if !shared.config_stale || shared.busy || shared.inflight > 0 || shared.waiting_ui() {
+                return;
+            }
+        }
+        tracing::info!(session = %entry.id, "restarting the idle agent process: the config changed");
+        self.stop_locked(slot, StopReason::Idle).await;
     }
 
     /// Restart the idle process of a session on the same session file, so that pi reads the

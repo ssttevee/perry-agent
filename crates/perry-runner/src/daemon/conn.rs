@@ -441,11 +441,17 @@ impl Core {
                     // during the write must not trust a discovery result (WI-059).
                     core.state.extensions.clear();
                     let root = core.state.config.ws_root.clone();
-                    let result =
-                        tokio::task::spawn_blocking(move || layer_ops::write_layers(root, files))
-                            .await
-                            .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())))
-                            .map(|()| RunnerToServer::Ack { id });
+                    let (result, changed) = tokio::task::spawn_blocking(move || {
+                        let before = layer_ops::startup_files(&root);
+                        let result = layer_ops::write_layers(root.clone(), files);
+                        (result, layer_ops::startup_files(&root) != before)
+                    })
+                    .await
+                    .unwrap_or_else(|e| (Err(OpError::new("internal", e.to_string())), false));
+                    if changed {
+                        core.state.supervisor.config_changed();
+                    }
+                    let result = result.map(|()| RunnerToServer::Ack { id });
                     core.state.models.clear();
                     core.state.commands.clear();
                     core.state.extensions.clear();
@@ -462,12 +468,19 @@ impl Core {
                     let _guard = core.state.layers_lock.lock().await;
                     core.state.extensions.clear();
                     let root = core.state.config.ws_root.clone();
-                    let result = tokio::task::spawn_blocking(move || {
-                        layer_ops::sync_config(root, layers, secrets)
+                    let (result, changed) = tokio::task::spawn_blocking(move || {
+                        let before = layer_ops::startup_files(&root);
+                        let result = layer_ops::sync_config(root.clone(), layers, secrets);
+                        (result, layer_ops::startup_files(&root) != before)
                     })
                     .await
-                    .unwrap_or_else(|e| Err(OpError::new("internal", e.to_string())))
-                    .map(|()| RunnerToServer::Ack { id });
+                    .unwrap_or_else(|e| (Err(OpError::new("internal", e.to_string())), false));
+                    // Mark the sessions before the answer: a prompt that follows the answer
+                    // then starts a fresh process (an idle one restarts first).
+                    if changed {
+                        core.state.supervisor.config_changed();
+                    }
+                    let result = result.map(|()| RunnerToServer::Ack { id });
                     core.state.models.clear();
                     core.state.commands.clear();
                     core.state.extensions.clear();
