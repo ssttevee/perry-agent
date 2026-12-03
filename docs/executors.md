@@ -70,7 +70,7 @@ PATH = 'C:\Tools\Zig;%PATH%'
 Other commands:
 
 - `perry-executor upgrade` replaces the program with a new one. See "Upgrade an executor" below.
-- `perry-executor doctor` checks git, the shell, the directories, the key, the CA file, TLS and the connection to the server. It also shows the size of the caches. `perry-executor doctor --dev` also checks rustup, the pinned toolchains, Zig, Node and (Windows) Git Bash. See "Executors for Perry development". Each line starts with `OK` or `FIX` and a one-line fix. The exit code is 1 when one check fails.
+- `perry-executor doctor` checks git, the shell, the directories, the key, the CA file, TLS and the connection to the server. It also shows the size of the caches. `perry-executor doctor --dev` also checks rustup, the pinned toolchains, Zig and Node (from the `PATH` or from mise), (Linux) the C libraries of the UI build and (Windows) Git Bash. See "Executors for Perry development". Each line starts with `OK`, `FIX` or `NOTE`, and has a one-line fix. The exit code is 1 when one check fails.
 - `perry-executor uninstall` removes the service. `perry-executor uninstall --purge` also deletes the key, the config, the log, the checkouts and the caches. It keeps other files in the config directory. Revoke the executor in the Executors page too.
 
 To test the install without a release, set `PERRY_EXECUTOR_ARCHIVE=<archive>` and `PERRY_EXECUTOR_SHA256SUMS=<file>`, and run `scripts/install-executor.sh` (or `.ps1`). Build the archive with `scripts/release/executor.sh <target>`. The manual steps follow.
@@ -109,35 +109,60 @@ Each command gets the environment variable `PERRY_CACHE_DIR=<root>/cache/<worksp
 
 An agent that changes Perry itself can run `scripts/check-all.sh` on Linux, macOS and Windows. For this, one executor for each OS needs the Rust toolchains, Zig and Git Bash. The workspace container is the Linux part. Add an executor on a Mac and on a Windows PC, with the labels `os=macos` and `os=windows` (the executor sets them).
 
-Run `perry-executor doctor --dev` on each machine. It does the normal checks, and then checks these tools. It runs them in the shell of the executor (`$SHELL -lc`, or the `shell` of `config.toml`), so it sees the same `PATH` as `run_on`. Each line starts with `OK` or `FIX` and a one-line fix.
+The file `mise.toml` in the repository root lists the tools with exact versions: Zig, Node, shellcheck and actionlint. [mise](https://mise.jdx.dev) installs them for one user, on Linux, macOS and Windows. Use the same steps on each machine:
+
+1. Install mise (see https://mise.jdx.dev/getting-started.html) and rustup (https://rustup.rs).
+2. In a checkout of Perry, run `mise trust` and `mise install`. mise puts the tools in its data directory (`MISE_DATA_DIR`). It does not change the system.
+3. On Linux, install the C libraries with the OS package manager (below). mise does not install C libraries.
+4. Run `perry-executor doctor --dev`.
+
+`scripts/check-all.sh` does step 2 itself when `mise` is on the `PATH`. It runs the steps with the tools of mise, and it prints the path and the source of each tool at the start. Set `PERRY_NO_MISE=1` to ignore mise. A `ZIG` that you set wins over mise. Without mise, the script works as before: put the tools on the `PATH` yourself. To keep the tools in a separate directory (for a test, for example), set `MISE_DATA_DIR`, `MISE_CACHE_DIR` and `MISE_CONFIG_DIR`.
+
+Run `perry-executor doctor --dev` on each machine. It does the normal checks, and then checks these tools. It runs them in the shell of the executor (`$SHELL -lc`, or the `shell` of `config.toml`), so it sees the same `PATH` as `run_on`. Each line starts with `OK`, `FIX` or `NOTE`, and has a one-line fix. A `NOTE` does not fail the check: `doctor` could not decide. The exit code is 1 when one check has `FIX`.
 
 | Tool | Needed for | Check |
 |---|---|---|
 | rustup | both Rust toolchains | `rustup --version` runs |
 | Toolchains `stable` and `1.100.0` | the root workspace (`rust-toolchain.toml`) and `ui/` (`ui/rust-toolchain.toml`) | listed by `rustup toolchain list` |
-| Zig 0.17 | `ui/terminal` builds libghostty-vt | `zig version` (or `$ZIG`) starts with `0.17.` |
-| Node 20 or later | not needed by `scripts/check-all.sh`. The scripts in `ui/web/scripts` and a local pi need it (Node 22 for the mobile check). | `node --version` |
+| Zig 0.17 | `ui/terminal` builds libghostty-vt | `zig version` (or `$ZIG`) starts with `0.17.`. A Zig of mise counts, see below. |
+| Node 20 or later | not needed by `scripts/check-all.sh`. The scripts in `ui/web/scripts` and a local pi need it (Node 22 for the mobile check). | `node --version`. A Node of mise counts. |
+| C libraries and clang (Linux only) | the `ui` build scripts (for example `yeslogic-fontconfig-sys`) | `pkg-config --exists` for fontconfig, wayland-client, xkbcommon, xkbcommon-x11, x11-xcb, xcb, alsa and vulkan, and `clang` on the `PATH`. The fix line has the apt command. |
 | Git Bash (Windows only) | `scripts/check-all.sh` is a bash script | the `shell` in `config.toml` is `bash.exe` |
+
+How `doctor --dev` finds Zig and Node:
+
+- When `mise` runs in the shell of the executor and the current directory has a `mise.toml`, `doctor` asks `mise exec -- zig version` and `mise exec -- node --version`. The line says `(from mise)`. When mise cannot run the tool, the fix is `mise trust` and `mise install`.
+- When `mise` runs, but the current directory has no `mise.toml`, and the tool is not on the `PATH`, `doctor` cannot know. It prints a `NOTE`. Run `mise which zig` in a checkout to check, or run `doctor --dev` in the checkout.
+- When a tool is on the `PATH`, `doctor` checks that version, as before. A `ZIG` variable wins over mise.
+
+### The service PATH
+
+A service gets a small environment from its manager. A tool that only your shell profile adds to the `PATH` is then missing. mise tools are in this group: `mise activate` in `~/.zshrc` does not run for a command of the executor. Use one of these ways:
+
+- Run `scripts/check-all.sh`. It puts the tools of mise on the `PATH` itself, as long as the `mise` program is on the `PATH` of the command. The directory of the `mise` program is the only entry that you need in the `PATH` of the profile (`~/.zprofile` or `~/.profile`) or in the `[env]` table of `config.toml`. The default directory on Linux and macOS is `~/.local/bin`.
+- Or add the shims directory of mise (`~/.local/share/mise/shims`) to the `PATH` in the same place. Then `zig` and `node` work in each command, also outside a checkout.
+
+If you use a service, run `install` again after a change, so that the service gets your `PATH`.
 
 ### macOS
 
 1. Install the Xcode command line tools: `xcode-select --install`.
 2. Install rustup from https://rustup.rs. Then run `rustup toolchain install stable 1.100.0 --profile minimal`. The `rust-toolchain.toml` files add `rustfmt`, `clippy` and the wasm target on the first cargo call.
-3. Install Zig 0.17 (for example from https://ziglang.org/download/) and put it on the `PATH`. The `PATH` must be set for a non-interactive login shell, because commands run with `$SHELL -lc`. Put the line in `~/.zprofile`, not only in `~/.zshrc`. A different way is to set `ZIG` there, or to put `ZIG` or `PATH` in the `[env]` table of `config.toml`. If you use a service, run `install` again after the change, so that the service gets your `PATH`.
-4. Install Node 20 or later. When you use nvm, load it in `~/.zprofile` too.
+3. Install mise (for example `brew install mise`). Make sure that the `mise` program is on the `PATH` of a non-interactive login shell, because commands run with `$SHELL -lc`. Put the line in `~/.zprofile`, not only in `~/.zshrc`. In the checkout, run `mise trust` and `mise install`.
+4. Without mise: install Zig 0.17 (for example from https://ziglang.org/download/) and put it on the `PATH` in `~/.zprofile`. A different way is to set `ZIG` there, or to put `ZIG` or `PATH` in the `[env]` table of `config.toml`. Install Node 20 or later too. When you use nvm, load it in `~/.zprofile`.
 5. Run `perry-executor doctor --dev`.
 
 ### Linux
 
-1. Install the build tools and the libraries of the UI (Debian and Ubuntu names; the same list as `docker/workspace-dev/Dockerfile`):
+1. Install the build tools and the libraries of the UI (Debian and Ubuntu names). The script `scripts/dev/linux-deps.sh` has the one list of packages. CI and the dev workspace image use it too:
    ```sh
-   sudo apt install build-essential git curl xz-utils clang cmake pkg-config shellcheck \
-     libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
-     libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev nodejs
+   sudo apt install git curl
+   scripts/dev/linux-deps.sh            # prints the apt-get command
+   scripts/dev/linux-deps.sh --install  # runs it, with sudo
    ```
-   `doctor --dev` does not check these libraries. Without them, the `ui` steps of `scripts/check-all.sh` fail (for example in the build script of `yeslogic-fontconfig-sys`).
+   `doctor --dev` checks these libraries (see the table). Without them, the `ui` steps of `scripts/check-all.sh` fail (for example in the build script of `yeslogic-fontconfig-sys`).
 2. Install rustup and the toolchains as on macOS.
-3. Install Zig 0.17 and put it on the `PATH` in `~/.profile`, because commands run in a login shell.
+3. Install mise, and put the `mise` program on the `PATH` in `~/.profile`, because commands run in a login shell. In the checkout, run `mise trust` and `mise install`. Without mise, install Zig 0.17 and Node and put them on the `PATH` in `~/.profile`. mise installs shellcheck and actionlint too.
 4. For a service of a user that is not root, run `loginctl enable-linger <user>` as root, so that the service starts at boot. `install` tries this too.
 5. Run `perry-executor doctor --dev`.
 
@@ -145,8 +170,8 @@ Run `perry-executor doctor --dev` on each machine. It does the normal checks, an
 
 1. Install [Git for Windows](https://gitforwindows.org/). It gives `bash.exe`.
 2. Install rustup (`rustup-init.exe`, MSVC toolchain) and the Visual Studio Build Tools with the Windows SDK. Then run `rustup toolchain install stable 1.100.0 --profile minimal`.
-3. Install Zig 0.17 (the zip for `x86_64-windows`). Add its directory to the user `PATH`, or set `ZIG`. You can also set it in the `[env]` table of `config.toml`, for example `ZIG = 'C:\Tools\Zig\zig.exe'` (single quotes keep the backslashes). Restart the executor after a change.
-4. Install Node 20 or later.
+3. Install mise (for example `winget install jdx.mise`). Add the directory of `mise.exe` to the user `PATH`. In a checkout, run `mise trust` and `mise install` in Git Bash. `scripts/check-all.sh` uses the tools of mise from there. Without mise: install Zig 0.17 (the zip for `x86_64-windows`), add its directory to the user `PATH`, or set `ZIG`. You can also set it in the `[env]` table of `config.toml`, for example `ZIG = 'C:\Tools\Zig\zig.exe'` (single quotes keep the backslashes). Restart the executor after a change.
+4. Without mise: install Node 20 or later.
 5. Make the executor run commands in Git Bash. Enroll with `--shell` (PowerShell syntax):
    ```powershell
    perry-executor.exe install --url <server> --token <token> --shell '"C:\Program Files\Git\bin\bash.exe" -lc'
