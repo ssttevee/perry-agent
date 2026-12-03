@@ -6,10 +6,55 @@ use super::enums::PromptKind;
 use super::enums::{SessionStatus, SessionTrigger};
 use super::error::{DbError, Result};
 use super::models::{
-    DelegateFilter, NewDelegateSession, NewImport, NewSession, NewSideChatSession, Session,
-    SessionFilter, SessionPrompt, UpdateSession,
+    DelegateFilter, ImportLink, NewDelegateSession, NewImport, NewSession, NewSideChatSession,
+    Session, SessionFilter, SessionPrompt, UpdateSession,
 };
 use super::{Db, new_id, now};
+
+/// Check the link of an imported session inside the transaction of its insert. The parent
+/// must exist in the same workspace and project. A delegate or a side chat needs a parent that
+/// is not a child and, unless the new row is archived, a parent that is not archived. The
+/// trigger of the new row must fit the link.
+async fn check_import_link(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    new: &NewSession,
+    link: &ImportLink,
+    archived: bool,
+) -> Result<()> {
+    let (parent_id, expected) = match link {
+        ImportLink::Delegate {
+            parent_session_id, ..
+        } => (parent_session_id, SessionTrigger::Delegate),
+        ImportLink::SideChat {
+            parent_session_id, ..
+        } => (parent_session_id, SessionTrigger::SideChat),
+        ImportLink::Fork { forked_from } => (forked_from, SessionTrigger::Manual),
+    };
+    if new.trigger != expected {
+        return Err(DbError::Conflict(
+            "the trigger does not fit the import link".into(),
+        ));
+    }
+    let parent: Session = sqlx::query_as("SELECT * FROM sessions WHERE id = ?")
+        .bind(parent_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(DbError::NotFound)?;
+    if parent.workspace_id != new.workspace_id || parent.project_id != new.project_id {
+        return Err(DbError::Conflict(
+            "the parent session is in another workspace or project".into(),
+        ));
+    }
+    if parent.parent_session_id.is_some() {
+        return Err(DbError::Conflict(
+            "a delegate or side chat cannot be a parent".into(),
+        ));
+    }
+    if !matches!(link, ImportLink::Fork { .. }) && parent.archived_at.is_some() && !archived {
+        return Err(DbError::Conflict("the parent session is archived".into()));
+    }
+    Ok(())
+}
 
 impl Db {
     /// Create a session. With a project, the workspace must be the one of the project. A
@@ -96,11 +141,29 @@ impl Db {
             Some(i) => (i.created_at.clone(), i.last_activity_at.clone()),
             None => (now.clone(), now.clone()),
         };
+        let link = import.as_ref().and_then(|i| i.link.as_ref());
+        if let Some(link) = link {
+            let archived = import.as_ref().is_some_and(|i| i.archived);
+            check_import_link(&mut tx, &new, link, archived).await?;
+        }
+        let (parent_id, delegate_key, fork_entry_id, forked_from) = match link {
+            None => (None, None, None, None),
+            Some(ImportLink::Delegate {
+                parent_session_id,
+                delegate_key,
+            }) => (Some(parent_session_id), Some(delegate_key), None, None),
+            Some(ImportLink::SideChat {
+                parent_session_id,
+                fork_entry_id,
+            }) => (Some(parent_session_id), None, Some(fork_entry_id), None),
+            Some(ImportLink::Fork { forked_from }) => (None, None, None, Some(forked_from)),
+        };
         let session: Session = sqlx::query_as(
             "INSERT INTO sessions (id, workspace_id, project_id, title, cwd, worktree_id, model,
                                    trigger, schedule_run_id, created_by, created_at,
-                                   last_activity_at, client_request_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                                   last_activity_at, client_request_id, parent_session_id,
+                                   delegate_key, fork_entry_id, forked_from)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
         )
         .bind(new_id())
         .bind(&workspace_id)
@@ -115,6 +178,10 @@ impl Db {
         .bind(&created_at)
         .bind(&last_activity_at)
         .bind(&new.client_request_id)
+        .bind(parent_id)
+        .bind(delegate_key)
+        .bind(fork_entry_id)
+        .bind(forked_from)
         .fetch_one(&mut *tx)
         .await?;
         let session = match import {

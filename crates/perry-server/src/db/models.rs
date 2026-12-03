@@ -319,6 +319,28 @@ pub struct NewImport {
     pub last_activity_at: String,
     /// The session is archived and stopped. It has no worktree.
     pub archived: bool,
+    /// The link to the parent session. `None` for a root. The `trigger` of the
+    /// [`NewSession`] must fit the link (WI-130).
+    pub link: Option<ImportLink>,
+}
+
+/// How an imported session links to the session that it comes from. The parent must be in the
+/// same workspace and project, and an earlier import call can have made it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportLink {
+    /// A delegate session. `delegate_key` is `<parent_session_id>/<toolCallId>`. The trigger is
+    /// `delegate`.
+    Delegate {
+        parent_session_id: String,
+        delegate_key: String,
+    },
+    /// A side chat. The trigger is `side_chat`.
+    SideChat {
+        parent_session_id: String,
+        fork_entry_id: String,
+    },
+    /// A fork: a top-level session (trigger `manual`) with a `forked_from` link.
+    Fork { forked_from: String },
 }
 
 /// Changes to a session.

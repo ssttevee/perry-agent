@@ -2480,3 +2480,228 @@ async fn a_user_stop_cancels_the_continue() {
     assert!(db.claim_continue(&s.id, true).await.unwrap().is_none());
     assert!(db.cancel_continue(&s.id).await.unwrap().is_none());
 }
+
+fn import_of(link: Option<ImportLink>, key: &str, archived: bool) -> NewImport {
+    NewImport {
+        imported_from: Some(key.into()),
+        imported_source: "{}".into(),
+        pi_session_id: format!("pi-{key}"),
+        pi_session_file: format!("/ws/sessions/{key}.jsonl"),
+        created_at: "2026-11-01T10:00:00.000Z".into(),
+        last_activity_at: "2026-11-01T11:00:00.000Z".into(),
+        archived,
+        link,
+    }
+}
+
+/// An imported child has its links and the parent counts it (WI-130). The check of the link
+/// refuses a parent that is a child, a parent in another project, a trigger that does not fit
+/// and an active child of an archived parent.
+#[tokio::test]
+async fn an_imported_child_has_its_links_and_the_parent_counts_it() {
+    let db = db().await;
+    let u = user(&db, "u", false).await;
+    let ws = workspace(&db, "w", &u).await;
+    let p = project(&db, &ws, "p").await;
+    let other = project(&db, &ws, "q").await;
+    let root = db
+        .create_imported_session(new_session(&p, &u), import_of(None, "root", false))
+        .await
+        .unwrap();
+    assert_eq!(root.status, SessionStatus::Idle);
+
+    let with_trigger = |trigger| NewSession {
+        trigger,
+        ..new_session(&p, &u)
+    };
+    let delegate = db
+        .create_imported_session(
+            with_trigger(SessionTrigger::Delegate),
+            import_of(
+                Some(ImportLink::Delegate {
+                    parent_session_id: root.id.clone(),
+                    delegate_key: format!("{}/call-1", root.id),
+                }),
+                "delegate",
+                false,
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        delegate.parent_session_id.as_deref(),
+        Some(root.id.as_str())
+    );
+    let key = format!("{}/call-1", root.id);
+    assert_eq!(delegate.delegate_key.as_deref(), Some(key.as_str()));
+    assert_eq!(delegate.trigger, SessionTrigger::Delegate);
+    assert_eq!(child_count(&db, &root.id).await.0, 1);
+
+    let side = db
+        .create_imported_session(
+            with_trigger(SessionTrigger::SideChat),
+            import_of(
+                Some(ImportLink::SideChat {
+                    parent_session_id: root.id.clone(),
+                    fork_entry_id: "0a0b0c0d".into(),
+                }),
+                "side",
+                false,
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(side.fork_entry_id.as_deref(), Some("0a0b0c0d"));
+    assert_eq!(child_count(&db, &root.id).await.0, 2);
+
+    // An archived child does not count.
+    let archived = db
+        .create_imported_session(
+            with_trigger(SessionTrigger::SideChat),
+            import_of(
+                Some(ImportLink::SideChat {
+                    parent_session_id: root.id.clone(),
+                    fork_entry_id: "0a0b0c0d".into(),
+                }),
+                "side-archived",
+                true,
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(archived.archived_at.is_some());
+    assert_eq!(archived.status, SessionStatus::Stopped);
+    assert_eq!(child_count(&db, &root.id).await.0, 2);
+
+    // A fork is top-level and has no parent link, only `forked_from`.
+    let fork = db
+        .create_imported_session(
+            new_session(&p, &u),
+            import_of(
+                Some(ImportLink::Fork {
+                    forked_from: root.id.clone(),
+                }),
+                "fork",
+                false,
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fork.forked_from.as_deref(), Some(root.id.as_str()));
+    assert!(fork.parent_session_id.is_none());
+    assert_eq!(child_count(&db, &root.id).await.0, 2);
+
+    // A child cannot be a parent.
+    let nested = db
+        .create_imported_session(
+            with_trigger(SessionTrigger::SideChat),
+            import_of(
+                Some(ImportLink::SideChat {
+                    parent_session_id: delegate.id.clone(),
+                    fork_entry_id: "0a0b0c0d".into(),
+                }),
+                "nested",
+                false,
+            ),
+        )
+        .await;
+    assert!(matches!(nested, Err(DbError::Conflict(_))), "{nested:?}");
+    // A parent in another project is refused.
+    let wrong_project = db
+        .create_imported_session(
+            NewSession {
+                trigger: SessionTrigger::Delegate,
+                ..new_session(&other, &u)
+            },
+            import_of(
+                Some(ImportLink::Delegate {
+                    parent_session_id: root.id.clone(),
+                    delegate_key: format!("{}/call-2", root.id),
+                }),
+                "wrong-project",
+                false,
+            ),
+        )
+        .await;
+    assert!(
+        matches!(wrong_project, Err(DbError::Conflict(_))),
+        "{wrong_project:?}"
+    );
+    // The trigger must fit the link.
+    let wrong_trigger = db
+        .create_imported_session(
+            with_trigger(SessionTrigger::Manual),
+            import_of(
+                Some(ImportLink::Delegate {
+                    parent_session_id: root.id.clone(),
+                    delegate_key: format!("{}/call-3", root.id),
+                }),
+                "wrong-trigger",
+                false,
+            ),
+        )
+        .await;
+    assert!(
+        matches!(wrong_trigger, Err(DbError::Conflict(_))),
+        "{wrong_trigger:?}"
+    );
+    // A missing parent is not found.
+    let missing = db
+        .create_imported_session(
+            with_trigger(SessionTrigger::Delegate),
+            import_of(
+                Some(ImportLink::Delegate {
+                    parent_session_id: "nobody".into(),
+                    delegate_key: "nobody/call".into(),
+                }),
+                "missing",
+                false,
+            ),
+        )
+        .await;
+    assert!(matches!(missing, Err(DbError::NotFound)), "{missing:?}");
+
+    // An archived parent has no active child, but it can have an archived one. A fork of an
+    // archived parent is fine.
+    let old = db
+        .create_imported_session(new_session(&p, &u), import_of(None, "old", true))
+        .await
+        .unwrap();
+    let side_of = |key: &str, archived| {
+        (
+            with_trigger(SessionTrigger::SideChat),
+            import_of(
+                Some(ImportLink::SideChat {
+                    parent_session_id: old.id.clone(),
+                    fork_entry_id: "0a0b0c0d".into(),
+                }),
+                key,
+                archived,
+            ),
+        )
+    };
+    let (new, import) = side_of("old-active", false);
+    let active = db.create_imported_session(new, import).await;
+    assert!(matches!(active, Err(DbError::Conflict(_))), "{active:?}");
+    let (new, import) = side_of("old-archived", true);
+    db.create_imported_session(new, import).await.unwrap();
+    db.create_imported_session(
+        new_session(&p, &u),
+        import_of(
+            Some(ImportLink::Fork {
+                forked_from: old.id.clone(),
+            }),
+            "old-fork",
+            false,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(child_count(&db, &old.id).await.0, 0);
+    // A failed insert leaves nothing: the same identity can import again.
+    let again = db
+        .get_session_by_imported_from(&ws.id, "old-active")
+        .await
+        .unwrap();
+    assert!(again.is_none());
+}

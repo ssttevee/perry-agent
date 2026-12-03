@@ -831,6 +831,11 @@ pub enum ImportOp {
         import_id: String,
         /// The working directory of the new session. The runner writes it to the header.
         cwd: String,
+        /// The installed session file of the parent of a side chat or a fork (WI-130). The
+        /// runner writes it as `parentSession` of the header. Without it, the runner removes
+        /// `parentSession`. It must be a file in the session directory of the runner.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_session_file: Option<String>,
     },
     Abort {
         import_id: String,
