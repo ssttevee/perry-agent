@@ -24,7 +24,7 @@ The default workspace image has no Rust toolchains. You can use the dev workspac
 `scripts/check-all.sh` must pass on Linux, macOS and Windows (`AGENTS.md`). Add one executor for each OS that the workspace container does not cover:
 
 1. Settings > Instance > Executors > Add executor. Run the command on the machine.
-2. Install the dev tools and run `perry-executor doctor --dev` (`docs/executors.md`, "Executors for Perry development").
+2. Install the dev tools and run `perry-executor doctor --dev` (`docs/executors.md`, "Executors for Perry development"). Install mise first: `mise install` in a checkout gets Zig, Node, shellcheck and actionlint from `mise.toml`. On Linux, then run `scripts/dev/linux-deps.sh --install` for the C libraries.
 3. The executor sets the label `os` (`linux`, `macos` or `windows`). `run_on` selects the machine by this label.
 
 Run `scripts/check-all.sh` once on each executor by hand. The first build is slow. The next runs use the cache in `PERRY_CACHE_DIR`.
