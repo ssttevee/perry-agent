@@ -175,7 +175,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-135](WI-135-import-size-setting.md) | A setting for the size limit of an import | 44 | 129 | done |
 | [WI-136](WI-136-large-session-entries.md) | The history of a large session does not load | 45 | 134 | done |
 | [WI-137](WI-137-lazy-history.md) | Load the history of a session lazily | 45 | 136 | todo |
-| [WI-138](WI-138-terminal-resize-order.md) | A terminal test fails at times (a resize before its output) | 45 | – | todo |
+| [WI-138](WI-138-terminal-resize-order.md) | A terminal test fails at times (a resize before its output) | 45 | – | done |
 
 ## Backlog (not yet in a wave)
 

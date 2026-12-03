@@ -55,6 +55,12 @@ The test was wrong. `events_until` got `replay.offset` as the offset of the firs
 - I did not run Linux or Windows. The orchestrator runs them after the merge.
 - I did not change the runner.
 
+### Orchestrator checks after the merge
+
+- Linux (a dev executor): the terminal test file 20 times in a row with 0 failures, then `scripts/check-all.sh` with all 10 steps ok.
+- `scripts/check-all.sh` on Windows: all 9 steps ok (the runner tests do not run on Windows).
+- macOS: the child ran the test file 50 times and `scripts/check-all.sh` on the branch.
+
 ## Follow-ups
 
 - None.
