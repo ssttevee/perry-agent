@@ -101,6 +101,8 @@ pub(crate) struct State {
     /// One lock for each session. A request of a session holds it while it runs.
     /// So requests of an old and a new connection do not run at the same time.
     session_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
+    /// The answers of pi to `get_entries`, for the page requests of one read (WI-137).
+    pub entries_cache: crate::entries_page::EntriesCache,
 }
 
 impl State {
@@ -186,6 +188,7 @@ impl Daemon {
                 discovery,
                 generation,
                 session_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
+                entries_cache: crate::entries_page::EntriesCache::default(),
             }),
         }
     }

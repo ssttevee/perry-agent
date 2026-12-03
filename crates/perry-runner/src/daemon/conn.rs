@@ -892,15 +892,15 @@ impl Core {
                     command.get("type").and_then(Value::as_str) == Some("get_entries");
                 // A request for one page of the history (WI-136). Pi does not get the keys.
                 let page = crate::entries_page::take_request(&mut command);
-                let mark = self
-                    .state
-                    .supervisor
-                    .watermark_with_queue(&session_id.to_string())
-                    .ok();
-                let mut sent = self.rpc(session_id, command).await;
-                if let (Some(page), Ok(response)) = (&page, sent.as_mut()) {
-                    crate::entries_page::apply(response, page);
+                let key = session_id.to_string();
+                // A command that can change the history drops the cached answer. The reads
+                // (`get_*`) keep it. Events also drop it: see the mark below.
+                let kind = command.get("type").and_then(Value::as_str).unwrap_or("");
+                if !kind.starts_with("get_") {
+                    self.state.entries_cache.invalidate(&key);
                 }
+                let mark = self.state.supervisor.watermark_with_queue(&key).ok();
+                let (sent, mark) = self.entries_rpc(session_id, command, page, mark).await;
                 if let Some(delivery_id) = &delivery_id {
                     // Pi did not take the prompt: the links do not belong to a run.
                     let taken = sent
@@ -939,6 +939,7 @@ impl Core {
             }
             ServerToRunner::RemoveSession { id, session_id } => {
                 self.state.terminals.close_session(session_id);
+                self.state.entries_cache.invalidate(&session_id.to_string());
                 // Drop the forwarder first, so that it does not send events of a dead entry.
                 self.forwarders
                     .lock()
@@ -1140,6 +1141,60 @@ impl Core {
     }
 
     /// Send an RPC command. A prompt for a busy agent gets `streamingBehavior`.
+    /// Run an RPC command. A `get_entries` page request uses the cache of the answers of pi
+    /// (WI-137): the first page asks pi and fills the cache, and the older pages read from it
+    /// while it is fresh and no event came. The answer then has the mark of the cached answer.
+    async fn entries_rpc(
+        &self,
+        session_id: SessionId,
+        command: Value,
+        page: Option<crate::entries_page::PageRequest>,
+        mark: Option<crate::entries_page::Mark>,
+    ) -> (Result<Value, OpError>, Option<crate::entries_page::Mark>) {
+        use crate::entries_page as ep;
+        let key = session_id.to_string();
+        let (Some(page), Some(current)) = (&page, &mark) else {
+            let sent = self.rpc(session_id, command).await;
+            return (sent, mark);
+        };
+        let cache = &self.state.entries_cache;
+        if page.before.is_some()
+            && let Some(snap) = cache.get(&key, std::time::Instant::now(), current)
+            && let Some(response) = ep::page_of(&snap.response, page)
+        {
+            return (Ok(response), Some(snap.mark.clone()));
+        }
+        let mut sent = self.rpc(session_id, command).await;
+        if let Ok(response) = sent.as_mut() {
+            if page.before.is_none()
+                && response.get("success").and_then(Value::as_bool) == Some(true)
+            {
+                match cache.put(
+                    &key,
+                    std::mem::take(response),
+                    current.clone(),
+                    std::time::Instant::now(),
+                ) {
+                    Ok(snap) => match ep::page_of(&snap.response, page) {
+                        Some(page_response) => *response = page_response,
+                        None => {
+                            // Not an answer with entries. Pass it as pi sent it.
+                            *response = snap.response.clone();
+                            cache.invalidate(&key);
+                        }
+                    },
+                    Err(whole) => {
+                        *response = whole;
+                        ep::apply(response, page);
+                    }
+                }
+            } else {
+                ep::apply(response, page);
+            }
+        }
+        (sent, mark)
+    }
+
     async fn rpc(&self, session_id: SessionId, mut command: Value) -> Result<Value, OpError> {
         let key = session_id.to_string();
         let sup = &self.state.supervisor;
