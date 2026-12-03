@@ -1,6 +1,6 @@
 # WI-138: A terminal test fails at times (a resize before its output)
 
-- Status: todo
+- Status: in-progress
 - Wave: 45
 - Depends on: –
 - Path: `crates/perry-runner/tests/terminal.rs`, the terminal ring and the subscribe code in `crates/perry-runner/src/` (find the terminal module)
