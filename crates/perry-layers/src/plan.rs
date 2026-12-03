@@ -128,6 +128,19 @@ pub fn build_plan(
         put(format!("{}/models.json", Layout::AGENT_DIR), bytes, false);
     }
 
+    // perry-providers.json (WI-141): the providers that discover their models. The same join as
+    // for models.json. The Perry pi extension reads it.
+    if let Some(bytes) = crate::models::merge_models(
+        global.get("perry-providers.json"),
+        workspace.get("perry-providers.json"),
+    ) {
+        put(
+            format!("{}/perry-providers.json", Layout::AGENT_DIR),
+            bytes,
+            false,
+        );
+    }
+
     // Single-file items: the workspace wins.
     for name in SINGLE_FILES {
         if let Some(bytes) = workspace.get(name).or_else(|| global.get(name)) {

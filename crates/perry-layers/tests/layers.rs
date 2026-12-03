@@ -780,3 +780,38 @@ fn merged_settings_view_matches_the_plan() {
         json!(["/ws/.config/global/skills", "/ws/.config/global/s"])
     );
 }
+
+#[test]
+fn perry_providers_join_by_id_like_models_json() {
+    let g = files(&[(
+        "perry-providers.json",
+        r#"{"providers": {"inst": {"baseUrl": "http://llm.example.org/v1"}, "both": {"baseUrl": "http://g.example.org"}}}"#,
+    )]);
+    let w = files(&[(
+        "perry-providers.json",
+        r#"{"providers": {"both": {"baseUrl": "http://w.example.org", "key": "none"}}}"#,
+    )]);
+    let plan = build_plan(Path::new("/ws"), &g, &w, &Secrets::default()).unwrap();
+    let v: Value =
+        serde_json::from_slice(plan.get(".agent/perry-providers.json").unwrap()).unwrap();
+    assert_eq!(
+        v["providers"]["inst"]["baseUrl"],
+        "http://llm.example.org/v1"
+    );
+    assert_eq!(
+        v["providers"]["both"],
+        json!({"baseUrl": "http://w.example.org", "key": "none"})
+    );
+    // Both layer copies exist, and no models.json appears.
+    assert!(plan.get(".config/global/perry-providers.json").is_some());
+    assert!(plan.get(".agent/models.json").is_none());
+    // No file in any layer: no generated file.
+    let none = build_plan(
+        Path::new("/ws"),
+        &LayerFiles::new(),
+        &LayerFiles::new(),
+        &Secrets::default(),
+    )
+    .unwrap();
+    assert!(none.get(".agent/perry-providers.json").is_none());
+}

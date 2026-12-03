@@ -12,6 +12,7 @@
 //! .agent/settings.json           merged settings
 //! .agent/AGENTS.md               global context file
 //! .agent/models.json             merged file: `providers` joined by id, workspace wins
+//! .agent/perry-providers.json   merged like models.json (providers that discover their models)
 //! .agent/mcp.json                merged file: `mcpServers` joined by name, workspace wins
 //! .agent/SYSTEM.md               workspace file, else global file
 //! .agent/APPEND_SYSTEM.md        workspace file, else global file
