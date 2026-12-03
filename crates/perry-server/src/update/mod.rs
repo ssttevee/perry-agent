@@ -275,7 +275,15 @@ impl UpdateManager {
                 return Ok((image.clone(), true));
             }
             if let Some(server) = &named_server {
-                let image = sibling_image(server, name).map_err(StartError::Invalid)?;
+                // A server in one container has no executor image. The name is for the
+                // record only, so a server image with a digest and no tag is fine.
+                let image = match sibling_image(server, name) {
+                    Ok(image) => image,
+                    Err(_) if name == "executor" && settings.container.is_some() => {
+                        images_from_server(server, name)
+                    }
+                    Err(reason) => return Err(StartError::Invalid(reason)),
+                };
                 valid_image(&image).map_err(StartError::Invalid)?;
                 return Ok((image, false));
             }

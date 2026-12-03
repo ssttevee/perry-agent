@@ -1920,6 +1920,20 @@ mod container_mode {
     }
 
     #[tokio::test]
+    async fn a_server_in_one_container_needs_no_executor_image() {
+        let e = env_container(good).await;
+        let digest = format!("ghcr.io/x/perry-server@sha256:{}", "a".repeat(64));
+        e.mgr
+            .start(StartInput {
+                server_image: Some(digest),
+                workspace_image: Some("ghcr.io/x/perry-workspace:dev1".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn a_container_that_cannot_be_copied_fails_before_the_backup() {
         let e = env_container(|d| {
             let mount = d.parent().unwrap().display().to_string();

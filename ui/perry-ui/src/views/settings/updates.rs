@@ -59,7 +59,8 @@ impl EventEmitter<SectionEvent> for UpdatesView {}
 
 impl UpdatesView {
     pub fn new(ctx: Ctx, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let tag = cx.new(|cx| TextInput::single_line("A tag (dev-1a2b3c4) or a server image name", cx));
+        let tag =
+            cx.new(|cx| TextInput::single_line("A tag (dev-1a2b3c4) or a server image name", cx));
         let subs = vec![
             cx.subscribe_in(&tag, window, |this, _, _: &Submitted, window, cx| {
                 this.start(window, cx)
