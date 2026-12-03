@@ -290,7 +290,7 @@ perry-t3 import <thread id>... --server <url> --workspace <ws> (--project <p> | 
 - Runner: a new runner request `import_session` (an old runner answers `unsupported`, as for `fork_session`). It writes each file to `<ws_root>/sessions/<ts>_<id>.jsonl` through a temporary name and a rename. It rewrites `header.cwd` to the final cwd. It checks `inside_session_dir`. It never overwrites a file.
 - Server steps, under the parent lock, in the lock order of `side_chats.rs`: make the worktree or chat directory (as `fork.rs` does), insert the root row, then the child rows (`parent_session_id`, `delegate_key`, `fork_entry_id`, `forked_from`), set `pi_session_file`, then send the files. On failure: remove the rows, the worktree and the files (as WI-064).
 - Idempotency: `client_request_id` per thread and a source key in a new column or table (`import_source`), so a second run of the same import returns the same sessions or refuses with 409. Guess: a column `sessions.imported_from` (text, unique per workspace) is enough. A migration is needed.
-- Start after the import: the status is `idle`. The first prompt starts pi with `--session <file>` as for any resumed session.
+- Start after the import: the status is `stopped` (WI-134). The first read or prompt starts pi with `--session <file>` as for any resumed session.
 - UI: no change for B1 (the sessions show in the sidebar and the transcript reads the pi file). A later item can add "Import from T3" in the new session view.
 - Level A uses the same `perry-t3 bundle` and the same attachments route. There is no new server code.
 

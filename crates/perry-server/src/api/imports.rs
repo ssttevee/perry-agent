@@ -13,7 +13,7 @@
 //!    roots to the runner in chunks. It never takes a path from the bundle.
 //! 5. For each root it makes the worktree, lets the runner install the session file and
 //!    stores the row in one step, with the pi session file, the original times and the
-//!    identity of the thread. The imported session is `idle`. The first prompt starts pi.
+//!    identity of the thread. The imported session is `stopped`. The first read or prompt starts pi.
 //!
 //! The import is all or nothing: when a step fails, the route removes the rows, the worktrees
 //! and the files that this request made. Sessions of earlier imports stay.

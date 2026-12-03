@@ -176,6 +176,10 @@ struct Inner {
     fork_text: Option<String>,
     initial_commit_exists: bool,
     fail_start: Option<RunnerError>,
+    /// Strict mode: the sessions that `start_session` started. Other sessions get
+    /// `unknown_session`, like the real runner.
+    strict_sessions: bool,
+    started: std::collections::HashSet<SessionId>,
     fork_entry_id: Option<String>,
     fail_stop: Option<RunnerError>,
     fail_sync: Option<RunnerError>,
@@ -417,6 +421,23 @@ impl FakeRunner {
         self.lock().initial_commit_exists = exists;
     }
 
+    /// Make `rpc` refuse a session that `start_session` did not start (`unknown_session`),
+    /// like the real runner.
+    pub fn set_strict_sessions(&self, strict: bool) {
+        self.lock().strict_sessions = strict;
+    }
+
+    fn check_started(&self, session: SessionId) -> Result<(), RunnerError> {
+        let inner = self.lock();
+        if inner.strict_sessions && !inner.started.contains(&session) {
+            return Err(RunnerError::Rejected {
+                code: "unknown_session".to_owned(),
+                message: format!("unknown session {session}"),
+            });
+        }
+        Ok(())
+    }
+
     /// Make the next `stop_session` call fail.
     pub fn fail_next_stop(&self, error: RunnerError) {
         self.lock().fail_stop = Some(error);
@@ -499,6 +520,7 @@ impl RunnerClient for FakeRunner {
         if let Some(err) = self.lock().fail_start.take() {
             return Err(err);
         }
+        self.lock().started.insert(session);
         Ok(SessionStarted {
             pi_session_id: Some(format!("pi-{session}")),
             pi_session_file: Some(format!("/ws/sessions/{session}.jsonl")),
@@ -516,7 +538,10 @@ impl RunnerClient for FakeRunner {
         self.record(Call::StopSession { workspace, session })?;
         match self.lock().fail_stop.take() {
             Some(err) => Err(err),
-            None => Ok(()),
+            None => {
+                self.lock().started.remove(&session);
+                Ok(())
+            }
         }
     }
 
@@ -531,6 +556,7 @@ impl RunnerClient for FakeRunner {
             session,
             command: command.clone(),
         })?;
+        self.check_started(session)?;
         let kind = command
             .get("type")
             .and_then(Value::as_str)
@@ -596,6 +622,7 @@ impl RunnerClient for FakeRunner {
             since_seq,
             epoch,
         })?;
+        self.check_started(session)?;
         let delay = self.lock().resync_delay;
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
