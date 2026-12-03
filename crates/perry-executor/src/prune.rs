@@ -64,7 +64,9 @@ pub struct Pruned {
 /// Remove the checkouts that nobody used for `older_than` (all of them when `all`). Also
 /// remove old files in transit. With `dry_run`, remove nothing.
 pub fn prune(root: &Path, older_than: Duration, all: bool, dry_run: bool) -> Result<Vec<Pruned>> {
-    let _lock = RunLock::acquire(root)?;
+    // Wait a short time: a child process that another thread forks gets a copy of the lock
+    // file until it calls exec, so a lock that this process just let go can look held.
+    let _lock = RunLock::acquire_wait(root, Duration::from_secs(2))?;
     let now = SystemTime::now();
     let mut result = Vec::new();
     let checkouts = root.join("checkouts");
