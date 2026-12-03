@@ -16,6 +16,8 @@ pub struct Check {
     pub name: &'static str,
     /// `Ok` has a detail, `Err` has a one-line fix.
     pub result: Result<String, String>,
+    /// A note is not a failure, but the check could not decide. It prints `NOTE`.
+    pub note: bool,
 }
 
 impl Check {
@@ -23,6 +25,16 @@ impl Check {
         Self {
             name,
             result: Ok(detail.into()),
+            note: false,
+        }
+    }
+
+    /// The check cannot tell. It does not fail, and it says what to do to find out.
+    fn note(name: &'static str, text: impl Into<String>) -> Self {
+        Self {
+            name,
+            result: Ok(text.into()),
+            note: true,
         }
     }
 
@@ -30,6 +42,7 @@ impl Check {
         Self {
             name,
             result: Err(fix.into()),
+            note: false,
         }
     }
 
@@ -40,6 +53,7 @@ impl Check {
     /// The line that `doctor` prints.
     pub fn line(&self) -> String {
         match &self.result {
+            Ok(detail) if self.note => format!("NOTE {}: {detail}", self.name),
             Ok(detail) => format!("OK   {}: {detail}", self.name),
             Err(fix) => format!("FIX  {}: {fix}", self.name),
         }
@@ -262,7 +276,7 @@ pub fn check_zig(version: Option<&str>) -> Check {
     match version.map(str::trim) {
         None => Check::fix(
             "zig",
-            "Zig is missing. Install Zig 0.17 and put it on PATH, or set ZIG (see ui/README.md).",
+            "Zig is missing. Run `mise install` in the checkout (https://mise.jdx.dev), or install Zig 0.17 and put it on PATH, or set ZIG (see ui/README.md).",
         ),
         Some(v) if v.starts_with(ZIG_VERSION_PREFIX) => Check::ok("zig", format!("version {v}")),
         Some(v) => Check::fix(
@@ -276,7 +290,9 @@ pub fn check_node(version: Option<&str>) -> Check {
     match version {
         None => Check::fix(
             "node",
-            format!("Node is missing. Install Node {MIN_NODE_MAJOR} or later."),
+            format!(
+                "Node is missing. Run `mise install` in the checkout, or install Node {MIN_NODE_MAJOR} or later."
+            ),
         ),
         Some(v) => match parse_node_major(v) {
             Some(major) if major >= MIN_NODE_MAJOR => Check::ok("node", v.trim().to_owned()),
@@ -365,6 +381,174 @@ pub fn check_service_path(dir: &Path) -> Option<Check> {
     )
 }
 
+/// What the checks know about mise (https://mise.jdx.dev). `mise.toml` lists the tools of Perry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MiseState {
+    /// `mise` runs in the shell of the executor.
+    pub available: bool,
+    /// The current directory has a `mise.toml` (it is a Perry checkout).
+    pub config_present: bool,
+}
+
+/// Check one tool. `direct` is the version that the shell finds on its `PATH`. `from_mise` is
+/// the version of `mise exec`, which the caller asks only when mise and `mise.toml` are there.
+/// `validate` turns a version into a check. A tool of mise wins, because `scripts/check-all.sh`
+/// puts the tools of mise first on the `PATH`. `mise_probed` is true when the caller asked
+/// `mise exec` (mise and `mise.toml` are there, and no `ZIG` overrides it). When `mise exec`
+/// then fails, `check-all.sh` fails too, so a tool on the `PATH` does not make the check pass.
+pub fn check_dev_tool(
+    name: &'static str,
+    direct: Option<&str>,
+    from_mise: Option<&str>,
+    mise_probed: bool,
+    mise: MiseState,
+    validate: impl Fn(Option<&str>) -> Check,
+) -> Check {
+    if let Some(version) = from_mise {
+        let check = validate(Some(version));
+        return match check.result {
+            Ok(detail) => Check::ok(name, format!("{detail} (from mise)")),
+            Err(fix) => Check::fix(name, format!("{fix} (mise.toml gives this version)")),
+        };
+    }
+    if mise_probed {
+        return Check::fix(
+            name,
+            format!(
+                "mise.toml is here, but `mise exec` does not run {name}. Run `mise trust` and `mise install` in the checkout."
+            ),
+        );
+    }
+    if direct.is_some() {
+        return validate(direct);
+    }
+    match (mise.available, mise.config_present) {
+        // Both are here only when mise was probed, and that case returned above.
+        (true, true) => validate(None),
+        // The command runs outside a checkout: mise has no mise.toml to read.
+        (true, false) => Check::note(
+            name,
+            format!(
+                "{name} is not on PATH. mise is installed, but this directory has no mise.toml. Run `mise which {name}` in a Perry checkout to check."
+            ),
+        ),
+        (false, _) => validate(None),
+    }
+}
+
+/// The `pkg-config` modules of the UI build (`ui/`). Each one has an apt package in
+/// [`LINUX_APT_PACKAGES`].
+pub const LINUX_PKG_CONFIG_MODULES: [&str; 8] = [
+    "fontconfig",
+    "wayland-client",
+    "xkbcommon",
+    "xkbcommon-x11",
+    "x11-xcb",
+    "xcb",
+    "alsa",
+    "vulkan",
+];
+
+/// The apt packages of a Perry build machine. A test keeps this list equal to the list in
+/// `scripts/dev/linux-deps.sh`, which CI and the dev image use.
+pub const LINUX_APT_PACKAGES: [&str; 13] = [
+    "build-essential",
+    "clang",
+    "cmake",
+    "pkg-config",
+    "xz-utils",
+    "libasound2-dev",
+    "libfontconfig-dev",
+    "libwayland-dev",
+    "libx11-xcb-dev",
+    "libxcb1-dev",
+    "libxkbcommon-dev",
+    "libxkbcommon-x11-dev",
+    "libvulkan-dev",
+];
+
+/// The command that installs the packages. It is the output of `scripts/dev/linux-deps.sh`.
+pub fn linux_apt_command() -> String {
+    format!(
+        "sudo apt-get update && sudo apt-get install -y --no-install-recommends {}",
+        LINUX_APT_PACKAGES.join(" ")
+    )
+}
+
+/// The result of the probe of the C libraries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinuxProbe {
+    pub pkg_config: bool,
+    /// The modules for which `pkg-config --exists` fails.
+    pub missing_modules: Vec<String>,
+    pub clang: bool,
+}
+
+/// The `sh` script of the probe. It prints `pkg-config:yes|no`, `missing:<module>` and
+/// `clang:yes|no`. It runs with `sh -c`, so the login shell of the user (for example fish) does
+/// not change the syntax.
+pub fn linux_probe_command() -> String {
+    format!(
+        "sh -c 'if command -v pkg-config >/dev/null 2>&1; then echo pkg-config:yes; \
+         for m in {}; do pkg-config --exists \"$m\" || echo \"missing:$m\"; done; \
+         else echo pkg-config:no; fi; \
+         if command -v clang >/dev/null 2>&1; then echo clang:yes; else echo clang:no; fi'",
+        LINUX_PKG_CONFIG_MODULES.join(" ")
+    )
+}
+
+/// Read the output of [`linux_probe_command`]. `None` (the probe did not run) counts as
+/// "nothing found".
+pub fn parse_linux_probe(output: Option<&str>) -> LinuxProbe {
+    let mut probe = LinuxProbe {
+        pkg_config: false,
+        missing_modules: Vec::new(),
+        clang: false,
+    };
+    for line in output.unwrap_or("").lines().map(str::trim) {
+        match line {
+            "pkg-config:yes" => probe.pkg_config = true,
+            "clang:yes" => probe.clang = true,
+            _ => {
+                if let Some(module) = line.strip_prefix("missing:") {
+                    probe.missing_modules.push(module.to_owned());
+                }
+            }
+        }
+    }
+    probe
+}
+
+/// Linux only: the C libraries of the UI build and `clang`. Without them, the `ui` steps of
+/// `scripts/check-all.sh` fail in a build script. mise does not install them.
+pub fn check_linux_deps(probe: &LinuxProbe) -> Check {
+    let name = "linux libraries";
+    let apt = linux_apt_command();
+    if !probe.pkg_config {
+        return Check::fix(
+            name,
+            format!("pkg-config is missing, so the libraries cannot be checked. Run `{apt}`."),
+        );
+    }
+    let mut missing: Vec<String> = probe.missing_modules.clone();
+    if !probe.clang {
+        missing.push("clang".to_owned());
+    }
+    if missing.is_empty() {
+        return Check::ok(
+            name,
+            format!(
+                "{} libraries and clang found",
+                LINUX_PKG_CONFIG_MODULES.len()
+            ),
+        );
+    }
+    Check::fix(
+        name,
+        format!("missing: {}. Run `{apt}`.", missing.join(", ")),
+    )
+}
+
 /// The output of a command line that runs in the shell of the executor, like a `run_on`
 /// command. A tool that a login script puts on the `PATH` is found this way. It returns `None`
 /// when the command fails.
@@ -385,8 +569,9 @@ async fn shell_output(shell: &ShellSpec, command_line: &str) -> Option<String> {
 }
 
 /// The checks for a machine that runs the Perry checks (`scripts/check-all.sh`):
-/// rustup, the pinned toolchains, Zig, Node and (Windows) Git Bash. The tools run in the shell
-/// of the executor, so the result is the one that `run_on` sees.
+/// rustup, the pinned toolchains, Zig, Node, (Linux) the C libraries and (Windows) Git Bash.
+/// The tools run in the shell of the executor, so the result is the one that `run_on` sees.
+/// Zig and Node can come from mise (`mise.toml` in the current directory).
 pub async fn run_dev(dir: &Path) -> Vec<Check> {
     let mut checks = Vec::new();
     let cfg = Config::load(dir).ok();
@@ -397,18 +582,52 @@ pub async fn run_dev(dir: &Path) -> Vec<Check> {
         let list = shell_output(&shell, "rustup toolchain list").await;
         checks.extend(check_toolchains(list.as_deref()));
     }
-    // `[env].ZIG` wins over the `ZIG` of this process, as it does for a command.
-    let zig = shell
+    let mise = MiseState {
+        available: shell_output(&shell, "mise --version").await.is_some(),
+        config_present: Path::new("mise.toml").is_file(),
+    };
+    let use_mise = mise.available && mise.config_present;
+    // `[env].ZIG` wins over the `ZIG` of this process, as it does for a command. A ZIG that
+    // you set also wins over mise (scripts/check-all.sh does the same).
+    let zig_override = shell
         .child_env()
         .into_iter()
         .find(|(k, _)| k == "ZIG")
         .map(|(_, v)| v)
-        .or_else(|| std::env::var("ZIG").ok())
-        .unwrap_or_else(|| "zig".into());
-    let zig_version = shell_output(&shell, &format!("\"{zig}\" version")).await;
-    checks.push(check_zig(zig_version.as_deref()));
-    let node = shell_output(&shell, "node --version").await;
-    checks.push(check_node(node.as_deref()));
+        .or_else(|| std::env::var("ZIG").ok());
+    let zig = zig_override.clone().unwrap_or_else(|| "zig".into());
+    let zig_direct = shell_output(&shell, &format!("\"{zig}\" version")).await;
+    let zig_mise = if use_mise && zig_override.is_none() {
+        shell_output(&shell, "mise exec -- zig version").await
+    } else {
+        None
+    };
+    checks.push(check_dev_tool(
+        "zig",
+        zig_direct.as_deref(),
+        zig_mise.as_deref(),
+        use_mise && zig_override.is_none(),
+        mise,
+        check_zig,
+    ));
+    let node_direct = shell_output(&shell, "node --version").await;
+    let node_mise = if use_mise {
+        shell_output(&shell, "mise exec -- node --version").await
+    } else {
+        None
+    };
+    checks.push(check_dev_tool(
+        "node",
+        node_direct.as_deref(),
+        node_mise.as_deref(),
+        use_mise,
+        mise,
+        check_node,
+    ));
+    if cfg!(target_os = "linux") {
+        let output = shell_output(&shell, &linux_probe_command()).await;
+        checks.push(check_linux_deps(&parse_linux_probe(output.as_deref())));
+    }
     if cfg!(windows) {
         checks.push(check_git_bash(&shell.program, |p| Path::new(p).exists()));
     }
@@ -631,5 +850,203 @@ mod tests {
                 .contains("config.toml")
         );
         assert!(!check_git_bash("cmd", |_| false).is_ok());
+    }
+
+    const NO_MISE: MiseState = MiseState {
+        available: false,
+        config_present: false,
+    };
+    const MISE_NO_CONFIG: MiseState = MiseState {
+        available: true,
+        config_present: false,
+    };
+    const MISE_CHECKOUT: MiseState = MiseState {
+        available: true,
+        config_present: true,
+    };
+
+    #[test]
+    fn a_tool_of_mise_is_accepted() {
+        // Not on the PATH, but `mise exec` runs it.
+        let check = check_dev_tool("zig", None, Some("0.17.0"), true, MISE_CHECKOUT, check_zig);
+        assert!(check.is_ok() && !check.note);
+        assert!(check.line().starts_with("OK"), "{}", check.line());
+        assert!(check.line().contains("from mise"));
+        // The version of mise wins over an old zig on the PATH.
+        let check = check_dev_tool(
+            "zig",
+            Some("0.16.1"),
+            Some("0.17.0"),
+            true,
+            MISE_CHECKOUT,
+            check_zig,
+        );
+        assert!(check.is_ok());
+        // A wrong version from mise is a fix.
+        let check = check_dev_tool(
+            "node",
+            None,
+            Some("v18.1.0"),
+            true,
+            MISE_CHECKOUT,
+            check_node,
+        );
+        assert!(check.line().starts_with("FIX"), "{}", check.line());
+    }
+
+    #[test]
+    fn a_tool_on_the_path_works_without_mise() {
+        assert!(check_dev_tool("zig", Some("0.17.0"), None, false, NO_MISE, check_zig).is_ok());
+        assert!(
+            check_dev_tool("zig", Some("0.17.0"), None, false, MISE_CHECKOUT, check_zig).is_ok()
+        );
+        let wrong = check_dev_tool("zig", Some("0.16.1"), None, false, MISE_CHECKOUT, check_zig);
+        assert!(wrong.line().starts_with("FIX"));
+    }
+
+    #[test]
+    fn a_missing_tool_without_mise_is_a_fix_that_names_mise() {
+        let check = check_dev_tool("zig", None, None, false, NO_MISE, check_zig);
+        assert!(check.line().starts_with("FIX"));
+        assert!(check.line().contains("mise install"), "{}", check.line());
+    }
+
+    #[test]
+    fn mise_outside_a_checkout_is_a_note_and_not_a_false_fix() {
+        let check = check_dev_tool("zig", None, None, false, MISE_NO_CONFIG, check_zig);
+        assert!(check.is_ok(), "a note does not fail doctor");
+        assert!(check.line().starts_with("NOTE"), "{}", check.line());
+        assert!(check.line().contains("mise which zig"), "{}", check.line());
+    }
+
+    #[test]
+    fn a_failed_mise_probe_is_a_fix_even_when_the_path_has_the_tool() {
+        // check-all.sh fails when `mise trust` or `mise install` fails, so doctor must too.
+        let check = check_dev_tool("zig", Some("0.17.0"), None, true, MISE_CHECKOUT, check_zig);
+        assert!(check.line().starts_with("FIX"), "{}", check.line());
+        assert!(check.line().contains("mise install"));
+    }
+
+    #[test]
+    fn mise_in_a_checkout_that_cannot_run_the_tool_is_a_fix() {
+        let check = check_dev_tool("zig", None, None, true, MISE_CHECKOUT, check_zig);
+        assert!(check.line().starts_with("FIX"), "{}", check.line());
+        assert!(check.line().contains("mise install"));
+        assert!(check.line().contains("mise trust"));
+    }
+
+    #[test]
+    fn the_linux_probe_is_read() {
+        let all = "pkg-config:yes\nclang:yes\n";
+        let probe = parse_linux_probe(Some(all));
+        assert!(check_linux_deps(&probe).is_ok());
+        assert!(check_linux_deps(&probe).line().starts_with("OK"));
+
+        let probe = parse_linux_probe(Some(
+            "pkg-config:yes\nmissing:fontconfig\nmissing:alsa\nclang:yes\n",
+        ));
+        assert_eq!(probe.missing_modules, ["fontconfig", "alsa"]);
+        let line = check_linux_deps(&probe).line();
+        assert!(line.starts_with("FIX"), "{line}");
+        assert!(line.contains("fontconfig, alsa"), "{line}");
+        assert!(
+            line.contains("libfontconfig-dev"),
+            "the fix has the apt command: {line}"
+        );
+
+        let line = check_linux_deps(&parse_linux_probe(Some("pkg-config:yes\nclang:no\n"))).line();
+        assert!(
+            line.starts_with("FIX") && line.contains("missing: clang"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_missing_pkg_config_is_not_a_list_of_missing_libraries() {
+        let probe = parse_linux_probe(Some("pkg-config:no\nclang:yes\n"));
+        assert!(probe.missing_modules.is_empty());
+        let line = check_linux_deps(&probe).line();
+        assert!(
+            line.starts_with("FIX") && line.contains("pkg-config is missing"),
+            "{line}"
+        );
+        assert!(line.contains("sudo apt-get install"), "{line}");
+        // A probe that did not run finds nothing.
+        assert!(!check_linux_deps(&parse_linux_probe(None)).is_ok());
+    }
+
+    #[test]
+    fn the_probe_command_names_all_modules() {
+        let command = linux_probe_command();
+        for module in LINUX_PKG_CONFIG_MODULES {
+            assert!(command.contains(module), "{module}");
+        }
+        assert!(command.starts_with("sh -c '") && command.contains("clang"));
+    }
+
+    /// The probe script runs in a real `sh` with fake `pkg-config` and `clang` programs.
+    #[cfg(unix)]
+    #[test]
+    fn the_probe_script_finds_missing_modules_with_fake_programs() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |name: &str, body: &str| {
+            let file = tmp.path().join(name);
+            std::fs::write(&file, body).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // pkg-config knows xcb only. clang is not there.
+        write("pkg-config", "#!/bin/sh\n[ \"$2\" = xcb ]\n");
+        let run = |path: &str| {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(linux_probe_command())
+                .env("PATH", path)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            parse_linux_probe(Some(&String::from_utf8_lossy(&out.stdout)))
+        };
+        let path = format!("{}:/usr/bin:/bin", tmp.path().display());
+        let probe = run(&path);
+        assert!(probe.pkg_config);
+        assert_eq!(
+            probe.missing_modules.len(),
+            LINUX_PKG_CONFIG_MODULES.len() - 1
+        );
+        assert!(!probe.missing_modules.iter().any(|m| m == "xcb"));
+        assert!(probe.missing_modules.iter().any(|m| m == "fontconfig"));
+        // Without pkg-config on the PATH, the probe says so. The directory has only a link
+        // to sh, because the probe command starts `sh`.
+        let empty = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("/bin/sh", empty.path().join("sh")).unwrap();
+        let probe = run(&empty.path().display().to_string());
+        assert!(!probe.pkg_config && probe.missing_modules.is_empty());
+    }
+
+    #[test]
+    fn the_apt_list_equals_linux_deps_sh() {
+        let script = include_str!("../../../scripts/dev/linux-deps.sh");
+        let packages: Vec<&str> = script
+            .lines()
+            .skip_while(|l| l.trim() != "packages=(")
+            .skip(1)
+            .take_while(|l| l.trim() != ")")
+            .map(str::trim)
+            .collect();
+        assert_eq!(packages, LINUX_APT_PACKAGES);
+        assert!(linux_apt_command().contains("--no-install-recommends"));
+    }
+
+    #[test]
+    fn the_zig_prefix_matches_mise_toml() {
+        let toml = include_str!("../../../mise.toml");
+        let zig = toml
+            .lines()
+            .find_map(|l| l.strip_prefix("zig = \""))
+            .and_then(|l| l.strip_suffix('"'))
+            .expect("mise.toml has a zig line");
+        assert!(zig.starts_with(ZIG_VERSION_PREFIX), "{zig}");
+        assert!(check_zig(Some(zig)).is_ok());
     }
 }

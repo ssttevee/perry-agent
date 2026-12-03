@@ -1,0 +1,14 @@
+# The tools that build and check Perry. See docs/executors.md ("Executors for Perry development").
+#
+# mise installs these tools for one user, on Linux, macOS and Windows.
+# mise does not install Rust (rustup does, from rust-toolchain.toml and ui/rust-toolchain.toml).
+# mise does not install C libraries (scripts/dev/linux-deps.sh does, on Linux).
+#
+# Keep the versions in step with docker/workspace-dev/Dockerfile (the test
+# scripts/dev/tests/mise-versions.test.sh compares them) and with .github/workflows/ci.yml.
+# The aqua names are explicit, so that mise needs no asdf plugin on Windows.
+[tools]
+zig = "0.17.0"
+node = "22.22.2"
+"aqua:koalaman/shellcheck" = "0.11.0"
+"aqua:rhysd/actionlint" = "1.7.12"

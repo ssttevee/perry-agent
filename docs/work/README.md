@@ -168,7 +168,8 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-128](WI-128-import-format.md) | Session import format perry-import-v1 (spec, schema, fixtures, validator) | 41 | – | done |
 | [WI-129](WI-129-import-route.md) | Session import route and runner request (root threads) | 42 | 128 | in-progress |
 | [WI-130](WI-130-import-children.md) | Child threads in the session import | 43 | 129 | todo |
-| [WI-131](WI-131-mise-dev-tools.md) | Dev tools from mise.toml (check-all, doctor --dev, Linux packages) | 41 | 121 | todo |
+| [WI-131](WI-131-mise-dev-tools.md) | Dev tools from mise.toml (check-all, doctor --dev, Linux packages) | 41 | 121 | done |
+| [WI-132](WI-132-windows-ui-tests.md) | Three UI tests fail on Windows (no Tokio reactor) | 41 | 116 | todo |
 
 ## Backlog (not yet in a wave)
 

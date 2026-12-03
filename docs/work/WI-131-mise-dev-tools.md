@@ -1,10 +1,10 @@
 # WI-131: Dev tools from mise.toml
 
-- Status: todo
+- Status: done
 - Wave: 41
 - Depends on: 121
 - Path: `mise.toml`, `scripts/check-all.sh`, `scripts/dev/`, `crates/perry-executor/src/` (doctor), `docker/workspace-dev/Dockerfile`, `docs/executors.md`, `docs/dev-with-perry.md`
-- Branch:
+- Branch: `ssttevee/mise-dev-tools`
 
 ## Goal
 
@@ -35,4 +35,32 @@ mise (https://mise.jdx.dev) installs tools per user, from a `mise.toml` in the r
 
 ## Log
 
+What I did:
+
+- Added `mise.toml`: Zig 0.17.0, Node 22.22.2, shellcheck 0.11.0 and actionlint 1.7.12. shellcheck and actionlint use the explicit aqua names, so that mise needs no asdf plugin on Windows. Rust stays with rustup.
+- `scripts/check-all.sh`: when `mise` is on the `PATH`, it runs `mise trust`, `mise install` and `eval "$(mise env --shell bash)"`. A failure is the step `mise: install tools`, and the other steps still run. The header `Tools` shows the version, the path and the source (`mise`, `PATH` or `ZIG variable`) of zig, node, shellcheck, actionlint, cargo and rustup. `PERRY_NO_MISE=1` ignores mise. A `ZIG` that you set wins. A new step `dev: tools test` runs `scripts/dev/tests/dev-tools.test.sh`.
+- `perry-executor doctor --dev`: Zig and Node can come from `mise exec` (the line says `(from mise)`). Outside a checkout, with mise and without the tool on the `PATH`, the line is a new state `NOTE` that does not fail and says `mise which zig`. In a checkout, a failed `mise exec` is a `FIX` (`mise trust`, `mise install`), as `check-all.sh` fails then too, except when `ZIG` overrides mise. On Linux it checks the eight pkg-config modules and `clang` with one `sh -c` probe, and the fix line has the apt command. A missing `pkg-config` is a separate message.
+- `scripts/dev/linux-deps.sh` is the one list of apt packages (print, `--install`, `--packages`). `ci.yml` and the workspace-dev Dockerfile call it. A Rust test keeps the list of `doctor.rs` equal to the script. The shell test checks print mode, install arguments and wrong options with a fake `sudo` and `apt-get`.
+- Dockerfile choice: I kept the install steps and did not use mise in the image. Each tool keeps its own cached layer and its SHA-256 check. I removed shellcheck from apt and install it from the release (with a SHA-256), so that its version is exact. A late layer compares Zig, actionlint, shellcheck and the Node major version (from the base image) with `mise.toml`, and the build fails when they differ. The shell test compares the build args with `mise.toml` without a build.
+- Docs: `docs/executors.md` (mise first, the service PATH, the OS packages, `NOTE`), `docs/dev-with-perry.md` and `docker/workspace-dev/README.md`.
+- Review (codex): I fixed two findings (a failed `mise exec` now fails doctor; the header shows a `ZIG` override). I did not change the quoting of `ZIG` in the doctor probe: this code is old, and bash keeps a backslash in double quotes before an ordinary character.
+
+Checks on macOS (Apple silicon): `scripts/check-all.sh` passes with mise on the `PATH` and without it, after the merge of `main`. In the first run with mise, `removes_only_old_checkouts` failed (known flaky) and passed in the next run. mise was in a local directory. I did not run the script on Linux or Windows. The Dockerfile was not built (no local image build).
+
+What I did not do:
+
+- No run on Linux, so the Linux probe is tested with fake programs and a real `sh` only, and `linux-deps.sh --install` is tested with fakes.
+- No test with native Windows mise in Git Bash. I could not check `mise env --shell bash` or the aqua artifacts on Windows.
+- No change to `desktop.yml` (it has no apt list).
+
+What the orchestrator must check:
+
+- Run `scripts/check-all.sh` on Linux, macOS and Windows, with and without mise. On Windows, check that the `Tools` header and the `mise: install tools` step work in Git Bash (path form of `mise env`), and that all four tools install (zig, node, aqua shellcheck, aqua actionlint).
+- Build the image once (`scripts/dev/images.sh --image workspace-dev`). The version check layer and the shellcheck SHA-256 values are not tested by a build yet.
+- Install mise on the real executors and run `doctor --dev` there. A service needs the `mise` program on its `PATH` (see "The service PATH" in `docs/executors.md`).
+
 ## Follow-ups
+
+- Use `mise` in the Dockerfile if the image build gets simpler (one install step), and remove the three version args.
+- Check `mise.toml` and the Zig version of `desktop.yml` against each other in `dev-tools.test.sh` (only `ci.yml` is compared now).
+- Let `doctor --dev` check shellcheck and actionlint (they are not needed to build Perry).
