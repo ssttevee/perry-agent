@@ -147,7 +147,7 @@ Set `PERRY_APPS_DOMAIN=apps.example.org`. You need the DNS name `*.apps.example.
 
 The import route accepts a bundle up to 256 MiB. A thread with its children must fit in one bundle. To import a larger bundle, raise the limit: set `PERRY_API_MAX_IMPORT_BYTES` (a number of bytes) or `max_import_bytes` in the `[api]` section of the config file. The variable replaces the file. The server refuses the value 0. It writes the value to the log at the start when it is not the default. A refused import (413 `too_large`) names the limit and the setting.
 
-A larger limit needs more resources. The server writes the body of each import to a temporary file, so it needs free disk space of the size of the bundle. The workspace container needs the same space in the workspace volume while the import runs. Memory use does not grow with the size of the bundle, but each import uses some memory for the validation, and imports of different workspaces can run at the same time. Do not set the limit larger than your free disk space.
+A larger limit needs more resources. The server writes the body of each import to a temporary file, so it needs free disk space of the size of the bundle. The workspace container needs the same space in the workspace volume while the import runs. The server does not keep the bundle in memory, but the validation keeps some data for each entry of a session, so memory use grows with the number of entries. Imports of different workspaces can run at the same time. Do not set the limit larger than your free disk space.
 
 A workspace container with an older runner image keeps a limit of 256 MiB for one session file. Recreate the workspace container to use the new limit.
 
