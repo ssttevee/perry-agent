@@ -1,10 +1,10 @@
 # WI-130: Child threads in the session import
 
-- Status: todo
+- Status: in-progress
 - Wave: 43
 - Depends on: 129
 - Path: `crates/perry-server/src/api/`, `crates/perry-runner/`
-- Branch:
+- Branch: `ssttevee/import-children`
 
 ## Goal
 
