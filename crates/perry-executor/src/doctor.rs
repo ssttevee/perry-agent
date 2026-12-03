@@ -393,11 +393,14 @@ pub struct MiseState {
 /// Check one tool. `direct` is the version that the shell finds on its `PATH`. `from_mise` is
 /// the version of `mise exec`, which the caller asks only when mise and `mise.toml` are there.
 /// `validate` turns a version into a check. A tool of mise wins, because `scripts/check-all.sh`
-/// puts the tools of mise first on the `PATH`.
+/// puts the tools of mise first on the `PATH`. `mise_probed` is true when the caller asked
+/// `mise exec` (mise and `mise.toml` are there, and no `ZIG` overrides it). When `mise exec`
+/// then fails, `check-all.sh` fails too, so a tool on the `PATH` does not make the check pass.
 pub fn check_dev_tool(
     name: &'static str,
     direct: Option<&str>,
     from_mise: Option<&str>,
+    mise_probed: bool,
     mise: MiseState,
     validate: impl Fn(Option<&str>) -> Check,
 ) -> Check {
@@ -408,17 +411,20 @@ pub fn check_dev_tool(
             Err(fix) => Check::fix(name, format!("{fix} (mise.toml gives this version)")),
         };
     }
+    if mise_probed {
+        return Check::fix(
+            name,
+            format!(
+                "mise.toml is here, but `mise exec` does not run {name}. Run `mise trust` and `mise install` in the checkout."
+            ),
+        );
+    }
     if direct.is_some() {
         return validate(direct);
     }
     match (mise.available, mise.config_present) {
-        // mise.toml is here, and mise cannot run the tool: the install is not done.
-        (true, true) => Check::fix(
-            name,
-            format!(
-                "{name} is not on PATH, and `mise exec` does not run it. Run `mise trust` and `mise install` in the checkout."
-            ),
-        ),
+        // Both are here only when mise was probed, and that case returned above.
+        (true, true) => validate(None),
         // The command runs outside a checkout: mise has no mise.toml to read.
         (true, false) => Check::note(
             name,
@@ -600,6 +606,7 @@ pub async fn run_dev(dir: &Path) -> Vec<Check> {
         "zig",
         zig_direct.as_deref(),
         zig_mise.as_deref(),
+        use_mise && zig_override.is_none(),
         mise,
         check_zig,
     ));
@@ -613,6 +620,7 @@ pub async fn run_dev(dir: &Path) -> Vec<Check> {
         "node",
         node_direct.as_deref(),
         node_mise.as_deref(),
+        use_mise,
         mise,
         check_node,
     ));
@@ -860,7 +868,7 @@ mod tests {
     #[test]
     fn a_tool_of_mise_is_accepted() {
         // Not on the PATH, but `mise exec` runs it.
-        let check = check_dev_tool("zig", None, Some("0.17.0"), MISE_CHECKOUT, check_zig);
+        let check = check_dev_tool("zig", None, Some("0.17.0"), true, MISE_CHECKOUT, check_zig);
         assert!(check.is_ok() && !check.note);
         assert!(check.line().starts_with("OK"), "{}", check.line());
         assert!(check.line().contains("from mise"));
@@ -869,41 +877,59 @@ mod tests {
             "zig",
             Some("0.16.1"),
             Some("0.17.0"),
+            true,
             MISE_CHECKOUT,
             check_zig,
         );
         assert!(check.is_ok());
         // A wrong version from mise is a fix.
-        let check = check_dev_tool("node", None, Some("v18.1.0"), MISE_CHECKOUT, check_node);
+        let check = check_dev_tool(
+            "node",
+            None,
+            Some("v18.1.0"),
+            true,
+            MISE_CHECKOUT,
+            check_node,
+        );
         assert!(check.line().starts_with("FIX"), "{}", check.line());
     }
 
     #[test]
     fn a_tool_on_the_path_works_without_mise() {
-        assert!(check_dev_tool("zig", Some("0.17.0"), None, NO_MISE, check_zig).is_ok());
-        assert!(check_dev_tool("zig", Some("0.17.0"), None, MISE_CHECKOUT, check_zig).is_ok());
-        let wrong = check_dev_tool("zig", Some("0.16.1"), None, MISE_CHECKOUT, check_zig);
+        assert!(check_dev_tool("zig", Some("0.17.0"), None, false, NO_MISE, check_zig).is_ok());
+        assert!(
+            check_dev_tool("zig", Some("0.17.0"), None, false, MISE_CHECKOUT, check_zig).is_ok()
+        );
+        let wrong = check_dev_tool("zig", Some("0.16.1"), None, false, MISE_CHECKOUT, check_zig);
         assert!(wrong.line().starts_with("FIX"));
     }
 
     #[test]
     fn a_missing_tool_without_mise_is_a_fix_that_names_mise() {
-        let check = check_dev_tool("zig", None, None, NO_MISE, check_zig);
+        let check = check_dev_tool("zig", None, None, false, NO_MISE, check_zig);
         assert!(check.line().starts_with("FIX"));
         assert!(check.line().contains("mise install"), "{}", check.line());
     }
 
     #[test]
     fn mise_outside_a_checkout_is_a_note_and_not_a_false_fix() {
-        let check = check_dev_tool("zig", None, None, MISE_NO_CONFIG, check_zig);
+        let check = check_dev_tool("zig", None, None, false, MISE_NO_CONFIG, check_zig);
         assert!(check.is_ok(), "a note does not fail doctor");
         assert!(check.line().starts_with("NOTE"), "{}", check.line());
         assert!(check.line().contains("mise which zig"), "{}", check.line());
     }
 
     #[test]
+    fn a_failed_mise_probe_is_a_fix_even_when_the_path_has_the_tool() {
+        // check-all.sh fails when `mise trust` or `mise install` fails, so doctor must too.
+        let check = check_dev_tool("zig", Some("0.17.0"), None, true, MISE_CHECKOUT, check_zig);
+        assert!(check.line().starts_with("FIX"), "{}", check.line());
+        assert!(check.line().contains("mise install"));
+    }
+
+    #[test]
     fn mise_in_a_checkout_that_cannot_run_the_tool_is_a_fix() {
-        let check = check_dev_tool("zig", None, None, MISE_CHECKOUT, check_zig);
+        let check = check_dev_tool("zig", None, None, true, MISE_CHECKOUT, check_zig);
         assert!(check.line().starts_with("FIX"), "{}", check.line());
         assert!(check.line().contains("mise install"));
         assert!(check.line().contains("mise trust"));

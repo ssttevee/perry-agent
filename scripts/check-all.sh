@@ -102,12 +102,14 @@ tool_line() {
   local name=$1 path version src=PATH
   shift
   path=$(command -v "$name" 2>/dev/null || true)
+  # A ZIG that you set is used even when zig is not on PATH.
+  if [ -z "$path" ] && [ "$name" = zig ] && [ -n "${ZIG:-}" ]; then path=$ZIG; fi
   if [ -z "$path" ]; then
     printf '  %-11s %s\n' "$name" "not found"
     return
   fi
   version=$("$@" 2>/dev/null | tr -d '\r')
-  # shellcheck prints a banner. The version is on the line "version: x.y.z".
+  # The program shellcheck prints a banner. The version is on the line "version: x.y.z".
   if [ "$name" = shellcheck ]; then
     version=$(printf '%s\n' "$version" | sed -n 's/^version: //p')
   fi
