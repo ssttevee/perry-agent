@@ -158,9 +158,7 @@ impl ProvidersView {
         if !editor.key.read(cx).text().is_empty() {
             return true;
         }
-        match self.form_values(editor, cx) {
-            Ok(form) | Err((form, _)) => form != editor.baseline,
-        }
+        self.form_values(editor, cx).0 != editor.baseline
     }
 
     /// Close the open confirm, or the form when it has no edits (`Escape`). Returns `true` if
@@ -360,12 +358,8 @@ impl ProvidersView {
         self.open_editor(form, false, window, cx);
     }
 
-    /// The values of the inputs. `Err` has the values that parse and the text for the user.
-    fn form_values(
-        &self,
-        editor: &Editor,
-        cx: &gpui::App,
-    ) -> Result<ProviderForm, (ProviderForm, String)> {
+    /// The values of the inputs, and the text for the user when the headers do not parse.
+    fn form_values(&self, editor: &Editor, cx: &gpui::App) -> (ProviderForm, Option<String>) {
         let text = |e: &Entity<TextInput>| e.read(cx).text().to_owned();
         let mut form = ProviderForm {
             id: if editor.is_new {
@@ -393,9 +387,9 @@ impl ProvidersView {
         match parse_headers(&text(&editor.headers)) {
             Ok(headers) => {
                 form.headers = headers;
-                Ok(form)
+                (form, None)
             }
-            Err(message) => Err((form, message)),
+            Err(message) => (form, Some(message)),
         }
     }
 
@@ -406,14 +400,12 @@ impl ProvidersView {
         let (Some(editor), Some(file)) = (&self.editor, &self.file) else {
             return;
         };
-        let form = match self.form_values(editor, cx) {
-            Ok(form) => form,
-            Err((_, message)) => {
-                self.error = Some(message);
-                cx.notify();
-                return;
-            }
-        };
+        let (form, problem) = self.form_values(editor, cx);
+        if let Some(message) = problem {
+            self.error = Some(message);
+            cx.notify();
+            return;
+        }
         if let Some(message) = check(&form, editor.is_new, file) {
             self.error = Some(message);
             cx.notify();
@@ -686,12 +678,7 @@ impl ProvidersView {
             .filter(|(_, on)| *on)
             .map(|(id, _)| id.clone())
             .collect();
-        let Ok(mut form) = self
-            .form_values(editor, cx)
-            .or_else(|(f, _)| Ok::<_, ()>(f))
-        else {
-            return;
-        };
+        let (mut form, _) = self.form_values(editor, cx);
         add_models(&mut form.models, &picked);
         let rows: Vec<ModelRow> = form
             .models
@@ -1279,6 +1266,7 @@ impl ProvidersView {
     }
 
     /// Set the inputs of the form. A model row is `(id, name, context window, max tokens)`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn test_fill(
         &mut self,
         id: &str,
