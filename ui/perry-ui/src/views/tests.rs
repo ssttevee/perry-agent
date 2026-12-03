@@ -84,11 +84,7 @@ fn draw(cx: &mut VisualTestContext) {
 #[gpui::test]
 async fn the_app_renders_cached_sessions_and_opens_one(cx: &mut TestAppContext) {
     // The client store starts its actors with `tokio::spawn`.
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _enter = runtime.enter();
     // An open session asks the server for the senders of its prompts (a real request).
     cx.executor().allow_parking();
@@ -160,11 +156,7 @@ async fn the_app_renders_cached_sessions_and_opens_one(cx: &mut TestAppContext) 
 
 #[gpui::test]
 async fn the_dialogs_render(cx: &mut TestAppContext) {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _enter = runtime.enter();
     // An open session asks the server for the senders of its prompts (a real request).
     cx.executor().allow_parking();
@@ -185,11 +177,7 @@ async fn the_dialogs_render(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_mouse_selection_in_the_transcript_copies_with_the_copy_key(cx: &mut TestAppContext) {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _enter = runtime.enter();
     // An open session asks the server for the senders of its prompts (a real request).
     cx.executor().allow_parking();
@@ -283,11 +271,7 @@ async fn a_mouse_selection_in_the_transcript_copies_with_the_copy_key(cx: &mut T
 
 #[gpui::test]
 async fn the_dialogs_keep_their_buttons_inside_a_small_window(cx: &mut TestAppContext) {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _enter = runtime.enter();
     // An open session asks the server for the senders of its prompts (a real request).
     cx.executor().allow_parking();
@@ -329,11 +313,7 @@ fn the_narrow_layout_starts_below_700_px() {
 
 #[gpui::test]
 async fn the_sidebar_panel_opens_and_closes_in_a_narrow_window(cx: &mut TestAppContext) {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _enter = runtime.enter();
     // An open session asks the server for the senders of its prompts (a real request).
     cx.executor().allow_parking();
@@ -401,12 +381,20 @@ fn shell<'a>(
     (app, cx, settings)
 }
 
-fn test_runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap()
+/// A Tokio runtime for one test. The runtime lives to the end of the process and stays entered on
+/// the test thread. The `gpui::test` macro calls `run_until_parked` after the test body returns.
+/// A task that is still open then makes a real request, and it needs a reactor.
+fn test_runtime() -> &'static tokio::runtime::Runtime {
+    let runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap(),
+    ));
+    // The guard is never dropped. Each test runs on its own thread.
+    std::mem::forget(runtime.enter());
+    runtime
 }
 
 #[gpui::test]
@@ -745,11 +733,7 @@ async fn back_from_the_settings_skips_a_session_that_is_gone(cx: &mut TestAppCon
 
 #[gpui::test]
 async fn a_work_log_expands_and_a_code_block_copies(cx: &mut TestAppContext) {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _enter = runtime.enter();
     // An open session asks the server for the senders of its prompts (a real request).
     cx.executor().allow_parking();
@@ -825,11 +809,7 @@ impl Host for NavHost {
 
 #[gpui::test]
 async fn the_narrow_layout_is_a_stack_of_views_with_back_steps(cx: &mut TestAppContext) {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _enter = runtime.enter();
     cx.executor().allow_parking();
     let (store, key) = cached_store();
