@@ -213,11 +213,13 @@ An instance admin can update the stack from Perry itself (design-v8, section 7).
 
 Ways to start it:
 
-- Settings > Instance > Updates: type a tag and click "Update" two times.
-- `POST /api/v1/admin/update` with `{ "tag": "dev-1a2b3c4" }`, or with `server_image`, `workspace_image` and `executor_image`. `GET /api/v1/admin/updates` lists the updates.
+- Settings > Instance > Updates: type a tag or a full server image name, and click "Update" two times.
+- `POST /api/v1/admin/update` with `{ "tag": "dev-1a2b3c4" }`, or with `server_image`, `workspace_image` and `executor_image`. A `tag` value with `/` or `:` is a server image name. `GET /api/v1/admin/updates` lists the updates.
 - The agent tool `perry_update` (sessions of an instance admin). The agent ends its turn after the call. Perry sends the result to the session as a message that starts with `[Perry]`.
 
 A tag means `<registry>/perry-server:<tag>`, `perry-workspace:<tag>` and `perry-executor:<tag>`. The registry is `localhost:5050` with the dev profile (`PERRY_UPDATE_REGISTRY` changes it), or `ghcr.io/ssttevee` without it. The images of the tag must exist. The server pulls them with the Docker of the host before it changes anything.
+
+A full image name does not pull when the image is local. Use this for a dev build that you copy with `docker save` and `docker load` (no registry). The server finds the workspace and executor images with the same name pattern and the same tag, and it pulls only an image that is missing. If the pull fails, the update stops before the first change. The server refuses an update to an image that has the same image ID as the server that runs now. See `docs/install-manual.md`, section 8, "Update to a local image".
 
 What the stack needs (`deploy/setup.sh` and `deploy/compose.yaml` do this):
 

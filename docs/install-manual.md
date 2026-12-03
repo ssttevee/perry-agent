@@ -152,7 +152,7 @@ The server in one container can update itself, with an automatic rollback. The b
 
 ### How the update works
 
-1. The server pulls the new server image and the new workspace image. A tag means `ghcr.io/ssttevee/perry-server:<tag>` and `perry-workspace:<tag>`. `PERRY_UPDATE_REGISTRY` changes the registry. A failed pull changes nothing.
+1. The server gets the new server image and the new workspace image. A tag means `ghcr.io/ssttevee/perry-server:<tag>` and `perry-workspace:<tag>`, and the server pulls them. `PERRY_UPDATE_REGISTRY` changes the registry. A full image name uses the image from the local Docker (see "Update to a local image"). The server refuses an image that has the same image ID as the server that runs now. A failed pull changes nothing.
 2. The server writes the update to the database and makes the database copy `perry.db.pre-<id>` in the data volume.
 3. The server starts a helper container. It uses the image of the server that runs now (the old image, which works). It has the same volumes as the server, it has the Docker socket, and it joins the workspace network. It runs `perry-server update-container`.
 4. The helper copies the settings of the server container (inspect data) to a new container with the new image. It stops the old container, renames it to `<name>-pre-<id>`, creates the new container with the old name, and starts it.
@@ -179,6 +179,26 @@ If one of these is missing, the update stops before the first change and the row
 ### If the helper stops in the middle
 
 Each step of the helper is safe to run again. Docker starts the helper again after a failure. When the server runs, it starts the helper again with `--resume` if the helper has no result. A new server that starts does the same, so a stop of the helper does not leave the update open. When no server answers and the helper does not run, remove the new container (if it exists) and start the container `<name>-pre-<id>` (the old server). It finds the open update and resumes it, or rolls it back.
+
+### Update to a local image
+
+You can update to a dev build that is only in the local Docker, with no registry. A tag always pulls the images, because a tag can move. A full image name does not: the server uses the local image and pulls it only when it is missing. If it is missing and the pull fails, the update stops before the first change.
+
+1. On the build machine, save the images of the build. The server image is the one that matters. Save the workspace image too, because the workspaces move to it:
+
+   ```sh
+   docker save -o perry-dev.tar example.org/perry-server:dev1 example.org/perry-workspace:dev1
+   ```
+
+2. Copy the file to the host of the server and load it there:
+
+   ```sh
+   docker load -i perry-dev.tar
+   ```
+
+3. In Settings > Instance > Updates, type the full server image name (`example.org/perry-server:dev1`) and click "Update" two times. The `perry_update` tool takes the same value in its `tag` field. The API takes it in `server_image`.
+
+The server finds the workspace image (and the executor image in a Compose stack) with the same name pattern and the same tag: `example.org/perry-workspace:dev1`. These images must be local too, or the server pulls them. Use a new tag for each build. The server refuses an update to an image with the same image ID as the server that runs now.
 
 ### Update by hand
 
