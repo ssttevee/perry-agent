@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 
-import { formatStarted, perryUpdate, readUpdateConfig, registerUpdate } from "./update.ts";
+import { PERRY_UPDATE_PARAMETERS, formatStarted, perryUpdate, readUpdateConfig, registerUpdate } from "./update.ts";
 
 function server(status, json) {
   return new Promise((resolve) => {
@@ -40,6 +40,19 @@ test("the call posts the tag and tells the agent to end the turn", async () => {
   assert.match(result.content[0].text, /End your turn now/);
   assert.match(result.content[0].text, /u-1/);
   assert.match(formatStarted("x", "t"), /\[Perry\]/);
+});
+
+test("a full image name is posted in the same field", async () => {
+  const { s, calls, url } = await server(200, { update_id: "u-2" });
+  const name = "ghcr.io/example/perry-server:dev1";
+  const result = await perryUpdate({ baseUrl: url, token: "tok" }, { tag: name });
+  s.close();
+  assert.deepEqual(JSON.parse(calls[0].body), { tag: name });
+  assert.equal(result.details.tag, name);
+});
+
+test("the tool says that it takes a tag or an image name", () => {
+  assert.match(PERRY_UPDATE_PARAMETERS.properties.tag.description, /full server image name/);
 });
 
 test("a session of a user who is not an admin gets a clear error", async () => {

@@ -48,6 +48,9 @@ pub struct UpdateSettings {
     pub registry: String,
     /// The server image now.
     pub server_image: String,
+    /// The ID of the image of the container that runs this server now. Empty when unknown.
+    /// An update to an image with the same ID is refused.
+    pub running_image_id: String,
     pub updater_image: String,
     /// The stack network. The updater joins it to reach the server.
     pub network: String,
@@ -141,6 +144,7 @@ impl UpdateSettings {
             data_dir: config.data_dir.clone(),
             registry,
             server_image,
+            running_image_id: own.map(|c| c.image_id.clone()).unwrap_or_default(),
             updater_image: non_empty(env("PERRY_UPDATER_IMAGE"))
                 .unwrap_or_else(|| DEFAULT_UPDATER_IMAGE.to_owned()),
             network: config.docker.network.clone(),
@@ -196,6 +200,7 @@ impl UpdateSettings {
             data_dir: config.data_dir.clone(),
             registry,
             server_image,
+            running_image_id: own.image_id.clone(),
             updater_image: String::new(),
             network: config.docker.network.clone(),
             health_url: String::new(),
@@ -251,15 +256,6 @@ impl UpdateSettings {
             executor: image("executor"),
         }
     }
-
-    /// The new image of a workspace image that a tag moves: a workspace image of this stack
-    /// (`perry-workspace` or `perry-workspace-dev`, in any registry) gets the registry and the
-    /// tag. Another image gives `None`.
-    pub fn retag_workspace_image(&self, current: &str, tag: &str) -> Option<String> {
-        let name = repository_name(current);
-        matches!(name, "perry-workspace" | "perry-workspace-dev")
-            .then(|| format!("{}/{name}:{tag}", self.registry))
-    }
 }
 
 /// The last part of the repository of an image reference (without the tag and the digest).
@@ -267,6 +263,46 @@ pub fn repository_name(image: &str) -> &str {
     let no_digest = image.split('@').next().unwrap_or(image);
     let last = no_digest.rsplit('/').next().unwrap_or(no_digest);
     last.split(':').next().unwrap_or(last)
+}
+
+/// The new image of a workspace image that an update moves. A workspace image of this stack
+/// (`perry-workspace` or `perry-workspace-dev`, in any registry) gets the registry prefix and
+/// the tag of the new workspace image of the update. Another image gives `None`.
+pub fn retag_workspace_image(current: &str, new_workspace_image: &str) -> Option<String> {
+    let name = repository_name(current);
+    let tag = image_tag(new_workspace_image)?;
+    matches!(name, "perry-workspace" | "perry-workspace-dev")
+        .then(|| format!("{}{name}:{tag}", image_prefix(new_workspace_image)))
+}
+
+/// The registry and path before the last part of an image reference, with the last `/`. It
+/// is empty for a name with no `/`.
+pub fn image_prefix(image: &str) -> String {
+    let repo = image.split('@').next().unwrap_or(image);
+    match repo.rsplit_once('/') {
+        Some((prefix, _)) => format!("{prefix}/"),
+        None => String::new(),
+    }
+}
+
+/// True when the value of the single field of the Updates page (or of the tag of the tool)
+/// is a full image name and not a tag. A tag has no `/` and no `:`.
+pub fn is_image_name(value: &str) -> bool {
+    value.contains('/') || value.contains(':')
+}
+
+/// The image with the name `perry-<name>` in the same place and with the same tag as the
+/// server image `server`. A server image with a digest and no tag has no tag to copy.
+pub fn sibling_image(server: &str, name: &str) -> Result<String, String> {
+    if server.contains('@') && image_tag(server).is_none() {
+        return Err(format!(
+            "{server} has a digest and no tag, so Perry cannot find the {name} image. Give the workspace image and the executor image too"
+        ));
+    }
+    let tag = image_tag(server)
+        .map(|t| format!(":{t}"))
+        .unwrap_or_default();
+    Ok(format!("{}perry-{name}{tag}", image_prefix(server)))
 }
 
 /// The tag of an image reference, when it has one.
@@ -322,6 +358,42 @@ fn valid_registry(registry: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_other_images_follow_the_server_image() {
+        assert_eq!(
+            sibling_image("ghcr.io/x/perry-server:dev1", "workspace").unwrap(),
+            "ghcr.io/x/perry-workspace:dev1"
+        );
+        // A registry with a port is not a tag.
+        assert_eq!(
+            sibling_image("localhost:5050/perry-server", "executor").unwrap(),
+            "localhost:5050/perry-executor"
+        );
+        assert_eq!(
+            sibling_image("perry-server:dev", "workspace").unwrap(),
+            "perry-workspace:dev"
+        );
+        // A tag with a digest: the tag is copied, the digest is not.
+        let digest = format!("r.io/perry-server:1@sha256:{}", "b".repeat(64));
+        assert_eq!(
+            sibling_image(&digest, "workspace").unwrap(),
+            "r.io/perry-workspace:1"
+        );
+        // A digest with no tag: refused.
+        let bare = format!("r.io/perry-server@sha256:{}", "b".repeat(64));
+        assert!(sibling_image(&bare, "workspace").is_err());
+        assert!(is_image_name("localhost:5050/perry-server:1"));
+        assert!(is_image_name("perry-server:1"));
+        assert!(!is_image_name("dev-1a2b3c4"));
+        assert_eq!(
+            retag_workspace_image(
+                "ghcr.io/y/perry-workspace-dev:old",
+                "r.io/z/perry-workspace:2"
+            ),
+            Some("r.io/z/perry-workspace-dev:2".into())
+        );
+    }
 
     #[test]
     fn tags_and_images_are_checked() {

@@ -37,8 +37,8 @@ use std::time::Duration;
 
 pub use rollout::{Rollout, StateRollout};
 pub use settings::{
-    ContainerMode, DEFAULT_UPDATER_IMAGE, ImageSet, UpdateSettings, image_tag, repository_name,
-    valid_image, valid_tag,
+    ContainerMode, DEFAULT_UPDATER_IMAGE, ImageSet, UpdateSettings, image_tag, is_image_name,
+    repository_name, retag_workspace_image, sibling_image, valid_image, valid_tag,
 };
 
 use crate::app::WorkspaceHost;
@@ -89,6 +89,16 @@ impl std::fmt::Display for StartError {
             Self::Busy => f.write_str("another update is running"),
         }
     }
+}
+
+/// For each target image: `true` when the update must pull it (it came from a tag, and a tag
+/// can move), `false` when the update uses the local image and pulls only if it is missing.
+/// The plan lives in the task. A server that restarts during an update does not need it.
+#[derive(Debug, Clone, Copy, Default)]
+struct PullPlan {
+    server: bool,
+    workspace: bool,
+    executor: bool,
 }
 
 /// The input of [`UpdateManager::start`]. It is checked.
@@ -197,12 +207,14 @@ impl UpdateManager {
             .settings
             .as_ref()
             .map_err(|e| StartError::Unavailable(e.clone()))?;
-        let images = self.resolve_images(settings, &input)?;
+        let (images, plan) = self.resolve_images(settings, &input)?;
+        // A value with `/` or `:` in the field of the tag is an image name, not a tag.
+        let tag = input.tag.clone().filter(|t| !is_image_name(t));
         let _guard = self.start_lock.lock().await;
         let row = self
             .db
             .create_update(NewUpdate {
-                tag: input.tag.clone(),
+                tag,
                 from_server_image: settings.server_image.clone(),
                 to_server_image: images.server.clone(),
                 from_workspace_image: self.workspace_default(),
@@ -218,61 +230,104 @@ impl UpdateManager {
             })?;
         let me = self.clone();
         let task_row = row.clone();
-        tokio::spawn(async move { me.run(task_row).await });
+        tokio::spawn(async move { me.run(task_row, plan).await });
         Ok(row)
     }
 
+    /// The images of a request, and how to get each one. An image that comes from a tag is
+    /// pulled, because a tag can move. An image name is used from the local Docker when it is
+    /// there, and pulled only when it is missing.
     fn resolve_images(
         &self,
         settings: &UpdateSettings,
         input: &StartInput,
-    ) -> Result<ImageSet, StartError> {
+    ) -> Result<(ImageSet, PullPlan), StartError> {
         let invalid = StartError::Invalid;
-        let from_tag = match &input.tag {
+        // A full image name in the field of the tag is the server image.
+        let mut tag = input.tag.as_deref();
+        let mut named_server = input.server_image.clone();
+        if let Some(value) = tag
+            && is_image_name(value)
+        {
+            tag = None;
+            named_server.get_or_insert_with(|| value.to_owned());
+        }
+        let from_tag = match tag {
             Some(tag) => {
                 valid_tag(tag).map_err(invalid)?;
                 Some(settings.images_for_tag(tag))
             }
             None => None,
         };
+        if let Some(image) = &named_server {
+            valid_image(image).map_err(StartError::Invalid)?;
+        }
+        // The pair is the image and "pull always".
         let pick = |explicit: &Option<String>,
-                    from: Option<&String>,
-                    what: &str|
-         -> Result<String, StartError> {
-            match (explicit, from) {
-                (Some(image), _) => {
-                    valid_image(image).map_err(StartError::Invalid)?;
-                    Ok(image.clone())
-                }
-                (None, Some(image)) => Ok(image.clone()),
-                (None, None) => Err(StartError::Invalid(format!(
-                    "give a tag, or the {what} image"
-                ))),
+                    from_tag: Option<&String>,
+                    name: &str|
+         -> Result<(String, bool), StartError> {
+            if let Some(image) = explicit {
+                valid_image(image).map_err(StartError::Invalid)?;
+                return Ok((image.clone(), false));
+            }
+            if let Some(image) = from_tag {
+                return Ok((image.clone(), true));
+            }
+            if let Some(server) = &named_server {
+                // A server in one container has no executor image. The name is for the
+                // record only, so a server image with a digest and no tag is fine.
+                let image = match sibling_image(server, name) {
+                    Ok(image) => image,
+                    Err(_) if name == "executor" && settings.container.is_some() => {
+                        images_from_server(server, name)
+                    }
+                    Err(reason) => return Err(StartError::Invalid(reason)),
+                };
+                valid_image(&image).map_err(StartError::Invalid)?;
+                return Ok((image, false));
+            }
+            Err(StartError::Invalid(format!(
+                "give a tag, or the {name} image"
+            )))
+        };
+        let (server, pull_server) = match (&named_server, &from_tag) {
+            (Some(image), _) => (image.clone(), false),
+            (None, Some(t)) => (t.server.clone(), true),
+            (None, None) => {
+                return Err(StartError::Invalid(
+                    "give a tag, or the server image".to_owned(),
+                ));
             }
         };
-        Ok(ImageSet {
-            server: pick(
-                &input.server_image,
-                from_tag.as_ref().map(|i| &i.server),
-                "server",
-            )?,
-            workspace: pick(
-                &input.workspace_image,
-                from_tag.as_ref().map(|i| &i.workspace),
-                "workspace",
-            )?,
-            executor: pick(
-                &input.executor_image,
-                from_tag.as_ref().map(|i| &i.executor),
-                "executor",
-            )?,
-        })
+        let (workspace, pull_workspace) = pick(
+            &input.workspace_image,
+            from_tag.as_ref().map(|i| &i.workspace),
+            "workspace",
+        )?;
+        let (executor, pull_executor) = pick(
+            &input.executor_image,
+            from_tag.as_ref().map(|i| &i.executor),
+            "executor",
+        )?;
+        Ok((
+            ImageSet {
+                server,
+                workspace,
+                executor,
+            },
+            PullPlan {
+                server: pull_server,
+                workspace: pull_workspace,
+                executor: pull_executor,
+            },
+        ))
     }
 
     /// The task of an update: pull, record, back up, start the updater, then watch.
-    async fn run(self: Arc<Self>, row: Update) {
+    async fn run(self: Arc<Self>, row: Update, plan: PullPlan) {
         let id = row.id.clone();
-        if let Err(reason) = self.prepare_and_launch(&row).await {
+        if let Err(reason) = self.prepare_and_launch(&row, plan).await {
             tracing::error!(update = %id, %reason, "the update stopped before the swap");
             self.finish(&row, UpdateState::Failed, Some(&reason)).await;
             return;
@@ -291,14 +346,49 @@ impl UpdateManager {
     /// Pull `image` when it is not present locally.
     async fn ensure_image(&self, image: &str) -> Result<(), String> {
         match self.docker.inspect_image(image).await {
-            Ok(Some(_)) => Ok(()),
+            Ok(Some(id)) => {
+                tracing::info!(image, %id, "use the local image for the update");
+                Ok(())
+            }
             Ok(None) => self.pull(image).await,
             Err(err) => Err(format!("cannot look for {image}: {err}")),
         }
     }
 
+    /// Get an image for the update: pull it when `always`, else use the local image and pull
+    /// only when it is missing.
+    async fn acquire(&self, image: &str, always: bool) -> Result<(), String> {
+        if always {
+            self.pull(image).await
+        } else {
+            self.ensure_image(image).await
+        }
+    }
+
+    /// Refuse a target server image that has the image ID of the server that runs now.
+    async fn refuse_running_image(
+        &self,
+        settings: &UpdateSettings,
+        image: &str,
+    ) -> Result<(), String> {
+        let running = settings.running_image_id.trim();
+        if running.is_empty() {
+            tracing::warn!(
+                "the image ID of the running server is not known; no check for the same image"
+            );
+            return Ok(());
+        }
+        match self.docker.inspect_image(image).await {
+            Ok(Some(id)) if id == running => Err(format!(
+                "The server already runs this image ({image}, {id}). There is nothing to update. Build a new image, or give another image name."
+            )),
+            Ok(_) => Ok(()),
+            Err(err) => Err(format!("cannot look for {image}: {err}")),
+        }
+    }
+
     /// The new override images of the workspaces for the update `row`, without repeats.
-    async fn override_images(&self, settings: &UpdateSettings, row: &Update) -> Vec<String> {
+    async fn override_images(&self, row: &Update) -> Vec<String> {
         let workspaces = match self
             .db
             .list_workspaces(crate::db::WorkspaceFilter::default())
@@ -312,7 +402,7 @@ impl UpdateManager {
         };
         let mut images: Vec<String> = Vec::new();
         for ws in &workspaces {
-            if let Some(new) = new_override_of(settings, row, ws)
+            if let Some(new) = new_override_of(row, ws)
                 && Some(&new) != ws.image_override.as_ref()
                 && !images.contains(&new)
             {
@@ -322,26 +412,38 @@ impl UpdateManager {
         images
     }
 
-    async fn prepare_and_launch(&self, row: &Update) -> Result<(), String> {
+    async fn prepare_and_launch(&self, row: &Update, plan: PullPlan) -> Result<(), String> {
         let settings = self.settings().map_err(str::to_owned)?;
-        // 1. Check: pull first. A failure changes nothing. A server in one container has no
-        // executor container and no updater image: the helper uses the image of the server.
-        let mut images = vec![
-            row.to_server_image.as_str(),
-            row.to_workspace_image.as_str(),
+        // 1. Check: get the images first. A failure changes nothing. An image that comes from
+        // a tag is pulled. An image name is used from the local Docker when it is there. A
+        // server in one container has no executor container and no updater image: the helper
+        // uses the image of the server. The server image is the first in the list.
+        let mut images: Vec<(&str, bool)> = vec![
+            (row.to_server_image.as_str(), plan.server),
+            (row.to_workspace_image.as_str(), plan.workspace),
         ];
         if settings.container.is_none() {
-            images.push(row.to_executor_image.as_str());
-            images.push(settings.updater_image.as_str());
+            images.push((row.to_executor_image.as_str(), plan.executor));
+            images.push((settings.updater_image.as_str(), true));
         }
-        images.dedup();
-        for image in images {
-            self.pull(image).await?;
+        // One image that is in the list two times is got once, and pulled if one of them says so.
+        let mut unique: Vec<(&str, bool)> = Vec::new();
+        for (image, always) in images {
+            match unique.iter_mut().find(|(name, _)| *name == image) {
+                Some(entry) => entry.1 |= always,
+                None => unique.push((image, always)),
+            }
+        }
+        for (index, (image, always)) in unique.into_iter().enumerate() {
+            self.acquire(image, always).await?;
+            if index == 0 {
+                self.refuse_running_image(settings, image).await?;
+            }
         }
         // The new override images of the workspaces. A failed pull here does not stop the
         // update: the rollout tries again and keeps the old override when that fails too.
-        for image in self.override_images(settings, row).await {
-            if let Err(reason) = self.pull(&image).await {
+        for image in self.override_images(row).await {
+            if let Err(reason) = self.acquire(&image, plan.workspace).await {
                 tracing::warn!(update = %row.id, %reason,
                     "cannot pull a workspace override image; the rollout tries again");
             }
@@ -925,12 +1027,12 @@ impl UpdateManager {
                 return notes;
             }
         };
-        let Some(settings) = self.settings.as_ref().ok() else {
+        if self.settings.is_err() {
             return notes;
-        };
+        }
         for ws in workspaces {
             let old_override = ws.image_override.clone();
-            let new_override = new_override_of(settings, row, &ws);
+            let new_override = new_override_of(row, &ws);
             if let Some(new) = &new_override
                 && Some(new) != old_override.as_ref()
             {
@@ -1099,20 +1201,11 @@ pub enum TellError {
 
 /// The image override that a workspace gets with the update `row`. `None` if it keeps its
 /// override. A workspace image of this stack moves with the update.
-fn new_override_of(
-    settings: &UpdateSettings,
-    row: &Update,
-    ws: &crate::db::Workspace,
-) -> Option<String> {
+fn new_override_of(row: &Update, ws: &crate::db::Workspace) -> Option<String> {
     let current = ws.image_override.as_ref()?;
     let moved_default =
         || (current == &row.from_workspace_image).then(|| row.to_workspace_image.clone());
-    match crate::update::image_tag(&row.to_workspace_image) {
-        Some(tag) => settings
-            .retag_workspace_image(current, tag)
-            .or_else(moved_default),
-        None => moved_default(),
-    }
+    retag_workspace_image(current, &row.to_workspace_image).or_else(moved_default)
 }
 
 /// True when the container is the helper of the update `id` (it has the label of the update).

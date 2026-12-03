@@ -154,7 +154,7 @@ The server and the runner report a build id: `<version>+<git sha>` with `.dirty`
 
 - `POST /api/v1/admin/update` (instance admin) with `{ "tag": "dev-1a2b3c4" }` or with explicit image references. It returns at once with an update id.
 - The agent tool `perry_update` (in the Perry pi extension) calls it with the session id of the caller. The tool is only for the sessions of an instance admin.
-- Settings > Instance > "Updates" shows the current build, the last updates and their results, and a field for a tag.
+- Settings > Instance > "Updates" shows the current build, the last updates and their results, and a field for a tag or a server image name.
 
 ### Steps
 
@@ -191,6 +191,13 @@ These points are different from, or more exact than, the steps above.
 - **At start**, the server finishes a row that is `started`: it reads the result. With no result and no running updater container (`perry-updater-<id>`), it runs `update.sh --resume <id>`. After two launches with no result the row is `failed`. A row `pulling` at start is `failed`: the server stopped during the pull.
 - **Workspace images.** The newest `done` update gives the instance default workspace image (it replaces `[docker] workspace_image`). A workspace override that points to `perry-workspace` or `perry-workspace-dev` moves to the new tag. The rollout calls the image check of each workspace (a busy workspace is tried again for 120 seconds). When the new container does not get ready, the workspace gets its old image again (as an override) and is created again.
 - **The tell.** The server sends the result prompt after the rollout. An update that has a session and no `told_at` is told again at the next start. A session that is gone or archived counts as told.
+
+### Implementation notes (WI-127): an update to a local image
+
+- **Pull or local.** An image that comes from a tag is pulled, because a tag can move. An image name (the API fields `server_image`, `workspace_image` and `executor_image`, or the single field) uses the image from the local Docker, and the server pulls it only when it is missing. A pull that fails stops the update before the first change, as before. The updater image of the Compose mode is always pulled. The choice lives in the update task. It is not in the database, because a server that restarts does not repeat the check.
+- **One field.** The `tag` field of the API, the field of the Updates page and the `perry_update` tool take a tag or a full server image name. A value with `/` or `:` is an image name. The server then uses `<prefix>perry-workspace:<tag>` and `<prefix>perry-executor:<tag>` with the prefix and the tag of the server image. A server image with a digest and no tag has no tag to copy, so the request must give the other images. The row has no tag then, and the Updates page shows the server image.
+- **Same image.** After the server gets the target server image, it compares its image ID with the image ID of the container that runs now (Compose and one container). Equal IDs fail the update before the first change. A tag that moved to the same image fails the same way.
+- **Workspace overrides.** A workspace override of this stack moves to the registry prefix and the tag of the new workspace image (before, always to the registry of the tags). The override image is also used from the local Docker for an image name.
 
 ### Implementation notes (WI-125): a server in one container
 

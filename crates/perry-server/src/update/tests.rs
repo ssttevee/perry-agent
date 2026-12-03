@@ -17,6 +17,8 @@ use crate::docker::{ContainerInfo, DockerError, Labels, RunnerEndpoint, VolumeIn
 #[derive(Default)]
 struct DockerState {
     pulled: Vec<String>,
+    /// WI-127: images that Docker has already, with their IDs (not pulled by the update).
+    local: HashMap<String, String>,
     fail_pull: Option<String>,
     containers: HashMap<String, (ContainerInfo, ContainerSpec)>,
     created: Vec<ContainerSpec>,
@@ -68,9 +70,11 @@ impl DockerApi for FakeDocker {
         Ok(())
     }
     async fn inspect_image(&self, r: &str) -> Result<Option<String>, DockerError> {
-        Ok(self
-            .state()
-            .pulled
+        let s = self.state();
+        if let Some(id) = s.local.get(r) {
+            return Ok(Some(id.clone()));
+        }
+        Ok(s.pulled
             .iter()
             .any(|p| p == r)
             .then(|| format!("sha256:{r}")))
@@ -278,6 +282,7 @@ async fn env_with(timing: Timing, settings_ok: bool) -> Env {
             data_dir,
             registry: "localhost:5050".into(),
             server_image: "localhost:5050/perry-server:dev-old".into(),
+            running_image_id: "sha256:running".into(),
             updater_image: "docker:27.5.1-cli".into(),
             network: "perry-net".into(),
             health_url: "http://perry-server:8080/api/v1/version".into(),
@@ -573,6 +578,214 @@ async fn explicit_images_work_without_a_tag() {
     assert_eq!(row.to_server_image, "ghcr.io/x/perry-server:1");
     assert_eq!(row.tag, None);
     wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+}
+
+const LOCAL_IMAGES: [&str; 3] = [
+    "ghcr.io/x/perry-server:dev1",
+    "ghcr.io/x/perry-workspace:dev1",
+    "ghcr.io/x/perry-executor:dev1",
+];
+
+fn add_local(e: &Env, images: &[&str]) {
+    let mut s = e.docker.state();
+    for image in images {
+        s.local
+            .insert((*image).to_owned(), format!("sha256:local-{image}"));
+    }
+}
+
+#[tokio::test]
+async fn an_image_name_that_is_local_is_not_pulled() {
+    let e = env().await;
+    add_local(&e, &LOCAL_IMAGES);
+    // The one field takes a full server image name. The other two images follow from it.
+    let row = e
+        .mgr
+        .start(tag("ghcr.io/x/perry-server:dev1"))
+        .await
+        .unwrap();
+    assert_eq!(row.tag, None);
+    assert_eq!(row.to_server_image, LOCAL_IMAGES[0]);
+    assert_eq!(row.to_workspace_image, LOCAL_IMAGES[1]);
+    assert_eq!(row.to_executor_image, LOCAL_IMAGES[2]);
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    // Only the updater image is pulled. A pull of it is always done.
+    assert_eq!(
+        e.docker.state().pulled,
+        vec!["docker:27.5.1-cli".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn an_image_name_that_is_not_local_is_pulled() {
+    let e = env().await;
+    add_local(&e, &LOCAL_IMAGES[..2]);
+    let row = e
+        .mgr
+        .start(StartInput {
+            server_image: Some(LOCAL_IMAGES[0].into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    assert_eq!(
+        e.docker.state().pulled,
+        vec![LOCAL_IMAGES[2].to_owned(), "docker:27.5.1-cli".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn a_tag_is_pulled_even_when_the_images_are_local() {
+    let e = env().await;
+    let named = [
+        "localhost:5050/perry-server:dev-new",
+        "localhost:5050/perry-workspace:dev-new",
+        "localhost:5050/perry-executor:dev-new",
+    ];
+    add_local(&e, &named);
+    let row = e.mgr.start(tag("dev-new")).await.unwrap();
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    let pulled = e.docker.state().pulled.clone();
+    for image in named {
+        assert!(pulled.contains(&image.to_owned()), "{image} {pulled:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_missing_image_that_cannot_be_pulled_stops_the_update_with_no_change() {
+    let e = env().await;
+    let (_, sid) = session(&e.db).await;
+    e.docker.state().fail_pull = Some("perry-server".into());
+    let row = e
+        .mgr
+        .start(StartInput {
+            session_id: Some(sid),
+            ..tag("ghcr.io/x/perry-server:nope")
+        })
+        .await
+        .unwrap();
+    wait_state(&e, &row.id, UpdateState::Failed).await;
+    let reason =
+        e.db.get_update(&row.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .reason
+            .unwrap();
+    assert!(
+        reason.contains("cannot pull ghcr.io/x/perry-server:nope"),
+        "{reason}"
+    );
+    assert!(e.docker.state().created.is_empty());
+    assert!(!e.update_dir().join(format!("{}.params", row.id)).exists());
+    assert!(
+        !e.dir
+            .path()
+            .join("data")
+            .join(format!("perry.db.pre-{}", row.id))
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn the_same_image_id_as_the_running_server_is_refused() {
+    let e = env().await;
+    add_local(&e, &LOCAL_IMAGES);
+    // The same image under a new name.
+    e.docker
+        .state()
+        .local
+        .insert(LOCAL_IMAGES[0].to_owned(), "sha256:running".to_owned());
+    let row = e.mgr.start(tag(LOCAL_IMAGES[0])).await.unwrap();
+    wait_state(&e, &row.id, UpdateState::Failed).await;
+    let reason =
+        e.db.get_update(&row.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .reason
+            .unwrap();
+    assert!(reason.contains("already runs this image"), "{reason}");
+    assert!(e.docker.state().pulled.is_empty());
+    assert!(
+        !e.dir
+            .path()
+            .join("data")
+            .join(format!("perry.db.pre-{}", row.id))
+            .exists()
+    );
+    // The next update can start.
+    e.mgr.start(tag("dev-next")).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_tag_that_moved_to_the_running_image_is_refused() {
+    let e = env().await;
+    // The pull gives the image that runs now.
+    e.docker.state().local.insert(
+        "localhost:5050/perry-server:latest".to_owned(),
+        "sha256:running".to_owned(),
+    );
+    let row = e.mgr.start(tag("latest")).await.unwrap();
+    wait_state(&e, &row.id, UpdateState::Failed).await;
+    assert!(
+        e.docker
+            .state()
+            .pulled
+            .contains(&"localhost:5050/perry-server:latest".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn an_image_name_in_the_field_of_the_tag_is_checked() {
+    let e = env().await;
+    for bad in ["bad name:1", "x/y:1;rm", "-x/y:1"] {
+        assert!(matches!(
+            e.mgr.start(tag(bad)).await.unwrap_err(),
+            StartError::Invalid(_)
+        ));
+    }
+    // A digest with no tag: the other images cannot follow.
+    let digest = format!("ghcr.io/x/perry-server@sha256:{}", "a".repeat(64));
+    let err = e.mgr.start(tag(&digest)).await.unwrap_err();
+    assert!(
+        matches!(&err, StartError::Invalid(t) if t.contains("digest")),
+        "{err:?}"
+    );
+    // With the other two images the digest is fine.
+    e.mgr
+        .start(StartInput {
+            server_image: Some(digest),
+            workspace_image: Some(LOCAL_IMAGES[1].into()),
+            executor_image: Some(LOCAL_IMAGES[2].into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_retagged_override_follows_the_registry_of_the_new_workspace_image() {
+    let (e, _ws, _) = override_env().await;
+    add_local(&e, &LOCAL_IMAGES);
+    let row = e
+        .mgr
+        .start(tag("ghcr.io/x/perry-server:dev1"))
+        .await
+        .unwrap();
+    wait_for(|| async { e.docker.updater_spec(&row.id).is_some() }).await;
+    // The override of the workspace moves to the same place as the new workspace image. It
+    // is not pulled from the registry of the tags.
+    let pulled = e.docker.state().pulled.clone();
+    assert!(
+        pulled.contains(&"ghcr.io/x/perry-workspace-dev:dev1".to_owned()),
+        "{pulled:?}"
+    );
+    assert!(
+        !pulled.iter().any(|p| p.starts_with("localhost:5050/")),
+        "{pulled:?}"
+    );
 }
 
 #[tokio::test]
@@ -974,10 +1187,16 @@ fn settings_come_from_the_environment_and_the_labels() {
     assert_eq!(s.health_url, "http://perry-server:8080/api/v1/version");
     assert_eq!(s.extra_mount(), None);
     assert_eq!(
-        s.retag_workspace_image("perry-workspace-dev:dev", "t"),
+        crate::update::retag_workspace_image(
+            "perry-workspace-dev:dev",
+            "localhost:5050/perry-workspace:t"
+        ),
         Some("localhost:5050/perry-workspace-dev:t".into())
     );
-    assert_eq!(s.retag_workspace_image("custom:1", "t"), None);
+    assert_eq!(
+        crate::update::retag_workspace_image("custom:1", "localhost:5050/x:t"),
+        None
+    );
     // The env wins. Without a deploy directory the settings are not available.
     let reason = UpdateSettings::detect(&getter, None, &config).unwrap_err();
     assert_eq!(reason, super::settings::SINGLE_CONTAINER_REASON);
@@ -1482,6 +1701,7 @@ mod container_mode {
                 data_dir,
                 registry: "localhost:5050".into(),
                 server_image: "localhost:5050/perry-server:dev-old".into(),
+                running_image_id: "sha256:ownimage".into(),
                 updater_image: String::new(),
                 network: "perry-net".into(),
                 health_url: String::new(),
@@ -1656,6 +1876,61 @@ mod container_mode {
                 .join(format!("perry.db.pre-{}", row.id))
                 .exists()
         );
+    }
+
+    #[tokio::test]
+    async fn a_local_image_is_used_and_the_same_image_is_refused_in_one_container() {
+        let e = env_container(good).await;
+        let local = "ghcr.io/x/perry-server:dev1";
+        e.docker
+            .state()
+            .local
+            .insert(local.to_owned(), "sha256:ownimage".to_owned());
+        e.docker.state().local.insert(
+            "ghcr.io/x/perry-workspace:dev1".to_owned(),
+            "sha256:w".to_owned(),
+        );
+        // The same image ID as the running container: refused, and nothing is pulled.
+        let row = e.mgr.start(tag(local)).await.unwrap();
+        wait_state(&e, &row.id, UpdateState::Failed).await;
+        let reason =
+            e.db.get_update(&row.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .reason
+                .unwrap();
+        assert!(reason.contains("already runs this image"), "{reason}");
+        assert!(e.docker.state().pulled.is_empty());
+        assert!(e.docker.state().bodies.is_empty());
+        // Another image ID: the helper starts, and nothing is pulled (no executor, no updater).
+        e.docker
+            .state()
+            .local
+            .insert(local.to_owned(), "sha256:new".to_owned());
+        let row = e.mgr.start(tag(local)).await.unwrap();
+        wait_for(|| async {
+            e.docker
+                .state()
+                .containers
+                .contains_key(&updater_name(&row.id))
+        })
+        .await;
+        assert!(e.docker.state().pulled.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_server_in_one_container_needs_no_executor_image() {
+        let e = env_container(good).await;
+        let digest = format!("ghcr.io/x/perry-server@sha256:{}", "a".repeat(64));
+        e.mgr
+            .start(StartInput {
+                server_image: Some(digest),
+                workspace_image: Some("ghcr.io/x/perry-workspace:dev1".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

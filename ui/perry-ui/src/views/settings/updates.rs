@@ -1,7 +1,7 @@
 //! Instance > Updates (instance admins, design-v8 section 7, WI-114).
 //!
 //! The page shows the build of the server, the last updates with their result, and a field
-//! for a tag with an "Update" button. The button needs a second click, because an update
+//! for a tag or a server image name with an "Update" button. The button needs a second click, because an update
 //! restarts the server. While an update runs, the page asks for the list every 3 seconds. The
 //! server goes away for a short time during the swap. The page then shows the error of the
 //! failed call and tries again.
@@ -59,7 +59,8 @@ impl EventEmitter<SectionEvent> for UpdatesView {}
 
 impl UpdatesView {
     pub fn new(ctx: Ctx, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let tag = cx.new(|cx| TextInput::single_line("A tag, for example dev-1a2b3c4", cx));
+        let tag =
+            cx.new(|cx| TextInput::single_line("A tag (dev-1a2b3c4) or a server image name", cx));
         let subs = vec![
             cx.subscribe_in(&tag, window, |this, _, _: &Submitted, window, cx| {
                 this.start(window, cx)
@@ -156,7 +157,7 @@ impl UpdatesView {
         }
         let tag = self.tag.read(cx).text().trim().to_owned();
         if tag.is_empty() {
-            self.error = Some("Type the tag of the images.".to_owned());
+            self.error = Some("Type a tag or a full server image name.".to_owned());
             cx.notify();
             return;
         }
@@ -298,7 +299,10 @@ impl Render for UpdatesView {
             .flex_col()
             .gap_4()
             .child(muted(
-                "An update pulls the images of a tag, swaps the server, checks it, and rolls \
+                "An update to a tag pulls the images of the tag. An update to a full server image \
+                 name (it has a / or a :) uses the image from the local Docker, and pulls it \
+                 only when it is missing. The workspace and executor images need the same name \
+                 pattern and the same tag. The update swaps the server, checks it, and rolls \
                  back when the check fails. Then the workspace containers move to the new image.",
                 cx,
             ))
