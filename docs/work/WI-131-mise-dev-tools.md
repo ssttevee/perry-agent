@@ -1,10 +1,10 @@
 # WI-131: Dev tools from mise.toml
 
-- Status: todo
+- Status: in-progress
 - Wave: 41
 - Depends on: 121
 - Path: `mise.toml`, `scripts/check-all.sh`, `scripts/dev/`, `crates/perry-executor/src/` (doctor), `docker/workspace-dev/Dockerfile`, `docs/executors.md`, `docs/dev-with-perry.md`
-- Branch:
+- Branch: `ssttevee/mise-dev-tools`
 
 ## Goal
 
