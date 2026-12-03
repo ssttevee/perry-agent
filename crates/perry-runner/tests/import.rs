@@ -110,6 +110,7 @@ async fn an_import_installs_the_file_for_the_new_cwd_and_an_abort_removes_it() {
         .import_session(ImportOp::Commit {
             import_id: ID.to_owned(),
             cwd: "/ws/worktrees/app/w1".to_owned(),
+            parent_session_file: None,
         })
         .await
         .unwrap()

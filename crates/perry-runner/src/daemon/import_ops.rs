@@ -93,7 +93,17 @@ pub fn run(ws_root: &Path, session_dir: &Path, op: ImportOp) -> Result<Output, O
             put(ws_root, &import_id, &file, offset, &data, last)?;
             Ok(Output::Ack)
         }
-        ImportOp::Commit { import_id, cwd } => commit(ws_root, session_dir, &import_id, &cwd),
+        ImportOp::Commit {
+            import_id,
+            cwd,
+            parent_session_file,
+        } => commit(
+            ws_root,
+            session_dir,
+            &import_id,
+            &cwd,
+            parent_session_file.as_deref(),
+        ),
         ImportOp::Abort {
             import_id,
             pi_session_file,
@@ -296,6 +306,7 @@ fn write_session(
     temp: &Path,
     session_dir: &Path,
     cwd: &str,
+    parent_session_file: Option<&str>,
     attachments_dir: &Path,
     attachments: &[String],
 ) -> Result<Written, OpError> {
@@ -326,7 +337,16 @@ fn write_session(
     };
     header.insert("id".to_owned(), Value::String(id.clone()));
     header.insert("cwd".to_owned(), Value::String(cwd.to_owned()));
-    header.remove("parentSession");
+    // The parent of a side chat or a fork is a file that the server installed before. Any
+    // other value of the bundle is dropped.
+    match parent_session_file {
+        Some(parent) => {
+            header.insert("parentSession".to_owned(), Value::String(parent.to_owned()));
+        }
+        None => {
+            header.remove("parentSession");
+        }
+    }
     let file_name = format!("{}_{id}.jsonl", name_time(&header));
 
     let mut options = std::fs::OpenOptions::new();
@@ -361,10 +381,19 @@ fn write_session(
     })
 }
 
-fn commit(ws_root: &Path, session_dir: &Path, id: &str, cwd: &str) -> Result<Output, OpError> {
+fn commit(
+    ws_root: &Path,
+    session_dir: &Path,
+    id: &str,
+    cwd: &str,
+    parent_session_file: Option<&str>,
+) -> Result<Output, OpError> {
     check_id(id)?;
     if !Path::new(cwd).is_absolute() || cwd.chars().any(char::is_control) {
         return Err(OpError::new("invalid_input", "cwd is not an absolute path"));
+    }
+    if let Some(parent) = parent_session_file {
+        check_parent_file(session_dir, parent)?;
     }
     let dir = staging_dir(ws_root, id, false)?
         .ok_or_else(|| OpError::new("not_found", "nothing was sent for this import"))?;
@@ -398,7 +427,7 @@ fn commit(ws_root: &Path, session_dir: &Path, id: &str, cwd: &str) -> Result<Out
         temp: &temp,
         installed: &installed,
     };
-    let result = install(ws_root, &places, cwd, &attachments);
+    let result = install(ws_root, &places, cwd, parent_session_file, &attachments);
     // The temporary file is not needed after the publish or after a failure.
     let _ = std::fs::remove_file(&temp);
     match result {
@@ -424,6 +453,24 @@ fn commit(ws_root: &Path, session_dir: &Path, id: &str, cwd: &str) -> Result<Out
     }
 }
 
+/// The parent file of a commit must be a regular file that is directly in the session
+/// directory. The server only sends the path that an earlier commit returned.
+fn check_parent_file(session_dir: &Path, parent: &str) -> Result<(), OpError> {
+    let bad = |text: &str| OpError::new("invalid_input", text);
+    let path = Path::new(parent);
+    if parent.chars().any(char::is_control) || path.parent() != Some(session_dir) {
+        return Err(bad("the parent file is not in the session directory"));
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if !name.ends_with(".jsonl") {
+        return Err(bad("the parent file is not a session file"));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(()),
+        _ => Err(OpError::new("not_found", "the parent file does not exist")),
+    }
+}
+
 /// `<ws_root>/.perry/attachments/<id>`
 fn upload_dir_path(ws_root: &Path, id: &str) -> PathBuf {
     ws_root.join(".perry").join("attachments").join(id)
@@ -442,6 +489,7 @@ fn install(
     ws_root: &Path,
     places: &Places,
     cwd: &str,
+    parent_session_file: Option<&str>,
     attachments: &[String],
 ) -> Result<Output, OpError> {
     let Places {
@@ -464,7 +512,15 @@ fn install(
             }
         })?;
     }
-    let written = write_session(source, temp, session_dir, cwd, installed, attachments)?;
+    let written = write_session(
+        source,
+        temp,
+        session_dir,
+        cwd,
+        parent_session_file,
+        installed,
+        attachments,
+    )?;
     for name in attachments {
         std::fs::rename(
             staging.join(ATTACHMENT_DIR).join(name),
@@ -651,6 +707,7 @@ mod tests {
         ImportOp::Commit {
             import_id: id.to_owned(),
             cwd: "/ws/worktrees/app/w1".to_owned(),
+            parent_session_file: None,
         }
     }
 
@@ -906,6 +963,88 @@ mod tests {
         }
     }
 
+    fn commit_with_parent(id: &str, parent: Option<&str>) -> ImportOp {
+        ImportOp::Commit {
+            import_id: id.to_owned(),
+            cwd: "/ws/worktrees/app/w1".to_owned(),
+            parent_session_file: parent.map(str::to_owned),
+        }
+    }
+
+    fn installed_header(output: Output) -> Value {
+        let Output::Imported {
+            pi_session_file, ..
+        } = output
+        else {
+            panic!("no import answer");
+        };
+        let text = std::fs::read_to_string(pi_session_file).unwrap();
+        serde_json::from_str(text.lines().next().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_parent_file_becomes_the_parent_session_of_the_header() {
+        let fx = fx();
+        let parent = fx.sessions.join("2026-11-01T10-00-00-000Z_parent.jsonl");
+        std::fs::write(&parent, "{}\n").unwrap();
+        let parent_text = parent.display().to_string();
+        send(
+            &fx,
+            ID,
+            ImportFile::Session,
+            session_text("sess-1").as_bytes(),
+        );
+        let out = run(
+            &fx.ws,
+            &fx.sessions,
+            commit_with_parent(ID, Some(&parent_text)),
+        )
+        .unwrap();
+        // The old value of the bundle is gone. The path of the parent is in its place.
+        assert_eq!(installed_header(out)["parentSession"], parent_text);
+    }
+
+    #[test]
+    fn a_parent_file_outside_the_session_directory_is_refused() {
+        let fx = fx();
+        let outside = fx.ws.join("other.jsonl");
+        std::fs::write(&outside, "{}\n").unwrap();
+        let nested = fx.sessions.join("sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("a.jsonl"), "{}\n").unwrap();
+        std::fs::write(fx.sessions.join("not-a-session.txt"), "x").unwrap();
+        let traversal = format!("{}/../other.jsonl", fx.sessions.display());
+        send(
+            &fx,
+            ID,
+            ImportFile::Session,
+            session_text("sess-1").as_bytes(),
+        );
+        for bad in [
+            outside.display().to_string(),
+            nested.join("a.jsonl").display().to_string(),
+            fx.sessions.join("not-a-session.txt").display().to_string(),
+            traversal,
+            "relative.jsonl".to_owned(),
+            fx.sessions.display().to_string(),
+        ] {
+            let err = run(&fx.ws, &fx.sessions, commit_with_parent(ID, Some(&bad))).unwrap_err();
+            assert_eq!(err.code, "invalid_input", "{bad}");
+        }
+        // A parent that does not exist is not found. Nothing is installed.
+        let missing = fx.sessions.join("gone.jsonl").display().to_string();
+        let err = run(&fx.ws, &fx.sessions, commit_with_parent(ID, Some(&missing))).unwrap_err();
+        assert_eq!(err.code, "not_found");
+        assert!(
+            !jsonl_files(&fx.sessions)
+                .iter()
+                .any(|n| n.contains("sess-1"))
+        );
+        // The staged file stays, so the same import can commit with a right parent.
+        let out = run(&fx.ws, &fx.sessions, commit_op(ID)).unwrap();
+        assert!(installed_header(out).get("parentSession").is_none());
+    }
+
     #[test]
     fn commit_needs_a_complete_session_file_and_an_absolute_cwd() {
         let fx = fx();
@@ -926,6 +1065,7 @@ mod tests {
         let relative = ImportOp::Commit {
             import_id: ID.into(),
             cwd: "relative".into(),
+            parent_session_file: None,
         };
         assert_eq!(
             run(&fx.ws, &fx.sessions, relative).unwrap_err().code,
