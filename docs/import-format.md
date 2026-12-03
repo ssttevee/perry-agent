@@ -47,7 +47,7 @@ Perry applies these limits while it reads. Perry stops at the first limit that t
 
 | Limit | Value |
 |---|---|
-| Size of the tar file | 256 MiB (268,435,456 bytes) |
+| Size of the tar file | 256 MiB (268,435,456 bytes). This is a default that the server can change (see below). |
 | Number of files | 10,000 |
 | Size of `manifest.json` | 1 MiB |
 | One line of a session file, without the line end | 8 MiB (8,388,608 bytes) |
@@ -60,6 +60,8 @@ Perry applies these limits while it reads. Perry stops at the first limit that t
 | A title | 1,024 characters |
 
 A length in characters means Unicode code points, as in JSON Schema. A writer that needs more room must write more than one bundle. A later version of the format can change the limits. A server can use lower limits (it will say so in its answer).
+
+The size of the tar file is the only limit that the administrator of a server can change. The server setting is `api.max_import_bytes` (environment variable `PERRY_API_MAX_IMPORT_BYTES`). A session file can be as large as the tar file. A writer can make a bundle that is larger than 256 MiB only for a server with a larger setting. A thread and its children must be in the same bundle, so a large thread tree needs a large setting. The other limits stay fixed.
 
 Tip for writers: cut each tool result to about 50 KB when you convert it, and replace a large image with a text note. A session file then stays far below the line limit.
 
@@ -304,7 +306,7 @@ A text in a session file can refer to an attachment of its own thread with this 
 
 This describes what the import route does for each thread kind.
 
-The route is `POST /workspaces/{ws}/imports`. The body is the tar file. The right is `UseSessions` (as for a new session). The size limit is `api.max_import_bytes` (default 256 MiB). The route reads the bundle in two passes from a temporary file, so the bundle is never in memory as a whole.
+The route is `POST /workspaces/{ws}/imports`. The body is the tar file. The right is `UseSessions` (as for a new session). The size limit is `api.max_import_bytes` (default 256 MiB; the administrator can change it). The route reads the bundle in two passes from a temporary file, so the bundle is never in memory as a whole.
 
 The route is all or nothing. When one thread fails, the route removes the rows, the worktrees and the files of this request. Sessions of earlier imports stay. Imports of one workspace run one after the other.
 
@@ -406,7 +408,7 @@ The route (WI-129) adds its own refusals:
 | 400 | `project_not_found` | A thread has a project with no `git_remote`, or the workspace has no project with this remote. |
 | 409 | `ambiguous_project` | For a thread: more than one project of the workspace has the git remote. |
 | 409 | `already_imported` | A thread (of any kind) has the same `source.app` and `source_id` as a session of the workspace. |
-| 413 | `too_large` | The body is larger than `api.max_import_bytes`. |
+| 413 | `too_large` | The body is larger than `api.max_import_bytes`. The message gives the limit in bytes and the names of the setting and the environment variable (`PERRY_API_MAX_IMPORT_BYTES`). |
 | 501 | `runner_outdated` | The runner is too old to install session files, or to install a fork that refers to an attachment of its parent in the copied part (the runner command `commit_linked`). Recreate the workspace container. |
 
 The usual codes for a missing right (403, 404), an archived workspace (409) and a runner that is not available (503, 504) also apply. The route never makes a workspace or a project.
