@@ -138,7 +138,9 @@ pub struct ProvidersView {
     inherited: Vec<ProviderForm>,
     generation: u64,
     editor: Option<Editor>,
-    confirm_remove: Option<String>,
+    /// The provider to remove, with `true` if it is in `perry-providers.json`. The same id can be
+    /// in both files when a user wrote it by hand, so the row decides which file changes.
+    confirm_remove: Option<(String, bool)>,
     confirm_remove_key: bool,
     /// Counts the forms and the list calls. A list answer for an older count is dropped.
     list_epoch: u64,
@@ -723,17 +725,24 @@ impl ProvidersView {
         cx.notify();
     }
 
-    fn remove_provider(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn remove_provider(
+        &mut self,
+        id: String,
+        in_disc: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy || !self.can_write {
             return;
         }
         let (Some(file), Some(disc)) = (&self.file, &self.disc) else {
             return;
         };
-        let in_disc = disc.provider_ids().contains(&id);
         let (file_name, text, revision) = if in_disc {
             let mut next = disc.clone();
-            next.remove_provider(&id);
+            if !next.remove_provider(&id) {
+                return;
+            }
             (DISCOVERY_FILE, next.to_text(), self.disc_revision)
         } else {
             let mut next = file.clone();
@@ -1043,7 +1052,7 @@ impl ProvidersView {
             }
             let edit_id = id.clone();
             let remove_id = id.clone();
-            let confirming = self.confirm_remove.as_deref() == Some(id.as_str());
+            let confirming = self.confirm_remove == Some((id.clone(), true));
             let mut actions =
                 button_row().child(
                     button(
@@ -1069,10 +1078,10 @@ impl ProvidersView {
                         cx,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.confirm_remove.as_deref() == Some(remove_id.as_str()) {
-                            this.remove_provider(remove_id.clone(), window, cx);
+                        if this.confirm_remove == Some((remove_id.clone(), true)) {
+                            this.remove_provider(remove_id.clone(), true, window, cx);
                         } else {
-                            this.confirm_remove = Some(remove_id.clone());
+                            this.confirm_remove = Some((remove_id.clone(), true));
                             cx.notify();
                         }
                     })),
@@ -1125,7 +1134,7 @@ impl ProvidersView {
             }
             let edit_id = id.clone();
             let remove_id = id.clone();
-            let confirming = self.confirm_remove.as_deref() == Some(id.as_str());
+            let confirming = self.confirm_remove == Some((id.clone(), false));
             let fix_id = id.clone();
             let mut actions =
                 button_row().child(
@@ -1159,10 +1168,10 @@ impl ProvidersView {
                         cx,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.confirm_remove.as_deref() == Some(remove_id.as_str()) {
-                            this.remove_provider(remove_id.clone(), window, cx);
+                        if this.confirm_remove == Some((remove_id.clone(), false)) {
+                            this.remove_provider(remove_id.clone(), false, window, cx);
                         } else {
-                            this.confirm_remove = Some(remove_id.clone());
+                            this.confirm_remove = Some((remove_id.clone(), false));
                             cx.notify();
                         }
                     })),
@@ -2149,7 +2158,22 @@ impl ProvidersView {
     }
 
     pub(crate) fn test_remove(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.remove_provider(id.to_owned(), window, cx);
+        let in_disc = self
+            .disc
+            .as_ref()
+            .is_some_and(|d| d.provider_ids().iter().any(|i| i == id));
+        self.remove_provider(id.to_owned(), in_disc, window, cx);
+    }
+
+    /// Remove the row of a file: `in_disc` is `true` for `perry-providers.json`.
+    pub(crate) fn test_remove_from(
+        &mut self,
+        id: &str,
+        in_disc: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remove_provider(id.to_owned(), in_disc, window, cx);
     }
 
     pub(crate) fn test_remove_key(

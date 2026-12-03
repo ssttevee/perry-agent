@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 
 import {
-  CACHE_FILE,
+  cacheFileName,
   DEFAULT_EXCLUDE,
   PROVIDERS_FILE,
   buildModel,
@@ -193,7 +193,7 @@ test("a provider registers with the models of the endpoint, the key and the head
   assert.equal(first.url, "/v1/models");
   assert.equal(first.auth, "Bearer s3cret");
   assert.equal(first.x, "h");
-  const cache = fs.readFileSync(path.join(dir, CACHE_FILE), "utf8");
+  const cache = fs.readFileSync(path.join(dir, cacheFileName("srv")), "utf8");
   assert.ok(!cache.includes("s3cret") && !cache.includes("x-test"), "the cache holds no key and no header");
 });
 
@@ -284,9 +284,23 @@ test("refreshModels: at most once in five minutes, new models after that", async
   assert.deepEqual(x.map((m) => m.id), ["a", "b"]);
   assert.deepEqual(y.map((m) => m.id), ["a", "b"]);
   assert.equal(count(), 2, "two calls at once share one request");
-  // A failure keeps the last list.
+  // A failure keeps the last list, and a failed request also waits five minutes.
   list = null;
   f.s.close();
   t += 6 * 60 * 1000;
   assert.deepEqual((await pi.registered.srv.refreshModels({ signal })).map((m) => m.id), ["a", "b"]);
+  const failedAt = t;
+  t += 60 * 1000;
+  assert.deepEqual((await pi.registered.srv.refreshModels({ signal })).map((m) => m.id), ["a", "b"]);
+  assert.ok(t > failedAt);
+});
+
+test("each provider has its own cache file", async () => {
+  const f = await server({ "/a/models": [200, { data: [{ id: "ma" }] }], "/b/models": [200, { data: [{ id: "mb" }] }], "/api/v0/models": [404, {}] });
+  const dir = agentDir({ pa: { baseUrl: `${f.url}/a`, key: "none" }, pb: { baseUrl: `${f.url}/b`, key: "none" } });
+  await registerDiscovery(fakePi(), { PI_CODING_AGENT_DIR: dir });
+  f.s.close();
+  assert.notEqual(cacheFileName("pa"), cacheFileName("pb"));
+  assert.match(fs.readFileSync(path.join(dir, cacheFileName("pa")), "utf8"), /ma/);
+  assert.match(fs.readFileSync(path.join(dir, cacheFileName("pb")), "utf8"), /mb/);
 });

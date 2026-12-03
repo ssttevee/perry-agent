@@ -1051,3 +1051,31 @@ async fn a_bad_discovery_file_is_not_overwritten(cx: &mut TestAppContext) {
     );
     env.store.shutdown();
 }
+
+#[gpui::test]
+async fn remove_changes_the_file_of_the_row_when_an_id_is_in_both_files(cx: &mut TestAppContext) {
+    let rt = runtime();
+    let (env, cx) = start(rt, cx, |f| {
+        f.change_config_file("workspace", "models.json", FILE);
+        f.change_config_file(
+            "workspace",
+            "perry-providers.json",
+            r#"{"providers": {"other": {"baseUrl": "http://llm.example.org/v1"}}}"#,
+        );
+    });
+    let (_pane, page) = page(&env, cx);
+    // The id "other" is in both files (a hand edit). Remove the row of models.json.
+    page.update_in(cx, |p, window, cx| {
+        p.test_remove_from("other", false, window, cx)
+    });
+    wait_for(cx, "the removal", |cx| {
+        page.read_with(cx, |p, _| p.test_ids().is_empty())
+    });
+    assert_eq!(page.read_with(cx, |p, _| p.test_disc_ids()), ["other"]);
+    assert!(
+        disc_file(&env, "workspace")["providers"]
+            .get("other")
+            .is_some()
+    );
+    env.store.shutdown();
+}

@@ -9,7 +9,7 @@
 // - filters the ids, fills the missing metadata from the defaults of the provider, and applies
 //   the per-model overrides of the user,
 // - registers the provider with `pi.registerProvider` (pi waits for an async factory),
-// - keeps the last good answer in `<agent dir>/perry-model-cache.json`, for a failed fetch,
+// - keeps the last good answer in `<agent dir>/perry-model-cache-<hash of the id>.json`, for a failed fetch,
 // - gives `refreshModels` to pi, so the model picker sees new models without a restart. A
 //   provider fetches at most once in five minutes.
 //
@@ -26,7 +26,9 @@ import path from "node:path";
 type Env = Record<string, string | undefined>;
 
 export const PROVIDERS_FILE = "perry-providers.json";
-export const CACHE_FILE = "perry-model-cache.json";
+/** One cache file for each provider, so that two pi processes never write the same file. */
+export const cacheFileName = (id: string) =>
+  `perry-model-cache-${createHash("sha1").update(id).digest("hex").slice(0, 16)}.json`;
 export const FETCH_TIMEOUT_MS = 10_000;
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 export const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
@@ -290,19 +292,19 @@ export async function discover(p: DiscoveryProvider, key: string | undefined, si
 
 // ---- cache
 
-type Cache = Record<string, { baseUrl: string; models: EndpointModel[] }>;
+type CacheEntry = { baseUrl: string; models: EndpointModel[] };
 
-function readCache(file: string): Cache {
+function readCache(file: string): CacheEntry | undefined {
   try {
     const v = JSON.parse(fs.readFileSync(file, "utf8"));
-    return isObject(v) ? (v as Cache) : {};
+    return isObject(v) && typeof v.baseUrl === "string" && Array.isArray(v.models) ? (v as CacheEntry) : undefined;
   } catch {
-    return {};
+    return undefined;
   }
 }
 
 /** Write with a temporary file and a rename, so that a reader never sees half a file. */
-function writeCache(file: string, cache: Cache) {
+function writeCache(file: string, cache: CacheEntry) {
   const tmp = `${file}.${process.pid}.${createHash("sha1").update(String(Math.random())).digest("hex").slice(0, 8)}.tmp`;
   try {
     fs.writeFileSync(tmp, `${JSON.stringify(cache)}\n`);
@@ -354,7 +356,6 @@ export async function registerDiscovery(pi: any, env: Env = process.env, options
   }
   const now = options.now ?? Date.now;
   const interval = options.refreshIntervalMs ?? REFRESH_INTERVAL_MS;
-  const cacheFile = path.join(agentDir, CACHE_FILE);
   const { providers, warnings } = parseProviders(text);
 
   await Promise.all(
@@ -365,26 +366,26 @@ export async function registerDiscovery(pi: any, env: Env = process.env, options
         return;
       }
       const sendKey = p.key === "none" ? undefined : key;
+      const cacheFile = path.join(agentDir, cacheFileName(p.id));
       let last: EndpointModel[] = [];
       let lastAt = 0;
       let inflight: Promise<EndpointModel[]> | null = null;
 
       const fetchNow = async (signal?: AbortSignal) => {
+        // The throttle starts with the request, so a failed request waits too.
+        lastAt = now();
         const found = await discover(p, sendKey, signal);
         last = found;
-        lastAt = now();
-        const cache = readCache(cacheFile);
-        cache[p.id] = { baseUrl: p.baseUrl, models: found };
-        writeCache(cacheFile, cache);
+        writeCache(cacheFile, { baseUrl: p.baseUrl, models: found });
         return found;
       };
 
       try {
         await fetchNow();
       } catch (e) {
-        const cached = readCache(cacheFile)[p.id];
+        const cached = readCache(cacheFile);
         const reason = safeMessage(e, sendKey);
-        if (cached && cached.baseUrl === p.baseUrl && Array.isArray(cached.models)) {
+        if (cached && cached.baseUrl === p.baseUrl) {
           last = cached.models;
           warnings.push(`Provider "${p.id}": cannot list the models (${reason}). Perry uses the last list.`);
         } else {
@@ -400,7 +401,8 @@ export async function registerDiscovery(pi: any, env: Env = process.env, options
         ...(Object.keys(p.headers).length > 0 ? { headers: p.headers } : {}),
         models: buildModels(p, last),
         refreshModels: async (context: { signal?: AbortSignal }) => {
-          if (lastAt !== 0 && now() - lastAt < interval) return buildModels(p, last);
+          // A call during a request waits for it. Else the throttle applies.
+          if (!inflight && lastAt !== 0 && now() - lastAt < interval) return buildModels(p, last);
           inflight ??= fetchNow(context?.signal).finally(() => {
             inflight = null;
           });
