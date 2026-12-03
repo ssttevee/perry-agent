@@ -1778,6 +1778,7 @@ impl Conn<'_> {
             | RunnerToServer::Pong { id }
             | RunnerToServer::SessionStarted { id, .. }
             | RunnerToServer::SessionForked { id, .. }
+            | RunnerToServer::SessionImported { id, .. }
             | RunnerToServer::RpcResult { id, .. }
             | RunnerToServer::GitResult { id, .. }
             | RunnerToServer::ModelsResult { id, .. }

@@ -239,6 +239,11 @@ pub struct Session {
     pub continue_state: Option<String>,
     /// When the server last sent a continue prompt.
     pub continued_at: Option<String>,
+    /// For an imported session: the JSON text of `[source.app, thread.source_id]` (migration
+    /// 0129). Unique for each workspace.
+    pub imported_from: Option<String>,
+    /// For an imported session: the JSON text of the `source` of the bundle (migration 0129).
+    pub imported_source: Option<String>,
 }
 
 impl Session {
@@ -298,6 +303,22 @@ pub struct NewSession {
     pub created_by: String,
     /// The idempotency key of the create call (unique for each user).
     pub client_request_id: Option<String>,
+}
+
+/// What an imported session has beside the fields of [`NewSession`] (WI-129).
+#[derive(Debug, Clone)]
+pub struct NewImport {
+    /// See [`Session::imported_from`]. `None`: the thread has no `source_id`, and a repeat
+    /// import is not detected.
+    pub imported_from: Option<String>,
+    pub imported_source: String,
+    pub pi_session_id: String,
+    pub pi_session_file: String,
+    /// The original times, in the storage format (`format_time`).
+    pub created_at: String,
+    pub last_activity_at: String,
+    /// The session is archived and stopped. It has no worktree.
+    pub archived: bool,
 }
 
 /// Changes to a session.

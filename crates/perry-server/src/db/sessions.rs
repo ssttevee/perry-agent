@@ -6,8 +6,8 @@ use super::enums::PromptKind;
 use super::enums::{SessionStatus, SessionTrigger};
 use super::error::{DbError, Result};
 use super::models::{
-    DelegateFilter, NewDelegateSession, NewSession, NewSideChatSession, Session, SessionFilter,
-    SessionPrompt, UpdateSession,
+    DelegateFilter, NewDelegateSession, NewImport, NewSession, NewSideChatSession, Session,
+    SessionFilter, SessionPrompt, UpdateSession,
 };
 use super::{Db, new_id, now};
 
@@ -16,6 +16,36 @@ impl Db {
     /// chat (no project) has no worktree.
     /// The worktree and the schedule run must exist. The worktree must belong to the project.
     pub async fn create_session(&self, new: NewSession) -> Result<Session> {
+        self.insert_session(new, None).await
+    }
+
+    /// Make an imported session (WI-129) in one step: the row has its pi session file, its
+    /// original times and its identity, so no reader sees it half done. A session of the same
+    /// workspace with the same `imported_from` gives `DbError::Conflict`.
+    pub async fn create_imported_session(
+        &self,
+        new: NewSession,
+        import: NewImport,
+    ) -> Result<Session> {
+        self.insert_session(new, Some(import)).await
+    }
+
+    /// The session that was imported from this identity in a workspace.
+    pub async fn get_session_by_imported_from(
+        &self,
+        workspace_id: &str,
+        imported_from: &str,
+    ) -> Result<Option<Session>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM sessions WHERE workspace_id = ? AND imported_from = ?")
+                .bind(workspace_id)
+                .bind(imported_from)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    async fn insert_session(&self, new: NewSession, import: Option<NewImport>) -> Result<Session> {
         let mut tx = self.pool.begin().await?;
         let workspace_id = new.workspace_id.clone();
         match &new.project_id {
@@ -62,7 +92,11 @@ impl Db {
             check_run_matches(&mut tx, run_id, &workspace_id, new.project_id.as_deref()).await?;
         }
         let now = now();
-        let session = sqlx::query_as(
+        let (created_at, last_activity_at) = match &import {
+            Some(i) => (i.created_at.clone(), i.last_activity_at.clone()),
+            None => (now.clone(), now.clone()),
+        };
+        let session: Session = sqlx::query_as(
             "INSERT INTO sessions (id, workspace_id, project_id, title, cwd, worktree_id, model,
                                    trigger, schedule_run_id, created_by, created_at,
                                    last_activity_at, client_request_id)
@@ -78,11 +112,35 @@ impl Db {
         .bind(new.trigger)
         .bind(&new.schedule_run_id)
         .bind(&new.created_by)
-        .bind(&now)
-        .bind(&now)
+        .bind(&created_at)
+        .bind(&last_activity_at)
         .bind(&new.client_request_id)
         .fetch_one(&mut *tx)
         .await?;
+        let session = match import {
+            Some(import) => {
+                let status = if import.archived {
+                    SessionStatus::Stopped
+                } else {
+                    SessionStatus::Idle
+                };
+                sqlx::query_as(
+                    "UPDATE sessions SET pi_session_id = ?, pi_session_file = ?, status = ?,
+                            archived_at = ?, imported_from = ?, imported_source = ?
+                     WHERE id = ? RETURNING *",
+                )
+                .bind(&import.pi_session_id)
+                .bind(&import.pi_session_file)
+                .bind(status)
+                .bind(import.archived.then(|| now.clone()))
+                .bind(&import.imported_from)
+                .bind(&import.imported_source)
+                .bind(&session.id)
+                .fetch_one(&mut *tx)
+                .await?
+            }
+            None => session,
+        };
         tx.commit().await?;
         Ok(session)
     }
