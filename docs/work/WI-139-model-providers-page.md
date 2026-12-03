@@ -56,7 +56,7 @@ Pi format (pi 1.7, `docs/models.md` and `docs/models-configuration.md` of `@eare
 - `scripts/check-all.sh` on Linux (a dev executor): all 10 steps ok.
 - `scripts/check-all.sh` on Windows: all 9 steps ok.
 - `scripts/check-all.sh` on macOS: all 9 steps ok.
-- Open: the live check (a session that uses a custom endpoint).
+- Live check (dev.8): the page saved a provider with no key. Pi showed no models, because pi needs a key for each provider. Fix: WI-140.
 
 ## Follow-ups
 

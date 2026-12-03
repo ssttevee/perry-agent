@@ -177,6 +177,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-137](WI-137-lazy-history.md) | Load the history of a session lazily | 45 | 136 | done |
 | [WI-138](WI-138-terminal-resize-order.md) | A terminal test fails at times (a resize before its output) | 45 | – | done |
 | [WI-139](WI-139-model-providers-page.md) | A settings page for model providers (custom endpoints) | 45 | – | review |
+| [WI-140](WI-140-provider-without-key.md) | A provider without a key has no models in pi | 45 | 139 | todo |
 
 ## Backlog (not yet in a wave)
 
