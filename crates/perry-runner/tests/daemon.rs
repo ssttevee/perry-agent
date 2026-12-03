@@ -1875,3 +1875,112 @@ async fn pi_schemas_errors_for_a_missing_or_broken_package() {
     client.shutdown().await;
     fx.finish().await;
 }
+
+/// Start a session whose fake pi answers `get_entries` from its file, and fill the file with
+/// `count` entries of `size` bytes each (WI-136). The data is made here; no fixture.
+async fn session_with_big_file(
+    client: &RunnerClient,
+    cwd: &Path,
+    count: usize,
+    size: usize,
+) -> SessionId {
+    let sid = SessionId::new();
+    let started = client
+        .start_session(
+            sid,
+            StartSession {
+                cwd: cwd.display().to_string(),
+                env: [("FAKE_PI_REAL_ENTRIES".to_owned(), "1".to_owned())].into(),
+                ..StartSession::default()
+            },
+        )
+        .await
+        .unwrap();
+    let file = started.pi_session_file.unwrap();
+    let text = "x".repeat(size);
+    let mut content = std::fs::read_to_string(&file).unwrap_or_default();
+    for i in 0..count {
+        content.push_str(&format!(
+            "{}\n",
+            json!({"type": "message", "id": format!("e{i}"), "text": text})
+        ));
+    }
+    std::fs::write(&file, content).unwrap();
+    sid
+}
+
+#[tokio::test]
+async fn a_large_history_loads_in_pages() {
+    let fx = Fixture::new().await;
+    let (client, _rx) = fx.client().await;
+    // 40 entries of 512 KiB: 20 MiB, more than the frame limit of the link.
+    let sid = session_with_big_file(&client, fx.dir.path(), 40, 512 * 1024).await;
+    let page_bytes = 4 << 20;
+    let mut ids: Vec<String> = Vec::new();
+    let mut before: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let mut command = json!({"type": "get_entries", "perry_page_bytes": page_bytes});
+        if let Some(before) = &before {
+            command["before"] = json!(before);
+        }
+        let response = client.rpc(sid, command).await.unwrap();
+        assert_eq!(response["success"], true, "{response}");
+        assert_eq!(response["data"]["paged"], true);
+        assert!(response.to_string().len() < page_bytes + 4096);
+        let mut page: Vec<String> = response["data"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_str().unwrap().to_owned())
+            .collect();
+        page.extend(ids);
+        ids = page;
+        pages += 1;
+        match response["data"]["next_before"].as_str() {
+            Some(id) => before = Some(id.to_owned()),
+            None => break,
+        }
+    }
+    assert!(pages >= 5, "pages: {pages}");
+    let all: Vec<String> = (0..40).map(|i| format!("e{i}")).collect();
+    assert_eq!(ids, all);
+    // An unknown id is an error of pi style, not a closed link.
+    let bad = client
+        .rpc(
+            sid,
+            json!({"type": "get_entries", "perry_page_bytes": page_bytes, "before": "nope"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad["success"], false);
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn a_too_large_answer_is_refused_and_the_link_stays() {
+    let fx = Fixture::new().await;
+    let (client, mut rx) = fx.client().await;
+    let sid = session_with_big_file(&client, fx.dir.path(), 40, 512 * 1024).await;
+    // The old way: all entries in one answer. It is larger than the limit of the link.
+    let err = client
+        .rpc(sid, json!({"type": "get_entries"}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, perry_runner::client::ClientError::Remote { code, .. } if code == "message_too_large"),
+        "{err:?}"
+    );
+    // The link is still open: the same client works, and no disconnect event came.
+    let state = client.rpc(sid, json!({"type": "get_state"})).await.unwrap();
+    assert_eq!(state["success"], true);
+    while let Ok(event) = rx.try_recv() {
+        assert!(
+            !matches!(event, ClientEvent::Disconnected),
+            "the link closed"
+        );
+    }
+    client.shutdown().await;
+    fx.finish().await;
+}

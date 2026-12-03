@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::{SinkExt, StreamExt};
 use perry_protocol::rest::UiResponse;
-use perry_protocol::runner::{RunnerToServer, ServerToRunner};
+use perry_protocol::runner::{MAX_LINK_MESSAGE_BYTES, RunnerToServer, ServerToRunner};
 use perry_protocol::{RUNNER_PROTOCOL_VERSION, RequestId, SessionId};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
@@ -159,13 +159,31 @@ pub(super) async fn handle(state: Arc<State>, stream: tokio::net::TcpStream, pee
     let (out_tx, mut out_rx) = mpsc::channel::<RunnerToServer>(OUT_QUEUE);
     let writer = tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
-            let text = match serde_json::to_string(&msg) {
+            let mut text = match serde_json::to_string(&msg) {
                 Ok(t) => t,
                 Err(e) => {
                     tracing::error!(error = %e, "cannot serialize a message");
                     continue;
                 }
             };
+            if text.len() > MAX_LINK_MESSAGE_BYTES {
+                // A message over the frame limit of the peer would close the link and with it
+                // all sessions of the workspace. Refuse it. A request gets an error. Another
+                // message is lost; the sequence numbers show the gap and the server resyncs.
+                tracing::error!(bytes = text.len(), "refusing a message that is too large");
+                let RunnerToServer::RpcResult { id, .. } = &msg else {
+                    continue;
+                };
+                let error = RunnerToServer::Error {
+                    id: Some(*id),
+                    code: "message_too_large".to_owned(),
+                    message: format!(
+                        "the answer has {} bytes, the limit of a message is {MAX_LINK_MESSAGE_BYTES}",
+                        text.len()
+                    ),
+                };
+                text = serde_json::to_string(&error).expect("error serializes");
+            }
             if sink.send(Message::text(text)).await.is_err() {
                 break;
             }
@@ -841,12 +859,17 @@ impl Core {
                 // For `get_entries` the mark also has the pi queue at that position.
                 let wants_queue =
                     command.get("type").and_then(Value::as_str) == Some("get_entries");
+                // A request for one page of the history (WI-136). Pi does not get the keys.
+                let page = crate::entries_page::take_request(&mut command);
                 let mark = self
                     .state
                     .supervisor
                     .watermark_with_queue(&session_id.to_string())
                     .ok();
-                let sent = self.rpc(session_id, command).await;
+                let mut sent = self.rpc(session_id, command).await;
+                if let (Some(page), Ok(response)) = (&page, sent.as_mut()) {
+                    crate::entries_page::apply(response, page);
+                }
                 if let Some(delivery_id) = &delivery_id {
                     // Pi did not take the prompt: the links do not belong to a run.
                     let taken = sent

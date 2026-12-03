@@ -487,6 +487,12 @@ pub struct EntriesQuery {
     /// The `cursor` of an earlier response. Missing means from the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
+    /// Ask for one page of the newest entries before this entry id (WI-136). The page ends
+    /// just before the entry `before` and holds the entries of about 4 MiB at most. Missing
+    /// means the newest page. The `next_before` of a response is the value for the next older
+    /// page. `since` and `before` do not work together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
 }
 
 /// Response of `GET /sessions/{s}/entries`.
@@ -496,6 +502,14 @@ pub struct EntriesResponse {
     pub entries: Vec<Value>,
     /// Pass this as `since` to get later entries.
     pub cursor: Option<String>,
+    /// Pass this as `before` to get the next older page. `None` with `paged` set means that
+    /// this page starts at the first entry of the history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_before: Option<String>,
+    /// `true` when the answer is one page of the history (WI-136). Missing or `false`: the
+    /// answer has all entries (an older server or runner, or a request with `since`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paged: bool,
     /// The epoch of the session event stream when the server read the entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch: Option<String>,

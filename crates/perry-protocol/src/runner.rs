@@ -119,6 +119,16 @@ pub struct SideChatOf {
     pub fork_entry_id: Option<String>,
 }
 
+/// The largest message that one side of the runner link sends (WI-136). The default limit of
+/// a frame is 16 MiB, and an older peer keeps it. A larger message would close the link, so the
+/// sender refuses it with an error and the link stays open.
+pub const MAX_LINK_MESSAGE_BYTES: usize = 15 * 1024 * 1024;
+
+/// A key in the pi command `get_entries` that the server sets to ask for one page of the
+/// history (WI-136). The value is the size of a page in bytes. The runner removes it before it
+/// sends the command to pi. The answer of a runner that pages has `"paged": true` in `data`.
+pub const ENTRIES_PAGE_BYTES_KEY: &str = "perry_page_bytes";
+
 /// The key in a `prompt` command (`ServerToRunner::Rpc`) that carries the links of the prompt
 /// (WI-072). The value is a [`ThreadLinksContext`]. The runner removes the key before it sends
 /// the command to pi, keeps the context for the session until the prompt ends, and hands it to
