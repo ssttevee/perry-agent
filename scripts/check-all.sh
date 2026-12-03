@@ -17,7 +17,7 @@
 # Set PERRY_CACHE_DIR (an executor does this for each command) to keep the build output there:
 # $PERRY_CACHE_DIR/target for the root workspace and $PERRY_CACHE_DIR/ui-target for ui/.
 # A CARGO_TARGET_DIR that you set yourself wins for the root workspace.
-# On Windows the root steps skip perry-git, perry-runner and perry-server. They use Unix APIs.
+# On Windows the root steps skip perry-git, perry-layers, perry-runner and perry-server (Unix only).
 # Set PERRY_SKIP_UI=1 to skip the ui/ steps (for example on a machine without Zig).
 #
 # The ui/ workspace needs Zig 0.17 (it builds libghostty-vt for ui/terminal). mise.toml lists
@@ -56,6 +56,24 @@ esac
 
 if [ "${PERRY_GIT_WORKAROUND:-0}" = 1 ]; then
   export GIT_CONFIG_GLOBAL=/dev/null CARGO_NET_GIT_FETCH_WITH_CLI=true
+fi
+
+# Cargo fetches the git dependencies (for example zed) with the git program, not with its
+# built-in libgit2. The git program uses the SSH keys and the URL rewrites (insteadOf) of the
+# machine. libgit2 does not, so a machine that rewrites GitHub URLs to SSH failed the fetch.
+: "${CARGO_NET_GIT_FETCH_WITH_CLI:=true}"
+export CARGO_NET_GIT_FETCH_WITH_CLI
+
+# The UI tests open many files at the same time. A login over SSH or a service often allows
+# only 1024 open files, and then the tests fail with "Too many open files". Raise the soft
+# limit to 65536, or to the hard limit when it is lower. Windows has no such limit.
+if [ "$os" != windows ]; then
+  hard=$(ulimit -Hn 2>/dev/null || echo 0)
+  want=65536
+  if [ "$hard" != unlimited ] && [ "$hard" -lt "$want" ] 2>/dev/null; then want=$hard; fi
+  if [ "$(ulimit -Sn 2>/dev/null || echo 0)" != unlimited ] && [ "$(ulimit -Sn)" -lt "$want" ] 2>/dev/null; then
+    ulimit -Sn "$want" 2>/dev/null || echo "warning: cannot raise the open file limit to $want" >&2
+  fi
 fi
 
 # The steps, the results and the failed tests.
@@ -248,11 +266,13 @@ root_cargo() { with_target "$root_target" "$@"; }
 ui_cargo() { with_target "$ui_target" "$@"; }
 
 # perry-git, perry-runner and perry-server use Unix APIs (std::os::unix). They run in Linux
-# containers, so they do not build on Windows. Check the other crates there.
+# containers, so they do not build on Windows. perry-layers builds the agent directory of the
+# Linux workspace container for perry-runner and perry-server, so its paths are Unix paths
+# (its tests use the root /ws). Check the other crates there.
 root_scope=(--workspace)
 if [ "$os" = windows ]; then
-  root_scope=(--workspace --exclude perry-git --exclude perry-runner --exclude perry-server)
-  printf '\n==> note: on Windows the root steps skip perry-git, perry-runner and perry-server (Unix only)\n'
+  root_scope=(--workspace --exclude perry-git --exclude perry-layers --exclude perry-runner --exclude perry-server)
+  printf '\n==> note: on Windows the root steps skip perry-git, perry-layers, perry-runner and perry-server (Unix only)\n'
 fi
 
 run "root: cargo fmt --check" "$root" root_cargo cargo fmt --check
