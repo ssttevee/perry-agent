@@ -1164,6 +1164,7 @@ impl Core {
         {
             return (Ok(response), Some(snap.mark.clone()));
         }
+        let drops = cache.drops(&key);
         let mut sent = self.rpc(session_id, command).await;
         if let Ok(response) = sent.as_mut() {
             if page.before.is_none()
@@ -1173,16 +1174,26 @@ impl Core {
                     &key,
                     std::mem::take(response),
                     current.clone(),
+                    drops,
                     std::time::Instant::now(),
                 ) {
-                    Ok(snap) => match ep::page_of(&snap.response, page) {
-                        Some(page_response) => *response = page_response,
-                        None => {
-                            // Not an answer with entries. Pass it as pi sent it.
-                            *response = snap.response.clone();
-                            cache.invalidate(&key);
+                    Ok(snap) => {
+                        // Let go of the answer when it expires, also if no one asks again.
+                        let state = self.state.clone();
+                        tokio::spawn(async move {
+                            let ttl = state.entries_cache.ttl();
+                            tokio::time::sleep(ttl + std::time::Duration::from_secs(1)).await;
+                            state.entries_cache.sweep(std::time::Instant::now());
+                        });
+                        match ep::page_of(&snap.response, page) {
+                            Some(page_response) => *response = page_response,
+                            None => {
+                                // Not an answer with entries. Pass it as pi sent it.
+                                *response = snap.response.clone();
+                                cache.invalidate(&key);
+                            }
                         }
-                    },
+                    }
                     Err(whole) => {
                         *response = whole;
                         ep::apply(response, page);

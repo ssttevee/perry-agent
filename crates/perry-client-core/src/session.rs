@@ -516,7 +516,12 @@ impl SessionView {
     /// entry ids of the user messages follow the active branch from the point where the newer
     /// page left it.
     pub fn prepend_entries(&mut self, entries: &[Value], next_before: Option<String>) {
-        let (active, exit) = active_branch(entries, self.older_parent.as_deref());
+        // `older_parent` is `None` when the active chain reached its root on a newer page. The
+        // entries of an older page then belong to abandoned branches: no entry id.
+        let (active, exit) = match &self.older_parent {
+            Some(parent) => active_branch(entries, Some(parent)),
+            None => (std::collections::HashSet::new(), None),
+        };
         let mut older = messages_from_entries(entries, &active);
         let count = older.len();
         older.append(&mut self.messages);
@@ -1216,6 +1221,18 @@ mod tests {
                 {"role": "user", "content": "five", "timestamp": 5.0}}),
         );
         assert_eq!(view.messages.len(), 6);
+    }
+
+    #[test]
+    fn an_older_page_after_the_root_has_no_active_entries() {
+        // The newest page holds the root of the active chain. An older page holds an abandoned
+        // branch: its user messages cannot fork.
+        let page1 = [user_entry("r", None, "root", 1.0)];
+        let older = [user_entry("x", Some("r"), "dead", 0.5)];
+        let mut view = SessionView::from_page(&page1, Some("r".into()));
+        assert_eq!(view.older_parent, None);
+        view.prepend_entries(&older, None);
+        assert_eq!(user_ids(&view), [None, Some("r".to_owned())]);
     }
 
     #[test]

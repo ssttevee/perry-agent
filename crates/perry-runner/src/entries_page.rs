@@ -184,6 +184,9 @@ pub struct EntriesCache {
 #[derive(Default)]
 struct CacheInner {
     map: HashMap<String, Arc<Snapshot>>,
+    /// Counts the drops of the answer of each session. A read that started before a drop must
+    /// not fill the cache after it.
+    drops: HashMap<String, u64>,
     clock: u64,
 }
 
@@ -238,12 +241,21 @@ impl EntriesCache {
         Some(snap.clone())
     }
 
-    /// Keep the answer. It gives the answer back when it is larger than the whole cache.
+    /// The number of drops of the session so far. Read it before the read of pi starts, and
+    /// give it to [`EntriesCache::put`].
+    pub fn drops(&self, key: &str) -> u64 {
+        self.lock().drops.get(key).copied().unwrap_or(0)
+    }
+
+    /// Keep the answer. It gives the answer back when it is larger than the whole cache, or when
+    /// the session dropped its answer after `drops` was read (a command that can change the
+    /// history ran while pi built this answer).
     pub fn put(
         &self,
         key: &str,
         response: Value,
         mark: Mark,
+        drops: u64,
         now: Instant,
     ) -> Result<Arc<Snapshot>, Value> {
         let mut counter = Counter(0);
@@ -254,6 +266,9 @@ impl EntriesCache {
             return Err(response);
         }
         let mut inner = self.lock();
+        if inner.drops.get(key).copied().unwrap_or(0) != drops {
+            return Err(response);
+        }
         inner.map.remove(key);
         // Drop the expired answers, then the least recently used, until this one fits.
         let ttl = self.ttl;
@@ -288,7 +303,23 @@ impl EntriesCache {
 
     /// Drop the answer of a session (it changed, or it is gone).
     pub fn invalidate(&self, key: &str) {
-        self.lock().map.remove(key);
+        let mut inner = self.lock();
+        inner.map.remove(key);
+        *inner.drops.entry(key.to_owned()).or_default() += 1;
+    }
+
+    /// Drop the expired answers. The daemon calls it when an answer has expired, so that an
+    /// idle cache does not keep a large answer in memory.
+    pub fn sweep(&self, now: Instant) {
+        let ttl = self.ttl;
+        self.lock()
+            .map
+            .retain(|_, s| now.saturating_duration_since(s.at) < ttl);
+    }
+
+    /// How long an answer lives.
+    pub fn ttl(&self) -> Duration {
+        self.ttl
     }
 
     #[cfg(test)]
@@ -491,21 +522,52 @@ mod tests {
         let cache = EntriesCache::new(Duration::from_secs(10), 1 << 20);
         let now = Instant::now();
         cache
-            .put("a", response(3, "x"), mark(5), now)
+            .put("a", response(3, "x"), mark(5), 0, now)
             .unwrap_or_else(|_| panic!("fits"));
         assert!(cache.get("a", now, &mark(5)).is_some());
         // An event came: the answer is stale and gone.
         assert!(cache.get("a", now, &mark(6)).is_none());
         assert_eq!(cache.len(), 0);
         // The life ends after the TTL.
-        cache.put("a", response(3, "x"), mark(5), now).ok().unwrap();
+        cache
+            .put("a", response(3, "x"), mark(5), 0, now)
+            .ok()
+            .unwrap();
         let later = now + Duration::from_secs(10);
         assert!(cache.get("a", later, &mark(5)).is_none());
         // A new epoch is stale too.
-        cache.put("a", response(3, "x"), mark(5), now).ok().unwrap();
+        cache
+            .put("a", response(3, "x"), mark(5), 0, now)
+            .ok()
+            .unwrap();
         let mut other = mark(5);
         other.0 = "new".into();
         assert!(cache.get("a", now, &other).is_none());
+    }
+
+    #[test]
+    fn a_read_that_started_before_a_drop_does_not_fill_the_cache() {
+        let cache = EntriesCache::new(Duration::from_secs(10), 1 << 20);
+        let now = Instant::now();
+        let started = cache.drops("a");
+        // A command that can change the history runs while pi builds the answer.
+        cache.invalidate("a");
+        assert!(
+            cache
+                .put("a", response(3, "x"), mark(5), started, now)
+                .is_err()
+        );
+        assert_eq!(cache.len(), 0);
+        // A read that starts after the drop fills it.
+        let started = cache.drops("a");
+        assert!(
+            cache
+                .put("a", response(3, "x"), mark(5), started, now)
+                .is_ok()
+        );
+        // An idle cache lets go of an expired answer.
+        cache.sweep(now + Duration::from_secs(11));
+        assert_eq!(cache.len(), 0);
     }
 
     #[test]
@@ -514,18 +576,18 @@ mod tests {
         let size = serde_json::to_vec(&one).unwrap().len();
         let cache = EntriesCache::new(Duration::from_secs(10), size * 2 + size / 2);
         let now = Instant::now();
-        cache.put("a", one.clone(), mark(1), now).ok().unwrap();
-        cache.put("b", one.clone(), mark(1), now).ok().unwrap();
+        cache.put("a", one.clone(), mark(1), 0, now).ok().unwrap();
+        cache.put("b", one.clone(), mark(1), 0, now).ok().unwrap();
         // "a" was used last: "b" is the oldest and goes first.
         assert!(cache.get("a", now, &mark(1)).is_some());
-        cache.put("c", one.clone(), mark(1), now).ok().unwrap();
+        cache.put("c", one.clone(), mark(1), 0, now).ok().unwrap();
         assert!(cache.get("b", now, &mark(1)).is_none());
         assert!(cache.get("a", now, &mark(1)).is_some());
         assert!(cache.get("c", now, &mark(1)).is_some());
         assert_eq!(cache.len(), 2);
         // An answer over the whole limit is not kept, and the old answer of the session goes.
         let huge = response(1, &"x".repeat(size * 3));
-        let back = cache.put("a", huge.clone(), mark(1), now);
+        let back = cache.put("a", huge.clone(), mark(1), 0, now);
         assert_eq!(back.err(), Some(huge));
         assert!(cache.get("a", now, &mark(1)).is_none());
         cache.invalidate("c");
