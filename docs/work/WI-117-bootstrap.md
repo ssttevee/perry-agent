@@ -43,3 +43,10 @@ See `docs/design-v8.md` section 2. The orchestrator and the user set up the "Per
 - `POST /api/v1/admin/update {"tag":"dev-897f05a"}`: `done` in 24 s. The server and the Linux executor run `dev-897f05a`, build `0.0.1+897f05a8866c`.
 - "Perry dev" did not move: the update did not pull the new override image. I pulled it by hand and used recreate. Now `gh` 2.106.0 is in the container, `GH_CONFIG_DIR=/ws/.config/gh`, and git uses `gh` for github.com.
 - "Demo" stays on `dev-good2`. The server calls it busy, but it has no running session. See WI-122.
+
+### 2026-12-02, a second server (orchestrator)
+
+- A second server runs in one container (WI-124) on a separate Linux host, with an existing OIDC provider and reverse proxy. It runs dev images that were copied with `docker save` and `docker load` (WI-127).
+- A Linux machine is an executor with the dev tools (rustup with `stable` and `1.100.0`, Zig 0.17, Node 22). `doctor --dev` passes. It runs as a systemd user service with linger.
+- The first sign-in did not give the admin role: the group name in the provider had a typo. The group name must match `PERRY_AUTH_ADMIN_GROUP` exactly.
+- `docs/dev-with-perry.md` is written: the setup and the loop, for a person and for the agent.
