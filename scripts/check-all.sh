@@ -20,8 +20,13 @@
 # On Windows the root steps skip perry-git, perry-runner and perry-server. They use Unix APIs.
 # Set PERRY_SKIP_UI=1 to skip the ui/ steps (for example on a machine without Zig).
 #
-# The ui/ workspace needs Zig 0.17 (it builds libghostty-vt for ui/terminal). Put zig on PATH, or
-# set ZIG to the path of the zig program. See ui/README.md.
+# The ui/ workspace needs Zig 0.17 (it builds libghostty-vt for ui/terminal). mise.toml lists
+# the tools (Zig, Node, shellcheck, actionlint). When mise is on PATH, the script runs
+# `mise trust` and `mise install`, and then runs all steps with the tools of mise. Without mise,
+# put zig on PATH, or set ZIG to the path of the zig program. See ui/README.md.
+# Set PERRY_NO_MISE=1 to ignore mise. A ZIG that you set yourself wins over mise.
+# To keep the tools of mise in a separate directory, set MISE_DATA_DIR, MISE_CACHE_DIR and
+# MISE_CONFIG_DIR. The header of the output shows the path and the source of each tool.
 set -uo pipefail
 
 docker=0
@@ -29,7 +34,7 @@ for arg in "$@"; do
   case "$arg" in
     --docker) docker=1 ;;
     -h | --help)
-      sed -n '2,24p' "$0"
+      sed -n '2,29p' "$0"
       exit 0
       ;;
     *)
@@ -53,6 +58,80 @@ if [ "${PERRY_GIT_WORKAROUND:-0}" = 1 ]; then
   export GIT_CONFIG_GLOBAL=/dev/null CARGO_NET_GIT_FETCH_WITH_CLI=true
 fi
 
+# The steps, the results and the failed tests.
+names=()
+results=()
+times=()
+failed_tests=()
+failures=0
+current=""
+interrupted=0
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/perry-check.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+# Install the tools of mise.toml, and put them on PATH for all steps. A failure is a failed step,
+# and the other steps still run (they can still work with the tools of the system).
+# The result of mise is in $tool_note, for the header below.
+tool_note="mise is not used"
+if [ "${PERRY_NO_MISE:-0}" = 1 ]; then
+  tool_note="mise is off (PERRY_NO_MISE=1)"
+elif [ -f "$root/mise.toml" ] && command -v mise >/dev/null 2>&1; then
+  printf '\n==> mise: install the tools of mise.toml\n'
+  mise_start=$SECONDS
+  mise_ok=0
+  # An untrusted mise.toml stops mise in a script, so trust this file first.
+  if mise trust "$root/mise.toml" && mise install; then
+    # `mise env` prints export lines for bash. mise writes the paths in the form that its shell
+    # needs, also in Git Bash on Windows, so the script does not change them.
+    if mise_env=$(mise env --shell bash) && eval "$mise_env"; then mise_ok=1; fi
+  fi
+  names+=("mise: install tools")
+  times+=("$((SECONDS - mise_start))s")
+  if [ "$mise_ok" -eq 1 ]; then
+    results+=(ok)
+    tool_note="mise $(mise --version 2>/dev/null | head -n 1)"
+  else
+    results+=(FAILED)
+    failures=$((failures + 1))
+    tool_note="mise failed (the steps use the tools of the system)"
+  fi
+fi
+
+# tool_line <name> <version command...>: print the version, the path and the source of a tool.
+tool_line() {
+  local name=$1 path version src=PATH
+  shift
+  path=$(command -v "$name" 2>/dev/null || true)
+  if [ -z "$path" ]; then
+    printf '  %-11s %s\n' "$name" "not found"
+    return
+  fi
+  version=$("$@" 2>/dev/null | tr -d '\r')
+  # shellcheck prints a banner. The version is on the line "version: x.y.z".
+  if [ "$name" = shellcheck ]; then
+    version=$(printf '%s\n' "$version" | sed -n 's/^version: //p')
+  fi
+  version=$(printf '%s\n' "$version" | head -n 1)
+  # mise installs a tool to <data directory>/installs/<tool>/<version>.
+  case "$path" in
+    */installs/* | *\\installs\\*) src=mise ;;
+  esac
+  if [ "$name" = zig ] && [ -n "${ZIG:-}" ]; then
+    path=$ZIG
+    version=$("$ZIG" version 2>/dev/null | tr -d '\r')
+    src="ZIG variable"
+  fi
+  printf '  %-11s %-22s %s (%s)\n' "$name" "${version:-unknown}" "$path" "$src"
+}
+
+printf '\n==> Tools (%s)\n' "$tool_note"
+tool_line zig zig version
+tool_line node node --version
+tool_line shellcheck shellcheck --version
+tool_line actionlint actionlint -version
+tool_line cargo cargo --version
+tool_line rustup rustup --version
+
 # Cargo locks a target directory, so sessions that share one wait for each other.
 root_target=${CARGO_TARGET_DIR:-}
 ui_target=${CARGO_TARGET_DIR:-}
@@ -71,17 +150,6 @@ fi
 if [ -n "${CARGO_TARGET_DIR:-}" ] && [ -z "${PERRY_CACHE_DIR:-}" ]; then
   ui_target=$CARGO_TARGET_DIR/ui
 fi
-
-# The steps, the results and the failed tests.
-names=()
-results=()
-times=()
-failed_tests=()
-failures=0
-current=""
-interrupted=0
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/perry-check.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
 
 # Print a line for each step, and the failed tests. Always at most 40 lines.
 print_summary() {
@@ -191,6 +259,9 @@ run "root: cargo clippy" "$root" root_cargo \
 run "root: cargo test" "$root" root_cargo cargo test "${root_scope[@]}" --all-features
 # The test of deploy/update.sh uses a fake docker. It needs no Docker.
 run "deploy: update.sh test" "$root" bash deploy/tests/update.test.sh
+# The test of scripts/dev/linux-deps.sh uses a fake sudo and a fake apt-get. It also checks that
+# mise.toml and docker/workspace-dev/Dockerfile name the same tool versions.
+run "dev: tools test" "$root" bash scripts/dev/tests/dev-tools.test.sh
 
 # libghostty-vt builds with Zig 0.17. The build script of libghostty-vt-sys reads ZIG, or uses
 # `zig` from PATH. Stop early with a clear message instead of a build script error.
