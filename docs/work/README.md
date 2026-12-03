@@ -176,7 +176,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-136](WI-136-large-session-entries.md) | The history of a large session does not load | 45 | 134 | done |
 | [WI-137](WI-137-lazy-history.md) | Load the history of a session lazily | 45 | 136 | todo |
 | [WI-138](WI-138-terminal-resize-order.md) | A terminal test fails at times (a resize before its output) | 45 | – | done |
-| [WI-139](WI-139-model-providers-page.md) | A settings page for model providers (custom endpoints) | 45 | – | todo |
+| [WI-139](WI-139-model-providers-page.md) | A settings page for model providers (custom endpoints) | 45 | – | in-progress |
 
 ## Backlog (not yet in a wave)
 

@@ -1,6 +1,6 @@
 # WI-139: A settings page for model providers (custom endpoints)
 
-- Status: todo
+- Status: in-progress
 - Wave: 45
 - Depends on: –
 - Path: `ui/perry-ui/src/views/settings/` (a new page), `ui/perry-ui/src/views/settings/config.rs` and `secrets.rs` (reuse), the config layer API of the server (`docs/design.md` section 10), `crates/perry-client-core`
