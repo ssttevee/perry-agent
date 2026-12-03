@@ -1161,6 +1161,31 @@ impl RunnerClient {
         }
     }
 
+    /// Ask a model endpoint for its model ids through the runner (WI-139).
+    ///
+    /// `api_key` goes to `base_url` as a bearer token. `None` sends no key.
+    pub async fn list_provider_models(
+        &self,
+        base_url: String,
+        api_key: Option<String>,
+    ) -> Result<Vec<String>, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::ListProviderModels {
+                    id,
+                    base_url,
+                    api_key,
+                },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::ListProviderModelsResult { model_ids, .. } => Ok(model_ids),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// Write layer files and build the agent dir again.
     pub async fn write_layers(&self, files: Vec<LayerFile>) -> Result<(), ClientError> {
         let r = self
@@ -1790,6 +1815,7 @@ impl Conn<'_> {
             | RunnerToServer::ExtensionsResult { id, .. }
             | RunnerToServer::ExportResult { id, .. }
             | RunnerToServer::PiSchemasResult { id, .. }
+            | RunnerToServer::ListProviderModelsResult { id, .. }
             | RunnerToServer::FsResult { id, .. } => {
                 // Rebuild the message for the waiting caller.
                 let msg = serde_json::from_str::<RunnerToServer>(text).expect("parsed above");

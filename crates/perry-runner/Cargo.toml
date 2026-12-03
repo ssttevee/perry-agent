@@ -27,6 +27,7 @@ perry-git = { path = "../perry-git" }
 perry-layers = { path = "../perry-layers" }
 perry-protocol = { path = "../perry-protocol" }
 pi-codes = "=1.7.0"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 subtle = "2.6"
