@@ -1,10 +1,10 @@
 # WI-128: Session import format (perry-import-v1)
 
-- Status: todo
+- Status: in-progress
 - Wave: 41
 - Depends on: none
 - Path: `docs/import-format.md`, `docs/import-format.schema.json`, `crates/perry-protocol/` (bundle types, if useful), test fixtures under `crates/perry-server/tests/fixtures/import/`
-- Branch:
+- Branch: `ssttevee/import-format`
 
 ## Goal
 
