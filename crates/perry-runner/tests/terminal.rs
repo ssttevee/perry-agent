@@ -527,10 +527,12 @@ async fn the_ring_trim_keeps_the_size_at_the_replay_start() {
 async fn live_events_start_at_the_end_of_the_replay() {
     let terminals = Terminals::new(config());
     let id = open(&terminals, 80, 24).unwrap();
-    // Wait for the prompt of the shell, so that it is in the replay and not in the stream.
+    // Make the shell write output and wait for it, so that the output is in the replay and not
+    // in the stream. A command gives output even when the prompt of the shell is empty.
+    terminals.input(id, b"echo ready\n").unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while terminals.replay(id).unwrap().data.is_empty() {
-        assert!(tokio::time::Instant::now() < deadline, "no prompt");
+        assert!(tokio::time::Instant::now() < deadline, "no output");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let (replay, mut sub) = terminals.subscribe(id).unwrap();
