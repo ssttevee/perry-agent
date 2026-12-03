@@ -127,6 +127,20 @@ Run `perry-executor doctor --dev` on each machine. It does the normal checks, an
 4. Install Node 20 or later. When you use nvm, load it in `~/.zprofile` too.
 5. Run `perry-executor doctor --dev`.
 
+### Linux
+
+1. Install the build tools and the libraries of the UI (Debian and Ubuntu names; the same list as `docker/workspace-dev/Dockerfile`):
+   ```sh
+   sudo apt install build-essential git curl xz-utils clang cmake pkg-config shellcheck \
+     libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+     libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev nodejs
+   ```
+   `doctor --dev` does not check these libraries. Without them, the `ui` steps of `scripts/check-all.sh` fail (for example in the build script of `yeslogic-fontconfig-sys`).
+2. Install rustup and the toolchains as on macOS.
+3. Install Zig 0.17 and put it on the `PATH` in `~/.profile`, because commands run in a login shell.
+4. For a service of a user that is not root, run `loginctl enable-linger <user>` as root, so that the service starts at boot. `install` tries this too.
+5. Run `perry-executor doctor --dev`.
+
 ### Windows
 
 1. Install [Git for Windows](https://gitforwindows.org/). It gives `bash.exe`.
