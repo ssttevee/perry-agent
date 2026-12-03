@@ -1,6 +1,6 @@
 # WI-132: Three UI tests fail on Windows (no Tokio reactor)
 
-- Status: in-progress
+- Status: done
 - Wave: 41
 - Depends on: 116
 - Path: `ui/perry-ui/src/views/tests.rs`, `ui/perry-ui/src/views/settings/`, `crates/perry-client-core/src/http.rs`, and the code that the cause points to
@@ -28,4 +28,13 @@ The panic is in `tokio-1.54.1/src/net/tcp/stream.rs:167`: "there is no reactor r
 
 ## Log
 
+- Cause: the `#[gpui::test]` macro runs `run_until_parked` after the test body returns. At that time the test had dropped its Tokio runtime and enter guard. A settings task was still open (`SettingsPane::ask_me`). It made a real request, and the request needed a reactor. The backtrace shows that the call comes from the test closure itself, not from the test body. The task did not finish before the end of the body on Windows, so only Windows failed. A refused connection to a closed port takes longer there.
+- Fix: `test_runtime()` in `ui/perry-ui/src/views/tests.rs` now leaks the runtime and keeps it entered on the test thread. Each test runs on its own thread, so the guard does not leak into other tests. The tests that built their runtime inline now call `test_runtime()`.
+- App code: no change. The real app starts its requests inside its runtime. Only the test setup was wrong.
+- Checks: the three tests and the full `scripts/check-all.sh` pass on Windows and on macOS. A codex review found no problems.
+- Not done: the tests do not wait for their open tasks. The tasks end with the process.
+- The orchestrator must check: `scripts/check-all.sh` on Linux. Also check that the ui test run on the Windows executor stays stable over a few runs.
+
 ## Follow-ups
+
+- None.
