@@ -2863,10 +2863,24 @@ fn import_session_types() {
             op: ImportOp::Commit {
                 import_id: SESSION.into(),
                 cwd: "/ws/chats/c-1".into(),
+                parent_session_file: None,
             },
         },
         json!({"type": "import_session", "id": 5,
                "op": {"op": "commit", "import_id": SESSION, "cwd": "/ws/chats/c-1"}}),
+    );
+    check(
+        ServerToRunner::ImportSession {
+            id: RequestId(5),
+            op: ImportOp::Commit {
+                import_id: SESSION.into(),
+                cwd: "/ws/chats/c-1".into(),
+                parent_session_file: Some("/ws/sessions/t_pi-1.jsonl".into()),
+            },
+        },
+        json!({"type": "import_session", "id": 5,
+               "op": {"op": "commit", "import_id": SESSION, "cwd": "/ws/chats/c-1",
+                      "parent_session_file": "/ws/sessions/t_pi-1.jsonl"}}),
     );
     check(
         ServerToRunner::ImportSession {

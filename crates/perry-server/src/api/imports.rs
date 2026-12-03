@@ -261,6 +261,23 @@ async fn execute(
             return Err(err);
         }
     };
+    // Read the rows again. A child insert changes the row of its parent (`child_count` and
+    // `rev`), so the rows from the inserts are old. A row that is gone was deleted while the
+    // import ran (a delete of a parent removes its children): roll back all.
+    let mut fresh = Vec::with_capacity(rows.len());
+    for row in &rows {
+        match st.db.get_session(&row.id).await {
+            Ok(Some(row)) => fresh.push(row),
+            other => {
+                rollback(&st, ws, created).await;
+                return Err(match other {
+                    Err(err) => err.into(),
+                    _ => ApiErr::conflict("a session was deleted while the import ran"),
+                });
+            }
+        }
+    }
+    let rows = fresh;
     let mut sessions = Vec::with_capacity(rows.len());
     for (root, row) in roots.iter().zip(&rows) {
         st.publish_session_updated(row).await;
