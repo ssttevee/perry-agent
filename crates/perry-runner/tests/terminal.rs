@@ -465,7 +465,7 @@ async fn the_replay_has_the_start_size_and_the_resizes_at_their_offsets() {
     terminals.resize(id, 100, 30).unwrap();
     terminals.input(id, b"echo two-$((6*7))\n").unwrap();
     let mut resizes = Vec::new();
-    let mut total = seen.len() as u64;
+    let mut total = replay.offset + replay.data.len() as u64 + seen.len() as u64;
     while !String::from_utf8_lossy(&seen).contains("two-42\r\n") {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         match tokio::time::timeout(left, sub.events.recv())
