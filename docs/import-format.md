@@ -348,7 +348,7 @@ More rules:
 - The identity of a child (`source.app` and `source_id`) is checked as for a root. A child that was imported before gives 409 `already_imported`, and the route imports nothing.
 - If one thread fails, the route removes all threads of the request, the children first.
 
-The imported sessions are `idle`. The import starts no pi process. The first prompt starts pi with the installed file. The route does not choose a model.
+The imported sessions are `stopped`, also when they are not archived. The import starts no pi process. A session with a file and no pi process is `stopped` everywhere in Perry. The first read of the entries or the first prompt starts pi with the installed file, and the status becomes `idle`. An imported session has no interruption mark and no continue prompt. The route does not choose a model.
 
 The attachments are stored in `<ws_root>/.perry/attachments/<import id>/<name>`, outside all worktrees. The route does not make attachment rows. The runner replaces the references in the session text with these paths.
 

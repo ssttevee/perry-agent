@@ -186,11 +186,9 @@ impl Db {
         .await?;
         let session = match import {
             Some(import) => {
-                let status = if import.archived {
-                    SessionStatus::Stopped
-                } else {
-                    SessionStatus::Idle
-                };
+                // No pi process runs for an imported session. `ensure_started` starts one
+                // on the first read or prompt, as for each other stopped session.
+                let status = SessionStatus::Stopped;
                 sqlx::query_as(
                     "UPDATE sessions SET pi_session_id = ?, pi_session_file = ?, status = ?,
                             archived_at = ?, imported_from = ?, imported_source = ?

@@ -2508,7 +2508,7 @@ async fn an_imported_child_has_its_links_and_the_parent_counts_it() {
         .create_imported_session(new_session(&p, &u), import_of(None, "root", false))
         .await
         .unwrap();
-    assert_eq!(root.status, SessionStatus::Idle);
+    assert_eq!(root.status, SessionStatus::Stopped);
 
     let with_trigger = |trigger| NewSession {
         trigger,

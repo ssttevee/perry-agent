@@ -78,6 +78,7 @@ impl H {
             .unwrap();
         db.migrate().await.unwrap();
         let runner = Arc::new(FakeRunner::new());
+        runner.set_strict_sessions(true);
         let state = AppState::new(db.clone(), runner.clone(), &config);
         let app = router(state).layer(from_fn(test_auth));
         let owner = user(&db, "owner").await;
@@ -384,7 +385,7 @@ fn aborts(ops: &[ImportOp]) -> Vec<(String, Option<String>)> {
 }
 
 #[tokio::test]
-async fn a_root_becomes_an_idle_session_with_its_file_worktree_and_times() {
+async fn a_root_becomes_a_stopped_session_with_its_file_worktree_and_times() {
     let h = H::new().await;
     h.runner.set_branches(&["main", "feature/example"]);
     let tar = one_root().tar();
@@ -400,7 +401,7 @@ async fn a_root_becomes_an_idle_session_with_its_file_worktree_and_times() {
 
     let row = h.db.get_session(id).await.unwrap().unwrap();
     assert_eq!(row.title.as_deref(), Some("Fix the build"));
-    assert_eq!(row.status.to_string(), "idle");
+    assert_eq!(row.status.to_string(), "stopped");
     assert_eq!(row.project_id.as_deref(), Some(h.project.as_str()));
     assert_eq!(row.created_at, "2026-11-01T10:00:00.000Z");
     assert_eq!(row.last_activity_at, "2026-11-01T11:30:00.000Z");
@@ -706,7 +707,7 @@ async fn a_delegate_and_a_side_chat_link_to_the_root_and_share_its_directory() {
     assert_eq!(delegate.title.as_deref(), Some("Docs check"));
     assert_eq!(delegate.cwd, root.cwd);
     assert!(delegate.worktree_id.is_none());
-    assert_eq!(delegate.status.to_string(), "idle");
+    assert_eq!(delegate.status.to_string(), "stopped");
     assert_eq!(
         delegate.imported_from.as_deref(),
         Some(r#"["example-app","src-delegate"]"#)
@@ -721,7 +722,7 @@ async fn a_delegate_and_a_side_chat_link_to_the_root_and_share_its_directory() {
     assert_eq!(side.cwd, root.cwd);
     assert!(side.worktree_id.is_none());
     assert!(side.pi_session_file.is_some());
-    assert_eq!(side.status.to_string(), "idle");
+    assert_eq!(side.status.to_string(), "stopped");
 
     // One worktree only: the one of the root.
     assert_eq!(h.worktree_adds().len(), 1);
@@ -1493,7 +1494,97 @@ async fn the_imported_session_has_no_pi_process_until_the_first_prompt() {
     let id = v["sessions"][0]["session_id"].as_str().unwrap();
     let (st, s) = h.get(&h.owner, &format!("/sessions/{id}")).await;
     assert_eq!(st, StatusCode::OK, "{s}");
-    assert_eq!(s["status"], "idle");
+    assert_eq!(s["status"], "stopped");
     assert_eq!(s["title"], "Fix the build");
     assert_eq!(s["created_at"], "2026-11-01T10:00:00.000Z");
+}
+
+#[tokio::test]
+async fn a_read_of_the_entries_of_an_imported_session_starts_it_with_the_installed_file() {
+    let h = H::new().await;
+    let (st, v) = h.import(one_root().tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let id = v["sessions"][0]["session_id"].as_str().unwrap().to_owned();
+    let installed =
+        h.db.get_session(&id)
+            .await
+            .unwrap()
+            .expect("the session exists")
+            .pi_session_file
+            .expect("the import stores the file");
+
+    let row = h.db.get_session(&id).await.unwrap().unwrap();
+    assert!(row.interrupted_at.is_none(), "no interrupted mark");
+    assert!(
+        h.db.claim_continue(&id, true).await.unwrap().is_none(),
+        "an imported session has no continue"
+    );
+
+    let (st, e) = h.get(&h.owner, &format!("/sessions/{id}/entries")).await;
+    assert_eq!(st, StatusCode::OK, "{e}");
+    let starts: Vec<_> = h
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::StartSession { request, .. } => Some(request),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts.len(), 1, "one start");
+    assert_eq!(
+        starts[0].pi_session_file.as_deref(),
+        Some(installed.as_str())
+    );
+    let (_, s) = h.get(&h.owner, &format!("/sessions/{id}")).await;
+    assert_eq!(s["status"], "idle");
+    assert!(s["interrupted_at"].is_null(), "no interrupted mark: {s}");
+}
+
+#[tokio::test]
+async fn a_prompt_to_an_imported_session_starts_it_with_the_installed_file() {
+    let h = H::new().await;
+    let (_, v) = h.import(one_root().tar()).await;
+    let id = v["sessions"][0]["session_id"].as_str().unwrap().to_owned();
+    let installed =
+        h.db.get_session(&id)
+            .await
+            .unwrap()
+            .expect("the session exists")
+            .pi_session_file
+            .unwrap();
+    let editor = h.editor.clone();
+    let (st, r) = h
+        .json(
+            &editor,
+            &format!("/sessions/{id}/prompt"),
+            json!({"text": "go on", "behavior": "follow_up"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let calls = h.calls();
+    assert!(calls.iter().any(|c| matches!(c,
+        Call::StartSession { request, .. }
+            if request.pi_session_file.as_deref() == Some(installed.as_str()))));
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, Call::Rpc { command, .. } if command["type"] == "prompt"))
+    );
+}
+
+#[tokio::test]
+async fn the_strict_fake_runner_refuses_a_session_that_it_did_not_start() {
+    let runner = FakeRunner::new();
+    runner.set_strict_sessions(true);
+    let uuid = |n: &str| uuid::Uuid::parse_str(n).unwrap();
+    let err = perry_server::api::runner::RunnerClient::rpc(
+        &runner,
+        perry_protocol::WorkspaceId::from_uuid(uuid("01900000-0000-7000-8000-000000000001"))
+            .unwrap(),
+        perry_protocol::SessionId::from_uuid(uuid("01900000-0000-7000-8000-000000000002")).unwrap(),
+        json!({"type": "get_entries"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, RunnerError::Rejected { code, .. } if code == "unknown_session"));
 }
