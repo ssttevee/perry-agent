@@ -74,6 +74,7 @@ What the user must test:
 
 - A server in the one-container mode ran `0.0.2-dev.2`. I built amd64 dev images `0.0.2-dev.4` from `main` (with WI-133), saved them with `docker save` and loaded them on the server host with `docker load`. No registry had these images.
 - The update with the full server image name in Settings > Instance > Updates used the local images and finished with success.
+- A second update, `0.0.2-dev.4` to `0.0.2-dev.5`, also finished with success. The update kept a new environment variable of the server container.
 - Not checked yet: a rollback with a broken image.
 
 ## Follow-ups
@@ -82,3 +83,4 @@ What the user must test:
 - Fail (or ask) when the image ID of the running server is unknown in the Compose mode.
 - Let the Updates page show the workspace and executor images that it will use for a server image name, before the click.
 - The UI test `the_thread_menu_archives_and_deletes_after_a_confirm` timed out once on Linux under load. Watch it; add it to the flaky list if it fails again.
+- The Updates page and `/api/v1/version` show `0.0.1+unknown` for a dev image of `scripts/release/images.sh --version 0.0.2-dev.5`. The script sets only the OCI labels. It does not pass `PERRY_BUILD_ID`, and the server version comes from `Cargo.toml`. Pass the version and the revision to the build, so that the user can see which build runs.
