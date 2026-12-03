@@ -2851,11 +2851,29 @@ fn import_session_types() {
                 offset: 3,
                 data: "aGk=".into(),
                 last: true,
+                max_session_bytes: None,
             },
         },
         json!({"type": "import_session", "id": 4, "op": {"op": "put", "import_id": SESSION,
                "file": {"kind": "attachment", "name": "a.txt"}, "offset": 3, "data": "aGk=",
                "last": true}}),
+    );
+    // A session chunk can carry the limit of the session file (WI-135).
+    check(
+        ServerToRunner::ImportSession {
+            id: RequestId(4),
+            op: ImportOp::Put {
+                import_id: SESSION.into(),
+                file: ImportFile::Session,
+                offset: 0,
+                data: "aGk=".into(),
+                last: true,
+                max_session_bytes: Some(512 * 1024 * 1024),
+            },
+        },
+        json!({"type": "import_session", "id": 4, "op": {"op": "put", "import_id": SESSION,
+               "file": {"kind": "session"}, "offset": 0, "data": "aGk=",
+               "last": true, "max_session_bytes": 536870912}}),
     );
     check(
         ServerToRunner::ImportSession {

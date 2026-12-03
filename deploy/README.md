@@ -330,6 +330,10 @@ Do not put Perry behind the forward-auth (the `forward_auth` or `authz` endpoint
 
 This is the same as no gate for the whole host. The simple rule is: no forward-auth rule for the Perry host.
 
+### Size limit of a session import
+
+The server accepts an import bundle up to 256 MiB. To change the limit, set `max_import_bytes` (in bytes) in the `[api]` section of `perry-server.toml`, or set `PERRY_API_MAX_IMPORT_BYTES` in the environment of the server container. The variable replaces the file. The value 0 is not allowed. The route writes the body to a temporary file, so the server needs free disk space of the size of the bundle, and the workspace volume needs the same space while the import runs. A workspace container with an older runner image keeps a limit of 256 MiB for one session file: recreate it to use the new limit. See `docs/install-manual.md`.
+
 ### Executors
 
 The Linux executor container (`deploy/executor.sh linux`) enrolls through the public URL (`PERRY_PUBLIC_URL`, here `https://perry.example.org`) with the system CA store, and then connects to `http://perry-server:7443` on the stack network. The container must resolve the public name. `deploy/executor.sh macos` prints the commands for the public URL, with no `--ca-cert`.

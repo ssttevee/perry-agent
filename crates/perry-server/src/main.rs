@@ -252,6 +252,12 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .with_context(|| format!("cannot listen on {}", config.listen))?;
+    if config.api.max_import_bytes != perry_protocol::import::DEFAULT_MAX_BUNDLE_BYTES {
+        tracing::info!(
+            max_import_bytes = config.api.max_import_bytes,
+            "the size limit of an import is not the default"
+        );
+    }
     tracing::info!(listen = %config.listen, "perry-server started");
     // The private listener serves only the executor connect path (design-v6 section 4.3).
     let executor_listen = config

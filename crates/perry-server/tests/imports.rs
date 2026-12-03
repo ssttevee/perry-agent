@@ -344,6 +344,7 @@ fn staged(ops: &[ImportOp], import_id: &str, wanted: &ImportFile) -> Vec<u8> {
             offset,
             data,
             last,
+            ..
         } = op
             && id == import_id
             && file == wanted
@@ -1278,8 +1279,9 @@ async fn an_invalid_bundle_gets_400_with_the_code_and_the_runner_is_not_called()
 #[tokio::test]
 async fn a_bundle_over_the_size_setting_gets_413() {
     let tar = one_root().tar();
+    let tar_len = tar.len();
     let h = H::with_config(ApiConfig {
-        max_import_bytes: tar.len() as u64,
+        max_import_bytes: tar_len as u64,
         ..ApiConfig::default()
     })
     .await;
@@ -1290,7 +1292,75 @@ async fn a_bundle_over_the_size_setting_gets_413() {
     let (st, v) = h.import_as(Some(&h.editor.clone()), longer).await;
     assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE, "{v}");
     assert_eq!(v["code"], "too_large");
+    // The message names the limit and the setting.
+    let message = v["message"].as_str().unwrap_or_default();
+    assert!(message.contains(&tar_len.to_string()), "{message}");
+    assert!(message.contains("api.max_import_bytes"), "{message}");
+    assert!(message.contains("PERRY_API_MAX_IMPORT_BYTES"), "{message}");
     assert_eq!(h.session_count().await, 1);
+}
+
+/// The limits of the session file that the route sends (WI-135).
+fn session_limits(ops: &[ImportOp]) -> Vec<Option<u64>> {
+    ops.iter()
+        .filter_map(|op| match op {
+            ImportOp::Put {
+                file: ImportFile::Session,
+                max_session_bytes,
+                ..
+            } => Some(*max_session_bytes),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_default_limit_sends_no_session_limit_to_the_runner() {
+    let h = H::new().await;
+    let (st, v) = h.import(one_root().tar()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let limits = session_limits(&h.import_ops());
+    assert!(!limits.is_empty());
+    assert!(limits.iter().all(Option::is_none), "{limits:?}");
+}
+
+#[tokio::test]
+async fn a_bundle_over_the_default_limit_passes_with_a_larger_setting() {
+    let mut s = Session::new("sess-huge", 0x3000);
+    s.session_info("Huge");
+    // 257 lines of 1 MiB: the session file is larger than 256 MiB.
+    for _ in 0..257 {
+        s.user(&"x".repeat(1024 * 1024));
+    }
+    let tar = Bundle::new(vec![thread("root", "root", "Huge")])
+        .session("root", &s)
+        .tar();
+    let default_limit = 256 * 1024 * 1024;
+    assert!(tar.len() as u64 > default_limit);
+    // The default setting refuses it.
+    let h = H::new().await;
+    let (st, v) = h.import(tar.clone()).await;
+    assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE, "{v}");
+    assert_eq!(h.session_count().await, 0);
+    drop(h);
+    // A larger setting accepts it, and the runner gets the limit with each chunk.
+    let limit = 300 * 1024 * 1024;
+    let h = H::with_config(ApiConfig {
+        max_import_bytes: limit,
+        ..ApiConfig::default()
+    })
+    .await;
+    let (st, v) = h.import(tar).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let ops = h.import_ops();
+    let limits = session_limits(&ops);
+    assert!(limits.len() > 1);
+    assert!(limits.iter().all(|l| *l == Some(limit)), "{limits:?}");
+    let (import_id, _) = commits(&ops).remove(0);
+    assert_eq!(
+        staged(&ops, &import_id, &ImportFile::Session).len(),
+        s.bytes().len()
+    );
 }
 
 #[tokio::test]

@@ -92,6 +92,7 @@ An empty value counts as not set. A variable replaces the same value of a config
 | `PERRY_AUTH_SCOPES` | `profile,email,groups` | Scopes in addition to `openid`, separated by commas. |
 | `PERRY_WORKSPACE_IMAGE` | `ghcr.io/ssttevee/perry-workspace:<version>` | The workspace image. `PERRY_RUNNER_IMAGE` is the old name. |
 | `PERRY_NETWORK` | `perry-net` | The Docker network of the server and the workspace containers. |
+| `PERRY_API_MAX_IMPORT_BYTES` | `268435456` (256 MiB) | The largest session import bundle, in bytes. It must not be 0. Same as `api.max_import_bytes` (section 7). |
 | `PERRY_APPS_DOMAIN` | none (proxy off) | The base domain of the workspace port proxy (section 7). |
 | `PERRY_WEB_DIR` | `/usr/share/perry/web` | The web client files. An empty value runs a headless server. |
 | `PERRY_EXECUTOR_LISTEN` | none | A second plain listener for executors, for example `0.0.0.0:7443` (section 7). |
@@ -141,6 +142,14 @@ Set `server_url = "http://192.0.2.10:7443"` in the executor config. Never publis
 ### The workspace port proxy
 
 Set `PERRY_APPS_DOMAIN=apps.example.org`. You need the DNS name `*.apps.example.org` and a wildcard certificate. The proxy sends `*.apps.example.org` to port 8080 of the server, like the main host. The domain must not be the main host or a parent of it.
+
+### Size limit of a session import
+
+The import route accepts a bundle up to 256 MiB. A thread with its children must fit in one bundle. To import a larger bundle, raise the limit: set `PERRY_API_MAX_IMPORT_BYTES` (a number of bytes) or `max_import_bytes` in the `[api]` section of the config file. The variable replaces the file. The server refuses the value 0. It writes the value to the log at the start when it is not the default. A refused import (413 `too_large`) names the limit and the setting.
+
+A larger limit needs more resources. The server writes the body of each import to a temporary file, so it needs free disk space of the size of the bundle. The workspace container needs the same space in the workspace volume while the import runs. The server does not keep the bundle in memory, but the validation keeps some data for each entry of a session, so memory use grows with the number of entries. Imports of different workspaces can run at the same time. Do not set the limit larger than your free disk space.
+
+A workspace container with an older runner image keeps a limit of 256 MiB for one session file. Recreate the workspace container to use the new limit.
 
 ### The dev registry
 

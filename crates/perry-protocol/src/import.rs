@@ -22,6 +22,10 @@ pub const MANIFEST_PATH: &str = "manifest.json";
 /// `<perry-import://attachments/<thread key>/<name>>` (with the angle brackets).
 pub const ATTACHMENT_REF_PREFIX: &str = "<perry-import://attachments/";
 
+/// The default size limit of a bundle (256 MiB). A server can set another value
+/// (`api.max_import_bytes`).
+pub const DEFAULT_MAX_BUNDLE_BYTES: u64 = 256 * 1024 * 1024;
+
 /// The limits that Perry applies to a bundle. The values of [`ImportLimits::default`] are the
 /// limits of `perry-import-v1`. A test can use smaller values.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +57,7 @@ pub struct ImportLimits {
 impl Default for ImportLimits {
     fn default() -> Self {
         Self {
-            max_bundle_bytes: 256 * 1024 * 1024,
+            max_bundle_bytes: DEFAULT_MAX_BUNDLE_BYTES,
             max_line_bytes: 8 * 1024 * 1024,
             max_files: 10_000,
             max_attachment_bytes: 25 * 1024 * 1024,

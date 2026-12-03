@@ -29,7 +29,9 @@ secrets_key_file = "./secrets.key"
 # ws_resync_buffer = 4096
 # The largest file of an upload to a prompt, in bytes (25 MiB).
 # max_attachment_bytes = 26214400
-# The largest session import bundle, in bytes (256 MiB).
+# The largest session import bundle, in bytes (256 MiB). It must not be 0. The environment
+# variable PERRY_API_MAX_IMPORT_BYTES replaces it. A larger value needs more free disk space in
+# the temporary directory of the server and in the workspace volume (see the install manual).
 # max_import_bytes = 268435456
 
 [auth]

@@ -72,6 +72,8 @@ pub const WORKSPACE_IMAGE_ENV: &str = "PERRY_WORKSPACE_IMAGE";
 pub const RUNNER_IMAGE_ENV: &str = "PERRY_RUNNER_IMAGE";
 pub const NETWORK_ENV: &str = "PERRY_NETWORK";
 pub const APPS_DOMAIN_ENV: &str = "PERRY_APPS_DOMAIN";
+/// The environment variable that sets `api.max_import_bytes`.
+pub const MAX_IMPORT_BYTES_ENV: &str = "PERRY_API_MAX_IMPORT_BYTES";
 
 /// The name of the environment variable that sets `executor.listen`.
 pub const EXECUTOR_LISTEN_ENV: &str = "PERRY_EXECUTOR_LISTEN";
@@ -217,6 +219,22 @@ pub fn load_config(
         section(&mut root, "proxy")?.insert("base_domain".into(), text(v));
     }
 
+    if let Some(v) = get(MAX_IMPORT_BYTES_ENV) {
+        let bytes: u64 = v.parse().map_err(|_| {
+            ConfigError::Env(format!(
+                "{MAX_IMPORT_BYTES_ENV} must be a whole number of bytes"
+            ))
+        })?;
+        section(&mut root, "api")?.insert(
+            "max_import_bytes".into(),
+            Value::Integer(
+                i64::try_from(bytes).map_err(|_| {
+                    ConfigError::Env(format!("{MAX_IMPORT_BYTES_ENV} is too large"))
+                })?,
+            ),
+        );
+    }
+
     if !root.contains_key("base_url") {
         return Err(ConfigError::Invalid(format!(
             "the public base URL is not set (set {BASE_URL_ENV}, or base_url in the config file)"
@@ -228,6 +246,11 @@ pub fn load_config(
             // The message of a type error can quote a value. Show only the first line.
             ConfigError::Invalid(e.message().to_owned())
         })?;
+    if config.api.max_import_bytes == 0 {
+        return Err(ConfigError::Invalid(format!(
+            "api.max_import_bytes ({MAX_IMPORT_BYTES_ENV}) must be larger than 0"
+        )));
+    }
     Ok(config)
 }
 
@@ -319,6 +342,46 @@ mod tests {
         assert_eq!(config.docker.workspace_image, "old:1");
         // The debug output hides the secret.
         assert!(!format!("{config:?}").contains("s3cret"));
+    }
+
+    #[test]
+    fn the_import_size_comes_from_the_file_or_the_environment() {
+        let base = [("PERRY_BASE_URL", "http://x")];
+        let default = load_config(None, &env_of(&base)).unwrap();
+        assert_eq!(default.api.max_import_bytes, 256 * 1024 * 1024);
+        let file = "base_url = \"http://x\"\ndata_dir = \"/d\"\n[api]\nmax_import_bytes = 1000\n";
+        let config = load_config(Some(file), &env_of(&[])).unwrap();
+        assert_eq!(config.api.max_import_bytes, 1000);
+        // The variable wins over the file.
+        let env = env_of(&[("PERRY_API_MAX_IMPORT_BYTES", "2000")]);
+        let config = load_config(Some(file), &env).unwrap();
+        assert_eq!(config.api.max_import_bytes, 2000);
+        let env = env_of(&[
+            ("PERRY_BASE_URL", "http://x"),
+            ("PERRY_API_MAX_IMPORT_BYTES", " 3000 "),
+        ]);
+        assert_eq!(load_config(None, &env).unwrap().api.max_import_bytes, 3000);
+    }
+
+    #[test]
+    fn a_bad_import_size_is_refused() {
+        for value in ["0", "abc", "-5", "1.5", "99999999999999999999"] {
+            let pairs = [
+                ("PERRY_BASE_URL", "http://x"),
+                ("PERRY_API_MAX_IMPORT_BYTES", value),
+            ];
+            let env = env_of(&pairs);
+            let err = load_config(None, &env).unwrap_err().to_string();
+            assert!(
+                err.contains("max_import_bytes") || err.contains("PERRY_API"),
+                "{err}"
+            );
+        }
+        let file = "base_url = \"http://x\"\ndata_dir = \"/d\"\n[api]\nmax_import_bytes = 0\n";
+        let err = load_config(Some(file), &env_of(&[]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("max_import_bytes"), "{err}");
     }
 
     #[test]

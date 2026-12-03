@@ -41,6 +41,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 
+use crate::config::MAX_IMPORT_BYTES_ENV;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::State;
@@ -49,8 +50,8 @@ use base64::Engine;
 use futures_util::StreamExt;
 use perry_protocol::WorkspaceId;
 use perry_protocol::import::{
-    ArchivePath, ImportIssue, ImportLimits, Manifest, ManifestThread, ThreadKind,
-    classify_archive_path, normalize_git_remote, parse_timestamp,
+    ArchivePath, DEFAULT_MAX_BUNDLE_BYTES, ImportIssue, ImportLimits, Manifest, ManifestThread,
+    ThreadKind, classify_archive_path, normalize_git_remote, parse_timestamp,
 };
 use perry_protocol::rest::{ImportResponse, ImportSource, ImportedSession};
 use perry_protocol::runner::{GitOp, GitResult, ImportFile, ImportOp};
@@ -316,12 +317,16 @@ async fn spool(body: Body, limit: u64) -> ApiResult<std::fs::File> {
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| ApiErr::bad_request(format!("cannot read the body: {e}")))?;
-        total += chunk.len() as u64;
+        total = total.saturating_add(chunk.len() as u64);
         if total > limit {
             return Err(ApiErr::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "too_large",
-                format!("the bundle is larger than {limit} bytes"),
+                format!(
+                    "the bundle is larger than the limit of {limit} bytes; \
+                     the administrator can raise the limit with the server setting \
+                     `api.max_import_bytes` (environment variable `{MAX_IMPORT_BYTES_ENV}`)"
+                ),
             ));
         }
         out.write_all(&chunk).await.map_err(ApiErr::internal)?;
@@ -618,12 +623,18 @@ async fn run(
     };
     let mut failure: Option<ApiErr> = None;
     while let Some(chunk) = rx.recv().await {
+        // A session file can be as large as the bundle. An older runner ignores this field
+        // and keeps its own limit of 256 MiB. The field is not sent for the default limit.
+        let max_session_bytes = (chunk.file == ImportFile::Session
+            && limits.max_bundle_bytes > DEFAULT_MAX_BUNDLE_BYTES)
+            .then_some(limits.max_bundle_bytes);
         let op = ImportOp::Put {
             import_id: chunk.import_id,
             file: chunk.file,
             offset: chunk.offset,
             data: chunk.data,
             last: chunk.last,
+            max_session_bytes,
         };
         if let Err(err) = st.runner.import_session(ws, op).await {
             failure = Some(import_err(err));

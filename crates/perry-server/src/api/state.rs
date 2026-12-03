@@ -30,7 +30,9 @@ pub struct ApiConfig {
     pub ws_root: String,
     /// The largest file of an upload, in bytes (WI-071). The default is 25 MiB.
     pub max_attachment_bytes: u64,
-    /// The largest session import bundle, in bytes (WI-129). The default is 256 MiB.
+    /// The largest session import bundle, in bytes (WI-129). The default is 256 MiB. It must
+    /// not be 0. The environment variable `PERRY_API_MAX_IMPORT_BYTES` replaces it. A
+    /// session file can be as large as the bundle (WI-135).
     pub max_import_bytes: u64,
     /// The public URL of the server. The enrollment commands of executors use it. The app
     /// sets it from `base_url`.
@@ -52,7 +54,7 @@ impl Default for ApiConfig {
             ws_resync_buffer: limits.resync_buffer,
             ws_root: "/ws".to_owned(),
             max_attachment_bytes: 25 * 1024 * 1024,
-            max_import_bytes: 256 * 1024 * 1024,
+            max_import_bytes: perry_protocol::import::DEFAULT_MAX_BUNDLE_BYTES,
             public_url: String::new(),
             executor_ca_url: None,
             executor_ca_file: None,
