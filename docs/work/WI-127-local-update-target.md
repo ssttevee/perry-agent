@@ -64,8 +64,15 @@ What the user must test:
 - Copy a dev build with `docker save` and `docker load` to the other machine. Type the full server image name in Settings > Instance > Updates. The update must start with no pull of that image, and must end `done`.
 - Do this first with the build that has this change. The OLD server runs the pull step, so a server without this change still pulls and fails for a local-only image.
 
+### Orchestrator checks after the merge
+
+- `scripts/check-all.sh` on Linux (dev workspace container): all steps ok except one UI test, `views::sidebar::tests::the_thread_menu_archives_and_deletes_after_a_confirm` ("timeout: the delete"). It passed 5 times alone and in 2 more full runs of the UI tests. This item did not change the sidebar, so the cause is the load of the machine.
+- macOS: the child run on the branch passed. `main` had no other changes.
+- Windows: not run. The Windows executor is offline.
+
 ## Follow-ups
 
 - Show the image ID check and the local or pulled source of each image in the update log or in the row.
 - Fail (or ask) when the image ID of the running server is unknown in the Compose mode.
 - Let the Updates page show the workspace and executor images that it will use for a server image name, before the click.
+- The UI test `the_thread_menu_archives_and_deletes_after_a_confirm` timed out once on Linux under load. Watch it; add it to the flaky list if it fails again.
