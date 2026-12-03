@@ -76,6 +76,7 @@ What the user must test:
 - The update with the full server image name in Settings > Instance > Updates used the local images and finished with success.
 - A second update, `0.0.2-dev.4` to `0.0.2-dev.5`, also finished with success. The update kept a new environment variable of the server container.
 - A third update, `0.0.2-dev.5` to `0.0.2-dev.6`, started with `POST /admin/update` (a desktop token of an admin), finished in about 8 s. The workspace container moved to the new image at its next start.
+- Updates to `0.0.2-dev.7` and `0.0.2-dev.8` (images streamed with `ssh host 'gunzip -c | docker load' < file`) finished in about 10 s each. After the dev.8 update, the workspace runner was busy (`recent_use`, a read 4 s before) and kept the old image. The server made the container again with the new image about 35 s later.
 - Not checked yet: a rollback with a broken image.
 
 ## Follow-ups
