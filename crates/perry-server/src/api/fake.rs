@@ -536,10 +536,12 @@ impl RunnerClient for FakeRunner {
         session: SessionId,
     ) -> Result<(), RunnerError> {
         self.record(Call::StopSession { workspace, session })?;
-        self.lock().started.remove(&session);
         match self.lock().fail_stop.take() {
             Some(err) => Err(err),
-            None => Ok(()),
+            None => {
+                self.lock().started.remove(&session);
+                Ok(())
+            }
         }
     }
 
@@ -620,6 +622,7 @@ impl RunnerClient for FakeRunner {
             since_seq,
             epoch,
         })?;
+        self.check_started(session)?;
         let delay = self.lock().resync_delay;
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
