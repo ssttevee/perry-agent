@@ -1,10 +1,10 @@
 # WI-163: Workspace data on a host folder
 
-- Status: todo
+- Status: in-progress
 - Wave: 55
 - Depends on: –
 - Path: `crates/perry-server` (the Docker code of the workspace containers, the config, the settings answer), `docs/deploy*.md` and `docs/design.md`
-- Branch: –
+- Branch: `ssttevee/workspace-data-dir`
 
 ## Goal
 
