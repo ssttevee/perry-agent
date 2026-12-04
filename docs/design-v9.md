@@ -186,6 +186,10 @@ Limits:
 - The rate limit is in the memory of the server: a sliding window of 60 seconds with at most 30 calls for each asking session. A read of a linked thread and each search count, after the other checks pass. A restart of the server clears the counts. The server test sets the 5 seconds with `AppState::linked_read.set_timeout`.
 - The own search goes through the server and the runner of the own workspace in the same way. So an old runner of the own workspace also gives a note.
 
+### 9.6 The own workspace (WI-151)
+
+Decision of the user (2026-12-04): `read_thread` reads and searches every session of the own workspace that the user can view (the user of section 9.3), as it does for a linked workspace. The old readable set (the parent chain, the children, the linked threads) no longer limits the reads of the own workspace. The model still cannot choose the user. Archived sessions of the own workspace stay readable as before (`read_thread` read archived children and links already); search skips archived sessions unless the `thread` argument names one.
+
 ## 10. Thread links across workspaces (WI-147, WI-148)
 
 Decision of the user (2026-12-04): a prompt can link a thread of a linked workspace, as it can link a thread of its own workspace (`docs/design.md` section 9.2.3).
