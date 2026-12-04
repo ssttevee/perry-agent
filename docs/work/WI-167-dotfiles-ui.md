@@ -1,10 +1,10 @@
 # WI-167: Dotfiles: clients
 
-- Status: todo
+- Status: in-progress
 - Wave: 56
 - Depends on: 166 (API contract)
 - Path: `crates/perry-client-core`, `ui/perry-ui` (two settings pages), `ui/fixture`
-- Branch: –
+- Branch: `ssttevee/dotfiles-ui`
 
 ## Goal
 
