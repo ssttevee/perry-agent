@@ -1,4 +1,4 @@
-# Perry design, iteration 9: workspace links
+# Perry design, iteration 9: workspace links and environment settings
 
 Status: plan (2026-12-04). This file adds to `docs/design.md` and `docs/design-v2.md` to `docs/design-v8.md`.
 
@@ -111,6 +111,8 @@ How the message reaches pi (WI-143): pi has no RPC command for a custom message,
 | WI-146 | Read and search across linked workspaces (section 9): the readable set of `read_thread`, the search mode of `read_thread` (`query`, `workspace`), the server requests and the runner search. Tests. |
 | WI-147 | Thread links across workspaces, server and tools (section 10). Depends on WI-146. |
 | WI-148 | Thread links across workspaces, the link picker and the chips in the clients (section 10). |
+| WI-149 | Environment settings: data, API, merge, expansion and the delivery to the workspace containers and the executors (section 11). |
+| WI-150 | Environment settings: the Instance and the workspace pages in the clients (section 11). |
 
 WI-143 and WI-144 can run at the same time. The API of section 3 and the message format of section 5 are the contract between them.
 
@@ -174,4 +176,65 @@ Decision of the user (2026-12-04): a prompt can link a thread of a linked worksp
 - The link picker of the prompt box lists the threads of the own workspace and of each linked workspace where the user has the `View` right, grouped by workspace (the own workspace first). It uses `GET /workspaces/{ws}/links` and the session list of each linked workspace.
 - A chip of a target in another workspace shows "<workspace> / <title>". A click opens the thread if the client can show it.
 - An old server answers 400 for a target in another workspace. The client shows the error text of the server.
+
+## 11. Environment settings (WI-149, WI-150)
+
+Decisions of the user (2026-12-04):
+
+- Perry has environment variable settings at two levels: the instance and the workspace. A workspace inherits the instance values and can override them.
+- An instance value can hold the token `{WORKSPACE}`. Perry replaces it with the workspace.
+- A value can refer to a variable of the place where it runs with `${NAME}`. The place expands it: the workspace container, or the executor (each executor has its own paths).
+- Perry sets only one default: `XDG_CACHE_HOME=${PERRY_CACHE_DIR}/xdg` at the instance level. Perry sets no variable for one language or one tool (no `CARGO_HOME`, `ZIG_GLOBAL_CACHE_DIR`, `npm_config_cache` and so on). A user adds those in the settings when a project needs them.
+
+### 11.1 Data
+
+Migration `0149_env_settings.sql` (additive):
+
+```
+env_settings(id, workspace_id NULL, name, value NULL, unset INTEGER NOT NULL DEFAULT 0,
+             updated_by, updated_at)
+  UNIQUE(workspace_id, name)   -- workspace_id NULL: the instance level
+```
+
+- The migration adds the instance row `XDG_CACHE_HOME = ${PERRY_CACHE_DIR}/xdg`. An admin can change or delete it.
+- A name matches `^[A-Za-z_][A-Za-z0-9_]{0,127}$`. Perry refuses the names that it owns or that break the runner: `PERRY_*`, `PI_*`, `PATH`, `HOME`, `USER`, `SHELL`, `PWD`. A value has at most 4 KiB. A level has at most 200 variables.
+- A workspace row with `unset = 1` removes the instance variable of the same name for that workspace.
+- The values are not secrets. Members who can view the workspace can read them. Keys and tokens stay on the Secrets page.
+
+### 11.2 The effective environment of a workspace
+
+1. Start with the instance rows. Apply the workspace rows by name: a value replaces the instance value, `unset` removes it.
+2. Replace `{WORKSPACE}` with the ID of the workspace (in instance and workspace values). The ID is stable and safe in a path. `{{WORKSPACE}}` gives the literal text.
+3. Leave `${NAME}` as it is. The target expands it (section 11.3).
+
+### 11.3 Expansion at the target
+
+- The workspace container: Perry sets `PERRY_CACHE_DIR=/ws/cache` (a folder on the workspace volume, so it stays when the container is made again). The runner expands `${NAME}` with the environment of the runner process and the Perry variables (`PERRY_CACHE_DIR`), not with other settings, so the order of the settings does not matter. An unknown name becomes empty, with a warning in the runner log. `$${` gives a literal `${`.
+- An executor: the server sends the effective environment with each command. The executor expands `${NAME}` with its own environment and `PERRY_CACHE_DIR` (`<root>/cache/<workspace id>`, as now). Then the `[env]` table of `config.toml` applies and wins, as now, so a machine can still correct a value. On Windows, the executor writes the path with forward slashes, as `scripts/check-all.sh` does for `PERRY_CACHE_DIR`.
+
+### 11.4 Where the environment applies
+
+- The workspace container: each new pi process (sessions, delegates, side chats and the short pi process), each new terminal and each command that the runner starts for a session. It does not apply to the runner process itself or to git operations of Perry.
+- A change: the server pushes the effective environment to the runner with the config (as the layers). The runner marks the idle pi processes stale (WI-140): the next command restarts them with the new environment. A running turn is not cut. Open terminals keep their environment; a new terminal gets the new one.
+- An executor: each `run_on` command and each terminal of an executor.
+
+### 11.5 API
+
+| Route | Right | Result |
+|---|---|---|
+| `GET /config/global/env` | admin | `{items: [{name, value}], revision}` |
+| `PUT /config/global/env` `{items, revision}` | admin | the new list. 409 when the revision is old. |
+| `GET /workspaces/{ws}/env` | `View` | `{items: [{name, value?, unset}], inherited: [{name, value}], effective: [{name, value, source}], revision}`. `source` is `instance` or `workspace`. `inherited` is the instance list after `{WORKSPACE}`. |
+| `PUT /workspaces/{ws}/env` `{items, revision}` | owner or admin | the new list. 409 when the revision is old. |
+
+Errors: 400 `invalid_name`, `reserved_name`, `value_too_long`, `too_many`. A change pushes the environment to the runners (all runners for the instance level).
+
+### 11.6 Clients (WI-150)
+
+- Settings > Instance > Environment: a table of name and value, add, change, delete. A note explains `{WORKSPACE}` and `${NAME}`.
+- Settings > workspace > Environment: the inherited variables (read-only rows with "Override" and "Unset"), the own variables, and the effective result with the source of each value.
+
+### 11.7 The dev image
+
+`docker/workspace-dev/Dockerfile` sets `CARGO_HOME`, `SCCACHE_DIR`, `SCCACHE_CACHE_SIZE`, `RUSTC_WRAPPER` and `CARGO_INCREMENTAL`. These are tool variables, so they move out of the image into the docs: `docs/dev-with-perry.md` shows them as workspace settings for a Perry development workspace (for example `CARGO_HOME=${PERRY_CACHE_DIR}/cargo`). The image keeps the tools.
 

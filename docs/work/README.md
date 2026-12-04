@@ -186,6 +186,8 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-146](WI-146-linked-read-search.md) | Read and search across linked workspaces | 47 | 143 | todo |
 | [WI-147](WI-147-cross-workspace-thread-links.md) | Thread links across workspaces: server and tools | 48 | 146 | todo |
 | [WI-148](WI-148-cross-workspace-link-picker.md) | Thread links across workspaces: link picker and chips | 48 | – | todo |
+| [WI-149](WI-149-env-settings-server.md) | Environment settings: server, runner and executor | 48 | 140 | todo |
+| [WI-150](WI-150-env-settings-ui.md) | Environment settings: settings pages | 48 | – | todo |
 
 ## Backlog (not yet in a wave)
 
