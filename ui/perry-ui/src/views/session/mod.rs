@@ -429,6 +429,7 @@ impl SessionPane {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn test_key(&self) -> SessionKey {
         self.key
     }

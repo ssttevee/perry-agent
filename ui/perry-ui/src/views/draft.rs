@@ -1466,11 +1466,6 @@ impl DraftPane {
             .map(|c| c.label)
             .collect()
     }
-    pub(crate) fn test_link_workspaces(
-        &self,
-    ) -> Vec<perry_protocol::workspace_links::LinkedWorkspace> {
-        self.link_workspaces.values().cloned().collect()
-    }
     pub(crate) fn test_link_ids(&self) -> Vec<SessionId> {
         self.link_ids.clone()
     }
