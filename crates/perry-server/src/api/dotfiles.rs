@@ -48,6 +48,18 @@ fn check_path(path: &str) -> ApiResult<()> {
 /// Check the effective set that a change gives. `instance` and `workspace` are the rows of the
 /// two levels after the change.
 fn check_set(instance: &[DotfileRow], workspace: &[DotfileRow], what: &str) -> ApiResult<()> {
+    // The merge joins paths that differ only in case, so look for them in each level first.
+    for rows in [instance, workspace] {
+        let mut seen = std::collections::HashSet::new();
+        for row in rows {
+            if !seen.insert(row.path.to_ascii_lowercase()) {
+                return Err(bad(
+                    proto::DOTFILE_ERROR_CONFLICT,
+                    format!("{what}: `{}` is in the level two times (case)", row.path),
+                ));
+            }
+        }
+    }
     merge(instance, workspace).check().map_err(|text| {
         let code = if text.starts_with("there are more") {
             proto::DOTFILE_ERROR_TOO_MANY
