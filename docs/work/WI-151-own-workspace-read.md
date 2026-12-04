@@ -1,6 +1,6 @@
 # WI-151: read_thread reads and searches all sessions of the own workspace
 
-- Status: todo
+- Status: in-progress
 - Wave: 48
 - Depends on: 146, 147
 - Path: `crates/perry-server` (the readable set and the checks of `read_thread`, `api/linked_read.rs`, `RunnerRequest::ReadableThreads`), `crates/perry-runner` (the read checks of the thread routes), `docker/runner/pi/perry/threads.ts` (the tool text), `docs/design.md` section 9.2.3
