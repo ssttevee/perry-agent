@@ -112,6 +112,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_link_in_another_workspace_has_the_workspace_fields() {
+        let details = json!({"links": [
+            {"id": id(20), "title": "Button", "workspace_id": id(7), "workspace_name": " Fabrum "},
+            // A name without a valid workspace id does not count.
+            {"id": id(21), "workspace_id": "bad", "workspace_name": "Fabrum"},
+            {"id": id(22)},
+        ]});
+        let links = parse_thread_links(Some(&details));
+        assert_eq!(links[0].workspace_id, Some(id(7).parse().unwrap()));
+        assert_eq!(links[0].workspace_name.as_deref(), Some("Fabrum"));
+        assert_eq!(links[1].workspace_id, None);
+        assert_eq!(links[1].workspace_name, None);
+        assert_eq!(links[2].workspace_id, None);
+    }
+
+    #[test]
     fn thread_links_are_read_from_the_details() {
         let details = json!({"links": [
             {"id": id(20), "title": " Plan ", "kind": "side_chat", "archived": true},

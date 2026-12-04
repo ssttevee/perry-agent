@@ -422,6 +422,13 @@ impl SessionPane {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_link_chip_labels(&self, cx: &gpui::App) -> Vec<String> {
+        self.link_chip_items(cx)
+            .into_iter()
+            .map(|c| c.label)
+            .collect()
+    }
+
     pub(crate) fn test_key(&self) -> SessionKey {
         self.key
     }

@@ -707,6 +707,11 @@ impl FixtureServer {
     pub fn session_id(n: u64) -> String {
         id(n)
     }
+
+    /// The ID of a fixture workspace by its number (1, or 2 to 20 for `add_other_workspace`).
+    pub fn workspace_id(n: u64) -> String {
+        id(n)
+    }
 }
 
 fn settings_routes() -> Router<Arc<Shared>> {

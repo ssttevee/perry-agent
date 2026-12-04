@@ -251,4 +251,112 @@ mod tests {
         assert_eq!(by_project.len(), 1);
         assert_eq!(by_project[0].id, sid(12));
     }
+
+    fn fabrum() -> LinkedWorkspace {
+        LinkedWorkspace {
+            id: sid_ws(7),
+            name: "Fabrum".to_owned(),
+            slug: "fabrum".to_owned(),
+        }
+    }
+
+    fn group(sessions: Vec<Session>) -> LinkedGroup {
+        LinkedGroup {
+            workspace: fabrum(),
+            sessions,
+        }
+    }
+
+    #[test]
+    fn the_own_group_comes_first_then_each_linked_group() {
+        let snap = two_servers();
+        let linked = [group(vec![
+            session(40, 7, 9, "idle", "2026-03-01T00:00:00Z"),
+            session(41, 7, 9, "idle", "2026-03-05T00:00:00Z"),
+        ])];
+        let groups = thread_groups(&snap, &linked, ServerId(1), sid_ws(1), None, &[], "", 0);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].name, "team");
+        assert!(groups[0].workspace.is_none());
+        assert_eq!(groups[1].name, "Fabrum");
+        assert_eq!(groups[1].workspace, Some(fabrum()));
+        // Newest first inside a group. Each option knows its workspace.
+        let ids: Vec<_> = groups[1].options.iter().map(|o| o.id).collect();
+        assert_eq!(ids, vec![sid(41), sid(40)]);
+        assert!(groups[1].options.iter().all(|o| o.workspace.is_some()));
+        assert!(groups[0].options.iter().all(|o| o.workspace.is_none()));
+    }
+
+    #[test]
+    fn search_and_skip_apply_to_a_linked_group_and_an_empty_group_goes() {
+        let snap = two_servers();
+        let mut a = session(40, 7, 9, "idle", "2026-03-01T00:00:00Z");
+        a.title = Some("Button spec".to_owned());
+        let mut b = session(41, 7, 9, "idle", "2026-03-02T00:00:00Z");
+        b.title = Some("Card spec".to_owned());
+        let linked = [group(vec![a, b])];
+        let by_title = thread_groups(
+            &snap,
+            &linked,
+            ServerId(1),
+            sid_ws(1),
+            None,
+            &[],
+            "BUTTON",
+            0,
+        );
+        assert_eq!(by_title.len(), 1);
+        assert_eq!(by_title[0].options[0].id, sid(40));
+        // The skip list leaves out a chosen link, so the group has one row.
+        let skipped = thread_groups(
+            &snap,
+            &linked,
+            ServerId(1),
+            sid_ws(1),
+            None,
+            &[sid(40)],
+            "spec",
+            0,
+        );
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].options.len(), 1);
+        assert_eq!(skipped[0].options[0].id, sid(41));
+        // Nothing matches: no group at all.
+        assert!(
+            thread_groups(&snap, &linked, ServerId(1), sid_ws(1), None, &[], "zzz", 0).is_empty()
+        );
+    }
+
+    #[test]
+    fn a_linked_group_leaves_out_delegates() {
+        let snap = two_servers();
+        let mut delegate = session(40, 7, 9, "idle", "2026-03-01T00:00:00Z");
+        delegate.trigger = SessionTrigger::Delegate;
+        let linked = [group(vec![delegate])];
+        let groups = thread_groups(&snap, &linked, ServerId(1), sid_ws(1), None, &[], "", 0);
+        assert_eq!(groups.len(), 1);
+    }
+
+    #[test]
+    fn the_label_has_the_workspace_only_for_another_workspace() {
+        assert_eq!(
+            link_label(Some("Fabrum"), "Button spec"),
+            "Fabrum / Button spec"
+        );
+        assert_eq!(link_label(None, "Button spec"), "Button spec");
+    }
+
+    #[test]
+    fn the_chip_title_uses_the_live_session_then_the_linked_group_then_the_id() {
+        let snap = two_servers();
+        let mut t = session(40, 7, 9, "idle", "2026-03-01T00:00:00Z");
+        t.title = Some("Button spec".to_owned());
+        let linked = [group(vec![t])];
+        assert_eq!(
+            chip_title(&snap, &linked, ServerId(1), sid(40)),
+            "Button spec"
+        );
+        // A thread in neither list has a short name from its id.
+        assert!(chip_title(&snap, &linked, ServerId(1), sid(99)).starts_with("Thread "));
+    }
 }

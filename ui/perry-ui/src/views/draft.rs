@@ -956,14 +956,15 @@ impl DraftPane {
         )
     }
 
-    /// The chips of the linked threads, above the card.
-    fn links_slot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (server, workspace) = self.chat_workspace(cx)?;
+    /// The chips of the linked threads (the label of each).
+    fn link_chip_items(&self, cx: &gpui::App) -> Vec<LinkChip> {
+        let Some((server, workspace)) = self.chat_workspace(cx) else {
+            return Vec::new();
+        };
         let model = self.model.read(cx);
         let snap = &model.snapshot;
         let linked = model.store.linked_groups(server, workspace);
-        let items: Vec<LinkChip> = self
-            .link_ids
+        self.link_ids
             .iter()
             .map(|id| LinkChip {
                 id: *id,
@@ -974,7 +975,12 @@ impl DraftPane {
                 // The draft is not a session: a chip has no click.
                 open: None,
             })
-            .collect();
+            .collect()
+    }
+
+    /// The chips of the linked threads, above the card.
+    fn links_slot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let items = self.link_chip_items(cx);
         link_chips(
             items,
             cx,
@@ -1453,6 +1459,17 @@ impl DraftPane {
     pub(crate) fn test_add_link(&mut self, id: SessionId, cx: &mut Context<Self>) {
         self.link_ids.push(id);
         cx.notify();
+    }
+    pub(crate) fn test_link_chip_labels(&self, cx: &gpui::App) -> Vec<String> {
+        self.link_chip_items(cx)
+            .into_iter()
+            .map(|c| c.label)
+            .collect()
+    }
+    pub(crate) fn test_link_workspaces(
+        &self,
+    ) -> Vec<perry_protocol::workspace_links::LinkedWorkspace> {
+        self.link_workspaces.values().cloned().collect()
     }
     pub(crate) fn test_link_ids(&self) -> Vec<SessionId> {
         self.link_ids.clone()

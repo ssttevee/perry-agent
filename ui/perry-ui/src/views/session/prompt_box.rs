@@ -327,8 +327,10 @@ pub(crate) fn link_chips<T: 'static>(
                     .text_size(px(12.))
                     .child(icon("link", t.muted).size(px(14.)))
                     .child({
+                        let open_selector = format!("link-chip-open-{id}");
                         let text = div()
                             .id(("link-chip-text", i))
+                            .debug_selector(move || open_selector)
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -469,8 +471,8 @@ impl SessionPane {
         )
     }
 
-    /// The chips of the linked threads, above the card. Each has an "x".
-    pub(super) fn links_slot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The chips of the pending links: label and the target that a click opens.
+    pub(super) fn link_chip_items(&self, cx: &App) -> Vec<LinkChip> {
         let model = self.model.read(cx);
         let snap = &model.snapshot;
         let server = self.key.server;
@@ -478,7 +480,7 @@ impl SessionPane {
             .any_session(self.key)
             .map(|s| model.store.linked_groups(server, s.workspace_id))
             .unwrap_or_default();
-        let items: Vec<LinkChip> = model
+        model
             .store
             .pending_link_entries(self.key)
             .into_iter()
@@ -495,7 +497,12 @@ impl SessionPane {
                         .map(|s| (key, s.trigger)),
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    /// The chips of the linked threads, above the card. Each has an "x".
+    pub(super) fn links_slot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let items = self.link_chip_items(cx);
         link_chips(
             items,
             cx,
