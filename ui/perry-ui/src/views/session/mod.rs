@@ -1108,7 +1108,7 @@ impl SessionPane {
                     body = body.child(input.clone());
                     let input = input.clone();
                     actions = actions.child(button("ui-send", "Send", Kind::Primary, cx).on_click(
-                        cx.listener(move |this, window, cx| {
+                        cx.listener(move |this, _, window, cx| {
                             let text = input.read(cx).text().to_owned();
                             // A password leaves the input before the request runs. The
                             // request is the only place that holds it.

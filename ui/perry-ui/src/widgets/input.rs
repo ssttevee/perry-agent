@@ -163,7 +163,8 @@ pub struct TextInput {
     content_height: Pixels,
     /// No background and no border: a card around the input draws them.
     chromeless: bool,
-    /// Draw `*` for each byte of the text. Copy and cut do nothing. Single-line inputs only.
+    /// Draw `*` for each byte of the text (a line break stays a line break). Copy and cut do
+    /// nothing.
     masked: bool,
     /// The owner wants Up, Down, Tab, Escape and Enter as `Nav` events (a menu is open).
     capture: bool,
@@ -327,7 +328,7 @@ impl TextInput {
     }
 
     /// Hide the text (a secret). The input draws one `*` for each byte, so the cursor and the
-    /// selection keep their byte positions. Copy and cut are off while the text is hidden.
+    /// selection keep their byte positions. This works for a multi-line input too. Copy and cut are off while the text is hidden.
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
         if self.masked != masked {
             self.masked = masked;
@@ -342,7 +343,12 @@ impl TextInput {
     /// The text as the input draws it.
     pub fn display_text(&self) -> String {
         if self.masked {
-            "*".repeat(self.content.len())
+            // One `*` for each byte keeps the byte positions of the cursor and the selection.
+            // A line break stays, so a pasted private key keeps its lines.
+            self.content
+                .bytes()
+                .map(|b| if b == b'\n' { '\n' } else { '*' })
+                .collect()
         } else {
             self.content.to_string()
         }
@@ -742,6 +748,10 @@ impl EntityInputHandler for TextInput {
     ) -> Option<String> {
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
+        if self.masked {
+            // The platform text services (IME, accessibility) get the hidden text.
+            return Some(self.display_text()[range].to_string());
+        }
         Some(self.content[range].to_string())
     }
 
@@ -1314,5 +1324,32 @@ mod tests {
         other.update_in(cx, |i, window, cx| i.set_text("x", window, cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("input-clear").is_none());
+    }
+
+    #[gpui::test]
+    async fn a_masked_multiline_input_hides_the_text_and_keeps_the_lines(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::light());
+            bind_keys(cx);
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            input: cx.new(|cx| TextInput::multiline("Key", 4, cx)),
+            other: cx.new(|cx| TextInput::single_line("Plain", cx)),
+        });
+        let input = host.read_with(cx, |h, _| h.input.clone());
+        input.update_in(cx, |i, window, cx| {
+            i.set_masked(true, cx);
+            i.set_text("ab\ncé", window, cx);
+        });
+        input.update_in(cx, |i, window, cx| {
+            // One `*` for each byte. The line break stays.
+            assert_eq!(i.display_text(), "**\n***");
+            let mut actual = None;
+            let text = EntityInputHandler::text_for_range(i, 0..5, &mut actual, window, cx);
+            assert_eq!(text.as_deref(), Some("**\n***"));
+            assert!(!text.unwrap().contains(['a', 'b', 'c', 'é']));
+            // The content itself is intact for the request.
+            assert_eq!(i.text(), "ab\ncé");
+        });
     }
 }
