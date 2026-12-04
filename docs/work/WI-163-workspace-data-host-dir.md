@@ -54,6 +54,11 @@ Implement section 2 of `docs/design-v11.md`: the setting `[docker] workspace_dat
 
 - `scripts/check-all.sh` on macOS: all steps ok (fmt, clippy, tests of both workspaces, deploy test, tools test, node test, wasm check).
 
+### Orchestrator checks after the merge
+
+- `main` at `85ffa1f4`: `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch.
+- The orchestrator changed the file system advice in `docs/install-manual.md` and section 2 of `docs/design-v11.md`: a local file system on a fast disk; no FUSE, union or network mount (speed, hard links, file watches, locks); no tool that moves the files while workspaces run.
+
 ## Follow-ups
 
 - A command to list and remove old data volumes and old folders after a move.
