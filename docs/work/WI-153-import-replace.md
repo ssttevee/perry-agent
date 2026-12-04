@@ -1,6 +1,6 @@
 # WI-153: Import replace mode for threads that did not change
 
-- Status: in-progress
+- Status: done
 - Wave: 49
 - Depends on: –
 - Path: `crates/perry-server/src/api/imports.rs`, `crates/perry-server/src/import/`, `crates/perry-runner/src/daemon/import_ops.rs`, the runner import messages in `crates/perry-protocol`, `docs/import-format.md`
@@ -43,4 +43,41 @@ The user decided: add a replace mode to the import. A thread that was imported b
 
 ## Log
 
+### What I did
+
+- Protocol: two new runner operations, `check_unchanged` and `replace`. They are new operations, so an old runner answers `unsupported`. The import answer has the new optional fields `replaced` and `skipped` (types `SkippedImport` and `SkipReason`). Old operations keep their wire form.
+- Runner (`import_ops.rs`): `check_unchanged` is read only. It compares each non-compaction entry of the installed file with the staged file by `id` and `type`. `replace` checks again under the commit lock and then moves the new file over the installed file with one atomic rename. The file keeps its name and its pi session id. The old attachments stay.
+- Server (`api/imports.rs`): the query `replace=unchanged` (400 for other values). `plan` keeps the earlier session as a candidate. `decide` uses the rows to find the kind, the parent and the status. A unit is a tree under a thread that has no parent. The route locks each existing session, stages the files, asks the runner to check, and then replaces. The DB function `replace_imported_session` updates the title, the source and the original times.
+- Docs: section 10 of `docs/import-format.md` (replace mode, answer fields, skip codes, old runner), the 409 `runner_too_old` row in section 7, and a writer rule about stable entry ids in section 9.
+- Tests: runner unit tests, a wire test, and route tests. The route tests cover an unchanged root with children, a changed session, an active session, a new thread in the same bundle, a new child of a replaced and of a skipped root, a Perry fork, an old runner, a failure in the middle, kind and parent changes, and the 400 for an unknown value.
+- `scripts/check-all.sh` passes on macOS. Linux and Windows are for the orchestrator.
+
+### Decisions
+
+- Replace in place. The new file takes the place of the old file with an atomic rename. So the session keeps its file name, pi session id and path (forks and side chats name the path in `parentSession`). No migration and no recovery record are needed. Contract point 7 holds: each file is old or new, never a half file.
+- No migration (the item needs none).
+- "Active": the row status is not `stopped` or `error`. The route holds the lock of the session (the prompt route holds the same lock until pi accepts the prompt) and reads the row again under the lock. The runner does not report process state, so a start path that does not take the session lock is not covered (delegate and side chat prompts take only the parent lock).
+- The contract does not say which code a session gets when another session of its unit makes the unit skip. A session that fails gets its own code. The other existing sessions get the code of the first failure in manifest order. A new thread of a skipped unit is not imported. It gets a warning and is not in `skipped` (it has no session).
+- A unit includes forks and their children (all threads below a thread without a parent).
+- `sessions` in the answer lists only new sessions. The status is 200 when the route made no session, else 201.
+- An archived session stays archived. Its row data keeps `cwd` and worktree.
+- Staged files of a replace stay in the staging directory after success. The runner writes a `replaced` mark before the swap. An abort then keeps the attachments, so a lost answer cannot break the paths in the new file.
+
+### Codex results
+
+- Plan (gpt-6.1-terra, high): I used the separate operations, the unit rules and the lock idea. I did not use its recovery record and startup recovery, because the in-place swap does not need them. It also noted the open point about the skip reason (see Decisions).
+- Review (same model): two important findings, both fixed. (1) A lost answer of `replace` followed by an abort could remove the new attachments: the runner now writes the `replaced` mark and keeps them. (2) Locking in manifest order could deadlock with an archive when a bundle changed the parent links: the locks now follow the existing sessions (no parent first, then children, then id).
+
+### What I did not do
+
+- No test for the lock order and no test for a prompt that runs at the same time.
+- No live check on a real server (the acceptance check with the real threads is for the orchestrator).
+- Linux and Windows checks.
+- No runner-side check of the live pi process. A runner that cannot see the server rows could add it later.
+
 ## Follow-ups
+
+- Run the live check: re-import the real threads with `replace=unchanged` and read a fork from an early message.
+- Let the runner refuse a replace when a pi process uses the file (defense in depth for start paths without the session lock).
+- Remove staging directories of finished replaces sooner (now the sweep removes them by age).
+- Add a test for the lock order with a concurrent archive.
