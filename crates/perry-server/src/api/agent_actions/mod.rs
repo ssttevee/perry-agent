@@ -217,10 +217,7 @@ async fn check(
             if session.private { "private" } else { "shared" }
         )));
     }
-    if !st
-        .db
-        .can(&user.id, row.right, Some(&workspace.id))
-        .await?
+    if !st.db.can(&user.id, row.right, Some(&workspace.id)).await?
         || !st
             .db
             .can(&user.id, db::Action::View, Some(&workspace.id))
@@ -364,10 +361,7 @@ async fn run(
         .await;
         let (result, error) = match verdict {
             Verdict::Allow => ("", None),
-            Verdict::Deny => (
-                "denied",
-                Some(denied("the user said no. Nothing changed.")),
-            ),
+            Verdict::Deny => ("denied", Some(denied("the user said no. Nothing changed."))),
             Verdict::Timeout => (
                 "timeout",
                 Some(ApiErr::new(

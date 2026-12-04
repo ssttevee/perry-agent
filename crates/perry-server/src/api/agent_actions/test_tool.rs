@@ -42,9 +42,12 @@ impl AgentTool for Tool {
         &self,
         ctx: &ActionCtx<'_>,
         action: &str,
-        _args: &Value,
+        args: &Value,
         plan: &Plan,
     ) -> ApiResult<Value> {
+        if args.get("fail").and_then(Value::as_bool) == Some(true) {
+            return Err(ApiErr::conflict("the test action failed"));
+        }
         let marker = plan.data["marker"].as_str().unwrap_or_default().to_owned();
         EXECUTED
             .lock()

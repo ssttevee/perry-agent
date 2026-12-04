@@ -147,3 +147,69 @@ Each tool text lists the actions and says which ones need a confirmation in a sh
 | WI-159 | `perry_session` | 158 |
 | WI-160 | `perry_config` | 158 |
 | WI-161 | `perry_schedule` | 158 |
+
+### 7.1 How a tool item adds an action (WI-158)
+
+WI-158 made the core. The core has one door: `RunnerRequest::AgentAction {session_id, tool, action, args}`. The server code is in `crates/perry-server/src/api/agent_actions/`. Each tool item (WI-159, WI-160, WI-161) owns one file in it and does not touch the other files.
+
+| Item | Tool | File to change |
+|---|---|---|
+| WI-159 | `perry_session` | `agent_actions/session.rs` |
+| WI-160 | `perry_config` | `agent_actions/config.rs` |
+| WI-161 | `perry_schedule` | `agent_actions/schedule.rs` |
+
+Each file has a struct `Tool` with two functions of the trait `AgentTool`. The stub of WI-158 answers `unsupported` for each call. Replace the body of both functions.
+
+- `plan(ctx, action, args) -> ApiResult<Plan>`: check the arguments and the target, and change nothing. Return a `Plan` with these fields.
+  - `target`: a short safe name (an id, a path or a secret name). It goes to the record. Never put a secret value or the raw arguments in it.
+  - `title` and `message`: the text of the dialog for the user. It says what changes. For a config file, give the path and a short diff. For a secret, give the name only.
+  - `data`: what `plan` resolved (ids, the state that it saw). `execute` gets it back.
+- `execute(ctx, action, args, plan) -> ApiResult<Value>`: do the action. Call the same function that the REST route calls, so the checks of the route apply. Do not copy the route code. Use `ctx.user` (an `AuthenticatedUser`) and `ctx.st` for the checks of the route, for example `ctx.st.session_access(&ctx.user, ...)`. The answer is the JSON that the tool gives to the model.
+
+What the core does for you, before `plan` and `execute`:
+
+1. It checks that the session is in the workspace of the runner.
+2. It finds the user (section 3). A shared session without a person gives an error.
+3. It finds the row of the level table. A call with no row is refused.
+4. It refuses the level `no` and a missing right. It writes the record `refused`.
+5. It asks the user in the app for the level `confirm`, waits at most 10 minutes, and checks all again after the answer.
+6. It writes the record `started` before `execute` and `done` or `failed` after it. A read (`writes: false`) has no record.
+
+Do not do these steps again in a tool. Do not add a way to skip them (an argument, a flag). A tool cannot change its own level.
+
+The level table is `agent_actions/levels.rs`. WI-158 filled it with all the rows of section 4.1, in three blocks (`SESSION`, `CONFIG`, `SCHEDULE`). So a tool item usually does not change the table. A tool item changes the table only in its own block, for one of these reasons:
+
+- A row has the wrong right (`right`). Use the right of the REST route that the action calls.
+- An action that the design names is missing. Add a row with the level that this document gives. A new level is a decision of the user.
+- A row has `writes: true` for an action that changes nothing, or the other way.
+
+The key of a row is `tool` and `action`. For `perry_config`, the key is `<scope>.<area>.<action>`, for example `workspace.env.set`. The extension joins the three fields with dots and gives `tool: "perry_config"` and this `action` to the runner route. The test `each_row_has_the_level_that_the_user_decided` in `levels.rs` has the table of section 4.1 once more. A row that you add needs a line there.
+
+The runner route is `POST /agent-actions` with the body `{tool, action, args?}`. The session is the session of the token. The answer is `{result}`, or an error with one of these codes: `forbidden` (403), `denied` (403, the user said no), `confirm_timeout` (408), `cancelled` (409, the session ended), `not_found`, `conflict`, `invalid_input`, `unsupported` (501). The route waits at most 11 minutes. The `fetch` of the extension must wait as long (no 30 second limit). Each tool text must tell the model that a `confirm` action can take minutes.
+
+Tests: the tool item writes its tests in `agent_actions/` next to its file or in `crates/perry-server/tests/`. The core tests (`agent_actions/tests.rs`) use the test tool `perry_test`, which exists only in a test build. A tool test calls `AppState::handle` with `RunnerRequest::AgentAction`, as the runner does. For a confirmation, a test finds the dialog with `agent_confirms.open_ids` (test build) and answers it with `POST /sessions/{s}/ui-response`.
+
+### 7.2 Decisions of the implementation (WI-158)
+
+User (section 3): `acting_user` in `agent_actions/mod.rs`.
+
+- A private session (or a private root) gives `created_by` of the root. A shared session gives `Db::last_prompt_user`. The system user does not count. No person gives 403 and no row in the record, because `agent_actions.user_id` is not null.
+- A child (a delegate or a side chat) uses the user of its root session. The prompt of a delegate names the owner of the parent (`created_by`), not the person who steered the parent. So the prompts of a child do not name the right person.
+- The user must still see the session (`visible_to`), have `View` in the workspace and have the right of the row. An instance admin has all rights, as for the REST routes. The workspace must not be archived for a change.
+- A new `AuthMethod::Agent` marks the `AuthenticatedUser` that the core builds for the REST code of the tools.
+
+Levels: one `const` table in `levels.rs`, with a row for each action of section 4.1 and section 6, a `shared` and a `private` level, the right, and `writes`. The instance rows (`instance.*`) have `no` in a shared session. In a private session, a read is `free` and a change is `confirm`. The right is `EditGlobalConfig` (admin). A read of a workspace config area has the right `ManageWorkspaceConfig`. This is stricter than `View`, because the files can hold private text. WI-160 can correct a right if its REST route allows more. Section 4.1 does not name the instance read actions. The table makes them `free` in a private session and `no` in a shared one. This follows the rule for the instance rows.
+
+Confirmation (section 5): `agent_actions/confirm.rs`.
+
+- The server makes the id `perry-confirm-<uuid v7>`, keeps a waiter with the user and a one-shot channel, adds the request to the hub (marked as a server request) and sends `ui_request` with `method: "confirm"`, `title` and `message`. The session goes to `waiting_ui`.
+- `POST /sessions/{s}/ui-response` asks `Confirmations::answer` before it looks at the runner. The check of the user and the claim are one step under one lock. A wrong user gets 403 and the request stays open. A second answer gets 409 `ui_not_pending`. An id with the prefix never goes to the runner. A `value` answer to a server request gives 400. Only `confirmed` and `cancelled` count. `confirmed: true` is yes. All other answers are no.
+- The wait ends with `Allow`, `Deny`, `Timeout` or `Cancelled`. Only `Allow` runs the action. A session that ends its turn (`idle`, `stopped`, `error`), a lost process and a lost runner connection cancel the wait. A dropped call (the task ends) removes the dialog too. A restart of the server loses the waiters, so no call of the old process runs.
+- The status event of the runner does not end a server dialog. `drop_pending_ui` leaves the server requests. While a server dialog is open, a `running` event of the runner becomes `waiting_ui`. The session goes back to `running` when no dialog of pi or of the server is open.
+- After the answer, the core checks all again: the session, the user (it must be the same user), the level and the right. A change in the wait can refuse the action. Each confirmation has its own id and its own time limit.
+
+Record (section 4.2): migration `0158_agent_actions.sql`, `db/agent_actions.rs`. The columns are as in section 4.2, with the indexes `(workspace_id, created_at)` and `(session_id, created_at)`. There are no foreign keys, so a row stays when a session is deleted. The `result` is `started`, `done`, `failed`, `refused`, `denied`, `timeout` or `cancelled`. A change adds the row `started` before `execute`. If the write fails, nothing changes (the call fails). After `execute`, the row gets `done` or `failed`. A row `started` that stays shows a crash. A refusal, a deny, a timeout and a cancel add one row with the target of the plan (`-` for a refusal before the plan). A read adds no row. A call with an unknown action adds no row (it has no level). `confirmed_by` is the user who said yes. The target never holds a secret value or the raw arguments.
+
+Runner and protocol: `RunnerRequest::AgentAction` and `RunnerResponse::AgentActionResult` (additive). The loopback route `POST /agent-actions` takes `{tool, action, args?}` and refuses other fields (for example `session_id` and `confirmed`). It waits at most 11 minutes for the server. An old server cannot decode the request and does not answer.
+
+Not done: no tool action (WI-159 to WI-161), no page for the record, no extension code. The extension must not cut the call at 30 seconds (section 7.1).

@@ -171,6 +171,19 @@ impl Confirmations {
         }
     }
 
+    /// The ids of the open confirmations of a session, sorted. For the tests.
+    #[cfg(test)]
+    pub fn open_ids(&self, session: SessionId) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .lock()
+            .iter()
+            .filter(|((s, _), w)| *s == session && w.tx.is_some())
+            .map(|((_, r), _)| r.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
     /// Whether a session has an open confirmation.
     pub fn has_session(&self, session: SessionId) -> bool {
         self.lock().keys().any(|(s, _)| *s == session)
@@ -196,8 +209,14 @@ impl Cleanup {
     /// Remove the waiter and the pending request, tell the clients, and leave `waiting_ui`
     /// when nothing else waits.
     fn end_sync(&self) {
-        self.st.agent_confirms.remove(self.session, &self.request_id);
-        if self.st.hub.remove_pending_ui(self.session, &self.request_id) {
+        self.st
+            .agent_confirms
+            .remove(self.session, &self.request_id);
+        if self
+            .st
+            .hub
+            .remove_pending_ui(self.session, &self.request_id)
+        {
             self.st.hub.publish(
                 self.workspace,
                 &[Topic::Session(self.session)],

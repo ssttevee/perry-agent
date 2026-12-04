@@ -70,7 +70,9 @@ impl Fixture {
                 };
                 if !matches!(
                     body,
-                    RunnerRequest::LinkedSessions { .. } | RunnerRequest::MessageSession { .. }
+                    RunnerRequest::LinkedSessions { .. }
+                        | RunnerRequest::MessageSession { .. }
+                        | RunnerRequest::AgentAction { .. }
                 ) {
                     continue;
                 }
@@ -425,5 +427,78 @@ async fn a_workspace_message_waits_for_the_extension_and_is_read_once_by_its_ses
     // Pi never got the key: the fake pi logs the commands it gets.
     let log = std::fs::read_to_string(fx.log()).unwrap_or_default();
     assert!(!log.contains(WORKSPACE_MESSAGE_COMMAND_KEY), "{log}");
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn an_agent_action_names_the_session_by_the_token_and_maps_the_errors() {
+    let fx = Fixture::new().await;
+    let (me, c) = fx.start().await;
+    *fx.answer.lock().unwrap() = Some(RunnerResponse::AgentActionResult {
+        result: json!({"items": []}),
+    });
+    let (status, body) = http(
+        &c,
+        "POST",
+        "/agent-actions",
+        Some(json!({"tool": "perry_session", "action": "list", "args": {"limit": 3}})),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"result": {"items": []}}));
+    // `args` is optional.
+    let (status, _) = http(
+        &c,
+        "POST",
+        "/agent-actions",
+        Some(json!({"tool": "perry_session", "action": "list"})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    // The body cannot name the session or a confirmation. Other bad bodies fail too.
+    for bad in [
+        json!({"tool": "t", "action": "a", "session_id": SessionId::new()}),
+        json!({"tool": "t", "action": "a", "confirmed": true}),
+        json!({"tool": "t"}),
+        json!({"action": "a"}),
+    ] {
+        let (status, body) = http(&c, "POST", "/agent-actions", Some(bad)).await;
+        assert_eq!(status, 400, "{body}");
+    }
+    let asked = fx.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2, "a bad body never reaches the server");
+    assert_eq!(
+        asked[0],
+        RunnerRequest::AgentAction {
+            session_id: me,
+            tool: "perry_session".into(),
+            action: "list".into(),
+            args: json!({"limit": 3}),
+        }
+    );
+    // The codes of the server keep their meaning on the loopback.
+    for (code, want_status, want_code) in [
+        ("forbidden", 403, "forbidden"),
+        ("denied", 403, "denied"),
+        ("timeout", 408, "confirm_timeout"),
+        ("cancelled", 409, "cancelled"),
+        ("not_found", 404, "not_found"),
+        ("invalid_input", 400, "invalid_input"),
+        ("unsupported", 501, "unsupported"),
+    ] {
+        *fx.answer.lock().unwrap() = Some(RunnerResponse::Error {
+            code: code.into(),
+            message: "no".into(),
+        });
+        let (status, body) = http(
+            &c,
+            "POST",
+            "/agent-actions",
+            Some(json!({"tool": "perry_session", "action": "delete"})),
+        )
+        .await;
+        assert_eq!(status, want_status, "{code}: {body}");
+        assert_eq!(body["code"], want_code);
+    }
     fx.finish().await;
 }

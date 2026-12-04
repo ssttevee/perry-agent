@@ -339,7 +339,9 @@ impl RunnerRequestHandler for AppState {
                 tool,
                 action,
                 args,
-            } => super::agent_actions::handle(self, workspace, session_id, tool, action, args).await,
+            } => {
+                super::agent_actions::handle(self, workspace, session_id, tool, action, args).await
+            }
             RunnerRequest::StartUpdate { session_id, tag } => {
                 super::updates::runner_start(self, workspace, session_id, tag).await
             }

@@ -272,7 +272,16 @@ mod tests {
     fn decided() -> Vec<(&'static str, &'static str, Level, Level)> {
         let mut rows = Vec::new();
         // Own session and other sessions: free. Delete: confirm in a shared session.
-        for a in ["list", "get", "create", "update", "compact", "fork", "side_chat", "abort"] {
+        for a in [
+            "list",
+            "get",
+            "create",
+            "update",
+            "compact",
+            "fork",
+            "side_chat",
+            "abort",
+        ] {
             rows.push((SESSION_TOOL, a, Free, Free));
         }
         rows.push((SESSION_TOOL, "delete", Confirm, Free));

@@ -1343,7 +1343,11 @@ pub async fn ui_response(
     } else {
         None
     };
-    if req.request_id.starts_with(super::agent_actions::confirm::ID_PREFIX) && answer.is_none() {
+    if req
+        .request_id
+        .starts_with(super::agent_actions::confirm::ID_PREFIX)
+        && answer.is_none()
+    {
         return Err(ApiErr::bad_request(
             "answer this request with confirmed or cancelled",
         ));

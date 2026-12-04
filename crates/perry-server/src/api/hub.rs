@@ -942,6 +942,20 @@ mod tests {
     }
 
     #[test]
+    fn a_request_of_the_server_stays_when_pi_requests_are_taken() {
+        let hub = Hub::new(HubLimits::default());
+        assert!(hub.add_pending_ui(ws(WS_A), session(), "pi-1", json!({"id": "pi-1"})));
+        assert!(hub.add_pending_server_ui(ws(WS_A), session(), "srv-1", json!({"id": "srv-1"})));
+        assert!(!hub.add_pending_server_ui(ws(WS_A), session(), "srv-1", json!({"id": "srv-1"})));
+        // The runner says that the session no longer waits: only the pi request goes.
+        assert_eq!(hub.take_session_pending_ui(session()), ["pi-1"]);
+        assert!(hub.has_pending_ui(session()));
+        assert!(hub.remove_pending_ui(session(), "srv-1"));
+        assert!(!hub.remove_pending_ui(session(), "srv-1"));
+        assert!(!hub.has_pending_ui(session()));
+    }
+
+    #[test]
     fn pending_ui_requests_have_one_winner() {
         let hub = Hub::new(HubLimits::default());
         let body = json!({"id": "r1"});

@@ -642,8 +642,7 @@ impl AppState {
                 // A confirmation of an agent action (WI-158) is a request that the runner does
                 // not know. While one is open, the session waits for the user, also when the
                 // runner says that it runs.
-                if status == SessionStatus::Running && self.agent_confirms.has_session(session_id)
-                {
+                if status == SessionStatus::Running && self.agent_confirms.has_session(session_id) {
                     status = SessionStatus::WaitingUi;
                 }
                 // A busy session whose process ended: record the loss and set `stopped` in
