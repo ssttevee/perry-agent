@@ -437,6 +437,28 @@ fn redact_models(value: &mut Value) {
     }
 }
 
+/// In `perry-providers.json`, a `baseUrl` with any query or fragment is hidden: a hand-written
+/// file can have a key in a query name that Perry does not know.
+fn redact_discovery_urls(value: &mut Value) {
+    let Some(providers) = value.get_mut("providers").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for entry in providers.values_mut() {
+        let Some(base) = entry.get_mut("baseUrl") else {
+            continue;
+        };
+        let hide = match base.as_str() {
+            Some(text) => url::Url::parse(text.trim())
+                .map(|u| u.query().is_some() || u.fragment().is_some())
+                .unwrap_or(false),
+            None => false,
+        };
+        if hide {
+            *base = Value::String(pi_settings::REDACTED.to_owned());
+        }
+    }
+}
+
 /// A URL with a user name, a password, or a query name that can hold a key.
 fn url_has_credentials(text: &str) -> bool {
     let Ok(url) = url::Url::parse(text.trim()) else {
@@ -483,7 +505,11 @@ fn redacted_content(path: &str, text: &str) -> Option<(String, bool)> {
     let before = value.clone();
     match path {
         "settings.json" => value = pi_settings::redact(&value),
-        "models.json" | DISCOVERY_PATH => redact_models(&mut value),
+        "models.json" => redact_models(&mut value),
+        DISCOVERY_PATH => {
+            redact_models(&mut value);
+            redact_discovery_urls(&mut value);
+        }
         _ => return Some((text.to_owned(), false)),
     }
     if value == before {
@@ -1292,6 +1318,16 @@ fn check_discovery_entry(entry: &Value) -> ApiResult<()> {
         return bad("a discovery provider needs baseUrl (a string)");
     };
     endpoint(base)?;
+    // A key can hide in any query name or in a fragment. The path is shown as it is, so a key
+    // must not be in it either: the tool text says so.
+    if let Ok(url) = url::Url::parse(base.trim())
+        && (url.query().is_some() || url.fragment().is_some())
+    {
+        return bad(
+            "baseUrl has no query and no fragment, because they can hold a key. \
+             Give api_key, which goes into a secret",
+        );
+    }
     for name in ["name", "api"] {
         if map.get(name).is_some_and(|v| !v.is_string()) {
             return bad(&format!("{name} must be a string"));
@@ -1336,6 +1372,9 @@ async fn list_entries(ctx: &ActionCtx<'_>, key: &Key<'_>, file: &EntryFile) -> A
     let map = models_parse(row.as_ref().map(|f| f.content.as_str()), file.path)?;
     let mut value = Value::Object(map);
     redact_models(&mut value);
+    if file.discovery {
+        redact_discovery_urls(&mut value);
+    }
     let providers = value
         .get("providers")
         .cloned()
@@ -1399,7 +1438,7 @@ async fn plan_entry_set(
     if file.discovery
         && let Some(base) = a.provider.get("baseUrl").and_then(Value::as_str)
     {
-        note = format!("Endpoint: {}\n{note}", base.trim());
+        note = format!("Endpoint: {}\n{note}", endpoint(base)?);
     }
     let mut plan = file_dialog(
         key.scope,
@@ -1430,6 +1469,11 @@ async fn run_entry_set(
     let layer = Layer::of(ctx, key.scope);
     let a: SetProvider = parse(args, "id, provider, api_key (optional)")?;
     let secret = provider_secret_name(&a.id)?;
+    // One set at a time, so that two sets of the same id in the two areas cannot both pass
+    // the check of the other file. The route takes the layer lock itself, so this lock is a
+    // separate one. A writer that is not this tool (the page) can still write in the window.
+    static ENTRY_SET_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = ENTRY_SET_LOCK.lock().await;
     let now = get_row(ctx, &layer, file.path).await?;
     let other = get_row(ctx, &layer, file.other).await?;
     if now.as_ref().map(|f| f.revision) != planned_revision(plan)

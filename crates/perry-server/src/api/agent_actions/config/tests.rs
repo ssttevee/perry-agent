@@ -1727,6 +1727,8 @@ async fn a_discovery_entry_cannot_hold_a_key_or_a_bad_url() {
         json!({"api": "openai-completions"}),
         json!({"baseUrl": "ftp://a.example.test"}),
         json!({"baseUrl": "https://a.example.test", "exclude": "x"}),
+        json!({"baseUrl": format!("https://a.example.test/v1?sig={SECRET}")}),
+        json!({"baseUrl": format!("https://a.example.test/v1#{SECRET}")}),
         json!("text"),
     ] {
         let r = h
@@ -1780,6 +1782,19 @@ async fn a_provider_id_is_in_models_json_or_in_the_discovery_file_not_both() {
         )
         .await;
     assert_eq!(code(&r), "invalid_input");
+    // A delete in one area never removes the entry or the key of the other area.
+    h.db.put_secret(SecretScope::Workspace, Some(&h.ws), "provider.hand", b"k")
+        .await
+        .unwrap();
+    for action in ["workspace.discovery_providers.delete"] {
+        let r = h.act(&s, action, json!({"id": "hand"})).await;
+        assert_eq!(code(&r), "not_found");
+    }
+    let r = h
+        .act(&s, "workspace.providers.delete", json!({"id": "lab"}))
+        .await;
+    assert_eq!(code(&r), "not_found");
+    assert_eq!(h.secret_names().await, vec!["provider.hand".to_owned()]);
 }
 
 #[tokio::test]
@@ -1950,6 +1965,20 @@ async fn files_read_and_list_hide_the_credentials_of_the_discovery_file() {
         .await);
     assert!(!read.to_string().contains(SECRET), "{read}");
     assert_eq!(read["redacted"], true);
+    let list = ok(h
+        .act(&s, "workspace.discovery_providers.list", json!({}))
+        .await);
+    assert!(!list.to_string().contains(SECRET), "{list}");
+    // A hand-written file with a key in an unknown query name is hidden too.
+    h.put_file(
+        DISCOVERY,
+        &format!(r#"{{"providers": {{"lab": {{"baseUrl": "https://lab.example.test/v1?sig={SECRET}"}}}}}}"#),
+    )
+    .await;
+    let read = ok(h
+        .act(&s, "workspace.files.read", json!({"path": DISCOVERY}))
+        .await);
+    assert!(!read.to_string().contains(SECRET), "{read}");
     let list = ok(h
         .act(&s, "workspace.discovery_providers.list", json!({}))
         .await);
