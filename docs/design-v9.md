@@ -312,3 +312,40 @@ Errors: 400 `invalid_name`, `reserved_name`, `value_too_long`, `too_many`. A cha
 - Review fixes: the reserved-name check ignores ASCII case (`Path` is `PATH` on Windows). A value with a NUL character is refused with 400 `invalid_request`. The rows and the revision of a level are read with one statement, so a read never pairs old rows with a new revision. The executor gives the child `PERRY_CACHE_DIR` with forward slashes on Windows, as it does for `${PERRY_CACHE_DIR}`.
 - Shared types: WI-150 added its own `env_settings.rs` to `main`. The merge kept one file: the WI-149 file, which has the same types, the name `WorkspaceEnvVar` of WI-150, `serde(default)` on `inherited` and `effective`, and also the name rules, `expand`, the limits and the code `revision_conflict`.
 - Client event: `ServerMsg::EnvSettingsChanged { workspace_id }` (`None` for the instance level). The server sends it after a successful `PUT`: to the connections that watch the workspace for a workspace change, to all connections for an instance change (it changes the inherited values of every workspace). An older client skips it. `perry-client-core` turns it into `Change::EnvSettings(server, workspace)`. The settings pages do not use it yet (follow-up).
+
+## 12. Files and new sessions in a linked workspace (WI-154, WI-155)
+
+Decisions of the user (2026-12-04):
+
+| Question | Decision |
+|---|---|
+| Which files can a session read in a linked workspace? | The worktree of each session there (with its changes that are not committed), and the main checkout of each project. Read only. |
+| Which tool? | Parameters of `read_thread`, not a new tool. |
+| Can a session start a session in a linked workspace? | Yes. `message_session` with a project and no session starts a new top-level session there. |
+
+### 12.1 File reads (WI-154)
+
+New parameters of `read_thread`: `path?: string`, `project?: string` and `offset?: number`.
+
+- `read_thread {thread, path}`: `path` is relative to the worktree of the thread. A delegate or a side chat uses the worktree of its parent. A thread without a worktree (a chat) gives 409 `no_worktree`.
+- `read_thread {project, path}`: `path` is relative to the main checkout of the project. `project` takes an id, or a name with `workspace`. A name that matches more than one project gives 409.
+- A directory gives a list: name, kind (`file`, `dir`, `link`) and size. At most 500 entries, with a note when there are more.
+- A file gives its text, with line numbers, from line `offset` (default 1) for `limit` lines (default 400, at most 2000), and at most 256 KiB. The answer has the total number of lines and `next_offset` when more lines follow. A binary file gives a short note, no content.
+- `read_thread {thread or project, path, query}` searches the files under `path` (`""` or `"."` is the root). Without `path`, `query` keeps its meaning of section 9 (a transcript search). A file search uses the same words and phrases as a transcript search, line by line. It skips `.git`, the files that `.gitignore` names, binary files and files over 1 MiB. Hits: path, line number and the line (at most 300 characters). At most `limit` hits (default 50, at most 200). The search stops after 3.5 seconds and says that the answer is not complete.
+- Rules for `path`: relative, no `..` part, no NUL. A link must end inside the root. A path outside the root gives 400.
+- The own workspace: the same parameters work. The runner of the own workspace answers without the server. The tool text tells the model that its normal file tools are better for its own worktree.
+- Rights and limits: as section 9.3 and 9.4. The user of the last prompt needs `View` in the workspace of the files. File reads and searches count in the same rate limit (30 for each minute).
+- Path of a call: as section 9.1. The server names the root (from its database: the worktree of the session, or the checkout of the project). The model gives only the relative path. An old runner answers `unsupported`.
+
+### 12.2 New sessions (WI-155)
+
+New parameters of `message_session`: `project?: string`, `workspace?: string` and `title?: string`. `session` becomes optional.
+
+- `message_session {project, text}` without `session` starts a new top-level session in the project, with `text` as the first prompt. `project` takes an id, or a name with `workspace`. The project must be in a linked workspace that is not archived, or in the own workspace.
+- The new session is made as a person makes it in the app: a new worktree of the project with the default branch rules of the workspace, and the default model of the workspace. `title` sets the title. Without `title`, the normal title rules apply.
+- The user of the new session is the user of section 9.3 (the user of the last prompt of the asking session). That user needs the right to use sessions in the target workspace (403).
+- The first prompt has the same sender note as a message of section 5, so the model of the new session knows which session and workspace started it.
+- The answer: `{delivered: true, session: <id>, status}`. The asking model can then message or read the new session.
+- Limit: at most 5 new sessions from one asking session in one hour, in addition to the message limits of section 5.
+- `workspace_messages` records the start (the new session is `to_session_id`).
+- An old server gives a clear error that names the update.
