@@ -3438,9 +3438,8 @@ fn private_sessions_wire() {
     assert!(session.private);
     assert_eq!(serde_json::to_value(&session).unwrap()["private"], true);
     // The version answer of an old server has no flag.
-    let old: VersionResponse = serde_json::from_value(
-        json!({"service": "perry", "version": "0.1.0", "protocol": 6}),
-    )
-    .unwrap();
+    let old: VersionResponse =
+        serde_json::from_value(json!({"service": "perry", "version": "0.1.0", "protocol": 6}))
+            .unwrap();
     assert!(!old.private_sessions);
 }
