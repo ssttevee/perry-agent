@@ -177,7 +177,8 @@ async fn reach<T>(
 
 fn note_error(code: &'static str, message: String) -> ApiErr {
     match code {
-        "unsupported" => ApiErr::not_implemented(message),
+        // The runner of the asking session maps this code to HTTP 501.
+        "unsupported" => ApiErr::new(StatusCode::NOT_IMPLEMENTED, "unsupported", message),
         _ => ApiErr::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable", message),
     }
 }
@@ -615,6 +616,13 @@ pub(crate) async fn search_threads(
     let workspace = workspace.filter(|w| !w.trim().is_empty());
     let thread = thread.filter(|t| !t.trim().is_empty());
     let mut scopes = scopes_of(st, &sender, &own, workspace.as_deref(), thread.as_deref()).await?;
+    if thread.is_some() {
+        // A named thread is a read: without the right the call fails. A search over many
+        // workspaces skips such a workspace and says so.
+        for scope in &scopes {
+            require_view(st, &user, &scope.workspace).await?;
+        }
+    }
     if !st.linked_read.admit(&sender.id) {
         return Err(rate_limited());
     }
