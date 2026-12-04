@@ -226,3 +226,46 @@ Known limits, for a follow-up:
 - The user of a shared session is the user of the last prompt in the database (section 3). A prompt that waits in the queue of a running turn counts at once. So a person with more rights can change the user of a turn that another person started. The fix needs the runner to say which prompt the running turn works for. A confirmation shows the dialog to the new user, but a `free` action does not ask. The risk is for the `free` actions of shared sessions only, and the rights of the user still apply.
 - `restore_status` reads `waiting_ui` and then writes `running`. A runner event in between can set another status, and the write replaces it. The window is a few milliseconds, and the next runner event corrects the status.
 - The core does not check the target of a confirmed plan (section 7.1). Each tool must do it.
+
+### 7.4 Decisions of the implementation (WI-160, `perry_config`)
+
+Code: `agent_actions/config.rs` (tests in `config/tests.rs`) and the extension part `docker/runner/pi/perry/config-tool.ts`. Each action calls the handler of its REST route with the user of the call, so the checks of the route apply. The code does not copy a route.
+
+Actions: the key is `<scope>.<area>.<action>`. The areas and actions are as in section 6. The arguments are typed and unknown fields are refused. A parse error has a fixed text, because the text of a serde error can show a value, and the value can be a secret.
+
+- `files`: `list` (paths, revisions, sizes), `read` (`path`), `write` (`path`, `content`), `delete` (`path`).
+- `pi_settings`: `schema` (a short list of the keys that have an effect, or the full schema of one `key`), `get` (the redacted values, or one `key`), `set` (`key`, `value`; `null` removes the key). `set` checks the key against the pi schema. It refuses a key that Perry hides or forces and a key with a sensitive name. It checks the JSON type of the value. It writes `settings.json` with sorted keys, as pi does. The instance schema uses the runner of the own workspace.
+- `providers`: a provider is an entry of `models.json` of the layer, and the key is the secret `provider.<id>` of the same layer. `list` (without keys), `set` (`id`, `provider`, `api_key` optional), `delete` (`id`), `discover` (`base_url`, `api_key` optional). The discovery of the app (`perry-providers.json`, WI-141) is not an area of this tool. This follows section 6. A follow-up can add it.
+- `env`: `get`, `set` (`name`, `value`), `unset` (`name`). A workspace `unset` writes an unset row, so it hides an instance variable. An instance `unset` removes the row. The dialog names the variable and the size of the value. It does not show the value, because a value can hold a key.
+- `secrets`: `list` (names), `set`, `delete`. A value is never read.
+- `projects` (workspace only): `list`, `branches`, `add` (a git URL is required), `update`, `archive`, `delete`. The route `DELETE` archives the project, so `delete` does that, and the dialog says that the files stay. A project is found by id or slug in the own workspace.
+- `links` (workspace only): `list`, `create` (`workspace` is an id or slug), `remove`. `plan` checks the rights for both workspaces before the question.
+
+Rights (section 7.2, checked against the routes). Changed rows of the `CONFIG` block: `workspace.files.list`, `workspace.files.read`, `workspace.pi_settings.schema` and `workspace.providers.list` now have `View`, because their REST routes need only `View`. `workspace.links.remove` now has `View`, because the route needs `ManageMembers` in one of the two workspaces, and the route checks it (and `plan` checks it before the question). All other rows were right. A change of providers with a key also needs `ManageSecrets` (workspace). `plan` checks it, so an editor gets `forbidden` and not a half change. `providers.delete` removes the key only if the user has this right. `providers.discover` has `writes: true` although it changes no setting: it reaches hosts that the container can reach, so it asks and it has a record.
+
+Dialog and record:
+
+- A file change shows `<Scope> file: <path> (new file | change | delete)` and a short diff: two lines of context, at most 40 lines and 3000 bytes, lines cut at 160 characters on a character border, and a note when the diff is cut. The diff is a prefix and suffix trim, not a full diff.
+- The keys are hidden in the dialog, in `files.read` and in `providers.list`: the sensitive names of `settings.json`, an `apiKey` that is not `"none"`, the headers that can hold a key, and each URL with a user name, a password or a key in the query. A read of such a file that was hidden has `redacted: true` and a note not to write it back. A file of these two names that is not valid JSON is not shown (Codex review). A write of invalid JSON to these two names is refused. Other files show as they are, because the user must see what an agent writes.
+- A provider entry cannot hold a key: `apiKey` must be absent or `"none"`, no header can hold a key, and no URL has credentials. The key goes in `api_key` to the secret.
+- The `target` of the record is a path, a name or a host (`workspace:AGENTS.md`, `instance:env:NAME`, `workspace:provider:<id>`, `discover:<scheme>://<host>[:port]`). The dialog of `discover` has the host only.
+- A secret value is only in `args`. It is not in `Plan`, a dialog, a record, an error, a result or a log. Tests check each of these.
+
+Target checks (`execute` after the question):
+
+- Files: `write` sends `If-Match: <revision>` (or `If-None-Match: *` for a new file) to the route, which checks it in the write. `pi_settings.set` and the providers do the same with the revision of `settings.json` or `models.json`. `delete` takes the layer lock, compares the revision and calls the route (the route does not take this lock).
+- Env: the revision of the list. The route gives 409, and the tool answers `conflict`.
+- Secrets: the `updated_at` of the secret (or its absence). Providers: the revision of `models.json` and the `updated_at` of the key, both checked before the first write.
+- Projects: a snapshot (id, name, default branch, archived). Links: the ids of the link and of its two workspaces.
+- A failed condition is `conflict`. The agent reads the target again and calls again.
+
+The extension waits with `node:http` and its own timer of 11 minutes and 15 seconds. The `fetch` of Node stops after 5 minutes without headers, and the server can wait 10 minutes for the user. The extension sends only the known fields (no session, no confirmation flag). The tool text lists the actions, says which ones need a confirmation (shared session: all changes except projects `add`, `update` and `archive`; private session: only instance changes), says that a confirmation can take minutes, and says that a secret value in the chat or in the call stays in the transcript. The test files `index.test.mjs` and `side-chat.test.mjs` list the tools of a session, so they have the new name.
+
+Review of WI-160 (Codex, focus on secret leaks and target checks). Fixed: a `files.read` of `models.json` or `settings.json` showed stored keys; a URL with credentials in a provider entry; invalid JSON that skipped the redaction of a dialog. Not fixed, for a follow-up (they need conditional operations in the database layer or in the routes, which this item may not change):
+
+- A secret `set` or `delete` reads the metadata and then calls the route, which writes without a condition. A writer in this window wins or is overwritten. The `updated_at` is a time stamp, not a unique revision. A conditional write (by a revision) in `put_secret` and `delete_secret` would close this.
+- A provider `set` or `delete` writes the file and then the secret. If the second write fails, the file has changed. The error says so and names the secret to fix. A transaction over both would close this.
+- A file `delete` is conditional only against the writers that take the layer lock. The route `DELETE` has no revision. Another delete and a new write between the check and the delete are possible. A conditional delete by revision in the database layer would close this.
+- A project (`update`, `archive`, `delete`) and a link (`remove`) have a short window between the snapshot check and the route. A conditional update by the snapshot would close this.
+- The size of a pi setting value is checked by the JSON type only, not by the full schema.
+- The order of the keys of `models.json` is sorted after a change made by the tool. The content stays.
