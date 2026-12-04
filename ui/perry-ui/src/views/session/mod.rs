@@ -465,6 +465,31 @@ impl SessionPane {
     }
 
     #[cfg(test)]
+    /// The dialog that shows now: its title, and for an input the state of the input:
+    /// `Some(masked)`.
+    pub(crate) fn test_dialog(&self, cx: &App) -> Option<(String, Option<bool>)> {
+        let a = self.ui.as_ref()?;
+        let masked = a.input.as_ref().map(|i| i.read(cx).is_masked());
+        Some((a.dialog.title.clone(), masked))
+    }
+
+    /// The text of the dialog input.
+    pub(crate) fn test_dialog_text(&self, cx: &App) -> Option<String> {
+        let input = self.ui.as_ref()?.input.as_ref()?;
+        Some(input.read(cx).text().to_owned())
+    }
+
+    pub(crate) fn test_dialog_type(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = self.ui.as_ref().and_then(|a| a.input.clone()) {
+            input.update(cx, |i, cx| i.set_text(text, window, cx));
+        }
+    }
+
     pub(crate) fn test_running(&self, cx: &App) -> bool {
         self.running(cx)
     }
@@ -1107,25 +1132,28 @@ impl SessionPane {
                 if let Some(input) = &active.input {
                     body = body.child(input.clone());
                     let input = input.clone();
-                    actions = actions.child(button("ui-send", "Send", Kind::Primary, cx).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            let text = input.read(cx).text().to_owned();
-                            // A password leaves the input before the request runs. The
-                            // request is the only place that holds it.
-                            if matches!(
-                                this.ui.as_ref().map(|a| &a.dialog.kind),
-                                Some(DialogKind::Input { password: true, .. })
-                            ) {
-                                input.update(cx, |i, cx| i.set_text("", window, cx));
-                            }
-                            this.answer(dialog::value(text), cx)
-                        }),
-                    ));
+                    actions = actions.child(
+                        button("ui-send", "Send", Kind::Primary, cx)
+                            .debug_selector(|| "ui-send".to_owned())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let text = input.read(cx).text().to_owned();
+                                // A password leaves the input before the request runs. The
+                                // request is the only place that holds it.
+                                if matches!(
+                                    this.ui.as_ref().map(|a| &a.dialog.kind),
+                                    Some(DialogKind::Input { password: true, .. })
+                                ) {
+                                    input.update(cx, |i, cx| i.set_text("", window, cx));
+                                }
+                                this.answer(dialog::value(text), cx)
+                            })),
+                    );
                 }
             }
         }
         actions = actions.child(
             button("ui-cancel", "Cancel", Kind::Danger, cx)
+                .debug_selector(|| "ui-cancel".to_owned())
                 .on_click(cx.listener(|this, _, _, cx| this.answer(dialog::cancelled(), cx))),
         );
         if let Some(e) = &active.error {

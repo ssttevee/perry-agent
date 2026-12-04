@@ -459,3 +459,61 @@ async fn the_live_row_ends_from_the_answer_when_pi_sends_no_message(cx: &mut Tes
             == 2
     });
 }
+
+fn dialog(s: &Setup, cx: &mut VisualTestContext) -> Option<(String, Option<bool>)> {
+    s.pane.read_with(cx, |p, cx| p.test_dialog(cx))
+}
+
+#[gpui::test]
+async fn a_password_dialog_hides_the_input_and_sends_the_value_once(cx: &mut TestAppContext) {
+    let (s, _app, cx) = start(cx, 1400.);
+    send(&s, cx, "use the passphrase");
+    wait_for(cx, "the dialog", |cx| dialog(&s, cx).is_some());
+    let (title, masked) = dialog(&s, cx).unwrap();
+    assert!(title.contains("Passphrase for SSH key"));
+    assert_eq!(
+        masked,
+        Some(true),
+        "the input of a password dialog is hidden"
+    );
+    s.pane.update_in(cx, |p, window, cx| {
+        p.test_dialog_type("test-pass-phrase", window, cx)
+    });
+    assert_eq!(
+        s.pane
+            .read_with(cx, |p, cx| p.test_dialog_text(cx))
+            .unwrap(),
+        "test-pass-phrase"
+    );
+    click(cx, "ui-send");
+    wait_for(cx, "the answer", |_| {
+        s.rig.fixture.last_unlock_answer_equals("test-pass-phrase")
+    });
+    wait_for(cx, "the end of the dialog", |cx| dialog(&s, cx).is_none());
+    // The answer is not in the transcript, and the input is gone.
+    wait_for(cx, "the reply", |cx| {
+        rows(&s, cx)
+            .iter()
+            .any(|r| format!("{r:?}").contains("The passphrase arrived."))
+    });
+    assert!(
+        !rows(&s, cx)
+            .iter()
+            .any(|r| format!("{r:?}").contains("test-pass-phrase"))
+    );
+}
+
+#[gpui::test]
+async fn a_password_dialog_can_be_cancelled(cx: &mut TestAppContext) {
+    let (s, _app, cx) = start(cx, 1400.);
+    send(&s, cx, "use the passphrase");
+    wait_for(cx, "the dialog", |cx| dialog(&s, cx).is_some());
+    s.pane.update_in(cx, |p, window, cx| {
+        p.test_dialog_type("test-pass-phrase", window, cx)
+    });
+    click(cx, "ui-cancel");
+    wait_for(cx, "the cancel", |_| s.rig.fixture.last_unlock_cancelled());
+    // A cancel sends no value.
+    assert!(!s.rig.fixture.last_unlock_answer_equals("test-pass-phrase"));
+    wait_for(cx, "the end of the dialog", |cx| dialog(&s, cx).is_none());
+}

@@ -2131,6 +2131,8 @@ mod providers_tests;
 #[cfg(test)]
 mod runner_tests;
 #[cfg(test)]
+mod ssh_keys_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod update_tests;

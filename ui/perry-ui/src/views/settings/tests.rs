@@ -740,12 +740,16 @@ async fn the_navigation_has_groups_and_the_instance_group_is_for_admins(cx: &mut
     let groups = titles(&pane, cx);
     assert_eq!(
         groups.len(),
-        2,
+        3,
         "no instance group for a user who is not an admin"
     );
-    // The order is: the workspace, then the app.
+    // The order is: the workspace, the account, then the app.
     assert_eq!(
         groups[1],
+        ("Account · T".into(), vec![Section::AccountSshKeys])
+    );
+    assert_eq!(
+        groups[2],
         ("App".into(), vec![Section::AppGeneral, Section::Servers])
     );
     assert_eq!(groups[0].0, "T workspace");
@@ -762,7 +766,8 @@ async fn the_navigation_has_groups_and_the_instance_group_is_for_admins(cx: &mut
             Section::Extensions,
             Section::Config,
             Section::Environment,
-            Section::Secrets
+            Section::Secrets,
+            Section::SshKeys
         ]
     );
     // The default page of a workspace is its General page, and the global page is closed.
@@ -805,9 +810,9 @@ async fn an_admin_has_the_instance_group(cx: &mut TestAppContext) {
         wait_for(cx, "instance group", |cx| {
             titles(&pane, cx).iter().any(|(t, _)| t == "Instance · T")
         });
-        // The order is: the workspace, the instance, the app.
+        // The order is: the workspace, the instance, the account, the app.
         let names: Vec<String> = titles(&pane, cx).into_iter().map(|g| g.0).collect();
-        assert_eq!(names, ["T workspace", "Instance · T", "App"]);
+        assert_eq!(names, ["T workspace", "Instance · T", "Account · T", "App"]);
         show(&pane, Section::GlobalConfig, cx);
         assert_eq!(
             pane.read_with(cx, |p, _| p.section()),
@@ -1469,7 +1474,7 @@ async fn manage_servers_keeps_the_workspace_and_instance_groups(cx: &mut TestApp
     });
     assert_eq!(
         group_titles(&pane, cx),
-        ["T workspace", "Instance · T", "App"]
+        ["T workspace", "Instance · T", "Account · T", "App"]
     );
     // From the settings that are open: the same pane stays, and the section moves.
     show(&pane, Section::Members, cx);
