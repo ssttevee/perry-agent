@@ -173,7 +173,7 @@ Private sessions (WI-156, `docs/design-v10.md` section 2) are an exception to th
 - The image is `docker/runner`. It contains Node 22, pi, git, common toolchains, `dockerd` and `perry-runner`.
 - The container runs privileged. It starts `dockerd`, and then `perry-runner`.
 - Each workspace has these Docker volumes:
-  - `perry-ws-<id>-data` mounted at `/ws`. It holds repositories, worktrees, sessions and the generated agent dir.
+  - `perry-ws-<id>-data` mounted at `/ws`. It holds repositories, worktrees, sessions and the generated agent dir. With `[docker] workspace_data_dir` set, `/ws` is the host folder `<dir>/<workspace id>` instead (a bind mount, design v11 section 2). A helper container makes the folder and moves an old volume into it when the container is created again. The old volume stays.
   - `perry-ws-<id>-docker` mounted at `/var/lib/docker`. It holds the inner Docker state.
 - The server and the runner talk over a Docker network (`perry-net`). The server connects to `ws://perry-ws-<id>:7070`. A per-container token, set at create time, protects the connection.
 - When the server restarts, the runner containers continue to run. Live pi sessions continue too.

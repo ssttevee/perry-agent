@@ -33,6 +33,25 @@ The tools come from the existing per-workspace image (`perry-workspace-dev`, des
 - The folder must be on a file system that keeps owners and modes (for example a direct disk path, not a FUSE share). The docs say this. The server checks at start that it can make a folder and set its mode, and logs an error if not.
 - The settings show the data place of each workspace (volume or folder).
 
+### 2.1 Decisions of WI-163
+
+The code is in `crates/perry-server/src/docker/` (`data_dir.rs` has the helper scripts). A Codex plan and a Codex review checked the design for data loss.
+
+- **Where the move happens.** In `create()` of the runtime, when a new container is made. The old container is already removed, so nothing writes to the old volume. A container that stays (same image) is never changed. A move needs no database change, so the rollback rule of `AGENTS.md` holds.
+- **State in marker files, not in the database.** The helper keeps the state next to the data, so a crash or a restart cannot lose it:
+  - `<dir>/.perry-<id>.complete`: the folder `<dir>/<id>` is complete. A folder without this file is never used as the place of the data.
+  - `<dir>/.perry-<id>.staging` and `.perry-<id>.verified`: a copy in progress, and a copy that passed the check. The helper deletes an old staging folder and copies again. It never merges.
+  - `.perry-moved` in the old volume: the data moved to the folder that the file names.
+- **Copy, check, switch.** `cp -a` into the staging folder. Then the check compares the lists of entries (path, type, mode, owner, size, link target) and the SHA-256 of each file. Then the helper renames the staging folder, writes the `complete` file and writes `.perry-moved` in the volume. A crash after the rename is finished by the next run (the `verified` file shows that the copy passed).
+- **Failure rules.** Exit code 20 (copy or check failed, nothing committed): the workspace keeps its volume and the server logs the error. All other results (a foreign folder, a move to another place, a helper that cannot run or ends in an unknown way) stop the start with the state `error`. The reason: the volume can be out of date, so the server does not use it.
+- **Setting removed or changed.** The old volume has `.perry-moved`, so the server refuses to use it and says so (a check with a read-only helper at each container creation of a workspace that has an old volume). Set the same folder again. There is no automatic move back.
+- **Removal.** Removing a workspace removes the volumes as before. It never deletes the host folder. The server logs the path.
+- **The helper.** It uses the workspace image, replaces the entrypoint with `/bin/sh -c <script>`, has no network and no privileges, and Docker removes it. The path and the workspace ID are checked first: an absolute path with no `..`, `:` or `,`, and an ID of letters, digits and `-`.
+- **Start check.** At server start, a helper makes a folder in `<dir>`, sets mode 750 and owner 12345:12345, and reads them back. A failure is logged as an error. The start continues. This check does not prove that all metadata (xattrs, hard links) works.
+- **Settings answer.** The workspace has the optional field `data_place` (`volume` or `folder`). The server sets it from the mount of the container that it started. It is empty until the server starts the container once. It names the real mount, not the setting.
+- **Rollback.** An old server finds the old volume with the data of the time of the move. It does not know the folder. Later changes are only in the folder. The docs say this.
+- **Not done (follow-ups).** A command to remove old volumes and folders. A move from a folder back to a volume. A move from one folder to another. Support for a Docker host path with a colon (for example a Windows path). A check that finds a moved workspace whose old volume an admin removed before the setting changed.
+
 ## 3. SSH keys (WI-164, WI-165)
 
 ### 3.1 Data
