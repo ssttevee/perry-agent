@@ -500,6 +500,8 @@ impl Core {
                     let home = core.state.config.home_dir.clone();
                     let known_hosts = core.state.config.known_hosts_default.clone();
                     let result = match home {
+                        // No home and nothing to write: there is nothing to do.
+                        None if files.is_empty() => Ok(()),
                         None => Err(OpError::new(
                             "dotfiles_failed",
                             "the runner has no home folder (HOME)",

@@ -1232,7 +1232,13 @@ async fn sync_dotfiles_over_the_wire() {
 async fn sync_dotfiles_needs_a_home_folder() {
     let fx = Fixture::new().await;
     let (client, _rx) = fx.client().await;
-    let r = client.sync_dotfiles(Vec::new()).await;
+    // An empty set needs no home.
+    client.sync_dotfiles(Vec::new()).await.unwrap();
+    let file = perry_protocol::dotfiles::DotfileEntry {
+        path: ".a".to_owned(),
+        content: "1".to_owned(),
+    };
+    let r = client.sync_dotfiles(vec![file]).await;
     assert!(matches!(r, Err(ClientError::Remote { ref code, .. }) if code == "dotfiles_failed"));
     client.shutdown().await;
     fx.finish().await;
