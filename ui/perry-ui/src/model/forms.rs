@@ -91,6 +91,9 @@ pub struct DraftFields<'a> {
     pub links: &'a [perry_protocol::SessionId],
     /// The ids of the uploaded files of the first prompt (WI-071).
     pub attachments: &'a [String],
+    /// Make a private session (design v10 section 2). The caller sets it only when the
+    /// server has private sessions.
+    pub private: bool,
 }
 
 /// Build the request. A base branch only applies to a worktree.
@@ -109,7 +112,7 @@ pub fn build_session_request(fields: &DraftFields) -> CreateSessionRequest {
         thinking: fields.thinking.map(str::to_owned),
         client_request_id: Some(fields.client_request_id.to_owned()),
         attachments: fields.attachments.to_vec(),
-        private: false,
+        private: fields.private,
     }
 }
 
@@ -123,7 +126,7 @@ pub fn build_chat_request(fields: &DraftFields) -> CreateChatRequest {
         thinking: fields.thinking.map(str::to_owned),
         client_request_id: Some(fields.client_request_id.to_owned()),
         attachments: fields.attachments.to_vec(),
-        private: false,
+        private: fields.private,
     }
 }
 
@@ -183,6 +186,7 @@ mod tests {
             client_request_id: "r1",
             links: &[],
             attachments: &[],
+            private: false,
         };
         let r = build_session_request(&f);
         assert_eq!(r.base_branch.as_deref(), Some("dev"));
@@ -212,6 +216,7 @@ mod tests {
             client_request_id: "r1",
             links: &[link],
             attachments: &files,
+            private: false,
         };
         let r = build_session_request(&f);
         assert_eq!(
@@ -220,5 +225,25 @@ mod tests {
         );
         let c = build_chat_request(&f);
         assert_eq!((c.links, c.attachments), (vec![link], files));
+    }
+
+    #[test]
+    fn the_private_choice_goes_into_both_requests() {
+        let mut f = DraftFields {
+            mode: SessionMode::Checkout,
+            base_branch: "",
+            model: "",
+            thinking: None,
+            prompt: "go",
+            client_request_id: "r1",
+            links: &[],
+            attachments: &[],
+            private: true,
+        };
+        assert!(build_session_request(&f).private);
+        assert!(build_chat_request(&f).private);
+        f.private = false;
+        assert!(!build_session_request(&f).private);
+        assert!(!build_chat_request(&f).private);
     }
 }

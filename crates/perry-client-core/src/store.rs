@@ -188,6 +188,9 @@ pub(crate) struct ServerState {
     /// The runs of each schedule that history answers and `schedule_run` events gave.
     pub schedule_runs: HashMap<ScheduleId, Vec<ScheduleRun>>,
     pub cmd: UnboundedSender<ActorCmd>,
+    /// The server has private sessions (`private_sessions` of `GET /version`). `false` until
+    /// the first probe, and for an old server.
+    pub private_sessions: bool,
 }
 
 /// The model lists of the workspaces and the invalidation counter.
@@ -255,6 +258,18 @@ impl Inner {
                 changed = true;
             }
             s.status = status;
+            changed
+        });
+        if changed == Some(true) {
+            self.notify(Change::Connection(server));
+        }
+    }
+
+    /// Keep the private session flag of the last version probe.
+    pub fn set_private_sessions(&self, server: ServerId, on: bool) {
+        let changed = self.with(server, |s| {
+            let changed = s.private_sessions != on;
+            s.private_sessions = on;
             changed
         });
         if changed == Some(true) {
@@ -716,6 +731,7 @@ impl Inner {
             schedule_runs: HashMap::new(),
             panel_tabs: HashMap::new(),
             cmd,
+            private_sessions: false,
             config: config.clone(),
         };
         self.servers.lock().unwrap().insert(config.id, state);
@@ -1362,6 +1378,29 @@ impl ClientStore {
             },
         )
         .await
+    }
+
+    /// Make a private session shared (`PATCH /sessions/{s}` with `private: false`). Only the
+    /// owner can do it, and it cannot be undone. The store keeps the answer.
+    pub async fn make_session_shared(&self, key: SessionKey) -> Result<Session> {
+        self.update_session(
+            key,
+            UpdateSessionRequest {
+                title: None,
+                archived: None,
+                private: Some(false),
+            },
+        )
+        .await
+    }
+
+    /// True when the server has private sessions. The "Private" switch of a new session is
+    /// shown only then: an old server ignores the field and would make a shared session, and
+    /// the switch would give a false promise of privacy.
+    pub fn supports_private_sessions(&self, server: ServerId) -> bool {
+        self.inner
+            .with(server, |s| s.private_sessions)
+            .unwrap_or(false)
     }
 
     /// Delete a session for good. The server needs the session to be archived first, so this

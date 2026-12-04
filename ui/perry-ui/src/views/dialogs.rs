@@ -61,6 +61,12 @@ pub struct ConfirmDialog {
 impl EventEmitter<DialogEvent> for ConfirmDialog {}
 
 impl ConfirmDialog {
+    /// The message of the dialog (tests).
+    #[cfg(test)]
+    pub(crate) fn test_text(&self) -> String {
+        self.message.clone()
+    }
+
     pub fn new(title: &str, message: &str, confirm_label: &str) -> Self {
         Self {
             title: title.to_owned(),

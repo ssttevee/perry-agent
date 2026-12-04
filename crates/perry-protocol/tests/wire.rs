@@ -112,6 +112,7 @@ fn test_session() -> Session {
         schedule_run_id: Some(RUN.parse().unwrap()),
         parent_session_id: None,
         created_by: Some(user()),
+        private: false,
         created_at: "2026-11-28T10:00:00Z".into(),
         last_activity_at: None,
         archived_at: None,
@@ -127,7 +128,6 @@ fn test_session() -> Session {
         forked_from: None,
         links: vec![],
         interruption: None,
-        private: false,
     }
 }
 
@@ -3474,4 +3474,49 @@ fn linked_read_and_search_messages() {
         },
         json!({"type": "thread_search", "hits": []}),
     );
+}
+
+#[test]
+fn private_sessions_wire() {
+    // A private create sends the field. A shared create leaves it out.
+    let request = CreateSessionRequest {
+        mode: SessionMode::Checkout,
+        base_branch: None,
+        title: None,
+        model: None,
+        prompt: None,
+        links: vec![],
+        thinking: None,
+        client_request_id: None,
+        attachments: vec![],
+        private: true,
+    };
+    check(request, json!({"mode": "checkout", "private": true}));
+    let chat = CreateChatRequest {
+        private: true,
+        ..Default::default()
+    };
+    check(chat, json!({"private": true}));
+    check(CreateChatRequest::default(), json!({}));
+    // The switch to shared sends `private: false`, and nothing else.
+    check(
+        UpdateSessionRequest {
+            private: Some(false),
+            ..Default::default()
+        },
+        json!({"private": false}),
+    );
+    // An old server does not send the field: the session is shared.
+    let old: Session = serde_json::from_value(test_session_json()).unwrap();
+    assert!(!old.private);
+    let mut json = test_session_json();
+    json["private"] = json!(true);
+    let session: Session = serde_json::from_value(json.clone()).unwrap();
+    assert!(session.private);
+    assert_eq!(serde_json::to_value(&session).unwrap()["private"], true);
+    // The version answer of an old server has no flag.
+    let old: VersionResponse =
+        serde_json::from_value(json!({"service": "perry", "version": "0.1.0", "protocol": 6}))
+            .unwrap();
+    assert!(!old.private_sessions);
 }

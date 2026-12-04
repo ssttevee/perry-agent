@@ -112,6 +112,9 @@ pub struct DraftPane {
     /// The workspace whose projects the list shows. `None` shows all workspaces.
     workspace: Option<(ServerId, WorkspaceId)>,
     mode: SessionMode,
+    /// The "Private" switch (design v10 section 2.3). It has an effect only when the server of
+    /// the target has private sessions: see `private_on`.
+    private: bool,
     /// The base branch of a worktree. Empty is the default branch of the project.
     base: String,
     /// The model and the thinking level (design-v3 section 3).
@@ -250,6 +253,7 @@ impl DraftPane {
             chat: false,
             workspace,
             mode: SessionMode::Worktree,
+            private: false,
             base: String::new(),
             picker,
             input,
@@ -394,6 +398,53 @@ impl DraftPane {
             .find(|c| c.server == server && c.project.id == project)
     }
 
+    /// The server that the draft creates on: the server of the workspace for a chat, and the
+    /// server of the project for a session.
+    fn target_server(&self, cx: &gpui::App) -> Option<ServerId> {
+        if self.chat {
+            self.chat_workspace(cx).map(|(server, _)| server)
+        } else {
+            self.choice(cx).map(|c| c.server)
+        }
+    }
+
+    /// True when the server of the target has private sessions. An old server ignores the
+    /// field and would make a shared session, so the switch is hidden for it.
+    fn private_available(&self, cx: &gpui::App) -> bool {
+        self.target_server(cx)
+            .is_some_and(|server| self.store.supports_private_sessions(server))
+    }
+
+    /// The value that goes into the request.
+    fn private_on(&self, cx: &gpui::App) -> bool {
+        self.private && self.private_available(cx)
+    }
+
+    /// The switch can stay on while the user picks a project of an old server. The draft must
+    /// not send a shared session without a word. So it turns the switch off, shows the reason
+    /// and does not send. Gives `true` when the send can go on.
+    fn private_choice_ok(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.private && !self.private_available(cx) {
+            self.private = false;
+            self.error = Some(
+                "This server has no private sessions. Private is now off. Send again to make a \
+                 shared session, or pick another project."
+                    .to_owned(),
+            );
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    fn toggle_private(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.private = !self.private;
+        cx.notify();
+    }
+
     /// The checks that a send needs for the files: no upload runs and none failed. Shows the
     /// reason when a check fails.
     fn files_ready(&mut self, cx: &mut Context<Self>) -> bool {
@@ -418,7 +469,11 @@ impl DraftPane {
         } else {
             text
         };
-        if self.busy || !prompt::can_send(&text) || !self.files_ready(cx) {
+        if self.busy
+            || !prompt::can_send(&text)
+            || !self.files_ready(cx)
+            || !self.private_choice_ok(cx)
+        {
             return;
         }
         if self.chat {
@@ -442,6 +497,7 @@ impl DraftPane {
             client_request_id: &self.request_id,
             links: &self.link_ids,
             attachments: &self.attach.items.file_ids(),
+            private: self.private_on(cx),
         });
         self.busy = true;
         self.error = None;
@@ -515,6 +571,7 @@ impl DraftPane {
             client_request_id: &self.request_id,
             links: &self.link_ids,
             attachments: &self.attach.items.file_ids(),
+            private: self.private_on(cx),
         });
         self.busy = true;
         self.error = None;
@@ -1285,6 +1342,22 @@ impl Render for DraftPane {
                     .into_any_element(),
             );
         }
+        if self.private_available(cx) {
+            let on = self.private;
+            let lock_color = if on { t.text } else { t.muted };
+            setup.push(
+                div()
+                    .flex()
+                    .flex_row()
+                    .child(
+                        chip("draft-private", "Private", on, cx)
+                            .debug_selector(|| "draft-private".to_owned())
+                            .child(crate::widgets::icon("lock", lock_color).size(px(12.)))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_private(cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
         if worktree {
             let label = if self.base.is_empty() {
                 DEFAULT_BRANCH_LABEL.to_owned()
@@ -1532,6 +1605,15 @@ impl DraftPane {
     }
     pub(crate) fn test_set_chat(&mut self, cx: &mut Context<Self>) {
         self.set_chat(cx);
+    }
+    pub(crate) fn test_private_available(&self, cx: &gpui::App) -> bool {
+        self.private_available(cx)
+    }
+    pub(crate) fn test_private_on(&self, cx: &gpui::App) -> bool {
+        self.private_on(cx)
+    }
+    pub(crate) fn test_toggle_private(&mut self, cx: &mut Context<Self>) {
+        self.toggle_private(cx);
     }
     pub(crate) fn test_set_mode(&mut self, mode: SessionMode, cx: &mut Context<Self>) {
         self.set_mode(mode, cx);

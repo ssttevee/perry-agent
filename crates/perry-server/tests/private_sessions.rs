@@ -1062,3 +1062,11 @@ async fn a_user_without_the_right_gets_404_not_403_for_a_private_session() {
         .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn the_version_says_that_the_server_has_private_sessions() {
+    let h = H::new().await;
+    let (st, v) = h.call(&h.ann, Method::GET, "/version", None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["private_sessions"], true);
+}

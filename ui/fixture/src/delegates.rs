@@ -60,6 +60,11 @@ pub(crate) async fn run_tool_call(sh: &Arc<Shared>, parent: &str, task: &str) {
         if let Some(p) = st.sessions.iter().find(|x| x["id"] == parent) {
             session["project_id"] = p["project_id"].clone();
             session["cwd"] = p["cwd"].clone();
+            // A delegate of a private session is private, with the same owner.
+            session["created_by"] = p["created_by"].clone();
+            if p["private"] == json!(true) {
+                session["private"] = json!(true);
+            }
         }
         session["trigger"] = json!("delegate");
         session["parent_session_id"] = json!(parent);

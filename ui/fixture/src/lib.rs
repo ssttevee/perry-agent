@@ -29,6 +29,9 @@ use tokio::sync::{broadcast, oneshot};
 /// The fixture has one event stream for each session, so it uses one fixed epoch.
 const FIXTURE_EPOCH: &str = "fixture-1";
 pub const TOKEN: &str = "fixture-token";
+/// The token of a second user. The fixture has private sessions (design v10): a private
+/// session of the user of `TOKEN` is not visible to this user.
+pub const TOKEN_SECOND: &str = "fixture-token-second";
 const RING: usize = 500;
 
 fn id(n: u64) -> String {
@@ -105,6 +108,9 @@ struct State_ {
     worktree_status_fails: bool,
     /// How many status requests arrived.
     worktree_status_requests: usize,
+    /// Plays an old server: no `private_sessions` in the version answer, and `private` on a
+    /// create call is ignored.
+    no_private_sessions: bool,
 }
 
 struct Shared {
@@ -114,6 +120,19 @@ struct Shared {
 }
 
 type St = State<Arc<Shared>>;
+
+impl Shared {
+    /// False when the session is private and `user` is not its owner.
+    fn session_visible(&self, sid: &str, user: u64) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .sessions
+            .iter()
+            .find(|x| x["id"] == sid)
+            .is_none_or(|x| can_see(x, user))
+    }
+}
 
 pub struct FixtureServer {
     pub addr: SocketAddr,
@@ -221,12 +240,7 @@ impl FixtureServer {
             tx,
         });
         let app = Router::new()
-            .route(
-                "/api/v1/version",
-                get(|| async {
-                    axum::Json(json!({"service": "perry", "version": "0.1.0", "protocol": 6, "build": "0.1.0+fixture"}))
-                }),
-            )
+            .route("/api/v1/version", get(version))
             .route(
                 "/api/v1/workspaces",
                 get(workspaces).post(settings::create_workspace),
@@ -278,6 +292,10 @@ impl FixtureServer {
             .merge(env_settings::routes())
             .merge(terminal::routes())
             .route("/api/v1/ws", get(ws_handler))
+            .layer(axum::middleware::from_fn_with_state(
+                shared.clone(),
+                privacy_guard,
+            ))
             .with_state(shared.clone());
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
             .await
@@ -506,6 +524,11 @@ impl FixtureServer {
     }
 
     /// The number of sessions in the fixture.
+    /// Play an old server: no private sessions (for tests).
+    pub fn set_no_private_sessions(&self, on: bool) {
+        self.shared.state.lock().unwrap().no_private_sessions = on;
+    }
+
     pub fn session_count(&self) -> usize {
         self.shared.state.lock().unwrap().sessions.len()
     }
@@ -787,10 +810,62 @@ fn files_routes() -> Router<Arc<Shared>> {
 }
 
 fn authorized(headers: &HeaderMap) -> bool {
-    headers
+    viewer(headers).is_some()
+}
+
+/// The user number of the caller: `ME` for `TOKEN`, 902 for `TOKEN_SECOND`.
+fn viewer(headers: &HeaderMap) -> Option<u64> {
+    let value = headers
         .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        == Some(format!("Bearer {TOKEN}").as_str())
+        .and_then(|v| v.to_str().ok())?;
+    if value == format!("Bearer {TOKEN}") {
+        Some(settings::ME)
+    } else if value == format!("Bearer {TOKEN_SECOND}") {
+        Some(902)
+    } else {
+        None
+    }
+}
+
+/// Can this user see the session? A private session is visible to its owner only.
+fn can_see(session: &Value, user: u64) -> bool {
+    !session["private"].as_bool().unwrap_or(false)
+        || session["created_by"].as_str() == Some(id(user).as_str())
+}
+
+/// A private session of another user answers 404 on each route of the session, like a
+/// session that does not exist (design v10 section 2.2).
+async fn privacy_guard(
+    State(sh): St,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = req.uri().path().to_owned();
+    if let Some(rest) = path.strip_prefix("/api/v1/sessions/") {
+        let sid = rest.split('/').next().unwrap_or_default();
+        let user = viewer(req.headers());
+        let hidden = user.is_some_and(|user| {
+            sh.state
+                .lock()
+                .unwrap()
+                .sessions
+                .iter()
+                .any(|x| x["id"] == sid && !can_see(x, user))
+        });
+        if hidden {
+            return not_found();
+        }
+    }
+    next.run(req).await
+}
+
+async fn version(State(sh): St) -> Response {
+    let mut body = json!({"service": "perry", "version": "0.1.0", "protocol": 6,
+                          "build": "0.1.0+fixture"});
+    if !sh.state.lock().unwrap().no_private_sessions {
+        body["private_sessions"] = json!(true);
+    }
+    axum::Json(body).into_response()
 }
 
 macro_rules! auth {
@@ -868,6 +943,7 @@ async fn sessions(
         )
             .into_response();
     }
+    let user = viewer(&h).unwrap_or_default();
     let items = sh
         .state
         .lock()
@@ -875,6 +951,7 @@ async fn sessions(
         .sessions
         .iter()
         .filter(|p| p["workspace_id"] == ws.as_str())
+        .filter(|p| can_see(p, user))
         .filter(|p| delegates::in_list(p, &query))
         .cloned()
         .collect();
@@ -1345,9 +1422,47 @@ async fn update_session(
     if req["archived"] == json!(false) {
         return children::archived_final_response();
     }
+    let user = viewer(&h).unwrap_or_default();
     let (updated, restored_from) = {
         let mut st = sh.state.lock().unwrap();
         let restored_from = st.restored_from.clone();
+        // `private: false` makes a private session shared. Only the owner can do it, and the
+        // children follow (design v10 section 2.2).
+        if req["private"] == json!(false) {
+            let owner = st.sessions.iter().find(|x| x["id"] == s.as_str()).map(|x| {
+                (
+                    x["private"].as_bool().unwrap_or(false),
+                    x["created_by"] == id(user).as_str(),
+                )
+            });
+            match owner {
+                Some((true, false)) => {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        axum::Json(
+                            json!({"code": "forbidden", "message": "only the owner can do this"}),
+                        ),
+                    )
+                        .into_response();
+                }
+                Some((true, true)) => {
+                    let mut changed = Vec::new();
+                    for x in st.sessions.iter_mut() {
+                        if x["id"] == s.as_str() || x["parent_session_id"] == s.as_str() {
+                            x["private"] = json!(false);
+                            x["rev"] = json!(x["rev"].as_u64().unwrap_or(0) + 1);
+                            changed.push(x.clone());
+                        }
+                    }
+                    drop(st);
+                    for x in changed.iter().filter(|x| x["id"] != s.as_str()) {
+                        publish_session(&sh, x);
+                    }
+                    st = sh.state.lock().unwrap();
+                }
+                _ => {}
+            }
+        }
         let updated = st
             .sessions
             .iter_mut()
@@ -1402,7 +1517,8 @@ async fn create_session(
     axum::Json(req): axum::Json<Value>,
 ) -> Response {
     auth!(h);
-    create(sh, Some(p), req).await
+    let user = viewer(&h).unwrap_or_default();
+    create(sh, Some(p), req, user).await
 }
 
 /// `POST /workspaces/{ws}/sessions`: a chat, a session without a project.
@@ -1416,11 +1532,12 @@ async fn create_chat(
     if ws != id(1) {
         return not_found();
     }
-    create(sh, None, req).await
+    let user = viewer(&h).unwrap_or_default();
+    create(sh, None, req, user).await
 }
 
 /// The create of a project session (`project` is set) or of a chat (`None`).
-async fn create(sh: Arc<Shared>, project: Option<String>, req: Value) -> Response {
+async fn create(sh: Arc<Shared>, project: Option<String>, req: Value, user: u64) -> Response {
     let (session, text, fail) = {
         let mut st = sh.state.lock().unwrap();
         if let Some(p) = &project
@@ -1462,6 +1579,10 @@ async fn create(sh: Arc<Shared>, project: Option<String>, req: Value) -> Respons
             "2026-06-01T00:00:00Z",
         );
         session["project_id"] = json!(project);
+        session["created_by"] = json!(id(user));
+        if req["private"] == json!(true) && !st.no_private_sessions {
+            session["private"] = json!(true);
+        }
         if project.is_none() {
             session["cwd"] = json!(format!("/ws/chats/s-{n}"));
         }
@@ -1611,7 +1732,8 @@ async fn token(axum::Json(req): axum::Json<Value>) -> Response {
 
 async fn ws_handler(State(sh): St, h: HeaderMap, ws: WebSocketUpgrade) -> Response {
     auth!(h);
-    ws.on_upgrade(move |socket| serve_ws(sh, socket))
+    let user = viewer(&h).unwrap_or_default();
+    ws.on_upgrade(move |socket| serve_ws(sh, socket, user))
 }
 
 /// Removes the fit sizes of a connection when it ends.
@@ -1626,7 +1748,7 @@ impl Drop for FitGuard {
     }
 }
 
-async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
+async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket, user: u64) {
     tracing::debug!("{}: client connected", sh.name);
     let mut rx = sh.tx.subscribe();
     let mut topics: HashSet<String> = HashSet::new();
@@ -1645,7 +1767,11 @@ async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
                 let Ok(msg) = serde_json::from_str::<ClientMsg>(text.as_str()) else { continue };
                 match msg {
                     ClientMsg::Subscribe { topics: t } => {
-                        topics.extend(t.iter().map(|t| t.to_string()));
+                        // A private session of another user has no topic for this user.
+                        topics.extend(t.iter().map(|t| t.to_string()).filter(|t| {
+                            t.strip_prefix("session:")
+                                .is_none_or(|sid| sh.session_visible(sid, user))
+                        }));
                         for topic in &t {
                             if let perry_protocol::Topic::Terminal(id) = topic
                                 && let Some(replay) = terminal::replay(&sh, *id)
@@ -1676,6 +1802,8 @@ async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
                         }
                     }
                     ClientMsg::Ping => out.push(ServerMsg::Pong),
+                    ClientMsg::Resync { session_id, .. }
+                        if !sh.session_visible(&session_id.to_string(), user) => {}
                     ClientMsg::Resync { session_id, last_seq, .. } => {
                         let st = sh.state.lock().unwrap();
                         let log = st.events.get(&session_id.to_string()).cloned().unwrap_or_default();
@@ -1696,7 +1824,10 @@ async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket) {
                 Err(broadcast::error::RecvError::Closed) => return,
                 Err(_) => continue,
                 Ok(ServerMsg::SessionEvent { session_id, .. })
-                    if !topics.contains(&format!("session:{session_id}")) => {}
+                    if !topics.contains(&format!("session:{session_id}"))
+                        || !sh.session_visible(&session_id.to_string(), user) => {}
+                Ok(ServerMsg::SessionUpdated { session })
+                    if session.private && session.created_by.map(|u| u.to_string()) != Some(id(user)) => {}
                 Ok(ServerMsg::TerminalOutput { terminal_id, .. }
                     | ServerMsg::TerminalResized { terminal_id, .. }
                     | ServerMsg::TerminalExited { terminal_id, .. })

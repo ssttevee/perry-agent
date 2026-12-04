@@ -320,12 +320,21 @@ impl PerryApp {
             )
             .child(
                 div()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(row.title.clone()),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(row.title.clone()),
+                    )
+                    .when(row.private, |d| d.child(super::tree::private_lock(&t))),
             )
             .child(meta)
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
@@ -386,6 +395,7 @@ impl PerryApp {
                     .text_size(px(13.))
                     .child(row.title.clone()),
             )
+            .when(row.private, |d| d.child(super::tree::private_lock(&t)))
             .child(action_slot(
                 group,
                 touch,

@@ -26,3 +26,5 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 perry-client-core = { workspace = true, features = ["native"] }
+futures = "0.3"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect"] }

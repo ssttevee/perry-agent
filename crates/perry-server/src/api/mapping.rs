@@ -137,6 +137,7 @@ pub fn session(row: &d::Session, worktree_row: Option<&d::Worktree>) -> ApiResul
         schedule_run_id: row.schedule_run_id.as_deref().map(id).transpose()?,
         parent_session_id: row.parent_session_id.as_deref().map(id).transpose()?,
         created_by: Some(id(&row.created_by)?),
+        private: row.private,
         created_at: row.created_at.clone(),
         last_activity_at: Some(row.last_activity_at.clone()),
         archived_at: row.archived_at.clone(),
@@ -152,7 +153,6 @@ pub fn session(row: &d::Session, worktree_row: Option<&d::Worktree>) -> ApiResul
         forked_from: row.forked_from.as_deref().map(id).transpose()?,
         links: Vec::new(),
         interruption: interruption(row),
-        private: row.private,
     })
 }
 

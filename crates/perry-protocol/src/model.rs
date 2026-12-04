@@ -225,6 +225,10 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<SessionId>,
     pub created_by: Option<UserId>,
+    /// A private session is visible only to its owner (`created_by`). Design v10 section 2.
+    /// An old server does not send the field: `false` when missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     pub created_at: Timestamp,
     pub last_activity_at: Option<Timestamp>,
     pub archived_at: Option<Timestamp>,
@@ -263,10 +267,6 @@ pub struct Session {
     /// for all other sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interruption: Option<SessionInterruption>,
-    /// A private session is visible only to its owner, `created_by` (design v10 section 2).
-    /// `false` when missing (an older server).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub private: bool,
 }
 
 /// A turn that a restart stopped, and what happens to it.
