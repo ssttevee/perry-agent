@@ -27,6 +27,7 @@ pub mod runners;
 pub mod schedules;
 pub mod secrets;
 pub mod servers;
+pub mod ssh_keys;
 pub mod updates;
 pub mod workspace_links;
 
@@ -48,6 +49,7 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 use members::MembersView;
+use perry_client_core::http::SshKeyLevel;
 use perry_client_core::{ConfigTarget, ServerId, SessionKey};
 use perry_protocol::rest::UpdateWorkspaceRequest;
 use perry_protocol::{Role, Workspace, WorkspaceId};
@@ -58,6 +60,7 @@ use runners::RunnersView;
 use schedules::SchedulesView;
 use secrets::SecretsView;
 use servers::ServersView;
+use ssh_keys::SshKeysView;
 use updates::UpdatesView;
 use workspace_links::WorkspaceLinksView;
 
@@ -116,6 +119,12 @@ pub enum Section {
     /// Workspace > Environment: the environment variables of the workspace (WI-150).
     Environment,
     Secrets,
+    /// Workspace > SSH keys (WI-165). Members read. Owners and admins write.
+    SshKeys,
+    /// Instance > SSH keys (instance admins, WI-165).
+    GlobalSshKeys,
+    /// Account > SSH keys: the keys of the signed-in user on the server of the target (WI-165).
+    AccountSshKeys,
     /// Instance > Pi settings: the form of the global layer (instance admins).
     GlobalPiSettings,
     /// Instance > Model providers: the custom providers of the global `models.json` (WI-139).
@@ -147,6 +156,7 @@ impl Section {
             Section::Config => "Config files",
             Section::Environment | Section::GlobalEnvironment => "Environment",
             Section::Secrets => "Secrets",
+            Section::SshKeys | Section::GlobalSshKeys | Section::AccountSshKeys => "SSH keys",
             Section::GlobalConfig => "Config files",
             Section::GlobalRunners => "Executors",
             Section::GlobalUpdates => "Updates",
@@ -162,9 +172,15 @@ impl Section {
                 | Section::GlobalModelProviders
                 | Section::GlobalExtensions
                 | Section::GlobalEnvironment
+                | Section::GlobalSshKeys
                 | Section::GlobalRunners
                 | Section::GlobalUpdates
         )
+    }
+
+    /// A section of the Account group (the signed-in user on one server).
+    fn is_account(self) -> bool {
+        matches!(self, Section::AccountSshKeys)
     }
 
     fn is_app(self) -> bool {
@@ -216,6 +232,10 @@ pub struct SettingsPane {
     /// The Updates page of the Instance group (WI-114).
     updates: Option<Entity<UpdatesView>>,
     secrets: Option<Entity<SecretsView>>,
+    /// The SSH keys pages of the workspace, of the instance and of the account (WI-165).
+    ssh: Option<Entity<SshKeysView>>,
+    global_ssh: Option<Entity<SshKeysView>>,
+    account_ssh: Option<Entity<SshKeysView>>,
     /// The Environment page of the workspace and of the instance (WI-150).
     env: Option<Entity<EnvView>>,
     global_env: Option<Entity<EnvView>>,
@@ -279,6 +299,9 @@ impl SettingsPane {
             runners: None,
             updates: None,
             secrets: None,
+            ssh: None,
+            global_ssh: None,
+            account_ssh: None,
             env: None,
             global_env: None,
             flash: None,
@@ -450,6 +473,7 @@ impl SettingsPane {
             if self.caps(cx).manage_secrets {
                 items.push(Section::Secrets);
             }
+            items.push(Section::SshKeys);
             groups.push(NavGroup {
                 title: ws.name,
                 items,
@@ -477,9 +501,22 @@ impl SettingsPane {
                     Section::GlobalExtensions,
                     Section::GlobalConfig,
                     Section::GlobalEnvironment,
+                    Section::GlobalSshKeys,
                     Section::GlobalRunners,
                     Section::GlobalUpdates,
                 ],
+            });
+        }
+        if let Some(server) = self.target.server() {
+            let name = self
+                .model
+                .read(cx)
+                .snapshot
+                .server(server)
+                .map_or_else(String::new, |s| s.name.clone());
+            groups.push(NavGroup {
+                title: format!("Account · {name}"),
+                items: vec![Section::AccountSshKeys],
             });
         }
         groups.push(NavGroup {
@@ -506,6 +543,9 @@ impl SettingsPane {
         }
         if section.is_global() {
             return self.target.server().is_some() && self.is_admin != Some(false);
+        }
+        if section.is_account() {
+            return self.target.server().is_some();
         }
         self.workspace(cx).is_some()
             && (section != Section::Secrets || self.caps(cx).manage_secrets)
@@ -548,6 +588,9 @@ impl SettingsPane {
         self.runners = None;
         self.updates = None;
         self.secrets = None;
+        self.ssh = None;
+        self.global_ssh = None;
+        self.account_ssh = None;
         self.env = None;
         self.global_env = None;
         self.child_subs.clear();
@@ -623,6 +666,14 @@ impl SettingsPane {
         }
         if let Some(v) = &self.secrets {
             v.update(cx, |v, cx| v.set_caps(caps, window, cx));
+        }
+        if let Some(v) = &self.ssh {
+            let can = caps.manage_secrets;
+            v.update(cx, |v, cx| v.set_can_write(can, window, cx));
+        }
+        if let Some(v) = &self.global_ssh {
+            let admin = self.is_admin == Some(true);
+            v.update(cx, |v, cx| v.set_can_write(admin, window, cx));
         }
         if let Some(v) = &self.env {
             // An owner or an admin changes the variables. Other members read them.
@@ -767,6 +818,18 @@ impl SettingsPane {
                 .secrets
                 .clone()
                 .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::SshKeys => self
+                .ssh
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(window, cx))),
+            Section::GlobalSshKeys => self
+                .global_ssh
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(window, cx))),
+            Section::AccountSshKeys => self
+                .account_ssh
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(window, cx))),
             Section::ModelProviders => self
                 .providers
                 .clone()
@@ -1228,6 +1291,30 @@ impl SettingsPane {
                     .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
                 self.secrets = Some(view);
             }
+            (Section::SshKeys, Some(ctx), Some(ws)) if self.ssh.is_none() => {
+                let can = caps.manage_secrets;
+                let level = SshKeyLevel::Workspace(ws);
+                let view = cx.new(|cx| SshKeysView::new(ctx, level, can, window, cx));
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.ssh = Some(view);
+            }
+            (Section::GlobalSshKeys, Some(ctx), _)
+                if self.global_ssh.is_none() && self.is_admin == Some(true) =>
+            {
+                let level = SshKeyLevel::Global;
+                let view = cx.new(|cx| SshKeysView::new(ctx, level, true, window, cx));
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.global_ssh = Some(view);
+            }
+            (Section::AccountSshKeys, Some(ctx), _) if self.account_ssh.is_none() => {
+                let level = SshKeyLevel::User;
+                let view = cx.new(|cx| SshKeysView::new(ctx, level, true, window, cx));
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.account_ssh = Some(view);
+            }
             (Section::Environment, Some(ctx), Some(ws)) if self.env.is_none() => {
                 let can = caps.manage_members;
                 let view = cx.new(|cx| EnvView::new(ctx, EnvLevel::Workspace(ws), can, window, cx));
@@ -1279,6 +1366,8 @@ impl SettingsPane {
             if let Some(v) = leaving {
                 v.update(cx, |v, cx| v.clear_value(window, cx));
             }
+            // A passphrase or a private key that the user typed does not stay either.
+            self.clear_ssh_secrets(window, cx);
         }
         let changed = section != self.section;
         self.section = section;
@@ -1300,8 +1389,19 @@ impl SettingsPane {
         cx.notify();
     }
 
+    /// Clear the passphrase and key inputs of the SSH keys pages.
+    fn clear_ssh_secrets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for v in [&self.ssh, &self.global_ssh, &self.account_ssh]
+            .into_iter()
+            .flatten()
+        {
+            v.update(cx, |v, cx| v.clear_secrets(window, cx));
+        }
+    }
+
     /// In the narrow layout: go from a section back to the navigation list.
     pub fn back_to_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_ssh_secrets(window, cx);
         if self.section == Section::Secrets
             && let Some(v) = &self.secrets
         {
@@ -1888,6 +1988,16 @@ impl SettingsPane {
                 .into_any_element(),
                 (None, _) => loading(cx),
             },
+            Section::GlobalSshKeys => match (self.is_admin, &self.global_ssh) {
+                (Some(true), Some(view)) => view.clone().into_any_element(),
+                (Some(_), _) => muted("Only instance admins can change the Instance SSH keys.", cx)
+                    .into_any_element(),
+                (None, _) => loading(cx),
+            },
+            Section::AccountSshKeys => self
+                .account_ssh
+                .clone()
+                .map_or_else(|| loading(cx), IntoElement::into_any_element),
             Section::GlobalConfig => match (self.is_admin, &self.global) {
                 (Some(true), Some(view)) => view.clone().into_any_element(),
                 (Some(_), _) => muted(
@@ -1919,6 +2029,7 @@ impl SettingsPane {
                     Section::Config => self.config.clone().map(IntoElement::into_any_element),
                     Section::Environment => self.env.clone().map(IntoElement::into_any_element),
                     Section::Secrets => self.secrets.clone().map(IntoElement::into_any_element),
+                    Section::SshKeys => self.ssh.clone().map(IntoElement::into_any_element),
                     _ => None,
                 }
                 .unwrap_or_else(|| loading(cx))
@@ -2083,6 +2194,15 @@ impl SettingsPane {
     pub(crate) fn test_global(&self) -> Option<Entity<ConfigView>> {
         self.global.clone()
     }
+    pub(crate) fn test_ssh(&self, section: Section) -> Option<Entity<SshKeysView>> {
+        match section {
+            Section::SshKeys => self.ssh.clone(),
+            Section::GlobalSshKeys => self.global_ssh.clone(),
+            Section::AccountSshKeys => self.account_ssh.clone(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn test_secrets(&self) -> Option<Entity<SecretsView>> {
         self.secrets.clone()
     }
