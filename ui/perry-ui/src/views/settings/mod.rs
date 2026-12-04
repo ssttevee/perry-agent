@@ -2206,6 +2206,8 @@ impl Render for SettingsPane {
 }
 
 #[cfg(test)]
+mod dotfiles_tests;
+#[cfg(test)]
 mod env_tests;
 #[cfg(test)]
 mod ext_tests;
