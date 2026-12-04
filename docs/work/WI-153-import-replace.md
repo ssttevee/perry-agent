@@ -78,6 +78,7 @@ The user decided: add a replace mode to the import. A thread that was imported b
 ### Orchestrator checks after the merge
 
 - `main` at `0837810c`: `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch.
+- Live check (dev.16): the replace of the Fabrum threads replaced 87 sessions and skipped one unit of 78 sessions as `changed_since_import`. The cause: pi wrote `thinking_level_change` and `model_change` entries into the root file when the user opened it and forked from it. Fix by the orchestrator: the check also ignores these two types (`REPLACEABLE_TYPES` in the runner). The section 10 rule in `docs/import-format.md` names them.
 
 ## Follow-ups
 

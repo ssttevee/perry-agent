@@ -637,12 +637,20 @@ fn header_id(file: &Path) -> Result<String, OpError> {
         .ok_or_else(|| OpError::new("invalid_session", "the header is not valid"))
 }
 
+/// The entry types of an installed file that a replace does not need to keep.
+///
+/// - `compaction`: a digest of the writer. The new file has its own digests.
+/// - `model_change` and `thinking_level_change`: pi writes them when it opens the session and
+///   sets the model of the Perry row. They are no part of the conversation, and Perry sets
+///   the model again at the next start of pi.
+const REPLACEABLE_TYPES: &[&str] = &["compaction", "model_change", "thinking_level_change"];
+
 /// The `type` of each entry of a session file, by `id`. The header is not an entry. With
-/// `skip_compaction`, a `compaction` entry is left out. A line that is not an entry with an
-/// `id` and a `type` gives `None`.
+/// `skip_replaceable`, an entry of a type in `REPLACEABLE_TYPES` is left out. A line that is
+/// not an entry with an `id` and a `type` gives `None`.
 fn entry_types(
     file: &Path,
-    skip_compaction: bool,
+    skip_replaceable: bool,
 ) -> Result<Option<std::collections::HashMap<String, String>>, OpError> {
     let input = std::fs::File::open(file).map_err(io)?;
     let mut reader = std::io::BufReader::new(input);
@@ -663,7 +671,7 @@ fn entry_types(
         ) else {
             return Ok(None);
         };
-        if skip_compaction && kind == "compaction" {
+        if skip_replaceable && REPLACEABLE_TYPES.contains(&kind) {
             continue;
         }
         map.insert(id.to_owned(), kind.to_owned());
@@ -671,8 +679,8 @@ fn entry_types(
     Ok(Some(map))
 }
 
-/// True when each entry of `current`, except a `compaction` entry, has an entry with the same
-/// `id` and `type` in `staged`. A current file that is not readable as entries is changed.
+/// True when each entry of `current`, except an entry of a type in `REPLACEABLE_TYPES`, has an
+/// entry with the same `id` and `type` in `staged`. A current file that is not readable as entries is changed.
 fn is_unchanged(current: &Path, staged: &Path) -> Result<bool, OpError> {
     let Some(old) = entry_types(current, true)? else {
         return Ok(false);
@@ -1854,6 +1862,37 @@ mod tests {
         );
         run(&fx.ws, &fx.sessions, replace_op(ID2, &file)).unwrap();
         assert!(!std::fs::read_to_string(&file).unwrap().contains("0000000e"));
+    }
+
+    #[test]
+    fn model_and_thinking_level_entries_of_the_installed_file_are_not_a_change() {
+        let fx = fx();
+        let file = installed_file(&fx);
+        append(
+            &file,
+            r#"{"type":"thinking_level_change","id":"0000000e","parentId":"00000002","timestamp":"2026-11-01T10:00:09.000Z","thinkingLevel":"medium"}"#,
+        );
+        append(
+            &file,
+            r#"{"type":"model_change","id":"0000000f","parentId":"0000000e","timestamp":"2026-11-01T10:00:10.000Z","provider":"p","modelId":"m"}"#,
+        );
+        send(
+            &fx,
+            ID2,
+            ImportFile::Session,
+            (session_text("new") + NEW_LINE + "\n").as_bytes(),
+        );
+        assert_eq!(
+            run(&fx.ws, &fx.sessions, check_op(ID2, &file)).unwrap(),
+            Output::Ack
+        );
+        // A real message stays a change.
+        append(
+            &file,
+            r#"{"type":"message","id":"0000000d","parentId":"0000000f","timestamp":"2026-11-01T10:00:11.000Z","message":{"role":"user","content":"hi","timestamp":1}}"#,
+        );
+        let e = run(&fx.ws, &fx.sessions, check_op(ID2, &file)).unwrap_err();
+        assert_eq!(e.code, "changed");
     }
 
     #[test]

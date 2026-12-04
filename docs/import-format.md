@@ -459,7 +459,7 @@ The route finds an earlier session of each thread by `source.app` and `source_id
 
 A session S is **unchanged** when all of these are true:
 
-- Each entry in the current session file of S, except a `compaction` entry, has an entry with the same `id` and the same `type` in the new file of the thread.
+- Each entry in the current session file of S, except a `compaction`, `model_change` or `thinking_level_change` entry, has an entry with the same `id` and the same `type` in the new file of the thread. Pi writes the last two types when it opens a session; they are no part of the conversation, and the replace drops them.
 - S has no live pi process (its status is `stopped` or `error`), and no prompt is in flight.
 - S has the same kind as the thread (`root`, `delegate`, `side_chat` or `fork`), and the same parent session. A root has no parent. For a fork, the parent is the session that it was forked from.
 
