@@ -193,7 +193,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-153](WI-153-import-replace.md) | Import replace mode for threads that did not change | 49 | – | done |
 | [WI-154](WI-154-linked-file-reads.md) | read_thread reads and searches files in linked workspaces | 50 | 146, 151 | done |
 | [WI-155](WI-155-linked-new-session.md) | message_session starts a new session in a linked workspace | 50 | 143 | review |
-| [WI-156](WI-156-private-sessions-server.md) | Private sessions: server | 51 | – | todo |
+| [WI-156](WI-156-private-sessions-server.md) | Private sessions: server | 51 | – | in-progress |
 | [WI-157](WI-157-private-sessions-ui.md) | Private sessions: clients | 51 | 156 (API contract) | todo |
 | [WI-158](WI-158-agent-action-core.md) | Agent action core: user, levels, confirmation, record | 52 | 156 | todo |
 | [WI-159](WI-159-perry-session-tool.md) | The perry_session tool | 53 | 158 | todo |
