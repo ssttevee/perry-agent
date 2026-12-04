@@ -75,6 +75,10 @@ The user decided: add a replace mode to the import. A thread that was imported b
 - Linux and Windows checks.
 - No runner-side check of the live pi process. A runner that cannot see the server rows could add it later.
 
+### Orchestrator checks after the merge
+
+- `main` at `0837810c`: `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch.
+
 ## Follow-ups
 
 - Run the live check: re-import the real threads with `replace=unchanged` and read a fork from an early message.
