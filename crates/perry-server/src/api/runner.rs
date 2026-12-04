@@ -520,6 +520,18 @@ pub trait RunnerClient: Send + Sync + 'static {
         ))
     }
 
+    /// Replace the dotfiles of the workspace (design-v11 section 4). `files` is the full
+    /// effective set. The runner removes the files that it wrote earlier and that the list does
+    /// not have. The default body does nothing, so a test double without dotfiles still builds.
+    /// Use `crate::layers::push_workspace` to call it.
+    async fn sync_dotfiles(
+        &self,
+        _workspace: WorkspaceId,
+        _files: Vec<perry_protocol::dotfiles::DotfileEntry>,
+    ) -> Result<(), RunnerError> {
+        Ok(())
+    }
+
     /// Start a terminal in the runner (design-v2 section 8.3). The default body fails.
     async fn terminal_open(
         &self,

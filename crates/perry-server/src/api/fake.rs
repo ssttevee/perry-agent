@@ -131,6 +131,10 @@ pub enum Call {
         secrets: RunnerSecrets,
         env: Option<std::collections::BTreeMap<String, String>>,
     },
+    SyncDotfiles {
+        workspace: WorkspaceId,
+        files: Vec<perry_protocol::dotfiles::DotfileEntry>,
+    },
     TerminalOpen {
         workspace: WorkspaceId,
         request: TerminalOpen,
@@ -1227,6 +1231,14 @@ impl RunnerClient for FakeRunner {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+
+    async fn sync_dotfiles(
+        &self,
+        workspace: WorkspaceId,
+        files: Vec<perry_protocol::dotfiles::DotfileEntry>,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::SyncDotfiles { workspace, files })
     }
 
     fn exec_send(

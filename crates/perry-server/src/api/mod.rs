@@ -23,6 +23,7 @@ mod attachments;
 mod children;
 mod config;
 mod delegates;
+mod dotfiles;
 mod env_settings;
 mod error;
 mod executor_conn;
@@ -241,6 +242,20 @@ pub fn router(state: AppState) -> Router {
             get(config::get_global)
                 .put(config::put_global)
                 .delete(config::delete_global),
+        )
+        .route("/config/global/dotfiles", get(dotfiles::list_global))
+        .route(
+            "/config/global/dotfiles/{*path}",
+            get(dotfiles::get_global)
+                .put(dotfiles::put_global)
+                .delete(dotfiles::delete_global),
+        )
+        .route("/workspaces/{ws}/dotfiles", get(dotfiles::list_workspace))
+        .route(
+            "/workspaces/{ws}/dotfiles/{*path}",
+            get(dotfiles::get_workspace)
+                .put(dotfiles::put_workspace)
+                .delete(dotfiles::delete_workspace),
         )
         .route(
             "/config/global/env",

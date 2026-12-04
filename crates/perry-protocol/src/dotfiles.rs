@@ -13,7 +13,8 @@
 //! - `GET|PUT|DELETE /workspaces/{ws}/dotfiles/{path}`.
 //!
 //! A `PUT` takes [`PutDotfileRequest`] and answers [`Dotfile`]. `If-Match: <revision>` replaces a
-//! known version. `If-None-Match: *` creates only. A failed condition answers 409. The response
+//! known version. `If-None-Match: *` creates only. A failed condition answers 412, as for the
+//! config files. The response
 //! has the header `x-perry-sync`: `ok` or `pending`, as for the config files.
 
 use serde::{Deserialize, Serialize};
@@ -30,8 +31,6 @@ pub const DOTFILE_ERROR_INVALID_CONTENT: &str = "invalid_content";
 pub const DOTFILE_ERROR_TOO_MANY: &str = "too_many";
 /// `ApiError.code`: a path is a file and the parent folder of another path (HTTP 400).
 pub const DOTFILE_ERROR_CONFLICT: &str = "path_conflict";
-/// `ApiError.code`: the `If-Match` revision is not the current one (HTTP 409).
-pub const DOTFILE_ERROR_REVISION: &str = "revision_conflict";
 
 /// The largest file, in bytes.
 pub const MAX_FILE_BYTES: usize = 256 * 1024;

@@ -223,6 +223,13 @@ impl RunnerClient for HookRunner {
             .await
             .map_err(map_err)
     }
+    async fn sync_dotfiles(
+        &self,
+        _: WorkspaceId,
+        files: Vec<perry_protocol::dotfiles::DotfileEntry>,
+    ) -> Result<(), RunnerError> {
+        self.client.sync_dotfiles(files).await.map_err(map_err)
+    }
     fn events(&self) -> broadcast::Receiver<RunnerEvent> {
         self.events.subscribe()
     }
@@ -2324,6 +2331,19 @@ impl RunnerClient for RunnerPool {
         self.existing(workspace)
             .await?
             .sync_config(layers, secrets, env)
+            .await
+            .map_err(map_err)
+    }
+
+    async fn sync_dotfiles(
+        &self,
+        workspace: WorkspaceId,
+        files: Vec<perry_protocol::dotfiles::DotfileEntry>,
+    ) -> Result<(), RunnerError> {
+        // Like `sync_config`: a dotfile write must not start a runner.
+        self.existing(workspace)
+            .await?
+            .sync_dotfiles(files)
             .await
             .map_err(map_err)
     }
