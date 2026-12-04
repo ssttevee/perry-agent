@@ -298,6 +298,14 @@ A prompt can link other threads of the same workspace (WI-072, migration `0014`,
 - An `editor` can send a prompt to any session in the workspace. When the agent is busy, the runner sends the prompt with `streamingBehavior: "followUp"`, or `"steer"` if the user chose steer.
 - `session_prompts` records the user for each prompt. The client shows the name of the sender next to each user message.
 
+### 9.3.1 Workspace links
+
+Two workspaces can be linked by a person (an owner of both, or an admin). The link works both ways until a person removes it (WI-143, migration `0143`, `docs/design-v9.md`). A session in one workspace can then do two things with the other workspace, and nothing more: it lists the sessions there (`list_linked_sessions`) and it sends a message to one of them (`message_session`). There are no transcript reads, thread links or delegates across workspaces.
+
+- The extension part `workspaces.ts` registers both tools. The runner loopback routes are `GET /workspaces/linked-sessions` and `POST /workspaces/message`. The runner adds the sender session from the token. The runner requests are `linked_sessions` and `message_session`.
+- The server checks the sessions and the workspaces, the link, the right of the user (`UseSessions` in the target workspace, for the user of the last prompt of the sender session) and the rate limit (20 messages for each sender session and 60 for each link in 10 minutes). It then sends the message as a prompt, with the same locks and the same start of a stopped target as the prompt route.
+- The prompt command is `/perry-workspace-message <delivery id>` and has the key `perry_workspace_message`. The runner removes the key and keeps the message. The extension command reads it and makes the custom message `perry-workspace-message` with `pi.sendMessage` (`deliverAs` steer or followUp for a target that runs). So the delivery does not depend on a hook of `before_agent_start`, and it works for all three modes.
+
 ### 9.4 Extension UI requests
 
 - Pi sends `extension_ui_request` for `confirm`, `select`, `input` and `editor`.
@@ -516,6 +524,9 @@ GET|POST          /workspaces
 GET|PATCH|DELETE  /workspaces/{ws}
 POST              /workspaces/{ws}/recreate      admin only; new runner container, same volumes
                                                  (Workspace has `runner_image_outdated?: bool` from the last image check)
+GET|POST          /workspaces/{ws}/links         {items: [WorkspaceLink]} / link another workspace {workspace_id}; View / owner of both, or admin
+                                                 (400 `self_link`, 404 unseen workspace, 409 `already_linked`; sends `workspace_updated` for both)
+DELETE            /workspaces/{ws}/links/{id}    owner of either workspace, or admin; 204
 GET|POST          /workspaces/{ws}/members
 PATCH|DELETE      /workspaces/{ws}/members/{user}
 GET|POST          /workspaces/{ws}/projects

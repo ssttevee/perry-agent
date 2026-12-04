@@ -79,6 +79,18 @@ To answer, call message_session with session="<session id>".
 
 The message goes in as a `custom_message` with the custom type `perry-workspace-message` (`display: true`) and `details: {from_workspace_id, from_workspace_name, from_session_id, from_title, sent_by}`, so clients can show a label. Pi sends it to the model as a user message. A target that runs gets it as a follow-up or a steer, as for any prompt (design section 9.3).
 
+How the message reaches pi (WI-143): pi has no RPC command for a custom message, and the hook `before_agent_start` does not run for a follow-up or a steer. So the server sends a `prompt` command with the text `/perry-workspace-message <delivery id>` and the key `perry_workspace_message` (the content, the details and `deliver_as`). The runner removes the key and keeps the message. Pi runs the extension command at once, also when the agent runs. The command reads the message from the runner loopback (`GET /context/workspace-message?id=`, one read) and calls `pi.sendMessage` with `triggerTurn: true` and `deliverAs` `steer` or `followUp` when the target runs. So pi has one custom message and no extra user message. The prompt record (`session_prompts`) keeps the content of the message as its text.
+
+### 5.1 Decisions of WI-143
+
+- `sent_by` in `details` is the id of the user (not the name). The header text has the name.
+- The event of a change is `workspace_updated` for both workspaces. There is no new event, so an old client works.
+- Errors of `message_session` (runner response codes): `not_found` (a session), `conflict` (an archived target or workspace), `invalid_request` (empty or long text, the same workspace), `forbidden` (no link, or the user cannot use sessions in the target workspace) and `rate_limited`. The text is at most 100 KiB.
+- The server records the message before the send (the record is the count, and SQLite makes the check and the record one step). A send that fails removes the record again. A lost answer after pi took the message can also remove it, so the count can be low by one in that case.
+- `mode` `follow_up` works as `auto`. A target is running when its status is `running` or `waiting_ui`. The status that the answer shows is the status of the target before the message.
+- A target of an old runner (no command-key support or an old extension) shows the line `/perry-workspace-message <id>` as a plain prompt. Both ends of a message must be new. The sender side is off in an old workspace (no loopback routes).
+- The list shows sessions that are not archived, for the linked workspaces that are not archived. An archived workspace of the sender gives an empty list.
+
 ## 6. Clients
 
 - Settings > workspace > "Linked workspaces": the list of links, "Link a workspace" (a list of the workspaces where the user is an owner, or all for an admin) and "Remove" with a confirm.
