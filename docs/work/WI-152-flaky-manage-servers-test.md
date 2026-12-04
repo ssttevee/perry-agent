@@ -1,6 +1,6 @@
 # WI-152: The UI test of the manage servers groups fails at times
 
-- Status: todo
+- Status: in-progress
 - Wave: 48
 - Depends on: –
 - Path: `ui/perry-ui/src/views/settings/tests.rs` (`manage_servers_keeps_the_workspace_and_instance_groups`), `open_manage_servers` and the settings navigation in `ui/perry-ui/src/views/settings/mod.rs`
