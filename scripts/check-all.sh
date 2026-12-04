@@ -290,7 +290,10 @@ run "dev: tools test" "$root" bash scripts/dev/tests/dev-tools.test.sh
 # 127.0.0.1 and need Node 22 or later (mise.toml), which runs the TypeScript files directly.
 node_major=$(node --version 2>/dev/null | tr -d '\r' | sed -n 's/^v\([0-9][0-9]*\)\..*/\1/p')
 if [ -n "$node_major" ] && [ "$node_major" -ge 22 ]; then
-  run "pi extension: node test" "$root" node --test docker/runner/pi/perry/*.test.mjs
+  # TAP output on each Node version (Node 24 prints the spec form also into a pipe), so the
+  # summary can name the failed tests.
+  run "pi extension: node test" "$root" \
+    node --test --test-reporter=tap docker/runner/pi/perry/*.test.mjs
 elif [ -z "$node_major" ]; then
   fail "pi extension: node test" "Node is missing. Run 'mise install' (mise.toml)"
 else
