@@ -18,7 +18,7 @@ Build args:
 | `RUST_VERSION` | `1.100.0` | Rust image tag for the build stage. |
 | `NODE_VERSION` | `22.23.5` | Node image tag. pi needs Node 22.19 or newer. |
 | `PI_VERSION` | `1.7.0` | Version of `@earendil-works/pi-coding-agent`. |
-| `GH_VERSION` | `2.106.0` | Version of the apt package `gh`. |
+| `GH_VERSION` | `2.106.1` | Version of the apt package `gh`. The apt repository keeps only the newest version, so an old value stops the build. |
 | `GH_KEYRING_SHA256` | (SHA-256) | Checksum of the GitHub apt signing key. Change it when GitHub rotates the key. |
 | `CACHE_SUFFIX` | `main` | Suffix of the BuildKit cache id of the `target` directory (`perry-runner-target-<suffix>`). |
 

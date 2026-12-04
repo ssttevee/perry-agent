@@ -34,7 +34,7 @@ FROM node:${NODE_VERSION}-bookworm AS runtime
 ARG PI_VERSION=1.7.0
 # The GitHub CLI, from the official apt repository. The version is pinned. The SHA-256 is the
 # checksum of the signing key (githubcli-archive-keyring.gpg). Update it when GitHub rotates the key.
-ARG GH_VERSION=2.106.0
+ARG GH_VERSION=2.106.1
 ARG GH_KEYRING_SHA256=6084d5d7bd8e288441e0e94fc6275570895da18e6751f70f057485dc2d1a811b
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8
