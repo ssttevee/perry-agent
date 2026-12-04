@@ -179,7 +179,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-139](WI-139-model-providers-page.md) | A settings page for model providers (custom endpoints) | 45 | – | review |
 | [WI-140](WI-140-provider-without-key.md) | A provider without a key has no models in pi | 45 | 139 | done |
 | [WI-141](WI-141-discover-models.md) | Discover the models of a custom provider | 46 | 140 | done |
-| [WI-142](WI-142-discovered-model-metadata.md) | Metadata of discovered models from the pi catalog | 46 | 141 | todo |
+| [WI-142](WI-142-discovered-model-metadata.md) | Metadata of discovered models from the pi catalog | 46 | 141 | done |
 
 ## Backlog (not yet in a wave)
 

@@ -63,7 +63,7 @@ WI-141 decided that an extension cannot read the pi catalog. Check this again wi
 - The workspace model list went from 31 to 22 models: the 9 image models of the proxy are out.
 - 17 of the 21 proxy models matched the pi catalog. Examples from `pi --extension ... --list-models` in the workspace container: `claude-sonnet-5-5-high` 1M context, 128K output, reasoning, images; `gemini-4-neon-xhigh` 1.0M, 65.5K; `gpt-6.1-terra` 272K, 128K. The names come from the catalog ("Claude Sonnet 5.5 (high)").
 - 4 proxy ids have no catalog match and keep the defaults: `codex-auto-review`, `gemini-3-flash`, `gemini-3.8-flash-tiered`, `gpt-6-chat-thinking`. The local server model also keeps the defaults (its endpoint gives only the id).
-- `checks`: Windows ran all 10 steps on the merge commit; `node --test` now uses `--test-reporter=tap` (`859b119e`), checked on Windows (Node 24) and macOS.
+- Checks: Linux (11 steps) and Windows (10 steps) passed on the merge commit; macOS passed on the branch (the same code); `node --test` now uses `--test-reporter=tap` (`859b119e`), checked on Windows (Node 24) and macOS.
 
 ## Follow-ups
 
