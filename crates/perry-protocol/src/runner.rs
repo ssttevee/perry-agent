@@ -470,6 +470,17 @@ pub enum ServerToRunner {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         env: Option<BTreeMap<String, String>>,
     },
+    /// Replace the dotfiles of the workspace (design-v11 section 4). Response: `ack`.
+    ///
+    /// `files` is the full effective set: the instance files and the workspace files after the
+    /// merge, with no `unset` entry. The runner writes the files under `$HOME` (mode 0600 under
+    /// `.ssh/`, 0644 else) and removes the files that it wrote earlier and that the list does
+    /// not have. It never touches other files. A server sends it after `sync_config`. An older
+    /// runner answers `error` with the code `unsupported`.
+    SyncDotfiles {
+        id: RequestId,
+        files: Vec<crate::dotfiles::DotfileEntry>,
+    },
     /// List the models that pi offers in `cwd`, with the thinking levels of each model. The
     /// runner starts a short, separate pi process for this. It never uses a live session.
     /// Response: `models_result`.
