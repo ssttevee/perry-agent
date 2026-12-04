@@ -52,6 +52,12 @@ Implement sections 2 to 5 and 7 of `docs/design-v9.md`: two workspaces can be li
 
 - `scripts/check-all.sh` on macOS: see the last commit of this item for the result.
 
+### Orchestrator checks after the merge
+
+- WI-143 and WI-144 together (merge commit `a8966ed6`): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok; macOS ok on the branch (the same code).
+- Deployed as `0.0.2-dev.14`: the server and both workspace containers run it; `GET /workspaces/{ws}/links` answers 200.
+- Open: the live test with two workspaces (a message both ways, a running target, a stopped target).
+
 ## Follow-ups
 
 - Live test with a real pi (`PERRY_PI_BIN`): a message to an idle, a running (follow-up and steer) and a stopped target must give one `perry-workspace-message` custom message and no extra user message.

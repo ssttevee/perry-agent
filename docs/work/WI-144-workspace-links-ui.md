@@ -48,6 +48,12 @@ Implement section 6 of `docs/design-v9.md`: a settings page to link and unlink w
 - A sender is "viewable" when the session is in the client lists. The server decides at the end: the open call fails for a session that the user cannot see.
 - Codex review: one finding (remove rights too narrow) fixed. The second review gave two findings (archive check, fixture default). Both fixed.
 
+### Orchestrator checks after the merge
+
+- WI-143 and WI-144 together (merge commit `a8966ed6`): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok; macOS ok on the branch (the same code).
+- Deployed as `0.0.2-dev.14`: the server and both workspace containers run it; `GET /workspaces/{ws}/links` answers 200.
+- Open: the live test with two workspaces (a message both ways, a running target, a stopped target).
+
 ## Follow-ups
 
 - WI-143: use the types of `perry_protocol::workspace_links`. Send `workspace_links_changed` (or `workspace_updated`) to the members of both workspaces.
