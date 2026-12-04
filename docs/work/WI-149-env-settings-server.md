@@ -50,6 +50,11 @@ Decisions: see `docs/design-v9.md` section 11.8.
 
 Check on macOS: run with `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0` because the disk had 17 GB free.
 
+### Orchestrator checks after the merge
+
+- `main` at `d7e831d8` (WI-149 and WI-150 with WI-145 to WI-148 and WI-151): `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch (the same code).
+- Live check (dev.15): `GET /config/global/env` has the default `XDG_CACHE_HOME=${PERRY_CACHE_DIR}/xdg`; a new pi process in the workspace container has `PERRY_CACHE_DIR=/ws/cache` and `XDG_CACHE_HOME=/ws/cache/xdg`. Open: an executor command.
+
 ## Follow-ups
 
 - WI-150: the settings pages. Use the types of `perry-protocol` `env_settings.rs`.

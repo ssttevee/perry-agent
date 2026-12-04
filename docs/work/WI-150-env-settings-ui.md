@@ -50,6 +50,10 @@ Implement section 11.6 of `docs/design-v9.md`: Settings > Instance > Environment
 - Codex review 2 (1 finding, fixed): the merge joined draft rows with the same name. It now keeps both rows, so the user can fix the names.
 - Checks on macOS: the first run failed in `ui: cargo clippy` (fixture, large `Err` type). A later run failed once in `manage_servers_keeps_the_workspace_and_instance_groups` (the target was the instance, not the workspace). The test passed three times after that, so it looks flaky and is not part of this item. The last run passed all steps. I used `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` and `GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null`. Only macOS ran, as the task said. Linux and Windows are open.
 
+### Orchestrator checks after the merge
+
+- `main` at `d7e831d8`: `scripts/check-all.sh` on Linux (11 steps) and Windows (10 steps) ok. macOS ok on the branch. Deployed as dev.15; the routes answer.
+
 ## Follow-ups
 
 - WI-149: use the types of `perry_protocol::env_settings` (or tell WI-150 about a name change). Send a client event when a level changes, so an open page can show "newer data" at once.
