@@ -35,6 +35,7 @@ export const AREAS: Record<string, { actions: string[]; instance: boolean }> = {
   files: { actions: ["list", "read", "write", "delete"], instance: true },
   pi_settings: { actions: ["schema", "get", "set"], instance: true },
   providers: { actions: ["list", "set", "delete", "discover"], instance: true },
+  discovery_providers: { actions: ["list", "set", "delete", "refresh"], instance: true },
   env: { actions: ["get", "set", "unset"], instance: true },
   secrets: { actions: ["list", "set", "delete"], instance: true },
   projects: { actions: ["list", "branches", "add", "update", "archive", "delete"], instance: false },
@@ -74,9 +75,9 @@ export const PARAMETERS = {
     content: { type: "string", description: "files write: the whole new content of the file." },
     key: { type: "string", description: "pi_settings: the setting key (top-level key of settings.json)." },
     value: { description: "pi_settings set: the new JSON value (null removes the key). env set and secrets set: the text value." },
-    id: { type: "string", description: "providers: the provider id (the key in models.json)." },
-    provider: { type: "object", description: "providers set: the entry of the provider for models.json (baseUrl, api, models, ...). No key in it." },
-    api_key: { type: "string", description: "providers set: the API key. It goes to the secret provider.<id>. providers discover: a key for this call only." },
+    id: { type: "string", description: "providers and discovery_providers: the provider id." },
+    provider: { type: "object", description: "providers set: the entry of the provider for models.json (baseUrl, api, models, ...). discovery_providers set: the entry for perry-providers.json (baseUrl, api, name, include, exclude, defaults, overrides). No key in it." },
+    api_key: { type: "string", description: "providers set and discovery_providers set: the API key. It goes to the secret provider.<id>. providers discover: a key for this call only." },
     base_url: { type: "string", description: "providers discover: the base URL of the endpoint." },
     name: { type: "string", description: "env and secrets: the name. projects add: the name of the project." },
     project: { type: "string", description: "projects: the id or the slug of the project." },
@@ -99,11 +100,12 @@ export const DESCRIPTION =
   "- files: list, read (path), write (path, content), delete (path). Config files: AGENTS.md, prompts, skills, extensions, settings.json, models.json.\n" +
   "- pi_settings: schema (key optional), get (key optional), set (key, value). Use schema first to see the keys and their types.\n" +
   "- providers: list, set (id, provider, api_key optional), delete (id), discover (base_url, api_key optional). A provider is an entry of models.json. The key goes to a secret and never into the file. discover asks an endpoint for its model ids from the workspace container.\n" +
+  "- discovery_providers: list, set (id, provider, api_key optional), delete (id), refresh (id). A provider that discovers its models from the endpoint (an entry of perry-providers.json). Use this for a custom OpenAI-compatible endpoint. One call adds it: area discovery_providers, action set, id \"lab\", provider {\"baseUrl\": \"https://example.org/v1\", \"api\": \"openai-completions\"}, api_key optional (omit it for a server that needs no key; the provider then has no key). The key goes to the secret provider.<id> and never into the file. refresh asks the endpoint again and gives the models of the provider; a failed fetch can give the last good list. An id is in providers or in discovery_providers, not in both. A running session sees new models after a restart.\n" +
   "- env: get, set (name, value), unset (name).\n" +
   "- secrets: list (names only), set (name, value), delete (name). A secret value is never read back. Names: provider.<id> for an API key, git.<host> for a git credential.\n" +
   "- projects (workspace only): list, branches (project), add (slug, name, git_url), update (project, name or default_branch), archive (project), delete (project).\n" +
   "- links (workspace only): list, create (workspace), remove (link). A link lets two workspaces list and message the sessions of each other.\n" +
-  "The scope instance is for config files, pi settings, providers, env and secrets of all workspaces. It works only for an admin in a private session.\n" +
+  "The scope instance is for config files, pi settings, providers, discovery providers, env and secrets of all workspaces. It works only for an admin in a private session.\n" +
   "Confirmation: in a shared session, each change needs a confirmation of the user in the app, except projects add, update and archive. " +
   "Reads never need one. In a private session, workspace changes need none, but each instance change needs one. " +
   "A confirmation can take minutes: the call waits for the user for up to 10 minutes. If the user says no or does not answer, nothing changes. Do not call again at once.\n" +

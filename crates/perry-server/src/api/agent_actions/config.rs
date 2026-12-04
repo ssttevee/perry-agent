@@ -418,6 +418,12 @@ fn redact_models(value: &mut Value) {
         {
             *key = Value::String(pi_settings::REDACTED.to_owned());
         }
+        // The entry of `perry-providers.json` has `key` (`"none"` or nothing).
+        if let Some(key) = entry.get_mut("key")
+            && key != "none"
+        {
+            *key = Value::String(pi_settings::REDACTED.to_owned());
+        }
         if let Some(headers) = entry.get_mut("headers").and_then(Value::as_object_mut) {
             for (name, v) in headers.iter_mut() {
                 if header_can_hold_key(name) {
@@ -467,7 +473,7 @@ fn redact_credential_urls(value: &mut Value) {
 
 /// The files whose content can hold a key. A read and a dialog hide it.
 fn is_key_file(path: &str) -> bool {
-    matches!(path, "settings.json" | "models.json")
+    matches!(path, "settings.json" | "models.json" | DISCOVERY_PATH)
 }
 
 /// The content of a key file without its keys, or `None` for text that is not JSON. The
@@ -477,7 +483,7 @@ fn redacted_content(path: &str, text: &str) -> Option<(String, bool)> {
     let before = value.clone();
     match path {
         "settings.json" => value = pi_settings::redact(&value),
-        "models.json" => redact_models(&mut value),
+        "models.json" | DISCOVERY_PATH => redact_models(&mut value),
         _ => return Some((text.to_owned(), false)),
     }
     if value == before {
@@ -1023,13 +1029,14 @@ fn check_provider_entry(entry: &Value) -> ApiResult<()> {
     Ok(())
 }
 
-/// Parse `models.json`. A missing file is an empty object.
-fn models_parse(current: Option<&str>) -> ApiResult<Map<String, Value>> {
+/// Parse `models.json` or `perry-providers.json` (the same shape). A missing file is an empty
+/// object.
+fn models_parse(current: Option<&str>, file: &str) -> ApiResult<Map<String, Value>> {
     let bad = || {
-        ApiErr::bad_request(
-            "models.json is not valid: it must be a JSON object whose providers is an object. \
-             Fix it with the files area first",
-        )
+        ApiErr::bad_request(format!(
+            "{file} is not valid: it must be a JSON object whose providers is an object. \
+             Fix it with the files area first"
+        ))
     };
     let map = match current {
         None => Map::new(),
@@ -1052,8 +1059,8 @@ fn models_text(map: Map<String, Value>) -> ApiResult<String> {
 }
 
 /// The new `models.json` with one provider set. Other providers and keys stay.
-fn models_with(current: Option<&str>, id: &str, entry: &Value) -> ApiResult<String> {
-    let mut map = models_parse(current)?;
+fn models_with(current: Option<&str>, file: &str, id: &str, entry: &Value) -> ApiResult<String> {
+    let mut map = models_parse(current, file)?;
     let mut providers = match map.remove("providers") {
         Some(Value::Object(list)) => list,
         _ => Map::new(),
@@ -1064,8 +1071,8 @@ fn models_with(current: Option<&str>, id: &str, entry: &Value) -> ApiResult<Stri
 }
 
 /// The new `models.json` without one provider.
-fn models_without(current: Option<&str>, id: &str) -> ApiResult<String> {
-    let mut map = models_parse(current)?;
+fn models_without(current: Option<&str>, file: &str, id: &str) -> ApiResult<String> {
+    let mut map = models_parse(current, file)?;
     let mut providers = match map.remove("providers") {
         Some(Value::Object(list)) => list,
         _ => Map::new(),
@@ -1171,76 +1178,13 @@ fn endpoint(base_url: &str) -> ApiResult<String> {
 }
 
 async fn plan_providers(ctx: &ActionCtx<'_>, key: &Key<'_>, args: &Value) -> ApiResult<Plan> {
-    let layer = Layer::of(ctx, key.scope);
     match key.action {
         "list" => {
             parse::<NoArgs>(args, "no arguments")?;
             Ok(plain("-"))
         }
-        "set" => {
-            let a: SetProvider = parse(args, "id, provider, api_key (optional)")?;
-            let secret = provider_secret_name(&a.id)?;
-            check_provider_entry(&a.provider)?;
-            let mut note = String::new();
-            let mut key_state = Value::Null;
-            if let Some(value) = &a.api_key {
-                rules::check_secret_value(&rules::SecretKind::Provider(a.id.clone()), value)
-                    .map_err(ApiErr::bad_request)?;
-                if !can_secrets(ctx, key.scope).await? {
-                    return Err(ApiErr::forbidden(
-                        "the user of this session cannot change secrets, so it cannot set a key",
-                    ));
-                }
-                let meta = secret_meta(ctx, key.scope, &secret).await?;
-                note = format!("Key: set the secret {secret}. The value is not shown.");
-                key_state = json!({"updated_at": meta.map(|m| m.updated_at)});
-            }
-            let old = get_row(ctx, &layer, MODELS_PATH).await?;
-            let new = models_with(old.as_ref().map(|f| f.content.as_str()), &a.id, &a.provider)?;
-            let mut plan = file_dialog(
-                key.scope,
-                MODELS_PATH,
-                format!("Set the {} provider {}?", key.scope.label(), cut(&a.id, 80)),
-                old.as_ref(),
-                Some(&new),
-                &note,
-                json!({"revision": old.as_ref().map(|f| f.revision), "key": key_state}),
-            );
-            plan.target = format!("{}:provider:{}", key.scope.label(), a.id);
-            Ok(plan)
-        }
-        "delete" => {
-            let a: IdArg = parse(args, "id")?;
-            let secret = provider_secret_name(&a.id)?;
-            let old = get_row(ctx, &layer, MODELS_PATH).await?;
-            let new = models_without(old.as_ref().map(|f| f.content.as_str()), &a.id)?;
-            let meta = secret_meta(ctx, key.scope, &secret).await?;
-            let delete_key = meta.is_some() && can_secrets(ctx, key.scope).await?;
-            let note = if delete_key {
-                format!("Key: delete the secret {secret}.")
-            } else if meta.is_some() {
-                format!("The secret {secret} stays, because this user cannot change secrets.")
-            } else {
-                String::new()
-            };
-            let mut plan = file_dialog(
-                key.scope,
-                MODELS_PATH,
-                format!(
-                    "Delete the {} provider {}?",
-                    key.scope.label(),
-                    cut(&a.id, 80)
-                ),
-                old.as_ref(),
-                Some(&new),
-                &note,
-                json!({"revision": old.as_ref().map(|f| f.revision),
-                    "key": if delete_key {json!({"updated_at": meta.map(|m| m.updated_at)})}
-                        else {Value::Null}}),
-            );
-            plan.target = format!("{}:provider:{}", key.scope.label(), a.id);
-            Ok(plan)
-        }
+        "set" => plan_entry_set(ctx, key, args, &MODELS_FILE).await,
+        "delete" => plan_entry_delete(ctx, key, args, &MODELS_FILE).await,
         "discover" => {
             let a: Discover = parse(args, "base_url, api_key (optional)")?;
             if a.base_url.trim().is_empty() {
@@ -1273,108 +1217,10 @@ async fn run_providers(
     args: &Value,
     plan: &Plan,
 ) -> ApiResult<Value> {
-    let layer = Layer::of(ctx, key.scope);
     match key.action {
-        "list" => {
-            let row = get_row(ctx, &layer, MODELS_PATH).await?;
-            let mut map = models_parse(row.as_ref().map(|f| f.content.as_str()))?;
-            let mut value = Value::Object(std::mem::take(&mut map));
-            redact_models(&mut value);
-            let providers = value
-                .get("providers")
-                .cloned()
-                .unwrap_or_else(|| Value::Object(Map::new()));
-            let with_keys = can_secrets(ctx, key.scope).await?;
-            let mut out = Vec::new();
-            for (id, entry) in providers.as_object().into_iter().flatten() {
-                let mut item = json!({"id": id, "provider": entry});
-                if with_keys && let Ok(name) = provider_secret_name(id) {
-                    let set = secret_meta(ctx, key.scope, &name).await?.is_some();
-                    item["key_secret_set"] = json!(set);
-                }
-                out.push(item);
-            }
-            Ok(json!({"providers": out,
-                "revision": row.as_ref().map(|f| f.revision)}))
-        }
-        "set" => {
-            let a: SetProvider = parse(args, "id, provider, api_key (optional)")?;
-            let secret = provider_secret_name(&a.id)?;
-            let now = get_row(ctx, &layer, MODELS_PATH).await?;
-            if now.as_ref().map(|f| f.revision) != planned_revision(plan) {
-                return Err(changed());
-            }
-            // The key is checked before the first write, so a conflict changes nothing.
-            if a.api_key.is_some() {
-                let meta = secret_meta(ctx, key.scope, &secret).await?;
-                let planned = plan.data["key"]["updated_at"].as_str();
-                if meta.as_ref().map(|m| m.updated_at.as_str()) != planned {
-                    return Err(changed());
-                }
-            }
-            let new = models_with(now.as_ref().map(|f| f.content.as_str()), &a.id, &a.provider)?;
-            let mut out =
-                rest_put_file(ctx, key.scope, MODELS_PATH, new, planned_revision(plan)).await?;
-            if let Some(value) = a.api_key {
-                match rest_put_secret(ctx, key.scope, &secret, value).await {
-                    Ok(sync) => {
-                        out["key_secret"] = json!(secret);
-                        if sync != "ok" {
-                            out["sync"] = json!(sync);
-                        }
-                    }
-                    Err(err) => {
-                        return Err(ApiErr::new(
-                            err.status,
-                            err.code,
-                            format!(
-                                "models.json changed, but the key was not saved ({}). \
-                                 Set the secret {secret} with the secrets area",
-                                err.message
-                            ),
-                        ));
-                    }
-                }
-            }
-            Ok(out)
-        }
-        "delete" => {
-            let a: IdArg = parse(args, "id")?;
-            let secret = provider_secret_name(&a.id)?;
-            let now = get_row(ctx, &layer, MODELS_PATH).await?;
-            if now.as_ref().map(|f| f.revision) != planned_revision(plan) {
-                return Err(changed());
-            }
-            let delete_key = !plan.data["key"].is_null();
-            if delete_key {
-                let meta = secret_meta(ctx, key.scope, &secret).await?;
-                let planned = plan.data["key"]["updated_at"].as_str();
-                if meta.as_ref().map(|m| m.updated_at.as_str()) != planned {
-                    return Err(changed());
-                }
-            }
-            let new = models_without(now.as_ref().map(|f| f.content.as_str()), &a.id)?;
-            let mut out =
-                rest_put_file(ctx, key.scope, MODELS_PATH, new, planned_revision(plan)).await?;
-            if delete_key {
-                match rest_delete_secret(ctx, key.scope, &secret).await {
-                    Ok(_) => out["key_secret_deleted"] = json!(secret),
-                    Err(err) if err.status == StatusCode::NOT_FOUND => {}
-                    Err(err) => {
-                        return Err(ApiErr::new(
-                            err.status,
-                            err.code,
-                            format!(
-                                "the provider was removed from models.json, but the key was not \
-                                 deleted ({}). Delete the secret {secret} with the secrets area",
-                                err.message
-                            ),
-                        ));
-                    }
-                }
-            }
-            Ok(out)
-        }
+        "list" => list_entries(ctx, key, &MODELS_FILE).await,
+        "set" => run_entry_set(ctx, key, args, plan, &MODELS_FILE).await,
+        "delete" => run_entry_delete(ctx, key, args, plan, &MODELS_FILE).await,
         "discover" => {
             let a: Discover = parse(args, "base_url, api_key (optional)")?;
             // The route never reads a stored key. It sends only the key of this call.
@@ -1389,6 +1235,420 @@ async fn run_providers(
             )
             .await?;
             Ok(json!({"model_ids": models.model_ids}))
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+// ---- provider entries: `models.json` and `perry-providers.json` ----
+
+/// A file of provider entries. `models.json` lists providers with their models by hand.
+/// `perry-providers.json` lists the providers that discover their models (WI-141). Both have
+/// the shape `{"providers": {"<id>": {...}}}` and the key in the secret `provider.<id>`. The
+/// plan and the run use one code for both files.
+struct EntryFile {
+    path: &'static str,
+    /// The other file of the pair. A provider id must be in one of the two files only.
+    other: &'static str,
+    /// The word for the dialog.
+    noun: &'static str,
+    /// The word for the target of the record.
+    kind: &'static str,
+    discovery: bool,
+}
+
+const MODELS_FILE: EntryFile = EntryFile {
+    path: MODELS_PATH,
+    other: DISCOVERY_PATH,
+    noun: "provider",
+    kind: "provider",
+    discovery: false,
+};
+
+const DISCOVERY_FILE: EntryFile = EntryFile {
+    path: DISCOVERY_PATH,
+    other: MODELS_PATH,
+    noun: "discovery provider",
+    kind: "discovery_provider",
+    discovery: true,
+};
+
+const DISCOVERY_PATH: &str = "perry-providers.json";
+
+/// The extra checks of an entry of `perry-providers.json`.
+fn check_discovery_entry(entry: &Value) -> ApiResult<()> {
+    let bad = |text: &str| Err(ApiErr::bad_request(text.to_owned()));
+    let Some(map) = entry.as_object() else {
+        return bad("provider must be a JSON object");
+    };
+    // The page writes `key: "none"` for a server that needs no key. Never a real key.
+    if map.get("key").is_some_and(|k| k != "none") {
+        return bad(
+            "a discovery provider has no key in the entry. Give api_key, which goes into a \
+             secret. The placeholder \"none\" is allowed for a server that needs no key",
+        );
+    }
+    let Some(base) = map.get("baseUrl").and_then(Value::as_str) else {
+        return bad("a discovery provider needs baseUrl (a string)");
+    };
+    endpoint(base)?;
+    for name in ["name", "api"] {
+        if map.get(name).is_some_and(|v| !v.is_string()) {
+            return bad(&format!("{name} must be a string"));
+        }
+    }
+    for name in ["include", "exclude"] {
+        if let Some(list) = map.get(name)
+            && !list
+                .as_array()
+                .is_some_and(|l| l.iter().all(Value::is_string))
+        {
+            return bad(&format!("{name} must be a list of strings"));
+        }
+    }
+    for name in ["defaults", "overrides", "headers"] {
+        if map.get(name).is_some_and(|v| !v.is_object()) {
+            return bad(&format!("{name} must be a JSON object"));
+        }
+    }
+    Ok(())
+}
+
+fn check_entry(file: &EntryFile, entry: &Value) -> ApiResult<()> {
+    check_provider_entry(entry)?;
+    if file.discovery {
+        check_discovery_entry(entry)?;
+    }
+    Ok(())
+}
+
+/// Whether a file of the layer has a provider with this id. A file that is not valid has none.
+fn has_entry(content: Option<&str>, file: &str, id: &str) -> bool {
+    models_parse(content, file)
+        .ok()
+        .and_then(|map| map.get("providers").and_then(|p| p.get(id).cloned()))
+        .is_some()
+}
+
+async fn list_entries(ctx: &ActionCtx<'_>, key: &Key<'_>, file: &EntryFile) -> ApiResult<Value> {
+    let layer = Layer::of(ctx, key.scope);
+    let row = get_row(ctx, &layer, file.path).await?;
+    let map = models_parse(row.as_ref().map(|f| f.content.as_str()), file.path)?;
+    let mut value = Value::Object(map);
+    redact_models(&mut value);
+    let providers = value
+        .get("providers")
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    let with_keys = can_secrets(ctx, key.scope).await?;
+    let mut out = Vec::new();
+    for (id, entry) in providers.as_object().into_iter().flatten() {
+        let mut item = json!({"id": id, "provider": entry});
+        if with_keys && let Ok(name) = provider_secret_name(id) {
+            let set = secret_meta(ctx, key.scope, &name).await?.is_some();
+            item["key_secret_set"] = json!(set);
+        }
+        out.push(item);
+    }
+    Ok(json!({"providers": out, "revision": row.as_ref().map(|f| f.revision)}))
+}
+
+async fn plan_entry_set(
+    ctx: &ActionCtx<'_>,
+    key: &Key<'_>,
+    args: &Value,
+    file: &EntryFile,
+) -> ApiResult<Plan> {
+    let layer = Layer::of(ctx, key.scope);
+    let a: SetProvider = parse(args, "id, provider, api_key (optional)")?;
+    let secret = provider_secret_name(&a.id)?;
+    check_entry(file, &a.provider)?;
+    let mut note = String::new();
+    let mut key_state = Value::Null;
+    if let Some(value) = &a.api_key {
+        rules::check_secret_value(&rules::SecretKind::Provider(a.id.clone()), value)
+            .map_err(ApiErr::bad_request)?;
+        if !can_secrets(ctx, key.scope).await? {
+            return Err(ApiErr::forbidden(
+                "the user of this session cannot change secrets, so it cannot set a key",
+            ));
+        }
+        let meta = secret_meta(ctx, key.scope, &secret).await?;
+        note = format!("Key: set the secret {secret}. The value is not shown.");
+        key_state = json!({"updated_at": meta.map(|m| m.updated_at)});
+    }
+    let other = get_row(ctx, &layer, file.other).await?;
+    if has_entry(
+        other.as_ref().map(|f| f.content.as_str()),
+        file.other,
+        &a.id,
+    ) {
+        return Err(ApiErr::bad_request(format!(
+            "the id {} is in {} of this layer. A provider id must be in one of the two files only",
+            cut(&a.id, 80),
+            file.other
+        )));
+    }
+    let old = get_row(ctx, &layer, file.path).await?;
+    let new = models_with(
+        old.as_ref().map(|f| f.content.as_str()),
+        file.path,
+        &a.id,
+        &a.provider,
+    )?;
+    if file.discovery
+        && let Some(base) = a.provider.get("baseUrl").and_then(Value::as_str)
+    {
+        note = format!("Endpoint: {}\n{note}", base.trim());
+    }
+    let mut plan = file_dialog(
+        key.scope,
+        file.path,
+        format!(
+            "Set the {} {} {}?",
+            key.scope.label(),
+            file.noun,
+            cut(&a.id, 80)
+        ),
+        old.as_ref(),
+        Some(&new),
+        note.trim(),
+        json!({"revision": old.as_ref().map(|f| f.revision),
+            "other": other.as_ref().map(|f| f.revision), "key": key_state}),
+    );
+    plan.target = format!("{}:{}:{}", key.scope.label(), file.kind, a.id);
+    Ok(plan)
+}
+
+async fn run_entry_set(
+    ctx: &ActionCtx<'_>,
+    key: &Key<'_>,
+    args: &Value,
+    plan: &Plan,
+    file: &EntryFile,
+) -> ApiResult<Value> {
+    let layer = Layer::of(ctx, key.scope);
+    let a: SetProvider = parse(args, "id, provider, api_key (optional)")?;
+    let secret = provider_secret_name(&a.id)?;
+    let now = get_row(ctx, &layer, file.path).await?;
+    let other = get_row(ctx, &layer, file.other).await?;
+    if now.as_ref().map(|f| f.revision) != planned_revision(plan)
+        || other.as_ref().map(|f| f.revision) != plan.data["other"].as_i64()
+    {
+        return Err(changed());
+    }
+    // The key is checked before the first write, so a conflict changes nothing.
+    if a.api_key.is_some() {
+        let meta = secret_meta(ctx, key.scope, &secret).await?;
+        let planned = plan.data["key"]["updated_at"].as_str();
+        if meta.as_ref().map(|m| m.updated_at.as_str()) != planned {
+            return Err(changed());
+        }
+    }
+    let new = models_with(
+        now.as_ref().map(|f| f.content.as_str()),
+        file.path,
+        &a.id,
+        &a.provider,
+    )?;
+    let mut out = rest_put_file(ctx, key.scope, file.path, new, planned_revision(plan)).await?;
+    if let Some(value) = a.api_key {
+        match rest_put_secret(ctx, key.scope, &secret, value).await {
+            Ok(sync) => {
+                out["key_secret"] = json!(secret);
+                if sync != "ok" {
+                    out["sync"] = json!(sync);
+                }
+            }
+            Err(err) => {
+                return Err(ApiErr::new(
+                    err.status,
+                    err.code,
+                    format!(
+                        "{} changed, but the key was not saved ({}). \
+                         Set the secret {secret} with the secrets area",
+                        file.path, err.message
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+async fn plan_entry_delete(
+    ctx: &ActionCtx<'_>,
+    key: &Key<'_>,
+    args: &Value,
+    file: &EntryFile,
+) -> ApiResult<Plan> {
+    let layer = Layer::of(ctx, key.scope);
+    let a: IdArg = parse(args, "id")?;
+    let secret = provider_secret_name(&a.id)?;
+    let old = get_row(ctx, &layer, file.path).await?;
+    let new = models_without(old.as_ref().map(|f| f.content.as_str()), file.path, &a.id)?;
+    let meta = secret_meta(ctx, key.scope, &secret).await?;
+    let delete_key = meta.is_some() && can_secrets(ctx, key.scope).await?;
+    let note = if delete_key {
+        format!("Key: delete the secret {secret}.")
+    } else if meta.is_some() {
+        format!("The secret {secret} stays, because this user cannot change secrets.")
+    } else {
+        String::new()
+    };
+    let mut plan = file_dialog(
+        key.scope,
+        file.path,
+        format!(
+            "Delete the {} {} {}?",
+            key.scope.label(),
+            file.noun,
+            cut(&a.id, 80)
+        ),
+        old.as_ref(),
+        Some(&new),
+        &note,
+        json!({"revision": old.as_ref().map(|f| f.revision),
+            "key": if delete_key {json!({"updated_at": meta.map(|m| m.updated_at)})}
+                else {Value::Null}}),
+    );
+    plan.target = format!("{}:{}:{}", key.scope.label(), file.kind, a.id);
+    Ok(plan)
+}
+
+async fn run_entry_delete(
+    ctx: &ActionCtx<'_>,
+    key: &Key<'_>,
+    args: &Value,
+    plan: &Plan,
+    file: &EntryFile,
+) -> ApiResult<Value> {
+    let layer = Layer::of(ctx, key.scope);
+    let a: IdArg = parse(args, "id")?;
+    let secret = provider_secret_name(&a.id)?;
+    let now = get_row(ctx, &layer, file.path).await?;
+    if now.as_ref().map(|f| f.revision) != planned_revision(plan) {
+        return Err(changed());
+    }
+    let delete_key = !plan.data["key"].is_null();
+    if delete_key {
+        let meta = secret_meta(ctx, key.scope, &secret).await?;
+        let planned = plan.data["key"]["updated_at"].as_str();
+        if meta.as_ref().map(|m| m.updated_at.as_str()) != planned {
+            return Err(changed());
+        }
+    }
+    let new = models_without(now.as_ref().map(|f| f.content.as_str()), file.path, &a.id)?;
+    let mut out = rest_put_file(ctx, key.scope, file.path, new, planned_revision(plan)).await?;
+    if delete_key {
+        match rest_delete_secret(ctx, key.scope, &secret).await {
+            Ok(_) => out["key_secret_deleted"] = json!(secret),
+            Err(err) if err.status == StatusCode::NOT_FOUND => {}
+            Err(err) => {
+                return Err(ApiErr::new(
+                    err.status,
+                    err.code,
+                    format!(
+                        "the provider was removed from {}, but the key was not deleted ({}). \
+                         Delete the secret {secret} with the secrets area",
+                        file.path, err.message
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+// ---- discovery providers ----
+
+async fn plan_discovery_providers(
+    ctx: &ActionCtx<'_>,
+    key: &Key<'_>,
+    args: &Value,
+) -> ApiResult<Plan> {
+    let layer = Layer::of(ctx, key.scope);
+    match key.action {
+        "list" => {
+            parse::<NoArgs>(args, "no arguments")?;
+            Ok(plain("-"))
+        }
+        "set" => plan_entry_set(ctx, key, args, &DISCOVERY_FILE).await,
+        "delete" => plan_entry_delete(ctx, key, args, &DISCOVERY_FILE).await,
+        "refresh" => {
+            let a: IdArg = parse(args, "id")?;
+            provider_secret_name(&a.id)?;
+            let row = get_row(ctx, &layer, DISCOVERY_PATH).await?;
+            let map = models_parse(row.as_ref().map(|f| f.content.as_str()), DISCOVERY_PATH)?;
+            let entry = map
+                .get("providers")
+                .and_then(|p| p.get(&a.id))
+                .ok_or_else(|| ApiErr::not_found("discovery provider"))?;
+            // The URL has no credentials: `set` refuses them. A file that was written by hand
+            // can have them, so the dialog shows the host only.
+            let host = entry
+                .get("baseUrl")
+                .and_then(Value::as_str)
+                .and_then(|u| endpoint(u).ok())
+                .unwrap_or_else(|| "(no valid base URL)".to_owned());
+            Ok(dialog(
+                format!("{}:{}:{}", key.scope.label(), DISCOVERY_FILE.kind, a.id),
+                format!("Discover the models of {} again?", cut(&a.id, 80)),
+                format!(
+                    "Provider: {}\nEndpoint: {host}\n\nThe workspace container will ask the \
+                     endpoint for its list of models, with the stored key if there is one. \
+                     The call changes no setting.",
+                    cut(&a.id, 80)
+                ),
+                json!({"revision": row.as_ref().map(|f| f.revision)}),
+            ))
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+async fn run_discovery_providers(
+    ctx: &ActionCtx<'_>,
+    key: &Key<'_>,
+    args: &Value,
+    plan: &Plan,
+) -> ApiResult<Value> {
+    let layer = Layer::of(ctx, key.scope);
+    match key.action {
+        "list" => list_entries(ctx, key, &DISCOVERY_FILE).await,
+        "set" => run_entry_set(ctx, key, args, plan, &DISCOVERY_FILE).await,
+        "delete" => run_entry_delete(ctx, key, args, plan, &DISCOVERY_FILE).await,
+        "refresh" => {
+            let a: IdArg = parse(args, "id")?;
+            let now = get_row(ctx, &layer, DISCOVERY_PATH).await?;
+            if now.as_ref().map(|f| f.revision) != planned_revision(plan) {
+                return Err(changed());
+            }
+            // The short pi process of the model list loads the Perry extension. The
+            // extension reads the key of the provider in the container and fetches the models
+            // again. The server never reads the key here, and the answer has no key. On a
+            // failed fetch the extension can give its last list from the cache.
+            let Json(list) = crate::api::models::list(st(ctx), auth(ctx), Path(wsid(ctx)?)).await?;
+            let models: Vec<Value> = list
+                .items
+                .iter()
+                .filter(|m| m.provider == a.id)
+                .map(|m| {
+                    json!({"id": m.id, "name": m.name, "reasoning": m.reasoning,
+                        "input": m.input})
+                })
+                .collect();
+            let mut out = json!({"provider": a.id, "model_count": models.len(), "models": models,
+                "note": "The list comes from the workspace container. If the endpoint failed, \
+                    it can be the last good list. A running session keeps its old list \
+                    until it restarts."});
+            if key.scope == Scope::Instance {
+                out["note"] = json!(
+                    "The list is the one of the workspace of this session. \
+                    The workspace can have its own provider with the same id."
+                );
+            }
+            Ok(out)
         }
         _ => Err(unknown(key)),
     }
@@ -2010,6 +2270,7 @@ impl AgentTool for Tool {
             "files" => plan_files(ctx, &key, args).await,
             "pi_settings" => plan_pi_settings(ctx, &key, args).await,
             "providers" => plan_providers(ctx, &key, args).await,
+            "discovery_providers" => plan_discovery_providers(ctx, &key, args).await,
             "env" => plan_env(ctx, &key, args).await,
             "secrets" => plan_secrets(ctx, &key, args).await,
             "projects" => plan_projects(ctx, &key, args).await,
@@ -2030,6 +2291,7 @@ impl AgentTool for Tool {
             "files" => run_files(ctx, &key, args, plan).await,
             "pi_settings" => run_pi_settings(ctx, &key, args, plan).await,
             "providers" => run_providers(ctx, &key, args, plan).await,
+            "discovery_providers" => run_discovery_providers(ctx, &key, args, plan).await,
             "env" => run_env(ctx, &key, args, plan).await,
             "secrets" => run_secrets(ctx, &key, args, plan).await,
             "projects" => run_projects(ctx, &key, args, plan).await,
