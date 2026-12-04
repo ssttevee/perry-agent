@@ -42,6 +42,42 @@ Migration `0156_private_sessions.sql` (additive): `sessions.private INTEGER NOT 
 - A private session shows a lock icon in the sidebar and in the header.
 - The session menu has "Make shared" with a warning.
 
+### 2.4 Decisions of the implementation (WI-156)
+
+Wire (all additive, `serde(default)`): `Session.private` (omitted when false), `Schedule.private`, `CreateSessionRequest.private`, `CreateChatRequest.private`, `CreateScheduleRequest.private`, `UpdateSessionRequest.private` (`Option<bool>`), and `SessionList {items, hidden_private}` for `GET /workspaces/{ws}/sessions` (the JSON of `List` plus `hidden_private`, omitted when 0). An old client ignores the fields and sees a private session as a shared one only when it is the owner.
+
+The rule is in two functions of the database model (`db/models.rs`):
+
+- `Session::visible_to(user_id)`: shared, or the user is `created_by`. It is used for users.
+- `Session::open_to_session(source)`: shared, or the source is private with the same `created_by`. It is used for agents (a session that acts on another session).
+
+Users:
+
+- `AppState::session_access` applies `visible_to` after the workspace check. It gives 404 `session not found`, the same answer as for a missing session. All routes of a session already used it, and so do the WebSocket subscriptions and the resync (`authorize_topic`), the terminals (`authorize_view`, `authorize_edit`) and the panel tabs. `session_access_any` skips the rule. Only `DELETE /sessions/{s}` uses it.
+- Lists: `SessionFilter.viewer` and `ScheduleFilter.viewer` add `private = 0 OR created_by = viewer` to the SQL, so the limit applies after the filter. A list for a user always sets it. Code of the server itself (recovery, cleanup, the scheduler) leaves it empty and sees all rows. The lists of children and delegates, and the title check of a fork, set it too.
+- Admin: `hidden_private` counts the private sessions of other users that match the query of the list (`Db::count_hidden_private`). The admin gets no id, title or time. `DELETE /sessions/{s}?force=true` by an admin who is not the owner archives the session first (the normal clean-up of an archive: stop, terminals, worktree), and then deletes it. Without `force`, or by a user who is not an admin, the answer is 404. The `force` flag has no effect on a session that the caller can see.
+- Events: `AppState::publish_for_session` sends to all subscribers for a shared session and with `Hub::publish_to_user` (the owner only) for a private one. `session_updated`, `panel_tabs` and `schedule_run` use it. The other session events (`session_event`, `ui_request`, `ui_resolved`, `gap`, terminal messages) go to the topic of the session or the terminal. A user can subscribe to such a topic only after `session_access`, so the owner is the only possible subscriber of a private session. `session_marks` already goes to one user.
+- `PATCH {private: false}`: only the owner reaches it (`session_access`). `Db::make_session_shared` changes the session and its children (`parent_session_id`) in one transaction and raises `rev`. The server sends `session_updated` for each child. A fork and a session that this session started are other top-level sessions: they keep their own state. `{private: true}` on a shared session gives 409 `private_final`. A `private: true` on a private session is accepted and changes nothing.
+
+Children and schedules:
+
+- `create_delegate_session` and `create_side_chat_session` copy `private` from the parent in the same transaction as the insert. A delegate has the owner of the parent. A side chat has the user who made it, and only the owner can reach the parent, so this is the owner. A fork takes `private` from its source. A new session from `message_session` takes it from the sender (the user is the user of the last prompt of the sender, which is the owner of a private session). An imported session is always shared.
+- `schedules.private` is set at the create. The routes of a private schedule (`schedule_access`, the list, the runs) give 404 to every user but its owner. The scheduler gives `private` of the schedule to `create_session_core`, and `created_by` is already the owner of the schedule. The `schedule_run` event of a private schedule goes only to its owner. The `perry_schedule` tool (a later item) must send `private: true` from a private session.
+
+Agents:
+
+- `read_thread` read (`read_linked_thread`) and `named_thread` (search of one thread, and the file reads of a thread) answer 404 `thread not found` when `open_to_session` is false. A broad search leaves the session out of the files that it sends to the runner (`list_linked_sessions` filters in SQL with `private_owner`). The file read of a project (`project`) reads the main checkout, which is not a session, so the rule does not apply to it.
+- `message_session` with `session` gives 404 `target session not found`. `deliver` checks `visible_to(user)` again before it prompts. `list_linked_sessions` lists the private sessions of the owner for a private asking session only.
+- Thread links: `check_links` gets the privacy of the session that links. A private target needs a private source (400 `private_link` for the owner who tries it from a shared session; 404 for any other user). `readable_threads` and `links_view` leave out a private target for a shared session, so a session that became shared does not show the title of an old private link.
+- A private session can send a message to a shared session of a linked workspace. This is the choice of its owner and agent: the message names the title and the id of the sender.
+
+Not done and limits:
+
+- The attachments of a workspace are not tied to a session. The id of an attachment is the only way to use it. Nobody gets this id from a private session.
+- A workspace owner cannot delete or change a private schedule of another user. The same holds for a user who left the workspace: an admin must remove the schedule in the database or the owner must come back. Follow-up.
+- Rollback to an old server shows the private sessions to all members for the time of the rollback (section 2.1). Accepted.
+- A private session is not isolated in the container (section 2.2).
+
 ## 3. The user of an agent action
 
 The user of a tool call:
