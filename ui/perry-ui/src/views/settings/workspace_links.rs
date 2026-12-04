@@ -179,6 +179,24 @@ impl WorkspaceLinksView {
         list
     }
 
+    /// The user can remove a link: an owner here or an admin (`caps`), or an owner of the
+    /// linked workspace (design v9 section 3). An archived workspace has no write rights.
+    fn can_remove(&self, link: &WorkspaceLink) -> bool {
+        if self.caps.manage_members {
+            return true;
+        }
+        let workspaces = self.ctx.store.workspaces(self.ctx.server);
+        let here_open = workspaces
+            .iter()
+            .any(|w| w.id == self.workspace && w.archived_at.is_none());
+        here_open
+            && workspaces.iter().any(|w| {
+                w.id == link.workspace.id
+                    && w.archived_at.is_none()
+                    && w.my_role == Some(Role::Owner)
+            })
+    }
+
     fn create(&mut self, other: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || !self.caps.manage_members {
             return;
@@ -205,7 +223,12 @@ impl WorkspaceLinksView {
     }
 
     fn remove(&mut self, link: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || !self.caps.manage_members {
+        let allowed = self
+            .links
+            .ready()
+            .and_then(|l| l.iter().find(|l| l.id == link))
+            .is_some_and(|l| self.can_remove(l));
+        if self.busy || !allowed {
             return;
         }
         self.confirm_remove = None;
@@ -252,26 +275,33 @@ impl Render for WorkspaceLinksView {
                 let id = link.id.clone();
                 let confirming = self.confirm_remove.as_deref() == Some(id.as_str());
                 let desc = muted(link.workspace.slug.clone(), cx).into_any_element();
-                let actions = div().flex().flex_row().gap_2().children(can.then(|| {
-                    button(
-                        ("remove-link", i),
-                        if confirming {
-                            "Confirm remove"
-                        } else {
-                            "Remove"
-                        },
-                        Kind::Danger,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.confirm_remove.as_deref() == Some(id.as_str()) {
-                            this.remove(id.clone(), window, cx);
-                        } else {
-                            this.confirm_remove = Some(id.clone());
-                            cx.notify();
-                        }
-                    }))
-                }));
+                let can_remove = self.can_remove(link);
+                let actions = div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .children(can_remove.then(|| {
+                        button(
+                            ("remove-link", i),
+                            if confirming {
+                                "Confirm remove"
+                            } else {
+                                "Remove"
+                            },
+                            Kind::Danger,
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                if this.confirm_remove.as_deref() == Some(id.as_str()) {
+                                    this.remove(id.clone(), window, cx);
+                                } else {
+                                    this.confirm_remove = Some(id.clone());
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                    }));
                 rows.push(
                     settings_row(link.workspace.name.clone(), Some(desc), actions, stack)
                         .into_any_element(),
@@ -379,7 +409,10 @@ impl WorkspaceLinksView {
         cx: &mut Context<Self>,
     ) {
         // The page draws no "Remove" button without the right.
-        if !self.caps.manage_members {
+        let Some(link) = self.links.ready().and_then(|l| l.get(index)) else {
+            return;
+        };
+        if !self.can_remove(link) {
             return;
         }
         let Some(id) = self

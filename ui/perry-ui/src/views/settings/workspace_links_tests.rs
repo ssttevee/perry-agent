@@ -220,3 +220,22 @@ fn the_error_texts_depend_on_the_call() {
     // Other errors keep the common text.
     assert!(link_error_text(LinkOp::Remove, &api(500, "internal")).contains("500"));
 }
+
+#[gpui::test]
+async fn an_owner_of_the_linked_workspace_can_remove_the_link(cx: &mut TestAppContext) {
+    let rt = runtime();
+    // The user is a viewer here, and an owner of workspace 2 (Fabrum).
+    let (env, cx) = start(rt, cx, |f| {
+        seed(f);
+        f.set_role(Some("viewer"));
+        f.set_remove_for_owner_of_other(true);
+    });
+    let (_pane, page) = page_of(&env, cx);
+    wait_links(&page, &["Fabrum"], cx);
+    page.update_in(cx, |p, window, cx| p.test_click_remove(0, window, cx));
+    assert!(page.read_with(cx, |p, _| p.test_confirming()));
+    page.update_in(cx, |p, window, cx| p.test_click_remove(0, window, cx));
+    wait_links(&page, &[], cx);
+    assert!(env.fixture.linked_workspaces().is_empty());
+    env.store.shutdown();
+}

@@ -24,6 +24,8 @@ pub(crate) struct Links {
     /// The `details` of the message that a prompt with "workspace message" makes. `None`: the
     /// details of a valid message from session 12.
     message_details: Option<Value>,
+    /// `true`: an owner of the linked workspace can remove a link, also as a viewer here.
+    remove_for_owner_of_other: bool,
 }
 
 impl Default for Links {
@@ -33,6 +35,7 @@ impl Default for Links {
             made: 0,
             supported: true,
             message_details: None,
+            remove_for_owner_of_other: false,
         }
     }
 }
@@ -170,7 +173,15 @@ async fn remove(
     if !st.links.supported {
         return not_found();
     }
-    if !st.settings.is_admin && st.settings.role.as_deref() != Some("owner") {
+    let owns_other = st.links.remove_for_owner_of_other
+        && st
+            .links
+            .items
+            .iter()
+            .find(|(l, _)| *l == link)
+            .and_then(|(_, n)| workspace(&st, *n))
+            .is_some_and(|(_, _, role)| role.as_deref() == Some("owner"));
+    if !st.settings.is_admin && st.settings.role.as_deref() != Some("owner") && !owns_other {
         return forbidden("you must be an owner of one of the workspaces");
     }
     let before = st.links.items.len();
@@ -222,6 +233,16 @@ impl FixtureServer {
     /// Make the link routes answer 404 (`false`), like a server before design v9.
     pub fn set_links_supported(&self, supported: bool) {
         self.shared.state.lock().unwrap().links.supported = supported;
+    }
+
+    /// Let an owner of the linked workspace remove a link, as the real server does.
+    pub fn set_remove_for_owner_of_other(&self, on: bool) {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .links
+            .remove_for_owner_of_other = on;
     }
 
     /// Set the `details` of the message that a prompt with "workspace message" makes.
