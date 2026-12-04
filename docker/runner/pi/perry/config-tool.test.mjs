@@ -196,3 +196,45 @@ test("register adds the tool only with the loopback", () => {
     else process.env[name] = value;
   }
 });
+
+test("the discovery providers are an area with list, set, delete and refresh, in both scopes", () => {
+  assert.deepEqual(AREAS.discovery_providers.actions, ["list", "set", "delete", "refresh"]);
+  assert.equal(AREAS.discovery_providers.instance, true);
+  assert.deepEqual(actionKey({ scope: "workspace", area: "discovery_providers", action: "refresh" }), {
+    key: "workspace.discovery_providers.refresh",
+  });
+  assert.deepEqual(actionKey({ scope: "instance", area: "discovery_providers", action: "set" }), {
+    key: "instance.discovery_providers.set",
+  });
+  assert.match(actionKey({ scope: "workspace", area: "discovery_providers", action: "discover" }).error, /actions: list, set, delete, refresh/);
+  assert.ok(PARAMETERS.properties.area.enum.includes("discovery_providers"));
+  assert.ok(PARAMETERS.properties.action.enum.includes("refresh"));
+});
+
+test("the tool text shows how to add an OpenAI-compatible endpoint with discovery in one call", () => {
+  assert.match(DESCRIPTION, /discovery_providers: list, set/);
+  assert.match(DESCRIPTION, /openai-completions/);
+  assert.match(DESCRIPTION, /baseUrl/);
+  assert.match(DESCRIPTION, /never into the file/);
+});
+
+test("a discovery set posts the entry and the key to the server only", async () => {
+  const { s, calls, url } = await server(reply(200, { result: { key_secret: "provider.lab" } }));
+  const provider = { baseUrl: "https://example.org/v1", api: "openai-completions" };
+  const out = await perryConfig(cfg(url), {
+    scope: "workspace",
+    area: "discovery_providers",
+    action: "set",
+    id: "lab",
+    provider,
+    api_key: "sk-synthetic",
+  });
+  s.close();
+  assert.deepEqual(calls[0].body, {
+    tool: "perry_config",
+    action: "workspace.discovery_providers.set",
+    args: { id: "lab", provider, api_key: "sk-synthetic" },
+  });
+  assert.ok(!out.isError);
+  assert.ok(!out.content[0].text.includes("sk-synthetic"));
+});

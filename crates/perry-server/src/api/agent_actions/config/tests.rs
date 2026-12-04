@@ -1625,6 +1625,442 @@ async fn instance_providers_and_pi_settings_use_the_global_layer() {
     assert!(!list.to_string().contains(SECRET));
 }
 
+// ---- discovery providers (WI-162) ----
+
+const DISCOVERY: &str = "perry-providers.json";
+
+fn lab_entry() -> Value {
+    json!({"baseUrl": "https://lab.example.test/v1", "api": "openai-completions",
+        "name": "Lab", "exclude": ["*embed*"]})
+}
+
+#[tokio::test]
+async fn a_discovery_provider_set_writes_the_file_and_the_key_and_lists_without_the_key() {
+    let h = H::new().await;
+    h.put_file(
+        DISCOVERY,
+        r#"{"providers": {"keep": {"baseUrl": "https://keep.example.test/v1"}}}"#,
+    )
+    .await;
+    let s = h.session(&h.owner, true).await;
+    let out = ok(h
+        .act(
+            &s,
+            "workspace.discovery_providers.set",
+            json!({"id": "lab", "provider": lab_entry(), "api_key": SECRET}),
+        )
+        .await);
+    assert_eq!(out["key_secret"], "provider.lab");
+    let file: Value = serde_json::from_str(&h.file(DISCOVERY).await.unwrap().content).unwrap();
+    assert_eq!(
+        file["providers"]["keep"]["baseUrl"],
+        "https://keep.example.test/v1"
+    );
+    assert_eq!(file["providers"]["lab"]["name"], "Lab");
+    assert!(!file.to_string().contains(SECRET));
+    assert!(h.file("models.json").await.is_none());
+    let stored =
+        h.db.get_secret_value(SecretScope::Workspace, Some(&h.ws), "provider.lab")
+            .await
+            .unwrap();
+    assert_eq!(stored.as_deref(), Some(SECRET.as_bytes()));
+    let rows = h.records().await;
+    assert_eq!(rows[0].target, "workspace:discovery_provider:lab");
+    assert!(!format!("{rows:?}").contains(SECRET));
+    let list = ok(h
+        .act(&s, "workspace.discovery_providers.list", json!({}))
+        .await);
+    let items = list["providers"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let lab = items.iter().find(|i| i["id"] == "lab").unwrap();
+    assert_eq!(lab["key_secret_set"], true);
+    assert!(!list.to_string().contains(SECRET));
+}
+
+#[tokio::test]
+async fn a_discovery_provider_dialog_has_the_id_the_url_and_the_key_name_but_no_key() {
+    let h = H::new().await;
+    let s = h.shared(&h.owner).await;
+    let (r, text) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.discovery_providers.set",
+            json!({"id": "lab", "provider": lab_entry(), "api_key": SECRET}),
+            true,
+        )
+        .await;
+    ok(r);
+    for want in [
+        "discovery provider lab",
+        DISCOVERY,
+        "https://lab.example.test/v1",
+        "provider.lab",
+    ] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    assert!(!text.contains(SECRET), "{text}");
+    // A denied call changes nothing.
+    let (r, _) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.discovery_providers.delete",
+            json!({"id": "lab"}),
+            false,
+        )
+        .await;
+    assert_eq!(code(&r), "denied");
+    assert!(h.file(DISCOVERY).await.unwrap().content.contains("lab"));
+}
+
+#[tokio::test]
+async fn a_discovery_entry_cannot_hold_a_key_or_a_bad_url() {
+    let h = H::new().await;
+    let s = h.session(&h.owner, true).await;
+    for provider in [
+        json!({"baseUrl": "https://a.example.test", "key": SECRET}),
+        json!({"baseUrl": "https://a.example.test", "apiKey": SECRET}),
+        json!({"baseUrl": format!("https://u:{SECRET}@a.example.test")}),
+        json!({"baseUrl": format!("https://a.example.test/v1?api_key={SECRET}")}),
+        json!({"baseUrl": "https://a.example.test", "headers": {"Authorization": SECRET}}),
+        json!({"api": "openai-completions"}),
+        json!({"baseUrl": "ftp://a.example.test"}),
+        json!({"baseUrl": "https://a.example.test", "exclude": "x"}),
+        json!({"baseUrl": format!("https://a.example.test/v1?sig={SECRET}")}),
+        json!({"baseUrl": format!("https://a.example.test/v1#{SECRET}")}),
+        json!("text"),
+    ] {
+        let r = h
+            .act(
+                &s,
+                "workspace.discovery_providers.set",
+                json!({"id": "lab", "provider": provider}),
+            )
+            .await;
+        assert_eq!(code(&r), "invalid_input", "{provider}");
+        assert!(!format!("{r:?}").contains(SECRET), "{provider}");
+    }
+    assert!(h.file(DISCOVERY).await.is_none());
+    // The placeholder for a server with no key is allowed.
+    ok(h.act(
+        &s,
+        "workspace.discovery_providers.set",
+        json!({"id": "lab", "provider": {"baseUrl": "http://a.example.test", "key": "none"}}),
+    )
+    .await);
+}
+
+#[tokio::test]
+async fn a_provider_id_is_in_models_json_or_in_the_discovery_file_not_both() {
+    let h = H::new().await;
+    h.put_file(
+        "models.json",
+        r#"{"providers": {"hand": {"baseUrl": "http://a.example.test"}}}"#,
+    )
+    .await;
+    let s = h.session(&h.owner, true).await;
+    let r = h
+        .act(
+            &s,
+            "workspace.discovery_providers.set",
+            json!({"id": "hand", "provider": lab_entry()}),
+        )
+        .await;
+    assert_eq!(code(&r), "invalid_input");
+    ok(h.act(
+        &s,
+        "workspace.discovery_providers.set",
+        json!({"id": "lab", "provider": lab_entry()}),
+    )
+    .await);
+    let r = h
+        .act(
+            &s,
+            "workspace.providers.set",
+            json!({"id": "lab", "provider": {"baseUrl": "http://a.example.test"}}),
+        )
+        .await;
+    assert_eq!(code(&r), "invalid_input");
+    // A delete in one area never removes the entry or the key of the other area.
+    h.db.put_secret(SecretScope::Workspace, Some(&h.ws), "provider.hand", b"k")
+        .await
+        .unwrap();
+    for action in ["workspace.discovery_providers.delete"] {
+        let r = h.act(&s, action, json!({"id": "hand"})).await;
+        assert_eq!(code(&r), "not_found");
+    }
+    let r = h
+        .act(&s, "workspace.providers.delete", json!({"id": "lab"}))
+        .await;
+    assert_eq!(code(&r), "not_found");
+    assert_eq!(h.secret_names().await, vec!["provider.hand".to_owned()]);
+}
+
+#[tokio::test]
+async fn a_discovery_provider_delete_removes_the_entry_and_the_key() {
+    let h = H::new().await;
+    let s = h.session(&h.owner, true).await;
+    ok(h.act(
+        &s,
+        "workspace.discovery_providers.set",
+        json!({"id": "lab", "provider": lab_entry(), "api_key": SECRET}),
+    )
+    .await);
+    let out = ok(h
+        .act(
+            &s,
+            "workspace.discovery_providers.delete",
+            json!({"id": "lab"}),
+        )
+        .await);
+    assert_eq!(out["key_secret_deleted"], "provider.lab");
+    let file: Value = serde_json::from_str(&h.file(DISCOVERY).await.unwrap().content).unwrap();
+    assert!(file["providers"].get("lab").is_none());
+    assert!(h.secret_names().await.is_empty());
+    let r = h
+        .act(
+            &s,
+            "workspace.discovery_providers.delete",
+            json!({"id": "lab"}),
+        )
+        .await;
+    assert_eq!(code(&r), "not_found");
+}
+
+#[tokio::test]
+async fn a_discovery_provider_set_gives_a_conflict_when_a_file_or_the_key_changed() {
+    let h = H::new().await;
+    h.put_file(DISCOVERY, r#"{"providers": {}}"#).await;
+    let s = h.shared(&h.owner).await;
+    for (what, change) in [("discovery file", 0), ("models.json", 1), ("key", 2)] {
+        let (r, _) = h
+            .confirm_with(
+                &h.owner,
+                &s,
+                "workspace.discovery_providers.set",
+                json!({"id": "lab", "provider": lab_entry(), "api_key": SECRET}),
+                true,
+                || async {
+                    match change {
+                        0 => h.put_file(DISCOVERY, r#"{"providers": {"z": {}}}"#).await,
+                        1 => h.put_file("models.json", r#"{"providers": {}}"#).await,
+                        _ => {
+                            h.db.put_secret(
+                                SecretScope::Workspace,
+                                Some(&h.ws),
+                                "provider.lab",
+                                b"someone-else",
+                            )
+                            .await
+                            .unwrap();
+                        }
+                    }
+                },
+            )
+            .await;
+        assert_eq!(code(&r), "conflict", "{what}");
+        assert!(
+            !h.file(DISCOVERY).await.unwrap().content.contains("lab"),
+            "{what}"
+        );
+    }
+    // A delete and a refresh also see a changed file.
+    h.put_file(
+        DISCOVERY,
+        &format!(r#"{{"providers": {{"lab": {}}}}}"#, lab_entry()),
+    )
+    .await;
+    for action in ["delete", "refresh"] {
+        let (r, _) = h
+            .confirm_with(
+                &h.owner,
+                &s,
+                &format!("workspace.discovery_providers.{action}"),
+                json!({"id": "lab"}),
+                true,
+                || async {
+                    h.put_file(
+                        DISCOVERY,
+                        &format!(r#"{{"providers": {{"lab": {}, "z": {{}}}}}}"#, lab_entry()),
+                    )
+                    .await
+                },
+            )
+            .await;
+        assert_eq!(code(&r), "conflict", "{action}");
+    }
+}
+
+#[tokio::test]
+async fn a_refresh_asks_the_model_list_and_gives_the_models_of_the_provider_only() {
+    let h = H::new().await;
+    h.put_file(
+        DISCOVERY,
+        &format!(
+            r#"{{"providers": {{"lab": {{"baseUrl": "https://u:{SECRET}@lab.example.test:8443/v1?token=x"}}}}}}"#
+        ),
+    )
+    .await;
+    let model = |provider: &str, id: &str| perry_protocol::ModelInfo {
+        provider: provider.to_owned(),
+        id: id.to_owned(),
+        name: id.to_owned(),
+        reasoning: false,
+        thinking_levels: vec!["off".to_owned()],
+        input: vec!["text".to_owned()],
+    };
+    h.runner.set_models(vec![
+        model("lab", "m-a"),
+        model("other", "m-b"),
+        model("lab", "m-c"),
+    ]);
+    let s = h.shared(&h.owner).await;
+    let (r, text) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.discovery_providers.refresh",
+            json!({"id": "lab"}),
+            true,
+        )
+        .await;
+    let out = ok(r);
+    assert_eq!(out["model_count"], 2);
+    assert_eq!(out["models"][0]["id"], "m-a");
+    assert_eq!(out["models"][1]["id"], "m-c");
+    assert!(text.contains("https://lab.example.test:8443"), "{text}");
+    for leak in [SECRET, "u:", "token="] {
+        assert!(
+            !text.contains(leak) && !out.to_string().contains(leak),
+            "{leak}"
+        );
+    }
+    let rows = h.records().await;
+    assert_eq!(rows[0].target, "workspace:discovery_provider:lab");
+    // An id that is not in the file is not found, before a question.
+    let r = h
+        .act(
+            &s,
+            "workspace.discovery_providers.refresh",
+            json!({"id": "nope"}),
+        )
+        .await;
+    assert_eq!(code(&r), "not_found");
+}
+
+#[tokio::test]
+async fn files_read_and_list_hide_the_credentials_of_the_discovery_file() {
+    let h = H::new().await;
+    h.put_file(
+        DISCOVERY,
+        &format!(
+            r#"{{"providers": {{"lab": {{"baseUrl": "https://u:{SECRET}@lab.example.test", "key": "{SECRET}", "headers": {{"X-Api-Key": "{SECRET}"}}}}}}}}"#
+        ),
+    )
+    .await;
+    let s = h.session(&h.owner, true).await;
+    let read = ok(h
+        .act(&s, "workspace.files.read", json!({"path": DISCOVERY}))
+        .await);
+    assert!(!read.to_string().contains(SECRET), "{read}");
+    assert_eq!(read["redacted"], true);
+    let list = ok(h
+        .act(&s, "workspace.discovery_providers.list", json!({}))
+        .await);
+    assert!(!list.to_string().contains(SECRET), "{list}");
+    // A hand-written file with a key in an unknown query name is hidden too.
+    h.put_file(
+        DISCOVERY,
+        &format!(r#"{{"providers": {{"lab": {{"baseUrl": "https://lab.example.test/v1?sig={SECRET}"}}}}}}"#),
+    )
+    .await;
+    let read = ok(h
+        .act(&s, "workspace.files.read", json!({"path": DISCOVERY}))
+        .await);
+    assert!(!read.to_string().contains(SECRET), "{read}");
+    let list = ok(h
+        .act(&s, "workspace.discovery_providers.list", json!({}))
+        .await);
+    assert!(!list.to_string().contains(SECRET), "{list}");
+    // A file that is not JSON is not shown, and it cannot be written.
+    h.put_file(DISCOVERY, &format!("not json {SECRET}")).await;
+    let r = h
+        .act(&s, "workspace.files.read", json!({"path": DISCOVERY}))
+        .await;
+    assert!(!format!("{r:?}").contains(SECRET));
+    let r = h
+        .act(
+            &s,
+            "workspace.files.write",
+            json!({"path": DISCOVERY, "content": "not json"}),
+        )
+        .await;
+    assert_eq!(code(&r), "invalid_input");
+}
+
+#[tokio::test]
+async fn a_shared_session_confirms_each_discovery_change_and_reads_are_free() {
+    let h = H::new().await;
+    let s = h.shared(&h.owner).await;
+    ok(h.act(&s, "workspace.discovery_providers.list", json!({}))
+        .await);
+    // No confirmation answer: the call waits. Check that a dialog opens for a set.
+    let task = h.act_task(
+        &s,
+        "workspace.discovery_providers.set",
+        json!({"id": "lab", "provider": lab_entry()}),
+    );
+    let ids = h.wait_open(&s).await;
+    assert!(h.file(DISCOVERY).await.is_none());
+    h.answer(&h.owner, &s, &ids[0], false).await;
+    assert_eq!(code(&task.await.unwrap()), "denied");
+}
+
+#[tokio::test]
+async fn instance_discovery_providers_use_the_global_layer() {
+    let h = H::new().await;
+    let s = h.session(&h.admin, true).await;
+    let (r, _) = h
+        .confirm(
+            &h.admin,
+            &s,
+            "instance.discovery_providers.set",
+            json!({"id": "lab", "provider": lab_entry(), "api_key": SECRET}),
+            true,
+        )
+        .await;
+    assert_eq!(ok(r)["key_secret"], "provider.lab");
+    let row =
+        h.db.get_config_file(ConfigScope::Global, None, DISCOVERY)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(row.content.contains("lab.example.test") && !row.content.contains(SECRET));
+    assert!(h.file(DISCOVERY).await.is_none());
+    let list = ok(h
+        .act(&s, "instance.discovery_providers.list", json!({}))
+        .await);
+    assert_eq!(list["providers"][0]["id"], "lab");
+    assert!(!list.to_string().contains(SECRET));
+    let (r, _) = h
+        .confirm(
+            &h.admin,
+            &s,
+            "instance.discovery_providers.delete",
+            json!({"id": "lab"}),
+            true,
+        )
+        .await;
+    assert_eq!(ok(r)["key_secret_deleted"], "provider.lab");
+    // A shared session has no instance access.
+    let shared = h.shared(&h.owner).await;
+    let r = h
+        .act(&shared, "instance.discovery_providers.list", json!({}))
+        .await;
+    assert_eq!(code(&r), "forbidden");
+}
+
 // ---- the whole record ----
 
 #[tokio::test]
