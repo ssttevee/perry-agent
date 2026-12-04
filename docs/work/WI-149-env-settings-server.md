@@ -1,6 +1,6 @@
 # WI-149: Environment settings: server, runner and executor
 
-- Status: todo
+- Status: in-progress
 - Wave: 48
 - Depends on: 140
 - Path: `crates/perry-server` (migration `0149_env_settings.sql`, the db code, the routes, the config push), `crates/perry-protocol` (REST types, the runner and executor messages), `crates/perry-runner` (the environment of pi processes, terminals and session commands, the expansion), `crates/perry-executor` (the environment of commands and terminals, the expansion), `docker/workspace-dev/Dockerfile`, `docs/dev-with-perry.md`, `docs/executors.md`, `docs/design.md`
