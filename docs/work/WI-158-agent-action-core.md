@@ -1,10 +1,10 @@
 # WI-158: Agent action core: user, levels, confirmation, record
 
-- Status: todo
+- Status: in-progress
 - Wave: 52
 - Depends on: 156
 - Path: `crates/perry-server` (a new module for agent actions, migration `0158_agent_actions.sql`, the dialog answer route), `crates/perry-protocol` (the runner request), `crates/perry-runner` (the loopback route)
-- Branch: –
+- Branch: `ssttevee/agent-action-core`
 
 ## Goal
 
