@@ -1,10 +1,10 @@
 # WI-156: Private sessions: server
 
-- Status: todo
+- Status: in-progress
 - Wave: 51
 - Depends on: –
 - Path: `crates/perry-server` (migration `0156_private_sessions.sql`, the session and schedule db code, every session route, the WebSocket events, `api/linked_read.rs`, the workspace message code, thread links), `crates/perry-protocol` (the `private` field), `docs/design.md`
-- Branch: –
+- Branch: `ssttevee/private-sessions-server`
 
 ## Goal
 
