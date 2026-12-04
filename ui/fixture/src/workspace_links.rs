@@ -21,6 +21,9 @@ pub(crate) struct Links {
     made: u64,
     /// `false`: the routes answer 404, like a server before design v9.
     supported: bool,
+    /// The `details` of the message that a prompt with "workspace message" makes. `None`: the
+    /// details of a valid message from session 12.
+    message_details: Option<Value>,
 }
 
 impl Default for Links {
@@ -29,6 +32,7 @@ impl Default for Links {
             items: Vec::new(),
             made: 0,
             supported: true,
+            message_details: None,
         }
     }
 }
@@ -220,6 +224,11 @@ impl FixtureServer {
         self.shared.state.lock().unwrap().links.supported = supported;
     }
 
+    /// Set the `details` of the message that a prompt with "workspace message" makes.
+    pub fn set_workspace_message_details(&self, details: Value) {
+        self.shared.state.lock().unwrap().links.message_details = Some(details);
+    }
+
     /// The numbers of the workspaces that the fixture workspace links to, in order.
     pub fn linked_workspaces(&self) -> Vec<u64> {
         self.shared
@@ -232,4 +241,32 @@ impl FixtureServer {
             .map(|(_, n)| *n)
             .collect()
     }
+}
+
+/// Called by the scripted run. A prompt with "workspace message" gets a `custom_message` of the
+/// type `perry-workspace-message` (design v9 section 5), as if a linked workspace sent it.
+pub(crate) fn emit_message(sh: &Shared, sid: &str, text: &str) {
+    if !text.contains("workspace message") {
+        return;
+    }
+    let details = sh
+        .state
+        .lock()
+        .unwrap()
+        .links
+        .message_details
+        .clone()
+        .unwrap_or_else(|| {
+            json!({"from_workspace_id": id(2), "from_workspace_name": "Fabrum",
+                   "from_session_id": id(12), "from_title": "Old title",
+                   "sent_by": id(super::settings::ME)})
+        });
+    super::emit(
+        sh,
+        sid,
+        json!({"type": "message_end", "message": {"role": "custom",
+            "customType": "perry-workspace-message",
+            "content": "Message from session \"Old title\" in workspace \"Fabrum\".\n\nPlease update the **button**.",
+            "display": true, "details": details, "timestamp": super::clock()}}),
+    );
 }
