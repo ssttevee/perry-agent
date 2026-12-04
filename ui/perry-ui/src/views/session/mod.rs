@@ -647,8 +647,19 @@ impl SessionPane {
             (Some(a), Some(d)) if a.dialog.id == d.id => {}
             (_, Some(d)) => {
                 let input = match &d.kind {
-                    DialogKind::Input { placeholder } => {
-                        Some(cx.new(|cx| TextInput::single_line(placeholder, cx)))
+                    DialogKind::Input {
+                        placeholder,
+                        password,
+                        ..
+                    } => {
+                        let password = *password;
+                        Some(cx.new(|cx| {
+                            let mut input = TextInput::single_line(placeholder, cx);
+                            if password {
+                                input.set_masked(true, cx);
+                            }
+                            input
+                        }))
                     }
                     DialogKind::Editor { prefill } => {
                         let input = cx.new(|cx| TextInput::multiline("", 8, cx));
@@ -1088,12 +1099,25 @@ impl SessionPane {
                 }
             }
             DialogKind::Input { .. } | DialogKind::Editor { .. } => {
+                if let DialogKind::Input { message, .. } = &d.kind
+                    && !message.is_empty()
+                {
+                    body = body.child(div().child(message.clone()));
+                }
                 if let Some(input) = &active.input {
                     body = body.child(input.clone());
                     let input = input.clone();
                     actions = actions.child(button("ui-send", "Send", Kind::Primary, cx).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, window, cx| {
                             let text = input.read(cx).text().to_owned();
+                            // A password leaves the input before the request runs. The
+                            // request is the only place that holds it.
+                            if matches!(
+                                this.ui.as_ref().map(|a| &a.dialog.kind),
+                                Some(DialogKind::Input { password: true, .. })
+                            ) {
+                                input.update(cx, |i, cx| i.set_text("", window, cx));
+                            }
                             this.answer(dialog::value(text), cx)
                         }),
                     ));

@@ -2176,6 +2176,7 @@ mod history;
 mod panel_tabs;
 pub use panel_tabs::PanelTabsPut;
 mod parity;
+mod ssh_keys;
 mod terminals;
 mod updates;
 

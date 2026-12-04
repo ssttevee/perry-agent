@@ -683,3 +683,154 @@ async fn environment_routes_of_an_older_server_answer_404() {
         );
     }
 }
+
+fn key_json(scope: &str, name: &str, passphrase: bool) -> Value {
+    json!({"scope": scope, "name": name, "key_type": "ssh-ed25519",
+           "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItestonly",
+           "fingerprint": "SHA256:testonly", "has_passphrase": passphrase,
+           "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z"})
+}
+
+#[tokio::test]
+async fn ssh_key_routes_of_the_three_levels() {
+    use perry_client_core::http::SshKeyLevel;
+    let levels = [
+        (
+            SshKeyLevel::Global,
+            "/api/v1/config/global/ssh-keys".to_owned(),
+            "global",
+        ),
+        (
+            SshKeyLevel::Workspace(ws()),
+            format!("/api/v1/workspaces/{}/ssh-keys", id(1)),
+            "workspace",
+        ),
+        (
+            SshKeyLevel::User,
+            "/api/v1/users/me/ssh-keys".to_owned(),
+            "user",
+        ),
+    ];
+    for (level, base, scope) in levels {
+        let s = setup(vec![
+            (
+                &format!("GET {base}"),
+                200,
+                None,
+                json!({"items": [key_json(scope, "deploy", true)]}),
+            ),
+            (
+                &format!("POST {base}/generate"),
+                201,
+                Some("pending"),
+                key_json(scope, "g", false),
+            ),
+            (
+                &format!("POST {base}/import"),
+                201,
+                Some("ok"),
+                key_json(scope, "i", true),
+            ),
+            (
+                &format!("DELETE {base}/deploy%20key"),
+                204,
+                Some("ok"),
+                Value::Null,
+            ),
+        ])
+        .await;
+        let list = s.store.ssh_keys(s.server, level).await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].has_passphrase);
+        assert_eq!(list[0].fingerprint, "SHA256:testonly");
+
+        let made = s
+            .store
+            .generate_ssh_key(s.server, level, "g", Some("test-pass-phrase"))
+            .await
+            .unwrap();
+        assert_eq!(made.sync, SyncState::Pending);
+        let (method, path, body) = last(&s);
+        assert_eq!(
+            (method.as_str(), path.as_str()),
+            ("POST", format!("{base}/generate").as_str())
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"name": "g", "passphrase": "test-pass-phrase"})
+        );
+
+        // No passphrase: the field is absent.
+        s.store
+            .generate_ssh_key(s.server, level, "g", None)
+            .await
+            .unwrap();
+        let (_, _, body) = last(&s);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"name": "g"})
+        );
+
+        let imported = s
+            .store
+            .import_ssh_key(s.server, level, "i", "-----BEGIN TEST KEY-----")
+            .await
+            .unwrap();
+        assert_eq!(imported.sync, SyncState::Ok);
+        let (_, _, body) = last(&s);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"name": "i", "private_key": "-----BEGIN TEST KEY-----"})
+        );
+
+        let sync = s
+            .store
+            .delete_ssh_key(s.server, level, "deploy key")
+            .await
+            .unwrap();
+        assert_eq!(sync, SyncState::Ok);
+        let (method, path, _) = last(&s);
+        assert_eq!(method, "DELETE");
+        assert_eq!(path, format!("{base}/deploy%20key"));
+    }
+}
+
+#[tokio::test]
+async fn ssh_key_errors_are_api_errors_and_do_not_show_the_secret() {
+    use perry_client_core::http::SshKeyLevel;
+    let post = "POST /api/v1/users/me/ssh-keys/import";
+    let s = setup(vec![(
+        post,
+        409,
+        None,
+        json!({"code": "conflict", "message": "A key with this name exists."}),
+    )])
+    .await;
+    let err = s
+        .store
+        .import_ssh_key(s.server, SshKeyLevel::User, "dup", "test-private-key-text")
+        .await
+        .unwrap_err();
+    match &err {
+        perry_client_core::Error::Api { status, code, .. } => {
+            assert_eq!(*status, 409);
+            assert_eq!(code, "conflict");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!format!("{err} {err:?}").contains("test-private-key-text"));
+}
+
+#[test]
+fn ssh_key_request_debug_hides_the_secret() {
+    let g = perry_protocol::rest::GenerateSshKeyRequest {
+        name: "n".into(),
+        passphrase: Some("test-pass-phrase".into()),
+    };
+    let i = perry_protocol::rest::ImportSshKeyRequest {
+        name: "n".into(),
+        private_key: "test-private-key-text".into(),
+    };
+    let text = format!("{g:?} {i:?}");
+    assert!(!text.contains("test-pass-phrase") && !text.contains("test-private-key-text"));
+}
