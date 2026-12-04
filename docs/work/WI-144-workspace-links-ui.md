@@ -1,6 +1,6 @@
 # WI-144: Workspace links: settings page and message label
 
-- Status: todo
+- Status: in-progress
 - Wave: 47
 - Depends on: – (the contract is `docs/design-v9.md` sections 3 and 5)
 - Path: `crates/perry-client-core` (the link API and the event), `crates/perry-protocol` (the REST types, shared with WI-143), `ui/perry-ui/src/views/settings/` (a new page), the transcript view in `ui/perry-ui`
