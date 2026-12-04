@@ -62,6 +62,11 @@ fn check_rows<'a>(
             ),
             env::NameError::Reserved => bad(e.code(), format!("`{name}` is a reserved name")),
         })?;
+        if value.is_some_and(|v| v.contains('\0')) {
+            return Err(ApiErr::bad_request(format!(
+                "the value of `{name}` has a NUL character"
+            )));
+        }
         if value.is_some_and(|v| v.len() > env::MAX_VALUE_BYTES) {
             return Err(bad(
                 env::ENV_ERROR_VALUE_TOO_LONG,

@@ -386,7 +386,7 @@ pub fn spawn_pty(
         cmd.env(key, value);
     }
     if let Some(cache) = &env.cache_dir {
-        cmd.env(crate::config::CACHE_ENV, cache);
+        cmd.env(crate::config::CACHE_ENV, crate::exec::cache_dir_text(cache));
     }
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");

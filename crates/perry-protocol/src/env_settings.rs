@@ -63,9 +63,14 @@ impl NameError {
 }
 
 /// True when the name is one that Perry never lets a setting change: `PERRY_*`, `PI_*`, `PATH`,
-/// `HOME`, `USER`, `SHELL` and `PWD`. The check is case-sensitive.
+/// `HOME`, `USER`, `SHELL` and `PWD`. The check ignores ASCII case, because the names of
+/// environment variables have no case on Windows (`Path` is `PATH`).
 pub fn is_reserved(name: &str) -> bool {
-    name.starts_with("PERRY_") || name.starts_with("PI_") || RESERVED_NAMES.contains(&name)
+    let starts = |prefix: &str| {
+        name.len() >= prefix.len()
+            && name.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+    };
+    starts("PERRY_") || starts("PI_") || RESERVED_NAMES.iter().any(|r| name.eq_ignore_ascii_case(r))
 }
 
 /// Check a name against the rules of section 11.1.
@@ -228,6 +233,17 @@ mod tests {
             "USER",
             "SHELL",
             "PWD",
+        ] {
+            assert_eq!(check_name(reserved), Err(NameError::Reserved), "{reserved}");
+        }
+        // The case does not matter: Windows has no case in the names.
+        for reserved in [
+            "Path",
+            "path",
+            "perry_cache_dir",
+            "Pi_Offline",
+            "home",
+            "Shell",
         ] {
             assert_eq!(check_name(reserved), Err(NameError::Reserved), "{reserved}");
         }

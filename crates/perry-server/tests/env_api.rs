@@ -448,6 +448,10 @@ async fn workspace_rows_are_checked_like_instance_rows() {
         "value_too_long"
     );
     assert_eq!(code(vec![json!({"name": "A"})]).await, "invalid_request");
+    assert_eq!(code(vec![item("A", "a\u{0}b")]).await, "invalid_request");
+    // The case does not matter for the reserved names (Windows).
+    assert_eq!(code(vec![item("Path", "x")]).await, "reserved_name");
+    assert_eq!(code(vec![item("perry_x", "x")]).await, "reserved_name");
     assert_eq!(
         code(vec![json!({"name": "A", "value": "1", "unset": true})]).await,
         "invalid_request"

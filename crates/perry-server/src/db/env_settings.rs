@@ -30,13 +30,6 @@ fn level_key(workspace_id: Option<&str>) -> &str {
     workspace_id.unwrap_or("instance")
 }
 
-#[derive(sqlx::FromRow)]
-struct Raw {
-    name: String,
-    value: Option<String>,
-    unset: i64,
-}
-
 impl Db {
     /// Read one level.
     pub async fn list_env(&self, workspace_id: Option<&str>) -> Result<EnvList> {
@@ -97,31 +90,43 @@ impl Db {
     }
 }
 
+/// Read the rows and the revision of one level with one statement, so that they match. The
+/// derived table `r` has one row, so an empty level still gives its revision.
 async fn read_level(
     conn: &mut sqlx::SqliteConnection,
     workspace_id: Option<&str>,
 ) -> Result<EnvList> {
-    let raw: Vec<Raw> = sqlx::query_as(
-        "SELECT name, value, unset FROM env_settings WHERE workspace_id IS ? ORDER BY name",
+    #[derive(sqlx::FromRow)]
+    struct Joined {
+        revision: i64,
+        name: Option<String>,
+        value: Option<String>,
+        unset: Option<i64>,
+    }
+    let joined: Vec<Joined> = sqlx::query_as(
+        "SELECT r.revision AS revision, s.name AS name, s.value AS value, s.unset AS unset
+         FROM (SELECT COALESCE(
+                   (SELECT revision FROM env_revisions WHERE level = ?), 0) AS revision) r
+         LEFT JOIN env_settings s ON s.workspace_id IS ?
+         ORDER BY s.name",
     )
+    .bind(level_key(workspace_id))
     .bind(workspace_id)
     .fetch_all(&mut *conn)
     .await?;
-    let revision: Option<i64> =
-        sqlx::query_scalar("SELECT revision FROM env_revisions WHERE level = ?")
-            .bind(level_key(workspace_id))
-            .fetch_optional(&mut *conn)
-            .await?;
+    let revision = joined.first().map_or(0, |j| j.revision);
     Ok(EnvList {
-        rows: raw
+        rows: joined
             .into_iter()
-            .map(|r| EnvRow {
-                name: r.name,
-                value: r.value,
-                unset: r.unset != 0,
+            .filter_map(|j| {
+                Some(EnvRow {
+                    name: j.name?,
+                    value: j.value,
+                    unset: j.unset.unwrap_or(0) != 0,
+                })
             })
             .collect(),
-        revision: revision.unwrap_or(0),
+        revision,
     })
 }
 

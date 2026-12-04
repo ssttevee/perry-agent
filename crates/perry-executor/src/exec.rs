@@ -339,7 +339,7 @@ pub async fn run_command(
     cmd.envs(env.settings.iter().map(|(k, v)| (k, v)));
     cmd.envs(shell.child_env());
     if let Some(cache) = &env.cache_dir {
-        cmd.env(crate::config::CACHE_ENV, cache);
+        cmd.env(crate::config::CACHE_ENV, cache_dir_text(cache));
     }
     cmd.current_dir(checkout)
         .stdin(Stdio::null())
