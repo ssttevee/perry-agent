@@ -129,6 +129,8 @@ pub struct StateInner {
     pub(crate) parity: super::pi_parity::ParityState,
     /// The rate limit and the time limit of the reads and searches across workspaces (WI-146).
     pub linked_read: super::linked_read::LinkedReadState,
+    /// The open confirmations of agent actions (WI-158).
+    pub agent_confirms: super::agent_actions::confirm::Confirmations,
 }
 
 /// The state that all handlers share. Cloning is cheap.
@@ -179,6 +181,7 @@ impl AppState {
             parent_locks: Default::default(),
             parity: Default::default(),
             linked_read: Default::default(),
+            agent_confirms: Default::default(),
             hub: Hub::new(HubLimits {
                 queue: config.ws_queue.max(1),
                 resync_buffer: config.ws_resync_buffer.max(1),
@@ -635,7 +638,14 @@ impl AppState {
                 let Some(session) = self.runner_session(workspace_id, session_id).await else {
                     return;
                 };
-                let status = mapping::status_to_db(status);
+                let mut status = mapping::status_to_db(status);
+                // A confirmation of an agent action (WI-158) is a request that the runner does
+                // not know. While one is open, the session waits for the user, also when the
+                // runner says that it runs.
+                if status == SessionStatus::Running && self.agent_confirms.has_session(session_id)
+                {
+                    status = SessionStatus::WaitingUi;
+                }
                 // A busy session whose process ended: record the loss and set `stopped` in
                 // one step. The session is then a candidate for the continue.
                 let lost = !process_alive
@@ -652,6 +662,7 @@ impl AppState {
                     {
                         Ok(Some(row)) => {
                             self.drop_pending_ui(workspace_id, session_id);
+                            self.agent_confirms.cancel_session(session_id);
                             self.publish_session_updated(&row).await;
                             self.spawn_continue(&row);
                             return;
@@ -662,6 +673,11 @@ impl AppState {
                 }
                 if status != SessionStatus::WaitingUi {
                     self.drop_pending_ui(workspace_id, session_id);
+                }
+                // The turn ended (idle, stopped, error): no user can confirm an action of it
+                // any more.
+                if !matches!(status, SessionStatus::Running | SessionStatus::WaitingUi) {
+                    self.agent_confirms.cancel_session(session_id);
                 }
                 self.set_status(&session, status).await;
                 // The pool wrote a loss to the row before it sent this event (a new runner
@@ -801,6 +817,9 @@ impl super::runner::RunnerRequestHandler for WeakHandler {
 
     fn runner_disconnected(&self, workspace: WorkspaceId) {
         if let Some(inner) = self.0.upgrade() {
+            // The calls that wait for a user have no runner to answer. End them: an action
+            // that nobody waits for does not run.
+            inner.agent_confirms.cancel_workspace(workspace);
             inner.executors.runner_disconnected(workspace);
         }
     }

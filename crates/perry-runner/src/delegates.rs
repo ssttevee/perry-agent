@@ -217,8 +217,27 @@ impl RunnerRequests {
 
     /// Wait for the response of a queued request.
     pub async fn wait(&self, pending: PendingResponse) -> Result<RunnerResponse, RequestError> {
+        self.wait_for(pending, self.timeout).await
+    }
+
+    /// Send a request and wait at most `timeout` for the response. A request that waits for
+    /// a person (an agent action with a confirmation) needs more than the normal time.
+    pub async fn request_timeout(
+        &self,
+        body: RunnerRequest,
+        timeout: Duration,
+    ) -> Result<RunnerResponse, RequestError> {
+        let pending = self.submit(body, Vec::new()).await?;
+        self.wait_for(pending, timeout).await
+    }
+
+    async fn wait_for(
+        &self,
+        pending: PendingResponse,
+        timeout: Duration,
+    ) -> Result<RunnerResponse, RequestError> {
         let PendingResponse { rid, rx } = pending;
-        let result = match tokio::time::timeout(self.timeout, rx).await {
+        let result = match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(response)) => Ok(response),
             Ok(Err(_)) => Err(RequestError::Disconnected),
             Err(_) => Err(RequestError::Timeout),
@@ -745,6 +764,10 @@ impl Delegates {
             (Method::GET, ["threads", id, "entries"]) => {
                 self.thread_entries(caller, id, query.as_deref()).await
             }
+            (Method::POST, ["agent-actions"]) => {
+                let body: AgentActionBody = read_body(req).await?;
+                self.agent_action(caller, body).await
+            }
             (Method::POST, ["update"]) => {
                 let body: UpdateBody = read_body(req).await?;
                 self.start_update(caller, body).await
@@ -895,6 +918,64 @@ impl Delegates {
                     out["session"] = json!(session);
                 }
                 Ok(json_response(StatusCode::OK, &out))
+            }
+            _ => Err(HttpError(
+                StatusCode::BAD_GATEWAY,
+                "server_error",
+                "the server answered with the wrong response".into(),
+            )),
+        }
+    }
+
+    /// `POST /agent-actions {tool, action, args?}`: an action of an agent tool (WI-158,
+    /// design-v10 section 6). The session is the session of the token. The body cannot name
+    /// it. The server decides the user, the level, the confirmation and the record, so a call
+    /// that does not use the pi extension gets the same checks. The call waits for a
+    /// confirmation, at most [`AGENT_ACTION_WAIT`].
+    async fn agent_action(&self, caller: TokenInfo, body: AgentActionBody) -> HttpResult {
+        let answer = self
+            .inner
+            .requests
+            .request_timeout(
+                RunnerRequest::AgentAction {
+                    session_id: caller.session_id,
+                    tool: body.tool,
+                    action: body.action,
+                    args: body.args,
+                },
+                AGENT_ACTION_WAIT,
+            )
+            .await
+            .map_err(|e| {
+                HttpError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    match e {
+                        RequestError::Disconnected => "disconnected",
+                        RequestError::Timeout => "timeout",
+                    },
+                    format!("the server did not answer: {e}"),
+                )
+            })?;
+        match answer {
+            RunnerResponse::AgentActionResult { result } => {
+                Ok(json_response(StatusCode::OK, &json!({"result": result})))
+            }
+            RunnerResponse::Error { code, message } => {
+                let (status, code) = match code.as_str() {
+                    "forbidden" => (StatusCode::FORBIDDEN, "forbidden"),
+                    "denied" => (StatusCode::FORBIDDEN, "denied"),
+                    "timeout" => (StatusCode::REQUEST_TIMEOUT, "confirm_timeout"),
+                    "cancelled" => (StatusCode::CONFLICT, "cancelled"),
+                    "not_found" => (StatusCode::NOT_FOUND, "not_found"),
+                    "conflict" => (StatusCode::CONFLICT, "conflict"),
+                    "invalid_input" | "invalid_request" | "bad_request" => {
+                        (StatusCode::BAD_REQUEST, "invalid_input")
+                    }
+                    "unsupported" => (StatusCode::NOT_IMPLEMENTED, "unsupported"),
+                    "unavailable" => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+                    _ => (StatusCode::BAD_GATEWAY, "server_error"),
+                };
+                Err(HttpError(status, code, message))
             }
             _ => Err(HttpError(
                 StatusCode::BAD_GATEWAY,
@@ -1069,6 +1150,7 @@ impl Delegates {
                 | RunnerResponse::WorkspaceFiles { .. }
                 | RunnerResponse::LinkedSessions { .. }
                 | RunnerResponse::MessageDelivered { .. }
+                | RunnerResponse::AgentActionResult { .. }
                 | RunnerResponse::Executors { .. }
                 | RunnerResponse::Executor { .. }
                 | RunnerResponse::ExecAccepted { .. }
@@ -1450,6 +1532,20 @@ struct WorkspaceMessageBody {
     #[serde(default)]
     title: Option<String>,
 }
+
+/// The body of `POST /agent-actions`. There is no session field: the token names it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentActionBody {
+    tool: String,
+    action: String,
+    #[serde(default)]
+    args: Value,
+}
+
+/// How long a call of an agent action waits for the server. A confirmation of the user can
+/// take 10 minutes (design-v10 section 5), so this is a little longer.
+const AGENT_ACTION_WAIT: Duration = Duration::from_secs(11 * 60);
 
 #[derive(Deserialize)]
 struct UpdateBody {

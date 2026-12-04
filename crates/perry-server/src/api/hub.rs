@@ -145,6 +145,9 @@ pub struct PendingUiClaim {
 struct PendingUi {
     workspace: WorkspaceId,
     request: Value,
+    /// The server made the request (a confirmation of an agent action, WI-158), not pi. The
+    /// runner does not know it, so a status event of the runner does not end it.
+    server: bool,
 }
 
 #[derive(Default)]
@@ -537,10 +540,49 @@ impl Hub {
         {
             std::collections::hash_map::Entry::Occupied(_) => false,
             std::collections::hash_map::Entry::Vacant(e) => {
-                e.insert(PendingUi { workspace, request });
+                e.insert(PendingUi {
+                    workspace,
+                    request,
+                    server: false,
+                });
                 true
             }
         }
+    }
+
+    /// Remember a UI request that the server made (WI-158). Returns `false` if it is already
+    /// pending. [`Hub::take_session_pending_ui`] does not take it. End it with
+    /// [`Hub::remove_pending_ui`].
+    pub fn add_pending_server_ui(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        request_id: &str,
+        request: Value,
+    ) -> bool {
+        match self
+            .lock()
+            .pending_ui
+            .entry((session, request_id.to_owned()))
+        {
+            std::collections::hash_map::Entry::Occupied(_) => false,
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(PendingUi {
+                    workspace,
+                    request,
+                    server: true,
+                });
+                true
+            }
+        }
+    }
+
+    /// Remove one pending UI request. Returns whether it was there.
+    pub fn remove_pending_ui(&self, session: SessionId, request_id: &str) -> bool {
+        self.lock()
+            .pending_ui
+            .remove(&(session, request_id.to_owned()))
+            .is_some()
     }
 
     /// Take a pending UI request. Only the first caller gets it. That caller wins. The
@@ -567,6 +609,7 @@ impl Hub {
             PendingUi {
                 workspace: claim.workspace,
                 request: claim.request,
+                server: false,
             },
         );
         let topic = Topic::Session(session);
@@ -596,14 +639,15 @@ impl Hub {
         self.lock().pending_ui.keys().any(|(s, _)| *s == session)
     }
 
-    /// Take all pending UI requests of a session.
+    /// Take all pending UI requests of pi for a session. The requests that the server made
+    /// stay (see [`Hub::add_pending_server_ui`]).
     pub fn take_session_pending_ui(&self, session: SessionId) -> Vec<String> {
         let mut inner = self.lock();
         let mut ids: Vec<String> = inner
             .pending_ui
-            .keys()
-            .filter(|(s, _)| *s == session)
-            .map(|(_, r)| r.clone())
+            .iter()
+            .filter(|((s, _), p)| *s == session && !p.server)
+            .map(|((_, r), _)| r.clone())
             .collect();
         ids.sort();
         for r in &ids {
