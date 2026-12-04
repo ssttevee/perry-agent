@@ -594,6 +594,56 @@ impl Core {
                     core.reply(id, result).await;
                 });
             }
+            ServerToRunner::ReadThreadFile {
+                id,
+                file,
+                status,
+                before,
+                limit,
+                max_chars_per_item,
+            } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let query = crate::side_chat::ReadQuery {
+                        before,
+                        limit,
+                        max_chars_per_item,
+                    };
+                    let result = super::thread_ops::read(
+                        &core.state.config.session_dir(),
+                        &file,
+                        &status,
+                        &query,
+                    )
+                    .await
+                    .map(|page| RunnerToServer::ThreadFileResult { id, page });
+                    core.reply(id, result).await;
+                });
+            }
+            ServerToRunner::SearchThreadFiles {
+                id,
+                query,
+                files,
+                limit,
+            } => {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let result = super::thread_ops::search(
+                        &core.state.config.session_dir(),
+                        &query,
+                        files,
+                        limit as usize,
+                        super::thread_ops::SEARCH_BUDGET,
+                    )
+                    .await
+                    .map(|(hits, incomplete)| RunnerToServer::ThreadFilesSearchResult {
+                        id,
+                        hits,
+                        incomplete,
+                    });
+                    core.reply(id, result).await;
+                });
+            }
             ServerToRunner::PiSchemas { id } => {
                 let core = self.clone();
                 tokio::spawn(async move {

@@ -1120,6 +1120,63 @@ impl RunnerClient {
         }
     }
 
+    /// Read one page of a session file of this workspace (WI-146). The runner starts no pi.
+    pub async fn read_thread_file(
+        &self,
+        file: String,
+        status: String,
+        before: Option<usize>,
+        limit: Option<usize>,
+        max_chars_per_item: Option<usize>,
+    ) -> Result<serde_json::Value, ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::ReadThreadFile {
+                    id,
+                    file,
+                    status,
+                    before,
+                    limit,
+                    max_chars_per_item,
+                },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::ThreadFileResult { page, .. } => Ok(page),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Search session files of this workspace (WI-146). Returns the hits and whether the runner
+    /// stopped early.
+    pub async fn search_thread_files(
+        &self,
+        query: String,
+        files: Vec<perry_protocol::runner::SearchFile>,
+        limit: u32,
+    ) -> Result<(Vec<perry_protocol::runner::ThreadFileHit>, bool), ClientError> {
+        let r = self
+            .request(
+                |id| ServerToRunner::SearchThreadFiles {
+                    id,
+                    query,
+                    files,
+                    limit,
+                },
+                self.config.request_timeout,
+                None,
+            )
+            .await?;
+        match r {
+            RunnerToServer::ThreadFilesSearchResult {
+                hits, incomplete, ..
+            } => Ok((hits, incomplete)),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
     /// Restart the idle pi process of a session on the same session file.
     pub async fn reload_session(&self, session_id: SessionId) -> Result<(), ClientError> {
         let r = self
@@ -1814,6 +1871,8 @@ impl Conn<'_> {
             | RunnerToServer::CommandsResult { id, .. }
             | RunnerToServer::ExtensionsResult { id, .. }
             | RunnerToServer::ExportResult { id, .. }
+            | RunnerToServer::ThreadFileResult { id, .. }
+            | RunnerToServer::ThreadFilesSearchResult { id, .. }
             | RunnerToServer::PiSchemasResult { id, .. }
             | RunnerToServer::ListProviderModelsResult { id, .. }
             | RunnerToServer::FsResult { id, .. } => {
