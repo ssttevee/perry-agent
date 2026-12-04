@@ -87,9 +87,21 @@ impl SessionPane {
         for (n, link) in links.iter().enumerate() {
             let key = SessionKey::new(server, link.id);
             let snap = &self.model.read(cx).snapshot;
+            let known = snap.any_session(key).map(|s| s.trigger);
             let title = snap
                 .any_session(key)
                 .map_or_else(|| link.title.clone(), session_title);
+            // A target in another workspace shows "<workspace> / <title>". The live name of
+            // the workspace wins over the name in the message. A click opens such a target
+            // only if the client has it (so the user can view it).
+            let cross = link.workspace_id.is_some();
+            let workspace = link.workspace_id.map(|w| {
+                self.ctx_workspace_name(w, cx)
+                    .or_else(|| link.workspace_name.clone())
+                    .unwrap_or_else(|| "Other workspace".to_owned())
+            });
+            let title = crate::model::links::link_label(workspace.as_deref(), &title);
+            let clickable = !cross || known.is_some();
             let glyph = match link.kind {
                 perry_protocol::SessionTrigger::SideChat => "messages-square",
                 perry_protocol::SessionTrigger::Delegate => "bot",
@@ -112,8 +124,7 @@ impl SessionPane {
                     .border_color(t.border)
                     .text_size(px(12.))
                     .text_color(t.text)
-                    .cursor_pointer()
-                    .hover(|d| d.bg(t.hover))
+                    .when(clickable, |d| d.cursor_pointer().hover(|d| d.bg(t.hover)))
                     .when(link.archived, |d| d.opacity(0.6))
                     .child(icon(glyph, t.muted).size(px(13.)))
                     .child(
@@ -124,14 +135,16 @@ impl SessionPane {
                             .text_ellipsis()
                             .child(title),
                     )
-                    .tooltip(tip(if link.archived {
-                        "Open the thread (archived)"
-                    } else {
-                        "Open the thread"
-                    }))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(PaneEvent::OpenThread(key, kind));
-                    })),
+                    .when(clickable, |d| {
+                        d.tooltip(tip(if link.archived {
+                            "Open the thread (archived)"
+                        } else {
+                            "Open the thread"
+                        }))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PaneEvent::OpenThread(key, kind));
+                        }))
+                    }),
             );
         }
         div()

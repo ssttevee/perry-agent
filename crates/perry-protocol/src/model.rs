@@ -315,6 +315,13 @@ pub struct SessionLink {
     /// The target is archived. It stays readable.
     #[serde(default)]
     pub archived: bool,
+    // ---- WI-147 / WI-148 (design v9 section 10.2): a target in another workspace ----
+    /// The workspace of the target. Set only for a target in another workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<WorkspaceId>,
+    /// The name of that workspace. Set together with `workspace_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
 }
 
 /// The settle and seen state of one session for one user.

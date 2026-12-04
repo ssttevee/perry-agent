@@ -103,7 +103,7 @@ impl SessionPane {
     }
 
     /// The current name of a workspace that the client knows.
-    fn ctx_workspace_name(
+    pub(super) fn ctx_workspace_name(
         &self,
         workspace: perry_protocol::WorkspaceId,
         cx: &gpui::App,

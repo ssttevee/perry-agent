@@ -17,13 +17,15 @@ use std::sync::Arc;
 
 pub(crate) struct Links {
     /// The links of the fixture workspace: `(link id, number of the other workspace)`.
-    items: Vec<(String, u64)>,
+    pub(crate) items: Vec<(String, u64)>,
     made: u64,
     /// `false`: the routes answer 404, like a server before design v9.
-    supported: bool,
+    pub(crate) supported: bool,
     /// The `details` of the message that a prompt with "workspace message" makes. `None`: the
     /// details of a valid message from session 12.
     message_details: Option<Value>,
+    /// Workspaces (numbers) whose session list answers 403: the user cannot view them.
+    pub(crate) forbidden: Vec<u64>,
 }
 
 impl Default for Links {
@@ -33,6 +35,7 @@ impl Default for Links {
             made: 0,
             supported: true,
             message_details: None,
+            forbidden: Vec::new(),
         }
     }
 }
@@ -235,6 +238,31 @@ impl FixtureServer {
     /// Set the `details` of the message that a prompt with "workspace message" makes.
     pub fn set_workspace_message_details(&self, details: Value) {
         self.shared.state.lock().unwrap().links.message_details = Some(details);
+    }
+
+    /// Add a session to workspace `ws` (1 for the fixture workspace, 2 to 20 for a workspace of
+    /// `add_other_workspace`). It has no project. Add the session before the workspace if the
+    /// client must get it with the first list.
+    pub fn add_session_in(&self, n: u64, ws: u64, title: &str, activity: &str) {
+        let mut session = super::session_json(n, 1, title, "idle", activity);
+        session["workspace_id"] = json!(id(ws));
+        session["project_id"] = Value::Null;
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .sessions
+            .push(session.clone());
+        super::publish_session(&self.shared, &session);
+    }
+
+    /// Make the session list of workspace `ws` answer 403 (`true`), or answer again.
+    pub fn set_workspace_forbidden(&self, ws: u64, forbidden: bool) {
+        let mut st = self.shared.state.lock().unwrap();
+        st.links.forbidden.retain(|n| *n != ws);
+        if forbidden {
+            st.links.forbidden.push(ws);
+        }
     }
 
     /// The numbers of the workspaces that the fixture workspace links to, in order.

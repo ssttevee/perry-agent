@@ -853,6 +853,13 @@ async fn sessions(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     auth!(h);
+    if (2..=20).any(|n| ws == id(n) && sh.state.lock().unwrap().links.forbidden.contains(&n)) {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"code": "forbidden", "message": "you cannot view this workspace"})),
+        )
+            .into_response();
+    }
     let items = sh
         .state
         .lock()

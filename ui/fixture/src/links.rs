@@ -2,8 +2,12 @@
 //!
 //! A prompt with `links: [session_id]` follows the rules of the server: only a normal prompt
 //! can have links, a link cannot point to the session itself, the target must exist (404) and be
-//! in the same workspace (400). The session then has `links` (with a higher `rev`), and the next
-//! scripted run shows the custom message `perry-thread-links` with `details.delivery_id`.
+//! in the same workspace, or in a workspace that a link joins to it (design v9 section 10.1;
+//! else 400 `not_linked`). A server before design v9 (`set_links_supported(false)`) answers 400
+//! for any other workspace. The session then has `links` (with a higher `rev`), and the next
+//! scripted run shows the custom message `perry-thread-links` with `details.delivery_id`. An
+//! entry for a target in another workspace has `workspace_id` and `workspace_name` (section
+//! 10.2 and 10.3).
 
 use super::{Shared, publish_session};
 use axum::http::StatusCode;
@@ -11,10 +15,14 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 fn refuse(status: StatusCode, message: &str) -> Response {
+    refuse_code(status, "bad_request", message)
+}
+
+fn refuse_code(status: StatusCode, code: &str, message: &str) -> Response {
     (
         status,
         [("content-type", "application/json")],
-        json!({"code": "bad_request", "message": message}).to_string(),
+        json!({"code": code, "message": message}).to_string(),
     )
         .into_response()
 }
@@ -61,21 +69,43 @@ pub(crate) fn before_prompt(sh: &Shared, session: &str, request: &Value) -> Opti
             let Some(target) = st.sessions.iter().find(|x| x["id"] == id.as_str()) else {
                 return Some(super::not_found());
             };
-            if Some(&target["workspace_id"]) != workspace.as_ref() {
-                return Some(refuse(
-                    StatusCode::BAD_REQUEST,
-                    "a link must point to a thread of the same workspace",
-                ));
-            }
-            if links.iter().any(|l| l["id"] == id.as_str()) {
-                continue;
-            }
-            links.push(json!({
+            let mut entry = json!({
                 "id": id,
                 "title": target["title"],
                 "kind": target["trigger"],
                 "archived": target["archived_at"].is_string(),
-            }));
+            });
+            if Some(&target["workspace_id"]) != workspace.as_ref() {
+                let other = (2..=20).find(|n| target["workspace_id"] == super::id(*n).as_str());
+                let linked = st.links.supported
+                    && other.is_some_and(|n| st.links.items.iter().any(|(_, o)| *o == n));
+                let Some(n) = other.filter(|_| linked) else {
+                    return Some(if st.links.supported {
+                        refuse_code(
+                            StatusCode::BAD_REQUEST,
+                            "not_linked",
+                            "the target thread is in a workspace that is not linked to this workspace",
+                        )
+                    } else {
+                        refuse(
+                            StatusCode::BAD_REQUEST,
+                            "a link must point to a thread of the same workspace",
+                        )
+                    });
+                };
+                let name = st
+                    .workspaces
+                    .iter()
+                    .find(|w| w["id"] == super::id(n).as_str())
+                    .map(|w| w["name"].clone())
+                    .unwrap_or_default();
+                entry["workspace_id"] = target["workspace_id"].clone();
+                entry["workspace_name"] = name;
+            }
+            if links.iter().any(|l| l["id"] == id.as_str()) {
+                continue;
+            }
+            links.push(entry);
         }
         let delivery = json!({"delivery_id": format!("d-{}", super::clock()), "links": links});
         let row = st.sessions.iter_mut().find(|x| x["id"] == session)?;

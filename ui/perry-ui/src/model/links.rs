@@ -1,10 +1,13 @@
-//! The threads that the "Link thread" popover offers (WI-075, design-v5 section 8).
+//! The threads that the "Link thread" popover offers (WI-075, design-v5 section 8). Since
+//! WI-148 the popover has one group for the own workspace and one for each linked workspace
+//! (design v9 section 10.4).
 
 use super::mailbox::relative_time;
 use super::snapshot::{Snapshot, session_title};
-use perry_client_core::ServerId;
 use perry_client_core::mailbox::parse_time_ms;
-use perry_protocol::{SessionId, SessionStatus, SessionTrigger, WorkspaceId};
+use perry_client_core::{LinkedGroup, ServerId};
+use perry_protocol::workspace_links::LinkedWorkspace;
+use perry_protocol::{Project, Session, SessionId, SessionStatus, SessionTrigger, WorkspaceId};
 
 /// One thread in the popover.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +22,68 @@ pub struct ThreadOption {
     pub age: String,
     /// The time of the last activity, in milliseconds. The list is in this order.
     pub activity_ms: i64,
+    /// The linked workspace of the thread. `None` for a thread of the own workspace.
+    pub workspace: Option<LinkedWorkspace>,
+}
+
+/// One group of the popover: the threads of one workspace that match the search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadGroup {
+    /// The name of the workspace (the heading).
+    pub name: String,
+    /// `None` for the own workspace.
+    pub workspace: Option<LinkedWorkspace>,
+    pub options: Vec<ThreadOption>,
+}
+
+/// The text of a chip or a header for a thread of another workspace: "<workspace> / <title>".
+/// A thread of the own workspace has the title only.
+pub fn link_label(workspace: Option<&str>, title: &str) -> String {
+    match workspace {
+        Some(w) => format!("{w} / {title}"),
+        None => title.to_owned(),
+    }
+}
+
+fn option_of(
+    x: &Session,
+    projects: &[Project],
+    workspace: Option<&LinkedWorkspace>,
+    now_ms: i64,
+) -> ThreadOption {
+    let project = x
+        .project_id
+        .and_then(|id| projects.iter().find(|p| p.id == id).map(|p| p.name.clone()));
+    let at = parse_time_ms(x.last_activity_at.as_ref().unwrap_or(&x.created_at)).unwrap_or(0);
+    ThreadOption {
+        id: x.id,
+        title: session_title(x),
+        project,
+        status: x.status,
+        archived: x.archived_at.is_some(),
+        age: relative_time(now_ms, at),
+        activity_ms: at,
+        workspace: workspace.cloned(),
+    }
+}
+
+/// Keep the options that match `query` (title and project name, no case). Open threads come
+/// first, newest first. Archived threads come last.
+fn finish(mut out: Vec<ThreadOption>, query: &str) -> Vec<ThreadOption> {
+    let q = query.trim().to_lowercase();
+    out.retain(|o| {
+        q.is_empty()
+            || o.title.to_lowercase().contains(&q)
+            || o.project
+                .as_ref()
+                .is_some_and(|p| p.to_lowercase().contains(&q))
+    });
+    out.sort_by(|a, b| {
+        a.archived
+            .cmp(&b.archived)
+            .then(b.activity_ms.cmp(&a.activity_ms))
+    });
+    out
 }
 
 /// The threads of a workspace that a prompt can link. The list leaves out the session itself
@@ -37,8 +102,7 @@ pub fn thread_options(
     let Some(s) = snap.server(server) else {
         return Vec::new();
     };
-    let q = query.trim().to_lowercase();
-    let mut out: Vec<ThreadOption> = s
+    let out = s
         .sessions
         .iter()
         .chain(
@@ -52,39 +116,82 @@ pub fn thread_options(
                 && !skip.contains(&x.id)
                 && x.trigger != SessionTrigger::Delegate
         })
-        .map(|x| {
-            let project = x.project_id.and_then(|id| {
-                s.projects
-                    .iter()
-                    .find(|p| p.id == id)
-                    .map(|p| p.name.clone())
-            });
-            let at =
-                parse_time_ms(x.last_activity_at.as_ref().unwrap_or(&x.created_at)).unwrap_or(0);
-            ThreadOption {
-                id: x.id,
-                title: session_title(x),
-                project,
-                status: x.status,
-                archived: x.archived_at.is_some(),
-                age: relative_time(now_ms, at),
-                activity_ms: at,
-            }
-        })
-        .filter(|o| {
-            q.is_empty()
-                || o.title.to_lowercase().contains(&q)
-                || o.project
-                    .as_ref()
-                    .is_some_and(|p| p.to_lowercase().contains(&q))
-        })
+        .map(|x| option_of(x, &s.projects, None, now_ms))
         .collect();
-    out.sort_by(|a, b| {
-        a.archived
-            .cmp(&b.archived)
-            .then(b.activity_ms.cmp(&a.activity_ms))
-    });
-    out
+    finish(out, query)
+}
+
+/// The groups of the popover: the own workspace first, then each linked workspace (`linked`
+/// is sorted by name). A group with no match is left out, except that the own group is always
+/// the first one when it has a match. The same filters as [`thread_options`] apply to each.
+#[allow(clippy::too_many_arguments)]
+pub fn thread_groups(
+    snap: &Snapshot,
+    linked: &[LinkedGroup],
+    server: ServerId,
+    workspace: WorkspaceId,
+    exclude: Option<SessionId>,
+    skip: &[SessionId],
+    query: &str,
+    now_ms: i64,
+) -> Vec<ThreadGroup> {
+    let mut groups = Vec::new();
+    let own = thread_options(snap, server, workspace, exclude, skip, query, now_ms);
+    if !own.is_empty() {
+        let name = snap
+            .server(server)
+            .and_then(|s| s.workspaces.iter().find(|w| w.id == workspace))
+            .map_or_else(|| "This workspace".to_owned(), |w| w.name.clone());
+        groups.push(ThreadGroup {
+            name,
+            workspace: None,
+            options: own,
+        });
+    }
+    let projects: &[Project] = snap.server(server).map_or(&[], |s| s.projects.as_slice());
+    for g in linked {
+        let out = g
+            .sessions
+            .iter()
+            .filter(|x| {
+                Some(x.id) != exclude
+                    && !skip.contains(&x.id)
+                    && x.trigger != SessionTrigger::Delegate
+            })
+            .map(|x| option_of(x, projects, Some(&g.workspace), now_ms))
+            .collect();
+        let options = finish(out, query);
+        if !options.is_empty() {
+            groups.push(ThreadGroup {
+                name: g.workspace.name.clone(),
+                workspace: Some(g.workspace.clone()),
+                options,
+            });
+        }
+    }
+    groups
+}
+
+/// The title of a thread that a chip shows: the live title if the client knows the thread, else
+/// the title in the linked groups, else a short name from the id.
+pub fn chip_title(
+    snap: &Snapshot,
+    linked: &[LinkedGroup],
+    server: ServerId,
+    id: SessionId,
+) -> String {
+    if let Some(s) = snap.any_session(perry_client_core::SessionKey::new(server, id)) {
+        return session_title(s);
+    }
+    if let Some(s) = linked
+        .iter()
+        .flat_map(|g| g.sessions.iter())
+        .find(|s| s.id == id)
+    {
+        return session_title(s);
+    }
+    let text = id.to_string();
+    format!("Thread {}", &text[text.len().saturating_sub(6)..])
 }
 
 #[cfg(test)]

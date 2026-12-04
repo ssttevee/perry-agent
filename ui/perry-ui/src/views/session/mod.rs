@@ -35,8 +35,8 @@ mod transcript;
 mod workspace_message;
 
 pub use find::OpenFind;
+pub(crate) use prompt_box::{LinkChip, link_button, link_chips};
 pub use prompt_box::{chip, menu_chip, prompt_card, send_button, stop_button};
-pub(crate) use prompt_box::{link_button, link_chips, thread_title};
 #[cfg(test)]
 pub(crate) use transcript::USER_ACTIONS_GAP;
 pub use transcript::column;

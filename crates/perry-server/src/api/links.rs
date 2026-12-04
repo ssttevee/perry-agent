@@ -186,6 +186,9 @@ pub(crate) async fn links_view(st: &AppState, session_id: &str) -> ApiResult<Vec
             title: target.title.clone(),
             kind: mapping::trigger(target.trigger),
             archived: target.archived_at.is_some(),
+            // WI-147 sets these two fields for a target in another workspace.
+            workspace_id: None,
+            workspace_name: None,
         });
     }
     Ok(out)
