@@ -146,3 +146,37 @@ The user is the same as for a message (section 5, step 3): the user who sent the
 - At most 30 reads and searches across workspaces from one session in one minute.
 - A runner that does not know the new requests answers `unsupported`. The tool then says that the other workspace must update.
 - The archived sessions of a linked workspace are not read or searched. The own archived sessions follow the rules of `read_thread` as before.
+
+### 9.5 Decisions of WI-146
+
+Messages (`perry-protocol/src/runner.rs`, all additive):
+
+- Runner to server: `RunnerRequest::ReadLinkedThread {session_id, thread_id, before?, limit?, max_chars_per_item?}` answers `LinkedThreadPage {page}`. `RunnerRequest::SearchThreads {session_id, query, workspace?, thread?, limit?}` answers `ThreadSearch {hits, notes}`.
+- Server to runner: `ServerToRunner::ReadThreadFile {id, file, status, before?, limit?, max_chars_per_item?}` answers `ThreadFileResult {page}`. `ServerToRunner::SearchThreadFiles {id, query, files, limit}` answers `ThreadFilesSearchResult {hits, incomplete}`.
+- The server names the files from its database (`sessions.pi_session_file`). The runner reads a file only when `inside_session_dir` accepts it: no `..` part, and a link must end inside `<ws_root>/sessions`. The model gives no path.
+- An old runner answers `unsupported` to the two new server requests. A read fails with the HTTP status 501 and a text that names the workspace and says that it must update. A search gives a note with the code `unsupported`. An old server cannot answer the two new runner requests, so a read of an id outside the readable set fails with a server error.
+
+Read:
+
+- The runner of the asking session sends `ReadLinkedThread` for each id that is not in its readable set. The id of the same workspace gets 403 with the hint of list mode.
+- The checks run in this order: the sessions exist (404), neither workspace is archived (409), a link joins the workspaces (403), the target is not archived (409), the user has `View` in the workspace of the target (403), and the rate limit (429).
+- The page is the page of `read_thread`, with `thread.relation` set to `linked_workspace` and `thread.workspace` set (`id`, `name`, `slug`). A target without a session file, or with a missing file, has `no_transcript`.
+- The runner reads the file, not a live process. A running target can miss its newest items, and the text says so. `live` is `false`.
+
+Search:
+
+- The scope without `workspace` and `thread` is the own workspace and each linked workspace that is not archived. `workspace` takes `own`, an id, a slug or a name (no case). A name that matches no workspace in scope gives 404.
+- `thread` takes an id or `parent`. A thread of the own workspace must not be archived, or must be in the readable set. A thread of a linked workspace must not be archived (409), and the link must exist (403). The user needs `View` there (403). If `workspace` is also set, it must name the workspace of the thread (400).
+- A workspace search covers the sessions that are not archived, the newest 300 by last activity, and each session that has a session file. A note says when there are more. The own search adds the archived sessions of the own readable set.
+- The own search leaves out the asking session. Its transcript has the query itself, and the model knows the rest.
+- The user who has no `View` right in a linked workspace gets a note with the code `forbidden` for that workspace, and the runner of it is not asked.
+- The server sends one request to the runner of each workspace at the same time and waits 5 seconds for each. The runner stops after 3.5 seconds and sets `incomplete`. Notes: `timeout`, `unsupported`, `incomplete`, `failed` and `forbidden`. The hits of the other workspaces stay.
+- A query has at most 500 characters and 16 terms. An open quote and an empty query give 400. The runner makes the decision, so one parser is the rule.
+- A word is a text in an item, also inside a longer word. A phrase must be in the item in this order. Both go through the same fold: decompose (NFD), drop the combining marks, lower case, and one space for each run of white space.
+- The runner searches the items that `read_thread` shows, so a position is the position of the read mode (`side_chat::items_of`). A custom message, a thinking block and an image are not items. A read with `before` = position + 1 and `limit` 1 gives the item of the hit.
+- A hit has a snippet of at most 300 characters from the original text, with `...` at a cut side. Hits are sorted by time, newest first. A hit without a time comes last. Ties go by thread id and then by the higher position.
+
+Limits:
+
+- The rate limit is in the memory of the server: a sliding window of 60 seconds with at most 30 calls for each asking session. A read of a linked thread and each search count, after the other checks pass. A restart of the server clears the counts. The server test sets the 5 seconds with `AppState::linked_read.set_timeout`.
+- The own workspace search goes through the server and the runner of the own workspace in the same way. So an old runner of the own workspace also gives a note.
