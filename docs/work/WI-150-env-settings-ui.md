@@ -1,6 +1,6 @@
 # WI-150: Environment settings: settings pages
 
-- Status: in-progress
+- Status: done
 - Wave: 48
 - Depends on: – (the contract is `docs/design-v9.md` section 11.5)
 - Path: `crates/perry-protocol` (the REST types, shared with WI-149), `crates/perry-client-core` (the API), `ui/perry-ui/src/views/settings/` (two new pages and the navigation)
@@ -47,9 +47,12 @@ Implement section 11.6 of `docs/design-v9.md`: Settings > Instance > Environment
 - The Environment page of a workspace needs `manage_members` (owner or admin) to change. An archived workspace has no write rights (the general rule of `caps`).
 - `Keep my edits` merges by name: a row that the user did not change comes from the new list, so the edits of another user stay. A rename counts as a remove and an add.
 - Codex review 1 (4 findings, all fixed): a refresh could replace new edits; an old load could replace a saved list (a save now drops older answers); "Keep my edits" could delete the changes of another user (now a merge); a lost right hid the unsaved edits (the dirty state no longer depends on the right).
-- The first `check-all.sh` run on macOS failed only in `ui: cargo clippy` (fixture, large `Err` type). Fixed.
+- Codex review 2 (1 finding, fixed): the merge joined draft rows with the same name. It now keeps both rows, so the user can fix the names.
+- Checks on macOS: the first run failed in `ui: cargo clippy` (fixture, large `Err` type). A later run failed once in `manage_servers_keeps_the_workspace_and_instance_groups` (the target was the instance, not the workspace). The test passed three times after that, so it looks flaky and is not part of this item. The last run passed all steps. I used `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` and `GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null`. Only macOS ran, as the task said. Linux and Windows are open.
 
 ## Follow-ups
 
 - WI-149: use the types of `perry_protocol::env_settings` (or tell WI-150 about a name change). Send a client event when a level changes, so an open page can show "newer data" at once.
+- Run `scripts/check-all.sh` on Linux and Windows (the orchestrator).
+- The test `manage_servers_keeps_the_workspace_and_instance_groups` failed once: check for a race in `open_manage_servers` before the workspace list loads.
 - Live check of the pages against the real server (the tests use the fixture).
