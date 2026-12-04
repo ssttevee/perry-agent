@@ -1,6 +1,6 @@
 # WI-147: Thread links across workspaces: server and tools
 
-- Status: todo
+- Status: in-progress
 - Wave: 48
 - Depends on: 146
 - Path: `crates/perry-server` (the link checks of the prompt, new session and new chat routes, `session_links`, `Session.links`, the readable set), `crates/perry-protocol` (the optional fields), `crates/perry-runner/src/links.rs`, `docker/runner/pi/perry/links.ts` and `threads.ts`, `docs/design.md` section 9.2.3
