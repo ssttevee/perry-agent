@@ -169,3 +169,21 @@ test("a command without a pending message sends nothing", async () => {
   s.close();
   assert.equal(sent.length, 0);
 });
+
+test("a failed read of the message makes the command throw after three tries", async () => {
+  let calls = 0;
+  const { s, url } = await server(() => (++calls < 10 ? [500, { message: "boom" }] : [200, { message: null }]));
+  const saved = { ...process.env };
+  Object.assign(process.env, { PERRY_DELEGATE_URL: url, PERRY_DELEGATE_TOKEN: "t" });
+  const commands = {};
+  const sent = [];
+  registerWorkspaces({ registerTool() {}, registerCommand: (n, o) => (commands[n] = o), sendMessage: (...a) => sent.push(a) });
+  for (const k of ["PERRY_DELEGATE_URL", "PERRY_DELEGATE_TOKEN"]) {
+    if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
+  }
+  await assert.rejects(commands["perry-workspace-message"].handler("d1"), /cannot read the workspace message: boom/);
+  s.close();
+  assert.equal(calls, 3);
+  assert.equal(sent.length, 0);
+});

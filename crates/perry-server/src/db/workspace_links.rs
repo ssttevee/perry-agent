@@ -194,7 +194,9 @@ impl Db {
         sent_by: &str,
     ) -> Result<MessageReservation> {
         let since = format_time(Utc::now() - Duration::minutes(MESSAGE_WINDOW_MINUTES));
-        let mut tx = self.pool.begin().await?;
+        // An immediate transaction takes the write lock at once, so two sends cannot both read
+        // the counts and then fail to upgrade (`SQLITE_BUSY`).
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let by_session: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM workspace_messages WHERE from_session_id = ? AND created_at > ?",
         )

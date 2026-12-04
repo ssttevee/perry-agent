@@ -1,6 +1,6 @@
 # WI-143: Workspace links: server, runner and tools
 
-- Status: in-progress
+- Status: done
 - Wave: 47
 - Depends on: –
 - Path: `crates/perry-server` (migration `0143_workspace_links.sql`, the db code, `api/` routes, the runner request handlers), `crates/perry-protocol` (`RunnerRequest`, REST types), `crates/perry-runner` (loopback routes), `docker/runner/pi/perry/workspaces.ts` and `index.ts`, `docs/design.md`
@@ -25,3 +25,38 @@ Implement sections 2 to 5 and 7 of `docs/design-v9.md`: two workspaces can be li
 - `scripts/check-all.sh` passes on Linux, macOS and Windows.
 
 ## Log
+
+### What was done
+
+- Migration `0143_workspace_links.sql` (two tables, additive) and `db/workspace_links.rs`: sorted pair, list, find, delete, the sessions list, the last prompt user, and `reserve_workspace_message` (one `BEGIN IMMEDIATE` transaction for the check and the record).
+- REST types in one block at the end of `perry-protocol/src/rest.rs` (`WorkspaceLink`, `WorkspaceLinkWorkspace`, `CreateWorkspaceLinkRequest`, `WorkspaceLinkList`) and the id type `WorkspaceLinkId`. The shapes are those of design-v9 section 3.
+- Routes in `api/workspace_links.rs`: `GET`, `POST` and `DELETE` of `/workspaces/{ws}/links`, with the rights and the errors of the design. A change sends `workspace_updated` for both workspaces.
+- `RunnerRequest::LinkedSessions` and `RunnerRequest::MessageSession` (and the responses `linked_sessions` and `message_delivered`) with the handlers, the checks in the order of section 5, the user rule, the rate limit, the lock order of `send_system_prompt`, `ensure_started` for a stopped target, and the record in `workspace_messages`.
+- Runner: the loopback routes `GET /workspaces/linked-sessions`, `POST /workspaces/message` (the body has no sender field) and `GET /context/workspace-message`, and the slots in `workspace_messages.rs`.
+- Extension: `workspaces.ts` with the two tools and the command `perry-workspace-message`, registered in `index.ts`.
+- Tests: 15 server tests (`tests/workspace_links.rs`), 1 websocket test (`tests/api.rs`), 5 db tests, 2 wire tests, 4 runner tests (`tests/workspaces.rs`), 5 runner unit tests, 11 extension tests. The two migration version lists got `143`.
+- Docs: `docs/design.md` (section 9.3.1 and the API list) and `docs/design-v9.md` (how the message reaches pi, and section 5.1 with the decisions).
+
+### Decisions and changes of the design
+
+- Delivery: pi has no RPC command for a custom message, and `before_agent_start` does not run for a follow-up or a steer. The server sends a prompt `/perry-workspace-message <id>` with the key `perry_workspace_message`. The extension command makes the custom message with `pi.sendMessage` (`deliverAs` steer or followUp). Design-v9 section 5 now says this. This path is tested up to the extension (fake loopback, fake `pi`). It was not run against a real pi: check it with a live test.
+- The event is `workspace_updated` (no new event). `sent_by` is the user id. A failed send removes the record of the message. See design-v9 section 5.1.
+- Review of Codex (gpt-6.1-terra, high), four findings:
+  - Link removal or workspace archive during the send (high): not fixed. The window is the time of the runner call. The sender workspace and the link are read again under the target locks, which makes the window small. A shared lock needs a change in the archive code; see the follow-ups.
+  - Sender workspace was not read again (medium): fixed.
+  - Deferred SQLite transaction in the rate limit (medium): fixed with `BEGIN IMMEDIATE`.
+  - A failed read of the message in the extension command was silent (medium): the command now tries three times and then throws, so pi shows an extension error. The server cannot know it (it got the answer of pi before). See the follow-ups.
+- Not done: no live test with a real pi, no client code (WI-144), no audit view of `workspace_messages`.
+
+### Checks
+
+- `scripts/check-all.sh` on macOS: see the last commit of this item for the result.
+
+## Follow-ups
+
+- Live test with a real pi (`PERRY_PI_BIN`): a message to an idle, a running (follow-up and steer) and a stopped target must give one `perry-workspace-message` custom message and no extra user message.
+- Close the race of link removal and workspace archive with a send in flight: one shared lock (or a counter) for the delivery, `DELETE .../links/{id}` and the archive of a workspace.
+- Acknowledge the delivery: the extension command could report to the runner that `pi.sendMessage` ran, and the server could then release the record of a message that pi did not get.
+- An old target runner shows `/perry-workspace-message <id>` as a plain prompt. A check of the runner version before the send would stop this.
+- A view of `workspace_messages` for an audit.
+

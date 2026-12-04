@@ -428,7 +428,18 @@ pub(crate) async fn message_session(
         from_title: sender.title.clone(),
         sent_by: mapping::id(&user.id)?,
     };
-    match deliver(st, &target, &link, &user.id, content, details, mode).await {
+    match deliver(
+        st,
+        &target,
+        &from_ws.id,
+        &link,
+        &user.id,
+        content,
+        details,
+        mode,
+    )
+    .await
+    {
         Ok(status) => Ok(status),
         Err(err) => {
             // Pi did not get the message, so it does not count.
@@ -445,6 +456,7 @@ pub(crate) async fn message_session(
 async fn deliver(
     st: &AppState,
     target: &db::Session,
+    sender_workspace_id: &str,
     link: &WorkspaceLinkRow,
     user_id: &str,
     content: String,
@@ -471,7 +483,12 @@ async fn deliver(
         .get_workspace(&row.workspace_id)
         .await?
         .ok_or_else(|| ApiErr::not_found("target workspace"))?;
-    if workspace.archived_at.is_some() {
+    let sender_workspace = st
+        .db
+        .get_workspace(&sender_workspace_id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("workspace"))?;
+    if workspace.archived_at.is_some() || sender_workspace.archived_at.is_some() {
         return Err(ApiErr::conflict("a workspace is archived"));
     }
     if st.db.get_workspace_link(&link.id).await?.is_none() {

@@ -173,13 +173,18 @@ export async function messageSession(
   }
 }
 
-/** Read the pending message with this delivery id. Returns `null` for none and for any failure. */
+/** Read the pending message with this delivery id. Returns `null` for none. Throws on a failure. */
+export async function readPending(config: WorkspacesConfig, id: string, signal?: AbortSignal): Promise<any> {
+  const answer = await call(config, "GET", `/context/workspace-message?id=${encodeURIComponent(id)}`, undefined, signal);
+  const message = answer?.message;
+  if (!message || typeof message.content !== "string" || typeof message.delivery_id !== "string") return null;
+  return message;
+}
+
+/** Like [`readPending`], but returns `null` for any failure. */
 export async function pendingMessage(config: WorkspacesConfig, id: string, signal?: AbortSignal): Promise<any> {
   try {
-    const answer = await call(config, "GET", `/context/workspace-message?id=${encodeURIComponent(id)}`, undefined, signal);
-    const message = answer?.message;
-    if (!message || typeof message.content !== "string" || typeof message.delivery_id !== "string") return null;
-    return message;
+    return await readPending(config, id, signal);
   } catch {
     return null;
   }
@@ -233,7 +238,20 @@ export function registerWorkspaces(pi: any) {
     async handler(args: string) {
       const id = String(args ?? "").trim();
       if (!id) return;
-      const context = await pendingMessage(config, id, AbortSignal.timeout(HOOK_TIMEOUT_MS));
+      // A failed read is tried again. If it still fails, the command throws, so that pi shows an
+      // extension error. A message that the runner no longer has (read before) is not an error.
+      let context: any = null;
+      let lastError: unknown = null;
+      for (let attempt = 0; attempt < 3 && !context; attempt++) {
+        try {
+          context = await readPending(config, id, AbortSignal.timeout(HOOK_TIMEOUT_MS));
+          lastError = null;
+          if (!context) break;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      if (lastError) throw new Error(`cannot read the workspace message: ${lastError instanceof Error ? lastError.message : lastError}`);
       if (!context) return;
       const { message, options } = workspaceMessage(context);
       pi.sendMessage(message, options);
