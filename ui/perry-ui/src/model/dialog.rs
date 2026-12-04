@@ -6,10 +6,22 @@ use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DialogKind {
-    Confirm { message: String },
-    Select { options: Vec<String> },
-    Input { placeholder: String },
-    Editor { prefill: String },
+    Confirm {
+        message: String,
+    },
+    Select {
+        options: Vec<String>,
+    },
+    /// `password` is `true` for a secret answer (design v11 section 3.3). The view hides the
+    /// input. `message` is the note of the server (empty for a pi `input`).
+    Input {
+        placeholder: String,
+        message: String,
+        password: bool,
+    },
+    Editor {
+        prefill: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +65,11 @@ pub fn parse_request(raw: &Value) -> Option<UiDialog> {
         },
         "input" => DialogKind::Input {
             placeholder: text(raw, "placeholder"),
+            message: text(raw, "message"),
+            password: raw
+                .get("password")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         },
         "editor" => DialogKind::Editor {
             prefill: text(raw, "prefill"),
@@ -118,9 +135,33 @@ mod tests {
         assert_eq!(
             i.kind,
             DialogKind::Input {
-                placeholder: "p".into()
+                placeholder: "p".into(),
+                message: String::new(),
+                password: false,
             }
         );
+        let p = parse_request(&json!({
+            "id":"5","method":"input","title":"Passphrase","message":"m","password":true
+        }))
+        .unwrap();
+        assert_eq!(
+            p.kind,
+            DialogKind::Input {
+                placeholder: String::new(),
+                message: "m".into(),
+                password: true,
+            }
+        );
+        // A flag that is not a boolean does not make the input secret by accident, and
+        // does not hide it either.
+        let q = parse_request(&json!({"id":"6","method":"input","password":"yes"})).unwrap();
+        assert!(matches!(
+            q.kind,
+            DialogKind::Input {
+                password: false,
+                ..
+            }
+        ));
         let e = parse_request(&json!({"id":"4","method":"editor","prefill":"x"})).unwrap();
         assert_eq!(
             e.kind,

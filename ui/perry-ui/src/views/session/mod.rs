@@ -465,6 +465,34 @@ impl SessionPane {
     }
 
     #[cfg(test)]
+    /// The dialog that shows now: its title, and for an input the state of the input:
+    /// `Some(masked)`.
+    pub(crate) fn test_dialog(&self, cx: &App) -> Option<(String, Option<bool>)> {
+        let a = self.ui.as_ref()?;
+        let masked = a.input.as_ref().map(|i| i.read(cx).is_masked());
+        Some((a.dialog.title.clone(), masked))
+    }
+
+    /// The text of the dialog input.
+    #[cfg(test)]
+    pub(crate) fn test_dialog_text(&self, cx: &App) -> Option<String> {
+        let input = self.ui.as_ref()?.input.as_ref()?;
+        Some(input.read(cx).text().to_owned())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_dialog_type(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = self.ui.as_ref().and_then(|a| a.input.clone()) {
+            input.update(cx, |i, cx| i.set_text(text, window, cx));
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_running(&self, cx: &App) -> bool {
         self.running(cx)
     }
@@ -640,15 +668,34 @@ impl SessionPane {
         v
     }
 
+    /// Drop the text of the dialog input (a password must not stay when the dialog goes).
+    fn wipe_dialog_input(&mut self, cx: &mut Context<Self>) {
+        if let Some(input) = self.ui.as_ref().and_then(|a| a.input.as_ref()) {
+            input.update(cx, |i, cx| i.wipe(cx));
+        }
+    }
+
     fn sync_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let requests = self.model.read(cx).store.ui_requests(self.key);
         let current = dialog::current(&requests);
         match (&self.ui, current) {
             (Some(a), Some(d)) if a.dialog.id == d.id => {}
             (_, Some(d)) => {
+                self.wipe_dialog_input(cx);
                 let input = match &d.kind {
-                    DialogKind::Input { placeholder } => {
-                        Some(cx.new(|cx| TextInput::single_line(placeholder, cx)))
+                    DialogKind::Input {
+                        placeholder,
+                        password,
+                        ..
+                    } => {
+                        let password = *password;
+                        Some(cx.new(|cx| {
+                            let mut input = TextInput::single_line(placeholder, cx);
+                            if password {
+                                input.set_masked(true, cx);
+                            }
+                            input
+                        }))
                     }
                     DialogKind::Editor { prefill } => {
                         let input = cx.new(|cx| TextInput::multiline("", 8, cx));
@@ -668,7 +715,10 @@ impl SessionPane {
                     answering: false,
                 });
             }
-            (_, None) => self.ui = None,
+            (_, None) => {
+                self.wipe_dialog_input(cx);
+                self.ui = None;
+            }
         }
         cx.notify();
     }
@@ -894,6 +944,12 @@ impl SessionPane {
         }
         active.answering = true;
         active.error = None;
+        // A password leaves the dialog now, for a value and for a cancel. The request is the
+        // only place that holds it. After a failure the dialog gets a new empty input.
+        let password = matches!(active.dialog.kind, DialogKind::Input { password: true, .. });
+        if password && let Some(input) = active.input.take() {
+            input.update(cx, |i, cx| i.wipe(cx));
+        }
         let id = active.dialog.id.clone();
         let store = self.model.read(cx).store.clone();
         let key = self.key;
@@ -906,7 +962,24 @@ impl SessionPane {
                     a.answering = false;
                     // On success the store removes the request. The event closes the dialog.
                     if let Err(e) = result {
-                        a.error = Some(format!("The answer was not sent: {e}"));
+                        if password {
+                            // The text of the error can come from the server. A fixed text
+                            // cannot show the password again.
+                            a.error = Some(
+                                "The answer was not sent. Enter the passphrase again.".to_owned(),
+                            );
+                            let placeholder = match &a.dialog.kind {
+                                DialogKind::Input { placeholder, .. } => placeholder.clone(),
+                                _ => String::new(),
+                            };
+                            a.input = Some(cx.new(|cx| {
+                                let mut input = TextInput::single_line(&placeholder, cx);
+                                input.set_masked(true, cx);
+                                input
+                            }));
+                        } else {
+                            a.error = Some(format!("The answer was not sent: {e}"));
+                        }
                     }
                 }
                 cx.notify();
@@ -1088,20 +1161,36 @@ impl SessionPane {
                 }
             }
             DialogKind::Input { .. } | DialogKind::Editor { .. } => {
+                if let DialogKind::Input { message, .. } = &d.kind
+                    && !message.is_empty()
+                {
+                    body = body.child(div().child(message.clone()));
+                }
                 if let Some(input) = &active.input {
                     body = body.child(input.clone());
                     let input = input.clone();
-                    actions = actions.child(button("ui-send", "Send", Kind::Primary, cx).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            let text = input.read(cx).text().to_owned();
-                            this.answer(dialog::value(text), cx)
-                        }),
-                    ));
+                    actions = actions.child(
+                        button("ui-send", "Send", Kind::Primary, cx)
+                            .debug_selector(|| "ui-send".to_owned())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let text = input.read(cx).text().to_owned();
+                                // A password leaves the input before the request runs. The
+                                // request is the only place that holds it.
+                                if matches!(
+                                    this.ui.as_ref().map(|a| &a.dialog.kind),
+                                    Some(DialogKind::Input { password: true, .. })
+                                ) {
+                                    input.update(cx, |i, cx| i.set_text("", window, cx));
+                                }
+                                this.answer(dialog::value(text), cx)
+                            })),
+                    );
                 }
             }
         }
         actions = actions.child(
             button("ui-cancel", "Cancel", Kind::Danger, cx)
+                .debug_selector(|| "ui-cancel".to_owned())
                 .on_click(cx.listener(|this, _, _, cx| this.answer(dialog::cancelled(), cx))),
         );
         if let Some(e) = &active.error {

@@ -96,8 +96,8 @@ async fn the_workspace_page_shows_inherited_own_and_effective_variables(cx: &mut
     assert!(!dirty(&page, cx));
     let groups = pane.read_with(cx, |p, cx| p.nav_groups(cx));
     assert!(groups[0].items.contains(&Section::Environment));
-    // An owner who is not an admin has no Instance group.
-    assert_eq!(groups.len(), 2);
+    // An owner who is not an admin has no Instance group: the workspace, the account, the app.
+    assert_eq!(groups.len(), 3);
     draw(cx);
     assert_eq!(
         pane.read_with(cx, |p, cx| p.page_title(cx)),

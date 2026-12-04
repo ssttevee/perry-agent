@@ -99,6 +99,7 @@ struct State_ {
     updates: updates::Updates,
     links: workspace_links::Links,
     env: env_settings::EnvSettings,
+    ssh_keys: ssh_keys::SshKeys,
     terminals: terminal::Terminals,
     /// The `restored_from` value that a restore (`archived: false`) answers with.
     restored_from: Option<String>,
@@ -290,6 +291,7 @@ impl FixtureServer {
             .merge(updates::routes())
             .merge(workspace_links::routes())
             .merge(env_settings::routes())
+            .merge(ssh_keys::routes())
             .merge(terminal::routes())
             .route("/api/v1/ws", get(ws_handler))
             .layer(axum::middleware::from_fn_with_state(
@@ -894,6 +896,7 @@ mod panel_tabs;
 mod parity;
 mod pi_settings;
 mod settings;
+mod ssh_keys;
 mod terminal;
 mod updates;
 mod workspace_links;
@@ -1060,6 +1063,7 @@ async fn run_turn_with(sh: Arc<Shared>, sid: String, text: String, images: Vec<V
     let customs = links::after_user_message(&sh, &sid);
     let wants_tool = text.contains("tool");
     let wants_ask = text.contains("ask");
+    let wants_password = text.contains("passphrase");
     let wants_delegate = text.contains("delegate");
     let mut reply = format!("You said: {text}\n\n");
     if !images.is_empty() {
@@ -1142,6 +1146,48 @@ async fn run_turn_with(sh: Arc<Shared>, sid: String, text: String, images: Vec<V
         }
         set_status(&sh, &sid, "running");
         ask_result = answer;
+    }
+    // A password dialog (design v11 section 3.3). The answer is never echoed.
+    let mut password_result = None;
+    if wants_password && !is_aborted(&sh, &sid) {
+        let (tx, rx) = oneshot::channel();
+        let req_id = format!("perry-confirm-{}", clock() as u64);
+        sh.state.lock().unwrap().pending.insert(sid.clone(), tx);
+        marks::bump(&sh, &sid, marks::Activity::UiRequest);
+        set_status(&sh, &sid, "waiting_ui");
+        if let Ok(session_id) = sid.parse() {
+            let _ = sh.tx.send(ServerMsg::UiRequest {
+                session_id,
+                request: json!({"type": "extension_ui_request", "id": req_id, "method": "input",
+                    "title": "Passphrase for SSH key \"deploy\"",
+                    "message": "ssh needs the passphrase of this key.",
+                    "placeholder": "", "password": true}),
+            });
+        }
+        let answer = tokio::select! {
+            a = rx => a.ok(),
+            _ = async { while !is_aborted(&sh, &sid) { pause(50).await } } => None,
+        };
+        sh.state.lock().unwrap().pending.remove(&sid);
+        if let Ok(session_id) = sid.parse() {
+            let _ = sh.tx.send(ServerMsg::UiResolved {
+                session_id,
+                request_id: req_id,
+            });
+        }
+        set_status(&sh, &sid, "running");
+        if let Some(a) = &answer {
+            ssh_keys::keep_unlock_answer(&sh, a);
+        }
+        password_result = answer;
+    }
+    if let Some(a) = password_result {
+        let text = if a["value"].is_string() {
+            "The passphrase arrived."
+        } else {
+            "The passphrase dialog was cancelled."
+        };
+        stream_text(&sh, &sid, &mut reply, text).await;
     }
     if let Some(a) = ask_result {
         let yes = a["confirmed"] == json!(true);

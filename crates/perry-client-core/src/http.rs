@@ -28,6 +28,8 @@ mod executors;
 mod extensions;
 mod fork;
 mod parity;
+mod ssh_keys;
+pub use ssh_keys::SshKeyLevel;
 mod updates;
 
 /// The response header that tells if the runner has a config change (design section 10).

@@ -161,6 +161,28 @@ pub fn secret_name(kind: SecretKind, rest: &str) -> Result<String, &'static str>
     Ok(format!("{}{rest}", kind.prefix()))
 }
 
+/// Check the name of an SSH key (design v11 section 3.1): 1 to 64 characters of `a-z`, `A-Z`,
+/// `0-9`, `.`, `_` and `-`. The first is a letter or a digit. The server does the final check.
+pub fn ssh_key_name(text: &str) -> Result<String, &'static str> {
+    let name = text.trim();
+    if name.is_empty() {
+        return Err("Enter a name.");
+    }
+    if name.len() > 64 {
+        return Err("Use at most 64 characters for the name.");
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err("Use letters, digits, `.`, `_` and `-` in the name.");
+    }
+    if !name.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        return Err("The name starts with a letter or a digit.");
+    }
+    Ok(name.to_owned())
+}
+
 /// A short label for a secret name: the kind and the rest.
 pub fn secret_label(name: &str) -> &'static str {
     if name.starts_with("provider.") {
