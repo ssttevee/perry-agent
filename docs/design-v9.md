@@ -12,8 +12,8 @@ Today all session tools stop at the workspace border: thread links, `read_thread
 
 | Question | Decision |
 |---|---|
-| What can a session do with a linked workspace? | Send a message to a session there. Nothing more: no transcript reads, no thread links and no delegates across workspaces. |
-| How does the sender find the target? | A list of the sessions of the linked workspaces: id, title, kind, status and last activity. The list has no transcript content. |
+| What can a session do with a linked workspace? | Send a message to a session there (WI-143), and read and search the transcripts of its sessions (WI-146, section 9). No thread links and no delegates across workspaces. |
+| How does the sender find the target? | A list of the sessions of the linked workspaces: id, title, kind, status and last activity. The list has no transcript content. A search over the transcripts finds sessions by their content (section 9). |
 | How long does a link stay? | Until a person removes it. There is no expiry. |
 | Which direction? | Both ways. One link lets sessions in each workspace message sessions in the other workspace. |
 | Who can make or remove a link? | A person with the owner role in both workspaces, or an instance admin. |
@@ -108,5 +108,40 @@ How the message reaches pi (WI-143): pi has no RPC command for a custom message,
 |---|---|
 | WI-143 | Server: the tables, the routes, the rights, the two runner requests, the delivery and the rate limit. Runner: the loopback routes. Extension: `workspaces.ts` with the two tools. Tests. |
 | WI-144 | Client core: the link API and the event. UI: the settings page and the label of a workspace message in the transcript. Tests. |
+| WI-146 | Read and search across linked workspaces (section 9): the readable set of `read_thread`, the new tool `search_threads`, the server requests and the runner search. Tests. |
 
 WI-143 and WI-144 can run at the same time. The API of section 3 and the message format of section 5 are the contract between them.
+
+## 9. Read and search (WI-146)
+
+Decision of the user (2026-12-04): agents in linked workspaces must be able to read and search the transcripts of each other.
+
+### 9.1 Where the data is
+
+The session files of a workspace are in its own workspace container (`<ws_root>/sessions`). The runner of workspace A cannot read the files of workspace B. So each read or search goes through the server to the runner of the workspace that has the session:
+
+```
+extension (A) -> runner A loopback -> RunnerRequest (A) -> server -> ServerToRunner request -> runner B -> answer back
+```
+
+The runner of B reads the session file directly. It does not start pi, so a read or a search never wakes a stopped session or changes it.
+
+### 9.2 The tools
+
+- `read_thread` gets linked sessions too. Its readable set (`docs/design.md` section 9.2.3) adds each session that is not archived in a linked workspace that is not archived. The thread argument takes the id of such a session. The answer has the same form (items newest first, positions, `next_before`) and names the workspace. List mode (`read_thread` without `thread`) stays for the own workspace; `list_linked_sessions` lists the linked ones.
+- New tool `search_threads {query: string, workspace?: string, thread?: string, limit?: number}`:
+  - It searches the own workspace and all linked workspaces, or one workspace (`workspace`: an id, a slug or "own"), or one thread.
+  - The query: words, each word must be in the item (no case, no accents), or a phrase in double quotes. No regular expressions.
+  - Items: user messages, assistant text, the tool calls and the tool results (each result cut to its first 20,000 characters for the search). Thinking blocks and images are not searched.
+  - The answer: at most `limit` hits (default 20, at most 50), newest first: `workspace`, `thread` (id and title), `position` (the same position that `read_thread` uses, so the model can read around the hit), `role`, `timestamp` and a snippet of up to 300 characters around the first match.
+  - A search of one workspace stops after 5 seconds and says that the answer is not complete.
+
+### 9.3 Rights
+
+The user is the same as for a message (section 5, step 3): the user who sent the last prompt of the asking session. That user needs the `View` right in the workspace that has the session. A search of a linked workspace where the user has no `View` right skips that workspace and says so. A read gives 403.
+
+### 9.4 Limits
+
+- At most 30 reads and searches across workspaces from one session in one minute.
+- A runner that does not know the new requests answers `unsupported`. The tool then says that the other workspace must update.
+- The archived sessions of a linked workspace are not read or searched. The own archived sessions follow the rules of `read_thread` as before.
