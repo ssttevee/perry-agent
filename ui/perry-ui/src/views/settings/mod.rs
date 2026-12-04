@@ -709,9 +709,11 @@ impl SettingsPane {
             let admin = self.is_admin == Some(true);
             v.update(cx, |v, cx| v.set_can_write(admin, cx));
         }
-        if let Some(v) = &self.global_dotfiles {
-            let admin = self.is_admin == Some(true);
-            v.update(cx, |v, cx| v.set_can_write(admin, cx));
+        // The instance files can hold tokens. A user who is not an admin gets no loaded data.
+        if self.is_admin == Some(false) {
+            self.global_dotfiles = None;
+        } else if let Some(v) = &self.global_dotfiles {
+            v.update(cx, |v, cx| v.set_can_write(true, cx));
         }
         // The dotfiles can hold tokens. A role without the right gets no loaded data.
         if !caps.manage_members {

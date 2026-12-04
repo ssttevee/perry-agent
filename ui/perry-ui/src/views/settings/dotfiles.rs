@@ -44,7 +44,7 @@ pub(crate) fn dotfile_error_text(error: &Error) -> String {
             "The file or the workspace is not available. Reload the page.".to_owned()
         }
         Error::Api { status: 403, .. } => {
-            "You cannot read or change dotfiles. You must be an owner of the workspace, or an instance admin."
+            "You cannot read or change dotfiles. You must be an owner or an admin of the workspace, or an instance admin."
                 .to_owned()
         }
         Error::Api { code, .. } if code == DOTFILE_ERROR_INVALID_PATH => {
@@ -891,12 +891,20 @@ impl DotfilesView {
             _ => "Delete file",
         };
         let delete_sure = if self.confirm == Some(Confirm::Delete) {
-            "Confirm delete"
+            if dirty {
+                "Confirm delete (drops your text)"
+            } else {
+                "Confirm delete"
+            }
         } else {
             delete_idle
         };
         let unset_label = if self.confirm == Some(Confirm::Unset) {
-            "Confirm unset"
+            if dirty {
+                "Confirm unset (drops your text)"
+            } else {
+                "Confirm unset"
+            }
         } else {
             "Unset in this workspace"
         };
