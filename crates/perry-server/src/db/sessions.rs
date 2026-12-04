@@ -90,6 +90,36 @@ impl Db {
         )
     }
 
+    /// Give an imported session the data of a new import of the same thread (WI-153): the
+    /// title, the source, and the original times. The id, `imported_from`, the links, the
+    /// worktree, the archive state and the pi session file stay as they are.
+    pub async fn replace_imported_session(
+        &self,
+        id: &str,
+        title: &str,
+        imported_source: &str,
+        created_at: &str,
+        last_activity_at: &str,
+    ) -> Result<Session> {
+        sqlx::query_as(
+            "UPDATE sessions SET
+                rev = rev + 1,
+                title = ?1,
+                imported_source = ?2,
+                created_at = ?3,
+                last_activity_at = ?4
+             WHERE id = ?5 AND imported_from IS NOT NULL RETURNING *",
+        )
+        .bind(title)
+        .bind(imported_source)
+        .bind(created_at)
+        .bind(last_activity_at)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(DbError::NotFound)
+    }
+
     async fn insert_session(&self, new: NewSession, import: Option<NewImport>) -> Result<Session> {
         let mut tx = self.begin_write().await?;
         let workspace_id = new.workspace_id.clone();

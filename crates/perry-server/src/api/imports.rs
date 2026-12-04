@@ -44,7 +44,7 @@ use std::io::{Read, Seek, SeekFrom};
 use crate::config::MAX_IMPORT_BYTES_ENV;
 use axum::Json;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use base64::Engine;
 use futures_util::StreamExt;
@@ -53,7 +53,9 @@ use perry_protocol::import::{
     ArchivePath, DEFAULT_MAX_BUNDLE_BYTES, ImportIssue, ImportLimits, Manifest, ManifestThread,
     ThreadKind, classify_archive_path, normalize_git_remote, parse_timestamp,
 };
-use perry_protocol::rest::{ImportResponse, ImportSource, ImportedSession};
+use perry_protocol::rest::{
+    ImportResponse, ImportSource, ImportedSession, SkipReason, SkippedImport,
+};
 use perry_protocol::runner::{GitOp, GitResult, ImportFile, ImportOp};
 use tokio::io::AsyncWriteExt;
 
@@ -63,7 +65,9 @@ use super::mapping;
 use super::runner::RunnerError;
 use super::sessions::{new_slug, remove_worktree_best_effort, undo_worktree};
 use super::state::AppState;
-use crate::db::{self, Action, ImportLink, NewImport, NewSession, NewWorktree, SessionTrigger};
+use crate::db::{
+    self, Action, ImportLink, NewImport, NewSession, NewWorktree, SessionStatus, SessionTrigger,
+};
 
 /// The bytes of one `put` (4 MiB, about 5.6 MB as base64).
 const CHUNK: usize = 4 * 1024 * 1024;
@@ -133,6 +137,9 @@ struct Created {
     /// A worktree whose creation started and has no answer yet. When the answer is lost, the
     /// worktree can exist, so the rollback removes it too.
     pending_worktree: Option<PendingWorktree>,
+    /// The replace of an existing session is done. The rollback never aborts this import: the
+    /// new file of the session names its attachments.
+    keep: bool,
 }
 
 struct PendingWorktree {
@@ -163,6 +170,34 @@ struct Root<'a> {
     /// The keys of the ancestor threads that the copied part of the file names in references
     /// to attachments (WI-133). The route sends their import ids with the commit.
     linked_keys: Vec<String>,
+    /// The session of an earlier import of this thread. Only a request with `replace=unchanged`
+    /// plans a thread with such a session (WI-153).
+    existing: Option<db::Session>,
+}
+
+/// What the route does with one planned thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    /// Make a new session.
+    New,
+    /// Give the existing session the new file.
+    Replace,
+    /// Keep the existing session as it is.
+    Skip(SkipReason),
+    /// A new thread of a unit that the route skips. It is not imported.
+    SkipNew,
+}
+
+impl Fate {
+    fn is_skipped(self) -> bool {
+        matches!(self, Fate::Skip(_) | Fate::SkipNew)
+    }
+}
+
+/// The query of the route.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ImportQuery {
+    replace: Option<String>,
 }
 
 impl Root<'_> {
@@ -178,8 +213,18 @@ pub async fn import(
     State(st): State<AppState>,
     Auth(user): Auth,
     Path(ws): Path<WorkspaceId>,
+    Query(query): Query<ImportQuery>,
     body: Body,
 ) -> ApiResult<(StatusCode, Json<ImportResponse>)> {
+    let replace = match query.replace.as_deref() {
+        None => false,
+        Some("unchanged") => true,
+        Some(other) => {
+            return Err(ApiErr::bad_request(format!(
+                "the value `{other}` of `replace` is not known; the only value is `unchanged`"
+            )));
+        }
+    };
     let ws_id = ws.to_string();
     st.authorize_write(&user, &ws_id, Action::UseSessions)
         .await?;
@@ -207,7 +252,7 @@ pub async fn import(
 
     // The rest runs in its own task. A client that disconnects cannot stop it half way, so
     // the import is finished or rolled back, never left in the middle.
-    tokio::spawn(execute(st, user, ws, file, limits, report))
+    tokio::spawn(execute(st, user, ws, file, limits, report, replace))
         .await
         .map_err(ApiErr::internal)?
 }
@@ -219,6 +264,7 @@ async fn execute(
     file: std::fs::File,
     limits: ImportLimits,
     report: crate::import::BundleReport,
+    replace: bool,
 ) -> ApiResult<(StatusCode, Json<ImportResponse>)> {
     let ws_id = ws.to_string();
     let manifest = report.manifest;
@@ -234,11 +280,29 @@ async fn execute(
 
     let mut warnings: Vec<String> = manifest.warnings.clone();
     warnings.extend(report.warnings.iter().map(issue_text));
-    let mut roots = plan(&st, ws, &ws_id, &manifest, &mut warnings).await?;
+    let mut roots = plan(&st, ws, &ws_id, &manifest, replace, &mut warnings).await?;
     for info in &report.sessions {
         if let Some(root) = roots.iter_mut().find(|r| r.thread.key == info.key) {
             root.linked_keys = info.linked_keys.clone();
         }
+    }
+
+    // A replace changes sessions that exist. Take the lock of each of them (the parent comes
+    // first, as in the manifest), so that no prompt, start, archive or fork runs between the
+    // checks and the replace. The locks stay until the end of the request.
+    let mut _session_locks: Vec<tokio::sync::OwnedMutexGuard<()>> = Vec::new();
+    let mut fates = vec![Fate::New; roots.len()];
+    if replace {
+        for root in &mut roots {
+            if let Some(row) = &root.existing {
+                _session_locks.push(st.parent_lock(&row.id).lock_owned().await);
+                // The row can have changed while we waited for the lock.
+                root.existing = Some(st.db.get_session(&row.id).await?.ok_or_else(|| {
+                    ApiErr::conflict("a session was deleted while the import ran")
+                })?);
+            }
+        }
+        fates = decide(&roots);
     }
 
     let mut created: Vec<Created> = roots
@@ -250,6 +314,7 @@ async fn execute(
             row_id: None,
             place: None,
             pending_worktree: None,
+            keep: false,
         })
         .collect();
     let rows = match run(
@@ -261,6 +326,7 @@ async fn execute(
         &manifest,
         &roots,
         &mut created,
+        &mut fates,
     )
     .await
     {
@@ -273,10 +339,14 @@ async fn execute(
     // Read the rows again. A child insert changes the row of its parent (`child_count` and
     // `rev`), so the rows from the inserts are old. A row that is gone was deleted while the
     // import ran (a delete of a parent removes its children): roll back all.
-    let mut fresh = Vec::with_capacity(rows.len());
+    let mut fresh: Vec<Option<db::Session>> = Vec::with_capacity(rows.len());
     for row in &rows {
+        let Some(row) = row else {
+            fresh.push(None);
+            continue;
+        };
         match st.db.get_session(&row.id).await {
-            Ok(Some(row)) => fresh.push(row),
+            Ok(Some(row)) => fresh.push(Some(row)),
             other => {
                 rollback(&st, ws, created).await;
                 return Err(match other {
@@ -286,17 +356,47 @@ async fn execute(
             }
         }
     }
-    let rows = fresh;
-    let mut sessions = Vec::with_capacity(rows.len());
-    for (root, row) in roots.iter().zip(&rows) {
-        st.publish_session_updated(row).await;
-        sessions.push(ImportedSession {
-            key: root.thread.key.clone(),
-            session_id: mapping::id(&row.id)?,
-        });
+    let mut sessions = Vec::new();
+    let mut replaced = Vec::new();
+    let mut skipped = Vec::new();
+    for ((root, fate), row) in roots.iter().zip(&fates).zip(&fresh) {
+        let key = root.thread.key.clone();
+        match (fate, row) {
+            (Fate::New, Some(row)) => {
+                st.publish_session_updated(row).await;
+                sessions.push(ImportedSession {
+                    key,
+                    session_id: mapping::id(&row.id)?,
+                });
+            }
+            (Fate::Replace, Some(row)) => {
+                st.publish_session_updated(row).await;
+                replaced.push(ImportedSession {
+                    key,
+                    session_id: mapping::id(&row.id)?,
+                });
+            }
+            (Fate::Skip(reason), _) => {
+                let old = root.existing.as_ref().expect("a skipped session exists");
+                skipped.push(SkippedImport {
+                    key,
+                    session_id: mapping::id(&old.id)?,
+                    reason: *reason,
+                });
+            }
+            (Fate::SkipNew, _) => warnings.push(format!(
+                "thread `{key}` is not imported: the thread tree of an earlier import was skipped"
+            )),
+            _ => return Err(ApiErr::internal("a planned thread has no session")),
+        }
     }
+    let status = if sessions.is_empty() && replace {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
     Ok((
-        StatusCode::CREATED,
+        status,
         Json(ImportResponse {
             sessions,
             warnings,
@@ -305,10 +405,84 @@ async fn execute(
                 version: manifest.source.version.clone(),
                 exported_at: manifest.source.exported_at.clone(),
             },
-            replaced: None,
-            skipped: None,
+            replaced: replace.then_some(replaced),
+            skipped: replace.then_some(skipped),
         }),
     ))
+}
+
+/// The kind of the thread that a session came from.
+fn session_kind(row: &db::Session) -> ThreadKind {
+    match row.trigger {
+        SessionTrigger::Delegate => ThreadKind::Delegate,
+        SessionTrigger::SideChat => ThreadKind::SideChat,
+        _ if row.forked_from.is_some() => ThreadKind::Fork,
+        _ => ThreadKind::Root,
+    }
+}
+
+/// The index of the first thread of the tree of `index` (the thread that has no parent).
+fn top_of(roots: &[Root<'_>], mut index: usize) -> usize {
+    while let Some(parent) = roots[index].parent {
+        index = parent;
+    }
+    index
+}
+
+/// Decide what the route does with each thread of a replace request, from the rows only (the
+/// runner checks the files later). A tree is the unit: a thread that has no parent, and all
+/// threads below it. When one existing session of a unit cannot be replaced, the whole unit is
+/// skipped. A session that fails keeps its own reason. The other sessions of the unit get the
+/// reason of the first one that fails.
+fn decide(roots: &[Root<'_>]) -> Vec<Fate> {
+    let own: Vec<Option<SkipReason>> = roots
+        .iter()
+        .map(|root| {
+            let row = root.existing.as_ref()?;
+            let thread = root.thread;
+            if session_kind(row) != thread.kind {
+                return Some(SkipReason::KindChanged);
+            }
+            // The parent session of the thread now, and the one of the session.
+            let wanted = root
+                .parent
+                .and_then(|p| roots[p].existing.as_ref())
+                .map(|p| p.id.as_str());
+            let actual = match thread.kind {
+                ThreadKind::Root => None,
+                ThreadKind::Fork => row.forked_from.as_deref(),
+                ThreadKind::Delegate | ThreadKind::SideChat => row.parent_session_id.as_deref(),
+            };
+            if wanted != actual {
+                return Some(SkipReason::ParentChanged);
+            }
+            // `stopped` and `error` have no pi process. A prompt in flight has the status
+            // `running` or `waiting_ui`.
+            if !matches!(row.status, SessionStatus::Stopped | SessionStatus::Error) {
+                return Some(SkipReason::SessionActive);
+            }
+            None
+        })
+        .collect();
+    let mut unit_reason: HashMap<usize, SkipReason> = HashMap::new();
+    for (i, reason) in own.iter().enumerate() {
+        if let Some(reason) = reason {
+            unit_reason.entry(top_of(roots, i)).or_insert(*reason);
+        }
+    }
+    roots
+        .iter()
+        .enumerate()
+        .map(
+            |(i, root)| match (own[i], unit_reason.get(&top_of(roots, i))) {
+                (Some(reason), _) => Fate::Skip(reason),
+                (None, Some(reason)) if root.existing.is_some() => Fate::Skip(*reason),
+                (None, Some(_)) => Fate::SkipNew,
+                (None, None) if root.existing.is_some() => Fate::Replace,
+                (None, None) => Fate::New,
+            },
+        )
+        .collect()
 }
 
 /// Write the body to an unnamed temporary file. Stop at `limit` bytes.
@@ -344,6 +518,7 @@ async fn plan<'a>(
     ws: WorkspaceId,
     ws_id: &str,
     manifest: &'a Manifest,
+    replace: bool,
     warnings: &mut Vec<String>,
 ) -> ApiResult<Vec<Root<'a>>> {
     let projects = st.db.list_projects(ws_id, false).await?;
@@ -403,6 +578,7 @@ async fn plan<'a>(
                 ));
             }
         };
+        let mut existing: Option<db::Session> = None;
         let imported_from = match &thread.source_id {
             Some(id) => {
                 let identity = imported_from_key(&manifest.source.app, id);
@@ -413,14 +589,17 @@ async fn plan<'a>(
                     )));
                 }
                 if let Some(old) = st.db.get_session_by_imported_from(ws_id, &identity).await? {
-                    return Err(ApiErr::new(
-                        StatusCode::CONFLICT,
-                        "already_imported",
-                        format!(
-                            "thread `{}` was imported before, as session {}",
-                            thread.key, old.id
-                        ),
-                    ));
+                    if !replace {
+                        return Err(ApiErr::new(
+                            StatusCode::CONFLICT,
+                            "already_imported",
+                            format!(
+                                "thread `{}` was imported before, as session {}",
+                                thread.key, old.id
+                            ),
+                        ));
+                    }
+                    existing = Some(old);
                 }
                 Some(identity)
             }
@@ -437,8 +616,13 @@ async fn plan<'a>(
                 .get(key.as_str())
                 .expect("the validator checked that the parent comes first")
         });
-        let mut archived = thread.archived;
+        // An existing session keeps its archive state (archive is final in Perry).
+        let mut archived = match &existing {
+            Some(row) => row.archived_at.is_some(),
+            None => thread.archived,
+        };
         if let Some(p) = parent
+            && existing.is_none()
             && roots[p].archived
             && matches!(thread.kind, ThreadKind::Delegate | ThreadKind::SideChat)
             && !archived
@@ -449,8 +633,9 @@ async fn plan<'a>(
                 thread.key, roots[p].thread.key
             ));
         }
-        let wants_worktree =
-            !archived && matches!(thread.kind, ThreadKind::Root | ThreadKind::Fork);
+        let wants_worktree = existing.is_none()
+            && !archived
+            && matches!(thread.kind, ThreadKind::Root | ThreadKind::Fork);
         // A thread without a worktree needs no branch.
         let base_branch = if !wants_worktree {
             target
@@ -478,6 +663,7 @@ async fn plan<'a>(
             parent,
             archived,
             linked_keys: Vec::new(),
+            existing,
         });
     }
     Ok(roots)
@@ -599,7 +785,8 @@ fn read_chunks(
     Ok(())
 }
 
-/// Stage, place, install and store. `created` shows what exists when it fails.
+/// Stage, place, install and store. `created` shows what exists when it fails. The answer has
+/// the row of each thread that is imported or replaced, at the index of the thread.
 #[allow(clippy::too_many_arguments)]
 async fn run(
     st: &AppState,
@@ -610,13 +797,16 @@ async fn run(
     manifest: &Manifest,
     roots: &[Root<'_>],
     created: &mut [Created],
-) -> ApiResult<Vec<db::Session>> {
+    fates: &mut [Fate],
+) -> ApiResult<Vec<Option<db::Session>>> {
     let ws_id = ws.to_string();
-    // Stage the files in the runner.
+    // Stage the files in the runner. A thread of a skipped unit has no files.
     let targets: HashMap<String, String> = roots
         .iter()
         .zip(created.iter())
-        .map(|(r, c)| (r.thread.key.clone(), c.import_id.clone()))
+        .zip(fates.iter())
+        .filter(|(_, fate)| !fate.is_skipped())
+        .map(|((r, c), _)| (r.thread.key.clone(), c.import_id.clone()))
         .collect();
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Chunk>(2);
     let reader = {
@@ -651,15 +841,69 @@ async fn run(
     }
     read.map_err(|e| ApiErr::internal(format!("cannot read the spooled bundle: {e}")))?;
 
+    check_unchanged(st, ws, roots, created, fates).await?;
+
     // Place, install and store each thread. A parent comes before its children, so the row,
     // the directory and the installed file of a parent are known when a child needs them.
-    let mut rows: Vec<db::Session> = Vec::with_capacity(roots.len());
+    let mut rows: Vec<Option<db::Session>> = vec![None; roots.len()];
     let import_ids: Vec<String> = created.iter().map(|c| c.import_id.clone()).collect();
     // For each stored thread: the cwd and the installed file.
-    let mut parents: Vec<(String, String)> = Vec::with_capacity(roots.len());
+    let mut parents: Vec<Option<(String, String)>> = vec![None; roots.len()];
     for (i, (root, made)) in roots.iter().zip(created.iter_mut()).enumerate() {
+        let fate = fates[i];
+        if fate.is_skipped() {
+            continue;
+        }
         let thread = root.thread;
-        let parent = root.parent.map(|p| (&rows[p], &parents[p]));
+        let parent = root
+            .parent
+            .and_then(|p| rows[p].as_ref().zip(parents[p].as_ref()));
+        // Only a side chat and a fork are a copy of the file of the parent.
+        let parent_file = match thread.kind {
+            ThreadKind::SideChat | ThreadKind::Fork => parent.map(|(_, (_, file))| file.clone()),
+            _ => None,
+        };
+        if fate == Fate::Replace {
+            let old = root.existing.as_ref().expect("a replaced session exists");
+            let old_file = old
+                .pi_session_file
+                .clone()
+                .ok_or_else(|| ApiErr::internal("an imported session has no session file"))?;
+            let linked = if root.linked_keys.is_empty() {
+                Default::default()
+            } else {
+                linked_imports(roots, &import_ids, root)?
+            };
+            st.runner
+                .import_session(
+                    ws,
+                    ImportOp::Replace {
+                        import_id: made.import_id.clone(),
+                        cwd: old.cwd.clone(),
+                        pi_session_file: old_file.clone(),
+                        parent_session_file: parent_file,
+                        linked,
+                    },
+                )
+                .await
+                .map_err(import_err)?
+                .ok_or_else(|| ApiErr::internal("the runner did not answer the replace"))?;
+            // The new file is in place. Its attachments belong to it now.
+            made.keep = true;
+            let row = st
+                .db
+                .replace_imported_session(
+                    &old.id,
+                    &thread.title,
+                    &serde_json::to_string(&manifest.source).map_err(ApiErr::internal)?,
+                    &storage_time(&thread.created_at)?,
+                    &storage_time(&thread.updated_at)?,
+                )
+                .await?;
+            parents[i] = Some((row.cwd.clone(), old_file));
+            rows[i] = Some(row);
+            continue;
+        }
         let (cwd, worktree_id) = if root.has_worktree() {
             let (project, worktree) = make_worktree(st, ws, root, made).await?;
             let cwd = worktree.path.clone();
@@ -675,11 +919,6 @@ async fn run(
         } else {
             made.place = Some(Place::Checkout);
             (root.project.path.clone(), None)
-        };
-        // Only a side chat and a fork are a copy of the file of the parent.
-        let parent_file = match thread.kind {
-            ThreadKind::SideChat | ThreadKind::Fork => parent.map(|(_, (_, file))| file.clone()),
-            _ => None,
         };
         let op = if root.linked_keys.is_empty() {
             ImportOp::Commit {
@@ -738,11 +977,73 @@ async fn run(
             Err(err) => return Err(err.into()),
         };
         made.row_id = Some(row.id.clone());
-        debug_assert_eq!(rows.len(), i);
-        parents.push((row.cwd.clone(), installed_file));
-        rows.push(row);
+        parents[i] = Some((row.cwd.clone(), installed_file));
+        rows[i] = Some(row);
     }
     Ok(rows)
+}
+
+/// Replace mode: ask the runner if each session that the route can replace is unchanged. The
+/// first request also shows an old runner (409 `runner_too_old`), before the route changes
+/// anything. A session that changed skips its whole unit, and the route removes the staged
+/// files of the unit.
+async fn check_unchanged(
+    st: &AppState,
+    ws: WorkspaceId,
+    roots: &[Root<'_>],
+    created: &[Created],
+    fates: &mut [Fate],
+) -> ApiResult<()> {
+    let mut changed: Vec<usize> = Vec::new();
+    for (i, root) in roots.iter().enumerate() {
+        if fates[i] != Fate::Replace {
+            continue;
+        }
+        let old = root.existing.as_ref().expect("a replaced session exists");
+        let Some(file) = old.pi_session_file.clone() else {
+            changed.push(i);
+            continue;
+        };
+        let op = ImportOp::CheckUnchanged {
+            import_id: created[i].import_id.clone(),
+            pi_session_file: file,
+        };
+        match st.runner.import_session(ws, op).await {
+            Ok(_) => {}
+            Err(RunnerError::Rejected { code, .. }) if code == "unsupported" => {
+                return Err(ApiErr::new(
+                    StatusCode::CONFLICT,
+                    "runner_too_old",
+                    "the workspace container is too old for the replace mode: recreate the workspace container",
+                ));
+            }
+            Err(RunnerError::Rejected { code, .. }) if code == "changed" => changed.push(i),
+            Err(err) => return Err(import_err(err)),
+        }
+    }
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let units: std::collections::HashSet<usize> =
+        changed.iter().map(|i| top_of(roots, *i)).collect();
+    for i in 0..roots.len() {
+        if !units.contains(&top_of(roots, i)) || fates[i].is_skipped() {
+            continue;
+        }
+        fates[i] = match (changed.contains(&i), roots[i].existing.is_some()) {
+            (true, _) | (false, true) => Fate::Skip(SkipReason::ChangedSinceImport),
+            (false, false) => Fate::SkipNew,
+        };
+        // The files of the thread are staged, and nothing uses them now.
+        let abort = ImportOp::Abort {
+            import_id: created[i].import_id.clone(),
+            pi_session_file: None,
+        };
+        if let Err(err) = st.runner.import_session(ws, abort).await {
+            tracing::warn!(%err, "cannot remove the staged files of a skipped thread");
+        }
+    }
+    Ok(())
 }
 
 /// The import ids of the ancestors that the references of a copied part name. The validator
@@ -914,6 +1215,10 @@ async fn rollback(st: &AppState, ws: WorkspaceId, created: Vec<Created>) {
                     continue;
                 }
             }
+        }
+        // The replace of this session is done: its new file names the attachments.
+        if made.keep {
+            continue;
         }
         if let Err(err) = st
             .runner
