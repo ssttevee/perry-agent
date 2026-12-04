@@ -3111,3 +3111,71 @@ fn the_masking_helpers_find_the_user_part_of_a_url() {
     assert!(!super::secret_dotfile_path(".ssh/id_ed25519.pub"));
     assert!(!super::secret_dotfile_path(".bashrc"));
 }
+
+#[tokio::test]
+async fn nested_secret_folders_and_credential_words_hide_the_content() {
+    let h = H::new().await;
+    let s = h.shared(&h.owner).await;
+    let token = format!("{{\"accessToken\": \"{SECRET}\"}}\n");
+    for path in [
+        "backup/.aws/sso/cache/a.json",
+        "x/.AWS/cache/a.json",
+        "a/.config/gh/b.yml",
+        "a/.ssh/id_x",
+    ] {
+        let (r, text) = h
+            .confirm(
+                &h.owner,
+                &s,
+                "workspace.dotfiles.write",
+                json!({"path": path, "content": token}),
+                true,
+            )
+            .await;
+        let out = ok(r);
+        assert!(
+            !text.contains(SECRET) && !out.to_string().contains(SECRET),
+            "{path}: {text}"
+        );
+        let read = ok(h
+            .act(&s, "workspace.dotfiles.read", json!({"path": path}))
+            .await);
+        assert_eq!(read["redacted"], true, "{path}");
+        assert!(!read.to_string().contains(SECRET), "{path}");
+    }
+    // A credential word in an ordinary file hides it, in a dialog and in a read.
+    let header = format!("[http]\n\textraheader = Authorization: Bearer {SECRET}\n");
+    let (r, text) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.dotfiles.write",
+            json!({"path": ".gitconfig", "content": header}),
+            true,
+        )
+        .await;
+    ok(r);
+    assert!(
+        !text.contains(SECRET) && text.contains("not shown"),
+        "{text}"
+    );
+    let read = ok(h
+        .act(&s, "workspace.dotfiles.read", json!({"path": ".gitconfig"}))
+        .await);
+    assert_eq!(read["redacted"], true);
+    assert!(!read.to_string().contains(SECRET), "{read}");
+    // A change of that file: the old content is hidden too.
+    let (r, text) = h
+        .confirm(
+            &h.owner,
+            &s,
+            "workspace.dotfiles.write",
+            json!({"path": ".gitconfig", "content": "[core]\n\teditor = vi\n"}),
+            false,
+        )
+        .await;
+    assert_eq!(code(&r), "denied");
+    assert!(!text.contains(SECRET), "{text}");
+    let rows = h.records().await;
+    assert!(!format!("{rows:?}").contains(SECRET));
+}

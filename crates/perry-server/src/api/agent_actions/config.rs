@@ -2587,14 +2587,17 @@ fn secret_dotfile_path(path: &str) -> bool {
     if SECRET_DOTFILE_SUFFIXES.iter().any(|s| base.ends_with(s)) {
         return true;
     }
+    // A folder of the list counts at any depth, on the border of a path part.
+    let framed = format!("/{lower}/");
     if SECRET_DOTFILE_TREES
         .iter()
-        .any(|t| lower == *t || lower.starts_with(&format!("{t}/")))
+        .any(|t| framed.contains(&format!("/{t}/")))
     {
         return true;
     }
     // `.ssh`: the key files. `config`, `known_hosts` and the public keys can be shown.
-    if let Some(rest) = lower.strip_prefix(".ssh/") {
+    if let Some(at) = framed.find("/.ssh/") {
+        let rest = framed[at + 6..].trim_end_matches('/');
         let shown = rest == "config"
             || rest == "known_hosts"
             || rest == "authorized_keys"
@@ -2604,6 +2607,30 @@ fn secret_dotfile_path(path: &str) -> bool {
     false
 }
 
+/// Words that show a credential in a line of a config file. A file with one of them is hidden,
+/// also when its path is not in a list (for example `extraheader = Authorization: Bearer ...`).
+const CREDENTIAL_WORDS: &[&str] = &[
+    "token",
+    "password",
+    "passwd",
+    "secret",
+    "authorization",
+    "bearer",
+    "api_key",
+    "apikey",
+    "api-key",
+    "private_key",
+    "access_key",
+    "_auth",
+];
+
+/// Whether a text has a word that shows a credential. The check is a safe guess: a text that
+/// matches is not shown, also when it has no real credential.
+fn has_credential_words(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    CREDENTIAL_WORDS.iter().any(|w| lower.contains(w))
+}
+
 /// Whether a text has a private key block (any path).
 fn has_private_key_block(text: &str) -> bool {
     text.contains("-----BEGIN") && text.contains("PRIVATE KEY")
@@ -2611,7 +2638,7 @@ fn has_private_key_block(text: &str) -> bool {
 
 /// Whether the tool must not show the content of a dotfile.
 fn hidden_dotfile(path: &str, text: &str) -> bool {
-    secret_dotfile_path(path) || has_private_key_block(text)
+    secret_dotfile_path(path) || has_private_key_block(text) || has_credential_words(text)
 }
 
 /// Replace the user part of each URL that has one (`scheme://user:pass@host`). Returns the new
