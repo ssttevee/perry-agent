@@ -485,15 +485,19 @@ impl DockerApi for BollardDocker {
                 .start_container(&id, None)
                 .await
                 .map_err(map_err)?;
-            let mut exit_code = 0;
+            let mut exit_code = None;
             let mut wait = self.docker.wait_container(&id, None);
             while let Some(item) = wait.next().await {
                 match item {
-                    Ok(r) => exit_code = r.status_code,
-                    Err(Error::DockerContainerWaitError { code, .. }) => exit_code = code,
+                    Ok(r) => exit_code = Some(r.status_code),
+                    Err(Error::DockerContainerWaitError { code, .. }) => exit_code = Some(code),
                     Err(e) => return Err(map_err(e)),
                 }
             }
+            // No status is not a success.
+            let exit_code = exit_code.ok_or_else(|| {
+                DockerError::Other("Docker gave no exit status for the helper".to_owned())
+            })?;
             let logs = LogsOptionsBuilder::default()
                 .stdout(true)
                 .stderr(true)

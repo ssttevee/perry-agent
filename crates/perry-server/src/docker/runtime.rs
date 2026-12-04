@@ -1000,20 +1000,24 @@ impl WorkspaceRuntime {
                         vec![],
                         vec![format!("{volume_name}:/src:ro")],
                     )
-                    .await?;
-                match r.exit_code {
-                    0 => {}
-                    EXIT_MOVED_ELSEWHERE => {
+                    .await;
+                match r {
+                    // The old path must not break by a helper that cannot run (for example an
+                    // image with no shell). Log it and use the volume as before.
+                    Err(e) => {
+                        tracing::warn!(workspace = %id, error = %e,
+                            "cannot check the old data volume for a move marker");
+                    }
+                    Ok(r) if r.exit_code == 0 => {}
+                    Ok(r) if r.exit_code == EXIT_MOVED_ELSEWHERE => {
                         return Err(RuntimeError::DataFolder(format!(
                             "{}. Set [docker] workspace_data_dir to that folder again",
                             r.output.trim()
                         )));
                     }
-                    code => {
-                        return Err(RuntimeError::DataFolder(format!(
-                            "the check of the old volume failed ({code}): {}",
-                            r.output.trim()
-                        )));
+                    Ok(r) => {
+                        tracing::warn!(workspace = %id, code = r.exit_code, output = %r.output.trim(),
+                            "the check of the old data volume failed; the volume is used");
                     }
                 }
             } else {
@@ -1062,12 +1066,23 @@ impl WorkspaceRuntime {
     ) -> Result<super::HelperResult, RuntimeError> {
         env.push("LC_ALL=C".to_owned());
         let spec = HelperSpec {
-            name: format!("perry-helper-{id}-{:08x}", OsRng.next_u32()),
+            // One name for each workspace: Docker refuses a second helper of the same workspace,
+            // also after a server crash that left a helper running.
+            name: format!("perry-helper-{id}"),
             image: image.to_owned(),
             command: vec!["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()],
             env,
             binds,
         };
+        if let Some(old) = self.docker.inspect_container(&spec.name).await? {
+            if old.running {
+                return Err(RuntimeError::DataFolder(format!(
+                    "the helper {} still runs; try again when it ends",
+                    spec.name
+                )));
+            }
+            ignore_not_found(self.docker.remove_container(&old.id).await)?;
+        }
         Ok(self.docker.run_helper(&spec).await?)
     }
 

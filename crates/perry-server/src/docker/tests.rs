@@ -2483,3 +2483,53 @@ fn the_helper_scripts_have_valid_shell_syntax() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_failing_marker_check_does_not_block_a_start_with_no_setting() {
+    let e = env().await;
+    let id = e.workspace("a").await;
+    e.rt.ensure_running(&id).await.unwrap();
+    // An old volume, and a helper that cannot run (for example an image with no shell).
+    e.docker.state.lock().unwrap().containers.clear();
+    e.docker.state.lock().unwrap().helper_error = true;
+    e.rt.ensure_running(&id).await.unwrap();
+    let (_, spec) = e.docker.container(&format!("perry-ws-{id}")).unwrap();
+    assert_eq!(spec.binds[0], format!("perry-ws-{id}-data:/ws"));
+    // An exit code that is not 31 is the same.
+    e.docker.state.lock().unwrap().helper_error = false;
+    e.docker.state.lock().unwrap().containers.clear();
+    e.docker.set_helper_exits(&[127]);
+    e.rt.ensure_running(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_running_helper_of_the_workspace_blocks_a_second_one() {
+    let e = env_with(folder_config()).await;
+    let id = e.workspace("a").await;
+    let name = format!("perry-helper-{id}");
+    let spec = ContainerSpec {
+        name: name.clone(),
+        image: "x".into(),
+        env: vec![],
+        labels: Labels::new(),
+        network: "none".into(),
+        network_alias: name.clone(),
+        binds: vec![],
+        privileged: false,
+        stop_timeout_secs: 1,
+        restart_unless_stopped: false,
+        command: Vec::new(),
+        auto_remove: false,
+        limits: Default::default(),
+    };
+    e.docker.create_container(&spec).await.unwrap();
+    e.docker.set_running(&name, true);
+    let err = e.rt.ensure_running(&id).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::DataFolder(_)), "{err}");
+    assert!(e.docker.helpers().is_empty());
+    // A helper that ended is removed, and the start goes on.
+    e.docker.set_running(&name, false);
+    e.rt.ensure_running(&id).await.unwrap();
+    assert!(e.docker.container(&name).is_none());
+    assert_eq!(e.docker.helpers().len(), 1);
+}

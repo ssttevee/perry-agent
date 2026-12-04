@@ -72,20 +72,26 @@ fail() {
   echo "perry: $1" >&2
   exit 20
 }
-finish() {
-  if [ "$PERRY_HAS_SRC" = 1 ]; then
-    printf '%s\n' "$D" > "$SRC/.perry-moved" || echo "perry: cannot write the moved marker" >&2
-  fi
+# The old volume must say "moved" before the folder counts as complete. Then a later start with
+# another setting cannot use the old volume by mistake.
+mark_moved() {
+  printf '%s\n' "$D" > "$SRC/.perry-moved"
 }
 if [ -d "$D" ] && [ -f "$MARK" ]; then
+  # Repair the marker of the old volume if an earlier run could not write it.
+  if [ "$PERRY_HAS_SRC" = 1 ] && [ ! -e "$SRC/.perry-moved" ]; then
+    mark_moved || echo "perry: cannot write the moved marker" >&2
+  fi
   echo "perry: the folder is ready"
   exit 0
 fi
 if [ -e "$D" ]; then
   if [ -f "$VERIFIED" ] && [ ! -e "$STAGE" ]; then
+    if [ "$PERRY_HAS_SRC" = 1 ]; then
+      mark_moved || { echo "perry: cannot write the moved marker" >&2; exit 1; }
+    fi
     touch "$MARK"
     rm -f "$VERIFIED"
-    finish
     echo "perry: finished an earlier move"
     exit 0
   fi
@@ -103,7 +109,9 @@ if [ "$PERRY_HAS_SRC" = 0 ]; then
   echo "perry: made the folder"
   exit 0
 fi
-if [ -e "$SRC/.perry-moved" ]; then
+# A marker for this same folder comes from a run that stopped before it committed. The old
+# volume is still the place of the data, so the copy can start again.
+if [ -e "$SRC/.perry-moved" ] && [ "$(cat "$SRC/.perry-moved")" != "$D" ]; then
   echo "perry: the data of this workspace moved to $(cat "$SRC/.perry-moved")" >&2
   exit 31
 fi
@@ -112,10 +120,11 @@ mkdir "$STAGE" || fail "cannot make the staging folder"
 cp -a "$SRC/." "$STAGE/" || fail "the copy failed"
 chown --reference="$SRC" "$STAGE" || fail "cannot set the owner of the folder"
 chmod --reference="$SRC" "$STAGE" || fail "cannot set the mode of the folder"
-# The check: the same entries, types, modes, owners, sizes and link targets, and the same hashes.
+# The check: the same entries, types, modes, owners, sizes, link counts and link targets, and the
+# same hashes. Extended attributes and ACLs are copied by `cp -a` but not checked.
 manifest() {
   ( cd "$1" &&
-    find . ! -type d -printf '%p\t%y\t%m\t%U\t%G\t%s\t%l\0' > "$2.a" &&
+    find . ! -type d -printf '%p\t%y\t%m\t%U\t%G\t%s\t%n\t%l\0' > "$2.a" &&
     find . -type d -printf '%p\t%y\t%m\t%U\t%G\0' >> "$2.a" &&
     LC_ALL=C sort -z "$2.a" > "$2" &&
     rm -f "$2.a" )
@@ -128,11 +137,13 @@ cmp -s /tmp/perry-m1 /tmp/perry-m2 || fail "the check failed: the lists of entri
 LC_ALL=C sort -k2 /tmp/perry-h1 > /tmp/perry-h1.s || fail "cannot sort the hashes"
 LC_ALL=C sort -k2 /tmp/perry-h2 > /tmp/perry-h2.s || fail "cannot sort the hashes"
 cmp -s /tmp/perry-h1.s /tmp/perry-h2.s || fail "the check failed: the hashes differ"
-touch "$VERIFIED" || fail "cannot write the marker of the check"
-mv "$STAGE" "$D" || fail "cannot move the copy into place"
-touch "$MARK"
+# Write the marker of the old volume first. If a later step fails, take it back.
+mark_moved || fail "cannot write the moved marker in the old volume"
+unmark() { rm -f "$SRC/.perry-moved"; }
+touch "$VERIFIED" || { unmark; fail "cannot write the marker of the check"; }
+mv "$STAGE" "$D" || { unmark; fail "cannot move the copy into place"; }
+touch "$MARK" || { echo "perry: cannot write the complete marker" >&2; exit 1; }
 rm -f "$VERIFIED"
-finish
 echo "perry: moved the data"
 "#;
 
