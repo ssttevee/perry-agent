@@ -50,7 +50,7 @@ impl Db {
         settled: Option<bool>,
         seen: Option<bool>,
     ) -> Result<SessionMarks> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_write().await?;
         let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM sessions WHERE id = ?")
             .bind(session_id)
             .fetch_optional(&mut *tx)
