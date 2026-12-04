@@ -17,6 +17,7 @@ use perry_protocol::{SessionId, WorkspaceId};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+use crate::api::error::ApiErr;
 use crate::api::fake::{Call, FakeRunner};
 use crate::api::{ApiConfig, AppState, RunnerRequestHandler, router};
 use crate::db::{Db, OidcLogin, SecretsKey, SessionStatus};
@@ -701,4 +702,17 @@ async fn a_target_that_changes_during_the_confirmation_does_not_run() {
         RunnerResponse::Error { code, .. } => assert_eq!(code, "not_found"),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_failure_after_a_done_step_says_what_is_done() {
+    let err = super::after_done(
+        ApiErr::conflict("the session is archived."),
+        "the model change",
+    );
+    assert_eq!(err.code, "conflict");
+    assert!(
+        err.message
+            .contains("Already done and not undone: the model change")
+    );
 }

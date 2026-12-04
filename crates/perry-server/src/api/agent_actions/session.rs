@@ -179,6 +179,50 @@ fn require_private_result(ctx: &ActionCtx<'_>, row: &db::Session, what: &str) ->
     Ok(())
 }
 
+/// The route reads the privacy of the source under its own lock, and the owner can make the
+/// source shared (`PATCH`) at the same time, without that lock. The tool cannot take the lock
+/// of the route (it is not reentrant). So the tool checks the new session after the route. A
+/// shared result of a private session is archived, and the call fails. A prompt of a side
+/// chat can be sent before this check. Follow-up: the route must do the check (WI-159 log).
+async fn ensure_private_result(ctx: &ActionCtx<'_>, out: &Value) -> ApiResult<()> {
+    if !ctx.session.private {
+        return Ok(());
+    }
+    let new = if out["session"].is_object() {
+        &out["session"]
+    } else {
+        out
+    };
+    if new["private"] == json!(true) {
+        return Ok(());
+    }
+    if let Some(id) = new["id"].as_str().and_then(|i| i.parse::<SessionId>().ok()) {
+        let _ = sessions::update(
+            State(ctx.st.clone()),
+            Auth(ctx.user.clone()),
+            Path(id),
+            Body(UpdateSessionRequest {
+                title: None,
+                archived: Some(true),
+                private: None,
+            }),
+        )
+        .await;
+    }
+    Err(ApiErr::conflict(
+        "the source session became shared during the call, so the new session was shared. The server archived it.",
+    ))
+}
+
+/// The error of a step that follows a step that is done already.
+fn after_done(err: ApiErr, done: &str) -> ApiErr {
+    ApiErr::new(
+        err.status,
+        err.code,
+        format!("{} Already done and not undone: {done}.", err.message),
+    )
+}
+
 /// The sessions that `row` is a descendant of, and the session itself.
 async fn is_self_or_ancestor(ctx: &ActionCtx<'_>, row: &db::Session) -> ApiResult<bool> {
     let mut next = Some(ctx.session.clone());
@@ -391,7 +435,9 @@ impl AgentTool for Tool {
                     Body(ForkSessionRequest { entry_id }),
                 )
                 .await?;
-                json_of(out)
+                let out = json_of(out)?;
+                ensure_private_result(ctx, &out).await?;
+                Ok(out)
             }
             "side_chat" => {
                 let map = object(args, &["session", "prompt", "client_request_id"])?;
@@ -408,7 +454,9 @@ impl AgentTool for Tool {
                     }),
                 )
                 .await?;
-                json_of(out)
+                let out = json_of(out)?;
+                ensure_private_result(ctx, &out).await?;
+                Ok(out)
             }
             "abort" => {
                 let map = object(args, &["session"])?;
@@ -732,11 +780,13 @@ async fn exec_update(ctx: &ActionCtx<'_>, args: &Value, plan: &Plan) -> ApiResul
     // The routes are separate, so a failure of a later step leaves the earlier steps done.
     // The model comes first. The archive is last, because an archived session cannot change.
     let mut view = None;
+    let mut model_done = false;
     if let Some(model) = changes.model {
         let Json(out) =
             sessions::set_model(State(st.clone()), Auth(user.clone()), Path(id), Body(model))
                 .await?;
         view = Some(json_of(out)?);
+        model_done = true;
     }
     if changes.title.is_some() || changes.archive {
         let Json(out) = sessions::update(
@@ -749,7 +799,14 @@ async fn exec_update(ctx: &ActionCtx<'_>, args: &Value, plan: &Plan) -> ApiResul
                 private: None,
             }),
         )
-        .await?;
+        .await
+        .map_err(|e| {
+            if model_done {
+                after_done(e, "the model change")
+            } else {
+                e
+            }
+        })?;
         view = Some(json_of(out.session)?);
     }
     Ok(json!({"session": view}))
