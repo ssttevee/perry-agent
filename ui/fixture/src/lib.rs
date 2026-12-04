@@ -95,6 +95,7 @@ struct State_ {
     executors: executors::Executors,
     updates: updates::Updates,
     links: workspace_links::Links,
+    env: env_settings::EnvSettings,
     terminals: terminal::Terminals,
     /// The `restored_from` value that a restore (`archived: false`) answers with.
     restored_from: Option<String>,
@@ -274,6 +275,7 @@ impl FixtureServer {
             .merge(executors::routes())
             .merge(updates::routes())
             .merge(workspace_links::routes())
+            .merge(env_settings::routes())
             .merge(terminal::routes())
             .route("/api/v1/ws", get(ws_handler))
             .with_state(shared.clone());
@@ -805,6 +807,7 @@ macro_rules! auth {
 
 mod children;
 mod delegates;
+mod env_settings;
 mod executors;
 mod extensions;
 mod files;
