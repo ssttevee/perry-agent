@@ -414,6 +414,102 @@ async fn a_role_change_reloads_the_workspaces_and_me_reads_the_admin_flag() {
     assert!(s.store.me(s.server).await.unwrap().is_admin);
 }
 
+fn link_json(link: &str, other: u64, name: &str) -> Value {
+    json!({"id": link,
+           "workspace": {"id": id(other), "name": name, "slug": name.to_lowercase()},
+           "created_by": id(7), "created_at": "2026-12-04T10:00:00Z"})
+}
+
+#[tokio::test]
+async fn workspace_links_list_create_and_remove() {
+    let base = format!("/api/v1/workspaces/{}/links", id(1));
+    let s = setup(vec![
+        (
+            &format!("GET {base}"),
+            200,
+            None,
+            json!({"items": [link_json("l-1", 2, "Fabrum")]}),
+        ),
+        (
+            &format!("POST {base}"),
+            201,
+            None,
+            link_json("l-2", 3, "Docs"),
+        ),
+        (&format!("DELETE {base}/l-2"), 204, None, json!({})),
+    ])
+    .await;
+    let links = s.store.workspace_links(s.server, ws()).await.unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].workspace.name, "Fabrum");
+    assert_eq!(links[0].created_by.to_string(), id(7));
+
+    let other: WorkspaceId = id(3).parse().unwrap();
+    let made = s
+        .store
+        .create_workspace_link(s.server, ws(), other)
+        .await
+        .unwrap();
+    assert_eq!(made.id, "l-2");
+    let (method, _, body) = last(&s);
+    assert_eq!(method, "POST");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"workspace_id": id(3)})
+    );
+
+    s.store
+        .remove_workspace_link(s.server, ws(), "l-2")
+        .await
+        .unwrap();
+    assert_eq!(last(&s).0, "DELETE");
+}
+
+#[tokio::test]
+async fn workspace_link_errors_keep_status_and_code() {
+    let base = format!("/api/v1/workspaces/{}/links", id(1));
+    let s = setup(vec![
+        (
+            &format!("POST {base}"),
+            409,
+            None,
+            json!({"code": "already_linked", "message": "already linked"}),
+        ),
+        (
+            &format!("DELETE {base}/l-1"),
+            403,
+            None,
+            json!({"code": "forbidden", "message": "no"}),
+        ),
+    ])
+    .await;
+    let other: WorkspaceId = id(3).parse().unwrap();
+    let err = s
+        .store
+        .create_workspace_link(s.server, ws(), other)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        perry_client_core::Error::Api { status: 409, ref code, .. } if code == "already_linked"
+    ));
+    let err = s
+        .store
+        .remove_workspace_link(s.server, ws(), "l-1")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        perry_client_core::Error::Api { status: 403, .. }
+    ));
+    // An older server has no route and answers 404.
+    let err = s.store.workspace_links(s.server, ws()).await.unwrap_err();
+    assert!(matches!(
+        err,
+        perry_client_core::Error::Api { status: 404, .. }
+    ));
+}
+
 #[tokio::test]
 async fn calls_on_an_unknown_server_fail() {
     let s = setup(vec![]).await;

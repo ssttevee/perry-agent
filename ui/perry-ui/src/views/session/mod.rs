@@ -32,6 +32,7 @@ mod parity_view;
 mod prompt_box;
 mod side_chat;
 mod transcript;
+mod workspace_message;
 
 pub use find::OpenFind;
 pub use prompt_box::{chip, menu_chip, prompt_card, send_button, stop_button};
