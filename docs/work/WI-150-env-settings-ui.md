@@ -1,6 +1,6 @@
 # WI-150: Environment settings: settings pages
 
-- Status: todo
+- Status: in-progress
 - Wave: 48
 - Depends on: – (the contract is `docs/design-v9.md` section 11.5)
 - Path: `crates/perry-protocol` (the REST types, shared with WI-149), `crates/perry-client-core` (the API), `ui/perry-ui/src/views/settings/` (two new pages and the navigation)
