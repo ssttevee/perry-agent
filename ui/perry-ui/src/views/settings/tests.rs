@@ -116,6 +116,11 @@ pub(super) fn start<'a>(
     wait_for(cx, "the workspace", move |_| {
         !st.workspaces(server).is_empty() && !st.projects(server).is_empty()
     });
+    // The app learns of the lists one event after the store. Until then the sidebar shows no
+    // workspace, and "Manage servers" would open the Instance group (a real, rare state).
+    wait_for(cx, "the sidebar workspace", |cx| {
+        app.read_with(cx, |app, _| app.current_workspace().is_some())
+    });
     (
         Env {
             fixture,
