@@ -2225,15 +2225,16 @@ async fn a_too_large_answer_is_refused_and_the_link_stays() {
 #[tokio::test]
 async fn a_too_large_event_is_replaced_and_a_replay_does_not_close_the_link() {
     let fx = Fixture::new().await;
-    let mut config = fx.client_config();
-    config.backoff_min = Duration::from_millis(1500);
-    config.backoff_max = Duration::from_millis(1500);
-    let (client, mut rx) = RunnerClient::connect(config).await.unwrap();
-    assert!(matches!(next(&mut rx).await, ClientEvent::Connected { .. }));
-    let sid = start(&client, fx.dir.path()).await;
-    // Another connection takes over. The client is away while the big event happens.
+    let (first, mut first_rx) = RunnerClient::connect(fx.client_config()).await.unwrap();
+    assert!(matches!(
+        next(&mut first_rx).await,
+        ClientEvent::Connected { .. }
+    ));
+    let sid = start(&first, fx.dir.path()).await;
+    // The first client goes away before the big event. A client that reconnects during the
+    // turn would replace the raw connection below and cut its events (a flaky failure).
+    first.shutdown().await;
     let mut other = raw(&fx).await;
-    until(&mut rx, |e| matches!(e, ClientEvent::Disconnected)).await;
     raw_send(
         &mut other,
         ServerToRunner::Rpc {
@@ -2261,11 +2262,12 @@ async fn a_too_large_event_is_replaced_and_a_replay_does_not_close_the_link() {
     );
     drop(other);
 
-    // The client reconnects and replays the events. The big event comes as the small one.
-    let replay = until(&mut rx, |e| {
-        is_settled(e) && matches!(e, ClientEvent::SessionEvent { replay: true, .. })
-    })
-    .await;
+    // A client connects after the turn and replays the events. The big event comes as the
+    // small one.
+    let (client, mut rx) = RunnerClient::connect(fx.client_config()).await.unwrap();
+    assert!(matches!(next(&mut rx).await, ClientEvent::Connected { .. }));
+    client.resync(sid, 0).await.unwrap();
+    let replay = until(&mut rx, is_settled).await;
     let replaced = replay
         .iter()
         .filter(|e| event_type(e) == Some("perry_event_too_large"))

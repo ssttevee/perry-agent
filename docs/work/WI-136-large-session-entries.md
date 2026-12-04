@@ -75,6 +75,8 @@ Confirmed with a test. The fake pi sends an answer of 20 MiB through the runner 
 - With `paged=true`, the first page has the newest 1471 entries (4.2 MB) in 0.5 s. All 15 pages (6428 entries, 59 MB) load in 7.2 s, about 0.5 s for each page.
 - The server log has no lost link, warning or error during the reads.
 
+- Flaky test fixed (2026-12-04, orchestrator): `a_too_large_event_is_replaced_and_a_replay_does_not_close_the_link` failed two times with `ResetWithoutClosingHandshake`. The test client reconnected after its back-off (1.5 s with jitter) while the raw connection still read the turn, and the new connection replaced the raw one. Now the first client shuts down before the turn, and a new client connects after it and asks for the replay with `resync`. The daemon test file passed 15 times in a row.
+
 ## Follow-ups
 
 - UI: load the history lazily (the newest page first, older pages on scroll up). It needs a prepend operation in the session view that keeps the live events and the baseline.
