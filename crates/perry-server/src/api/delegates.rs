@@ -231,6 +231,36 @@ impl RunnerRequestHandler for AppState {
                     },
                 }
             }
+            RunnerRequest::LinkedSessions {
+                session_id,
+                workspace: filter,
+                limit,
+            } => match super::workspace_links::linked_sessions(
+                self, workspace, session_id, filter, limit,
+            )
+            .await
+            {
+                Ok(workspaces) => RunnerResponse::LinkedSessions { workspaces },
+                Err(err) => super::workspace_links::error_response(err),
+            },
+            RunnerRequest::MessageSession {
+                session_id,
+                target_session_id,
+                text,
+                mode,
+            } => match super::workspace_links::message_session(
+                self,
+                workspace,
+                session_id,
+                target_session_id,
+                text,
+                mode,
+            )
+            .await
+            {
+                Ok(status) => RunnerResponse::MessageDelivered { status },
+                Err(err) => super::workspace_links::error_response(err),
+            },
             RunnerRequest::StartUpdate { session_id, tag } => {
                 super::updates::runner_start(self, workspace, session_id, tag).await
             }

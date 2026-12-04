@@ -365,6 +365,8 @@ struct Inner {
     side_chats: crate::side_chat::SideChats,
     /// The links of the prompt of each session (WI-072).
     links: crate::links::LinkSlots,
+    /// The messages from linked workspaces that wait for the extension (WI-143).
+    workspace_messages: crate::workspace_messages::WorkspaceMessageSlots,
     /// Remote commands: `list_runners` and `run_on` (design-v6).
     execs: crate::exec::Execs,
 }
@@ -417,6 +419,7 @@ impl Delegates {
                 unknown: Mutex::default(),
                 side_chats: Default::default(),
                 links: Default::default(),
+                workspace_messages: Default::default(),
             }),
         }
     }
@@ -508,6 +511,7 @@ impl Delegates {
         self.drop_token(id);
         self.inner.side_chats.forget(id);
         self.inner.links.forget(id);
+        self.inner.workspace_messages.forget(id);
         let mut entries = self.inner.entries.lock().expect("entries lock");
         if entries.get(&id).is_some_and(|e| e.parent.is_none()) {
             entries.remove(&id);
@@ -522,6 +526,20 @@ impl Delegates {
     /// The prompt that carried the links failed. Drop the links of this delivery.
     pub fn clear_links(&self, id: SessionId, delivery_id: &str) {
         self.inner.links.clear_if(id, delivery_id);
+    }
+
+    /// Keep a message from a linked workspace until the extension reads it (WI-143).
+    pub fn set_workspace_message(
+        &self,
+        id: SessionId,
+        context: perry_protocol::runner::WorkspaceMessageContext,
+    ) {
+        self.inner.workspace_messages.set(id, context);
+    }
+
+    /// The prompt of a workspace message failed. Drop its context.
+    pub fn clear_workspace_message(&self, id: SessionId, delivery_id: &str) {
+        self.inner.workspace_messages.clear(id, delivery_id);
     }
 
     /// Set the fork point of a side chat after the runner has read it from the forked file.
@@ -576,6 +594,7 @@ impl Delegates {
     fn observe(&self, key: &str, event: &Value) {
         if let Ok(id) = key.parse::<SessionId>() {
             self.inner.links.observe(id, event);
+            self.inner.workspace_messages.observe(id, event);
         }
         let kind = event
             .get("type")
@@ -698,6 +717,24 @@ impl Delegates {
                     None => json!({"links": null}),
                 },
             )),
+            (Method::GET, ["context", "workspace-message"]) => {
+                let id = crate::workspace_messages::query_value(query.as_deref(), "id")
+                    .unwrap_or_default();
+                Ok(json_response(
+                    StatusCode::OK,
+                    &match self.inner.workspace_messages.take(caller.session_id, &id) {
+                        Some(c) => json!({"message": c}),
+                        None => json!({"message": null}),
+                    },
+                ))
+            }
+            (Method::GET, ["workspaces", "linked-sessions"]) => {
+                self.linked_sessions(caller, query.as_deref()).await
+            }
+            (Method::POST, ["workspaces", "message"]) => {
+                let body: WorkspaceMessageBody = read_body(req).await?;
+                self.message_session(caller, body).await
+            }
             (Method::GET, ["threads"]) => self.threads(caller).await,
             (Method::GET, ["threads", id, "entries"]) => {
                 self.thread_entries(caller, id, query.as_deref()).await
@@ -729,6 +766,88 @@ impl Delegates {
                 StatusCode::NOT_FOUND,
                 "not_found",
                 "no such path".into(),
+            )),
+        }
+    }
+
+    /// Ask the server and map a failure to an HTTP error. The caller handles the success.
+    async fn ask_server(&self, request: RunnerRequest) -> Result<RunnerResponse, HttpError> {
+        match self.inner.requests.request(request).await {
+            Ok(RunnerResponse::Error { code, message }) => {
+                let status = match code.as_str() {
+                    "not_found" => StatusCode::NOT_FOUND,
+                    "conflict" => StatusCode::CONFLICT,
+                    "bad_request" | "invalid_request" | "invalid_input" => StatusCode::BAD_REQUEST,
+                    "forbidden" => StatusCode::FORBIDDEN,
+                    "rate_limited" => StatusCode::TOO_MANY_REQUESTS,
+                    _ => StatusCode::BAD_GATEWAY,
+                };
+                Err(HttpError(status, "server_error", message))
+            }
+            Ok(response) => Ok(response),
+            Err(e) => Err(HttpError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                format!("the server did not answer: {e}"),
+            )),
+        }
+    }
+
+    /// `GET /workspaces/linked-sessions?workspace=&limit=`: the sessions of the linked
+    /// workspaces (WI-143). The sender is the session of the token.
+    async fn linked_sessions(&self, caller: TokenInfo, query: Option<&str>) -> HttpResult {
+        let limit = match crate::workspace_messages::query_value(query, "limit") {
+            Some(v) if !v.is_empty() => Some(v.parse::<u32>().map_err(|_| {
+                HttpError(
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "limit must be a whole number".into(),
+                )
+            })?),
+            _ => None,
+        };
+        let workspace = crate::workspace_messages::query_value(query, "workspace")
+            .filter(|w| !w.trim().is_empty());
+        let answer = self
+            .ask_server(RunnerRequest::LinkedSessions {
+                session_id: caller.session_id,
+                workspace,
+                limit,
+            })
+            .await?;
+        match answer {
+            RunnerResponse::LinkedSessions { workspaces } => Ok(json_response(
+                StatusCode::OK,
+                &json!({"workspaces": workspaces}),
+            )),
+            _ => Err(HttpError(
+                StatusCode::BAD_GATEWAY,
+                "server_error",
+                "the server answered with the wrong response".into(),
+            )),
+        }
+    }
+
+    /// `POST /workspaces/message {session, text, mode?}`: a message to a session of a linked
+    /// workspace (WI-143). The sender is the session of the token. The body cannot name it.
+    async fn message_session(&self, caller: TokenInfo, body: WorkspaceMessageBody) -> HttpResult {
+        let answer = self
+            .ask_server(RunnerRequest::MessageSession {
+                session_id: caller.session_id,
+                target_session_id: body.session,
+                text: body.text,
+                mode: body.mode.unwrap_or_default(),
+            })
+            .await?;
+        match answer {
+            RunnerResponse::MessageDelivered { status } => Ok(json_response(
+                StatusCode::OK,
+                &json!({"delivered": true, "status": status}),
+            )),
+            _ => Err(HttpError(
+                StatusCode::BAD_GATEWAY,
+                "server_error",
+                "the server answered with the wrong response".into(),
             )),
         }
     }
@@ -893,6 +1012,8 @@ impl Delegates {
             }
             Ok(
                 RunnerResponse::ReadableThreads { .. }
+                | RunnerResponse::LinkedSessions { .. }
+                | RunnerResponse::MessageDelivered { .. }
                 | RunnerResponse::Executors { .. }
                 | RunnerResponse::Executor { .. }
                 | RunnerResponse::ExecAccepted { .. }
@@ -1131,6 +1252,16 @@ async fn wait_final(rx: &mut watch::Receiver<Snapshot>, limit: Duration) -> Snap
         Ok(Err(_)) => Snapshot::failed("the delegate state is gone"),
         Err(_) => rx.borrow().clone(),
     }
+}
+
+/// The body of `POST /workspaces/message`. There is no sender field.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceMessageBody {
+    session: SessionId,
+    text: String,
+    #[serde(default)]
+    mode: Option<perry_protocol::runner::MessageMode>,
 }
 
 #[derive(Deserialize)]

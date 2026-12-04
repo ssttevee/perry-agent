@@ -6,6 +6,7 @@ use perry_protocol::executor;
 use perry_protocol::rest::*;
 use perry_protocol::runner::*;
 use perry_protocol::terminal::{TerminalResizeAt, TerminalSize};
+use perry_protocol::workspace_links::*;
 use perry_protocol::*;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -2990,5 +2991,118 @@ fn import_session_types() {
         },
         json!({"sessions": [{"key": "root", "session_id": SESSION}], "warnings": ["w"],
                "source": {"app": "app", "version": "1", "exported_at": "2026-11-01T10:00:00Z"}}),
+    );
+}
+
+// ---- workspace links (WI-143, design-v9) ----
+
+const LINK: &str = "018f6b2e-7c3e-7000-8000-000000000009";
+const WS2: &str = "018f6b2e-7c3f-7000-8000-00000000000a";
+
+#[test]
+fn workspace_link_rest_types() {
+    let link = WorkspaceLink {
+        id: LINK.to_owned(),
+        workspace: LinkedWorkspace {
+            id: WS2.parse().unwrap(),
+            name: "Fabrum".into(),
+            slug: "fabrum".into(),
+        },
+        created_by: USER.parse().unwrap(),
+        created_at: "2026-12-04T10:00:00.000Z".into(),
+    };
+    let json = json!({"id": LINK, "workspace": {"id": WS2, "name": "Fabrum", "slug": "fabrum"},
+        "created_by": USER, "created_at": "2026-12-04T10:00:00.000Z"});
+    check(link.clone(), json.clone());
+    check(List { items: vec![link] }, json!({"items": [json]}));
+    check(
+        CreateWorkspaceLinkRequest {
+            workspace_id: WS2.parse().unwrap(),
+        },
+        json!({"workspace_id": WS2}),
+    );
+}
+
+#[test]
+fn workspace_link_runner_messages() {
+    check(
+        RunnerRequest::LinkedSessions {
+            session_id: SESSION.parse().unwrap(),
+            workspace: None,
+            limit: None,
+        },
+        json!({"type": "linked_sessions", "session_id": SESSION}),
+    );
+    check(
+        RunnerRequest::LinkedSessions {
+            session_id: SESSION.parse().unwrap(),
+            workspace: Some("fabrum".into()),
+            limit: Some(5),
+        },
+        json!({"type": "linked_sessions", "session_id": SESSION, "workspace": "fabrum", "limit": 5}),
+    );
+    check(
+        RunnerRequest::MessageSession {
+            session_id: SESSION.parse().unwrap(),
+            target_session_id: WS2.parse().unwrap(),
+            text: "hi".into(),
+            mode: MessageMode::Steer,
+        },
+        json!({"type": "message_session", "session_id": SESSION, "target_session_id": WS2,
+            "text": "hi", "mode": "steer"}),
+    );
+    // A request without a mode is `auto`.
+    let parsed: RunnerRequest = serde_json::from_value(json!({"type": "message_session",
+        "session_id": SESSION, "target_session_id": WS2, "text": "hi"}))
+    .unwrap();
+    assert!(matches!(
+        parsed,
+        RunnerRequest::MessageSession {
+            mode: MessageMode::Auto,
+            ..
+        }
+    ));
+    check(
+        RunnerResponse::LinkedSessions {
+            workspaces: vec![LinkedWorkspaceSessions {
+                id: WS2.parse().unwrap(),
+                name: "Fabrum".into(),
+                slug: "fabrum".into(),
+                sessions: vec![LinkedSession {
+                    id: SESSION.parse().unwrap(),
+                    title: None,
+                    kind: "side_chat".into(),
+                    status: "idle".into(),
+                    last_activity_at: "2026-12-04T10:00:00.000Z".into(),
+                    project: Some("ui".into()),
+                }],
+            }],
+        },
+        json!({"type": "linked_sessions", "workspaces": [{"id": WS2, "name": "Fabrum",
+            "slug": "fabrum", "sessions": [{"id": SESSION, "kind": "side_chat", "status": "idle",
+            "last_activity_at": "2026-12-04T10:00:00.000Z", "project": "ui"}]}]}),
+    );
+    check(
+        RunnerResponse::MessageDelivered {
+            status: "stopped".into(),
+        },
+        json!({"type": "message_delivered", "status": "stopped"}),
+    );
+    check(
+        WorkspaceMessageContext {
+            delivery_id: "d1".into(),
+            content: "text".into(),
+            details: WorkspaceMessageDetails {
+                from_workspace_id: WS.parse().unwrap(),
+                from_workspace_name: "Perry".into(),
+                from_session_id: SESSION.parse().unwrap(),
+                from_title: "Work".into(),
+                sent_by: Some(json!({"id": USER, "name": "Ann"})),
+            },
+            deliver_as: Some(WorkspaceMessageDelivery::FollowUp),
+        },
+        json!({"delivery_id": "d1", "content": "text", "details": {"from_workspace_id": WS,
+            "from_workspace_name": "Perry", "from_session_id": SESSION, "from_title": "Work",
+            "sent_by": {"id": USER, "name": "Ann"}}, "deliver_as": "follow_up"}),
     );
 }

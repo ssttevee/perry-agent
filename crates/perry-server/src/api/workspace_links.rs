@@ -1,0 +1,558 @@
+//! Workspace links (WI-143, design-v9).
+//!
+//! # Routes
+//!
+//! `GET`, `POST` and `DELETE` on `/workspaces/{ws}/links`. A change sends `workspace_links_changed`
+//! to the members of both workspaces, so that open settings pages update.
+//!
+//! # Runner requests
+//!
+//! `RunnerRequest::LinkedSessions` lists the sessions of the linked workspaces. The list has no
+//! transcript content. `RunnerRequest::MessageSession` sends a message from a session to a
+//! session of a linked workspace. The checks run in this order (design-v9 section 5):
+//!
+//! 1. The sender and the target exist. The target and both workspaces are not archived.
+//! 2. A link joins the two workspaces. The same workspace is refused.
+//! 3. The user (the sender of the last prompt of the sender session, else its owner) has the
+//!    `UseSessions` right in the target workspace.
+//! 4. The rate limit: 20 messages from one session and 60 for one link in 10 minutes.
+//!
+//! The message goes to pi as a prompt command with the key `perry_workspace_message`. The text
+//! of the command runs the extension command `perry-workspace-message`, which makes the custom
+//! message `perry-workspace-message`. So pi has one message, and the delivery works the same for
+//! an idle target and for a running one.
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use perry_protocol::rest::List;
+use perry_protocol::runner::{
+    LinkedSession, LinkedWorkspaceSessions, MessageMode, RunnerResponse, WORKSPACE_MESSAGE_COMMAND,
+    WorkspaceMessageContext, WorkspaceMessageDelivery,
+};
+use perry_protocol::workspace_links::{
+    CreateWorkspaceLinkRequest, LinkedWorkspace, WorkspaceLink, WorkspaceMessageDetails,
+};
+use perry_protocol::{self as p, SessionId, WorkspaceId};
+
+use super::error::{ApiErr, ApiResult};
+use super::extract::{Auth, Body, Path};
+use super::mapping;
+use super::sessions::{PromptExtras, send_prompt_with};
+use super::state::AppState;
+use crate::db::{
+    self, Action, MessageReservation, SessionStatus, SessionTrigger, WorkspaceLinkRow,
+};
+
+/// The default and the largest number of sessions for each linked workspace.
+const DEFAULT_LIMIT: u32 = 30;
+const MAX_LIMIT: u32 = 100;
+/// The most bytes of the text of one message.
+pub const MAX_MESSAGE_BYTES: usize = 100 * 1024;
+/// The most characters of a title or a name in the header of a message.
+const NAME_MAX: usize = 120;
+
+// ---- routes ----
+
+fn link_view(row: &WorkspaceLinkRow, other: &db::Workspace) -> ApiResult<WorkspaceLink> {
+    Ok(WorkspaceLink {
+        id: row.id.clone(),
+        workspace: LinkedWorkspace {
+            id: mapping::id(&other.id)?,
+            name: other.name.clone(),
+            slug: other.slug.clone(),
+        },
+        created_by: mapping::id(&row.created_by)?,
+        created_at: row.created_at.clone(),
+    })
+}
+
+async fn view_from(st: &AppState, row: &WorkspaceLinkRow, ws: &str) -> ApiResult<WorkspaceLink> {
+    let other_id = row
+        .other(ws)
+        .ok_or_else(|| ApiErr::not_found("link"))?
+        .to_owned();
+    let other = st
+        .db
+        .get_workspace(&other_id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("workspace"))?;
+    link_view(row, &other)
+}
+
+/// `GET /workspaces/{ws}/links`
+pub async fn list(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(ws): Path<WorkspaceId>,
+) -> ApiResult<Json<List<WorkspaceLink>>> {
+    let ws_id = ws.to_string();
+    st.authorize(&user, &ws_id, Action::View).await?;
+    let rows = st.db.list_workspace_links(&ws_id).await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in &rows {
+        items.push(view_from(&st, row, &ws_id).await?);
+    }
+    Ok(Json(List { items }))
+}
+
+/// `POST /workspaces/{ws}/links`: the owner of both workspaces, or an admin.
+pub async fn create(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path(ws): Path<WorkspaceId>,
+    Body(req): Body<CreateWorkspaceLinkRequest>,
+) -> ApiResult<(StatusCode, Json<WorkspaceLink>)> {
+    let ws_id = ws.to_string();
+    let other_id = req.workspace_id.to_string();
+    // A workspace that the caller cannot see is 404, also for the other side.
+    st.authorize(&user, &ws_id, Action::View).await?;
+    st.authorize(&user, &other_id, Action::View).await?;
+    if ws_id == other_id {
+        return Err(ApiErr::new(
+            StatusCode::BAD_REQUEST,
+            "self_link",
+            "a workspace cannot link to itself",
+        ));
+    }
+    st.authorize_write(&user, &ws_id, Action::ManageMembers)
+        .await?;
+    st.authorize_write(&user, &other_id, Action::ManageMembers)
+        .await?;
+    let row = match st
+        .db
+        .create_workspace_link(&ws_id, &other_id, &user.user_id)
+        .await
+    {
+        Ok(row) => row,
+        Err(db::DbError::Conflict(_)) => {
+            return Err(ApiErr::new(
+                StatusCode::CONFLICT,
+                "already_linked",
+                "these workspaces are linked already",
+            ));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    publish_both(&st, &row).await;
+    let view = view_from(&st, &row, &ws_id).await?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// `DELETE /workspaces/{ws}/links/{id}`: the owner of either workspace, or an admin.
+pub async fn delete(
+    State(st): State<AppState>,
+    Auth(user): Auth,
+    Path((ws, id)): Path<(WorkspaceId, String)>,
+) -> ApiResult<StatusCode> {
+    let ws_id = ws.to_string();
+    st.authorize(&user, &ws_id, Action::View).await?;
+    let row = st
+        .db
+        .get_workspace_link(&id)
+        .await?
+        .filter(|row| row.other(&ws_id).is_some())
+        .ok_or_else(|| ApiErr::not_found("link"))?;
+    let other_id = row.other(&ws_id).unwrap_or_default().to_owned();
+    let owner_here = st
+        .db
+        .can(&user.user_id, Action::ManageMembers, Some(&ws_id))
+        .await?;
+    let owner_there = !owner_here
+        && st
+            .db
+            .can(&user.user_id, Action::ManageMembers, Some(&other_id))
+            .await?;
+    if !owner_here && !owner_there {
+        return Err(ApiErr::forbidden(
+            "you must be an owner of one of the linked workspaces",
+        ));
+    }
+    st.db.delete_workspace_link(&row.id).await?;
+    publish_both(&st, &row).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Tell the members of both workspaces that their links changed, so that open settings pages
+/// reload (`ServerMsg::WorkspaceLinksChanged`).
+async fn publish_both(st: &AppState, row: &WorkspaceLinkRow) {
+    use perry_protocol::client_ws::ServerMsg;
+    for id in [&row.workspace_a, &row.workspace_b] {
+        let Ok(workspace_id) = mapping::id::<WorkspaceId>(id) else {
+            continue;
+        };
+        st.hub.publish(
+            workspace_id,
+            &[perry_protocol::Topic::Workspace(workspace_id)],
+            &ServerMsg::WorkspaceLinksChanged { workspace_id },
+        );
+    }
+}
+
+// ---- runner requests ----
+
+/// The session of the sender. It must belong to the workspace of the runner that asks, so a
+/// runner cannot act for a session of another workspace.
+async fn sender_of(
+    st: &AppState,
+    runner_workspace: WorkspaceId,
+    session_id: SessionId,
+) -> ApiResult<db::Session> {
+    st.db
+        .get_session(&session_id.to_string())
+        .await?
+        .filter(|row| row.workspace_id == runner_workspace.to_string())
+        .ok_or_else(|| ApiErr::not_found("session"))
+}
+
+/// The kind of a session in the list (design-v9 section 4).
+fn kind_of(row: &db::Session) -> &'static str {
+    match row.trigger {
+        SessionTrigger::SideChat => "side_chat",
+        SessionTrigger::Delegate => "delegate",
+        _ if row.forked_from.is_some() => "fork",
+        _ if row.project_id.is_none() => "chat",
+        _ => "session",
+    }
+}
+
+fn matches_filter(workspace: &db::Workspace, filter: &str) -> bool {
+    let filter = filter.trim();
+    workspace.id == filter
+        || workspace.slug.eq_ignore_ascii_case(filter)
+        || workspace.name.eq_ignore_ascii_case(filter)
+}
+
+/// `RunnerRequest::LinkedSessions`.
+pub(crate) async fn linked_sessions(
+    st: &AppState,
+    runner_workspace: WorkspaceId,
+    session_id: SessionId,
+    filter: Option<String>,
+    limit: Option<u32>,
+) -> ApiResult<Vec<LinkedWorkspaceSessions>> {
+    let sender = sender_of(st, runner_workspace, session_id).await?;
+    let own = st
+        .db
+        .get_workspace(&sender.workspace_id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("workspace"))?;
+    if own.archived_at.is_some() {
+        return Ok(Vec::new());
+    }
+    let limit = i64::from(limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT));
+    let filter = filter.filter(|f| !f.trim().is_empty());
+    let mut out = Vec::new();
+    let mut linked = 0usize;
+    for link in st.db.list_workspace_links(&own.id).await? {
+        let Some(other_id) = link.other(&own.id) else {
+            continue;
+        };
+        let Some(other) = st.db.get_workspace(other_id).await? else {
+            continue;
+        };
+        if other.archived_at.is_some() {
+            continue;
+        }
+        linked += 1;
+        if filter
+            .as_deref()
+            .is_some_and(|f| !matches_filter(&other, f))
+        {
+            continue;
+        }
+        let rows = st.db.list_linked_sessions(&other.id, limit).await?;
+        out.push(LinkedWorkspaceSessions {
+            id: mapping::id(&other.id)?,
+            name: other.name.clone(),
+            slug: other.slug.clone(),
+            sessions: rows
+                .iter()
+                .map(|r| {
+                    Ok(LinkedSession {
+                        id: mapping::id(&r.session.id)?,
+                        title: r.session.title.clone(),
+                        kind: kind_of(&r.session).to_owned(),
+                        status: r.session.status.as_str().to_owned(),
+                        last_activity_at: r.session.last_activity_at.clone(),
+                        project: r.project_name.clone(),
+                    })
+                })
+                .collect::<ApiResult<_>>()?,
+        });
+    }
+    if out.is_empty()
+        && let Some(f) = filter
+        && linked > 0
+    {
+        return Err(ApiErr::not_found(&format!("linked workspace \"{f}\"")));
+    }
+    Ok(out)
+}
+
+/// Collapse white space and cut a name for the header of a message.
+fn clean(text: &str) -> String {
+    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    one_line.chars().take(NAME_MAX).collect()
+}
+
+/// The text that pi gets (design-v9 section 5).
+pub(crate) fn message_content(
+    sender_title: Option<&str>,
+    sender_id: &str,
+    workspace_name: &str,
+    user_name: &str,
+    text: &str,
+) -> String {
+    let title = sender_title.map(clean).filter(|t| !t.is_empty());
+    format!(
+        "Message from session \"{}\" ({sender_id}) in workspace \"{}\", sent for {}:\n\n{text}\n\nTo answer, call message_session with session=\"{sender_id}\".",
+        title.as_deref().unwrap_or("Untitled"),
+        clean(workspace_name),
+        clean(user_name),
+    )
+}
+
+fn user_label(user: &db::User) -> String {
+    user.display_name
+        .clone()
+        .filter(|n| !n.trim().is_empty())
+        .or_else(|| user.email.clone())
+        .unwrap_or_else(|| user.id.clone())
+}
+
+fn rate_limited(message: &str) -> ApiErr {
+    ApiErr::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", message)
+}
+
+/// `RunnerRequest::MessageSession`. Returns the status of the target before the message.
+pub(crate) async fn message_session(
+    st: &AppState,
+    runner_workspace: WorkspaceId,
+    session_id: SessionId,
+    target_session_id: SessionId,
+    text: String,
+    mode: MessageMode,
+) -> ApiResult<String> {
+    if text.trim().is_empty() {
+        return Err(ApiErr::bad_request("text must not be empty"));
+    }
+    if text.len() > MAX_MESSAGE_BYTES {
+        return Err(ApiErr::bad_request("text is too long"));
+    }
+    // 1. The sessions and the workspaces.
+    let sender = sender_of(st, runner_workspace, session_id).await?;
+    let target = st
+        .db
+        .get_session(&target_session_id.to_string())
+        .await?
+        .ok_or_else(|| ApiErr::not_found("target session"))?;
+    if target.archived_at.is_some() {
+        return Err(ApiErr::conflict("the target session is archived"));
+    }
+    let from_ws = st
+        .db
+        .get_workspace(&sender.workspace_id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("workspace"))?;
+    let to_ws = st
+        .db
+        .get_workspace(&target.workspace_id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("target workspace"))?;
+    if from_ws.archived_at.is_some() || to_ws.archived_at.is_some() {
+        return Err(ApiErr::conflict("a workspace is archived"));
+    }
+    // 2. The link.
+    if from_ws.id == to_ws.id {
+        return Err(ApiErr::bad_request(
+            "the target is in the same workspace; use read_thread and delegate for that",
+        ));
+    }
+    let link = st
+        .db
+        .find_workspace_link(&from_ws.id, &to_ws.id)
+        .await?
+        .ok_or_else(|| ApiErr::forbidden("the workspaces are not linked"))?;
+    // 3. The user.
+    let user_id = match st.db.last_prompt_user(&sender.id).await? {
+        Some(id) => id,
+        None => sender.created_by.clone(),
+    };
+    let user = st
+        .db
+        .get_user(&user_id)
+        .await?
+        .ok_or_else(|| ApiErr::forbidden("the user of the sender session does not exist"))?;
+    if !st
+        .db
+        .can(&user.id, Action::UseSessions, Some(&to_ws.id))
+        .await?
+    {
+        return Err(ApiErr::forbidden(format!(
+            "user {} cannot use sessions in workspace {}",
+            user_label(&user),
+            to_ws.name
+        )));
+    }
+    // 4. The rate limit. The record is the count, so it comes before the send.
+    let reservation = match st
+        .db
+        .reserve_workspace_message(&link.id, &sender.id, &target.id, &user.id)
+        .await
+    {
+        Ok(r) => r,
+        // The link went away between the check and the record.
+        Err(db::DbError::Conflict(_)) => {
+            return Err(ApiErr::forbidden("the workspaces are not linked"));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let reserved = match reservation {
+        MessageReservation::Reserved(id) => id,
+        MessageReservation::SessionLimit => {
+            return Err(rate_limited(
+                "this session sent too many messages in 10 minutes (the limit is 20)",
+            ));
+        }
+        MessageReservation::LinkLimit => {
+            return Err(rate_limited(
+                "the link carried too many messages in 10 minutes (the limit is 60)",
+            ));
+        }
+    };
+    let content = message_content(
+        sender.title.as_deref(),
+        &sender.id,
+        &from_ws.name,
+        &user_label(&user),
+        &text,
+    );
+    let details = WorkspaceMessageDetails {
+        from_workspace_id: mapping::id(&from_ws.id)?,
+        from_workspace_name: from_ws.name.clone(),
+        from_session_id: mapping::id(&sender.id)?,
+        from_title: sender
+            .title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| "Untitled".to_owned()),
+        sent_by: Some(serde_json::json!({"id": user.id, "name": user_label(&user)})),
+    };
+    match deliver(
+        st,
+        &target,
+        &from_ws.id,
+        &link,
+        &user.id,
+        (content, details),
+        mode,
+    )
+    .await
+    {
+        Ok(status) => Ok(status),
+        Err(err) => {
+            // Pi did not get the message, so it does not count.
+            if let Err(db_err) = st.db.release_workspace_message(&reserved).await {
+                tracing::warn!(%db_err, "cannot release the record of a workspace message");
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Send the message to the target the way the prompt route does: the same locks, a start for a
+/// stopped target, and the prompt record of the user.
+async fn deliver(
+    st: &AppState,
+    target: &db::Session,
+    sender_workspace_id: &str,
+    link: &WorkspaceLinkRow,
+    user_id: &str,
+    (content, details): (String, WorkspaceMessageDetails),
+    mode: MessageMode,
+) -> ApiResult<String> {
+    let (_side_chat_locks, first) = super::side_chats::lock_side_chat(st, target).await?;
+    let _own_lock = if first.is_child() {
+        None
+    } else {
+        Some(st.parent_lock(&first.id).lock_owned().await)
+    };
+    // The target and the link can have changed while the call waited.
+    let row = st
+        .db
+        .get_session(&first.id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("target session"))?;
+    if row.archived_at.is_some() {
+        return Err(ApiErr::conflict("the target session is archived"));
+    }
+    let workspace = st
+        .db
+        .get_workspace(&row.workspace_id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("target workspace"))?;
+    let sender_workspace = st
+        .db
+        .get_workspace(sender_workspace_id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("workspace"))?;
+    if workspace.archived_at.is_some() || sender_workspace.archived_at.is_some() {
+        return Err(ApiErr::conflict("a workspace is archived"));
+    }
+    if st.db.get_workspace_link(&link.id).await?.is_none() {
+        return Err(ApiErr::forbidden("the workspaces are not linked"));
+    }
+    let running = matches!(
+        row.status,
+        SessionStatus::Running | SessionStatus::WaitingUi
+    );
+    let before = row.status.as_str().to_owned();
+    let (behavior, deliver_as) = match (running, mode) {
+        (false, _) => (p::PromptBehavior::Prompt, None),
+        (true, MessageMode::Steer) => (
+            p::PromptBehavior::Steer,
+            Some(WorkspaceMessageDelivery::Steer),
+        ),
+        (true, _) => (
+            p::PromptBehavior::FollowUp,
+            Some(WorkspaceMessageDelivery::FollowUp),
+        ),
+    };
+    let context = WorkspaceMessageContext {
+        delivery_id: db::new_id(),
+        content: content.clone(),
+        details,
+        deliver_as,
+    };
+    send_prompt_with(
+        st,
+        user_id,
+        &row,
+        &content,
+        behavior,
+        &[],
+        PromptExtras {
+            workspace_message: Some(&context),
+            ..Default::default()
+        },
+    )
+    .await?;
+    if let Some(current) = st.db.get_session(&row.id).await? {
+        st.publish_session_updated(&current).await;
+    }
+    Ok(before)
+}
+
+/// Map the result of a runner request to a response.
+pub(crate) fn error_response(err: ApiErr) -> RunnerResponse {
+    RunnerResponse::Error {
+        code: err.code.to_owned(),
+        message: err.message,
+    }
+}
+
+/// The command text of the prompt of a workspace message.
+pub(crate) fn command_text(delivery_id: &str) -> String {
+    format!("/{WORKSPACE_MESSAGE_COMMAND} {delivery_id}")
+}

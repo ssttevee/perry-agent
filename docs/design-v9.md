@@ -41,7 +41,7 @@ workspace_messages(id, link_id, from_session_id, to_session_id, sent_by, created
 | `POST /workspaces/{ws}/links` `{workspace_id}` | owner of both, or admin | 201 with the link. 400 `self_link`, 404 for a workspace that the caller cannot see, 409 `already_linked`. |
 | `DELETE /workspaces/{ws}/links/{id}` | owner of either workspace, or admin | 204 |
 
-A change sends `workspace_updated` (or a new `workspace_links_changed` event) to the members of both workspaces, so open settings pages update.
+A change sends `workspace_links_changed` to the members of both workspaces, so open settings pages update.
 
 ## 4. The tools
 
@@ -78,6 +78,18 @@ To answer, call message_session with session="<session id>".
 ```
 
 The message goes in as a `custom_message` with the custom type `perry-workspace-message` (`display: true`) and `details: {from_workspace_id, from_workspace_name, from_session_id, from_title, sent_by}`, so clients can show a label. Pi sends it to the model as a user message. A target that runs gets it as a follow-up or a steer, as for any prompt (design section 9.3).
+
+How the message reaches pi (WI-143): pi has no RPC command for a custom message, and the hook `before_agent_start` does not run for a follow-up or a steer. So the server sends a `prompt` command with the text `/perry-workspace-message <delivery id>` and the key `perry_workspace_message` (the content, the details and `deliver_as`). The runner removes the key and keeps the message. Pi runs the extension command at once, also when the agent runs. The command reads the message from the runner loopback (`GET /context/workspace-message?id=`, one read) and calls `pi.sendMessage` with `triggerTurn: true` and `deliverAs` `steer` or `followUp` when the target runs. So pi has one custom message and no extra user message. The prompt record (`session_prompts`) keeps the content of the message as its text.
+
+### 5.1 Decisions of WI-143
+
+- `details.sent_by` is the object `{id, name}` of the user (the id of the user and the display name). `details.from_title` is a string: "Untitled" when the sender has no title. The types are in `perry-protocol/src/workspace_links.rs` (WI-144).
+- The event of a change is `workspace_links_changed {workspace_id}` (`ServerMsg::WorkspaceLinksChanged`), sent to the members of each of the two workspaces. An old client skips it.
+- Errors of `message_session` (runner response codes): `not_found` (a session), `conflict` (an archived target or workspace), `invalid_request` (empty or long text, the same workspace), `forbidden` (no link, or the user cannot use sessions in the target workspace) and `rate_limited`. The text is at most 100 KiB.
+- The server records the message before the send (the record is the count, and SQLite makes the check and the record one step). A send that fails removes the record again. A lost answer after pi took the message can also remove it, so the count can be low by one in that case.
+- `mode` `follow_up` works as `auto`. A target is running when its status is `running` or `waiting_ui`. The status that the answer shows is the status of the target before the message.
+- A target of an old runner (no command-key support or an old extension) shows the line `/perry-workspace-message <id>` as a plain prompt. Both ends of a message must be new. The sender side is off in an old workspace (no loopback routes).
+- The list shows sessions that are not archived, for the linked workspaces that are not archived. An archived workspace of the sender gives an empty list.
 
 ## 6. Clients
 

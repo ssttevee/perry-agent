@@ -53,6 +53,7 @@ mod state;
 pub mod terminals;
 pub(crate) mod updates;
 mod users;
+mod workspace_links;
 mod workspaces;
 mod ws;
 
@@ -112,6 +113,14 @@ pub fn router(state: AppState) -> Router {
                 .delete(workspaces::delete),
         )
         .route("/workspaces/{ws}/recreate", post(workspaces::recreate))
+        .route(
+            "/workspaces/{ws}/links",
+            get(workspace_links::list).post(workspace_links::create),
+        )
+        .route(
+            "/workspaces/{ws}/links/{id}",
+            axum::routing::delete(workspace_links::delete),
+        )
         .route(
             "/workspaces/{ws}/members",
             get(workspaces::list_members).post(workspaces::add_member),

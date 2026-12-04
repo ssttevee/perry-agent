@@ -130,7 +130,7 @@ async fn migrations_0003_and_0004_keep_existing_data() {
     assert_eq!(
         versions,
         vec![
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 111, 112, 114, 129
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 111, 112, 114, 129, 143
         ]
     );
     let prompts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_prompts")
@@ -1889,7 +1889,7 @@ async fn migration_0008_applies_after_0009() {
     assert_eq!(
         versions,
         vec![
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 111, 112, 114, 129
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 111, 112, 114, 129, 143
         ]
     );
     let counts: Vec<(String, i64)> =
@@ -2704,4 +2704,205 @@ async fn an_imported_child_has_its_links_and_the_parent_counts_it() {
         .await
         .unwrap();
     assert!(again.is_none());
+}
+
+// ---- workspace links (WI-143) ----
+
+#[tokio::test]
+async fn a_workspace_link_is_one_row_for_a_pair_in_any_order() {
+    let db = db().await;
+    let alice = user(&db, "alice", false).await;
+    let a = workspace(&db, "a", &alice).await;
+    let b = workspace(&db, "b", &alice).await;
+    let link = db
+        .create_workspace_link(&a.id, &b.id, &alice.id)
+        .await
+        .unwrap();
+    assert!(link.workspace_a < link.workspace_b);
+    assert_eq!(link.other(&a.id), Some(b.id.as_str()));
+    assert_eq!(link.other(&b.id), Some(a.id.as_str()));
+    assert_eq!(link.other("x"), None);
+    // The same pair again, in the other order, and the same workspace twice, are conflicts.
+    for (x, y) in [(&a.id, &b.id), (&b.id, &a.id), (&a.id, &a.id)] {
+        let err = db.create_workspace_link(x, y, &alice.id).await.unwrap_err();
+        assert!(matches!(err, DbError::Conflict(_)), "{err:?}");
+    }
+    assert_eq!(
+        db.find_workspace_link(&b.id, &a.id).await.unwrap().unwrap(),
+        link
+    );
+    assert_eq!(
+        db.list_workspace_links(&a.id).await.unwrap(),
+        vec![link.clone()]
+    );
+    assert_eq!(
+        db.list_workspace_links(&b.id).await.unwrap(),
+        vec![link.clone()]
+    );
+    assert!(db.delete_workspace_link(&link.id).await.unwrap());
+    assert!(!db.delete_workspace_link(&link.id).await.unwrap());
+    assert!(
+        db.find_workspace_link(&a.id, &b.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_workspace_takes_its_links_and_a_removed_link_keeps_the_record() {
+    let db = db().await;
+    let alice = user(&db, "alice", false).await;
+    let a = workspace(&db, "a", &alice).await;
+    let b = workspace(&db, "b", &alice).await;
+    let c = workspace(&db, "c", &alice).await;
+    let ab = db
+        .create_workspace_link(&a.id, &b.id, &alice.id)
+        .await
+        .unwrap();
+    let ac = db
+        .create_workspace_link(&a.id, &c.id, &alice.id)
+        .await
+        .unwrap();
+    let reserved = db
+        .reserve_workspace_message(&ab.id, "s1", "s2", &alice.id)
+        .await
+        .unwrap();
+    assert!(matches!(reserved, MessageReservation::Reserved(_)));
+    // Remove the link: the record stays and the row loses the link id.
+    db.delete_workspace_link(&ab.id).await.unwrap();
+    assert_eq!(db.count_workspace_messages("s1").await.unwrap(), 1);
+    let link_id: Option<String> =
+        sqlx::query_scalar("SELECT link_id FROM workspace_messages WHERE from_session_id = 's1'")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(link_id, None);
+    // A removed link cannot admit a message.
+    let err = db
+        .reserve_workspace_message(&ab.id, "s1", "s2", &alice.id)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DbError::Conflict(_)), "{err:?}");
+    // The delete of a workspace removes its links.
+    db.delete_workspace(&c.id).await.unwrap();
+    assert!(db.get_workspace_link(&ac.id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn the_rate_limit_counts_a_window_of_ten_minutes_for_a_session_and_for_a_link() {
+    let db = db().await;
+    let alice = user(&db, "alice", false).await;
+    let a = workspace(&db, "a", &alice).await;
+    let b = workspace(&db, "b", &alice).await;
+    let link = db
+        .create_workspace_link(&a.id, &b.id, &alice.id)
+        .await
+        .unwrap();
+    // 20 old messages (11 minutes ago) do not count.
+    let old = format_time(chrono::Utc::now() - chrono::Duration::minutes(11));
+    for i in 0..20 {
+        sqlx::query(
+            "INSERT INTO workspace_messages (id, link_id, from_session_id, to_session_id, sent_by, created_at)
+             VALUES (?, ?, 's1', 's2', ?, ?)",
+        )
+        .bind(format!("old{i}"))
+        .bind(&link.id)
+        .bind(&alice.id)
+        .bind(&old)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+    for _ in 0..MAX_MESSAGES_PER_SESSION {
+        let r = db
+            .reserve_workspace_message(&link.id, "s1", "s2", &alice.id)
+            .await
+            .unwrap();
+        assert!(matches!(r, MessageReservation::Reserved(_)));
+    }
+    assert_eq!(
+        db.reserve_workspace_message(&link.id, "s1", "s2", &alice.id)
+            .await
+            .unwrap(),
+        MessageReservation::SessionLimit
+    );
+    // A release frees one place.
+    let MessageReservation::Reserved(id) = db
+        .reserve_workspace_message(&link.id, "s9", "s2", &alice.id)
+        .await
+        .unwrap()
+    else {
+        panic!("another session is not limited");
+    };
+    db.release_workspace_message(&id).await.unwrap();
+    // The link limit: other senders fill the rest (the 20 of s1 and the 1 of s9 above count).
+    let mut n = MAX_MESSAGES_PER_SESSION;
+    let mut sender = 0;
+    while n < MAX_MESSAGES_PER_LINK {
+        let r = db
+            .reserve_workspace_message(&link.id, &format!("t{}", sender / 20), "s2", &alice.id)
+            .await
+            .unwrap();
+        assert!(matches!(r, MessageReservation::Reserved(_)), "{n}");
+        n += 1;
+        sender += 1;
+    }
+    assert_eq!(
+        db.reserve_workspace_message(&link.id, "fresh", "s2", &alice.id)
+            .await
+            .unwrap(),
+        MessageReservation::LinkLimit
+    );
+}
+
+#[tokio::test]
+async fn concurrent_reservations_never_pass_the_limit() {
+    let db = db().await;
+    let alice = user(&db, "alice", false).await;
+    let a = workspace(&db, "a", &alice).await;
+    let b = workspace(&db, "b", &alice).await;
+    let link = db
+        .create_workspace_link(&a.id, &b.id, &alice.id)
+        .await
+        .unwrap();
+    let mut tasks = Vec::new();
+    for _ in 0..40 {
+        let (db, link, user) = (db.clone(), link.id.clone(), alice.id.clone());
+        tasks.push(tokio::spawn(async move {
+            db.reserve_workspace_message(&link, "s1", "s2", &user).await
+        }));
+    }
+    let mut reserved = 0;
+    for task in tasks {
+        if let Ok(MessageReservation::Reserved(_)) = task.await.unwrap() {
+            reserved += 1;
+        }
+    }
+    assert_eq!(reserved, MAX_MESSAGES_PER_SESSION);
+    assert_eq!(
+        db.count_workspace_messages("s1").await.unwrap(),
+        MAX_MESSAGES_PER_SESSION
+    );
+}
+
+#[tokio::test]
+async fn the_last_prompt_user_skips_the_system_user() {
+    let db = db().await;
+    let alice = user(&db, "alice", false).await;
+    let bob = user(&db, "bob", false).await;
+    let ws = workspace(&db, "a", &alice).await;
+    let p = project(&db, &ws, "p").await;
+    let s = db.create_session(new_session(&p, &alice)).await.unwrap();
+    assert_eq!(db.last_prompt_user(&s.id).await.unwrap(), None);
+    db.add_session_prompt(&s.id, &alice.id, PromptKind::Prompt, "one")
+        .await
+        .unwrap();
+    db.add_session_prompt(&s.id, &bob.id, PromptKind::Prompt, "two")
+        .await
+        .unwrap();
+    db.add_session_prompt(&s.id, SYSTEM_USER_ID, PromptKind::Prompt, "three")
+        .await
+        .unwrap();
+    assert_eq!(db.last_prompt_user(&s.id).await.unwrap(), Some(bob.id));
 }

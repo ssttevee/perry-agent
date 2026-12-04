@@ -37,6 +37,7 @@ mod schedules;
 mod sessions;
 mod updates;
 mod users;
+mod workspace_links;
 mod workspaces;
 
 use std::path::Path;
@@ -55,6 +56,10 @@ pub use links::SessionLinkRow;
 pub use models::*;
 pub use panel_tabs::{PanelTabsWrite, StoredPanelTabs};
 pub use updates::{NewUpdate, Update, UpdateState};
+pub use workspace_links::{
+    LinkedSessionRow, MAX_MESSAGES_PER_LINK, MAX_MESSAGES_PER_SESSION, MessageReservation,
+    WorkspaceLinkRow,
+};
 
 /// Handle to the database. Cloning is cheap. All clones share one pool.
 #[derive(Clone)]

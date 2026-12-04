@@ -1362,6 +1362,46 @@ async fn workspace_updates_carry_the_role_of_each_subscriber() {
 }
 
 #[tokio::test]
+async fn a_change_of_the_workspace_links_sends_workspace_links_changed_to_both_workspaces() {
+    let mut h = harness().await;
+    let alice = h.user("alice", false).await;
+    let bob = h.user("bob", false).await;
+    let a = h.workspace(&alice, "perry").await;
+    let b = h.workspace(&alice, "fabrum").await;
+    h.member(&alice, &a, &bob, "viewer").await;
+    h.member(&alice, &b, &bob, "viewer").await;
+    let mut in_a = h.ws(&bob).await;
+    let mut in_b = h.ws(&alice).await;
+    in_a.subscribe(&[&format!("workspace:{a}")]).await;
+    in_b.subscribe(&[&format!("workspace:{b}")]).await;
+    let (st, link) = h
+        .post(
+            &alice,
+            &format!("/workspaces/{a}/links"),
+            json!({"workspace_id": b}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{link}");
+    for ws in [&mut in_a, &mut in_b] {
+        assert!(matches!(
+            ws.next().await,
+            ServerMsg::WorkspaceLinksChanged { .. }
+        ));
+    }
+    let id = link["id"].as_str().unwrap();
+    let (st, _) = h
+        .delete(&alice, &format!("/workspaces/{b}/links/{id}"))
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    for ws in [&mut in_a, &mut in_b] {
+        assert!(matches!(
+            ws.next().await,
+            ServerMsg::WorkspaceLinksChanged { .. }
+        ));
+    }
+}
+
+#[tokio::test]
 async fn removed_member_stops_getting_events() {
     let mut h = harness().await;
     let alice = h.user("alice", false).await;

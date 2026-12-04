@@ -180,6 +180,77 @@ pub struct ThreadInfo {
     pub session_file: Option<String>,
 }
 
+// ---- workspace links (WI-143, design-v9 sections 4 and 5) ----
+
+/// The key in a `prompt` command (`ServerToRunner::Rpc`) that carries a message from a session of
+/// a linked workspace. The value is a [`WorkspaceMessageContext`]. The runner removes the key
+/// before it sends the command to pi, keeps the context under its `delivery_id`, and hands it to
+/// the Perry extension on the loopback. The `message` of the command is then
+/// `/perry-workspace-message <delivery_id>`.
+pub const WORKSPACE_MESSAGE_COMMAND_KEY: &str = "perry_workspace_message";
+
+/// The name of the extension command that the prompt of a workspace message runs.
+pub const WORKSPACE_MESSAGE_COMMAND: &str = "perry-workspace-message";
+
+pub use crate::workspace_links::{WORKSPACE_MESSAGE_CUSTOM_TYPE, WorkspaceMessageDetails};
+
+/// One message from a linked workspace, as the extension tells pi about it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceMessageContext {
+    /// Unique for each message. The extension command names the context with it.
+    pub delivery_id: String,
+    /// The text for the model (the header, the text of the sender and the answer hint).
+    pub content: String,
+    pub details: WorkspaceMessageDetails,
+    /// `steer` or `follow_up` when the target runs. Missing: start a turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver_as: Option<WorkspaceMessageDelivery>,
+}
+
+/// How a message reaches a target that runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMessageDelivery {
+    Steer,
+    FollowUp,
+}
+
+/// The `mode` of the `message_session` tool.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageMode {
+    /// A normal prompt for an idle target, a follow-up for a running one.
+    #[default]
+    Auto,
+    FollowUp,
+    /// A steering message for a running target, else a normal prompt.
+    Steer,
+}
+
+/// A session of a linked workspace, as `list_linked_sessions` shows it. It has no transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedSession {
+    pub id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// `session`, `chat`, `delegate`, `side_chat` or `fork`.
+    pub kind: String,
+    pub status: String,
+    pub last_activity_at: String,
+    /// The name of the project. Missing for a chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+/// A linked workspace and its sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedWorkspaceSessions {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub slug: String,
+    pub sessions: Vec<LinkedSession>,
+}
+
 /// Message from server to runner.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -715,6 +786,27 @@ pub enum RunnerRequest {
     /// 7.2). The runner asks at each call of the tool, so the answer is never old.
     /// Response: `readable_threads`.
     ReadableThreads { session_id: SessionId },
+    /// The sessions of the workspaces that are linked to the workspace of `session_id`
+    /// (WI-143, design-v9 section 4). `workspace` limits the answer to one linked workspace
+    /// (id, slug or name). `limit` is for each workspace (default 30, at most 100).
+    /// Response: `linked_sessions`.
+    LinkedSessions {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    /// Send a message from `session_id` to `target_session_id` in a linked workspace (WI-143,
+    /// design-v9 section 5). Response: `message_delivered`, or `error` with the code
+    /// `not_found`, `invalid_input`, `forbidden`, `conflict` or `rate_limited`.
+    MessageSession {
+        session_id: SessionId,
+        target_session_id: SessionId,
+        text: String,
+        #[serde(default)]
+        mode: MessageMode,
+    },
     /// Start a self-update of the Perry stack for `session_id` (WI-114, design v8 section 7).
     /// The session must belong to an instance admin. Response: `update_started`, or `error`
     /// with the code `forbidden`, `conflict`, `invalid_request` or `unavailable`.
@@ -770,6 +862,15 @@ pub enum RunnerResponse {
     },
     ReadableThreads {
         threads: Vec<ThreadInfo>,
+    },
+    /// The answer to `linked_sessions`.
+    LinkedSessions {
+        workspaces: Vec<LinkedWorkspaceSessions>,
+    },
+    /// The answer to `message_session`: pi has the message. `status` is the status of the target
+    /// before the message.
+    MessageDelivered {
+        status: String,
     },
     /// The answer to `start_update`: the id of the update.
     UpdateStarted {
