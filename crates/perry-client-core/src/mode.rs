@@ -118,6 +118,7 @@ mod tests {
             protocol: 1,
             web_client,
             build: None,
+            private_sessions: false,
         }
     }
 

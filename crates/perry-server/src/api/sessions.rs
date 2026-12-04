@@ -142,6 +142,8 @@ pub async fn create_chat(
         thinking: req.thinking,
         client_request_id: req.client_request_id,
         attachments: req.attachments,
+        // WI-156 reads `private` of the chat request here.
+        private: false,
     };
     create_inner(&st, &user, req, CreateTarget::Chat(ws_id)).await
 }

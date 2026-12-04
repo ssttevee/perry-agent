@@ -137,6 +137,8 @@ pub fn session(row: &d::Session, worktree_row: Option<&d::Worktree>) -> ApiResul
         schedule_run_id: row.schedule_run_id.as_deref().map(id).transpose()?,
         parent_session_id: row.parent_session_id.as_deref().map(id).transpose()?,
         created_by: Some(id(&row.created_by)?),
+        // WI-156 maps the column `sessions.private` here.
+        private: false,
         created_at: row.created_at.clone(),
         last_activity_at: Some(row.last_activity_at.clone()),
         archived_at: row.archived_at.clone(),
