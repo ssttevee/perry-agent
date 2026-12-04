@@ -11,6 +11,7 @@
 //   messages from linked workspaces, for all sessions (design-v9, WI-143).
 // - `session-tool.ts`: the `perry_session` tool, for all sessions (design-v10 section 6, WI-159).
 // - `config-tool.ts`: the `perry_config` tool, for all sessions (design-v10, WI-160).
+// - `schedule-tool.ts`: the `perry_schedule` tool, for all sessions (design-v10 section 6, WI-161).
 // - `discovery.ts`: the model discovery of custom providers, for all sessions (WI-141).
 //
 // The code uses only syntax that Node can run without a build step, so the tests can load it
@@ -21,6 +22,7 @@ import { registerDelegate } from "./delegate.ts";
 import { registerDiscovery } from "./discovery.ts";
 import { registerLinks } from "./links.ts";
 import { registerRunners } from "./runners.ts";
+import { registerScheduleTool } from "./schedule-tool.ts";
 import { registerSessionTool } from "./session-tool.ts";
 import { registerSideChat } from "./side-chat.ts";
 import { registerThreads } from "./threads.ts";
@@ -41,5 +43,6 @@ export default async function (pi: any) {
   registerWorkspaces(pi);
   registerSessionTool(pi);
   registerConfigTool(pi);
+  registerScheduleTool(pi);
   await registerDiscovery(pi);
 }

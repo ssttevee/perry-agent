@@ -509,22 +509,6 @@ async fn an_unknown_tool_or_action_is_refused() {
 }
 
 #[tokio::test]
-async fn the_tools_have_no_actions_yet() {
-    // WI-159 to WI-161 add them. Until then a row has no code and the call is unsupported,
-    // before a question or a record.
-    let h = H::new().await;
-    // The owner has the rights of all three tools.
-    let s = h.session(&h.owner, false).await;
-    h.prompt(&s, &h.owner).await;
-    for (tool, action) in [("perry_schedule", "create")] {
-        let r = h.act(&s, tool, action, json!({})).await;
-        assert_eq!(error_code(&r), "unsupported", "{tool} {action}");
-    }
-    assert_eq!(h.state.agent_confirms.open_ids(s.parse().unwrap()).len(), 0);
-    assert!(h.records().await.is_empty());
-}
-
-#[tokio::test]
 async fn a_missing_right_refuses_and_is_recorded() {
     let h = H::new().await;
     // An editor cannot manage secrets. A viewer cannot use sessions (for a shared session,
