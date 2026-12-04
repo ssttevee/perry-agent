@@ -1,10 +1,10 @@
 # WI-166: Dotfiles: server, runner and git author
 
-- Status: todo
+- Status: in-progress
 - Wave: 55
 - Depends on: –
 - Path: `crates/perry-server` (storage, routes, the push), `crates/perry-protocol`, `crates/perry-runner` (write the files to `$HOME`, the git author variables), `docs/design.md`
-- Branch: –
+- Branch: `ssttevee/dotfiles-server`
 
 ## Goal
 
