@@ -1,10 +1,10 @@
 # WI-153: Import replace mode for threads that did not change
 
-- Status: todo
+- Status: in-progress
 - Wave: 49
 - Depends on: –
 - Path: `crates/perry-server/src/api/imports.rs`, `crates/perry-server/src/import/`, `crates/perry-runner/src/daemon/import_ops.rs`, the runner import messages in `crates/perry-protocol`, `docs/import-format.md`
-- Branch: –
+- Branch: `ssttevee/import-replace`
 
 ## Goal
 
