@@ -275,12 +275,46 @@ impl H {
                 self.wid(sender_ws),
                 RunnerRequest::MessageSession {
                     session_id: sender.parse().unwrap(),
-                    target_session_id: target.parse().unwrap(),
+                    target_session_id: Some(target.parse().unwrap()),
                     text: text.to_owned(),
                     mode,
+                    project: None,
+                    workspace: None,
+                    title: None,
                 },
             )
             .await
+    }
+
+    /// The sender asks the server to start a new session in a project (WI-155).
+    async fn start(
+        &self,
+        sender_ws: &str,
+        sender: &str,
+        project: &str,
+        workspace: Option<&str>,
+        title: Option<&str>,
+        text: &str,
+    ) -> RunnerResponse {
+        self.state
+            .handle(
+                self.wid(sender_ws),
+                RunnerRequest::MessageSession {
+                    session_id: sender.parse().unwrap(),
+                    target_session_id: None,
+                    text: text.to_owned(),
+                    mode: MessageMode::Auto,
+                    project: Some(project.to_owned()),
+                    workspace: workspace.map(str::to_owned),
+                    title: title.map(str::to_owned),
+                },
+            )
+            .await
+    }
+
+    /// How many sessions that are not archived the workspace has.
+    async fn session_count(&self, ws: &str) -> usize {
+        self.db.list_linked_sessions(ws, 100).await.unwrap().len()
     }
 
     async fn linked(
@@ -335,7 +369,7 @@ fn error_of(response: RunnerResponse) -> (String, String) {
 
 fn delivered_status(response: RunnerResponse) -> String {
     match response {
-        RunnerResponse::MessageDelivered { status } => status,
+        RunnerResponse::MessageDelivered { status, .. } => status,
         other => panic!("expected a delivery, got {other:?}"),
     }
 }
@@ -1025,4 +1059,295 @@ async fn one_link_carries_sixty_messages_in_ten_minutes() {
     );
     assert_eq!(code, "rate_limited");
     assert!(message.contains("60"), "{message}");
+}
+
+// ---- new sessions (WI-155) ----
+
+/// The new session of a start.
+fn started(response: RunnerResponse) -> (String, String) {
+    match response {
+        RunnerResponse::MessageDelivered {
+            status,
+            session: Some(session),
+        } => (status, session.to_string()),
+        other => panic!("expected a start, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_start_in_a_linked_workspace_makes_a_session_with_a_worktree_and_the_sender_note() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let (status, new) = started(
+        h.start(
+            &h.a,
+            &sender,
+            &h.project_b,
+            None,
+            Some("  Fix   the\nbutton "),
+            "Please fix the button.",
+        )
+        .await,
+    );
+    assert!(!status.is_empty());
+    let row = h.db.get_session(&new).await.unwrap().unwrap();
+    assert_eq!(row.workspace_id, h.b);
+    assert_eq!(row.project_id.as_deref(), Some(h.project_b.as_str()));
+    assert_eq!(row.title.as_deref(), Some("Fix the button"));
+    assert_eq!(row.created_by, h.owner);
+    assert!(row.worktree_id.is_some(), "the app makes a worktree");
+    assert!(row.archived_at.is_none());
+    assert_eq!(h.starts(&new), 1);
+    // The first prompt is the message with the sender note, for the user of the sender.
+    let prompts = h.prompt_commands(&new);
+    assert_eq!(prompts.len(), 1);
+    let expected = format!(
+        "Message from session \"Work\" ({sender}) in workspace \"Perry\", sent for owner:\n\nPlease fix the button.\n\nTo answer, call message_session with session=\"{sender}\"."
+    );
+    assert_eq!(prompts[0]["perry_workspace_message"]["content"], json!(expected));
+    assert_eq!(
+        prompts[0]["perry_workspace_message"]["details"]["from_session_id"],
+        json!(sender)
+    );
+    let rows = h.db.list_session_prompts(&new).await.unwrap();
+    assert_eq!(rows.last().unwrap().user_id, h.owner);
+    assert_eq!(rows.last().unwrap().text, expected);
+    // The start is recorded: the new session is the target.
+    assert_eq!(h.db.count_workspace_messages(&sender).await.unwrap(), 1);
+    let to: String = sqlx_target(&h, &sender).await;
+    assert_eq!(to, new);
+    // The sender can message the new session after that.
+    h.set_status(&new, SessionStatus::Idle).await;
+    let status = delivered_status(
+        h.message(&h.a, &sender, &new, "One more thing.", MessageMode::Auto)
+            .await,
+    );
+    assert_eq!(status, "idle");
+    assert_eq!(h.prompt_commands(&new).len(), 2);
+}
+
+async fn sqlx_target(h: &H, sender: &str) -> String {
+    h.db.workspace_message_targets(sender).await.unwrap().remove(0)
+}
+
+#[tokio::test]
+async fn a_start_without_a_title_has_no_title_and_the_normal_rules_apply() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let (_, new) = started(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
+    let row = h.db.get_session(&new).await.unwrap().unwrap();
+    assert_eq!(row.title, None);
+    let (_, new) = started(
+        h.start(&h.a, &sender, &h.project_b, None, Some("   "), "hi")
+            .await,
+    );
+    assert_eq!(h.db.get_session(&new).await.unwrap().unwrap().title, None);
+}
+
+#[tokio::test]
+async fn a_start_in_the_own_workspace_needs_no_link_and_has_no_link_limit() {
+    let h = H::new().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let (_, new) = started(
+        h.start(&h.a, &sender, "Project", Some("perry"), None, "hi")
+            .await,
+    );
+    let row = h.db.get_session(&new).await.unwrap().unwrap();
+    assert_eq!(row.workspace_id, h.a);
+    assert_eq!(row.project_id.as_deref(), Some(h.project_a.as_str()));
+    assert!(row.worktree_id.is_some());
+    assert_eq!(h.prompt_commands(&new).len(), 1);
+    assert_eq!(h.db.count_workspace_messages(&sender).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_project_is_found_by_id_name_slug_and_a_workspace_name_resolves_an_ambiguous_name() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    // By name: "Project" is in both workspaces, so it is ambiguous without a workspace.
+    let (code, message) = error_of(h.start(&h.a, &sender, "project", None, None, "hi").await);
+    assert_eq!(code, "conflict");
+    assert!(message.contains("more than one"), "{message}");
+    assert_eq!(h.session_count(&h.b).await, 0);
+    // The workspace by slug, by name and by id.
+    for workspace in ["fabrum", "Fabrum", h.b.as_str()] {
+        let (_, new) = started(
+            h.start(&h.a, &sender, "Project", Some(workspace), None, "hi")
+                .await,
+        );
+        assert_eq!(h.db.get_session(&new).await.unwrap().unwrap().workspace_id, h.b);
+    }
+    // By slug of the project, and by id.
+    let (_, new) = started(h.start(&h.a, &sender, "p", Some("fabrum"), None, "hi").await);
+    assert_eq!(h.db.get_session(&new).await.unwrap().unwrap().workspace_id, h.b);
+    let (_, new) = started(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
+    assert_eq!(h.db.get_session(&new).await.unwrap().unwrap().workspace_id, h.b);
+    // An id with a workspace filter that does not match is refused.
+    let (code, _) = error_of(
+        h.start(&h.a, &sender, &h.project_b, Some("perry"), None, "hi")
+            .await,
+    );
+    assert_eq!(code, "forbidden");
+    // Unknown names.
+    let (code, _) = error_of(h.start(&h.a, &sender, "nope", Some("fabrum"), None, "hi").await);
+    assert_eq!(code, "not_found");
+    let (code, _) = error_of(h.start(&h.a, &sender, "Project", Some("nowhere"), None, "hi").await);
+    assert_eq!(code, "not_found");
+}
+
+#[tokio::test]
+async fn a_start_without_a_link_is_refused_and_makes_nothing() {
+    let h = H::new().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let (code, _) = error_of(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
+    assert_eq!(code, "forbidden");
+    // A name in a workspace that is not linked is not found.
+    let (code, _) = error_of(h.start(&h.a, &sender, "Project", Some("fabrum"), None, "hi").await);
+    assert_eq!(code, "not_found");
+    assert_eq!(h.session_count(&h.b).await, 0);
+    assert_eq!(h.db.count_workspace_messages(&sender).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_start_in_an_archived_workspace_or_project_is_refused() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let (st, v) = h
+        .call(
+            &h.owner,
+            Method::PATCH,
+            &format!("/projects/{}", h.project_b),
+            Some(json!({"archived": true})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (code, _) = error_of(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
+    assert_eq!(code, "conflict");
+    let (st, _) = h
+        .call(
+            &h.owner,
+            Method::PATCH,
+            &format!("/workspaces/{}", h.b),
+            Some(json!({"archived": true})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let (code, _) = error_of(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
+    assert_eq!(code, "conflict");
+    assert_eq!(h.session_count(&h.b).await, 0);
+    assert_eq!(h.db.count_workspace_messages(&sender).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_start_needs_the_right_of_the_user_of_the_last_prompt() {
+    let h = H::new().await;
+    h.link().await;
+    // Ann is no member of B.
+    let sender = h.session(&h.ann, &h.project_a).await;
+    let (code, message) = error_of(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
+    assert_eq!(code, "forbidden");
+    assert_eq!(message, "user ann cannot use sessions in workspace Fabrum");
+    assert_eq!(h.session_count(&h.b).await, 0);
+    assert_eq!(h.db.count_workspace_messages(&sender).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn one_session_can_start_five_sessions_in_one_hour() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    for _ in 0..5 {
+        started(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
+    }
+    let (code, message) = error_of(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
+    assert_eq!(code, "rate_limited");
+    assert!(message.contains("5"), "{message}");
+    assert_eq!(h.session_count(&h.b).await, 5);
+    // Messages still go until their own limit. Another sender can start.
+    let other = h.session(&h.owner, &h.project_a).await;
+    started(h.start(&h.a, &other, &h.project_b, None, None, "hi").await);
+    // The starts count as messages: 5 starts and 15 messages make the 20.
+    let target = h.session(&h.bob, &h.project_b).await;
+    h.set_status(&target, SessionStatus::Idle).await;
+    for i in 0..15 {
+        delivered_status(
+            h.message(&h.a, &sender, &target, &format!("m{i}"), MessageMode::Auto)
+                .await,
+        );
+    }
+    let (code, message) = error_of(
+        h.message(&h.a, &sender, &target, "m15", MessageMode::Auto)
+            .await,
+    );
+    assert_eq!(code, "rate_limited");
+    assert!(message.contains("20"), "{message}");
+}
+
+#[tokio::test]
+async fn a_failed_creation_is_not_counted_and_a_failed_first_prompt_keeps_the_session() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    h.runner
+        .fail_next_git(perry_server::api::runner::RunnerError::Unavailable("down".into()));
+    let (code, _) = error_of(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
+    assert_ne!(code, "");
+    assert_eq!(h.session_count(&h.b).await, 0);
+    assert_eq!(h.db.count_workspace_messages(&sender).await.unwrap(), 0);
+    // The first prompt fails: the session stays, the record stays, and the error names the id.
+    h.runner
+        .fail_next_rpc(perry_server::api::runner::RunnerError::Unavailable("down".into()));
+    let (_, message) = error_of(h.start(&h.a, &sender, &h.project_b, None, None, "hi").await);
+    assert!(message.contains("first prompt failed"), "{message}");
+    assert_eq!(h.session_count(&h.b).await, 1);
+    assert_eq!(h.db.count_workspace_messages(&sender).await.unwrap(), 1);
+    let kept = h.db.list_linked_sessions(&h.b, 10).await.unwrap().remove(0);
+    assert!(message.contains(&kept.session.id), "{message}");
+    assert_eq!(kept.session.status, SessionStatus::Error);
+}
+
+#[tokio::test]
+async fn a_request_with_a_session_and_a_project_or_with_neither_is_refused() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let target = h.session(&h.bob, &h.project_b).await;
+    let response = h
+        .state
+        .handle(
+            h.wid(&h.a),
+            RunnerRequest::MessageSession {
+                session_id: sender.parse().unwrap(),
+                target_session_id: Some(target.parse().unwrap()),
+                text: "x".into(),
+                mode: MessageMode::Auto,
+                project: Some(h.project_b.clone()),
+                workspace: None,
+                title: None,
+            },
+        )
+        .await;
+    assert_eq!(error_of(response).0, "invalid_request");
+    let response = h
+        .state
+        .handle(
+            h.wid(&h.a),
+            RunnerRequest::MessageSession {
+                session_id: sender.parse().unwrap(),
+                target_session_id: None,
+                text: "x".into(),
+                mode: MessageMode::Auto,
+                project: None,
+                workspace: None,
+                title: None,
+            },
+        )
+        .await;
+    assert_eq!(error_of(response).0, "invalid_request");
+    let (code, _) = error_of(h.start(&h.a, &sender, &h.project_b, None, None, "  ").await);
+    assert_eq!(code, "invalid_request");
 }

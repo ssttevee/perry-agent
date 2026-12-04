@@ -305,6 +305,18 @@ impl Db {
         Ok(())
     }
 
+    /// The target sessions of the recorded messages of a sender session, oldest first (for tests
+    /// and audit views).
+    pub async fn workspace_message_targets(&self, from_session_id: &str) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT to_session_id FROM workspace_messages WHERE from_session_id = ?
+             ORDER BY created_at, id",
+        )
+        .bind(from_session_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// The number of recorded messages of a sender session (for tests and audit views).
     pub async fn count_workspace_messages(&self, from_session_id: &str) -> Result<i64> {
         Ok(
