@@ -415,10 +415,26 @@ impl DraftPane {
             .is_some_and(|server| self.store.supports_private_sessions(server))
     }
 
-    /// The value that goes into the request. The switch can stay on while the user picks a
-    /// project of an old server: then the request must not claim privacy.
+    /// The value that goes into the request.
     fn private_on(&self, cx: &gpui::App) -> bool {
         self.private && self.private_available(cx)
+    }
+
+    /// The switch can stay on while the user picks a project of an old server. The draft must
+    /// not send a shared session without a word. So it turns the switch off, shows the reason
+    /// and does not send. Gives `true` when the send can go on.
+    fn private_choice_ok(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.private && !self.private_available(cx) {
+            self.private = false;
+            self.error = Some(
+                "This server has no private sessions. Private is now off. Send again to make a \
+                 shared session, or pick another project."
+                    .to_owned(),
+            );
+            cx.notify();
+            return false;
+        }
+        true
     }
 
     fn toggle_private(&mut self, cx: &mut Context<Self>) {
@@ -453,7 +469,11 @@ impl DraftPane {
         } else {
             text
         };
-        if self.busy || !prompt::can_send(&text) || !self.files_ready(cx) {
+        if self.busy
+            || !prompt::can_send(&text)
+            || !self.files_ready(cx)
+            || !self.private_choice_ok(cx)
+        {
             return;
         }
         if self.chat {

@@ -126,6 +126,14 @@ async fn an_old_server_has_no_switch_and_the_request_has_no_field(cx: &mut TestA
     // A switch that was on before cannot leak into the request either.
     draft.update(cx, |d, cx| d.test_toggle_private(cx));
     assert!(!draft.read_with(cx, |d, cx| d.test_private_on(cx)));
+    // The draft does not send a shared session without a word: it turns the switch off, says
+    // why and sends nothing. The next send makes the shared session.
+    draft.update(cx, |d, cx| d.test_send("Hello", cx));
+    cx.run_until_parked();
+    assert!(rig.fixture.creates().is_empty());
+    assert!(draft.read_with(cx, |d, _| {
+        d.test_error().is_some_and(|e| e.contains("no private"))
+    }));
     draft.update(cx, |d, cx| d.test_send("Hello", cx));
     wait_for(cx, "the session", |_| !events.lock().unwrap().is_empty());
     assert!(rig.fixture.creates()[0].get("private").is_none());

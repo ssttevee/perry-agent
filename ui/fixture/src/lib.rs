@@ -1767,7 +1767,11 @@ async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket, user: u64) {
                 let Ok(msg) = serde_json::from_str::<ClientMsg>(text.as_str()) else { continue };
                 match msg {
                     ClientMsg::Subscribe { topics: t } => {
-                        topics.extend(t.iter().map(|t| t.to_string()));
+                        // A private session of another user has no topic for this user.
+                        topics.extend(t.iter().map(|t| t.to_string()).filter(|t| {
+                            t.strip_prefix("session:")
+                                .is_none_or(|sid| sh.session_visible(sid, user))
+                        }));
                         for topic in &t {
                             if let perry_protocol::Topic::Terminal(id) = topic
                                 && let Some(replay) = terminal::replay(&sh, *id)
@@ -1798,6 +1802,8 @@ async fn serve_ws(sh: Arc<Shared>, mut socket: WebSocket, user: u64) {
                         }
                     }
                     ClientMsg::Ping => out.push(ServerMsg::Pong),
+                    ClientMsg::Resync { session_id, .. }
+                        if !sh.session_visible(&session_id.to_string(), user) => {}
                     ClientMsg::Resync { session_id, last_seq, .. } => {
                         let st = sh.state.lock().unwrap();
                         let log = st.events.get(&session_id.to_string()).cloned().unwrap_or_default();

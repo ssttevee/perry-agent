@@ -217,3 +217,45 @@ async fn an_old_server_hides_the_switch_and_ignores_the_field() {
         .unwrap();
     assert!(!created.session.private);
 }
+
+#[tokio::test]
+async fn a_private_session_has_no_resync_and_no_subscription_for_the_second_user() {
+    use futures::{SinkExt, StreamExt};
+    let server = FixtureServer::start("A", 0).await;
+    let (store, id) = connect(&server, TOKEN).await;
+    let created = store
+        .create_session(id, project_id(), request(true))
+        .await
+        .unwrap();
+    let sid = created.session.id;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut req = format!("ws://{}/api/v1/ws", server.addr)
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert(
+        "authorization",
+        format!("Bearer {TOKEN_SECOND}").parse().unwrap(),
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let msg = json!({"type": "resync", "session_id": sid, "last_seq": 0});
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            msg.to_string().into(),
+        ))
+        .await
+        .unwrap();
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            json!({"type": "ping"}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    // The first answer is the pong: the resync got no answer at all.
+    let first = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let text = first.into_text().unwrap();
+    assert!(text.contains("pong"), "{text}");
+}

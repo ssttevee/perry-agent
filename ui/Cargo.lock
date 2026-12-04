@@ -4265,12 +4265,14 @@ name = "perry-fixture"
 version = "0.0.1"
 dependencies = [
  "axum",
+ "futures",
  "perry-client-core",
  "perry-protocol",
  "reqwest",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite 0.28.0",
  "tracing",
  "tracing-subscriber",
 ]

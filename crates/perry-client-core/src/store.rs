@@ -267,7 +267,14 @@ impl Inner {
 
     /// Keep the private session flag of the last version probe.
     pub fn set_private_sessions(&self, server: ServerId, on: bool) {
-        self.with(server, |s| s.private_sessions = on);
+        let changed = self.with(server, |s| {
+            let changed = s.private_sessions != on;
+            s.private_sessions = on;
+            changed
+        });
+        if changed == Some(true) {
+            self.notify(Change::Connection(server));
+        }
     }
 
     pub fn is_open(&self, server: ServerId, id: SessionId) -> bool {
