@@ -2956,7 +2956,8 @@ async fn a_read_then_write_transaction_waits_for_another_writer() {
             db.create_session(new).await
         })
     };
-    // The writer task runs now, so the wait below counts from its start.
+    // This is a smoke test of the whole path. The exact proof that the lock is taken at
+    // `BEGIN` is `begin_write_takes_the_write_lock_at_once`.
     reached_rx.await.unwrap();
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(!writer.is_finished(), "the writer must wait for the lock");
