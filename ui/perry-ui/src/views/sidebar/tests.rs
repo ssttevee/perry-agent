@@ -134,6 +134,10 @@ fn start<'a>(
     wait_for(cx, "the sessions", move |_| {
         ids.iter().all(|s| st.server_sessions(*s).len() == 3)
     });
+    // The app learns of the lists one event after the store. Wait for the sidebar workspace.
+    wait_for(cx, "the sidebar workspace", |cx| {
+        app.read_with(cx, |app, _| app.current_workspace().is_some())
+    });
     (
         Env {
             _fixtures: fixtures,
