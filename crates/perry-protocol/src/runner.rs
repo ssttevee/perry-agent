@@ -531,6 +531,28 @@ pub enum ServerToRunner {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         api_key: Option<ApiKey>,
     },
+    /// Replace the SSH keys of the workspace agent (WI-164, design-v11 section 3.2). `keys` are
+    /// the instance and workspace keys, merged by name (the workspace key wins). The runner
+    /// keeps the keys in memory and in files of a private directory, and loads the keys without
+    /// a passphrase into the ssh-agent of the workspace. A key that was loaded and is still in
+    /// the list stays as it is (an unlock stays). `unlock_ttl_secs` is the time that an
+    /// unlocked key stays in an agent. Response: `ack`. An old runner answers `error` with the
+    /// code `unsupported`.
+    SetSshKeys {
+        id: RequestId,
+        keys: Vec<RunnerSshKey>,
+        unlock_ttl_secs: u64,
+    },
+    /// Replace the user keys of a private session (WI-164). The server sends it only for a
+    /// private session, and only the keys of its owner. The session then has its own agent with
+    /// the workspace keys and these keys. An empty list removes the agent of the session: the
+    /// runner stops it and deletes its files, and the processes of the session use the workspace
+    /// agent after their next start. Response: `ack`.
+    SetSessionSshKeys {
+        id: RequestId,
+        session_id: SessionId,
+        keys: Vec<RunnerSshKey>,
+    },
     /// Response: `pong`.
     Ping { id: RequestId },
     /// Make the home runner sync a snapshot of a session to an executor, so that the server can
@@ -1020,6 +1042,21 @@ pub enum RunnerRequest {
         #[serde(default)]
         args: Value,
     },
+    /// Ask for the passphrase of a locked SSH key (WI-164, design-v11 section 3.3). The helper
+    /// that ssh starts as `SSH_ASKPASS` asks the runner, and the runner sends this request.
+    /// `key_id` is the `id` of a [`RunnerSshKey`]. `retry` is `true` for the second try after a
+    /// wrong passphrase. The server finds the user of the session (design-v10 section 3), checks
+    /// that this session can use the key, shows a password dialog and waits for the answer, at
+    /// most 5 minutes. A key of the scope `user` needs a private session of its owner.
+    /// Response: `ssh_unlock_answer`, or `error` with the code `forbidden`, `denied` (the user
+    /// cancelled), `timeout`, `cancelled`, `not_found` or `unavailable`. An older server cannot
+    /// decode it and does not answer.
+    SshUnlock {
+        session_id: SessionId,
+        key_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retry: bool,
+    },
     /// Start a self-update of the Perry stack for `session_id` (WI-114, design v8 section 7).
     /// The session must belong to an instance admin. Response: `update_started`, or `error`
     /// with the code `forbidden`, `conflict`, `invalid_request` or `unavailable`.
@@ -1108,6 +1145,11 @@ pub enum RunnerResponse {
     /// The answer to `agent_action` (WI-158): the result of the tool action.
     AgentActionResult {
         result: Value,
+    },
+    /// The answer to `ssh_unlock` (WI-164): the passphrase that the user typed. It is only for
+    /// the runner. The runner checks it with `ssh-add`, and never writes it to a file or a log.
+    SshUnlockAnswer {
+        passphrase: ApiKey,
     },
     /// The answer to `start_update`: the id of the update.
     UpdateStarted {
@@ -1456,6 +1498,36 @@ impl std::fmt::Debug for RunnerSecrets {
                     .collect::<Vec<_>>(),
             )
             .finish()
+    }
+}
+
+/// An SSH key for the agents of the runner (WI-164).
+///
+/// `private_key` is the key in OpenSSH format. It stays encrypted when `has_passphrase` is
+/// `true`. `Debug` does not show it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerSshKey {
+    /// The id of the key row of the server. The unlock request names the key with it.
+    pub id: String,
+    /// `global`, `workspace` or `user`.
+    pub scope: SecretScope,
+    pub name: String,
+    pub public_key: String,
+    pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_passphrase: bool,
+    pub private_key: ApiKey,
+}
+
+impl std::fmt::Debug for RunnerSshKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunnerSshKey")
+            .field("id", &self.id)
+            .field("scope", &self.scope)
+            .field("name", &self.name)
+            .field("fingerprint", &self.fingerprint)
+            .field("has_passphrase", &self.has_passphrase)
+            .finish_non_exhaustive()
     }
 }
 

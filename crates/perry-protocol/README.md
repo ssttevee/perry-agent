@@ -238,6 +238,7 @@ Response map:
 | `fs` | `fs_result` |
 | `models` | `models_result` |
 | `list_provider_models` | `list_provider_models_result` (`model_ids`; error code `provider_models_failed`; an old runner answers `unsupported`) |
+| `set_ssh_keys`, `set_session_ssh_keys` | `ack` (WI-164: the keys of the workspace agent, and the user keys of a private session; an old runner answers `unsupported`) |
 | `ping` | `pong` |
 | `terminal_open`, `terminal_close`, `terminal_unsubscribe` | `ack` |
 | `terminal_subscribe` | `terminal_replay` (error code `unknown_terminal`) |

@@ -708,6 +708,42 @@ pub struct PutSecretRequest {
     pub value: String,
 }
 
+/// Body of `POST .../ssh-keys/generate` (WI-164). The server makes an `ed25519` key. With a
+/// `passphrase` the stored private key is encrypted, and the passphrase is not stored.
+/// `Debug` does not show the passphrase.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerateSshKeyRequest {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase: Option<String>,
+}
+
+impl std::fmt::Debug for GenerateSshKeyRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GenerateSshKeyRequest")
+            .field("name", &self.name)
+            .field("has_passphrase", &self.passphrase.is_some())
+            .finish()
+    }
+}
+
+/// Body of `POST .../ssh-keys/import` (WI-164). `private_key` is a key in OpenSSH format
+/// (`-----BEGIN OPENSSH PRIVATE KEY-----`), with or without a passphrase. `Debug` does not show
+/// the key.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportSshKeyRequest {
+    pub name: String,
+    pub private_key: String,
+}
+
+impl std::fmt::Debug for ImportSshKeyRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImportSshKeyRequest")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
 // ---- files (design-v2 section 8.2) ----
 
 /// Kind of a directory entry.
