@@ -1,6 +1,6 @@
 # WI-142: Metadata of discovered models from the pi catalog
 
-- Status: todo
+- Status: in-progress
 - Wave: 46
 - Depends on: 141
 - Path: `docker/runner/pi/perry/` (the discovery code, for example `discovery.ts`, and its tests), the Model providers page (`ui/perry-ui/src/views/settings/providers.rs`, `ui/perry-ui/src/model/providers.rs`) only if the defaults change, `docs/design.md` section 10
