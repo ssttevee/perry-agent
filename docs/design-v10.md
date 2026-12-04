@@ -253,3 +253,35 @@ Known limits, for a follow-up:
 - The check of the privacy of a fork and a side chat must be in the route, under its lock. Then the window is closed.
 - An `update` that changes the model and the title is not atomic.
 - Not tested with a real pi: `compact`, `set_model` and `abort` of the own session while its tool call runs.
+
+### 7.5 Decisions of the implementation (WI-161)
+
+`perry_schedule`: `agent_actions/schedule.rs`, with the tests in `schedule_tests.rs`. The extension part is `docker/runner/pi/perry/schedule-tool.ts`. The level table did not change. The rights of the rows match the REST routes: `View` for `list`, `get` and `runs`, and `ManageSchedules` for the other four. All seven actions are `free` in both kinds of session.
+
+Actions: each action calls the function of the REST route with `ctx.user` (`schedules::list`, `get`, `create`, `update`, `delete`, `run_now` and `runs`), so the checks of the route apply. Each action takes only the keys that it names. An unknown key gives `invalid_input`.
+
+- `schedule`: the target of `get`, `update`, `delete`, `run` and `runs`. It is required. A session has no default schedule.
+- `create`: `name`, `project`, `cron`, `timezone` and `prompt` are required. `worktree_mode` is `fresh_worktree`, `overlap` and `catch_up` are `skip`, and `enabled` is `true` by default. The tool names the project `project`, as `perry_session` does. `project_id` is not an argument.
+- `update`: the same fields, all optional, and at least one. `null` clears `model` and `branch`. The other fields (also `project`) refuse `null`. The extension sends each `null` of an `update`, so the server can refuse it. A refused field does not pass without a sign.
+- `delete` gives `{deleted: <id>}`. `run` gives the run. It follows the `overlap` rule of the route: with `skip` or `queue`, a run that is not finished gives a conflict.
+
+Privacy:
+
+- The tool sets `private` from the calling session. The argument list has no `private` key, so the model cannot choose it. A private session makes a private schedule, and its runs are private sessions of the owner (WI-156).
+- A shared session never reaches a private schedule, also not one of its own user. A target gives `not_found`. A list leaves private schedules out. A private session reaches the shared schedules of the workspace and the private schedules of its owner.
+- The target must be in the workspace of the calling session.
+
+Plan and execute: `plan` stores the identity of the target (id, workspace, privacy, owner) and the revision (`edit_revision`). `execute` finds the target again and fails with a conflict when the identity differs. `update` sends the revision of the plan as `If-Match`, so the SQL update of the route refuses an edit that came in between. The route has no revision test for `delete` and `run`. The identity check is all that the tool can add.
+
+Extension: the `fetch` waits 11 minutes. The tool text lists the actions, the project rule and the privacy rule. It says that all actions run at once, and that a confirmation (if a later version needs one) can take minutes.
+
+Tests: `schedule_tests.rs` (own harness, as WI-159) and `schedule-tool.test.mjs`. Shared files that changed by one line each: `index.ts`, `index.test.mjs`, `side-chat.test.mjs` and `tests.rs` (the stub test no longer lists `perry_schedule`).
+
+Review (Codex, `gpt-6.1-terra`): no bypass. Two minor findings, both fixed: the extension dropped a `null` of `project` in an update, and the plan checks had no test.
+
+Known limits, for a follow-up:
+
+- `delete` and `run` have no revision precondition in the route. A change between the check and the call is possible.
+- The tool does not limit the length of `name` and `prompt`, as the route does not. Only the text of a dialog is short.
+- A run that fails to start leaves a failed run record (route behaviour).
+- A private schedule of a user who left cannot be removed by an owner of the workspace (see WI-156).
