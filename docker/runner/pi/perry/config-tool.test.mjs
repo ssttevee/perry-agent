@@ -238,3 +238,46 @@ test("a discovery set posts the entry and the key to the server only", async () 
   assert.ok(!out.isError);
   assert.ok(!out.content[0].text.includes("sk-synthetic"));
 });
+
+test("ssh_keys and dotfiles are areas, and the scope user is for ssh_keys only (WI-168)", () => {
+  assert.deepEqual(AREAS.ssh_keys.actions, ["list", "generate", "delete"]);
+  assert.deepEqual(AREAS.dotfiles.actions, ["list", "read", "write", "delete"]);
+  assert.deepEqual(actionKey({ scope: "user", area: "ssh_keys", action: "generate" }), { key: "user.ssh_keys.generate" });
+  assert.deepEqual(actionKey({ scope: "workspace", area: "ssh_keys", action: "list" }), { key: "workspace.ssh_keys.list" });
+  assert.deepEqual(actionKey({ scope: "instance", area: "dotfiles", action: "write" }), { key: "instance.dotfiles.write" });
+  assert.match(actionKey({ scope: "user", area: "dotfiles", action: "list" }).error, /ssh_keys only/);
+  assert.match(actionKey({ scope: "user", area: "files", action: "list" }).error, /ssh_keys only/);
+  assert.match(actionKey({ scope: "global", area: "ssh_keys", action: "list" }).error, /workspace, instance or user/);
+  assert.deepEqual(PARAMETERS.properties.scope.enum, ["workspace", "instance", "user"]);
+});
+
+test("a private key and a passphrase have no action and no argument (WI-168)", () => {
+  // No import action, and no passphrase or private key field in the schema.
+  assert.ok(!AREAS.ssh_keys.actions.includes("import"));
+  assert.match(actionKey({ scope: "workspace", area: "ssh_keys", action: "import" }).error, /actions: list, generate, delete/);
+  assert.ok(!("passphrase" in PARAMETERS.properties));
+  assert.ok(!("private_key" in PARAMETERS.properties));
+  // The extension does not forward them if the model sends them anyway.
+  assert.deepEqual(
+    actionArgs({ scope: "user", area: "ssh_keys", action: "generate", name: "k", passphrase: "p", private_key: "x" }),
+    { name: "k" },
+  );
+  assert.match(DESCRIPTION, /never go through this tool/);
+});
+
+test("the tool text names the dotfile rules and the user scope (WI-168)", () => {
+  assert.match(DESCRIPTION, /- ssh_keys: list, generate \(name\), delete \(name\)/);
+  assert.match(DESCRIPTION, /- dotfiles: list, read \(path\), write \(path, content\), delete \(path\)/);
+  assert.match(DESCRIPTION, /private session of that user/);
+  assert.match(DESCRIPTION, /\.npmrc/);
+});
+
+test("a dotfile call goes to the server with its key and fields (WI-168)", async () => {
+  const { s, calls, url } = await server(reply(200, { result: { files: [] } }));
+  const out = await perryConfig(cfg(url), { scope: "workspace", area: "dotfiles", action: "write", path: ".gitconfig", content: "x\n", session_id: "s" });
+  s.close();
+  assert.ok(!out.isError);
+  assert.equal(calls[0].body.tool, "perry_config");
+  assert.equal(calls[0].body.action, "workspace.dotfiles.write");
+  assert.deepEqual(calls[0].body.args, { path: ".gitconfig", content: "x\n" });
+});

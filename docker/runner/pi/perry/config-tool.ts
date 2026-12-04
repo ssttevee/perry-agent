@@ -1,7 +1,8 @@
 // Perry pi extension, part 10: the `perry_config` tool (design-v10 sections 4.1 and 6, WI-160).
 //
 // The tool changes the configuration of Perry: config files, pi settings, providers, the
-// environment, secrets, projects and workspace links. It has the scopes `workspace` and `instance`.
+// environment, secrets, SSH keys, dotfiles, projects and workspace links. It has the scopes
+// `workspace` and `instance`. The area `ssh_keys` also has the scope `user` (WI-168).
 //
 // This part checks nothing that matters for safety. The server finds the user, checks the level and
 // the right, asks the user in the app when it must, and writes the record. A call that goes around
@@ -30,14 +31,20 @@ export interface ConfigToolConfig {
   token: string;
 }
 
-/** The actions of each area. The instance scope has no projects and no links. */
-export const AREAS: Record<string, { actions: string[]; instance: boolean }> = {
+/**
+ * The actions of each area. The instance scope has no projects and no links. The scope `user` has
+ * the area `ssh_keys` only. There is no `import` and no passphrase for an SSH key: a private key
+ * never goes through a tool call.
+ */
+export const AREAS: Record<string, { actions: string[]; instance: boolean; user?: boolean }> = {
   files: { actions: ["list", "read", "write", "delete"], instance: true },
   pi_settings: { actions: ["schema", "get", "set"], instance: true },
   providers: { actions: ["list", "set", "delete", "discover"], instance: true },
   discovery_providers: { actions: ["list", "set", "delete", "refresh"], instance: true },
   env: { actions: ["get", "set", "unset"], instance: true },
   secrets: { actions: ["list", "set", "delete"], instance: true },
+  ssh_keys: { actions: ["list", "generate", "delete"], instance: true, user: true },
+  dotfiles: { actions: ["list", "read", "write", "delete"], instance: true },
   projects: { actions: ["list", "branches", "add", "update", "archive", "delete"], instance: false },
   links: { actions: ["list", "create", "remove"], instance: false },
 };
@@ -68,18 +75,18 @@ const ARGUMENT_NAMES = [
 export const PARAMETERS = {
   type: "object",
   properties: {
-    scope: { type: "string", enum: ["workspace", "instance"], description: "workspace: this workspace. instance: all workspaces (admin, private session only)." },
+    scope: { type: "string", enum: ["workspace", "instance", "user"], description: "workspace: this workspace. instance: all workspaces (admin, private session only). user: your own SSH keys (area ssh_keys, private session only)." },
     area: { type: "string", enum: Object.keys(AREAS), description: "What to change." },
     action: { type: "string", enum: ALL_ACTIONS, description: "What to do in the area. See the list in the tool text." },
-    path: { type: "string", description: "files: the path of the config file, for example AGENTS.md or settings.json." },
-    content: { type: "string", description: "files write: the whole new content of the file." },
+    path: { type: "string", description: "files: the path of the config file, for example AGENTS.md or settings.json. dotfiles: the path under the home folder, for example .gitconfig." },
+    content: { type: "string", description: "files write and dotfiles write: the whole new content of the file." },
     key: { type: "string", description: "pi_settings: the setting key (top-level key of settings.json)." },
     value: { description: "pi_settings set: the new JSON value (null removes the key). env set and secrets set: the text value." },
     id: { type: "string", description: "providers and discovery_providers: the provider id." },
     provider: { type: "object", description: "providers set: the entry of the provider for models.json (baseUrl, api, models, ...). discovery_providers set: the entry for perry-providers.json (baseUrl, api, name, include, exclude, defaults, overrides). No key in it." },
     api_key: { type: "string", description: "providers set and discovery_providers set: the API key. It goes to the secret provider.<id>. providers discover: a key for this call only." },
     base_url: { type: "string", description: "providers discover: the base URL of the endpoint." },
-    name: { type: "string", description: "env and secrets: the name. projects add: the name of the project." },
+    name: { type: "string", description: "env and secrets: the name. ssh_keys generate and delete: the name of the key. projects add: the name of the project." },
     project: { type: "string", description: "projects: the id or the slug of the project." },
     slug: { type: "string", description: "projects add: the slug of the new project." },
     git_url: { type: "string", description: "projects add: the git URL to clone." },
@@ -103,13 +110,15 @@ export const DESCRIPTION =
   "- discovery_providers: list, set (id, provider, api_key optional), delete (id), refresh (id). A provider that discovers its models from the endpoint (an entry of perry-providers.json). Use this for a custom OpenAI-compatible endpoint. One call adds it: area discovery_providers, action set, id \"lab\", provider {\"baseUrl\": \"https://example.org/v1\", \"api\": \"openai-completions\"}, api_key optional (omit it for a server that needs no key; the provider then has no key). The key goes to the secret provider.<id> and never into the file. baseUrl has no query, no fragment and no key in it. refresh asks the endpoint again and gives the models of the provider; a failed fetch can give the last good list. An id is in providers or in discovery_providers, not in both. A running session sees new models after a restart.\n" +
   "- env: get, set (name, value), unset (name).\n" +
   "- secrets: list (names only), set (name, value), delete (name). A secret value is never read back. Names: provider.<id> for an API key, git.<host> for a git credential.\n" +
+  "- ssh_keys: list, generate (name), delete (name). Scopes: workspace, instance and user. generate makes an ed25519 key without a passphrase and gives you the public key, which the user can add to a git host. A private key and a passphrase never go through this tool, and there is no import: tell the user to import a key or to set a passphrase in the settings of the app. The user scope is for the keys of the user and works only in a private session of that user.\n" +
+  "- dotfiles: list, read (path), write (path, content), delete (path). A dotfile is a file under the home folder of the container, for example .gitconfig. A workspace file replaces an instance file with the same path. Perry never shows the content of a file that can hold a token or a key (for example .npmrc, .netrc, .git-credentials, a private key): read gives the size only, and a write shows the sizes only in the dialog. Do not write back the text <redacted>.\n" +
   "- projects (workspace only): list, branches (project), add (slug, name, git_url), update (project, name or default_branch), archive (project), delete (project).\n" +
   "- links (workspace only): list, create (workspace), remove (link). A link lets two workspaces list and message the sessions of each other.\n" +
-  "The scope instance is for config files, pi settings, providers, discovery providers, env and secrets of all workspaces. It works only for an admin in a private session.\n" +
+  "The scope instance is for config files, pi settings, providers, discovery providers, env, secrets, SSH keys and dotfiles of all workspaces. It works only for an admin in a private session.\n" +
   "Confirmation: in a shared session, each change needs a confirmation of the user in the app, except projects add, update and archive. " +
-  "Reads never need one. In a private session, workspace changes need none, but each instance change needs one. " +
+  "Reads never need one. In a private session, workspace changes and changes of the user keys need none, but each instance change needs one. " +
   "A confirmation can take minutes: the call waits for the user for up to 10 minutes. If the user says no or does not answer, nothing changes. Do not call again at once.\n" +
-  "A file change shows the user the path and a short diff. A secret change shows only the name.\n" +
+  "A file or dotfile change shows the user the path and a short diff. A secret change shows only the name. An SSH key change shows the name and the public data.\n" +
   "Secrets: a secret value that you pass here or that the user types in the chat stays in the transcript of this session. " +
   "Tell the user this before you ask for a value. If the user wants to keep a value out of the transcript, tell the user to set it in the settings of the app.";
 
@@ -126,10 +135,13 @@ export function actionKey(params: any): { key: string } | { error: string } {
   const scope = params?.scope;
   const area = params?.area;
   const action = params?.action;
-  if (scope !== "workspace" && scope !== "instance") return { error: "scope must be workspace or instance" };
+  if (scope !== "workspace" && scope !== "instance" && scope !== "user") {
+    return { error: "scope must be workspace, instance or user" };
+  }
   const spec = typeof area === "string" ? AREAS[area] : undefined;
   if (!spec) return { error: `area must be one of: ${Object.keys(AREAS).join(", ")}` };
   if (scope === "instance" && !spec.instance) return { error: `the area ${area} has no instance scope` };
+  if (scope === "user" && !spec.user) return { error: "the scope user has the area ssh_keys only" };
   if (typeof action !== "string" || !spec.actions.includes(action)) {
     return { error: `the area ${area} has these actions: ${spec.actions.join(", ")}` };
   }
