@@ -109,6 +109,7 @@ pub fn build_session_request(fields: &DraftFields) -> CreateSessionRequest {
         thinking: fields.thinking.map(str::to_owned),
         client_request_id: Some(fields.client_request_id.to_owned()),
         attachments: fields.attachments.to_vec(),
+        private: false,
     }
 }
 
@@ -122,6 +123,7 @@ pub fn build_chat_request(fields: &DraftFields) -> CreateChatRequest {
         thinking: fields.thinking.map(str::to_owned),
         client_request_id: Some(fields.client_request_id.to_owned()),
         attachments: fields.attachments.to_vec(),
+        private: false,
     }
 }
 

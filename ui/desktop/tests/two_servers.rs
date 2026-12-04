@@ -241,6 +241,7 @@ async fn two_servers_one_sidebar_and_a_full_session_flow() {
                 thinking: None,
                 client_request_id: None,
                 attachments: vec![],
+                private: false,
             },
         )
         .await

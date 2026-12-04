@@ -335,6 +335,7 @@ impl ScheduleFields {
             overlap: self.overlap,
             catch_up: self.catch_up,
             enabled: self.enabled,
+            private: false,
         })
     }
 
