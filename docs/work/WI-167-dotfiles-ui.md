@@ -57,5 +57,3 @@ What I did not do:
 - Run `scripts/check-all.sh` on Linux and Windows.
 - A client event for dotfile changes (the server has none yet). The pages reload on open and after each write only.
 - A revision condition for delete would need a server change.
-
-## Follow-ups
