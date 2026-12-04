@@ -16,7 +16,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use perry_protocol::WorkspaceId;
 use perry_protocol::env_settings::{
-    self as env, EnvVar, GlobalEnv, PutGlobalEnv, PutWorkspaceEnv, WorkspaceEnv, WorkspaceEnvItem,
+    self as env, EnvVar, GlobalEnv, PutGlobalEnv, PutWorkspaceEnv, WorkspaceEnv, WorkspaceEnvVar,
 };
 
 use super::config::{push, require_admin};
@@ -107,7 +107,7 @@ async fn workspace_view(st: &AppState, ws: &str) -> ApiResult<WorkspaceEnv> {
         items: own
             .rows
             .iter()
-            .map(|r| WorkspaceEnvItem {
+            .map(|r| WorkspaceEnvVar {
                 name: r.name.clone(),
                 value: r.value.clone(),
                 unset: r.unset,
@@ -117,6 +117,26 @@ async fn workspace_view(st: &AppState, ws: &str) -> ApiResult<WorkspaceEnv> {
         effective: merged.effective,
         revision: revision_of(&own),
     })
+}
+
+/// Tell the clients that a level changed (`ServerMsg::EnvSettingsChanged`). A workspace change
+/// goes to the connections that watch the workspace. The instance level goes to all
+/// connections, because it changes the inherited values of every workspace.
+fn publish_changed(st: &AppState, workspace: Option<WorkspaceId>) {
+    use perry_protocol::client_ws::ServerMsg;
+    let msg = ServerMsg::EnvSettingsChanged {
+        workspace_id: workspace,
+    };
+    match workspace {
+        Some(ws) => st
+            .hub
+            .publish(ws, &[perry_protocol::Topic::Workspace(ws)], &msg),
+        None => {
+            for (conn, _) in st.hub.connections() {
+                st.hub.send_to(conn, msg.clone());
+            }
+        }
+    }
 }
 
 pub async fn get_global(
@@ -157,6 +177,7 @@ pub async fn put_global(
             other => other.into(),
         })?;
     let headers = push(&st, ConfigScope::Global, None).await;
+    publish_changed(&st, None);
     Ok((headers, Json(global_view(&list))))
 }
 
@@ -215,5 +236,6 @@ pub async fn put_workspace(
             other => other.into(),
         })?;
     let headers = push(&st, ConfigScope::Workspace, Some(ws)).await;
+    publish_changed(&st, Some(ws));
     Ok((headers, Json(workspace_view(&st, &id).await?)))
 }

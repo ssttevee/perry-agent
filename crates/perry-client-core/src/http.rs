@@ -2,6 +2,7 @@
 
 use crate::error::{Error, Result};
 use crate::settings::{ConfigTarget, ConfigWrite, SyncState, Synced, encode_path};
+use perry_protocol::env_settings::{GlobalEnv, PutGlobalEnv, PutWorkspaceEnv, WorkspaceEnv};
 use perry_protocol::rest::{
     AddMemberRequest, ApiError, BranchesQuery, ChangesResponse, CreateChatRequest,
     CreateProjectRequest, CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse,
@@ -595,6 +596,38 @@ impl Api {
         );
         // The route answers 204 with no body, so the body is not decoded.
         self.send_raw(rb).await.map(|_| ())
+    }
+
+    // ---- environment settings (WI-150, design v9 section 11.5) ----
+
+    /// `GET /config/global/env` (instance admins). An older server answers 404.
+    pub async fn global_env(&self) -> Result<GlobalEnv> {
+        self.get("/config/global/env").await
+    }
+
+    /// `PUT /config/global/env`. A `revision` that is old gives 409.
+    pub async fn put_global_env(&self, request: &PutGlobalEnv) -> Result<GlobalEnv> {
+        let rb = self
+            .request(Method::PUT, "/config/global/env")
+            .json(request);
+        self.send(rb).await
+    }
+
+    /// `GET /workspaces/{ws}/env`. An older server answers 404.
+    pub async fn workspace_env(&self, workspace: WorkspaceId) -> Result<WorkspaceEnv> {
+        self.get(&format!("/workspaces/{workspace}/env")).await
+    }
+
+    /// `PUT /workspaces/{ws}/env` (owners and admins). A `revision` that is old gives 409.
+    pub async fn put_workspace_env(
+        &self,
+        workspace: WorkspaceId,
+        request: &PutWorkspaceEnv,
+    ) -> Result<WorkspaceEnv> {
+        let rb = self
+            .request(Method::PUT, &format!("/workspaces/{workspace}/env"))
+            .json(request);
+        self.send(rb).await
     }
 
     pub async fn create_project(

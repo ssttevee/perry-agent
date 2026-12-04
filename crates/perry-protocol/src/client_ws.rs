@@ -88,6 +88,15 @@ pub enum ServerMsg {
     WorkspaceLinksChanged {
         workspace_id: WorkspaceId,
     },
+    /// The environment settings of one level changed (design v9 section 11). `workspace_id` is
+    /// the workspace, or `None` for the instance level. The server sends it to the members of
+    /// the workspace, or to all users for the instance level (an instance change alters the
+    /// inherited values of every workspace). A client reloads `GET /workspaces/{ws}/env` or
+    /// `GET /config/global/env`. An older client skips the message.
+    EnvSettingsChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_id: Option<WorkspaceId>,
+    },
     /// An extension UI request. `request` is the raw pi `extension_ui_request` JSON.
     UiRequest {
         session_id: SessionId,

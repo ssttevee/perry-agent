@@ -410,6 +410,17 @@ fn server_msg_all_variants() {
         },
         json!({"type": "error", "code": "forbidden", "message": "no access"}),
     );
+    // The environment settings changed (design v9 section 11). `None` is the instance level.
+    check(
+        ServerMsg::EnvSettingsChanged {
+            workspace_id: Some(ws()),
+        },
+        json!({"type": "env_settings_changed", "workspace_id": WS}),
+    );
+    check(
+        ServerMsg::EnvSettingsChanged { workspace_id: None },
+        json!({"type": "env_settings_changed"}),
+    );
     check(ServerMsg::Pong, json!({"type": "pong"}));
 }
 

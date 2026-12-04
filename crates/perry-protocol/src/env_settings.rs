@@ -152,7 +152,7 @@ pub struct EnvVar {
 ///
 /// With `unset: true`, `value` is absent. With `unset: false`, `value` is required.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceEnvItem {
+pub struct WorkspaceEnvVar {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
@@ -196,10 +196,12 @@ pub struct PutGlobalEnv {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceEnv {
     /// The own rows of the workspace, sorted by name.
-    pub items: Vec<WorkspaceEnvItem>,
+    pub items: Vec<WorkspaceEnvVar>,
     /// The instance list after `{WORKSPACE}` is replaced, sorted by name.
+    #[serde(default)]
     pub inherited: Vec<EnvVar>,
     /// The result for this workspace, sorted by name. `${NAME}` is not expanded yet.
+    #[serde(default)]
     pub effective: Vec<EffectiveEnvVar>,
     /// The revision of the own list of this workspace.
     pub revision: u64,
@@ -208,7 +210,7 @@ pub struct WorkspaceEnv {
 /// Body of `PUT /workspaces/{ws}/env`. `items` replaces the own list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PutWorkspaceEnv {
-    pub items: Vec<WorkspaceEnvItem>,
+    pub items: Vec<WorkspaceEnvVar>,
     pub revision: u64,
 }
 
@@ -301,9 +303,9 @@ mod tests {
 
     #[test]
     fn a_workspace_item_reads_without_unset() {
-        let item: WorkspaceEnvItem = serde_json::from_str(r#"{"name":"A","value":"1"}"#).unwrap();
+        let item: WorkspaceEnvVar = serde_json::from_str(r#"{"name":"A","value":"1"}"#).unwrap();
         assert!(!item.unset);
-        let json = serde_json::to_string(&WorkspaceEnvItem {
+        let json = serde_json::to_string(&WorkspaceEnvVar {
             name: "A".into(),
             value: None,
             unset: true,

@@ -14,6 +14,7 @@ use crate::ids::{ServerId, SessionKey};
 use crate::session::{SessionView, SyncStatus};
 use crate::settings::{ConfigTarget, ConfigWrite, SyncState, Synced};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use perry_protocol::env_settings::{GlobalEnv, PutGlobalEnv, PutWorkspaceEnv, WorkspaceEnv};
 use perry_protocol::rest::{
     AddMemberRequest, ChangesResponse, CreateChatRequest, CreateProjectRequest,
     CreateScheduleRequest, CreateSessionRequest, CreateSessionResponse, CreateSideChatRequest,
@@ -127,6 +128,9 @@ pub enum Change {
     /// The links of a workspace may have changed (WI-144). An open links page loads its list
     /// again.
     WorkspaceLinks(ServerId, WorkspaceId),
+    /// The environment settings of a level changed (design v9 section 11). `None` is the
+    /// instance level. A page that shows the settings loads them again.
+    EnvSettings(ServerId, Option<WorkspaceId>),
 }
 
 /// A server with its connection status.
@@ -1598,6 +1602,48 @@ impl ClientStore {
         api.remove_workspace_link(workspace, link_id).await?;
         self.inner.notify_workspace_links(server, workspace);
         Ok(())
+    }
+
+    /// The instance environment variables (instance admins). An older server answers 404.
+    pub async fn global_env(&self, server: ServerId) -> Result<GlobalEnv> {
+        self.inner.require_api(server)?.global_env().await
+    }
+
+    /// Replace the instance variables. A `revision` that is old gives a 409 error.
+    pub async fn put_global_env(
+        &self,
+        server: ServerId,
+        request: &PutGlobalEnv,
+    ) -> Result<GlobalEnv> {
+        self.inner
+            .require_api(server)?
+            .put_global_env(request)
+            .await
+    }
+
+    /// The environment variables of a workspace, with the inherited and effective lists.
+    pub async fn workspace_env(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+    ) -> Result<WorkspaceEnv> {
+        self.inner
+            .require_api(server)?
+            .workspace_env(workspace)
+            .await
+    }
+
+    /// Replace the own variables of a workspace. A `revision` that is old gives a 409 error.
+    pub async fn put_workspace_env(
+        &self,
+        server: ServerId,
+        workspace: WorkspaceId,
+        request: &PutWorkspaceEnv,
+    ) -> Result<WorkspaceEnv> {
+        self.inner
+            .require_api(server)?
+            .put_workspace_env(workspace, request)
+            .await
     }
 
     /// Reload the workspace list after a role change. A failure is not an error of the command.
