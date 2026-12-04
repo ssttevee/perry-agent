@@ -1811,10 +1811,32 @@ fn thread_links_wire_shapes() {
                 archived: false,
                 relation: String::new(),
                 session_file: None,
+                workspace_id: None,
+                workspace_name: None,
             }],
         },
         json!({"delivery_id": "d1", "links": [
             {"id": SESSION, "title": "T", "kind": "main", "status": "idle", "archived": false}]}),
+    );
+    // A link to a thread of another workspace names the workspace (WI-147). An old reader of
+    // the context leaves the two fields out.
+    check(
+        ThreadLinksContext {
+            delivery_id: "d2".into(),
+            links: vec![ThreadInfo {
+                id: SESSION.parse().unwrap(),
+                title: None,
+                kind: "main".into(),
+                status: "idle".into(),
+                archived: false,
+                relation: String::new(),
+                session_file: None,
+                workspace_id: Some(WS.parse().unwrap()),
+                workspace_name: Some("Fabrum".into()),
+            }],
+        },
+        json!({"delivery_id": "d2", "links": [{"id": SESSION, "kind": "main", "status": "idle",
+            "archived": false, "workspace_id": WS, "workspace_name": "Fabrum"}]}),
     );
     check(
         RunnerRequest::ReadableThreads {
@@ -1832,6 +1854,8 @@ fn thread_links_wire_shapes() {
                 archived: true,
                 relation: "linked".into(),
                 session_file: Some("/ws/sessions/a.jsonl".into()),
+                workspace_id: None,
+                workspace_name: None,
             }],
         },
         json!({"type": "readable_threads", "threads": [{"id": SESSION, "kind": "side_chat",

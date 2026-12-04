@@ -1,6 +1,6 @@
 // Perry pi extension, part 3: thread links (design-v5 section 7.1, WI-072).
 //
-// A prompt can link other threads of the same workspace. The server sends the links and a
+// A prompt can link other threads of the same workspace, or of a linked workspace (WI-147). The server sends the links and a
 // delivery id with the prompt. The runner keeps them for the session until the prompt ends. This
 // part runs in the pi process of any Perry session:
 //
@@ -60,7 +60,18 @@ export function linksText(links: any[]): string {
   for (const link of links) {
     const title = String(link.title ?? "Untitled").replace(/\s+/g, " ").slice(0, TITLE_MAX);
     const parts = [link.kind, link.status, link.archived ? "archived" : null].filter(Boolean);
-    lines.push(`- "${title}" (thread id ${link.id}; ${parts.join(", ")})`);
+    const workspace =
+      typeof link.workspace_name === "string" && link.workspace_name
+        ? String(link.workspace_name).replace(/\s+/g, " ").slice(0, TITLE_MAX)
+        : null;
+    if (workspace) {
+      // A thread of a linked workspace (WI-147). The name tells the model where it lives.
+      lines.push(
+        `- "${title}" in the linked workspace "${workspace}" (thread id ${link.id}; ${parts.join(", ")}). Use the read_thread tool with thread="${link.id}"`,
+      );
+    } else {
+      lines.push(`- "${title}" (thread id ${link.id}; ${parts.join(", ")})`);
+    }
   }
   return lines.join("\n");
 }

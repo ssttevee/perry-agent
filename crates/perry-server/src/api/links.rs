@@ -2,8 +2,9 @@
 //!
 //! # Links
 //!
-//! A prompt can carry `links: [session_id]`. The server checks each target (it exists, it is in
-//! the same workspace, the user can view it; an archived target is fine). Before it sends the
+//! A prompt can carry `links: [session_id]`. The server checks each target (it exists, the user
+//! can view it, it is in the same workspace or in a linked workspace that is not archived,
+//! WI-147; an archived target is fine). Before it sends the
 //! prompt, it stores the links with a new delivery id (table `session_links`) under the lock of
 //! the session. The prompt command carries the delivery id and the thread infos (key
 //! `perry_thread_links`). The runner keeps them until the prompt ends and the Perry extension
@@ -21,11 +22,14 @@
 //! The runner asks the server at each call of `read_thread` (`RunnerRequest::ReadableThreads`).
 //! The server computes the set from the database at that time: the parent chain, the children,
 //! the linked threads and the parents of linked side chats, all in the workspace of the session.
-//! The model cannot add to it. Who may read: the link was checked against the view right of the
+//! The linked targets in other workspaces are not in this list. The read of such a target goes
+//! through `linked_read` (WI-146), which checks the workspace link, the archive states and the
+//! `View` right at each read. The model cannot add to it. Who may read: the link was checked against the view right of the
 //! user who sent the prompt. Later readers of the same session use the same links.
 
 use std::collections::HashSet;
 
+use axum::http::StatusCode;
 use perry_protocol::runner::{THREAD_LINKS_CUSTOM_TYPE, ThreadInfo, ThreadLinksContext};
 use perry_protocol::{self as p, SessionId};
 use serde_json::Value;
@@ -73,15 +77,68 @@ pub(crate) async fn check_links(
             return Err(ApiErr::bad_request("a thread cannot link itself"));
         }
         // The user must be able to view the target (the check also finds a missing thread).
-        let (target, _) = st.session_access(user, &id, Action::View, false).await?;
+        let (target, target_ws) = st.session_access(user, &id, Action::View, false).await?;
         if target.workspace_id != workspace_id {
-            return Err(ApiErr::bad_request(
-                "a link must point to a thread of the same workspace",
-            ));
+            // A target in another workspace needs a link between the two workspaces, and
+            // neither workspace may be archived (design-v9 section 10.1).
+            check_workspace_link(st, workspace_id, &target_ws).await?;
         }
         out.push(target);
     }
     Ok(out)
+}
+
+fn not_linked(message: &str) -> ApiErr {
+    ApiErr::new(StatusCode::BAD_REQUEST, "not_linked", message)
+}
+
+/// A link to a thread in `target_ws`, which is not the workspace of the session
+/// (`workspace_id`). The two workspaces must be joined by a workspace link and must not be
+/// archived. The error is `400 not_linked`.
+async fn check_workspace_link(
+    st: &AppState,
+    workspace_id: &str,
+    target_ws: &db::Workspace,
+) -> ApiResult<()> {
+    let own = st
+        .db
+        .get_workspace(workspace_id)
+        .await?
+        .ok_or_else(|| ApiErr::not_found("workspace"))?;
+    if own.archived_at.is_some() || target_ws.archived_at.is_some() {
+        return Err(not_linked(
+            "a link must point to a thread of this workspace or of a linked workspace that is not archived",
+        ));
+    }
+    if st
+        .db
+        .find_workspace_link(&own.id, &target_ws.id)
+        .await?
+        .is_none()
+    {
+        return Err(not_linked(
+            "a link must point to a thread of this workspace or of a linked workspace",
+        ));
+    }
+    Ok(())
+}
+
+/// The workspace fields of a thread for the model and the views: set only for a thread in a
+/// workspace other than `workspace_id` (design-v9 section 10.2).
+async fn workspace_of(
+    st: &AppState,
+    workspace_id: &str,
+    row: &db::Session,
+) -> ApiResult<(Option<p::WorkspaceId>, Option<String>)> {
+    if row.workspace_id == workspace_id {
+        return Ok((None, None));
+    }
+    let name = st
+        .db
+        .get_workspace(&row.workspace_id)
+        .await?
+        .map(|w| w.name);
+    Ok((Some(mapping::id(&row.workspace_id)?), name))
 }
 
 /// The kind of a thread for the model and the views.
@@ -102,6 +159,8 @@ pub(crate) fn info(row: &db::Session, relation: &str) -> ThreadInfo {
         archived: row.archived_at.is_some(),
         relation: relation.to_owned(),
         session_file: row.pi_session_file.clone(),
+        workspace_id: None,
+        workspace_name: None,
     }
 }
 
@@ -118,30 +177,33 @@ pub(crate) struct LinkDelivery {
 pub(crate) async fn begin_delivery(
     st: &AppState,
     user_id: &str,
-    session_id: &str,
+    session: &db::Session,
     targets: &[db::Session],
 ) -> ApiResult<Option<LinkDelivery>> {
+    let session_id = session.id.as_str();
     if targets.is_empty() {
         return Ok(None);
     }
     let delivery_id = db::new_id();
+    // Read the workspace names before the rows change, so a failed read leaves nothing behind.
+    let mut links = Vec::with_capacity(targets.len());
+    for t in targets {
+        let (workspace_id, workspace_name) = workspace_of(st, &session.workspace_id, t).await?;
+        links.push(ThreadInfo {
+            session_file: None,
+            relation: String::new(),
+            workspace_id,
+            workspace_name,
+            ..info(t, "")
+        });
+    }
     let ids: Vec<String> = targets.iter().map(|t| t.id.clone()).collect();
     let previous = st
         .db
         .put_links(session_id, &ids, user_id, &delivery_id)
         .await?;
     Ok(Some(LinkDelivery {
-        context: ThreadLinksContext {
-            delivery_id,
-            links: targets
-                .iter()
-                .map(|t| ThreadInfo {
-                    session_file: None,
-                    relation: String::new(),
-                    ..info(t, "")
-                })
-                .collect(),
-        },
+        context: ThreadLinksContext { delivery_id, links },
         previous,
     }))
 }
@@ -175,20 +237,24 @@ async fn publish(st: &AppState, session_id: &str) {
 }
 
 /// The `links` field of the view of a session.
-pub(crate) async fn links_view(st: &AppState, session_id: &str) -> ApiResult<Vec<p::SessionLink>> {
+pub(crate) async fn links_view(
+    st: &AppState,
+    session: &db::Session,
+) -> ApiResult<Vec<p::SessionLink>> {
     let mut out = Vec::new();
-    for link in st.db.list_links(session_id).await? {
+    for link in st.db.list_links(&session.id).await? {
         let Some(target) = st.db.get_session(&link.target_session_id).await? else {
             continue;
         };
+        let (workspace_id, workspace_name) =
+            workspace_of(st, &session.workspace_id, &target).await?;
         out.push(p::SessionLink {
             id: mapping::id(&target.id)?,
             title: target.title.clone(),
             kind: mapping::trigger(target.trigger),
             archived: target.archived_at.is_some(),
-            // WI-147 sets these two fields for a target in another workspace.
-            workspace_id: None,
-            workspace_name: None,
+            workspace_id,
+            workspace_name,
         });
     }
     Ok(out)

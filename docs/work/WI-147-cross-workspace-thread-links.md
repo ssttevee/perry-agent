@@ -1,6 +1,6 @@
 # WI-147: Thread links across workspaces: server and tools
 
-- Status: todo
+- Status: done
 - Wave: 48
 - Depends on: 146
 - Path: `crates/perry-server` (the link checks of the prompt, new session and new chat routes, `session_links`, `Session.links`, the readable set), `crates/perry-protocol` (the optional fields), `crates/perry-runner/src/links.rs`, `docker/runner/pi/perry/links.ts` and `threads.ts`, `docs/design.md` section 9.2.3
@@ -25,3 +25,16 @@ Implement sections 10.1 to 10.3 of `docs/design-v9.md`: a prompt can link a thre
 - On the live server, a Perry prompt links a Fabrum thread, and the agent reads it.
 
 ## Log
+
+- Done: `check_links` takes a target in a linked workspace (400 `not_linked` without a link or with an archived workspace; the `View` right is checked first, 404). `ThreadInfo` has the optional fields `workspace_id` and `workspace_name`. `Session.links` and `perry_thread_links` set them for a target in another workspace. `links.ts` names the workspace and keeps the `read_thread` hint. The prompt, new session and new chat routes all use `check_links`.
+- Done: tests in `crates/perry-server/tests/linked_read.rs` (link and read, the two other routes, no link, no `View` right, removed workspace link, archived workspace, archived target, user of the last prompt), a wire test, a `links.ts` test, and the `not_linked` code in the old test of `links.rs`. Docs: `docs/design.md` section 9.2.3 and `docs/design-v9.md` section 10.5.
+- Decision: `ReadableThreads` does not list targets in other workspaces. The WI-146 read path decides each read, so a removed link or an archived workspace stops the read and the row stays.
+- Review (Codex, `gpt-6.1-terra`, high): the workspace read in `begin_delivery` ran after the link rows were written. Fixed: it runs before. Not changed: `Session.links` shows the title of a target to every viewer of the session (see the open decision in `docs/design-v9.md` section 10.5). A second short review found that the doc text claimed "no new leak". The view shows current values and the transcript shows old values. The doc text is corrected.
+- Checks: `scripts/check-all.sh` passed on macOS (this Mac). Linux and Windows were not run, as the task said (no `run_on`). The live test (Perry prompt links a Fabrum thread) was not run: no live server here.
+
+## Follow-ups
+
+- Run the live acceptance test: a Perry prompt links a Fabrum thread and the agent reads it.
+- Run `scripts/check-all.sh` on Linux and Windows.
+- Decide if `Session.links` must hide the title of a target for a user without `View` in the other workspace (needs the viewer in the session view).
+- List mode of `read_thread` does not show linked targets of other workspaces.

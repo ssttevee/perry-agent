@@ -1143,3 +1143,281 @@ async fn a_bad_query_is_refused() {
     assert_eq!(code, "invalid_request");
     assert!(message.contains("does not like"), "{message}");
 }
+
+// ---- thread links across workspaces (WI-147) ----
+
+impl H {
+    /// The prompt of `who` for `session` with `links`. Returns the status and the body.
+    async fn prompt_links(&self, who: &str, session: &str, links: Value) -> (StatusCode, Value) {
+        self.call(
+            who,
+            Method::POST,
+            &format!("/sessions/{session}/prompt"),
+            Some(json!({"text": "see", "behavior": "prompt", "links": links})),
+        )
+        .await
+    }
+
+    /// The `perry_thread_links` value of the newest prompt command of a session.
+    fn links_context(&self, session: &str) -> Option<Value> {
+        self.runner
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|c| match c {
+                Call::Rpc {
+                    session: s,
+                    command,
+                    ..
+                } if s.to_string() == session && command["type"] == "prompt" => Some(command),
+                _ => None,
+            })
+            .and_then(|c| c.get("perry_thread_links").cloned())
+    }
+
+    async fn links_view(&self, session: &str) -> Vec<Value> {
+        let (st, v) = self
+            .call(
+                &self.owner,
+                Method::GET,
+                &format!("/sessions/{session}"),
+                None,
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        v["links"].as_array().cloned().unwrap_or_default()
+    }
+
+    async fn archive_workspace(&self, ws: &str) {
+        let (st, v) = self
+            .call(
+                &self.owner,
+                Method::PATCH,
+                &format!("/workspaces/{ws}"),
+                Some(json!({"archived": true})),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+    }
+}
+
+fn page_for_read() -> Value {
+    json!({"status": "idle", "live": false, "total": 1,
+        "items": [{"position": 0, "role": "user", "text": "hi"}],
+        "next_before": null, "no_transcript": false})
+}
+
+#[tokio::test]
+async fn a_prompt_links_a_thread_of_a_linked_workspace_and_the_agent_reads_it() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let same = h.session(&h.owner, &h.project_a).await;
+    let target = h.session(&h.bob, &h.project_b).await;
+    h.file(&target, "target").await;
+    h.runner.set_thread_file_page(h.wid(&h.b), page_for_read());
+    let (st, v) = h
+        .prompt_links(&h.owner, &sender, json!([target, same]))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    // The context of the prompt names the workspace for the target in the other workspace only.
+    let ctx = h.links_context(&sender).expect("the prompt carries links");
+    let by_id = |id: &str| {
+        ctx["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(by_id(&target)["workspace_id"], json!(h.b));
+    assert_eq!(by_id(&target)["workspace_name"], "Fabrum");
+    assert!(by_id(&same).get("workspace_id").is_none());
+    assert!(by_id(&same).get("workspace_name").is_none());
+    // Session.links has the same fields.
+    let view = h.links_view(&sender).await;
+    let other = view.iter().find(|l| l["id"] == json!(target)).unwrap();
+    assert_eq!(other["workspace_id"], json!(h.b));
+    assert_eq!(other["workspace_name"], "Fabrum");
+    let own = view.iter().find(|l| l["id"] == json!(same)).unwrap();
+    assert!(own.get("workspace_id").is_none() && own.get("workspace_name").is_none());
+    // The agent reads the target through the runner of the other workspace.
+    let page = page_of(h.read(&h.a, &sender, &target).await);
+    assert_eq!(page["items"][0]["text"], "hi");
+    assert_eq!(page["thread"]["relation"], "linked_workspace");
+    assert_eq!(page["thread"]["workspace"]["name"], "Fabrum");
+}
+
+#[tokio::test]
+async fn the_other_routes_take_a_link_to_a_linked_workspace_too() {
+    let h = H::new().await;
+    h.link().await;
+    let target = h.session(&h.bob, &h.project_b).await;
+    // A new chat.
+    let (st, v) = h
+        .call(
+            &h.owner,
+            Method::POST,
+            &format!("/workspaces/{}/sessions", h.a),
+            Some(json!({"prompt": "see", "links": [target]})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let chat = v["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        h.links_context(&chat).unwrap()["links"][0]["workspace_name"],
+        "Fabrum"
+    );
+    // A new session of a project.
+    let (st, v) = h
+        .call(
+            &h.owner,
+            Method::POST,
+            &format!("/projects/{}/sessions", h.project_a),
+            Some(json!({"mode": "checkout", "model": "m0", "prompt": "see", "links": [target]})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let session = v["id"].as_str().unwrap().to_owned();
+    assert_eq!(h.links_view(&session).await[0]["workspace_id"], json!(h.b));
+}
+
+#[tokio::test]
+async fn workspaces_without_a_link_refuse_the_thread_link_with_not_linked() {
+    let h = H::new().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let target = h.session(&h.bob, &h.project_b).await;
+    let (st, v) = h.prompt_links(&h.owner, &sender, json!([target])).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "not_linked");
+    // The new chat and the new session refuse it in the same way, and create nothing.
+    let (st, v) = h
+        .call(
+            &h.owner,
+            Method::POST,
+            &format!("/workspaces/{}/sessions", h.a),
+            Some(json!({"prompt": "see", "links": [target]})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "not_linked");
+    let (st, v) = h
+        .call(
+            &h.owner,
+            Method::POST,
+            &format!("/projects/{}/sessions", h.project_a),
+            Some(json!({"mode": "checkout", "model": "m0", "prompt": "see", "links": [target]})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "not_linked");
+    assert!(h.db.list_links(&sender).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_view_right_in_the_other_workspace_comes_first() {
+    let h = H::new().await;
+    // No workspace link, and ann has no right in B: 404, not 400.
+    let sender = h.session(&h.ann, &h.project_a).await;
+    let target = h.session(&h.bob, &h.project_b).await;
+    let (st, _) = h.prompt_links(&h.ann, &sender, json!([target])).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    // With the link, ann still has no right in B.
+    h.link().await;
+    let (st, _) = h.prompt_links(&h.ann, &sender, json!([target])).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert!(h.db.list_links(&sender).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_removed_workspace_link_makes_the_target_unreadable_and_keeps_the_row() {
+    let h = H::new().await;
+    let link_id = h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let target = h.session(&h.bob, &h.project_b).await;
+    h.file(&target, "target").await;
+    h.runner.set_thread_file_page(h.wid(&h.b), page_for_read());
+    h.link_thread(&h.owner, &sender, &target).await;
+    assert!(matches!(
+        h.read(&h.a, &sender, &target).await,
+        RunnerResponse::LinkedThreadPage { .. }
+    ));
+    let (st, v) = h
+        .call(
+            &h.owner,
+            Method::DELETE,
+            &format!("/workspaces/{}/links/{link_id}", h.a),
+            None,
+        )
+        .await;
+    assert!(st.is_success(), "{v}");
+    assert_eq!(
+        error_of(h.read(&h.a, &sender, &target).await).0,
+        "forbidden"
+    );
+    // The row stays, and the view still shows it.
+    assert_eq!(h.db.list_links(&sender).await.unwrap().len(), 1);
+    assert_eq!(h.links_view(&sender).await.len(), 1);
+    // A new link to the same target is refused now.
+    let (st, v) = h.prompt_links(&h.owner, &sender, json!([target])).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "not_linked");
+}
+
+#[tokio::test]
+async fn an_archived_workspace_refuses_new_links_and_stops_the_read() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let target = h.session(&h.bob, &h.project_b).await;
+    h.file(&target, "target").await;
+    h.runner.set_thread_file_page(h.wid(&h.b), page_for_read());
+    let other = h.session(&h.bob, &h.project_b).await;
+    h.link_thread(&h.owner, &sender, &target).await;
+    h.archive_workspace(&h.b).await;
+    // The row stays, the read fails and a new link is refused.
+    assert_eq!(h.db.list_links(&sender).await.unwrap().len(), 1);
+    assert_eq!(error_of(h.read(&h.a, &sender, &target).await).0, "conflict");
+    let (st, v) = h.prompt_links(&h.owner, &sender, json!([other])).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "not_linked");
+}
+
+#[tokio::test]
+async fn an_archived_target_can_be_linked_but_not_read() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let target = h.session(&h.bob, &h.project_b).await;
+    h.file(&target, "target").await;
+    h.archive(&h.owner, &target).await;
+    h.link_thread(&h.owner, &sender, &target).await;
+    assert_eq!(h.links_view(&sender).await[0]["archived"], true);
+    assert_eq!(error_of(h.read(&h.a, &sender, &target).await).0, "conflict");
+}
+
+#[tokio::test]
+async fn the_view_right_of_the_user_of_the_last_prompt_decides_the_read_of_a_link() {
+    let h = H::new().await;
+    h.link().await;
+    let sender = h.session(&h.owner, &h.project_a).await;
+    let target = h.session(&h.bob, &h.project_b).await;
+    h.file(&target, "target").await;
+    h.runner.set_thread_file_page(h.wid(&h.b), page_for_read());
+    h.link_thread(&h.owner, &sender, &target).await;
+    // A later prompt of ann, who has no right in B, makes the read fail.
+    let (st, v) = h
+        .call(
+            &h.ann,
+            Method::POST,
+            &format!("/sessions/{sender}/prompt"),
+            Some(json!({"text": "go", "behavior": "prompt"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        error_of(h.read(&h.a, &sender, &target).await).0,
+        "forbidden"
+    );
+}

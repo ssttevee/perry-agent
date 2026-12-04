@@ -370,7 +370,7 @@ impl AppState {
             None => None,
         };
         let mut view = mapping::session(row, worktree.as_ref())?;
-        view.links = super::links::links_view(self, &row.id).await?;
+        view.links = super::links::links_view(self, row).await?;
         Ok(view)
     }
 
