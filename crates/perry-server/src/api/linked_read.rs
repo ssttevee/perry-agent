@@ -29,9 +29,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
-use perry_protocol::runner::{
-    SearchFile, SearchNote, ThreadFileHit, ThreadRef, ThreadSearchHit,
-};
+use perry_protocol::runner::{SearchFile, SearchNote, ThreadFileHit, ThreadRef, ThreadSearchHit};
 use perry_protocol::workspace_links::LinkedWorkspace;
 use perry_protocol::{SessionId, WorkspaceId};
 use serde_json::{Value, json};
@@ -194,11 +192,7 @@ pub struct PageQuery {
 }
 
 /// The right of the user to view a workspace, as an error.
-async fn require_view(
-    st: &AppState,
-    user: &db::User,
-    workspace: &db::Workspace,
-) -> ApiResult<()> {
+async fn require_view(st: &AppState, user: &db::User, workspace: &db::Workspace) -> ApiResult<()> {
     if st
         .db
         .can(&user.id, Action::View, Some(&workspace.id))
@@ -215,15 +209,16 @@ async fn require_view(
 }
 
 /// The two workspaces of a call, checked: not archived, and joined by a link.
-async fn linked_pair(
-    st: &AppState,
-    own: &db::Workspace,
-    other: &db::Workspace,
-) -> ApiResult<()> {
+async fn linked_pair(st: &AppState, own: &db::Workspace, other: &db::Workspace) -> ApiResult<()> {
     if own.archived_at.is_some() || other.archived_at.is_some() {
         return Err(ApiErr::conflict("a workspace is archived"));
     }
-    if st.db.find_workspace_link(&own.id, &other.id).await?.is_none() {
+    if st
+        .db
+        .find_workspace_link(&own.id, &other.id)
+        .await?
+        .is_none()
+    {
         return Err(ApiErr::forbidden(
             "this session cannot read that thread; its workspace is not linked to this workspace",
         ));
@@ -641,8 +636,11 @@ pub(crate) async fn search_threads(
                 scope.cut = cut;
                 if scope.own {
                     // The archived threads that the own readable set has are searched too.
-                    let known: std::collections::HashSet<String> =
-                        scope.files.iter().map(|f| f.thread_id.to_string()).collect();
+                    let known: std::collections::HashSet<String> = scope
+                        .files
+                        .iter()
+                        .map(|f| f.thread_id.to_string())
+                        .collect();
                     for info in super::links::readable_threads(st, &sender).await? {
                         if info.archived
                             && !known.contains(&info.id.to_string())
@@ -697,7 +695,10 @@ mod tests {
         let state = LinkedReadState::default();
         let start = Instant::now();
         for i in 0..MAX_CALLS {
-            assert!(state.admit_at("s1", start + Duration::from_millis(i as u64)), "call {i}");
+            assert!(
+                state.admit_at("s1", start + Duration::from_millis(i as u64)),
+                "call {i}"
+            );
         }
         assert!(!state.admit_at("s1", start + Duration::from_secs(30)));
         // Another session has its own count.

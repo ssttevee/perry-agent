@@ -47,7 +47,11 @@ pub async fn read(
         }
         Err(e) => return Err(OpError::new("io_error", e.to_string())),
     };
-    let status = if status == "running" { "running" } else { "idle" };
+    let status = if status == "running" {
+        "running"
+    } else {
+        "idle"
+    };
     let mut page = read_page(&entries, query, status, false);
     page["no_transcript"] = json!(false);
     Ok(page)
@@ -132,7 +136,10 @@ mod tests {
         let path = write_session(
             dir.path(),
             "a.jsonl",
-            &[("u1", "one", "2026-12-01T10:00:00Z"), ("u2", "two", "2026-12-01T10:01:00Z")],
+            &[
+                ("u1", "one", "2026-12-01T10:00:00Z"),
+                ("u2", "two", "2026-12-01T10:01:00Z"),
+            ],
         );
         let page = read(dir.path(), &path, "running", &ReadQuery::default())
             .await
@@ -142,9 +149,14 @@ mod tests {
         assert_eq!(page["items"][0]["text"], json!("two"));
         assert_eq!(page["items"][0]["position"], json!(1));
         let missing = dir.path().join("none.jsonl");
-        let err = read(dir.path(), missing.to_str().unwrap(), "idle", &ReadQuery::default())
-            .await
-            .unwrap_err();
+        let err = read(
+            dir.path(),
+            missing.to_str().unwrap(),
+            "idle",
+            &ReadQuery::default(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code, "not_found");
     }
 
@@ -153,27 +165,46 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let sessions = root.path().join("sessions");
         std::fs::create_dir(&sessions).unwrap();
-        let secret = write_session(root.path(), "auth.jsonl", &[("u1", "secret", "2026-12-01T10:00:00Z")]);
+        let secret = write_session(
+            root.path(),
+            "auth.jsonl",
+            &[("u1", "secret", "2026-12-01T10:00:00Z")],
+        );
         let err = read(&sessions, &secret, "idle", &ReadQuery::default())
             .await
             .unwrap_err();
         assert_eq!(err.code, "invalid_input");
         // A `..` part is refused too.
         let tricky = format!("{}/../auth.jsonl", sessions.display());
-        assert!(read(&sessions, &tricky, "idle", &ReadQuery::default()).await.is_err());
+        assert!(
+            read(&sessions, &tricky, "idle", &ReadQuery::default())
+                .await
+                .is_err()
+        );
         // A search skips the file and finds nothing.
-        let (hits, incomplete) = search(&sessions, "secret", vec![file(secret.clone())], 10, SEARCH_BUDGET)
-            .await
-            .unwrap();
+        let (hits, incomplete) = search(
+            &sessions,
+            "secret",
+            vec![file(secret.clone())],
+            10,
+            SEARCH_BUDGET,
+        )
+        .await
+        .unwrap();
         assert!(hits.is_empty() && !incomplete);
         // A symbolic link in the directory that points outside is refused.
         #[cfg(unix)]
         {
             let link = sessions.join("link.jsonl");
             std::os::unix::fs::symlink(&secret, &link).unwrap();
-            let err = read(&sessions, link.to_str().unwrap(), "idle", &ReadQuery::default())
-                .await
-                .unwrap_err();
+            let err = read(
+                &sessions,
+                link.to_str().unwrap(),
+                "idle",
+                &ReadQuery::default(),
+            )
+            .await
+            .unwrap_err();
             assert_eq!(err.code, "invalid_input");
         }
     }
@@ -181,11 +212,18 @@ mod tests {
     #[tokio::test]
     async fn a_search_joins_files_newest_first() {
         let dir = tempfile::tempdir().unwrap();
-        let old = write_session(dir.path(), "old.jsonl", &[("u1", "needle old", "2026-12-01T10:00:00Z")]);
+        let old = write_session(
+            dir.path(),
+            "old.jsonl",
+            &[("u1", "needle old", "2026-12-01T10:00:00Z")],
+        );
         let new = write_session(
             dir.path(),
             "new.jsonl",
-            &[("u1", "nothing", "2026-12-02T10:00:00Z"), ("u2", "Needle new", "2026-12-03T10:00:00Z")],
+            &[
+                ("u1", "nothing", "2026-12-02T10:00:00Z"),
+                ("u2", "Needle new", "2026-12-03T10:00:00Z"),
+            ],
         );
         let gone = dir.path().join("gone.jsonl").to_string_lossy().into_owned();
         let (hits, incomplete) = search(
@@ -202,14 +240,20 @@ mod tests {
         assert_eq!(hits[0].snippet, "Needle new");
         assert_eq!(hits[0].position, 1);
         assert_eq!(hits[1].snippet, "needle old");
-        let (hits, _) = search(dir.path(), "needle", vec![], 10, SEARCH_BUDGET).await.unwrap();
+        let (hits, _) = search(dir.path(), "needle", vec![], 10, SEARCH_BUDGET)
+            .await
+            .unwrap();
         assert!(hits.is_empty());
     }
 
     #[tokio::test]
     async fn a_search_stops_at_the_time_budget() {
         let dir = tempfile::tempdir().unwrap();
-        let path = write_session(dir.path(), "a.jsonl", &[("u1", "needle", "2026-12-01T10:00:00Z")]);
+        let path = write_session(
+            dir.path(),
+            "a.jsonl",
+            &[("u1", "needle", "2026-12-01T10:00:00Z")],
+        );
         let (hits, incomplete) = search(dir.path(), "needle", vec![file(path)], 10, Duration::ZERO)
             .await
             .unwrap();

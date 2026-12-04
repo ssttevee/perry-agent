@@ -71,7 +71,9 @@ pub fn fold(text: &str) -> (String, Vec<usize>) {
 /// Parse a query. An empty query, an open quote and too many terms are errors.
 pub fn parse_query(raw: &str) -> Result<Query, String> {
     if raw.chars().count() > QUERY_MAX_CHARS {
-        return Err(format!("the query is longer than {QUERY_MAX_CHARS} characters"));
+        return Err(format!(
+            "the query is longer than {QUERY_MAX_CHARS} characters"
+        ));
     }
     let mut terms = Vec::new();
     let mut chars = raw.chars().peekable();
@@ -229,13 +231,22 @@ mod tests {
     }
 
     fn search(entries: &[Value], q: &str) -> Vec<ThreadFileHit> {
-        search_entries(SessionId::new(), Some("T"), entries, &parse_query(q).unwrap())
+        search_entries(
+            SessionId::new(),
+            Some("T"),
+            entries,
+            &parse_query(q).unwrap(),
+        )
     }
 
     #[test]
     fn words_must_all_be_in_the_item() {
         let entries = [
-            user("a", "the button has a rounded corner", "2026-12-01T10:00:00Z"),
+            user(
+                "a",
+                "the button has a rounded corner",
+                "2026-12-01T10:00:00Z",
+            ),
             user("b", "the button is red", "2026-12-01T10:01:00Z"),
         ];
         assert_eq!(search(&entries, "button rounded").len(), 1);
@@ -247,7 +258,11 @@ mod tests {
 
     #[test]
     fn a_phrase_in_quotes_must_be_in_order() {
-        let entries = [user("a", "make the corner  rounded\nnow", "2026-12-01T10:00:00Z")];
+        let entries = [user(
+            "a",
+            "make the corner  rounded\nnow",
+            "2026-12-01T10:00:00Z",
+        )];
         assert_eq!(search(&entries, "\"corner rounded\"").len(), 1);
         assert_eq!(search(&entries, "\"rounded corner\"").len(), 0);
         assert_eq!(search(&entries, "\"rounded now\" corner").len(), 1);
@@ -313,7 +328,13 @@ mod tests {
             let item = &page["items"][0];
             assert_eq!(item["position"], json!(hit.position));
             assert_eq!(item["role"], json!(hit.role));
-            assert!(item["text"].as_str().unwrap().to_lowercase().contains("needle"));
+            assert!(
+                item["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_lowercase()
+                    .contains("needle")
+            );
         }
     }
 
@@ -359,11 +380,22 @@ mod tests {
         let text = format!("{} NEEDLE {}", "before ".repeat(200), "after ".repeat(200));
         let entries = [user("u1", &text, "2026-12-01T10:00:00Z")];
         let hit = &search(&entries, "needle")[0];
-        assert!(hit.snippet.chars().count() <= SNIPPET_MAX_CHARS, "{}", hit.snippet);
+        assert!(
+            hit.snippet.chars().count() <= SNIPPET_MAX_CHARS,
+            "{}",
+            hit.snippet
+        );
         assert!(hit.snippet.contains("NEEDLE"));
         assert!(hit.snippet.starts_with("...") && hit.snippet.ends_with("..."));
-        let short = [user("u1", "a needle\nin   a haystack", "2026-12-01T10:00:00Z")];
-        assert_eq!(search(&short, "needle")[0].snippet, "a needle in a haystack");
+        let short = [user(
+            "u1",
+            "a needle\nin   a haystack",
+            "2026-12-01T10:00:00Z",
+        )];
+        assert_eq!(
+            search(&short, "needle")[0].snippet,
+            "a needle in a haystack"
+        );
     }
 
     #[test]

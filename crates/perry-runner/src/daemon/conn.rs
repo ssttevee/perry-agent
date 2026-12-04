@@ -636,10 +636,12 @@ impl Core {
                         super::thread_ops::SEARCH_BUDGET,
                     )
                     .await
-                    .map(|(hits, incomplete)| RunnerToServer::ThreadFilesSearchResult {
-                        id,
-                        hits,
-                        incomplete,
+                    .map(|(hits, incomplete)| {
+                        RunnerToServer::ThreadFilesSearchResult {
+                            id,
+                            hits,
+                            incomplete,
+                        }
                     });
                     core.reply(id, result).await;
                 });

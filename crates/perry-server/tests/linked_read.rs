@@ -14,8 +14,8 @@ use axum::response::Response;
 use http_body_util::BodyExt;
 use perry_protocol::WorkspaceId;
 use perry_protocol::runner::{RunnerRequest, RunnerResponse, ThreadFileHit};
-use perry_server::api::fake::{Call, FakeRunner};
 use perry_server::api::RunnerError;
+use perry_server::api::fake::{Call, FakeRunner};
 use perry_server::api::{ApiConfig, AppState, RunnerRequestHandler, router};
 use perry_server::db::{Db, OidcLogin, SecretsKey, UpdateSession};
 use perry_server::identity::{AuthMethod, AuthenticatedUser};
@@ -361,8 +361,13 @@ fn page_of(response: RunnerResponse) -> Value {
 fn found(response: RunnerResponse) -> (Vec<Value>, Vec<Value>) {
     match response {
         RunnerResponse::ThreadSearch { hits, notes } => (
-            hits.iter().map(|h| serde_json::to_value(h).unwrap()).collect(),
-            notes.iter().map(|n| serde_json::to_value(n).unwrap()).collect(),
+            hits.iter()
+                .map(|h| serde_json::to_value(h).unwrap())
+                .collect(),
+            notes
+                .iter()
+                .map(|n| serde_json::to_value(n).unwrap())
+                .collect(),
         ),
         other => panic!("expected hits, got {other:?}"),
     }
@@ -407,7 +412,10 @@ async fn a_linked_thread_is_read_from_the_runner_of_its_workspace() {
     assert_eq!(page["thread"]["relation"], "linked_workspace");
     assert_eq!(page["thread"]["workspace"]["slug"], "fabrum");
     assert_eq!(page["thread"]["workspace"]["id"], json!(h.b));
-    assert!(page["thread"]["session_file"].is_null(), "the path stays in the server");
+    assert!(
+        page["thread"]["session_file"].is_null(),
+        "the path stays in the server"
+    );
     // The runner of B read the file that the server named. The runner of A was not asked.
     assert_eq!(h.read_calls(), vec![(h.wid(&h.b), file)]);
     let call = h
@@ -455,16 +463,25 @@ async fn the_checks_of_a_read_run_in_order() {
     h.file(&target, "target").await;
     // No such thread.
     let missing = "018f6b2e-7c3c-7000-8000-0000000000aa";
-    assert_eq!(error_of(h.read(&h.a, &sender, missing).await).0, "not_found");
+    assert_eq!(
+        error_of(h.read(&h.a, &sender, missing).await).0,
+        "not_found"
+    );
     // A thread of the same workspace is not for this route.
-    assert_eq!(error_of(h.read(&h.a, &sender, &own_other).await).0, "forbidden");
+    assert_eq!(
+        error_of(h.read(&h.a, &sender, &own_other).await).0,
+        "forbidden"
+    );
     // No link.
     let (code, message) = error_of(h.read(&h.a, &sender, &target).await);
     assert_eq!(code, "forbidden");
     assert!(message.contains("not linked"), "{message}");
     // A session of another workspace cannot ask for the runner of A.
     let link = h.link().await;
-    assert_eq!(error_of(h.read(&h.b, &sender, &target).await).0, "not_found");
+    assert_eq!(
+        error_of(h.read(&h.b, &sender, &target).await).0,
+        "not_found"
+    );
     // An archived target.
     h.archive(&h.owner, &target).await;
     let (code, message) = error_of(h.read(&h.a, &sender, &target).await);
@@ -483,7 +500,10 @@ async fn the_checks_of_a_read_run_in_order() {
         )
         .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    assert_eq!(error_of(h.read(&h.a, &sender, &target2).await).0, "forbidden");
+    assert_eq!(
+        error_of(h.read(&h.a, &sender, &target2).await).0,
+        "forbidden"
+    );
     assert!(h.read_calls().is_empty());
 }
 
@@ -509,7 +529,11 @@ async fn an_archived_workspace_cannot_be_read_from_or_into() {
     // The archived workspace is not searched. An explicit name does not find it.
     assert!(h.search_calls().iter().all(|(ws, _)| *ws != h.wid(&h.b)));
     assert_eq!(
-        error_of(h.search(&h.a, &sender, "x", Some("fabrum"), None, None).await).0,
+        error_of(
+            h.search(&h.a, &sender, "x", Some("fabrum"), None, None)
+                .await
+        )
+        .0,
         "not_found"
     );
 }
@@ -537,7 +561,10 @@ async fn the_user_of_the_asking_session_needs_the_view_right() {
         )
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(error_of(h.read(&h.a, &sender2, &target).await).0, "forbidden");
+    assert_eq!(
+        error_of(h.read(&h.a, &sender2, &target).await).0,
+        "forbidden"
+    );
     // A viewer of B can read (the right is View, not UseSessions).
     let carol = user(&h.db, "carol").await;
     for (ws, role) in [(&h.a, "editor"), (&h.b, "viewer")] {
@@ -551,7 +578,10 @@ async fn the_user_of_the_asking_session_needs_the_view_right() {
             .await;
         assert_eq!(st, StatusCode::CREATED);
     }
-    h.runner.set_thread_file_page(h.wid(&h.b), json!({"status": "idle", "total": 0, "items": []}));
+    h.runner.set_thread_file_page(
+        h.wid(&h.b),
+        json!({"status": "idle", "total": 0, "items": []}),
+    );
     let sender3 = h.session(&carol, &h.project_a).await;
     let page = page_of(h.read(&h.a, &sender3, &target).await);
     assert_eq!(page["thread"]["id"], json!(target));
@@ -564,17 +594,19 @@ async fn a_running_target_shows_the_running_status() {
     let sender = h.session(&h.owner, &h.project_a).await;
     let target = h.session(&h.bob, &h.project_b).await;
     h.file(&target, "target").await;
-    h.db
-        .update_session(
-            &target,
-            UpdateSession {
-                status: Some(perry_server::db::SessionStatus::Running),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    h.runner.set_thread_file_page(h.wid(&h.b), json!({"status": "running", "total": 0, "items": []}));
+    h.db.update_session(
+        &target,
+        UpdateSession {
+            status: Some(perry_server::db::SessionStatus::Running),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    h.runner.set_thread_file_page(
+        h.wid(&h.b),
+        json!({"status": "running", "total": 0, "items": []}),
+    );
     let _ = page_of(h.read(&h.a, &sender, &target).await);
     let status = h
         .runner
@@ -598,9 +630,13 @@ async fn an_old_runner_and_a_slow_runner_give_clear_errors_for_a_read() {
     h.runner.fail_thread_files(h.wid(&h.b), unsupported());
     let (code, message) = error_of(h.read(&h.a, &sender, &target).await);
     assert_eq!(code, "unsupported");
-    assert!(message.contains("Fabrum") && message.contains("update"), "{message}");
+    assert!(
+        message.contains("Fabrum") && message.contains("update"),
+        "{message}"
+    );
     // A slow runner.
-    h.runner.fail_thread_files(h.wid(&h.b), RunnerError::Timeout);
+    h.runner
+        .fail_thread_files(h.wid(&h.b), RunnerError::Timeout);
     let (code, message) = error_of(h.read(&h.a, &sender, &target).await);
     assert_eq!(code, "unavailable");
     assert!(message.contains("Fabrum"), "{message}");
@@ -610,7 +646,8 @@ async fn an_old_runner_and_a_slow_runner_give_clear_errors_for_a_read() {
     let target = h2.session(&h2.bob, &h2.project_b).await;
     h2.file(&target, "target").await;
     h2.state.linked_read.set_timeout(Duration::from_millis(100));
-    h2.runner.delay_thread_files(h2.wid(&h2.b), Duration::from_secs(30));
+    h2.runner
+        .delay_thread_files(h2.wid(&h2.b), Duration::from_secs(30));
     let started = std::time::Instant::now();
     let (code, _) = error_of(h2.read(&h2.a, &sender, &target).await);
     assert_eq!(code, "unavailable");
@@ -625,7 +662,10 @@ async fn one_session_can_read_and_search_thirty_times_in_a_minute() {
     let other = h.session(&h.owner, &h.project_a).await;
     let target = h.session(&h.bob, &h.project_b).await;
     h.file(&target, "target").await;
-    h.runner.set_thread_file_page(h.wid(&h.b), json!({"status": "idle", "total": 0, "items": []}));
+    h.runner.set_thread_file_page(
+        h.wid(&h.b),
+        json!({"status": "idle", "total": 0, "items": []}),
+    );
     // A mix of reads and searches counts together. Failed checks do not count.
     for i in 0..30 {
         let answer = if i % 2 == 0 {
@@ -682,7 +722,10 @@ async fn a_search_joins_the_hits_of_both_workspaces_newest_first() {
     );
     let (hits, notes) = found(h.search(&h.a, &sender, "word", None, None, None).await);
     assert!(notes.is_empty(), "{notes:?}");
-    let snippets: Vec<&str> = hits.iter().map(|x| x["snippet"].as_str().unwrap()).collect();
+    let snippets: Vec<&str> = hits
+        .iter()
+        .map(|x| x["snippet"].as_str().unwrap())
+        .collect();
     assert_eq!(snippets, ["their new", "their mid", "own old"]);
     assert_eq!(hits[0]["workspace"]["slug"], "fabrum");
     assert_eq!(hits[0]["workspace"]["name"], "Fabrum");
@@ -715,9 +758,18 @@ async fn the_scope_is_all_workspaces_one_workspace_or_one_thread() {
     let theirs = h.session(&h.bob, &h.project_b).await;
     h.file(&own, "own").await;
     h.file(&theirs, "theirs").await;
-    h.runner.set_thread_file_hits(h.wid(&h.a), vec![hit(&own, 0, "2026-12-01T10:00:00Z", "a")], false);
-    h.runner.set_thread_file_hits(h.wid(&h.b), vec![hit(&theirs, 0, "2026-12-02T10:00:00Z", "b")], false);
-    let only = |calls: Vec<(WorkspaceId, Vec<String>)>| calls.into_iter().map(|c| c.0).collect::<Vec<_>>();
+    h.runner.set_thread_file_hits(
+        h.wid(&h.a),
+        vec![hit(&own, 0, "2026-12-01T10:00:00Z", "a")],
+        false,
+    );
+    h.runner.set_thread_file_hits(
+        h.wid(&h.b),
+        vec![hit(&theirs, 0, "2026-12-02T10:00:00Z", "b")],
+        false,
+    );
+    let only =
+        |calls: Vec<(WorkspaceId, Vec<String>)>| calls.into_iter().map(|c| c.0).collect::<Vec<_>>();
     // "own", a slug, an id and a name.
     for (name, expected) in [
         ("own", vec![h.wid(&h.a)]),
@@ -736,12 +788,19 @@ async fn the_scope_is_all_workspaces_one_workspace_or_one_thread() {
     }
     // A name that no workspace in scope has.
     assert_eq!(
-        error_of(h.search(&h.a, &sender, "x", Some("nowhere"), None, None).await).0,
+        error_of(
+            h.search(&h.a, &sender, "x", Some("nowhere"), None, None)
+                .await
+        )
+        .0,
         "not_found"
     );
     // One thread, in a linked workspace and in the own one.
     let before = h.search_calls().len();
-    let (hits, _) = found(h.search(&h.a, &sender, "x", None, Some(&theirs), None).await);
+    let (hits, _) = found(
+        h.search(&h.a, &sender, "x", None, Some(&theirs), None)
+            .await,
+    );
     assert_eq!(hits[0]["snippet"], "b");
     let calls = h.search_calls();
     assert_eq!(calls.len(), before + 1);
@@ -751,25 +810,49 @@ async fn the_scope_is_all_workspaces_one_workspace_or_one_thread() {
     assert_eq!(hits[0]["snippet"], "a");
     // The thread must be in the workspace that is named.
     assert_eq!(
-        error_of(h.search(&h.a, &sender, "x", Some("own"), Some(&theirs), None).await).0,
+        error_of(
+            h.search(&h.a, &sender, "x", Some("own"), Some(&theirs), None)
+                .await
+        )
+        .0,
         "invalid_request"
     );
     assert!(!matches!(
-        h.search(&h.a, &sender, "x", Some("fabrum"), Some(&theirs), None).await,
+        h.search(&h.a, &sender, "x", Some("fabrum"), Some(&theirs), None)
+            .await,
         RunnerResponse::Error { .. }
     ));
     // A thread that does not exist, or is not an id.
     assert_eq!(
-        error_of(h.search(&h.a, &sender, "x", None, Some("018f6b2e-7c3c-7000-8000-0000000000aa"), None).await).0,
+        error_of(
+            h.search(
+                &h.a,
+                &sender,
+                "x",
+                None,
+                Some("018f6b2e-7c3c-7000-8000-0000000000aa"),
+                None
+            )
+            .await
+        )
+        .0,
         "not_found"
     );
     assert_eq!(
-        error_of(h.search(&h.a, &sender, "x", None, Some("nonsense"), None).await).0,
+        error_of(
+            h.search(&h.a, &sender, "x", None, Some("nonsense"), None)
+                .await
+        )
+        .0,
         "invalid_request"
     );
     // No parent.
     assert_eq!(
-        error_of(h.search(&h.a, &sender, "x", None, Some("parent"), None).await).0,
+        error_of(
+            h.search(&h.a, &sender, "x", None, Some("parent"), None)
+                .await
+        )
+        .0,
         "forbidden"
     );
 }
@@ -788,7 +871,11 @@ async fn archived_sessions_and_unlinked_workspaces_are_not_searched() {
     assert!(h.search_calls().iter().all(|(ws, _)| *ws != h.wid(&h.b)));
     // A thread of an unlinked workspace cannot be named.
     assert_eq!(
-        error_of(h.search(&h.a, &sender, "x", None, Some(&theirs), None).await).0,
+        error_of(
+            h.search(&h.a, &sender, "x", None, Some(&theirs), None)
+                .await
+        )
+        .0,
         "forbidden"
     );
     h.link().await;
@@ -799,10 +886,18 @@ async fn archived_sessions_and_unlinked_workspaces_are_not_searched() {
         .find(|(ws, _)| *ws == h.wid(&h.b))
         .unwrap()
         .1;
-    assert_eq!(b_files, vec![their_file], "the archived session is not searched");
+    assert_eq!(
+        b_files,
+        vec![their_file],
+        "the archived session is not searched"
+    );
     // An archived thread of the linked workspace cannot be named.
     assert_eq!(
-        error_of(h.search(&h.a, &sender, "x", None, Some(&archived), None).await).0,
+        error_of(
+            h.search(&h.a, &sender, "x", None, Some(&archived), None)
+                .await
+        )
+        .0,
         "conflict"
     );
 }
@@ -818,7 +913,11 @@ async fn an_own_archived_thread_that_nobody_links_is_not_searched() {
     let _ = found(h.search(&h.a, &sender, "x", None, None, None).await);
     assert!(h.search_calls().is_empty());
     assert_eq!(
-        error_of(h.search(&h.a, &sender, "x", None, Some(&stranger_archived), None).await).0,
+        error_of(
+            h.search(&h.a, &sender, "x", None, Some(&stranger_archived), None)
+                .await
+        )
+        .0,
         "forbidden"
     );
 }
@@ -833,8 +932,16 @@ async fn a_workspace_without_the_view_right_is_skipped_with_a_note() {
     let theirs = h.session(&h.bob, &h.project_b).await;
     h.file(&own, "own").await;
     h.file(&theirs, "theirs").await;
-    h.runner.set_thread_file_hits(h.wid(&h.a), vec![hit(&own, 0, "2026-12-01T10:00:00Z", "own hit")], false);
-    h.runner.set_thread_file_hits(h.wid(&h.b), vec![hit(&theirs, 0, "2026-12-02T10:00:00Z", "secret")], false);
+    h.runner.set_thread_file_hits(
+        h.wid(&h.a),
+        vec![hit(&own, 0, "2026-12-01T10:00:00Z", "own hit")],
+        false,
+    );
+    h.runner.set_thread_file_hits(
+        h.wid(&h.b),
+        vec![hit(&theirs, 0, "2026-12-02T10:00:00Z", "secret")],
+        false,
+    );
     let (hits, notes) = found(h.search(&h.a, &sender, "x", None, None, None).await);
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0]["snippet"], "own hit");
@@ -846,7 +953,11 @@ async fn a_workspace_without_the_view_right_is_skipped_with_a_note() {
     assert!(h.search_calls().iter().all(|(ws, _)| *ws != h.wid(&h.b)));
     // A thread of B cannot be named either.
     assert_eq!(
-        error_of(h.search(&h.a, &sender, "x", None, Some(&theirs), None).await).0,
+        error_of(
+            h.search(&h.a, &sender, "x", None, Some(&theirs), None)
+                .await
+        )
+        .0,
         "forbidden"
     );
 }
@@ -860,7 +971,11 @@ async fn a_slow_or_old_runner_gives_a_note_and_the_other_hits_stay() {
     let theirs = h.session(&h.bob, &h.project_b).await;
     h.file(&own, "own").await;
     h.file(&theirs, "theirs").await;
-    h.runner.set_thread_file_hits(h.wid(&h.a), vec![hit(&own, 0, "2026-12-01T10:00:00Z", "own hit")], false);
+    h.runner.set_thread_file_hits(
+        h.wid(&h.a),
+        vec![hit(&own, 0, "2026-12-01T10:00:00Z", "own hit")],
+        false,
+    );
     // An old runner of B.
     h.runner.fail_thread_files(h.wid(&h.b), unsupported());
     let (hits, notes) = found(h.search(&h.a, &sender, "x", None, None, None).await);
@@ -868,7 +983,12 @@ async fn a_slow_or_old_runner_gives_a_note_and_the_other_hits_stay() {
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0]["code"], "unsupported");
     assert_eq!(notes[0]["workspace"]["slug"], "fabrum");
-    assert!(notes[0]["message"].as_str().unwrap().contains("must update"));
+    assert!(
+        notes[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("must update")
+    );
     // A runner that does not answer in time.
     let h = H::new().await;
     h.link().await;
@@ -878,18 +998,31 @@ async fn a_slow_or_old_runner_gives_a_note_and_the_other_hits_stay() {
     let theirs = h.session(&h.bob, &h.project_b).await;
     h.file(&own, "own").await;
     h.file(&theirs, "theirs").await;
-    h.runner.set_thread_file_hits(h.wid(&h.a), vec![hit(&own, 0, "2026-12-01T10:00:00Z", "own hit")], false);
-    h.runner.delay_thread_files(h.wid(&h.b), Duration::from_secs(30));
+    h.runner.set_thread_file_hits(
+        h.wid(&h.a),
+        vec![hit(&own, 0, "2026-12-01T10:00:00Z", "own hit")],
+        false,
+    );
+    h.runner
+        .delay_thread_files(h.wid(&h.b), Duration::from_secs(30));
     let started = std::time::Instant::now();
     let (hits, notes) = found(h.search(&h.a, &sender, "x", None, None, None).await);
-    assert!(started.elapsed() < Duration::from_secs(5), "the search waited for the slow runner");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the search waited for the slow runner"
+    );
     assert_eq!(hits.len(), 1);
     assert_eq!(notes[0]["code"], "timeout");
     // The runners are asked at the same time: two slow workspaces take one wait, not two.
-    h.runner.delay_thread_files(h.wid(&h.a), Duration::from_secs(30));
+    h.runner
+        .delay_thread_files(h.wid(&h.a), Duration::from_secs(30));
     let started = std::time::Instant::now();
     let (hits, notes) = found(h.search(&h.a, &sender, "x", None, None, None).await);
-    assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
     assert!(hits.is_empty());
     assert_eq!(notes.len(), 2);
 }
@@ -901,11 +1034,23 @@ async fn an_early_stop_of_the_runner_is_a_note() {
     let sender = h.session(&h.owner, &h.project_a).await;
     let theirs = h.session(&h.bob, &h.project_b).await;
     h.file(&theirs, "theirs").await;
-    h.runner.set_thread_file_hits(h.wid(&h.b), vec![hit(&theirs, 0, "2026-12-02T10:00:00Z", "b")], true);
-    let (hits, notes) = found(h.search(&h.a, &sender, "x", Some("fabrum"), None, None).await);
+    h.runner.set_thread_file_hits(
+        h.wid(&h.b),
+        vec![hit(&theirs, 0, "2026-12-02T10:00:00Z", "b")],
+        true,
+    );
+    let (hits, notes) = found(
+        h.search(&h.a, &sender, "x", Some("fabrum"), None, None)
+            .await,
+    );
     assert_eq!(hits.len(), 1);
     assert_eq!(notes[0]["code"], "incomplete");
-    assert!(notes[0]["message"].as_str().unwrap().contains("not complete"));
+    assert!(
+        notes[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not complete")
+    );
 }
 
 #[tokio::test]
@@ -913,9 +1058,15 @@ async fn a_bad_query_is_refused() {
     let h = H::new().await;
     h.link().await;
     let sender = h.session(&h.owner, &h.project_a).await;
-    assert_eq!(error_of(h.search(&h.a, &sender, "   ", None, None, None).await).0, "invalid_request");
+    assert_eq!(
+        error_of(h.search(&h.a, &sender, "   ", None, None, None).await).0,
+        "invalid_request"
+    );
     let long = "a".repeat(501);
-    assert_eq!(error_of(h.search(&h.a, &sender, &long, None, None, None).await).0, "invalid_request");
+    assert_eq!(
+        error_of(h.search(&h.a, &sender, &long, None, None, None).await).0,
+        "invalid_request"
+    );
     // The runner refuses a query that the server accepts (an open quote): the model sees it.
     let own = h.session(&h.owner, &h.project_a).await;
     h.file(&own, "own").await;
@@ -926,7 +1077,10 @@ async fn a_bad_query_is_refused() {
             message: "the query has a double quote that is not closed".into(),
         },
     );
-    let (code, message) = error_of(h.search(&h.a, &sender, "\"open", Some("own"), None, None).await);
+    let (code, message) = error_of(
+        h.search(&h.a, &sender, "\"open", Some("own"), None, None)
+            .await,
+    );
     assert_eq!(code, "invalid_request");
     assert!(message.contains("double quote"), "{message}");
 }

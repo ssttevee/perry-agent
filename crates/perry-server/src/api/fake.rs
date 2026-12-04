@@ -937,7 +937,12 @@ impl RunnerClient for FakeRunner {
             limit,
             max_chars_per_item,
         })?;
-        let script = self.lock().thread_files.get(&workspace).cloned().unwrap_or_default();
+        let script = self
+            .lock()
+            .thread_files
+            .get(&workspace)
+            .cloned()
+            .unwrap_or_default();
         if let Some(delay) = script.delay {
             tokio::time::sleep(delay).await;
         }
@@ -963,7 +968,12 @@ impl RunnerClient for FakeRunner {
             files,
             limit,
         })?;
-        let script = self.lock().thread_files.get(&workspace).cloned().unwrap_or_default();
+        let script = self
+            .lock()
+            .thread_files
+            .get(&workspace)
+            .cloned()
+            .unwrap_or_default();
         if let Some(delay) = script.delay {
             tokio::time::sleep(delay).await;
         }
