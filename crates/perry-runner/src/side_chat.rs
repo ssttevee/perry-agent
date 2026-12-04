@@ -104,7 +104,9 @@ pub async fn read_session_file(path: &Path) -> std::io::Result<(Option<Value>, V
     Ok(parse_session(&text))
 }
 
-fn parse_session(text: &str) -> (Option<Value>, Vec<Value>) {
+/// Parse the text of a pi session file (see [`read_session_file`]). It is CPU work, so a caller
+/// with a time limit runs it in a blocking task.
+pub fn parse_session(text: &str) -> (Option<Value>, Vec<Value>) {
     let mut header = None;
     let mut entries = Vec::new();
     for line in text.lines() {
@@ -376,15 +378,20 @@ pub fn build_block(input: &BlockInput<'_>) -> String {
 
 // ---- the read tool ----
 
-/// One item of the parent transcript for the read tool.
-struct Item {
-    id: String,
-    role: &'static str,
-    text: String,
-    tool: Option<String>,
+/// One item of a transcript for the read tool. The search of `thread_search.rs` uses the same
+/// items, so the position of a hit is the position that the read tool shows.
+pub struct Item {
+    pub id: String,
+    /// `user`, `assistant` or `tool_result`.
+    pub role: &'static str,
+    pub text: String,
+    pub tool: Option<String>,
+    /// The `timestamp` of the entry.
+    pub timestamp: Option<String>,
 }
 
-fn items_of(entries: &[Value]) -> Vec<Item> {
+/// The items of a list of entries. The position of an item is its index in the result.
+pub fn items_of(entries: &[Value]) -> Vec<Item> {
     let mut items = Vec::new();
     for entry in entries {
         if entry.get("type").and_then(Value::as_str) != Some("message") {
@@ -394,12 +401,17 @@ fn items_of(entries: &[Value]) -> Vec<Item> {
             continue;
         };
         let content = message.get("content").unwrap_or(&Value::Null);
+        let timestamp = entry
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         match message.get("role").and_then(Value::as_str) {
             Some("user") => items.push(Item {
                 id: id.to_owned(),
                 role: "user",
                 text: content_text(content),
                 tool: None,
+                timestamp,
             }),
             Some("assistant") => {
                 let mut text = content_text(content);
@@ -419,6 +431,7 @@ fn items_of(entries: &[Value]) -> Vec<Item> {
                         role: "assistant",
                         text,
                         tool: None,
+                        timestamp,
                     });
                 }
             }
@@ -430,6 +443,7 @@ fn items_of(entries: &[Value]) -> Vec<Item> {
                     .get("toolName")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
+                timestamp,
             }),
             _ => {}
         }

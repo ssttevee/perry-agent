@@ -736,6 +736,9 @@ impl Delegates {
                 self.message_session(caller, body).await
             }
             (Method::GET, ["threads"]) => self.threads(caller).await,
+            (Method::GET, ["threads", "search"]) => {
+                self.search_threads(caller, query.as_deref()).await
+            }
             (Method::GET, ["threads", id, "entries"]) => {
                 self.thread_entries(caller, id, query.as_deref()).await
             }
@@ -780,6 +783,8 @@ impl Delegates {
                     "bad_request" | "invalid_request" | "invalid_input" => StatusCode::BAD_REQUEST,
                     "forbidden" => StatusCode::FORBIDDEN,
                     "rate_limited" => StatusCode::TOO_MANY_REQUESTS,
+                    "unsupported" => StatusCode::NOT_IMPLEMENTED,
+                    "unavailable" => StatusCode::SERVICE_UNAVAILABLE,
                     _ => StatusCode::BAD_GATEWAY,
                 };
                 Err(HttpError(status, "server_error", message))
@@ -1012,6 +1017,8 @@ impl Delegates {
             }
             Ok(
                 RunnerResponse::ReadableThreads { .. }
+                | RunnerResponse::LinkedThreadPage { .. }
+                | RunnerResponse::ThreadSearch { .. }
                 | RunnerResponse::LinkedSessions { .. }
                 | RunnerResponse::MessageDelivered { .. }
                 | RunnerResponse::Executors { .. }
@@ -1158,15 +1165,24 @@ impl Delegates {
             threads.iter().find(|t| t.id == id)
         };
         let Some(thread) = found else {
-            return Err(HttpError(
-                StatusCode::FORBIDDEN,
-                "forbidden",
-                if target == "parent" {
-                    "this thread has no parent".into()
-                } else {
-                    "this session cannot read that thread; use read_thread with no thread to list the threads it can read".into()
-                },
-            ));
+            if target == "parent" {
+                return Err(HttpError(
+                    StatusCode::FORBIDDEN,
+                    "forbidden",
+                    "this thread has no parent".into(),
+                ));
+            }
+            // Not in the readable set of this workspace. The thread can be a session of a linked
+            // workspace: the server checks the link and the right of the user, and its runner
+            // reads the file (WI-146). The server refuses all other ids.
+            let thread_id: SessionId = target.parse().map_err(|_| {
+                HttpError(
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "thread must be an id or \"parent\"".into(),
+                )
+            })?;
+            return self.linked_thread_entries(caller, thread_id, query).await;
         };
         let supervisor = self.inner.supervisor.get().cloned().ok_or_else(|| {
             HttpError(
@@ -1185,6 +1201,80 @@ impl Delegates {
         page["thread"] = json!(thread);
         page["no_transcript"] = json!(read.no_transcript);
         Ok(json_response(StatusCode::OK, &page))
+    }
+
+    /// Read a session of a linked workspace through the server (WI-146). The page has the
+    /// workspace of the thread.
+    async fn linked_thread_entries(
+        &self,
+        caller: TokenInfo,
+        thread_id: SessionId,
+        query: crate::side_chat::ReadQuery,
+    ) -> HttpResult {
+        let answer = self
+            .ask_server(RunnerRequest::ReadLinkedThread {
+                session_id: caller.session_id,
+                thread_id,
+                before: query.before,
+                limit: query.limit,
+                max_chars_per_item: query.max_chars_per_item,
+            })
+            .await?;
+        match answer {
+            RunnerResponse::LinkedThreadPage { page } => Ok(json_response(StatusCode::OK, &page)),
+            _ => Err(HttpError(
+                StatusCode::BAD_GATEWAY,
+                "server_error",
+                "the server answered with the wrong response".into(),
+            )),
+        }
+    }
+
+    /// `GET /threads/search?query=&workspace=&thread=&limit=`: the search mode of `read_thread`
+    /// (WI-146). The server searches the workspaces in scope. The sender is the session of the
+    /// token.
+    async fn search_threads(&self, caller: TokenInfo, query: Option<&str>) -> HttpResult {
+        let text = crate::workspace_messages::query_value(query, "query").unwrap_or_default();
+        if text.trim().is_empty() {
+            return Err(HttpError(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "query must not be empty".into(),
+            ));
+        }
+        let limit = match crate::workspace_messages::query_value(query, "limit") {
+            Some(v) if !v.is_empty() => Some(v.parse::<u32>().map_err(|_| {
+                HttpError(
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "limit must be a whole number".into(),
+                )
+            })?),
+            _ => None,
+        };
+        let pick = |key: &str| {
+            crate::workspace_messages::query_value(query, key).filter(|v| !v.trim().is_empty())
+        };
+        let answer = self
+            .ask_server(RunnerRequest::SearchThreads {
+                session_id: caller.session_id,
+                query: text,
+                workspace: pick("workspace"),
+                thread: pick("thread"),
+                limit,
+            })
+            .await?;
+        match answer {
+            RunnerResponse::ThreadSearch { hits, notes } => Ok(json_response(
+                StatusCode::OK,
+                &json!({"hits": hits, "notes": notes}),
+            )),
+            _ => Err(HttpError(
+                StatusCode::BAD_GATEWAY,
+                "server_error",
+                "the server answered with the wrong response".into(),
+            )),
+        }
     }
 
     async fn side_chat_context(&self, caller: TokenInfo) -> HttpResult {

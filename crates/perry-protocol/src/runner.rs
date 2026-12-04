@@ -251,10 +251,92 @@ pub struct LinkedWorkspaceSessions {
     pub sessions: Vec<LinkedSession>,
 }
 
+// ---- read and search across linked workspaces (WI-146, design-v9 section 9) ----
+
+/// One session file that the server asks a runner to search. The server takes the path from its
+/// database. The runner reads it only when it is inside its session directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchFile {
+    pub thread_id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub file: String,
+}
+
+/// One hit of a search in session files. `position` is the position that `read_thread` uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadFileHit {
+    pub thread_id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub position: usize,
+    /// `user`, `assistant` or `tool_result`.
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    pub snippet: String,
+}
+
+/// The thread of a search hit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadRef {
+    pub id: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// One hit of `read_thread` in search mode, with its workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadSearchHit {
+    pub workspace: crate::workspace_links::LinkedWorkspace,
+    pub thread: ThreadRef,
+    pub position: usize,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    pub snippet: String,
+}
+
+/// A note about a workspace that a search did not cover (completely).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchNote {
+    pub workspace: crate::workspace_links::LinkedWorkspace,
+    /// `forbidden` (no `View` right), `timeout`, `unsupported` (an old runner), `incomplete`
+    /// (the runner or the server cut the search short) or `failed`.
+    pub code: String,
+    pub message: String,
+}
+
 /// Message from server to runner.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerToRunner {
+    /// Read one page of a session file (WI-146). The runner starts no pi process. Response:
+    /// `thread_file_result`, or `error` with the code `not_found` (no such file) or
+    /// `invalid_input` (the file is outside the session directory). A runner that does not
+    /// know this request answers `error` with the code `unsupported`.
+    ReadThreadFile {
+        id: RequestId,
+        file: String,
+        /// `running` or `idle`: the status that the page shows.
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_chars_per_item: Option<usize>,
+    },
+    /// Search session files (WI-146). Response: `thread_files_search_result`. A file that is
+    /// missing or outside the session directory is skipped. A runner that does not know this
+    /// request answers `error` with the code `unsupported`.
+    SearchThreadFiles {
+        id: RequestId,
+        query: String,
+        files: Vec<SearchFile>,
+        /// The most hits that the answer has.
+        limit: u32,
+    },
     /// The first message. The runner closes the connection if the token is wrong.
     /// Response: `hello_ack`.
     Hello { token: String, protocol: u32 },
@@ -675,6 +757,19 @@ pub enum RunnerToServer {
         id: RequestId,
         html: String,
     },
+    /// The answer to `read_thread_file`: a page in the form of `read_thread`, without `thread`.
+    ThreadFileResult {
+        id: RequestId,
+        page: Value,
+    },
+    /// The answer to `search_thread_files`. `hits` are newest first. `incomplete` is `true`
+    /// when the runner stopped before it had searched all files (its time limit).
+    ThreadFilesSearchResult {
+        id: RequestId,
+        hits: Vec<ThreadFileHit>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        incomplete: bool,
+    },
     /// The answer to `pi_schemas`.
     PiSchemasResult {
         id: RequestId,
@@ -797,6 +892,34 @@ pub enum RunnerRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
+    /// Read a session of a linked workspace for `read_thread` (WI-146, design-v9 section 9).
+    /// The runner asks it for a thread that is not in the readable set of its own workspace.
+    /// Response: `linked_thread_page`, or `error` with the code `not_found`, `forbidden`,
+    /// `conflict`, `rate_limited`, `unsupported` or `unavailable`.
+    ReadLinkedThread {
+        session_id: SessionId,
+        thread_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_chars_per_item: Option<usize>,
+    },
+    /// The search mode of `read_thread` (WI-146). `workspace` is an id, a slug, a name or
+    /// `own`. `thread` is an id or `parent`. `limit` is for the hits (default 20, at most 50).
+    /// Response: `thread_search`, or `error` with the code `invalid_input`, `not_found`,
+    /// `forbidden`, `rate_limited`.
+    SearchThreads {
+        session_id: SessionId,
+        query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
     /// Send a message from `session_id` to `target_session_id` in a linked workspace (WI-143,
     /// design-v9 section 5). Response: `message_delivered`, or `error` with the code
     /// `not_found`, `invalid_input`, `forbidden`, `conflict` or `rate_limited`.
@@ -866,6 +989,17 @@ pub enum RunnerResponse {
     /// The answer to `linked_sessions`.
     LinkedSessions {
         workspaces: Vec<LinkedWorkspaceSessions>,
+    },
+    /// The answer to `read_linked_thread`: the page, with `thread` (and its workspace) set.
+    LinkedThreadPage {
+        page: Value,
+    },
+    /// The answer to `search_threads`: the hits, newest first, and a note for each workspace
+    /// that the search did not cover completely.
+    ThreadSearch {
+        hits: Vec<ThreadSearchHit>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<SearchNote>,
     },
     /// The answer to `message_session`: pi has the message. `status` is the status of the target
     /// before the message.

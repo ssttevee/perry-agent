@@ -193,7 +193,7 @@ async fn publish_both(st: &AppState, row: &WorkspaceLinkRow) {
 
 /// The session of the sender. It must belong to the workspace of the runner that asks, so a
 /// runner cannot act for a session of another workspace.
-async fn sender_of(
+pub(crate) async fn sender_of(
     st: &AppState,
     runner_workspace: WorkspaceId,
     session_id: SessionId,
@@ -206,7 +206,7 @@ async fn sender_of(
 }
 
 /// The kind of a session in the list (design-v9 section 4).
-fn kind_of(row: &db::Session) -> &'static str {
+pub(crate) fn kind_of(row: &db::Session) -> &'static str {
     match row.trigger {
         SessionTrigger::SideChat => "side_chat",
         SessionTrigger::Delegate => "delegate",
@@ -216,7 +216,7 @@ fn kind_of(row: &db::Session) -> &'static str {
     }
 }
 
-fn matches_filter(workspace: &db::Workspace, filter: &str) -> bool {
+pub(crate) fn matches_filter(workspace: &db::Workspace, filter: &str) -> bool {
     let filter = filter.trim();
     workspace.id == filter
         || workspace.slug.eq_ignore_ascii_case(filter)
@@ -313,7 +313,20 @@ pub(crate) fn message_content(
     )
 }
 
-fn user_label(user: &db::User) -> String {
+/// The user that a session acts for: the user who sent its last prompt, else its owner (a
+/// schedule run has no prompt of a person). Design-v9 section 5, step 3.
+pub(crate) async fn acting_user(st: &AppState, session: &db::Session) -> ApiResult<db::User> {
+    let user_id = match st.db.last_prompt_user(&session.id).await? {
+        Some(id) => id,
+        None => session.created_by.clone(),
+    };
+    st.db
+        .get_user(&user_id)
+        .await?
+        .ok_or_else(|| ApiErr::forbidden("the user of the sender session does not exist"))
+}
+
+pub(crate) fn user_label(user: &db::User) -> String {
     user.display_name
         .clone()
         .filter(|n| !n.trim().is_empty())
@@ -375,15 +388,7 @@ pub(crate) async fn message_session(
         .await?
         .ok_or_else(|| ApiErr::forbidden("the workspaces are not linked"))?;
     // 3. The user.
-    let user_id = match st.db.last_prompt_user(&sender.id).await? {
-        Some(id) => id,
-        None => sender.created_by.clone(),
-    };
-    let user = st
-        .db
-        .get_user(&user_id)
-        .await?
-        .ok_or_else(|| ApiErr::forbidden("the user of the sender session does not exist"))?;
+    let user = acting_user(st, &sender).await?;
     if !st
         .db
         .can(&user.id, Action::UseSessions, Some(&to_ws.id))

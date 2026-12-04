@@ -21,6 +21,7 @@ pub(crate) mod pi_schemas;
 pub(crate) mod provider_models;
 pub mod secret_ops;
 mod terminal_ops;
+mod thread_ops;
 
 use std::sync::Arc;
 

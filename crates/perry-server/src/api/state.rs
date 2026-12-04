@@ -127,6 +127,8 @@ pub struct StateInner {
     parent_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The last stats of each session (design-v4 section 7.1).
     pub(crate) parity: super::pi_parity::ParityState,
+    /// The rate limit and the time limit of the reads and searches across workspaces (WI-146).
+    pub linked_read: super::linked_read::LinkedReadState,
 }
 
 /// The state that all handlers share. Cloning is cheap.
@@ -176,6 +178,7 @@ impl AppState {
             terminals: Default::default(),
             parent_locks: Default::default(),
             parity: Default::default(),
+            linked_read: Default::default(),
             hub: Hub::new(HubLimits {
                 queue: config.ws_queue.max(1),
                 resync_buffer: config.ws_resync_buffer.max(1),

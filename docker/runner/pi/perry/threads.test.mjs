@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 
-import { formatList, formatPage, readThread, readThreadsConfig } from "./threads.ts";
+import { THREAD_PARAMETERS, formatList, formatPage, formatSearch, readThread, readThreadsConfig } from "./threads.ts";
 
 function server(handler) {
   return new Promise((resolve) => {
@@ -90,4 +90,119 @@ test("a dead runner is an error result, and a stopped thread is named", async ()
   const text = formatPage({ status: "idle", live: false, total: 0, items: [], next_before: null, no_transcript: true });
   assert.match(text, /saved transcript/);
   assert.match(text, /no transcript yet/);
+});
+
+const hitAnswer = {
+  hits: [
+    {
+      workspace: { id: "w-2", name: "Fabrum", slug: "fabrum" },
+      thread: { id: "t-9", title: "Button work" },
+      position: 12,
+      role: "assistant",
+      timestamp: "2026-12-03T10:00:00.000Z",
+      snippet: "...make the corner rounded...",
+    },
+    {
+      workspace: { id: "w-1", name: "Perry", slug: "perry" },
+      thread: { id: "t-2" },
+      position: 0,
+      role: "user",
+      snippet: "rounded",
+    },
+  ],
+  notes: [{ workspace: { id: "w-3", name: "Old", slug: "old" }, code: "unsupported", message: "the runner of workspace \"Old\" is too old; that workspace must update" }],
+};
+
+test("query mode calls /threads/search with the query, the scope and the limit", async () => {
+  const { s, calls, url } = await server(() => [200, hitAnswer]);
+  const result = await readThread(cfg(url), { query: '"rounded corner" button', workspace: "fabrum", thread: "t-9", limit: 5 });
+  const search = new URL(`http://x${calls[0].url}`);
+  assert.equal(search.pathname, "/threads/search");
+  assert.equal(search.searchParams.get("query"), '"rounded corner" button');
+  assert.equal(search.searchParams.get("workspace"), "fabrum");
+  assert.equal(search.searchParams.get("thread"), "t-9");
+  assert.equal(search.searchParams.get("limit"), "5");
+  // The paging of the read mode does not apply to a search.
+  await readThread(cfg(url), { query: "x", before: 4, max_chars_per_item: 10 });
+  assert.equal(calls[1].url, "/threads/search?query=x");
+  s.close();
+  assert.deepEqual(result.details, hitAnswer);
+  assert.equal(result.isError, undefined);
+});
+
+test("the hits name the workspace, the thread and the position, and the notes say what is missing", () => {
+  const text = formatSearch(hitAnswer, "rounded");
+  assert.match(text, /2 hits for "rounded", newest first/);
+  assert.match(text, /before=<position \+ 1>/);
+  assert.match(
+    text,
+    /- workspace "Fabrum" \(fabrum\), thread "Button work" \(t-9\), position 12, assistant, 2026-12-03T10:00:00.000Z: \.\.\.make the corner rounded\.\.\./,
+  );
+  assert.match(text, /- workspace "Perry" \(perry\), thread "Untitled" \(t-2\), position 0, user: rounded/);
+  assert.match(text, /Not complete:\n- the runner of workspace "Old" is too old; that workspace must update/);
+  assert.match(formatSearch({ hits: [] }, "none"), /^No hit for "none"\.$/);
+  assert.match(formatSearch({ hits: [], notes: [{ message: "slow" }] }, "none"), /No hit for "none"\.\nNot complete:\n- slow/);
+  assert.match(formatSearch({ hits: [hitAnswer.hits[1]] }, "q"), /^1 hit for "q"/);
+});
+
+test("a search has to have a query, and a workspace needs one", async () => {
+  const { s, calls, url } = await server(() => [200, hitAnswer]);
+  for (const params of [{ query: "   " }, { query: "" }, { workspace: "fabrum" }, { workspace: "own", thread: "t-1" }]) {
+    const result = await readThread(cfg(url), params);
+    assert.equal(result.isError, true, JSON.stringify(params));
+    assert.match(result.content[0].text, /query|workspace only works together with query/);
+  }
+  s.close();
+  assert.equal(calls.length, 0, "a bad call does not reach the runner");
+});
+
+test("a failure of the search is an error result with the reason", async () => {
+  for (const [status, message] of [
+    [429, "this session read or searched across workspaces too often (the limit is 30 in one minute)"],
+    [403, "user ann cannot view workspace Fabrum"],
+    [400, "the query has a double quote that is not closed"],
+    [501, "the runner of workspace \"Old\" is too old for this request; that workspace must update"],
+  ]) {
+    const { s, url } = await server(() => [status, { message }]);
+    const result = await readThread(cfg(url), { query: "x" });
+    s.close();
+    assert.equal(result.isError, true);
+    assert.equal(result.content[0].text, `cannot read the thread: ${message}`);
+  }
+});
+
+test("a page of a linked thread names its workspace", async () => {
+  const page = {
+    thread: { id: "t-9", title: "Button work", workspace: { id: "w-2", name: "Fabrum", slug: "fabrum" } },
+    status: "idle",
+    live: false,
+    total: 1,
+    items: [{ position: 0, id: "a", role: "user", text: "hello" }],
+    next_before: null,
+  };
+  const { s, calls, url } = await server(() => [200, page]);
+  const result = await readThread(cfg(url), { thread: "t-9", before: 13, limit: 5 });
+  s.close();
+  assert.equal(calls[0].url, "/threads/t-9/entries?before=13&limit=5");
+  const text = result.content[0].text;
+  assert.match(text, /Thread "Button work" \(t-9\) of workspace "Fabrum" \(fabrum\): idle/);
+  assert.match(text, /saved transcript/);
+  assert.match(text, /\[0\] user: hello/);
+  // A running linked thread is read from its file: say that the newest items can be missing.
+  const running = formatPage({ ...page, status: "running" });
+  assert.match(running, /running a turn now \(read from the saved transcript; the newest items can be missing\)/);
+  // A thread of this workspace shows no workspace.
+  assert.doesNotMatch(formatPage({ ...page, thread: { id: "t-1", title: "Own" } }), / of workspace /);
+});
+
+test("the tool has the three modes and no second tool", () => {
+  assert.deepEqual(Object.keys(THREAD_PARAMETERS.properties), [
+    "thread",
+    "query",
+    "workspace",
+    "before",
+    "limit",
+    "max_chars_per_item",
+  ]);
+  assert.equal(THREAD_PARAMETERS.required, undefined);
 });

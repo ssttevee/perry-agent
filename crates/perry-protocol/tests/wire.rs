@@ -3106,3 +3106,137 @@ fn workspace_link_runner_messages() {
             "sent_by": {"id": USER, "name": "Ann"}}, "deliver_as": "follow_up"}),
     );
 }
+
+#[test]
+fn linked_read_and_search_messages() {
+    check(
+        ServerToRunner::ReadThreadFile {
+            id: RequestId(8),
+            file: "/ws/sessions/a.jsonl".into(),
+            status: "idle".into(),
+            before: None,
+            limit: None,
+            max_chars_per_item: None,
+        },
+        json!({"type": "read_thread_file", "id": 8, "file": "/ws/sessions/a.jsonl",
+            "status": "idle"}),
+    );
+    check(
+        ServerToRunner::ReadThreadFile {
+            id: RequestId(8),
+            file: "/ws/sessions/a.jsonl".into(),
+            status: "running".into(),
+            before: Some(5),
+            limit: Some(10),
+            max_chars_per_item: Some(100),
+        },
+        json!({"type": "read_thread_file", "id": 8, "file": "/ws/sessions/a.jsonl",
+            "status": "running", "before": 5, "limit": 10, "max_chars_per_item": 100}),
+    );
+    check(
+        ServerToRunner::SearchThreadFiles {
+            id: RequestId(9),
+            query: "\"a phrase\" word".into(),
+            files: vec![SearchFile {
+                thread_id: SESSION.parse().unwrap(),
+                title: Some("Work".into()),
+                file: "/ws/sessions/a.jsonl".into(),
+            }],
+            limit: 20,
+        },
+        json!({"type": "search_thread_files", "id": 9, "query": "\"a phrase\" word",
+            "files": [{"thread_id": SESSION, "title": "Work", "file": "/ws/sessions/a.jsonl"}],
+            "limit": 20}),
+    );
+    check(
+        RunnerToServer::ThreadFileResult {
+            id: RequestId(8),
+            page: json!({"items": [], "total": 0}),
+        },
+        json!({"type": "thread_file_result", "id": 8, "page": {"items": [], "total": 0}}),
+    );
+    check(
+        RunnerToServer::ThreadFilesSearchResult {
+            id: RequestId(9),
+            hits: vec![ThreadFileHit {
+                thread_id: SESSION.parse().unwrap(),
+                title: None,
+                position: 3,
+                role: "user".into(),
+                timestamp: Some("2026-12-04T10:00:00.000Z".into()),
+                snippet: "a phrase".into(),
+            }],
+            incomplete: true,
+        },
+        json!({"type": "thread_files_search_result", "id": 9, "incomplete": true,
+            "hits": [{"thread_id": SESSION, "position": 3, "role": "user",
+            "timestamp": "2026-12-04T10:00:00.000Z", "snippet": "a phrase"}]}),
+    );
+    check(
+        RunnerRequest::ReadLinkedThread {
+            session_id: SESSION.parse().unwrap(),
+            thread_id: WS2.parse().unwrap(),
+            before: Some(4),
+            limit: None,
+            max_chars_per_item: None,
+        },
+        json!({"type": "read_linked_thread", "session_id": SESSION, "thread_id": WS2,
+            "before": 4}),
+    );
+    check(
+        RunnerRequest::SearchThreads {
+            session_id: SESSION.parse().unwrap(),
+            query: "word".into(),
+            workspace: Some("own".into()),
+            thread: None,
+            limit: Some(5),
+        },
+        json!({"type": "search_threads", "session_id": SESSION, "query": "word",
+            "workspace": "own", "limit": 5}),
+    );
+    check(
+        RunnerResponse::LinkedThreadPage {
+            page: json!({"total": 0}),
+        },
+        json!({"type": "linked_thread_page", "page": {"total": 0}}),
+    );
+    let workspace = LinkedWorkspace {
+        id: WS2.parse().unwrap(),
+        name: "Fabrum".into(),
+        slug: "fabrum".into(),
+    };
+    check(
+        RunnerResponse::ThreadSearch {
+            hits: vec![ThreadSearchHit {
+                workspace: workspace.clone(),
+                thread: ThreadRef {
+                    id: SESSION.parse().unwrap(),
+                    title: Some("Work".into()),
+                },
+                position: 1,
+                role: "tool_result".into(),
+                timestamp: None,
+                snippet: "x".into(),
+            }],
+            notes: vec![SearchNote {
+                workspace,
+                code: "timeout".into(),
+                message: "too slow".into(),
+            }],
+        },
+        json!({"type": "thread_search",
+            "hits": [{"workspace": {"id": WS2, "name": "Fabrum", "slug": "fabrum"},
+                "thread": {"id": SESSION, "title": "Work"}, "position": 1,
+                "role": "tool_result", "snippet": "x"}],
+            "notes": [{"workspace": {"id": WS2, "name": "Fabrum", "slug": "fabrum"},
+                "code": "timeout", "message": "too slow"}]}),
+    );
+    // A search answer without notes has no `notes` key.
+    check(
+        RunnerResponse::ThreadSearch {
+            hits: Vec::new(),
+            notes: Vec::new(),
+        },
+        json!({"type": "thread_search", "hits": []}),
+    );
+}

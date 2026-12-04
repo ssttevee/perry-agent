@@ -406,6 +406,37 @@ pub trait RunnerClient: Send + Sync + 'static {
         ))
     }
 
+    /// Read one page of a session file in the workspace (WI-146). The runner starts no pi. An
+    /// old runner answers `Rejected` with the code `unsupported`. The default body fails.
+    async fn read_thread_file(
+        &self,
+        _workspace: WorkspaceId,
+        _file: String,
+        _status: String,
+        _before: Option<usize>,
+        _limit: Option<usize>,
+        _max_chars_per_item: Option<usize>,
+    ) -> Result<Value, RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot read session files".to_owned(),
+        ))
+    }
+
+    /// Search session files in the workspace (WI-146). Returns the hits and `true` when the
+    /// runner stopped early. An old runner answers `Rejected` with the code `unsupported`. The
+    /// default body fails.
+    async fn search_thread_files(
+        &self,
+        _workspace: WorkspaceId,
+        _query: String,
+        _files: Vec<perry_protocol::runner::SearchFile>,
+        _limit: u32,
+    ) -> Result<(Vec<perry_protocol::runner::ThreadFileHit>, bool), RunnerError> {
+        Err(RunnerError::Unavailable(
+            "this runner client cannot search session files".to_owned(),
+        ))
+    }
+
     /// Restart the idle pi process of a session on the same session file. The runner answers
     /// with the code `busy` while the agent runs. The default body fails.
     async fn reload_session(

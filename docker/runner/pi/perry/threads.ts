@@ -1,9 +1,17 @@
-// Perry pi extension, part 4: the `read_thread` tool (design-v5 section 7.2, WI-072).
+// Perry pi extension, part 4: the `read_thread` tool (design-v5 section 7.2, WI-072; design-v9
+// section 9, WI-146).
 //
-// One tool for all Perry sessions. With no `thread` it lists the threads that this session can
-// read. With `thread` (an id, or "parent") it reads one thread. The runner checks the target
-// against the set that the server gives at each call. The tool cannot name a thread outside it,
-// and the model cannot widen the set.
+// One tool for all Perry sessions, with three modes:
+//
+// - No `thread` and no `query`: list the threads that this session can read.
+// - `thread` (an id, or "parent"): read one thread. A thread of a linked workspace is a thread
+//   too: the runner asks the server, which checks the link and the right of the user.
+// - `query`: search the transcripts of this workspace and of the linked workspaces (`workspace`
+//   limits it to one, `thread` to one thread). The answer has hits, with positions that the
+//   read mode accepts.
+//
+// The runner checks the target against the set that the server gives at each call. The tool
+// cannot name a thread outside it, and the model cannot widen the set.
 //
 // The code uses only syntax that Node can run without a build step, and no import.
 
@@ -21,19 +29,37 @@ export const THREAD_PARAMETERS = {
       type: "string",
       description:
         'The id of the thread to read, or "parent" for the thread that this one belongs to. ' +
-        "Leave it out to list the threads that you can read.",
+        "With query: search only this thread. Leave it out (and query too) to list the threads that you can read.",
+    },
+    query: {
+      type: "string",
+      description:
+        "Search instead of read. Words (each must be in the item; no case, no accents) or a phrase in double quotes. " +
+        "Searches your workspace and the linked workspaces, user and assistant messages, tool calls and tool results. " +
+        "No regular expressions.",
+    },
+    workspace: {
+      type: "string",
+      description: 'With query: search only this workspace (an id, a slug, a name, or "own"). The default is all.',
     },
     before: {
       type: "integer",
       minimum: 0,
-      description: "Return items with a position lower than this one. Use `next_before` of the last answer.",
+      description:
+        "Return items with a position lower than this one. Use `next_before` of the last answer, " +
+        "or the position of a hit plus one to read around it. Not for query.",
     },
-    limit: { type: "integer", minimum: 1, maximum: 100, description: "How many items. The default is 20." },
+    limit: {
+      type: "integer",
+      minimum: 1,
+      maximum: 100,
+      description: "How many items. The default is 20. With query: how many hits (the default is 20, at most 50).",
+    },
     max_chars_per_item: {
       type: "integer",
       minimum: 1,
       maximum: 20000,
-      description: "Cut each item after this many characters. The default is 2000.",
+      description: "Cut each item after this many characters. The default is 2000. Not for query.",
     },
   },
   additionalProperties: false,
@@ -63,6 +89,10 @@ async function get(config: ThreadsConfig, path: string, signal?: AbortSignal): P
   return json;
 }
 
+function oneLine(value: unknown): string {
+  return String(value ?? "Untitled").replace(/\s+/g, " ").slice(0, 120);
+}
+
 const RELATIONS: Record<string, string> = {
   parent: "parent",
   ancestor: "ancestor",
@@ -88,11 +118,14 @@ export function formatPage(page: any): string {
   const items: any[] = Array.isArray(page?.items) ? page.items : [];
   const thread = page?.thread;
   const state = page?.status === "running" ? "running a turn now" : "idle";
-  const name = thread ? `Thread "${String(thread.title ?? "Untitled").replace(/\s+/g, " ").slice(0, 120)}" (${thread.id})` : "Thread";
-  const lines = [
-    `${name}: ${state}${page?.live ? "" : " (its process is stopped; this is the saved transcript)"}. ` +
-      `${page?.total ?? 0} items in total, newest first.`,
-  ];
+  const where = thread?.workspace ? ` of workspace "${oneLine(thread.workspace.name)}" (${thread.workspace.slug})` : "";
+  const name = thread ? `Thread "${oneLine(thread.title)}" (${thread.id})${where}` : "Thread";
+  const saved = page?.live
+    ? ""
+    : page?.status === "running"
+      ? " (read from the saved transcript; the newest items can be missing)"
+      : " (its process is stopped; this is the saved transcript)";
+  const lines = [`${name}: ${state}${saved}. ${page?.total ?? 0} items in total, newest first.`];
   if (items.length === 0) lines.push(page?.no_transcript ? "This thread has no transcript yet." : "No items.");
   for (const item of items) {
     const label = item.tool ? `${item.role} ${item.tool}` : item.role;
@@ -104,24 +137,70 @@ export function formatPage(page: any): string {
   return lines.join("\n");
 }
 
+/** The text of the hits of a search for the model. */
+export function formatSearch(answer: any, query: string): string {
+  const hits: any[] = Array.isArray(answer?.hits) ? answer.hits : [];
+  const notes: any[] = Array.isArray(answer?.notes) ? answer.notes : [];
+  const lines: string[] = [];
+  if (hits.length === 0) {
+    lines.push(`No hit for ${JSON.stringify(query)}.`);
+  } else {
+    lines.push(
+      `${hits.length} hit${hits.length === 1 ? "" : "s"} for ${JSON.stringify(query)}, newest first. ` +
+        "Read around a hit with read_thread thread=<id> and before=<position + 1>.",
+    );
+  }
+  for (const hit of hits) {
+    const ws = hit.workspace ? `workspace "${oneLine(hit.workspace.name)}" (${hit.workspace.slug}), ` : "";
+    const when = hit.timestamp ? `, ${hit.timestamp}` : "";
+    lines.push(
+      `- ${ws}thread "${oneLine(hit.thread?.title)}" (${hit.thread?.id}), position ${hit.position}, ${hit.role}${when}: ${hit.snippet}`,
+    );
+  }
+  if (notes.length > 0) {
+    lines.push("Not complete:");
+    for (const note of notes) lines.push(`- ${note.message}`);
+  }
+  return lines.join("\n");
+}
+
 /** Run one call of the tool. Exported for the test. */
 export async function readThread(
   config: ThreadsConfig,
-  params: { thread?: string; before?: number; limit?: number; max_chars_per_item?: number },
+  params: {
+    thread?: string;
+    query?: string;
+    workspace?: string;
+    before?: number;
+    limit?: number;
+    max_chars_per_item?: number;
+  },
   signal?: AbortSignal,
 ) {
   try {
     const thread = typeof params?.thread === "string" ? params.thread.trim() : "";
+    const query = typeof params?.query === "string" ? params.query.trim() : "";
+    const workspace = typeof params?.workspace === "string" ? params.workspace.trim() : "";
+    if (params?.query !== undefined && params.query !== null && !query) throw new Error("query must not be empty");
+    if (workspace && !query) throw new Error("workspace only works together with query");
+    if (query) {
+      const search = new URLSearchParams({ query });
+      if (workspace) search.set("workspace", workspace);
+      if (thread) search.set("thread", thread);
+      if (params?.limit !== undefined && params.limit !== null) search.set("limit", String(params.limit));
+      const answer = await get(config, `/threads/search?${search}`, signal);
+      return { content: [{ type: "text", text: formatSearch(answer, query) }], details: answer };
+    }
     if (!thread) {
       const answer = await get(config, "/threads", signal);
       return { content: [{ type: "text", text: formatList(answer) }], details: answer };
     }
-    const query = new URLSearchParams();
+    const paging = new URLSearchParams();
     for (const key of ["before", "limit", "max_chars_per_item"] as const) {
       const value = params?.[key];
-      if (value !== undefined && value !== null) query.set(key, String(value));
+      if (value !== undefined && value !== null) paging.set(key, String(value));
     }
-    const suffix = query.size > 0 ? `?${query}` : "";
+    const suffix = paging.size > 0 ? `?${paging}` : "";
     const page = await get(config, `/threads/${encodeURIComponent(thread)}/entries${suffix}`, signal);
     return { content: [{ type: "text", text: formatPage(page) }], details: page };
   } catch (error) {
@@ -141,11 +220,11 @@ export function registerThreads(pi: any) {
     name: "read_thread",
     label: "Read thread",
     description:
-      "Read another thread of this workspace, newest items first. " +
-      "Call it with no arguments to list the threads that you can read: your parent, your children, " +
-      "the threads that the user linked, and the parents of linked side chats. " +
-      'Call it with thread=<id> (or thread="parent") to read one of them. ' +
-      "Use it when the user links a thread or asks about another thread.",
+      "Read or search other threads, also in linked workspaces. Three modes. " +
+      "List (no arguments): the threads of this workspace that you can read. " +
+      'Read (thread=<id> or "parent"): one thread, newest items first; it can be a session of a linked workspace. ' +
+      "Search (query=...): find passages in the transcripts of this workspace and the linked workspaces; " +
+      "narrow it with workspace or thread. Use it when the user links a thread or asks about another thread or workspace.",
     parameters: THREAD_PARAMETERS,
     async execute(_toolCallId: string, params: any, signal: AbortSignal | undefined) {
       return readThread(config, params ?? {}, signal);

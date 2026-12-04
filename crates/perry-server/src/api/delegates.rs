@@ -231,6 +231,42 @@ impl RunnerRequestHandler for AppState {
                     },
                 }
             }
+            RunnerRequest::ReadLinkedThread {
+                session_id,
+                thread_id,
+                before,
+                limit,
+                max_chars_per_item,
+            } => match super::linked_read::read_linked_thread(
+                self,
+                workspace,
+                session_id,
+                thread_id,
+                super::linked_read::PageQuery {
+                    before,
+                    limit,
+                    max_chars_per_item,
+                },
+            )
+            .await
+            {
+                Ok(page) => RunnerResponse::LinkedThreadPage { page },
+                Err(err) => super::workspace_links::error_response(err),
+            },
+            RunnerRequest::SearchThreads {
+                session_id,
+                query,
+                workspace: filter,
+                thread,
+                limit,
+            } => match super::linked_read::search_threads(
+                self, workspace, session_id, query, filter, thread, limit,
+            )
+            .await
+            {
+                Ok((hits, notes)) => RunnerResponse::ThreadSearch { hits, notes },
+                Err(err) => super::workspace_links::error_response(err),
+            },
             RunnerRequest::LinkedSessions {
                 session_id,
                 workspace: filter,

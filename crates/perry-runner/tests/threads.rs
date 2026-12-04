@@ -39,6 +39,10 @@ struct Fixture {
     /// What the fake server answers to `readable_threads`: a list, or `None` for an error.
     set: Arc<Mutex<Option<Vec<ThreadInfo>>>>,
     asked: Arc<Mutex<Vec<SessionId>>>,
+    /// The other requests that the fake server got (`read_linked_thread`, `search_threads`).
+    others: Arc<Mutex<Vec<RunnerRequest>>>,
+    /// What the fake server answers to them. The default refuses.
+    other_reply: Arc<Mutex<RunnerResponse>>,
 }
 
 impl Fixture {
@@ -62,13 +66,21 @@ impl Fixture {
         let (client, mut events) = RunnerClient::connect(c).await.unwrap();
         let set: Arc<Mutex<Option<Vec<ThreadInfo>>>> = Arc::default();
         let asked: Arc<Mutex<Vec<SessionId>>> = Arc::default();
+        let others: Arc<Mutex<Vec<RunnerRequest>>> = Arc::default();
+        let other_reply = Arc::new(Mutex::new(RunnerResponse::Error {
+            code: "forbidden".into(),
+            message: "this session cannot read that thread".into(),
+        }));
         let (answer, log, responder) = (set.clone(), asked.clone(), client.clone());
+        let (others_log, others_answer) = (others.clone(), other_reply.clone());
         tokio::spawn(async move {
             while let Some(event) = events.recv().await {
                 let ClientEvent::Request { rid, body } = event else {
                     continue;
                 };
                 let RunnerRequest::ReadableThreads { session_id } = body else {
+                    others_log.lock().unwrap().push(body);
+                    responder.respond(rid, others_answer.lock().unwrap().clone());
                     continue;
                 };
                 log.lock().unwrap().push(session_id);
@@ -88,6 +100,8 @@ impl Fixture {
             client,
             set,
             asked,
+            others,
+            other_reply,
         }
     }
 
@@ -320,11 +334,21 @@ async fn a_thread_outside_the_set_is_refused_and_the_set_is_read_at_each_call() 
     let secret_file = fx.thread_file("secret", &[user("s1", "SECRET")]);
     let target = SessionId::new();
     let c = creds(&fx.start_line(me));
-    // Not in the set: 403, with a hint. The file path is not enough.
+    // Not in the set: the server decides (WI-146), and it refuses. The file path is not enough.
     *fx.set.lock().unwrap() = Some(vec![]);
     let (status, body) = get(&c, &format!("/threads/{target}/entries")).await;
     assert_eq!(status, 403, "{body}");
     assert!(!body.to_string().contains("SECRET"));
+    assert_eq!(
+        fx.others.lock().unwrap().as_slice(),
+        &[RunnerRequest::ReadLinkedThread {
+            session_id: me,
+            thread_id: target,
+            before: None,
+            limit: None,
+            max_chars_per_item: None,
+        }]
+    );
     let (status, _) = get(&c, "/threads/parent/entries").await;
     assert_eq!(status, 403, "a thread with no parent has no parent word");
     // The server adds it: the next call reads it. The server removes it: the next call refuses.
@@ -343,5 +367,239 @@ async fn a_thread_outside_the_set_is_refused_and_the_set_is_read_at_each_call() 
     assert_eq!(status, 502);
     let (status, _) = get(&c, "/threads").await;
     assert_eq!(status, 502);
+    fx.finish().await;
+}
+
+fn reply_with(fx: &Fixture, response: RunnerResponse) {
+    *fx.other_reply.lock().unwrap() = response;
+}
+
+fn failure(code: &str, message: &str) -> RunnerResponse {
+    RunnerResponse::Error {
+        code: code.into(),
+        message: message.into(),
+    }
+}
+
+#[tokio::test]
+async fn a_thread_outside_the_set_is_read_through_the_server() {
+    let fx = Fixture::new().await;
+    let me = fx
+        .start_parent(&fx.parent_file(&[user("p1", "start")]))
+        .await;
+    *fx.set.lock().unwrap() = Some(vec![]);
+    let c = creds(&fx.start_line(me));
+    let target = SessionId::new();
+    let page = json!({"status": "idle", "live": false, "total": 1,
+        "items": [{"position": 0, "id": "a", "role": "user", "text": "from the other workspace"}],
+        "next_before": null, "thread": {"id": target.to_string(), "relation": "linked_workspace",
+        "workspace": {"name": "Fabrum", "slug": "fabrum"}}});
+    reply_with(&fx, RunnerResponse::LinkedThreadPage { page: page.clone() });
+    let (status, got) = get(
+        &c,
+        &format!("/threads/{target}/entries?before=5&limit=2&max_chars_per_item=40"),
+    )
+    .await;
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(got, page);
+    // The request has the session of the token and the paging. The body has no other field.
+    assert_eq!(
+        fx.others.lock().unwrap().as_slice(),
+        &[RunnerRequest::ReadLinkedThread {
+            session_id: me,
+            thread_id: target,
+            before: Some(5),
+            limit: Some(2),
+            max_chars_per_item: Some(40),
+        }]
+    );
+    // A thread in the readable set does not go to the server.
+    let own = SessionId::new();
+    let file = fx.thread_file("own", &[user("o1", "own text")]);
+    *fx.set.lock().unwrap() = Some(vec![thread(own, "linked", Some(&file))]);
+    let (status, got) = get(&c, &format!("/threads/{own}/entries")).await;
+    assert_eq!(status, 200, "{got}");
+    assert_eq!(fx.others.lock().unwrap().len(), 1);
+    // The word `parent` without a parent is refused here, with no question to the server.
+    let (status, _) = get(&c, "/threads/parent/entries").await;
+    assert_eq!(status, 403);
+    assert_eq!(fx.others.lock().unwrap().len(), 1);
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn the_errors_of_the_server_keep_their_meaning_for_a_read_and_a_search() {
+    let fx = Fixture::new().await;
+    let me = fx
+        .start_parent(&fx.parent_file(&[user("p1", "start")]))
+        .await;
+    *fx.set.lock().unwrap() = Some(vec![]);
+    let c = creds(&fx.start_line(me));
+    let target = SessionId::new();
+    for (code, expected) in [
+        ("not_found", 404),
+        ("forbidden", 403),
+        ("conflict", 409),
+        ("rate_limited", 429),
+        ("invalid_request", 400),
+        ("unsupported", 501),
+        ("unavailable", 503),
+        ("internal", 502),
+    ] {
+        reply_with(&fx, failure(code, &format!("text of {code}")));
+        let (status, body) = get(&c, &format!("/threads/{target}/entries")).await;
+        assert_eq!(status, expected, "read, {code}: {body}");
+        assert!(
+            body.to_string().contains(&format!("text of {code}")),
+            "{body}"
+        );
+        let (status, body) = get(&c, "/threads/search?query=x").await;
+        assert_eq!(status, expected, "search, {code}: {body}");
+        assert!(
+            body.to_string().contains(&format!("text of {code}")),
+            "{body}"
+        );
+    }
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn the_search_route_asks_the_server_with_the_decoded_query() {
+    let fx = Fixture::new().await;
+    let me = fx
+        .start_parent(&fx.parent_file(&[user("p1", "start")]))
+        .await;
+    let c = creds(&fx.start_line(me));
+    reply_with(
+        &fx,
+        RunnerResponse::ThreadSearch {
+            hits: vec![],
+            notes: vec![],
+        },
+    );
+    let (status, body) = get(&c, "/threads/search?query=%22a%20phrase%22+word").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"hits": [], "notes": []}));
+    let thread_id = SessionId::new();
+    let (status, _) = get(
+        &c,
+        &format!("/threads/search?query=caf%C3%A9&workspace=fabrum&thread={thread_id}&limit=5"),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        fx.others.lock().unwrap().as_slice(),
+        &[
+            RunnerRequest::SearchThreads {
+                session_id: me,
+                query: "\"a phrase\" word".into(),
+                workspace: None,
+                thread: None,
+                limit: None,
+            },
+            RunnerRequest::SearchThreads {
+                session_id: me,
+                query: "café".into(),
+                workspace: Some("fabrum".into()),
+                thread: Some(thread_id.to_string()),
+                limit: Some(5),
+            },
+        ]
+    );
+    // An empty query and a bad limit are refused here. The server is not asked.
+    let (status, _) = get(&c, "/threads/search?query=").await;
+    assert_eq!(status, 400);
+    let (status, _) = get(&c, "/threads/search").await;
+    assert_eq!(status, 400);
+    let (status, _) = get(&c, "/threads/search?query=x&limit=abc").await;
+    assert_eq!(status, 400);
+    assert_eq!(fx.others.lock().unwrap().len(), 2);
+    fx.finish().await;
+}
+
+#[tokio::test]
+async fn the_server_reads_and_searches_files_in_the_session_directory_only() {
+    use perry_protocol::runner::SearchFile;
+    use perry_runner::client::ClientError;
+
+    let fx = Fixture::new().await;
+    let entries: Vec<Value> = (0..4)
+        .map(|i| user(&format!("e{i}"), &format!("text {i} needle")))
+        .collect();
+    let inside = fx.thread_file("inside", &entries);
+    let outside = fx.dir.path().join("outside.jsonl");
+    std::fs::write(
+        &outside,
+        format!(
+            "{}\n{}\n",
+            json!({"type": "session", "version": 3, "id": "x"}),
+            user("s1", "SECRET needle")
+        ),
+    )
+    .unwrap();
+    let path = |p: &Path| p.display().to_string();
+    // A read gives the page of the file, with the paging of the server.
+    let page = fx
+        .client
+        .read_thread_file(path(&inside), "idle".into(), Some(3), Some(2), None)
+        .await
+        .unwrap();
+    assert_eq!(page["total"], 4);
+    assert_eq!(page["items"][0]["position"], 2);
+    assert_eq!(page["items"][0]["text"], "text 2 needle");
+    assert_eq!(page["next_before"], 1);
+    // A file outside the session directory is refused, also with a `..` part.
+    for bad in [
+        path(&outside),
+        format!("{}/../../outside.jsonl", fx.sessions().display()),
+    ] {
+        match fx
+            .client
+            .read_thread_file(bad.clone(), "idle".into(), None, None, None)
+            .await
+        {
+            Err(ClientError::Remote { code, .. }) => assert_eq!(code, "invalid_input", "{bad}"),
+            other => panic!("expected a refusal for {bad}, got {other:?}"),
+        }
+    }
+    match fx
+        .client
+        .read_thread_file(
+            path(&fx.sessions().join("none.jsonl")),
+            "idle".into(),
+            None,
+            None,
+            None,
+        )
+        .await
+    {
+        Err(ClientError::Remote { code, .. }) => assert_eq!(code, "not_found"),
+        other => panic!("expected not_found, got {other:?}"),
+    }
+    // A search skips the file outside and finds the hits of the file inside.
+    let file = |p: &Path| SearchFile {
+        thread_id: SessionId::new(),
+        title: None,
+        file: path(p),
+    };
+    let (hits, incomplete) = fx
+        .client
+        .search_thread_files("NEEDLE text".into(), vec![file(&outside), file(&inside)], 3)
+        .await
+        .unwrap();
+    assert!(!incomplete);
+    assert_eq!(hits.len(), 3, "{hits:?}");
+    assert!(hits.iter().all(|h| !h.snippet.contains("SECRET")));
+    // A bad query is refused by the runner.
+    match fx
+        .client
+        .search_thread_files("\"open".into(), vec![], 3)
+        .await
+    {
+        Err(ClientError::Remote { code, .. }) => assert_eq!(code, "invalid_input"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    // The reads started no pi process.
+    assert!(!fx.log().exists());
     fx.finish().await;
 }
