@@ -215,11 +215,11 @@ impl Db {
 
     /// The ids of the private children (delegates and side chats) of a session.
     pub async fn private_children_of(&self, id: &str) -> Result<Vec<String>> {
-        Ok(
-            sqlx::query_scalar("SELECT id FROM sessions WHERE parent_session_id = ? AND private = 1")
-                .bind(id)
-                .fetch_all(&self.pool)
-                .await?,
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM sessions WHERE parent_session_id = ? AND private = 1",
         )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?)
     }
 }

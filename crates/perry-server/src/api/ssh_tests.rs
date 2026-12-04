@@ -263,13 +263,7 @@ impl H {
         panic!("no dialog is open");
     }
 
-    async fn reply(
-        &self,
-        who: &str,
-        session: &str,
-        id: &str,
-        body: Value,
-    ) -> (StatusCode, Value) {
+    async fn reply(&self, who: &str, session: &str, id: &str, body: Value) -> (StatusCode, Value) {
         let mut body = body;
         body["request_id"] = json!(id);
         self.call(
@@ -281,7 +275,12 @@ impl H {
         .await
     }
 
-    async fn key_id(&self, scope: crate::db::SecretScope, owner: Option<&str>, name: &str) -> String {
+    async fn key_id(
+        &self,
+        scope: crate::db::SecretScope,
+        owner: Option<&str>,
+        name: &str,
+    ) -> String {
         self.db
             .list_ssh_keys(scope, owner)
             .await
@@ -317,7 +316,11 @@ fn a_generated_key_has_the_parts_and_a_passphrase_encrypts_it() {
     assert!(plain.public_key.starts_with("ssh-ed25519 "));
     assert!(plain.fingerprint.starts_with("SHA256:"));
     assert!(!plain.has_passphrase);
-    assert!(!PrivateKey::from_openssh(&plain.private_key).unwrap().is_encrypted());
+    assert!(
+        !PrivateKey::from_openssh(&plain.private_key)
+            .unwrap()
+            .is_encrypted()
+    );
     let locked = crate::ssh_keys::generate("k", Some(PASS)).unwrap();
     assert!(locked.has_passphrase);
     let parsed = PrivateKey::from_openssh(&locked.private_key).unwrap();
@@ -353,12 +356,21 @@ fn import_refuses_other_formats_with_a_clear_text() {
     let err = crate::ssh_keys::import(legacy).unwrap_err();
     assert!(err.contains("OpenSSH format"), "{err}");
     assert!(err.contains("ssh-keygen -p"), "{err}");
-    let public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl x";
-    assert!(crate::ssh_keys::import(public).unwrap_err().contains("public key"));
+    let public =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl x";
+    assert!(
+        crate::ssh_keys::import(public)
+            .unwrap_err()
+            .contains("public key")
+    );
     assert!(crate::ssh_keys::import("").is_err());
     assert!(crate::ssh_keys::import("hello").is_err());
     let putty = "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\n";
-    assert!(crate::ssh_keys::import(putty).unwrap_err().contains("PuTTY"));
+    assert!(
+        crate::ssh_keys::import(putty)
+            .unwrap_err()
+            .contains("PuTTY")
+    );
     // A cut key: no END line, or a changed body.
     let good = made_key(None);
     let cut: String = good.lines().take(2).collect::<Vec<_>>().join("\n");
@@ -375,7 +387,16 @@ fn names_are_checked() {
     for ok in ["a", "deploy-key", "gh.main_2", "A1"] {
         assert!(crate::ssh_keys::check_name(ok).is_ok(), "{ok}");
     }
-    for bad in ["", ".hidden", "-x", "a b", "a/b", "../x", &"a".repeat(65), "ü"] {
+    for bad in [
+        "",
+        ".hidden",
+        "-x",
+        "a b",
+        "a/b",
+        "../x",
+        &"a".repeat(65),
+        "ü",
+    ] {
         assert!(crate::ssh_keys::check_name(bad).is_err(), "{bad}");
     }
 }
@@ -389,7 +410,12 @@ async fn generate_import_list_and_delete_at_the_workspace_level() {
     let v = h.generate(&h.owner, &base, "deploy", None).await;
     assert_eq!(v["scope"], "workspace");
     assert_eq!(v["key_type"], "ssh-ed25519");
-    assert!(v["public_key"].as_str().unwrap().starts_with("ssh-ed25519 "));
+    assert!(
+        v["public_key"]
+            .as_str()
+            .unwrap()
+            .starts_with("ssh-ed25519 ")
+    );
     assert!(v["fingerprint"].as_str().unwrap().starts_with("SHA256:"));
     assert_eq!(v["has_passphrase"], false);
     let locked = h.generate(&h.owner, &base, "locked", Some(PASS)).await;
@@ -425,11 +451,21 @@ async fn generate_import_list_and_delete_at_the_workspace_level() {
     assert!(!list.to_string().contains("PRIVATE KEY"));
     // The same name again is a conflict. A bad name is a bad request.
     let (st, _) = h
-        .call(&h.owner, Method::POST, &format!("{base}/generate"), Some(json!({"name": "deploy"})))
+        .call(
+            &h.owner,
+            Method::POST,
+            &format!("{base}/generate"),
+            Some(json!({"name": "deploy"})),
+        )
         .await;
     assert_eq!(st, StatusCode::CONFLICT);
     let (st, _) = h
-        .call(&h.owner, Method::POST, &format!("{base}/generate"), Some(json!({"name": "a b"})))
+        .call(
+            &h.owner,
+            Method::POST,
+            &format!("{base}/generate"),
+            Some(json!({"name": "a b"})),
+        )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     // A bad import is a bad request, and nothing is stored.
@@ -452,11 +488,10 @@ async fn generate_import_list_and_delete_at_the_workspace_level() {
         .call(&h.owner, Method::DELETE, &format!("{base}/deploy"), None)
         .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
-    let secrets = h
-        .db
-        .list_secrets(crate::db::SecretScope::Workspace, Some(&h.ws))
-        .await
-        .unwrap();
+    let secrets =
+        h.db.list_secrets(crate::db::SecretScope::Workspace, Some(&h.ws))
+            .await
+            .unwrap();
     assert!(!secrets.iter().any(|s| s.name == "ssh.deploy"));
     assert!(secrets.iter().any(|s| s.name == "ssh.locked"));
 }
@@ -467,19 +502,34 @@ async fn the_rights_of_each_level() {
     let base = h.ws_path();
     // Workspace: editors and outsiders cannot write. An outsider cannot see the workspace.
     let (st, _) = h
-        .call(&h.ann, Method::POST, &format!("{base}/generate"), Some(json!({"name": "x"})))
+        .call(
+            &h.ann,
+            Method::POST,
+            &format!("{base}/generate"),
+            Some(json!({"name": "x"})),
+        )
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     let (st, _) = h.call(&h.outsider, Method::GET, &base, None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     let (st, _) = h
-        .call(&h.outsider, Method::POST, &format!("{base}/generate"), Some(json!({"name": "x"})))
+        .call(
+            &h.outsider,
+            Method::POST,
+            &format!("{base}/generate"),
+            Some(json!({"name": "x"})),
+        )
         .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     // Instance: only an admin writes. Any signed-in user reads the public keys.
     let global = "/config/global/ssh-keys";
     let (st, _) = h
-        .call(&h.owner, Method::POST, &format!("{global}/generate"), Some(json!({"name": "g"})))
+        .call(
+            &h.owner,
+            Method::POST,
+            &format!("{global}/generate"),
+            Some(json!({"name": "g"})),
+        )
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     let v = h.generate(&h.admin, global, "g", None).await;
@@ -514,7 +564,12 @@ async fn the_secret_routes_do_not_show_or_write_ssh_secrets() {
     let h = H::new().await;
     h.generate(&h.owner, &h.ws_path(), "deploy", None).await;
     let (st, list) = h
-        .call(&h.owner, Method::GET, &format!("/workspaces/{}/secrets", h.ws), None)
+        .call(
+            &h.owner,
+            Method::GET,
+            &format!("/workspaces/{}/secrets", h.ws),
+            None,
+        )
         .await;
     assert_eq!(st, StatusCode::OK);
     assert!(list["items"].as_array().unwrap().is_empty(), "{list}");
@@ -563,12 +618,19 @@ async fn deleting_a_workspace_or_a_user_removes_their_keys() {
 #[tokio::test]
 async fn the_workspace_set_has_instance_and_workspace_keys_and_no_user_key() {
     let h = H::new().await;
-    h.generate(&h.admin, "/config/global/ssh-keys", "shared", None).await;
-    h.generate(&h.admin, "/config/global/ssh-keys", "same", None).await;
+    h.generate(&h.admin, "/config/global/ssh-keys", "shared", None)
+        .await;
+    h.generate(&h.admin, "/config/global/ssh-keys", "same", None)
+        .await;
     h.generate(&h.owner, &h.ws_path(), "same", Some(PASS)).await;
     h.generate(&h.ann, "/users/me/ssh-keys", "mine", None).await;
-    let keys = crate::ssh_keys::workspace_key_set(&h.db, &h.ws).await.unwrap();
-    let mut names: Vec<_> = keys.iter().map(|k| (k.name.as_str(), k.has_passphrase)).collect();
+    let keys = crate::ssh_keys::workspace_key_set(&h.db, &h.ws)
+        .await
+        .unwrap();
+    let mut names: Vec<_> = keys
+        .iter()
+        .map(|k| (k.name.as_str(), k.has_passphrase))
+        .collect();
     names.sort();
     // The workspace `same` replaces the instance `same`.
     assert_eq!(names, vec![("same", true), ("shared", false)]);
@@ -580,7 +642,10 @@ async fn the_workspace_set_has_instance_and_workspace_keys_and_no_user_key() {
     let sent = h.set_calls();
     let (_, last) = sent.last().unwrap();
     assert_eq!(last.len(), 2);
-    assert!(last.iter().all(|k| k.private_key.0.contains("BEGIN OPENSSH PRIVATE KEY")));
+    assert!(
+        last.iter()
+            .all(|k| k.private_key.0.contains("BEGIN OPENSSH PRIVATE KEY"))
+    );
     // `Debug` of the message shows no key.
     let shown = format!("{last:?}");
     assert!(!shown.contains(&key_body(&last[0].private_key.0)));
@@ -593,12 +658,17 @@ async fn a_change_pushes_the_new_set_and_a_delete_pushes_the_rest() {
     h.generate(&h.owner, &base, "a", None).await;
     h.generate(&h.owner, &base, "b", None).await;
     let before = h.set_calls().len();
-    h.call(&h.owner, Method::DELETE, &format!("{base}/a"), None).await;
+    h.call(&h.owner, Method::DELETE, &format!("{base}/a"), None)
+        .await;
     let sent = h.set_calls();
     assert!(sent.len() > before);
     let (_, last) = sent.last().unwrap();
-    assert_eq!(last.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(), vec!["b"]);
-    h.call(&h.owner, Method::DELETE, &format!("{base}/b"), None).await;
+    assert_eq!(
+        last.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
+        vec!["b"]
+    );
+    h.call(&h.owner, Method::DELETE, &format!("{base}/b"), None)
+        .await;
     assert!(h.set_calls().last().unwrap().1.is_empty());
 }
 
@@ -611,8 +681,10 @@ fn index_of(h: &H, pick: impl Fn(&Call) -> bool) -> Option<usize> {
 #[tokio::test]
 async fn a_private_session_gets_its_owner_keys_before_it_starts_and_a_shared_one_gets_none() {
     let h = H::new().await;
-    h.generate(&h.ann, "/users/me/ssh-keys", "ann-key", None).await;
-    h.generate(&h.bob, "/users/me/ssh-keys", "bob-key", None).await;
+    h.generate(&h.ann, "/users/me/ssh-keys", "ann-key", None)
+        .await;
+    h.generate(&h.bob, "/users/me/ssh-keys", "bob-key", None)
+        .await;
     let private = h.session(&h.ann, true).await;
     let shared = h.session(&h.ann, false).await;
     let bob_private = h.session(&h.bob, true).await;
@@ -633,9 +705,10 @@ async fn a_private_session_gets_its_owner_keys_before_it_starts_and_a_shared_one
     // A shared session never gets a user key, also not of the user who made it.
     assert!(of(&shared).is_empty());
     // The keys came before the start.
-    let set_at = index_of(&h, |c| {
-        matches!(c, Call::SetSessionSshKeys { session, .. } if session.to_string() == private)
-    })
+    let set_at = index_of(
+        &h,
+        |c| matches!(c, Call::SetSessionSshKeys { session, .. } if session.to_string() == private),
+    )
     .unwrap();
     let start_at = index_of(&h, |c| {
         matches!(c, Call::StartSession { request, .. } if request.session_id.to_string() == private)
@@ -661,7 +734,8 @@ async fn a_key_change_goes_to_the_private_sessions_of_that_user_only() {
     assert_eq!(for_session(&shared), 0);
     assert_eq!(for_session(&bob_private), 0);
     // Deleting the last key sends an empty list: the runner removes the agent.
-    h.call(&h.ann, Method::DELETE, "/users/me/ssh-keys/late", None).await;
+    h.call(&h.ann, Method::DELETE, "/users/me/ssh-keys/late", None)
+        .await;
     let last = h
         .set_calls()
         .into_iter()
@@ -673,17 +747,26 @@ async fn a_key_change_goes_to_the_private_sessions_of_that_user_only() {
 #[tokio::test]
 async fn a_private_session_that_becomes_shared_loses_its_keys_first() {
     let h = H::new().await;
-    h.generate(&h.ann, "/users/me/ssh-keys", "ann-key", None).await;
+    h.generate(&h.ann, "/users/me/ssh-keys", "ann-key", None)
+        .await;
     let private = h.session(&h.ann, true).await;
     let before = h.set_calls().len();
     let (st, v) = h
-        .call(&h.ann, Method::PATCH, &format!("/sessions/{private}"), Some(json!({"private": false})))
+        .call(
+            &h.ann,
+            Method::PATCH,
+            &format!("/sessions/{private}"),
+            Some(json!({"private": false})),
+        )
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
     let sent = h.set_calls();
     assert!(sent.len() > before);
     let (session, keys) = sent.last().unwrap();
-    assert_eq!(session.map(|s| s.to_string()).as_deref(), Some(private.as_str()));
+    assert_eq!(
+        session.map(|s| s.to_string()).as_deref(),
+        Some(private.as_str())
+    );
     assert!(keys.is_empty());
     assert!(!h.db.get_session(&private).await.unwrap().unwrap().private);
 }
@@ -691,24 +774,40 @@ async fn a_private_session_that_becomes_shared_loses_its_keys_first() {
 #[tokio::test]
 async fn a_session_stays_private_when_the_runner_cannot_take_the_keys_back() {
     let h = H::new().await;
-    h.generate(&h.ann, "/users/me/ssh-keys", "ann-key", None).await;
+    h.generate(&h.ann, "/users/me/ssh-keys", "ann-key", None)
+        .await;
     let private = h.session(&h.ann, true).await;
     h.runner.set_unavailable(true);
     let (st, v) = h
-        .call(&h.ann, Method::PATCH, &format!("/sessions/{private}"), Some(json!({"private": false})))
+        .call(
+            &h.ann,
+            Method::PATCH,
+            &format!("/sessions/{private}"),
+            Some(json!({"private": false})),
+        )
         .await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{v}");
     assert!(h.db.get_session(&private).await.unwrap().unwrap().private);
     h.runner.set_unavailable(false);
     let (st, _) = h
-        .call(&h.ann, Method::PATCH, &format!("/sessions/{private}"), Some(json!({"private": false})))
+        .call(
+            &h.ann,
+            Method::PATCH,
+            &format!("/sessions/{private}"),
+            Some(json!({"private": false})),
+        )
         .await;
     assert_eq!(st, StatusCode::OK);
     // A user without keys needs no revoke, even with the runner down.
     let bob_private = h.session(&h.bob, true).await;
     h.runner.set_unavailable(true);
     let (st, _) = h
-        .call(&h.bob, Method::PATCH, &format!("/sessions/{bob_private}"), Some(json!({"private": false})))
+        .call(
+            &h.bob,
+            Method::PATCH,
+            &format!("/sessions/{bob_private}"),
+            Some(json!({"private": false})),
+        )
         .await;
     assert_eq!(st, StatusCode::OK);
 }
@@ -718,13 +817,18 @@ async fn a_session_stays_private_when_the_runner_cannot_take_the_keys_back() {
 #[tokio::test]
 async fn the_acting_user_unlocks_a_workspace_key_with_a_password_dialog() {
     let h = H::new().await;
-    h.generate(&h.owner, &h.ws_path(), "locked", Some(PASS)).await;
-    let key = h.key_id(crate::db::SecretScope::Workspace, Some(&h.ws), "locked").await;
+    h.generate(&h.owner, &h.ws_path(), "locked", Some(PASS))
+        .await;
+    let key = h
+        .key_id(crate::db::SecretScope::Workspace, Some(&h.ws), "locked")
+        .await;
     let session = h.session(&h.ann, false).await;
     // A client that shows the session gets the dialog.
     let conn = h.state.hub.register(h.ann.clone());
     let mut conn = conn;
-    h.state.hub.subscribe(conn.id, Topic::Session(session.parse().unwrap()), h.wid());
+    h.state
+        .hub
+        .subscribe(conn.id, Topic::Session(session.parse().unwrap()), h.wid());
     let task = h.unlock_task(&session, &key);
     let id = h.wait_dialog(&session).await;
     let msg = conn.rx.recv().await.unwrap();
@@ -733,16 +837,25 @@ async fn the_acting_user_unlocks_a_workspace_key_with_a_password_dialog() {
     assert_eq!(request["method"], "input");
     assert_eq!(request["password"], true);
     assert!(request["title"].as_str().unwrap().contains("locked"));
-    assert!(request["message"].as_str().unwrap().contains("does not store"));
+    assert!(
+        request["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not store")
+    );
     // The status shows that the session waits.
     let status = h.db.get_session(&session).await.unwrap().unwrap().status;
     assert_eq!(status, crate::db::SessionStatus::WaitingUi);
     // Another user cannot answer, and the dialog stays open.
-    let (st, _) = h.reply(&h.bob, &session, &id, json!({"value": WRONG})).await;
+    let (st, _) = h
+        .reply(&h.bob, &session, &id, json!({"value": WRONG}))
+        .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     assert!(!task.is_finished());
     // A yes is not an answer to a password dialog.
-    let (st, _) = h.reply(&h.ann, &session, &id, json!({"confirmed": true})).await;
+    let (st, _) = h
+        .reply(&h.ann, &session, &id, json!({"confirmed": true}))
+        .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     // The acting user answers.
     let (st, v) = h.reply(&h.ann, &session, &id, json!({"value": PASS})).await;
@@ -764,8 +877,11 @@ async fn the_acting_user_unlocks_a_workspace_key_with_a_password_dialog() {
 #[tokio::test]
 async fn the_user_of_a_shared_session_is_the_user_of_the_last_prompt() {
     let h = H::new().await;
-    h.generate(&h.owner, &h.ws_path(), "locked", Some(PASS)).await;
-    let key = h.key_id(crate::db::SecretScope::Workspace, Some(&h.ws), "locked").await;
+    h.generate(&h.owner, &h.ws_path(), "locked", Some(PASS))
+        .await;
+    let key = h
+        .key_id(crate::db::SecretScope::Workspace, Some(&h.ws), "locked")
+        .await;
     let session = h.session(&h.ann, false).await;
     tokio::time::sleep(Duration::from_millis(5)).await;
     h.prompt(&session, &h.bob).await;
@@ -776,29 +892,44 @@ async fn the_user_of_a_shared_session_is_the_user_of_the_last_prompt() {
     assert_eq!(st, StatusCode::FORBIDDEN);
     let (st, _) = h.reply(&h.bob, &session, &id, json!({"value": PASS})).await;
     assert_eq!(st, StatusCode::OK);
-    assert!(matches!(task.await.unwrap(), RunnerResponse::SshUnlockAnswer { .. }));
+    assert!(matches!(
+        task.await.unwrap(),
+        RunnerResponse::SshUnlockAnswer { .. }
+    ));
 }
 
 #[tokio::test]
 async fn cancel_and_timeout_end_the_unlock_without_a_passphrase() {
     let h = H::new().await;
-    h.generate(&h.owner, &h.ws_path(), "locked", Some(PASS)).await;
-    let key = h.key_id(crate::db::SecretScope::Workspace, Some(&h.ws), "locked").await;
+    h.generate(&h.owner, &h.ws_path(), "locked", Some(PASS))
+        .await;
+    let key = h
+        .key_id(crate::db::SecretScope::Workspace, Some(&h.ws), "locked")
+        .await;
     let session = h.session(&h.ann, false).await;
     let task = h.unlock_task(&session, &key);
     let id = h.wait_dialog(&session).await;
-    let (st, _) = h.reply(&h.ann, &session, &id, json!({"cancelled": true})).await;
+    let (st, _) = h
+        .reply(&h.ann, &session, &id, json!({"cancelled": true}))
+        .await;
     assert_eq!(st, StatusCode::OK);
     match task.await.unwrap() {
         RunnerResponse::Error { code, .. } => assert_eq!(code, "denied"),
         other => panic!("{other:?}"),
     }
-    h.state.agent_confirms.set_password_wait(Duration::from_millis(80));
+    h.state
+        .agent_confirms
+        .set_password_wait(Duration::from_millis(80));
     match h.unlock(&session, &key, true).await {
         RunnerResponse::Error { code, .. } => assert_eq!(code, "timeout"),
         other => panic!("{other:?}"),
     }
-    assert!(h.state.agent_confirms.open_ids(session.parse().unwrap()).is_empty());
+    assert!(
+        h.state
+            .agent_confirms
+            .open_ids(session.parse().unwrap())
+            .is_empty()
+    );
     assert!(!h.state.hub.has_pending_ui(session.parse().unwrap()));
     assert_eq!(
         crate::api::agent_actions::confirm::PASSWORD_WAIT,
@@ -809,8 +940,11 @@ async fn cancel_and_timeout_end_the_unlock_without_a_passphrase() {
 #[tokio::test]
 async fn a_shared_session_cannot_unlock_a_user_key_and_a_private_one_can() {
     let h = H::new().await;
-    h.generate(&h.ann, "/users/me/ssh-keys", "mine", Some(PASS)).await;
-    let key = h.key_id(crate::db::SecretScope::User, Some(&h.ann), "mine").await;
+    h.generate(&h.ann, "/users/me/ssh-keys", "mine", Some(PASS))
+        .await;
+    let key = h
+        .key_id(crate::db::SecretScope::User, Some(&h.ann), "mine")
+        .await;
     let shared = h.session(&h.ann, false).await;
     let bob_private = h.session(&h.bob, true).await;
     for session in [&shared, &bob_private] {
@@ -818,26 +952,42 @@ async fn a_shared_session_cannot_unlock_a_user_key_and_a_private_one_can() {
             RunnerResponse::Error { code, .. } => assert_eq!(code, "not_found"),
             other => panic!("{other:?}"),
         }
-        assert!(h.state.agent_confirms.open_ids(session.parse().unwrap()).is_empty());
+        assert!(
+            h.state
+                .agent_confirms
+                .open_ids(session.parse().unwrap())
+                .is_empty()
+        );
     }
     let private = h.session(&h.ann, true).await;
     let task = h.unlock_task(&private, &key);
     let id = h.wait_dialog(&private).await;
     let (st, _) = h.reply(&h.ann, &private, &id, json!({"value": PASS})).await;
     assert_eq!(st, StatusCode::OK);
-    assert!(matches!(task.await.unwrap(), RunnerResponse::SshUnlockAnswer { .. }));
+    assert!(matches!(
+        task.await.unwrap(),
+        RunnerResponse::SshUnlockAnswer { .. }
+    ));
 }
 
 #[tokio::test]
 async fn the_unlock_ends_when_the_session_becomes_shared_during_the_dialog() {
     let h = H::new().await;
-    h.generate(&h.ann, "/users/me/ssh-keys", "mine", Some(PASS)).await;
-    let key = h.key_id(crate::db::SecretScope::User, Some(&h.ann), "mine").await;
+    h.generate(&h.ann, "/users/me/ssh-keys", "mine", Some(PASS))
+        .await;
+    let key = h
+        .key_id(crate::db::SecretScope::User, Some(&h.ann), "mine")
+        .await;
     let private = h.session(&h.ann, true).await;
     let task = h.unlock_task(&private, &key);
     let _id = h.wait_dialog(&private).await;
     let (st, _) = h
-        .call(&h.ann, Method::PATCH, &format!("/sessions/{private}"), Some(json!({"private": false})))
+        .call(
+            &h.ann,
+            Method::PATCH,
+            &format!("/sessions/{private}"),
+            Some(json!({"private": false})),
+        )
         .await;
     assert_eq!(st, StatusCode::OK);
     match task.await.unwrap() {
@@ -850,8 +1000,16 @@ async fn the_unlock_ends_when_the_session_becomes_shared_during_the_dialog() {
 async fn other_unlock_requests_are_refused() {
     let h = H::new().await;
     h.generate(&h.owner, &h.ws_path(), "plain", None).await;
-    h.generate(&h.admin, "/config/global/ssh-keys", "global-locked", Some(PASS)).await;
-    let plain = h.key_id(crate::db::SecretScope::Workspace, Some(&h.ws), "plain").await;
+    h.generate(
+        &h.admin,
+        "/config/global/ssh-keys",
+        "global-locked",
+        Some(PASS),
+    )
+    .await;
+    let plain = h
+        .key_id(crate::db::SecretScope::Workspace, Some(&h.ws), "plain")
+        .await;
     let session = h.session(&h.ann, false).await;
     // A key without a passphrase has nothing to unlock.
     match h.unlock(&session, &plain, false).await {
@@ -879,22 +1037,40 @@ async fn other_unlock_requests_are_refused() {
     assert!(matches!(response, RunnerResponse::Error { ref code, .. } if code == "not_found"));
     // A workspace key of another workspace is not visible. An instance key is.
     let (st, v) = h
-        .call(&h.admin, Method::POST, "/workspaces", Some(json!({"slug": "two", "name": "Two"})))
+        .call(
+            &h.admin,
+            Method::POST,
+            "/workspaces",
+            Some(json!({"slug": "two", "name": "Two"})),
+        )
         .await;
     assert_eq!(st, StatusCode::CREATED, "{v}");
     let two = v["id"].as_str().unwrap().to_owned();
-    h.generate(&h.admin, &format!("/workspaces/{two}/ssh-keys"), "x", Some(PASS)).await;
-    let foreign = h.key_id(crate::db::SecretScope::Workspace, Some(&two), "x").await;
+    h.generate(
+        &h.admin,
+        &format!("/workspaces/{two}/ssh-keys"),
+        "x",
+        Some(PASS),
+    )
+    .await;
+    let foreign = h
+        .key_id(crate::db::SecretScope::Workspace, Some(&two), "x")
+        .await;
     match h.unlock(&session, &foreign, false).await {
         RunnerResponse::Error { code, .. } => assert_eq!(code, "not_found"),
         other => panic!("{other:?}"),
     }
-    let global = h.key_id(crate::db::SecretScope::Global, None, "global-locked").await;
+    let global = h
+        .key_id(crate::db::SecretScope::Global, None, "global-locked")
+        .await;
     let task = h.unlock_task(&session, &global);
     let id = h.wait_dialog(&session).await;
     let (st, _) = h.reply(&h.ann, &session, &id, json!({"value": PASS})).await;
     assert_eq!(st, StatusCode::OK);
-    assert!(matches!(task.await.unwrap(), RunnerResponse::SshUnlockAnswer { .. }));
+    assert!(matches!(
+        task.await.unwrap(),
+        RunnerResponse::SshUnlockAnswer { .. }
+    ));
 }
 
 #[tokio::test]
@@ -922,12 +1098,81 @@ async fn a_confirmation_dialog_does_not_take_a_text_answer() {
         .await
     });
     let id = h.wait_dialog(&session).await;
-    let (st, _) = h.reply(&h.ann, &session, &id, json!({"value": "text"})).await;
+    let (st, _) = h
+        .reply(&h.ann, &session, &id, json!({"value": "text"}))
+        .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _) = h.reply(&h.ann, &session, &id, json!({"confirmed": true})).await;
+    let (st, _) = h
+        .reply(&h.ann, &session, &id, json!({"confirmed": true}))
+        .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
         task.await.unwrap(),
         super::agent_actions::confirm::Verdict::Allow
     );
+}
+
+#[tokio::test]
+async fn a_failed_delete_push_still_leads_to_a_take_back_when_the_session_is_shared() {
+    let h = H::new().await;
+    h.generate(&h.ann, "/users/me/ssh-keys", "ann-key", None)
+        .await;
+    let private = h.session(&h.ann, true).await;
+    // The delete works in the database, but the runner is down: the agent can still have the key.
+    h.runner.set_unavailable(true);
+    let (st, _) = h
+        .call(&h.ann, Method::DELETE, "/users/me/ssh-keys/ann-key", None)
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    h.runner.set_unavailable(false);
+    let before = h.set_calls().len();
+    let (st, v) = h
+        .call(
+            &h.ann,
+            Method::PATCH,
+            &format!("/sessions/{private}"),
+            Some(json!({"private": false})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let sent = h.set_calls();
+    assert!(sent.len() > before, "the share took the keys back");
+    let (session, keys) = sent.last().unwrap();
+    assert_eq!(
+        session.map(|s| s.to_string()).as_deref(),
+        Some(private.as_str())
+    );
+    assert!(keys.is_empty());
+}
+
+#[tokio::test]
+async fn the_change_to_shared_waits_for_a_send_of_keys_and_a_late_send_finds_a_shared_session() {
+    let h = H::new().await;
+    h.generate(&h.ann, "/users/me/ssh-keys", "ann-key", None)
+        .await;
+    let private = h.session(&h.ann, true).await;
+    let sid: SessionId = private.parse().unwrap();
+    // A send of keys holds the lock of the session. The change to shared must wait.
+    let guard = crate::ssh_keys::lock_session(sid).await;
+    let app = h.app.clone();
+    let ann = h.ann.clone();
+    let path = format!("/api/v1/sessions/{private}");
+    let task = tokio::spawn(async move {
+        let req = Request::builder()
+            .method(Method::PATCH)
+            .uri(path)
+            .header("x-test-user", ann)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"private": false}).to_string()))
+            .unwrap();
+        app.oneshot(req).await.unwrap().status()
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!task.is_finished(), "the change must wait for the lock");
+    drop(guard);
+    assert_eq!(task.await.unwrap(), StatusCode::OK);
+    // A start that comes after the change gives no user key to the shared session.
+    let before = h.set_calls().len();
+    crate::ssh_keys::prepare_session(&h.state, h.wid(), sid).await;
+    assert_eq!(h.set_calls().len(), before);
 }

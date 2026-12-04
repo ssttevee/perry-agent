@@ -1226,26 +1226,30 @@ impl Core {
             // The environment settings come first, then `env`, then the delegate values: the
             // server cannot set the token. The hook runs at each process start, so a restart
             // gets the new settings.
-            env_hook: Some(self.state.ssh.hook(
-                session_id,
-                Some(self.state.env_settings.hook(
-                    owned_env,
-                    self.state.delegates.prepare_session_of(
-                        session_id,
-                        delegate,
-                        side_chat_of
-                            .as_ref()
-                            .map(|side| crate::side_chat::SideChatLink {
-                                parent: side.parent_session_id,
-                                parent_file: side
-                                    .parent_pi_session_file
+            env_hook: Some(
+                self.state.ssh.hook(
+                    session_id,
+                    Some(
+                        self.state.env_settings.hook(
+                            owned_env,
+                            self.state.delegates.prepare_session_of(
+                                session_id,
+                                delegate,
+                                side_chat_of
                                     .as_ref()
-                                    .map(PathBuf::from),
-                                fork_entry_id: side.fork_entry_id.clone(),
-                            }),
+                                    .map(|side| crate::side_chat::SideChatLink {
+                                        parent: side.parent_session_id,
+                                        parent_file: side
+                                            .parent_pi_session_file
+                                            .as_ref()
+                                            .map(PathBuf::from),
+                                        fork_entry_id: side.fork_entry_id.clone(),
+                                    }),
+                            ),
+                        ),
                     ),
-                )),
-            )),
+                ),
+            ),
         };
         tokio::fs::create_dir_all(&session_config.session_dir)
             .await

@@ -9,8 +9,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use perry_protocol::SessionId;
 use perry_protocol::SecretScope;
+use perry_protocol::SessionId;
 use perry_protocol::runner::{ApiKey, RunnerSshKey};
 use perry_runner::ssh::{AskFn, ProcKind, SshAgents, UnlockError};
 
@@ -46,7 +46,16 @@ struct Made {
 fn make_key(dir: &Path, name: &str, passphrase: Option<&str>) -> Made {
     let file = dir.join(format!("k-{name}"));
     let status = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-C", "", "-N", passphrase.unwrap_or(""), "-f"])
+        .args([
+            "-q",
+            "-t",
+            "ed25519",
+            "-C",
+            "",
+            "-N",
+            passphrase.unwrap_or(""),
+            "-f",
+        ])
         .arg(&file)
         .status()
         .expect("ssh-keygen runs");
@@ -84,7 +93,11 @@ type Calls = Arc<Mutex<Vec<(SessionId, String, bool)>>>;
 /// An asker that answers from a list, in order, and records each call.
 fn asker(answers: Vec<Result<String, UnlockError>>) -> (AskFn, Calls) {
     let calls: Calls = Arc::default();
-    let queue = Arc::new(Mutex::new(answers.into_iter().collect::<std::collections::VecDeque<_>>()));
+    let queue = Arc::new(Mutex::new(
+        answers
+            .into_iter()
+            .collect::<std::collections::VecDeque<_>>(),
+    ));
     let seen = calls.clone();
     let ask: AskFn = Arc::new(move |session, key, retry| {
         seen.lock().unwrap().push((session, key, retry));
@@ -210,7 +223,10 @@ async fn a_key_with_a_passphrase_is_a_private_slot_file_and_is_not_loaded() {
         .set_workspace_keys(vec![k.key.clone()], Duration::from_secs(3600))
         .await
         .unwrap();
-    assert!(loaded(&f.agents, None).is_empty(), "a locked key is not loaded");
+    assert!(
+        loaded(&f.agents, None).is_empty(),
+        "a locked key is not loaded"
+    );
     let env = f.agents.env_for(None, ProcKind::Pi);
     let dir = PathBuf::from(&env["PERRY_SSH_DIR"]);
     let slot = dir.join("slot0");
@@ -295,7 +311,11 @@ async fn a_wrong_passphrase_gets_one_more_try() {
         "ssh-keygen",
         &["-y", "-f", &slot.display().to_string()],
     );
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let retries: Vec<bool> = calls.lock().unwrap().iter().map(|c| c.2).collect();
     assert_eq!(retries, vec![false, true]);
     assert_eq!(loaded(&f.agents, None).len(), 1);
@@ -409,12 +429,20 @@ async fn an_unlocked_key_leaves_the_agent_after_the_ttl() {
     let session = SessionId::new();
     let slot = slot0(&f.agents, session);
     let args = ["-y", "-f", &slot.display().to_string()];
-    assert!(run_in_env(&f.agents, session, "ssh-keygen", &args).status.success());
+    assert!(
+        run_in_env(&f.agents, session, "ssh-keygen", &args)
+            .status
+            .success()
+    );
     assert_eq!(loaded(&f.agents, None).len(), 1);
     tokio::time::sleep(Duration::from_millis(3500)).await;
     assert!(loaded(&f.agents, None).is_empty(), "the TTL ended");
     // The next use needs a new unlock.
-    assert!(run_in_env(&f.agents, session, "ssh-keygen", &args).status.success());
+    assert!(
+        run_in_env(&f.agents, session, "ssh-keygen", &args)
+            .status
+            .success()
+    );
     assert_eq!(calls.lock().unwrap().len(), 2);
     f.agents.shutdown().await;
 }
@@ -535,9 +563,14 @@ async fn a_new_push_with_the_same_keys_keeps_an_unlock() {
     let session = SessionId::new();
     let slot = slot0(&f.agents, session);
     assert!(
-        run_in_env(&f.agents, session, "ssh-keygen", &["-y", "-f", &slot.display().to_string()])
-            .status
-            .success()
+        run_in_env(
+            &f.agents,
+            session,
+            "ssh-keygen",
+            &["-y", "-f", &slot.display().to_string()]
+        )
+        .status
+        .success()
     );
     assert_eq!(loaded(&f.agents, None).len(), 1);
     // The same key and a new key: the unlock stays.
@@ -580,7 +613,10 @@ async fn an_empty_list_removes_the_agent_of_a_session_and_its_files() {
     let dir = PathBuf::from(&env["PERRY_SSH_DIR"]);
     let sock = PathBuf::from(&env["SSH_AUTH_SOCK"]);
     assert!(dir.join("slot0").exists());
-    f.agents.set_session_keys(session, Vec::new()).await.unwrap();
+    f.agents
+        .set_session_keys(session, Vec::new())
+        .await
+        .unwrap();
     assert!(!dir.exists(), "the directory of the agent is gone");
     assert!(std::os::unix::net::UnixStream::connect(&sock).is_err());
     // The next process of the session gets the workspace agent.
@@ -657,4 +693,110 @@ async fn nothing_secret_reaches_the_log() {
     }
     // Debug output of the key hides the private key.
     assert!(!format!("{:?}", k.key).contains(&body));
+}
+
+/// A fixture whose `ssh-add` fails for `-d` while the file `fail-remove` exists.
+fn fixture_with_failing_remove() -> (Fixture, PathBuf) {
+    let dir = tempfile::Builder::new()
+        .prefix("psh")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let flag = dir.path().join("fail-remove");
+    let script = dir.path().join("add.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"-d\" ] && [ -e '{}' ]; then exit 1; fi\nexec ssh-add \"$@\"\n",
+            flag.display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let root = dir.path().join("r");
+    let agents = SshAgents::new(root.clone(), "ssh-agent".into(), script);
+    agents
+        .set_helper_program(Path::new(env!("CARGO_BIN_EXE_perry-runner")))
+        .unwrap();
+    (
+        Fixture {
+            _dir: dir,
+            root,
+            agents,
+        },
+        flag,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_removal_is_reported_and_tried_again() {
+    need_ssh!();
+    let (f, flag) = fixture_with_failing_remove();
+    let keys = tempfile::tempdir().unwrap();
+    let old = make_key(keys.path(), "old", None);
+    let keep = make_key(keys.path(), "keep", None);
+    let ttl = Duration::from_secs(3600);
+    f.agents
+        .set_workspace_keys(vec![old.key.clone(), keep.key.clone()], ttl)
+        .await
+        .unwrap();
+    assert_eq!(loaded(&f.agents, None).len(), 2);
+    std::fs::write(&flag, "1").unwrap();
+    // The key `old` leaves the list, but ssh-add cannot remove it: an error, and the next call
+    // tries again.
+    let result = f
+        .agents
+        .set_workspace_keys(vec![keep.key.clone()], ttl)
+        .await;
+    assert!(result.is_err(), "the failure must show");
+    assert!(loaded(&f.agents, None).contains(&old.key.fingerprint));
+    std::fs::remove_file(&flag).unwrap();
+    f.agents
+        .set_workspace_keys(vec![keep.key.clone()], ttl)
+        .await
+        .unwrap();
+    assert_eq!(loaded(&f.agents, None), vec![keep.key.fingerprint.clone()]);
+    f.agents.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_that_is_removed_during_the_unlock_does_not_stay_in_the_agent() {
+    need_ssh!();
+    let f = fixture();
+    let keys = tempfile::tempdir().unwrap();
+    let locked = make_key(keys.path(), "locked", Some(PASS));
+    let other = make_key(keys.path(), "other", None);
+    let ttl = Duration::from_secs(3600);
+    f.agents
+        .set_workspace_keys(vec![locked.key.clone()], ttl)
+        .await
+        .unwrap();
+    // The asker removes the locked key from the list while the dialog is open.
+    let agents = f.agents.clone();
+    let replacement = other.key.clone();
+    let ask: AskFn = Arc::new(move |_, _, _| {
+        let agents = agents.clone();
+        let replacement = replacement.clone();
+        Box::pin(async move {
+            agents
+                .set_workspace_keys(vec![replacement], Duration::from_secs(3600))
+                .await
+                .unwrap();
+            Ok(PASS.to_owned())
+        })
+    });
+    f.agents.set_asker(ask);
+    let session = SessionId::new();
+    let slot = slot0(&f.agents, session);
+    let out = run_in_env(
+        &f.agents,
+        session,
+        "ssh-keygen",
+        &["-y", "-f", &slot.display().to_string()],
+    );
+    assert!(!out.status.success());
+    assert_eq!(loaded(&f.agents, None), vec![other.key.fingerprint.clone()]);
+    f.agents.shutdown().await;
 }

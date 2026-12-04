@@ -160,6 +160,9 @@ struct Grant {
     uses_left: u32,
 }
 
+/// One lock for each key slot, so two ssh calls for one key ask once.
+type UnlockLocks = HashMap<(PathBuf, usize), Arc<tokio::sync::Mutex<()>>>;
+
 struct Inner {
     root: PathBuf,
     helper: PathBuf,
@@ -172,7 +175,7 @@ struct Inner {
     view: Mutex<View>,
     grants: Mutex<HashMap<String, Grant>>,
     recent: Mutex<HashMap<(PathBuf, usize), (String, Instant)>>,
-    unlock_locks: Mutex<HashMap<(PathBuf, usize), Arc<tokio::sync::Mutex<()>>>>,
+    unlock_locks: Mutex<UnlockLocks>,
     /// `false` when the socket or the helper could not be made.
     ready: bool,
 }
@@ -258,7 +261,11 @@ impl SshAgents {
         ttl: Duration,
     ) -> Result<(), SshError> {
         self.unavailable()?;
-        let ttl = if ttl.is_zero() { DEFAULT_UNLOCK_TTL } else { ttl };
+        let ttl = if ttl.is_zero() {
+            DEFAULT_UNLOCK_TTL
+        } else {
+            ttl
+        };
         self.inner
             .ttl_secs
             .store(ttl.as_secs(), std::sync::atomic::Ordering::Relaxed);
@@ -429,6 +436,9 @@ impl SshAgents {
                     let sock = agent.sock.clone();
                     let _ = std::fs::remove_file(&sock);
                     let child = self.spawn_agent(&sock).await?;
+                    if let Some(pid) = child.id() {
+                        let _ = std::fs::write(dir.join("pid"), pid.to_string());
+                    }
                     state.agents.insert(
                         id,
                         Agent {
@@ -446,7 +456,8 @@ impl SshAgents {
         }
         let name = random_hex(8).map_err(SshError::Failed)?;
         let dir = self.inner.root.join(format!("a-{name}"));
-        make_private_dir(&dir).map_err(|e| SshError::Failed(format!("cannot make a directory: {e}")))?;
+        make_private_dir(&dir)
+            .map_err(|e| SshError::Failed(format!("cannot make a directory: {e}")))?;
         let sock = dir.join("agent.sock");
         let child = match self.spawn_agent(&sock).await {
             Ok(child) => child,
@@ -500,7 +511,9 @@ impl SshAgents {
             }
             if start.elapsed() > AGENT_START_TIMEOUT {
                 let _ = child.start_kill();
-                return Err(SshError::Failed("ssh-agent did not make its socket".to_owned()));
+                return Err(SshError::Failed(
+                    "ssh-agent did not make its socket".to_owned(),
+                ));
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -534,17 +547,24 @@ impl SshAgents {
             .filter(|fp| !want_fps.contains(fp.as_str()))
             .cloned()
             .collect();
+        let mut removal_error = None;
         for fp in gone {
-            if let Some(public) = agent.public.remove(&fp) {
-                let file = agent.dir.join("remove.pub");
-                if std::fs::write(&file, format!("{public}\n")).is_ok() {
-                    let _ = self
-                        .run_add(&agent.sock, &["-d", &file.display().to_string()], None)
-                        .await;
-                    let _ = std::fs::remove_file(&file);
-                }
+            let Some(public) = agent.public.get(&fp).cloned() else {
+                continue;
+            };
+            if self
+                .remove_from_agent(&agent.dir, &agent.sock, &public)
+                .await
+            {
+                agent.public.remove(&fp);
+                agent.loaded.remove(&fp);
+            } else {
+                // The agent can still use the key. Keep it in the list, so the next change
+                // tries again, and tell the server.
+                removal_error.get_or_insert(SshError::Failed(
+                    "ssh-add could not remove a key from the agent".to_owned(),
+                ));
             }
-            agent.loaded.remove(&fp);
         }
         for (index, slot) in agent.slots.iter_mut().enumerate() {
             if let Some((id, _)) = slot
@@ -556,7 +576,7 @@ impl SshAgents {
             }
         }
         // 2. Add what is new.
-        let mut first_error = None;
+        let mut first_error = removal_error;
         for key in want {
             agent
                 .public
@@ -613,6 +633,34 @@ impl SshAgents {
             }
         }
         first_error.map_or(Ok(()), Err)
+    }
+
+    /// Take a key out of an agent. `true` when the agent does not hold it any more (it can have
+    /// left by itself when its time ended).
+    async fn remove_from_agent(&self, dir: &Path, sock: &Path, public: &str) -> bool {
+        let file = dir.join("remove.pub");
+        if std::fs::write(&file, format!("{public}\n")).is_ok() {
+            let out = self
+                .run_add(sock, &["-d", &file.display().to_string()], None)
+                .await;
+            let _ = std::fs::remove_file(&file);
+            if out.is_ok_and(|o| o.status.success()) {
+                return true;
+            }
+        }
+        !self.agent_holds(sock, public).await
+    }
+
+    /// Whether an agent holds a key. An error counts as `true`: the caller must not think that
+    /// a key is gone when it does not know.
+    async fn agent_holds(&self, sock: &Path, public: &str) -> bool {
+        let Some(body) = public.split_whitespace().nth(1) else {
+            return true;
+        };
+        match self.run_add(sock, &["-L"], None).await {
+            Ok(out) => String::from_utf8_lossy(&out.stdout).contains(body),
+            Err(_) => true,
+        }
     }
 
     /// Run `ssh-add` against an agent. The standard input is `stdin` or empty. It never asks
@@ -681,19 +729,21 @@ impl SshAgents {
         let mut reader = BufReader::new(read.take(MAX_LINE as u64));
         let mut line = String::new();
         let answer = match reader.read_line(&mut line).await {
-            Ok(n) if n > 0 && line.ends_with('\n') => match serde_json::from_str::<AskRequest>(&line) {
-                Ok(req) => match self.answer(req).await {
-                    Ok(secret) => AskResponse {
-                        secret: Some(secret),
-                        error: None,
+            Ok(n) if n > 0 && line.ends_with('\n') => {
+                match serde_json::from_str::<AskRequest>(&line) {
+                    Ok(req) => match self.answer(req).await {
+                        Ok(secret) => AskResponse {
+                            secret: Some(secret),
+                            error: None,
+                        },
+                        Err(error) => AskResponse {
+                            secret: None,
+                            error: Some(error),
+                        },
                     },
-                    Err(error) => AskResponse {
-                        secret: None,
-                        error: Some(error),
-                    },
-                },
-                Err(_) => AskResponse::error("the request is not valid"),
-            },
+                    Err(_) => AskResponse::error("the request is not valid"),
+                }
+            }
             _ => AskResponse::error("the request is not valid"),
         };
         // The line is dropped here. It can hold nothing secret: the helper sends none.
@@ -801,6 +851,7 @@ impl SshAgents {
             .and_then(Clone::clone)
             .ok_or_else(|| "this key slot is empty".to_owned())?;
         Ok(SlotTarget {
+            public: agent.public.get(&fingerprint).cloned().unwrap_or_default(),
             dir: agent.dir.clone(),
             sock: agent.sock.clone(),
             slot,
@@ -849,11 +900,19 @@ impl SshAgents {
         let output = match cmd.spawn() {
             Ok(child) => tokio::time::timeout(ADD_TIMEOUT, child.wait_with_output()).await,
             Err(e) => {
-                self.inner.grants.lock().expect("grants lock").remove(&token);
+                self.inner
+                    .grants
+                    .lock()
+                    .expect("grants lock")
+                    .remove(&token);
                 return Err(format!("cannot start ssh-add: {e}"));
             }
         };
-        self.inner.grants.lock().expect("grants lock").remove(&token);
+        self.inner
+            .grants
+            .lock()
+            .expect("grants lock")
+            .remove(&token);
         let output = match output {
             Ok(Ok(out)) => out,
             Ok(Err(e)) => return Err(format!("ssh-add failed: {e}")),
@@ -864,8 +923,23 @@ impl SshAgents {
             let mut state = self.inner.state.lock().await;
             match state.agents.values_mut().find(|a| a.dir == target.dir) {
                 Some(agent) => {
-                    agent.loaded.insert(target.fingerprint.clone());
-                    return Ok(true);
+                    // A change of the key list can have removed the key during the unlock.
+                    // Then `ssh-add` has loaded a key that must not be there.
+                    let same = agent
+                        .slots
+                        .get(target.slot)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|(id, fp)| id == &target.key_id && fp == &target.fingerprint);
+                    if same {
+                        agent.loaded.insert(target.fingerprint.clone());
+                        return Ok(true);
+                    }
+                    let (dir, sock) = (agent.dir.clone(), agent.sock.clone());
+                    let removed = self.remove_from_agent(&dir, &sock, &target.public).await;
+                    if !removed {
+                        tracing::warn!("a removed key could not be taken out of an agent");
+                    }
+                    return Err("the key was removed during the unlock".to_owned());
                 }
                 None => return Err("the agent ended during the unlock".to_owned()),
             }
@@ -873,7 +947,13 @@ impl SshAgents {
         let text = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
         // A failure of the agent or the file is not a wrong passphrase. Any other failure is:
         // ssh-add words it in different ways.
-        let broken = ["authentication agent", "error connecting", "no such file", "agent refused", "invalid format"];
+        let broken = [
+            "authentication agent",
+            "error connecting",
+            "no such file",
+            "agent refused",
+            "invalid format",
+        ];
         if broken.iter().any(|m| text.contains(m)) {
             tracing::warn!("ssh-add could not load a key file");
             Err("ssh-add could not load the key".to_owned())
@@ -898,6 +978,7 @@ struct SlotTarget {
     slot: usize,
     key_id: String,
     fingerprint: String,
+    public: String,
 }
 
 /// The request of the helper, one JSON line.
@@ -1008,8 +1089,8 @@ fn prepare_root(root: &Path, helper: &Path) -> std::io::Result<()> {
 }
 
 /// Stop the agent of a directory that an earlier run of the runner left. The pid file is
-/// trusted only when `/proc` says that the process is an `ssh-agent`, because the number can
-/// belong to another process now.
+/// trusted only when the process is an `ssh-agent`, because the number can belong to another
+/// process now.
 fn stop_stale_agent(dir: &Path) {
     let Ok(text) = std::fs::read_to_string(dir.join("pid")) else {
         return;
@@ -1017,13 +1098,26 @@ fn stop_stale_agent(dir: &Path) {
     let Ok(pid) = text.trim().parse::<i32>() else {
         return;
     };
-    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-    if comm.trim() == "ssh-agent" {
+    if process_name(pid).as_deref() == Some("ssh-agent") {
         let _ = nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(pid),
             nix::sys::signal::Signal::SIGTERM,
         );
     }
+}
+
+/// The name of a process: `/proc` on Linux, `ps` on other systems. `None` when it is not known.
+fn process_name(pid: i32) -> Option<String> {
+    if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+        return Some(comm.trim().to_owned());
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let name = Path::new(&text).file_name()?.to_str()?.to_owned();
+    (!name.is_empty()).then_some(name)
 }
 
 fn bind_socket(path: &Path) -> std::io::Result<tokio::net::UnixListener> {
@@ -1139,7 +1233,11 @@ mod tests {
             .build()
             .unwrap();
         let _guard = rt.enter();
-        let agents = SshAgents::new(root.path().join("ssh"), "ssh-agent".into(), "ssh-add".into());
+        let agents = SshAgents::new(
+            root.path().join("ssh"),
+            "ssh-agent".into(),
+            "ssh-add".into(),
+        );
         assert!(agents.env_for(None, ProcKind::Pi).is_empty());
         assert!(
             agents

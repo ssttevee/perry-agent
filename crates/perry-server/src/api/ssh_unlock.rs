@@ -191,10 +191,7 @@ async fn run(
             Ok(text.0)
         }
         PasswordOutcome::Cancelled => Err(("denied", "the user cancelled the dialog".to_owned())),
-        PasswordOutcome::Timeout => Err((
-            "timeout",
-            "the user did not answer in time".to_owned(),
-        )),
+        PasswordOutcome::Timeout => Err(("timeout", "the user did not answer in time".to_owned())),
         PasswordOutcome::Closed => Err((
             "cancelled",
             "the session stopped before the user answered".to_owned(),

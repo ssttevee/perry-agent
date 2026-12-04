@@ -51,11 +51,11 @@ pub mod runner;
 mod schedules;
 mod secrets;
 pub(crate) mod sessions;
+pub(crate) mod side_chats;
 mod ssh_keys;
 #[cfg(test)]
 mod ssh_tests;
 mod ssh_unlock;
-pub(crate) mod side_chats;
 mod state;
 pub mod terminals;
 pub(crate) mod updates;
@@ -293,10 +293,7 @@ pub fn router(state: AppState) -> Router {
             axum::routing::delete(ssh_keys::delete_workspace),
         )
         .route("/users/me/ssh-keys", get(ssh_keys::list_user))
-        .route(
-            "/users/me/ssh-keys/generate",
-            post(ssh_keys::generate_user),
-        )
+        .route("/users/me/ssh-keys/generate", post(ssh_keys::generate_user))
         .route("/users/me/ssh-keys/import", post(ssh_keys::import_user))
         .route(
             "/users/me/ssh-keys/{name}",

@@ -1484,19 +1484,29 @@ pub async fn update(
         // their open unlock dialogs end before any of them is shared. If the runner cannot
         // do it, the session stays private. The runner may hold an agent only when its owner
         // has user keys.
+        let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
+        let mut ids = st.db.private_children_of(&row.id).await?;
+        ids.insert(0, row.id.clone());
+        ids.sort();
+        let mut sessions = Vec::new();
+        for id in &ids {
+            sessions.push(mapping::id::<SessionId>(id)?);
+        }
+        // The locks stay until the sessions are shared: a late send of keys (a start, a key
+        // change) then waits, and finds a shared session.
+        let mut guards = Vec::new();
+        for session in &sessions {
+            guards.push(crate::ssh_keys::lock_session(*session).await);
+        }
         let owner_has_keys = !st
             .db
             .list_ssh_keys(crate::db::SecretScope::User, Some(&row.created_by))
             .await?
             .is_empty();
-        if owner_has_keys {
-            let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
-            let mut ids = st.db.private_children_of(&row.id).await?;
-            ids.insert(0, row.id.clone());
-            for id in ids {
-                let id: SessionId = mapping::id(&id)?;
-                if let Err(err) = crate::ssh_keys::revoke_session(&st, ws, id).await {
-                    tracing::warn!(session = %id, %err, "cannot take the SSH keys from the runner");
+        if owner_has_keys || sessions.iter().any(|s| crate::ssh_keys::is_unsynced(*s)) {
+            for session in &sessions {
+                if let Err(err) = crate::ssh_keys::revoke_session(&st, ws, *session).await {
+                    tracing::warn!(%session, %err, "cannot take the SSH keys from the runner");
                     return Err(ApiErr::new(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "ssh_keys_in_use",
@@ -1508,6 +1518,7 @@ pub async fn update(
         }
         // The children follow, in one transaction.
         let changed = st.db.make_session_shared(&row.id).await?;
+        drop(guards);
         for child in changed.iter().filter(|c| c.id != row.id) {
             st.publish_session_updated(child).await;
         }

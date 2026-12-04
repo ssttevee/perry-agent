@@ -158,7 +158,9 @@ fn ssh_asker(requests: Arc<crate::delegates::RunnerRequests>) -> crate::ssh::Ask
                 Ok(_) => Err(UnlockError::Failed(
                     "the server answered with the wrong response".to_owned(),
                 )),
-                Err(e) => Err(UnlockError::Failed(format!("the server did not answer: {e}"))),
+                Err(e) => Err(UnlockError::Failed(format!(
+                    "the server did not answer: {e}"
+                ))),
             }
         })
     })

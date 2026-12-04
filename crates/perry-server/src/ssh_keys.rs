@@ -11,8 +11,9 @@
 //!
 //! No function here logs a key or a passphrase. The names and the fingerprints are not secret.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use perry_protocol::runner::{ApiKey, RunnerSshKey};
 use perry_protocol::{SecretScope as ProtoScope, SessionId, WorkspaceId};
@@ -170,11 +171,9 @@ pub fn import(text: &str) -> Result<KeyMaterial, String> {
         if text.starts_with("ssh-") || text.starts_with("ecdsa-") || text.starts_with("sk-") {
             return Err("this is a public key. Paste the private key".to_owned());
         }
-        return Err(
-            "this is not a private key in the OpenSSH format \
+        return Err("this is not a private key in the OpenSSH format \
              (-----BEGIN OPENSSH PRIVATE KEY-----)"
-                .to_owned(),
-        );
+            .to_owned());
     }
     let key = PrivateKey::from_openssh(text).map_err(|_| {
         "the private key cannot be read. Check that the whole text is there, with the BEGIN and \
@@ -319,6 +318,68 @@ pub async fn private_owner(
     }
 }
 
+fn session_lock_for(session: SessionId) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<SessionId, Arc<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    LOCKS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(session)
+        .or_default()
+        .clone()
+}
+
+/// Lock the SSH keys of one session. A send of keys and the change from private to shared take
+/// it, so a late send cannot give the keys back to a session that has just become shared.
+pub async fn lock_session(session: SessionId) -> tokio::sync::OwnedMutexGuard<()> {
+    session_lock_for(session).lock_owned().await
+}
+
+fn unsynced() -> &'static Mutex<HashSet<SessionId>> {
+    static SET: OnceLock<Mutex<HashSet<SessionId>>> = OnceLock::new();
+    SET.get_or_init(Mutex::default)
+}
+
+/// A session whose last send of keys failed. The runner can still hold an agent with keys that
+/// the server has removed, so the change to shared must take the keys back (also with no user
+/// key now). The state is in memory: a restart of the server forgets it.
+pub fn is_unsynced(session: SessionId) -> bool {
+    unsynced()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&session)
+}
+
+fn mark_synced(session: SessionId, ok: bool) {
+    let mut set = unsynced().lock().unwrap_or_else(|e| e.into_inner());
+    if ok {
+        set.remove(&session);
+    } else {
+        set.insert(session);
+    }
+}
+
+/// Send the keys of a session. The caller holds [`lock_session`].
+async fn send_session_keys(
+    st: &crate::api::AppState,
+    workspace: WorkspaceId,
+    session: SessionId,
+    keys: Vec<RunnerSshKey>,
+) -> Result<(), RunnerError> {
+    let result = match st
+        .runner
+        .set_session_ssh_keys(workspace, session, keys)
+        .await
+    {
+        // An old runner has no agents.
+        Err(RunnerError::Rejected { code, .. }) if code == "unsupported" => Ok(()),
+        other => other,
+    };
+    mark_synced(session, result.is_ok());
+    result
+}
+
 /// Give a runner the user keys of a private session, before a process or a terminal of the
 /// session starts. A shared session gets nothing. A failure is logged and the start goes on:
 /// the session then has the workspace keys only (a failure never gives more keys).
@@ -327,7 +388,9 @@ pub async fn prepare_session(
     workspace: WorkspaceId,
     session: SessionId,
 ) {
+    let _guard = lock_session(session).await;
     let result: Result<(), String> = async {
+        // The session is read inside the lock: a change to shared is complete or not started.
         let Some(row) = st
             .db
             .get_session(&session.to_string())
@@ -342,11 +405,10 @@ pub async fn prepare_session(
         let keys = user_key_set(&st.db, &owner)
             .await
             .map_err(|e| e.to_string())?;
-        if keys.is_empty() {
+        if keys.is_empty() && !is_unsynced(session) {
             return Ok(());
         }
-        st.runner
-            .set_session_ssh_keys(workspace, session, keys)
+        send_session_keys(st, workspace, session, keys)
             .await
             .map_err(|e| e.to_string())
     }
@@ -357,25 +419,19 @@ pub async fn prepare_session(
 }
 
 /// Take the user keys of a session from its runner and end the pending unlock dialogs of the
-/// session. Call it before a private session becomes shared.
+/// session. The caller holds [`lock_session`] and keeps it until the session is shared.
 pub async fn revoke_session(
     st: &crate::api::AppState,
     workspace: WorkspaceId,
     session: SessionId,
 ) -> Result<(), RunnerError> {
     st.agent_confirms.cancel_session(session);
-    match st
-        .runner
-        .set_session_ssh_keys(workspace, session, Vec::new())
-        .await
-    {
-        Err(RunnerError::Rejected { code, .. }) if code == "unsupported" => Ok(()),
-        other => other,
-    }
+    send_session_keys(st, workspace, session, Vec::new()).await
 }
 
-/// The runners and sessions of the private sessions of one user that are not archived. A change
-/// of a user key goes to them.
+/// Send the user keys of one user to the runners of the private sessions of that user that are
+/// not archived. A change of a user key goes through here. An empty list (the last key was
+/// deleted) removes the agent of the session.
 pub async fn push_user_keys(st: &crate::api::AppState, user_id: &str) {
     let sessions = match st.db.private_sessions_of(user_id).await {
         Ok(rows) => rows,
@@ -384,24 +440,29 @@ pub async fn push_user_keys(st: &crate::api::AppState, user_id: &str) {
             return;
         }
     };
-    let keys = match user_key_set(&st.db, user_id).await {
-        Ok(keys) => keys,
-        Err(err) => {
-            tracing::warn!(%err, "cannot read the user SSH keys");
-            return;
-        }
-    };
     for (workspace_id, session_id) in sessions {
-        let (Ok(workspace), Ok(session)) = (workspace_id.parse(), session_id.parse()) else {
+        let (Ok(workspace), Ok(session)) = (workspace_id.parse(), session_id.parse::<SessionId>())
+        else {
             continue;
         };
-        // A session that never started on this runner has no agent. An empty list for it is a
-        // no-op, and an unavailable runner is not worth a warning.
-        if let Err(err) = st
-            .runner
-            .set_session_ssh_keys(workspace, session, keys.clone())
-            .await
-        {
+        let _guard = lock_session(session).await;
+        // Read inside the lock: a session that became shared gets nothing, and the keys are the
+        // newest keys.
+        let still_private = match st.db.get_session(&session_id).await {
+            Ok(Some(row)) => matches!(private_owner(st, &row).await, Ok(Some(o)) if o == user_id),
+            _ => false,
+        };
+        if !still_private {
+            continue;
+        }
+        let keys = match user_key_set(&st.db, user_id).await {
+            Ok(keys) => keys,
+            Err(err) => {
+                tracing::warn!(%err, "cannot read the user SSH keys");
+                return;
+            }
+        };
+        if let Err(err) = send_session_keys(st, workspace, session, keys).await {
             tracing::debug!(%session, %err, "the SSH keys of a session were not pushed");
         }
     }

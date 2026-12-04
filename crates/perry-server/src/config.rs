@@ -246,9 +246,10 @@ pub fn load_config(
         })?;
         section(&mut root, "api")?.insert(
             "ssh_unlock_ttl_secs".into(),
-            Value::Integer(i64::try_from(secs).map_err(|_| {
-                ConfigError::Env(format!("{SSH_UNLOCK_TTL_ENV} is too large"))
-            })?),
+            Value::Integer(
+                i64::try_from(secs)
+                    .map_err(|_| ConfigError::Env(format!("{SSH_UNLOCK_TTL_ENV} is too large")))?,
+            ),
         );
     }
 

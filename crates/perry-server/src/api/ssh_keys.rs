@@ -123,12 +123,11 @@ async fn generate_level(
     }
     let name = req.name.clone();
     // The key derivation of a passphrase takes some time. Keep it off the async threads.
-    let material = tokio::task::spawn_blocking(move || {
-        keys::generate(&req.name, req.passphrase.as_deref())
-    })
-    .await
-    .map_err(ApiErr::internal)?
-    .map_err(ApiErr::internal)?;
+    let material =
+        tokio::task::spawn_blocking(move || keys::generate(&req.name, req.passphrase.as_deref()))
+            .await
+            .map_err(ApiErr::internal)?
+            .map_err(ApiErr::internal)?;
     add(st, level, &name, material).await
 }
 
