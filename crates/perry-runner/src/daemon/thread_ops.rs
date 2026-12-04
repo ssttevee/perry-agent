@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::OpError;
 use super::conn::inside_session_dir;
-use crate::side_chat::{ReadQuery, read_page, read_session_file};
+use crate::side_chat::{ReadQuery, parse_session, read_page, read_session_file};
 use crate::thread_search::{newest_first, parse_query, search_entries};
 
 /// The time that a search may use before it returns what it has. The server stops a request
@@ -85,10 +85,13 @@ pub async fn search(
         let remaining = budget.saturating_sub(started.elapsed());
         let query = query.clone();
         let work = async {
-            let Ok((_, entries)) = read_session_file(path).await else {
+            let Ok(text) = tokio::fs::read_to_string(path).await else {
                 return Ok(Vec::new());
             };
+            // The parse and the search are CPU work: they run in a blocking task, so a large
+            // file never holds a worker of the runtime, and the time limit applies to the wait.
             tokio::task::spawn_blocking(move || {
+                let (_, entries) = parse_session(&text);
                 search_entries(file.thread_id, file.title.as_deref(), &entries, &query)
             })
             .await

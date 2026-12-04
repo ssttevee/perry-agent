@@ -104,7 +104,9 @@ pub async fn read_session_file(path: &Path) -> std::io::Result<(Option<Value>, V
     Ok(parse_session(&text))
 }
 
-fn parse_session(text: &str) -> (Option<Value>, Vec<Value>) {
+/// Parse the text of a pi session file (see [`read_session_file`]). It is CPU work, so a caller
+/// with a time limit runs it in a blocking task.
+pub fn parse_session(text: &str) -> (Option<Value>, Vec<Value>) {
     let mut header = None;
     let mut entries = Vec::new();
     for line in text.lines() {
