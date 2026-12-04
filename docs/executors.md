@@ -61,7 +61,7 @@ PATH = 'C:\Tools\Zig;%PATH%'
 ```
 
 - A value can use `$PATH` (macOS and Linux) or `%PATH%` (Windows, any case) to add to the old `PATH` of the executor process. Other text stays as it is. No other variable is expanded.
-- The table wins over the environment of the service. The executor sets `PERRY_CACHE_DIR`, `TERM` and `COLORTERM` after the table, so the table cannot change them.
+- The table wins over the environment of the service and over the environment settings of the server (see below). The executor sets `PERRY_CACHE_DIR`, `TERM` and `COLORTERM` after the table, so the table cannot change them.
 - On Unix, a login shell runs the commands. A profile can still change a variable after the table sets it.
 - The table is optional. A config without it works as before. `install` with a new `--token` keeps the table.
 - The values can be secrets. `doctor` shows the keys only. Do not put the values in a log or a chat.
@@ -101,9 +101,20 @@ How the swap works:
 
 For a development build, build the program on the executor with `run_on` and then run `upgrade --binary` in a second step.
 
+## The order of the environment
+
+A command and a terminal get their environment in this order. A later step wins.
+
+1. The environment of the executor process (the service environment and, for a login shell, the profile).
+2. The environment settings of the server (design v9 section 11). The server sends the effective settings of the workspace (instance and workspace values, `{WORKSPACE}` already replaced) with each command and each terminal. The executor expands `${NAME}` with its own environment and with `PERRY_CACHE_DIR`. An unknown name becomes empty, and `$${` gives a literal `${`. A setting does not see another setting. On Windows the executor writes `${PERRY_CACHE_DIR}` with forward slashes. The executor ignores the names that Perry owns (`PERRY_*`, `PI_*`, `PATH`, `HOME`, `USER`, `SHELL`, `PWD`).
+3. The `[env]` table of `config.toml`. A machine can correct a value of the server here.
+4. `PERRY_CACHE_DIR`, `TERM` and `COLORTERM`.
+
+An old executor ignores the settings. A new executor with an old server gets none.
+
 ## Caches
 
-Each command gets the environment variable `PERRY_CACHE_DIR=<root>/cache/<workspace id>`. All sessions of one workspace share the directory. Build tools can keep their output there (for example `CARGO_TARGET_DIR=$PERRY_CACHE_DIR/target`). `perry-executor prune` does not touch it. `perry-executor doctor` shows its size, and `uninstall --purge` deletes it.
+Each command and each terminal gets the environment variable `PERRY_CACHE_DIR=<root>/cache/<workspace id>`. All sessions of one workspace share the directory. Build tools can keep their output there (for example `CARGO_TARGET_DIR=$PERRY_CACHE_DIR/target`). `perry-executor prune` does not touch it. `perry-executor doctor` shows its size, and `uninstall --purge` deletes it.
 
 ## Executors for Perry development
 

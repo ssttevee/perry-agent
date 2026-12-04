@@ -18,7 +18,7 @@ Use `--build-arg BASE_IMAGE=<image>` to build on another base. The build works f
 - rustup in `/opt/rustup`. The `stable` toolchain is pinned to `RUST_STABLE_VERSION` (rustfmt, clippy, `wasm32-unknown-unknown`). The toolchain `1.100.0` is for `ui/`. Update both build args when the repository changes its pins.
 - Zig `0.17.0`, `actionlint`, `shellcheck`, `cargo-zigbuild` and `sccache`. Zig, `actionlint` and `shellcheck` are checked with a SHA-256. The image does not use mise: each tool has its own cached layer. A last build step compares the versions of Zig, `actionlint`, `shellcheck` and the major version of Node with `mise.toml`, and the build fails when they differ. Change the build args and `mise.toml` together. The test `scripts/dev/tests/dev-tools.test.sh` compares the build args with `mise.toml` without a build.
 - The Linux packages of the UI build and tests. The list is in `scripts/dev/linux-deps.sh`, which CI uses too.
-- `CARGO_HOME=/ws/cache/cargo` and `SCCACHE_DIR=/ws/cache/sccache` (20 GB limit). These are on the data volume, so they stay after a recreate. `RUSTC_WRAPPER=sccache` and `CARGO_INCREMENTAL=0` are set.
+- No cache variable. The image has the tools only. `PERRY_CACHE_DIR=/ws/cache` is on the data volume, so it stays after a recreate. Set `CARGO_HOME`, `SCCACHE_DIR`, `SCCACHE_CACHE_SIZE`, `RUSTC_WRAPPER` and `CARGO_INCREMENTAL` as environment settings of the workspace. `docs/dev-with-perry.md` has the values.
 
 The runner runs pi as `root`, so the files that the agent writes belong to `root`, as the caches do.
 

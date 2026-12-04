@@ -43,7 +43,7 @@ The agent (pi) always runs in a workspace container. An executor only runs comma
 
 The image `perry-workspace-dev` is the workspace image plus the tools that build and test Perry: Rust (the pinned `stable` and the `ui/` toolchain), Zig, the Linux packages of the UI, `actionlint`, `shellcheck`, `cargo-zigbuild` and `sccache`. The release does not publish it. Build it with the commands in `docker/workspace-dev/README.md`.
 
-An instance admin chooses the image of a workspace in Settings > Workspace > General ("Image"). Empty means the image of the instance (`[docker] workspace_image`). The caches (`CARGO_HOME`, `SCCACHE_DIR`) are on the data volume `/ws/cache`, so they stay after a recreate.
+An instance admin chooses the image of a workspace in Settings > Workspace > General ("Image"). Empty means the image of the instance (`[docker] workspace_image`). The cache folder `PERRY_CACHE_DIR=/ws/cache` is on the data volume, so it stays after a recreate. The tool caches (for example `CARGO_HOME`) are environment settings that point into it (`docs/design.md` section 10).
 
 A cargo build can use all CPUs and memory of the host. Set a limit to protect the server:
 
