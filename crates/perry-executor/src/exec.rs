@@ -150,6 +150,16 @@ pub fn cache_dir_text(path: &Path) -> String {
     }
 }
 
+/// The value of `PERRY_CACHE_DIR` for a child: the native path on Unix (no loss for a path that
+/// is not UTF-8), and the path with forward slashes on Windows.
+pub fn cache_dir_env(path: &Path) -> std::ffi::OsString {
+    if cfg!(windows) {
+        cache_dir_text(path).into()
+    } else {
+        path.as_os_str().to_owned()
+    }
+}
+
 /// Replace each backslash with a forward slash.
 pub fn forward_slashes(text: &str) -> String {
     text.replace('\\', "/")
@@ -339,7 +349,7 @@ pub async fn run_command(
     cmd.envs(env.settings.iter().map(|(k, v)| (k, v)));
     cmd.envs(shell.child_env());
     if let Some(cache) = &env.cache_dir {
-        cmd.env(crate::config::CACHE_ENV, cache_dir_text(cache));
+        cmd.env(crate::config::CACHE_ENV, cache_dir_env(cache));
     }
     cmd.current_dir(checkout)
         .stdin(Stdio::null())
