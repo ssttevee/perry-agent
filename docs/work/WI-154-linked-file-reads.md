@@ -1,10 +1,10 @@
 # WI-154: read_thread reads and searches files in linked workspaces
 
-- Status: todo
+- Status: in-progress
 - Wave: 50
 - Depends on: 146, 151
 - Path: `crates/perry-server` (`api/linked_read.rs` and the runner request handling), `crates/perry-runner` (a new file read and search module, the loopback), `crates/perry-protocol` (the new messages), `docker/runner/pi/perry/threads.ts` (parameters and tool text), `docs/design.md` section 9.2.3
-- Branch: –
+- Branch: `ssttevee/linked-file-reads`
 
 ## Goal
 
