@@ -100,6 +100,7 @@ struct State_ {
     links: workspace_links::Links,
     env: env_settings::EnvSettings,
     ssh_keys: ssh_keys::SshKeys,
+    dotfiles: dotfiles::Dotfiles,
     terminals: terminal::Terminals,
     /// The `restored_from` value that a restore (`archived: false`) answers with.
     restored_from: Option<String>,
@@ -292,6 +293,7 @@ impl FixtureServer {
             .merge(workspace_links::routes())
             .merge(env_settings::routes())
             .merge(ssh_keys::routes())
+            .merge(dotfiles::routes())
             .merge(terminal::routes())
             .route("/api/v1/ws", get(ws_handler))
             .layer(axum::middleware::from_fn_with_state(
@@ -884,6 +886,7 @@ macro_rules! auth {
 
 mod children;
 mod delegates;
+mod dotfiles;
 mod env_settings;
 mod executors;
 mod extensions;
