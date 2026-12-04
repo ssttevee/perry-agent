@@ -4,6 +4,11 @@
 //! The areas are `files`, `pi_settings`, `providers`, `env`, `secrets`, `projects` and `links`.
 //! The instance scope has no projects and no links.
 //!
+//! WI-168 adds the areas `ssh_keys` and `dotfiles`. The area `ssh_keys` also has the scope
+//! `user` (the keys of the user, in a private session of that user only). A private key and a
+//! passphrase never go through this tool: there is no import, and a generated key has no
+//! passphrase. An answer, a dialog and a record have public data only.
+//!
 //! Each action calls the handler of the REST route with the user of the call. So the checks of
 //! the route apply (the right, the archive check, the validation of the input, the push to the
 //! runners). This file does not copy the code of a route. It adds only two things:
@@ -23,14 +28,15 @@ use async_trait::async_trait;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use perry_protocol::dotfiles::{self as dotfile_rules, PutDotfileRequest};
 use perry_protocol::env_settings::WorkspaceEnvVar;
 use perry_protocol::env_settings::{self as env, EnvVar, PutGlobalEnv, PutWorkspaceEnv};
 use perry_protocol::rest::{
-    BranchesQuery, CreateProjectRequest, ProviderModelsRequest, PutConfigFileRequest,
-    PutSecretRequest, UpdateProjectRequest,
+    BranchesQuery, CreateProjectRequest, GenerateSshKeyRequest, ProviderModelsRequest,
+    PutConfigFileRequest, PutSecretRequest, UpdateProjectRequest,
 };
 use perry_protocol::workspace_links::CreateWorkspaceLinkRequest;
-use perry_protocol::{ProjectId, WorkspaceId};
+use perry_protocol::{ProjectId, SshKeyInfo, WorkspaceId};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -39,11 +45,13 @@ use super::{ActionCtx, AgentTool, Plan};
 use crate::api::error::{ApiErr, ApiResult};
 use crate::api::extract::{Auth, Body, Path, Query};
 use crate::api::{
-    AppState, config as rest_config, env_settings, mapping, pi_settings, projects, secrets,
-    validate_ref, validate_slug, workspace_links,
+    AppState, config as rest_config, dotfiles as dotfile_routes, env_settings, mapping,
+    pi_settings, projects, secrets, ssh_keys as ssh_routes, validate_ref, validate_slug,
+    workspace_links,
 };
 use crate::db::{self, Action, ConfigScope, EnvRow, SecretScope};
 use crate::layers::{self, rules};
+use crate::ssh_keys as keys;
 
 #[cfg(test)]
 mod tests;
@@ -2304,13 +2312,650 @@ async fn run_links(
     }
 }
 
+// ---- ssh keys (WI-168) ----
+
+/// The level of an SSH key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyLevel {
+    Instance,
+    Workspace,
+    User,
+}
+
+impl KeyLevel {
+    fn of(scope: Scope) -> Self {
+        match scope {
+            Scope::Workspace => KeyLevel::Workspace,
+            Scope::Instance => KeyLevel::Instance,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            KeyLevel::Instance => "instance",
+            KeyLevel::Workspace => "workspace",
+            KeyLevel::User => "user",
+        }
+    }
+
+    /// Who gets a key of this level (design-v11 section 3.2).
+    fn audience(self) -> &'static str {
+        match self {
+            KeyLevel::Instance => "All sessions of all workspaces get this key.",
+            KeyLevel::Workspace => "All sessions of this workspace get this key.",
+            KeyLevel::User => "Only your private sessions get this key.",
+        }
+    }
+}
+
+/// A user key works only in a private session. The core refuses the shared level of the
+/// `user` rows. This check is the second lock. The user of the call is the owner of the
+/// private root session (design-v10 section 3), and the REST handler uses this user.
+fn check_key_level(ctx: &ActionCtx<'_>, level: KeyLevel) -> ApiResult<()> {
+    if level == KeyLevel::User && !ctx.session.private {
+        return Err(ApiErr::forbidden(
+            "the SSH keys of a user work only in a private session of that user",
+        ));
+    }
+    Ok(())
+}
+
+/// The public data of the keys of a level, from the REST route.
+async fn rest_list_keys(ctx: &ActionCtx<'_>, level: KeyLevel) -> ApiResult<Vec<SshKeyInfo>> {
+    let Json(list) = match level {
+        KeyLevel::Workspace => {
+            ssh_routes::list_workspace(st(ctx), auth(ctx), Path(wsid(ctx)?)).await?
+        }
+        KeyLevel::Instance => ssh_routes::list_global(st(ctx), auth(ctx)).await?,
+        KeyLevel::User => ssh_routes::list_user(st(ctx), auth(ctx)).await?,
+    };
+    Ok(list.items)
+}
+
+fn key_target(level: KeyLevel, name: &str) -> String {
+    format!("{}:ssh_key:{name}", level.label())
+}
+
+fn key_data(key: &SshKeyInfo) -> ApiResult<Value> {
+    Ok(json!({"fingerprint": key.fingerprint, "updated_at": val(&key.updated_at)?}))
+}
+
+async fn plan_ssh_keys(
+    ctx: &ActionCtx<'_>,
+    level: KeyLevel,
+    action: &str,
+    args: &Value,
+) -> ApiResult<Plan> {
+    check_key_level(ctx, level)?;
+    match action {
+        "list" => {
+            parse::<NoArgs>(args, "no arguments")?;
+            Ok(plain("-"))
+        }
+        "generate" => {
+            // There is no passphrase and no private key argument. `parse` refuses them.
+            let a: NameArg = parse(args, "name")?;
+            keys::check_name(&a.name).map_err(ApiErr::bad_request)?;
+            let rows = rest_list_keys(ctx, level).await?;
+            if rows.iter().any(|k| k.name == a.name) {
+                return Err(ApiErr::conflict(
+                    "an SSH key with this name exists. Perry never replaces a key. \
+                     Delete it first, or use another name.",
+                ));
+            }
+            if rows.len() as i64 >= keys::MAX_KEYS_PER_LEVEL {
+                return Err(ApiErr::new(
+                    StatusCode::CONFLICT,
+                    "limit",
+                    format!("a level has at most {} SSH keys", keys::MAX_KEYS_PER_LEVEL),
+                ));
+            }
+            Ok(dialog(
+                key_target(level, &a.name),
+                format!("Generate the {} SSH key {}?", level.label(), a.name),
+                format!(
+                    "SSH key at the {} level: generate {} (ed25519, no passphrase).\n\
+                     {} The private key stays on the server and is never shown. \
+                     The answer has the public key.",
+                    level.label(),
+                    a.name,
+                    level.audience()
+                ),
+                json!({"absent": true}),
+            ))
+        }
+        "delete" => {
+            let a: NameArg = parse(args, "name")?;
+            keys::check_name(&a.name).map_err(ApiErr::bad_request)?;
+            let rows = rest_list_keys(ctx, level).await?;
+            let key = rows
+                .iter()
+                .find(|k| k.name == a.name)
+                .ok_or_else(|| ApiErr::not_found("SSH key"))?;
+            Ok(dialog(
+                key_target(level, &a.name),
+                format!("Delete the {} SSH key {}?", level.label(), a.name),
+                format!(
+                    "SSH key at the {} level: delete {} ({}, {}).\n\
+                     Perry cannot restore a deleted key. \
+                     Sessions lose access to the hosts that accept it.",
+                    level.label(),
+                    a.name,
+                    key.key_type,
+                    key.fingerprint
+                ),
+                key_data(key)?,
+            ))
+        }
+        _ => Err(ApiErr::bad_request(format!(
+            "unknown action {}.ssh_keys.{action}",
+            level.label()
+        ))),
+    }
+}
+
+async fn run_ssh_keys(
+    ctx: &ActionCtx<'_>,
+    level: KeyLevel,
+    action: &str,
+    args: &Value,
+    plan: &Plan,
+) -> ApiResult<Value> {
+    check_key_level(ctx, level)?;
+    match action {
+        "list" => {
+            let rows = rest_list_keys(ctx, level).await?;
+            Ok(json!({"keys": rows,
+                "note": "Public data only. A private key is never shown."}))
+        }
+        "generate" => {
+            let a: NameArg = parse(args, "name")?;
+            let rows = rest_list_keys(ctx, level).await?;
+            if rows.iter().any(|k| k.name == a.name) {
+                return Err(changed());
+            }
+            let req = GenerateSshKeyRequest {
+                name: a.name,
+                passphrase: None,
+            };
+            let (_, headers, Json(key)) = match level {
+                KeyLevel::Workspace => {
+                    ssh_routes::generate_workspace(st(ctx), auth(ctx), Path(wsid(ctx)?), Body(req))
+                        .await?
+                }
+                KeyLevel::Instance => {
+                    ssh_routes::generate_global(st(ctx), auth(ctx), Body(req)).await?
+                }
+                KeyLevel::User => ssh_routes::generate_user(st(ctx), auth(ctx), Body(req)).await?,
+            };
+            Ok(json!({"key": key, "sync": sync_of(&headers),
+                "note": "Give the public key to the host (for example a git host)."}))
+        }
+        "delete" => {
+            let a: NameArg = parse(args, "name")?;
+            let rows = rest_list_keys(ctx, level).await?;
+            let key = rows
+                .iter()
+                .find(|k| k.name == a.name)
+                .ok_or_else(|| ApiErr::not_found("SSH key"))?;
+            if key_data(key)? != plan.data {
+                return Err(changed());
+            }
+            // The route has no condition. A key that was replaced between this check and the
+            // delete is possible, as for the secrets (design-v10 section 7.4).
+            let (_, headers) = match level {
+                KeyLevel::Workspace => {
+                    ssh_routes::delete_workspace(
+                        st(ctx),
+                        auth(ctx),
+                        Path((wsid(ctx)?, a.name.clone())),
+                    )
+                    .await?
+                }
+                KeyLevel::Instance => {
+                    ssh_routes::delete_global(st(ctx), auth(ctx), Path(a.name.clone())).await?
+                }
+                KeyLevel::User => {
+                    ssh_routes::delete_user(st(ctx), auth(ctx), Path(a.name.clone())).await?
+                }
+            };
+            Ok(json!({"deleted": a.name, "sync": sync_of(&headers)}))
+        }
+        _ => Err(ApiErr::bad_request(format!(
+            "unknown action {}.ssh_keys.{action}",
+            level.label()
+        ))),
+    }
+}
+
+/// The `user` scope has the area `ssh_keys` only. `rest` is `<area>.<action>`.
+fn split_user_key(rest: &str) -> ApiResult<&str> {
+    match rest.split_once('.') {
+        Some(("ssh_keys", action)) => Ok(action),
+        _ => Err(ApiErr::bad_request(format!(
+            "unknown action user.{rest}. The scope user has the area ssh_keys only"
+        ))),
+    }
+}
+
+// ---- dotfiles (WI-168) ----
+
+/// The base names of files that hold a token or a password. Matched without case.
+const SECRET_DOTFILE_NAMES: &[&str] = &[
+    ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    ".netrc",
+    "_netrc",
+    ".git-credentials",
+    ".pypirc",
+    ".pgpass",
+    "credentials",
+    "credentials.toml",
+    "hosts.yml",
+    "hosts.yaml",
+    "secrets.yml",
+    "secrets.yaml",
+    "secrets.json",
+];
+
+/// Whole folders (and the files below them) that hold keys or tokens. Matched without case.
+const SECRET_DOTFILE_TREES: &[&str] = &[
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".config/gh",
+    ".config/gcloud",
+    ".config/git/credentials",
+    ".config/pip",
+    ".pip",
+    ".m2",
+];
+
+/// The suffixes of key files. Matched without case.
+const SECRET_DOTFILE_SUFFIXES: &[&str] = &[".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"];
+
+/// Whether the path of a dotfile is one that can hold a token or a key. The tool never shows
+/// the content of such a file. The match ignores case, as the storage does.
+fn secret_dotfile_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or(&lower);
+    if SECRET_DOTFILE_NAMES.contains(&base) {
+        return true;
+    }
+    if SECRET_DOTFILE_SUFFIXES.iter().any(|s| base.ends_with(s)) {
+        return true;
+    }
+    if SECRET_DOTFILE_TREES
+        .iter()
+        .any(|t| lower == *t || lower.starts_with(&format!("{t}/")))
+    {
+        return true;
+    }
+    // `.ssh`: the key files. `config`, `known_hosts` and the public keys can be shown.
+    if let Some(rest) = lower.strip_prefix(".ssh/") {
+        let shown = rest == "config"
+            || rest == "known_hosts"
+            || rest == "authorized_keys"
+            || rest.ends_with(".pub");
+        return !shown;
+    }
+    false
+}
+
+/// Whether a text has a private key block (any path).
+fn has_private_key_block(text: &str) -> bool {
+    text.contains("-----BEGIN") && text.contains("PRIVATE KEY")
+}
+
+/// Whether the tool must not show the content of a dotfile.
+fn hidden_dotfile(path: &str, text: &str) -> bool {
+    secret_dotfile_path(path) || has_private_key_block(text)
+}
+
+/// Replace the user part of each URL that has one (`scheme://user:pass@host`). Returns the new
+/// text and whether it changed anything.
+fn mask_url_credentials(text: &str) -> (String, bool) {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut masked = false;
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i + 3);
+        out.push_str(head);
+        let end = tail
+            .find(|c: char| {
+                matches!(c, '/' | '?' | '#' | '"' | '\'' | '<' | '>') || c.is_whitespace()
+            })
+            .unwrap_or(tail.len());
+        match tail[..end].rfind('@') {
+            Some(at) => {
+                out.push_str(pi_settings::REDACTED);
+                out.push_str(&tail[at..end]);
+                masked = true;
+            }
+            None => out.push_str(&tail[..end]),
+        }
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    (out, masked)
+}
+
+fn text_size(text: &str) -> String {
+    format!("{} bytes, {} lines", text.len(), text.lines().count())
+}
+
+fn check_dotfile_path(path: &str) -> ApiResult<()> {
+    dotfile_rules::check_path(path).map_err(|e| ApiErr::bad_request(e.message().to_owned()))
+}
+
+fn dotfile_layer(ctx: &ActionCtx<'_>, scope: Scope) -> Option<String> {
+    match scope {
+        Scope::Workspace => Some(ctx.workspace.id.clone()),
+        Scope::Instance => None,
+    }
+}
+
+/// The entry of a level for a path. The storage ignores ASCII case, so the lookup does too.
+async fn find_dotfile(
+    ctx: &ActionCtx<'_>,
+    scope: Scope,
+    path: &str,
+) -> ApiResult<Option<db::DotfileRow>> {
+    let layer = dotfile_layer(ctx, scope);
+    let rows = ctx.st.db.list_dotfiles(layer.as_deref()).await?;
+    Ok(rows.into_iter().find(|r| r.path.eq_ignore_ascii_case(path)))
+}
+
+/// The dialog of a dotfile change. A file that can hold a token has no diff: the dialog shows
+/// the sizes only.
+fn dotfile_dialog(
+    scope: Scope,
+    path: &str,
+    title: String,
+    old: Option<&db::DotfileRow>,
+    new: Option<&str>,
+    data: Value,
+) -> Plan {
+    let old_text = old.and_then(|r| r.content.as_deref());
+    let state = match (old, new) {
+        (None, Some(_)) => "new file",
+        (Some(r), Some(_)) if r.unset => "replaces an unset entry",
+        (Some(_), Some(_)) => "change",
+        (Some(r), None) if r.unset => "remove an unset entry",
+        (Some(_), None) => "delete",
+        (None, None) => "no file",
+    };
+    let hidden = old_text.is_some_and(|t| hidden_dotfile(path, t))
+        || new.is_some_and(|t| hidden_dotfile(path, t))
+        || secret_dotfile_path(path);
+    let mut message = format!("{} dotfile: {path} ({state})\n\n", label(scope));
+    if hidden {
+        message
+            .push_str("The content is not shown, because this file can hold a token or a key.\n");
+        if let Some(t) = old_text {
+            message.push_str(&format!("Old: {}\n", text_size(t)));
+        }
+        if let Some(t) = new {
+            message.push_str(&format!("New: {}\n", text_size(t)));
+        }
+    } else {
+        let (old_shown, _) = mask_url_credentials(old_text.unwrap_or(""));
+        let (new_shown, _) = mask_url_credentials(new.unwrap_or(""));
+        message.push_str(&short_diff(&old_shown, &new_shown));
+    }
+    if old.is_some_and(|r| r.unset) && new.is_none() {
+        message.push_str("\nThe file of the instance level shows again for this workspace.");
+    }
+    dialog(
+        format!("{}:dotfile:{path}", scope.label()),
+        title,
+        message,
+        data,
+    )
+}
+
+fn dotfile_data(old: Option<&db::DotfileRow>) -> Value {
+    json!({"revision": old.map(|r| r.revision)})
+}
+
+/// The list of dotfiles: paths and sizes only. A workspace list also has the files that it
+/// inherits and the files that the runner writes. No answer has a content.
+async fn rest_list_dotfiles(ctx: &ActionCtx<'_>, scope: Scope) -> ApiResult<Value> {
+    let entry = |d: &perry_protocol::dotfiles::Dotfile| {
+        json!({"path": d.path, "revision": d.revision, "updated_at": d.updated_at,
+            "unset": d.unset, "bytes": d.content.as_deref().map(str::len)})
+    };
+    match scope {
+        Scope::Instance => {
+            let Json(list) = dotfile_routes::list_global(st(ctx), auth(ctx)).await?;
+            let files: Vec<Value> = list.items.iter().map(entry).collect();
+            Ok(json!({"files": files}))
+        }
+        Scope::Workspace => {
+            let Json(list) =
+                dotfile_routes::list_workspace(st(ctx), auth(ctx), Path(wsid(ctx)?)).await?;
+            let files: Vec<Value> = list.items.iter().map(entry).collect();
+            let inherited: Vec<Value> = list
+                .inherited
+                .iter()
+                .map(|f| json!({"path": f.path, "bytes": f.content.len()}))
+                .collect();
+            let effective: Vec<Value> = list
+                .effective
+                .iter()
+                .map(|f| json!({"path": f.path, "source": f.source, "bytes": f.content.len()}))
+                .collect();
+            Ok(json!({"files": files, "inherited": inherited, "effective": effective}))
+        }
+    }
+}
+
+async fn rest_read_dotfile(ctx: &ActionCtx<'_>, scope: Scope, path: &str) -> ApiResult<Value> {
+    let Json(file) = match scope {
+        Scope::Workspace => {
+            dotfile_routes::get_workspace(st(ctx), auth(ctx), Path((wsid(ctx)?, path.to_owned())))
+                .await?
+        }
+        Scope::Instance => {
+            dotfile_routes::get_global(st(ctx), auth(ctx), Path(path.to_owned())).await?
+        }
+    };
+    let Some(content) = file.content else {
+        return Ok(
+            json!({"path": file.path, "unset": true, "revision": file.revision,
+            "updated_at": file.updated_at}),
+        );
+    };
+    if hidden_dotfile(&file.path, &content) {
+        return Ok(json!({"path": file.path, "revision": file.revision,
+            "updated_at": file.updated_at, "redacted": true,
+            "bytes": content.len(), "lines": content.lines().count(),
+            "note": "This file can hold a token or a key, so Perry does not show it. \
+                     To change it, write the whole new file with dotfiles.write."}));
+    }
+    let (shown, masked) = mask_url_credentials(&content);
+    let mut out = json!({"path": file.path, "content": shown, "revision": file.revision,
+        "updated_at": file.updated_at});
+    if masked {
+        out["redacted"] = json!(true);
+        out["note"] = json!(
+            "The user part of a URL is hidden as <redacted>. Do not write this content back."
+        );
+    }
+    Ok(out)
+}
+
+async fn rest_put_dotfile(
+    ctx: &ActionCtx<'_>,
+    scope: Scope,
+    path: &str,
+    content: String,
+    expected: Option<i64>,
+) -> ApiResult<Value> {
+    let mut headers = HeaderMap::new();
+    match expected {
+        Some(revision) => {
+            let value = HeaderValue::from_str(&revision.to_string()).map_err(ApiErr::internal)?;
+            headers.insert(header::IF_MATCH, value);
+        }
+        None => {
+            headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("*"));
+        }
+    }
+    let req = PutDotfileRequest {
+        content: Some(content),
+        unset: false,
+    };
+    let (out, Json(file)) = match scope {
+        Scope::Workspace => {
+            dotfile_routes::put_workspace(
+                st(ctx),
+                auth(ctx),
+                Path((wsid(ctx)?, path.to_owned())),
+                headers,
+                Body(req),
+            )
+            .await
+        }
+        Scope::Instance => {
+            dotfile_routes::put_global(
+                st(ctx),
+                auth(ctx),
+                Path(path.to_owned()),
+                headers,
+                Body(req),
+            )
+            .await
+        }
+    }
+    .map_err(target_changed)?;
+    Ok(json!({"path": file.path, "revision": file.revision, "sync": sync_of(&out)}))
+}
+
+async fn plan_dotfiles(ctx: &ActionCtx<'_>, key: &Key<'_>, args: &Value) -> ApiResult<Plan> {
+    match key.action {
+        "list" => {
+            parse::<NoArgs>(args, "no arguments")?;
+            Ok(plain("-"))
+        }
+        "read" => {
+            let a: PathArg = parse(args, "path")?;
+            check_dotfile_path(&a.path)?;
+            Ok(plain(format!("{}:dotfile:{}", key.scope.label(), a.path)))
+        }
+        "write" => {
+            let a: WriteFile = parse(args, "path, content")?;
+            check_dotfile_path(&a.path)?;
+            dotfile_rules::check_content(&a.content).map_err(ApiErr::bad_request)?;
+            if a.content.contains(pi_settings::REDACTED) {
+                return Err(ApiErr::bad_request(
+                    "the content has the text <redacted>. Perry puts it in place of a hidden \
+                     value, so do not write it back",
+                ));
+            }
+            let old = find_dotfile(ctx, key.scope, &a.path).await?;
+            if let Some(row) = &old
+                && row.path != a.path
+            {
+                return Err(ApiErr::conflict(format!(
+                    "the file exists with another spelling ({}). Use that spelling.",
+                    row.path
+                )));
+            }
+            Ok(dotfile_dialog(
+                key.scope,
+                &a.path,
+                format!("Write the {} dotfile {}?", key.scope.label(), a.path),
+                old.as_ref(),
+                Some(&a.content),
+                dotfile_data(old.as_ref()),
+            ))
+        }
+        "delete" => {
+            let a: PathArg = parse(args, "path")?;
+            check_dotfile_path(&a.path)?;
+            let old = find_dotfile(ctx, key.scope, &a.path)
+                .await?
+                .ok_or_else(|| ApiErr::not_found("dotfile"))?;
+            Ok(dotfile_dialog(
+                key.scope,
+                &old.path,
+                format!("Delete the {} dotfile {}?", key.scope.label(), old.path),
+                Some(&old),
+                None,
+                dotfile_data(Some(&old)),
+            ))
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
+async fn run_dotfiles(
+    ctx: &ActionCtx<'_>,
+    key: &Key<'_>,
+    args: &Value,
+    plan: &Plan,
+) -> ApiResult<Value> {
+    match key.action {
+        "list" => rest_list_dotfiles(ctx, key.scope).await,
+        "read" => {
+            let a: PathArg = parse(args, "path")?;
+            rest_read_dotfile(ctx, key.scope, &a.path).await
+        }
+        "write" => {
+            let a: WriteFile = parse(args, "path, content")?;
+            let now = find_dotfile(ctx, key.scope, &a.path).await?;
+            if now.as_ref().map(|r| r.revision) != planned_revision(plan)
+                || now.as_ref().is_some_and(|r| r.path != a.path)
+            {
+                return Err(changed());
+            }
+            rest_put_dotfile(ctx, key.scope, &a.path, a.content, planned_revision(plan)).await
+        }
+        "delete" => {
+            let a: PathArg = parse(args, "path")?;
+            let now = find_dotfile(ctx, key.scope, &a.path)
+                .await?
+                .ok_or_else(|| ApiErr::not_found("dotfile"))?;
+            if Some(now.revision) != planned_revision(plan) {
+                return Err(changed());
+            }
+            // The route has no condition and takes the dotfile lock itself, so this check and
+            // the delete are not one step (design-v10 section 7.4).
+            let (_, out) = match key.scope {
+                Scope::Workspace => {
+                    dotfile_routes::delete_workspace(
+                        st(ctx),
+                        auth(ctx),
+                        Path((wsid(ctx)?, now.path.clone())),
+                    )
+                    .await?
+                }
+                Scope::Instance => {
+                    dotfile_routes::delete_global(st(ctx), auth(ctx), Path(now.path.clone()))
+                        .await?
+                }
+            };
+            Ok(json!({"deleted": now.path, "sync": sync_of(&out)}))
+        }
+        _ => Err(unknown(key)),
+    }
+}
+
 // ---- the tool ----
 
 #[async_trait]
 impl AgentTool for Tool {
     async fn plan(&self, ctx: &ActionCtx<'_>, action: &str, args: &Value) -> ApiResult<Plan> {
+        if let Some(rest) = action.strip_prefix("user.") {
+            return plan_ssh_keys(ctx, KeyLevel::User, split_user_key(rest)?, args).await;
+        }
         let key = parse_key(action)?;
         match key.area {
+            "ssh_keys" => plan_ssh_keys(ctx, KeyLevel::of(key.scope), key.action, args).await,
+            "dotfiles" => plan_dotfiles(ctx, &key, args).await,
             "files" => plan_files(ctx, &key, args).await,
             "pi_settings" => plan_pi_settings(ctx, &key, args).await,
             "providers" => plan_providers(ctx, &key, args).await,
@@ -2330,8 +2975,13 @@ impl AgentTool for Tool {
         args: &Value,
         plan: &Plan,
     ) -> ApiResult<Value> {
+        if let Some(rest) = action.strip_prefix("user.") {
+            return run_ssh_keys(ctx, KeyLevel::User, split_user_key(rest)?, args, plan).await;
+        }
         let key = parse_key(action)?;
         match key.area {
+            "ssh_keys" => run_ssh_keys(ctx, KeyLevel::of(key.scope), key.action, args, plan).await,
+            "dotfiles" => run_dotfiles(ctx, &key, args, plan).await,
             "files" => run_files(ctx, &key, args, plan).await,
             "pi_settings" => run_pi_settings(ctx, &key, args, plan).await,
             "providers" => run_providers(ctx, &key, args, plan).await,

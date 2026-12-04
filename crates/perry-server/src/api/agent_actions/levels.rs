@@ -60,8 +60,8 @@ impl Row {
 }
 
 use Action::{
-    EditGlobalConfig as INSTANCE, ManageEnv, ManageMembers, ManageProjects, ManageSchedules,
-    ManageSecrets, ManageWorkspaceConfig as CONFIG_RIGHT, UseSessions, View,
+    EditGlobalConfig as INSTANCE, ManageDotfiles, ManageEnv, ManageMembers, ManageProjects,
+    ManageSchedules, ManageSecrets, ManageWorkspaceConfig as CONFIG_RIGHT, UseSessions, View,
 };
 use Level::{Confirm, Free, No};
 
@@ -121,6 +121,31 @@ const fn instance_write(action: &'static str) -> Row {
         shared: No,
         private: Confirm,
         right: INSTANCE,
+        writes: true,
+    }
+}
+
+/// A read of the keys of the user: a private session only.
+const fn user_read(action: &'static str) -> Row {
+    Row {
+        tool: CONFIG_TOOL,
+        action,
+        shared: No,
+        private: Free,
+        right: View,
+        writes: false,
+    }
+}
+
+/// A change of the keys of the user: a private session only. It is free there, as a change of
+/// the workspace level is (the user is the owner of the session).
+const fn user_write(action: &'static str) -> Row {
+    Row {
+        tool: CONFIG_TOOL,
+        action,
+        shared: No,
+        private: Free,
+        right: View,
         writes: true,
     }
 }
@@ -223,6 +248,28 @@ pub const CONFIG: &[Row] = &[
     instance_read("instance.secrets.list"),
     instance_write("instance.secrets.set"),
     instance_write("instance.secrets.delete"),
+    // SSH keys (WI-168, design-v11 section 5). The levels of the `secrets` rows. There is no
+    // import: a private key never goes through a tool call. A key has no passphrase.
+    read(CONFIG_TOOL, "workspace.ssh_keys.list", ManageSecrets),
+    gated(CONFIG_TOOL, "workspace.ssh_keys.generate", ManageSecrets),
+    gated(CONFIG_TOOL, "workspace.ssh_keys.delete", ManageSecrets),
+    instance_read("instance.ssh_keys.list"),
+    instance_write("instance.ssh_keys.generate"),
+    instance_write("instance.ssh_keys.delete"),
+    // The keys of the user: a private session of that user only. The core refuses the shared
+    // level, and the tool checks the private flag again.
+    user_read("user.ssh_keys.list"),
+    user_write("user.ssh_keys.generate"),
+    user_write("user.ssh_keys.delete"),
+    // Dotfiles (WI-168). A read needs `ManageDotfiles`, as the REST route does.
+    read(CONFIG_TOOL, "workspace.dotfiles.list", ManageDotfiles),
+    read(CONFIG_TOOL, "workspace.dotfiles.read", ManageDotfiles),
+    gated(CONFIG_TOOL, "workspace.dotfiles.write", ManageDotfiles),
+    gated(CONFIG_TOOL, "workspace.dotfiles.delete", ManageDotfiles),
+    instance_read("instance.dotfiles.list"),
+    instance_read("instance.dotfiles.read"),
+    instance_write("instance.dotfiles.write"),
+    instance_write("instance.dotfiles.delete"),
 ];
 
 /// `perry_schedule` (WI-161).
@@ -348,6 +395,13 @@ mod tests {
             ("workspace.links.list", Free),
             ("workspace.links.create", Confirm),
             ("workspace.links.remove", Confirm),
+            ("workspace.ssh_keys.list", Free),
+            ("workspace.ssh_keys.generate", Confirm),
+            ("workspace.ssh_keys.delete", Confirm),
+            ("workspace.dotfiles.list", Free),
+            ("workspace.dotfiles.read", Free),
+            ("workspace.dotfiles.write", Confirm),
+            ("workspace.dotfiles.delete", Confirm),
         ] {
             rows.push((CONFIG_TOOL, key, shared, Free));
         }
@@ -362,6 +416,17 @@ mod tests {
             "instance.discovery_providers.list",
             "instance.env.get",
             "instance.secrets.list",
+            "instance.ssh_keys.list",
+            "instance.dotfiles.list",
+            "instance.dotfiles.read",
+        ] {
+            rows.push((CONFIG_TOOL, key, No, Free));
+        }
+        // The keys of the user: a private session of that user only, and free there.
+        for key in [
+            "user.ssh_keys.list",
+            "user.ssh_keys.generate",
+            "user.ssh_keys.delete",
         ] {
             rows.push((CONFIG_TOOL, key, No, Free));
         }
@@ -379,6 +444,10 @@ mod tests {
             "instance.env.unset",
             "instance.secrets.set",
             "instance.secrets.delete",
+            "instance.ssh_keys.generate",
+            "instance.ssh_keys.delete",
+            "instance.dotfiles.write",
+            "instance.dotfiles.delete",
         ] {
             rows.push((CONFIG_TOOL, key, No, Confirm));
         }
@@ -431,6 +500,12 @@ mod tests {
                 assert_eq!(row.right, Action::EditGlobalConfig, "{key:?}");
                 assert_eq!(row.shared, No, "{key:?}");
                 assert_eq!(row.tool, CONFIG_TOOL, "{key:?}");
+            } else if row.action.starts_with("user.") {
+                // The keys of the user (WI-168): `ssh_keys` only, a private session only.
+                assert_eq!(row.tool, CONFIG_TOOL, "{key:?}");
+                assert!(row.action.starts_with("user.ssh_keys."), "{key:?}");
+                assert_eq!(row.shared, No, "{key:?}");
+                assert_ne!(row.right, Action::EditGlobalConfig, "{key:?}");
             } else {
                 assert_ne!(row.right, Action::EditGlobalConfig, "{key:?}");
                 assert_ne!(row.shared, No, "{key:?}");
