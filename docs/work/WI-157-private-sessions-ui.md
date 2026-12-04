@@ -1,10 +1,10 @@
 # WI-157: Private sessions: clients
 
-- Status: todo
+- Status: in-progress
 - Wave: 51
 - Depends on: 156 (API contract)
 - Path: `crates/perry-client-core`, `ui/perry-ui` (the new session dialog, the new chat action, the sidebar, the session header and menu), `ui/fixture`
-- Branch: –
+- Branch: `ssttevee/private-sessions-ui`
 
 ## Goal
 
