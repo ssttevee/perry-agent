@@ -226,3 +226,30 @@ Known limits, for a follow-up:
 - The user of a shared session is the user of the last prompt in the database (section 3). A prompt that waits in the queue of a running turn counts at once. So a person with more rights can change the user of a turn that another person started. The fix needs the runner to say which prompt the running turn works for. A confirmation shows the dialog to the new user, but a `free` action does not ask. The risk is for the `free` actions of shared sessions only, and the rights of the user still apply.
 - `restore_status` reads `waiting_ui` and then writes `running`. A runner event in between can set another status, and the write replaces it. The window is a few milliseconds, and the next runner event corrects the status.
 - The core does not check the target of a confirmed plan (section 7.1). Each tool must do it.
+
+### 7.3 Decisions of the implementation (WI-159)
+
+`perry_session`: `agent_actions/session.rs`. The extension part is `docker/runner/pi/perry/session-tool.ts`. The level table did not change.
+
+Actions: each action calls the function of the REST route with `ctx.user`, so the checks of the route apply. The functions are `sessions::list`, `get`, `create`, `create_chat`, `set_model`, `update`, `abort` and `delete`, `pi_parity::compact`, `fork::fork` and `children::create_side_chat`. Each action takes only the keys that it names. An unknown key gives `invalid_input`.
+
+- `session`: the target. Without it, the target is the own session. The target must be in the workspace of the calling session.
+- A shared session cannot reach a private session, also not one of its own user (`Session::open_to_session`). The answer is `not_found`. A list for a shared session leaves private sessions out. The tool never gives `hidden_private`. A list gives a short record for each session. `get` gives the full record.
+- `create`: with `project`, a session in the project (`mode` is `worktree` by default). Without it, a chat. The new session gets `private` from the calling session. The tool gives no `client_request_id` and no attachments to `create`.
+- `update`: `title`, `archived` (only `true`), and `provider` with `model_id` (and `thinking`). A thinking level needs a model, because the route `set_model` sets both. The routes are separate: the model comes first and the title and the archive after it. If a later step fails, the error says that the model change is done. The tool cannot undo it.
+- `fork` and `side_chat`: the new session takes `private` from its target. So a private session cannot use them on a shared target (`invalid_input`). The route reads the privacy under its own lock, and the owner can make the target shared at the same time without that lock. The tool cannot take the lock (it is not reentrant). So the tool checks the new session after the route. It archives a shared result of a private caller and fails. A prompt of a side chat can be sent before this check.
+- `delete`: the route needs an archived session, so the tool archives it first. The dialog says this. The tool never sets `force`. A session cannot delete itself or one of its parents (`invalid_input`).
+- `abort`, `compact` and `update` of the own session are allowed. They can end or change the running turn.
+- `plan` stores the identity of the target (id, workspace, privacy, owner). `execute` finds the target again and fails with a conflict when it differs. The revision is not part of it, because a running session changes it all the time.
+
+Extension: the `fetch` waits 11 minutes. The tool text lists the actions, says that `delete` needs a confirmation in a shared session and that this can take minutes. The errors `denied`, `confirm_timeout` and `cancelled` give a text that says "nothing changed".
+
+Tests: `agent_actions/session_tests.rs` (own harness, so the shared test file stays as it is) and `session-tool.test.mjs`. Two shared test files changed by one line each: `tests.rs` (the stub test no longer lists `perry_session`) and the tool lists of `index.test.mjs` and `side-chat.test.mjs`.
+
+Review (Codex, `gpt-6.1-terra`): two findings, both fixed as above (the check after a fork or a side chat, and the error text of a partial update).
+
+Known limits, for a follow-up:
+
+- The check of the privacy of a fork and a side chat must be in the route, under its lock. Then the window is closed.
+- An `update` that changes the model and the title is not atomic.
+- Not tested with a real pi: `compact`, `set_model` and `abort` of the own session while its tool call runs.
