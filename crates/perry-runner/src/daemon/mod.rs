@@ -10,6 +10,7 @@ mod attachment_ops;
 mod chat_dir;
 mod config;
 mod conn;
+pub mod dotfiles;
 mod export_ops;
 mod fork_ops;
 mod forward;

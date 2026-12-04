@@ -45,7 +45,16 @@ pub struct DaemonConfig {
     pub introspect_script: Option<PathBuf>,
     /// The time limit of one extension discovery run.
     pub discovery_timeout: Duration,
+    /// The home folder for the dotfiles (`HOME`). `None` (the default of [`DaemonConfig::new`],
+    /// so a test never writes into the real home) makes `sync_dotfiles` fail.
+    pub home_dir: Option<PathBuf>,
+    /// The default `known_hosts` of the image. Merged in front of the dotfile
+    /// `.ssh/known_hosts` when the file exists (`PERRY_KNOWN_HOSTS_DEFAULT`).
+    pub known_hosts_default: Option<PathBuf>,
 }
+
+/// Where the image keeps the default `known_hosts` (design-v11 section 3.2).
+pub const DEFAULT_KNOWN_HOSTS: &str = "/opt/perry/ssh/known_hosts";
 
 /// Where the runner image keeps the extension introspection script.
 pub const DEFAULT_INTROSPECT_SCRIPT: &str = "/opt/perry/pi/introspect/introspect.mjs";
@@ -91,6 +100,8 @@ impl DaemonConfig {
             node_bin: "node".into(),
             introspect_script: None,
             discovery_timeout: crate::extensions::DISCOVERY_TIMEOUT,
+            home_dir: None,
+            known_hosts_default: None,
         }
     }
 
@@ -108,6 +119,8 @@ impl DaemonConfig {
     /// | `PERRY_BUFFER_CAPACITY` | `10000` | Events kept for each session. |
     /// | `PERRY_NODE_BIN` | `node` | Node program for the extension introspection. |
     /// | `PERRY_INTROSPECT_SCRIPT` | `/opt/perry/pi/introspect/introspect.mjs` if it exists | The introspection script. An empty value turns it off. |
+    /// | `HOME` | none | Home folder for the dotfiles. |
+    /// | `PERRY_KNOWN_HOSTS_DEFAULT` | `/opt/perry/ssh/known_hosts` | Default `known_hosts`, used when the file exists. |
     /// | `PERRY_DELEGATE_EXTENSION` | `/opt/perry/pi/perry/index.ts` if it exists | The delegate extension. An empty value turns it off. |
     pub fn from_env() -> Result<Self, ConfigError> {
         let get = |name: &'static str| std::env::var(name).ok().filter(|v| !v.is_empty());
@@ -121,6 +134,10 @@ impl DaemonConfig {
             })?;
         }
         config.workspace_id = get("PERRY_WORKSPACE_ID");
+        config.home_dir = get("HOME").map(PathBuf::from);
+        config.known_hosts_default = Some(
+            get("PERRY_KNOWN_HOSTS_DEFAULT").map_or_else(|| DEFAULT_KNOWN_HOSTS.into(), PathBuf::from),
+        );
         if let Some(v) = get("PERRY_PI_BIN") {
             config.pi_bin = v.into();
         }
