@@ -196,7 +196,7 @@ struct Inner {
     provider_models_reply: Vec<String>,
     fail_chat_dir: Option<RunnerError>,
     fail_attachment: Option<RunnerError>,
-    /// The next `import_session` call of this kind (`put`, `commit` or `abort`) fails.
+    /// The next `import_session` call of this kind (`put`, `commit`, `abort`, `check` or `replace`) fails.
     fail_import: Vec<(&'static str, usize, RunnerError)>,
     models_reply: Option<Vec<perry_protocol::ModelInfo>>,
     fail_commands: Option<RunnerError>,
@@ -470,7 +470,7 @@ impl FakeRunner {
         self.lock().fail_reload = Some(error);
     }
 
-    /// Make the next `import_session` call with this operation (`put`, `commit` or `abort`)
+    /// Make the next `import_session` call with this operation (`put`, `commit`, `abort`, `check` or `replace`)
     /// fail.
     pub fn fail_next_import(&self, op: &'static str, error: RunnerError) {
         self.fail_import_after(op, 0, error);
@@ -818,6 +818,8 @@ impl RunnerClient for FakeRunner {
             ImportOp::Put { .. } => "put",
             ImportOp::Commit { .. } | ImportOp::CommitLinked { .. } => "commit",
             ImportOp::Abort { .. } => "abort",
+            ImportOp::CheckUnchanged { .. } => "check",
+            ImportOp::Replace { .. } => "replace",
         };
         self.record(Call::ImportSession {
             workspace,
@@ -841,6 +843,12 @@ impl RunnerClient for FakeRunner {
                     ),
                 })
             }
+            ImportOp::Replace {
+                pi_session_file, ..
+            } => Some(super::runner::SessionImported {
+                pi_session_id: "replaced".to_owned(),
+                pi_session_file,
+            }),
             _ => None,
         })
     }

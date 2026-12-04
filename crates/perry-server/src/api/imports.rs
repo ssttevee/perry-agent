@@ -305,6 +305,8 @@ async fn execute(
                 version: manifest.source.version.clone(),
                 exported_at: manifest.source.exported_at.clone(),
             },
+            replaced: None,
+            skipped: None,
         }),
     ))
 }

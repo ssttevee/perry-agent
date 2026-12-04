@@ -3060,9 +3060,68 @@ fn import_session_types() {
                 version: "1".into(),
                 exported_at: "2026-11-01T10:00:00Z".into(),
             },
+            replaced: None,
+            skipped: None,
         },
         json!({"sessions": [{"key": "root", "session_id": SESSION}], "warnings": ["w"],
                "source": {"app": "app", "version": "1", "exported_at": "2026-11-01T10:00:00Z"}}),
+    );
+    // WI-153: the answer of a replace request.
+    check(
+        ImportResponse {
+            sessions: vec![],
+            warnings: vec![],
+            source: ImportSource {
+                app: "app".into(),
+                version: "1".into(),
+                exported_at: "2026-11-01T10:00:00Z".into(),
+            },
+            replaced: Some(vec![ImportedSession {
+                key: "root".into(),
+                session_id: session(),
+            }]),
+            skipped: Some(vec![SkippedImport {
+                key: "other".into(),
+                session_id: session(),
+                reason: SkipReason::SessionActive,
+            }]),
+        },
+        json!({"sessions": [], "warnings": [],
+               "source": {"app": "app", "version": "1", "exported_at": "2026-11-01T10:00:00Z"},
+               "replaced": [{"key": "root", "session_id": SESSION}],
+               "skipped": [{"key": "other", "session_id": SESSION, "reason": "session_active"}]}),
+    );
+}
+
+/// WI-153: the new import operations. The old operations keep their wire form.
+#[test]
+fn import_replace_ops() {
+    check(
+        ServerToRunner::ImportSession {
+            id: RequestId(7),
+            op: ImportOp::CheckUnchanged {
+                import_id: SESSION.into(),
+                pi_session_file: "/ws/sessions/t_pi-1.jsonl".into(),
+            },
+        },
+        json!({"type": "import_session", "id": 7,
+               "op": {"op": "check_unchanged", "import_id": SESSION,
+                      "pi_session_file": "/ws/sessions/t_pi-1.jsonl"}}),
+    );
+    check(
+        ServerToRunner::ImportSession {
+            id: RequestId(8),
+            op: ImportOp::Replace {
+                import_id: SESSION.into(),
+                cwd: "/ws/chats/c-1".into(),
+                pi_session_file: "/ws/sessions/t_pi-1.jsonl".into(),
+                parent_session_file: None,
+                linked: Default::default(),
+            },
+        },
+        json!({"type": "import_session", "id": 8,
+               "op": {"op": "replace", "import_id": SESSION, "cwd": "/ws/chats/c-1",
+                      "pi_session_file": "/ws/sessions/t_pi-1.jsonl"}}),
     );
 }
 
