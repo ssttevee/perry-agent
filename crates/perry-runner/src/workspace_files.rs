@@ -201,6 +201,7 @@ fn read_file_page(
     rel: &Path,
     offset: Option<usize>,
     limit: Option<usize>,
+    count_limit: usize,
 ) -> Result<Value, OpError> {
     let offset = offset.unwrap_or(1);
     if offset == 0 {
@@ -211,8 +212,13 @@ fn read_file_page(
         return Err(invalid("limit must be at least 1"));
     }
     let limit = limit.min(MAX_LINES);
+    // A FIFO or a device can block the open for ever: only a regular file is opened.
+    let meta = std::fs::metadata(real).map_err(io_error)?;
+    if !meta.is_file() {
+        return Err(invalid("the path is not a regular file or a directory"));
+    }
+    let size = meta.len();
     let mut file = File::open(real).map_err(io_error)?;
-    let size = file.metadata().map_err(io_error)?.len();
     if is_binary(&mut file).map_err(io_error)? {
         return Ok(json!({
             "kind": "binary",
@@ -251,7 +257,12 @@ fn read_file_page(
                 lines.push(text);
             }
         }
-        if !open && scanned > COUNT_BYTES {
+        if scanned > count_limit {
+            // The scan limit also holds before the page is full. The next call goes on from the
+            // next line.
+            if open {
+                next_offset = Some(number + 1);
+            }
             break None;
         }
     };
@@ -388,7 +399,7 @@ pub fn run_blocking(
     if real.is_dir() {
         list_directory(&real, &rel)
     } else {
-        read_file_page(&real, &rel, offset, limit)
+        read_file_page(&real, &rel, offset, limit, COUNT_BYTES)
     }
 }
 
@@ -523,6 +534,43 @@ mod tests {
         assert!(lines[0].as_str().unwrap().ends_with("[line cut]"));
         assert!(lines[0].as_str().unwrap().len() <= PAGE_BYTES + 20);
         assert_eq!(page["next_offset"], 2);
+    }
+
+    #[test]
+    fn the_scan_limit_holds_before_the_page_is_full() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "a.txt", &numbered(100));
+        let path = dir.path().join("a.txt");
+        // Each line has 7 or 8 bytes: a limit of 40 bytes stops the scan after 6 lines.
+        let page = read_file_page(&path, Path::new("a.txt"), Some(1), Some(50), 40).unwrap();
+        assert_eq!(page["lines"].as_array().unwrap().len(), 6);
+        assert_eq!(page["total_lines"], Value::Null);
+        assert_eq!(page["next_offset"], 7);
+        // An offset behind the limit gives no line, and the next offset moves on.
+        let page = read_file_page(&path, Path::new("a.txt"), Some(50), Some(5), 40).unwrap();
+        assert_eq!(page["lines"], json!([]));
+        assert_eq!(page["total_lines"], Value::Null);
+        assert_eq!(page["next_offset"], 7);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_and_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(
+            run_for(dir.path(), "pipe").unwrap_err().code,
+            "invalid_input"
+        );
+        // A search skips it too.
+        write(dir.path(), "a.txt", "needle\n");
+        let found = find(dir.path(), "", "needle");
+        assert_eq!(found["hits"].as_array().unwrap().len(), 1);
     }
 
     #[test]
