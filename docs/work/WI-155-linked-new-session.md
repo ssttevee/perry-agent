@@ -1,10 +1,10 @@
 # WI-155: message_session starts a new session in a linked workspace
 
-- Status: todo
+- Status: in-progress
 - Wave: 50
 - Depends on: 143
 - Path: `crates/perry-server` (the workspace message code and the session creation), `crates/perry-protocol` (the runner request fields), `crates/perry-runner` (the loopback route), `docker/runner/pi/perry/workspaces.ts` (parameters and tool text), `docs/design.md`
-- Branch: –
+- Branch: `ssttevee/linked-new-session`
 
 ## Goal
 
