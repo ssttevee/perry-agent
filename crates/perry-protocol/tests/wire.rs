@@ -2343,11 +2343,17 @@ fn server_to_executor_messages() {
             command: Some("cargo test".into()),
             timeout_s: 600,
             sync_back: true,
+            env: [(
+                "XDG_CACHE_HOME".to_owned(),
+                "${PERRY_CACHE_DIR}/xdg".to_owned(),
+            )]
+            .into(),
         },
         json!({"type": "exec_start", "id": 7, "workspace_id": WS, "session_id": SESSION,
                "bundle_chunks": 2, "snapshot": "abc123",
                "forced_files": [{"path": ".env", "data_base64": "QT0x"}],
-               "command": "cargo test", "timeout_s": 600, "sync_back": true}),
+               "command": "cargo test", "timeout_s": 600, "sync_back": true,
+               "env": {"XDG_CACHE_HOME": "${PERRY_CACHE_DIR}/xdg"}}),
     );
     // A sync only: no command, no forced files, no sync_back.
     check(
@@ -2361,6 +2367,7 @@ fn server_to_executor_messages() {
             command: None,
             timeout_s: 0,
             sync_back: false,
+            env: Default::default(),
         },
         json!({"type": "exec_start", "id": 8, "workspace_id": WS, "session_id": SESSION,
                "bundle_chunks": 0, "snapshot": "abc123", "timeout_s": 0}),
@@ -2400,10 +2407,12 @@ fn server_to_executor_messages() {
             title: Some("Terminal 1".into()),
             created_by: Some(user()),
             created_at: Some("2026-11-30T10:00:00Z".into()),
+            env: [("A".to_owned(), "1".to_owned())].into(),
         },
         json!({"type": "terminal_open", "id": 4, "terminal_id": TERMINAL, "workspace_id": WS,
                "session_id": SESSION, "cols": 80, "rows": 24, "title": "Terminal 1",
-               "created_by": USER, "created_at": "2026-11-30T10:00:00Z"}),
+               "created_by": USER, "created_at": "2026-11-30T10:00:00Z",
+               "env": {"A": "1"}}),
     );
     check(
         S::TerminalOpen {
@@ -2416,6 +2425,7 @@ fn server_to_executor_messages() {
             title: None,
             created_by: None,
             created_at: None,
+            env: Default::default(),
         },
         json!({"type": "terminal_open", "id": 4, "terminal_id": TERMINAL, "workspace_id": WS,
                "session_id": SESSION, "cols": 80, "rows": 24}),

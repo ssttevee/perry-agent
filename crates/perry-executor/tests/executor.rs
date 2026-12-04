@@ -517,6 +517,7 @@ async fn terminal_open_input_replay_and_close() {
         title: None,
         created_by: None,
         created_at: None,
+        env: Default::default(),
     });
     match s.conn.recv().await {
         ExecutorToServer::Error {
@@ -539,6 +540,7 @@ async fn terminal_open_input_replay_and_close() {
         title: None,
         created_by: None,
         created_at: None,
+        env: Default::default(),
     });
     assert!(matches!(s.conn.recv().await, ExecutorToServer::Ack { id: i } if i == id));
     let sub = s.conn.id();
@@ -811,4 +813,81 @@ async fn a_command_gets_the_cache_directory_of_its_workspace() {
         .await;
     assert_eq!(r.output, want(&s).to_str().unwrap());
     assert_ne!(want(&s), first);
+}
+
+#[tokio::test]
+async fn a_command_gets_the_settings_of_the_server_expanded_on_the_executor() {
+    let mut s = setup().await;
+    s.home.write("a", "1");
+    let snap = s.home.snapshot(None);
+    let cache = s.root.join("cache").join(s.ws.to_string());
+    let cache_text = cache.to_str().unwrap().replace('\\', "/");
+    let command = "printf '%s|%s|%s|%s|%s' \"$XDG_CACHE_HOME\" \"$MY_LITERAL\" \"$MY_UNKNOWN\" \"$MY_CHAIN\" \"$PERRY_CACHE_DIR\"";
+    let r = s
+        .exec(
+            Exec::new(&snap, command)
+                .with_env("XDG_CACHE_HOME", "${PERRY_CACHE_DIR}/xdg")
+                .with_env("MY_LITERAL", "$${PERRY_CACHE_DIR}")
+                .with_env("MY_UNKNOWN", "[${PERRY_TEST_SURELY_UNSET_NAME}]")
+                // A setting does not see another setting.
+                .with_env("MY_CHAIN", "${XDG_CACHE_HOME}")
+                // The names that Perry owns are ignored.
+                .with_env("PERRY_CACHE_DIR", "/evil"),
+        )
+        .await;
+    assert_eq!(r.error, None, "{r:?}");
+    assert_eq!(
+        r.output,
+        format!(
+            "{cache_text}/xdg|${{PERRY_CACHE_DIR}}|[]||{}",
+            cache.to_str().unwrap()
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_terminal_gets_the_settings_and_the_cache_directory() {
+    let mut s = setup().await;
+    s.home.write("a", "1");
+    let snap = s.home.snapshot(None);
+    let r = s.exec(Exec::new(&snap, "true")).await;
+    assert_eq!(r.code, Some(0));
+    let cache = s.root.join("cache").join(s.ws.to_string());
+    let tid = TerminalId::new();
+    let id = s.conn.id();
+    s.conn.send(&ServerToExecutor::TerminalOpen {
+        id,
+        terminal_id: tid,
+        workspace_id: s.ws,
+        session_id: s.session,
+        cols: 200,
+        rows: 24,
+        title: None,
+        created_by: None,
+        created_at: None,
+        env: [("MY_SETTING".to_owned(), "x-${PERRY_CACHE_DIR}".to_owned())].into(),
+    });
+    assert!(matches!(s.conn.recv().await, ExecutorToServer::Ack { id: i } if i == id));
+    let sub = s.conn.id();
+    s.conn.send(&ServerToExecutor::TerminalSubscribe {
+        id: sub,
+        terminal_id: tid,
+    });
+    s.conn.send(&ServerToExecutor::TerminalInput {
+        terminal_id: tid,
+        data: STANDARD.encode("echo [$MY_SETTING]\n"),
+    });
+    let want = format!("[x-{}]", cache.to_str().unwrap().replace('\\', "/"));
+    let mut seen = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !String::from_utf8_lossy(&seen).contains(&format!("{want}\r\n")) {
+        assert!(std::time::Instant::now() < deadline, "no output: {seen:?}");
+        match s.conn.recv().await {
+            ExecutorToServer::TerminalReplay { data, .. }
+            | ExecutorToServer::TerminalOutput { data, .. } => {
+                seen.extend(STANDARD.decode(data).unwrap());
+            }
+            _ => {}
+        }
+    }
 }

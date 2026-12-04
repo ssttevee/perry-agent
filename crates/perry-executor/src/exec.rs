@@ -84,6 +84,77 @@ pub fn expand_env(
         .collect()
 }
 
+/// The environment that the server settings add to a command or a terminal (design-v9
+/// section 11.3).
+///
+/// The order for a child process is: the environment of the executor, then the settings
+/// ([`ChildEnv::settings`]), then the `[env]` table of `config.toml` (it wins, so a machine can
+/// correct a value), then `PERRY_CACHE_DIR`.
+#[derive(Debug, Clone, Default)]
+pub struct ChildEnv {
+    /// The settings after the expansion of `${NAME}`.
+    pub settings: Vec<(String, String)>,
+    /// The cache directory of the workspace. It becomes `PERRY_CACHE_DIR`.
+    pub cache_dir: Option<std::path::PathBuf>,
+}
+
+impl ChildEnv {
+    /// Expand the settings that the server sent. `${NAME}` is the value of `NAME` in the
+    /// environment of this process, or `PERRY_CACHE_DIR`: `cache_dir` with forward slashes on
+    /// Windows. The values of other settings are not used, so there are no chains. A name that
+    /// Perry owns is dropped.
+    pub fn new(settings: &BTreeMap<String, String>, cache_dir: &Path) -> Self {
+        Self::with_lookup(settings, cache_dir, |name| std::env::var(name).ok())
+    }
+
+    /// [`ChildEnv::new`] with the lookup of the executor environment given (for tests).
+    pub fn with_lookup(
+        settings: &BTreeMap<String, String>,
+        cache_dir: &Path,
+        process_env: impl Fn(&str) -> Option<String>,
+    ) -> Self {
+        let cache_text = cache_dir_text(cache_dir);
+        let lookup = |name: &str| {
+            if name == crate::config::CACHE_ENV {
+                Some(cache_text.clone())
+            } else {
+                process_env(name)
+            }
+        };
+        let mut out = Vec::new();
+        for (name, value) in settings {
+            if perry_protocol::env_settings::is_reserved(name) {
+                tracing::warn!(variable = %name, "ignoring an environment setting with a reserved name");
+                continue;
+            }
+            let expanded = perry_protocol::env_settings::expand(value, lookup, |unknown| {
+                tracing::warn!(variable = %name, unknown = %unknown, "environment setting uses an unknown variable; using an empty value");
+            });
+            out.push((name.clone(), expanded));
+        }
+        Self {
+            settings: out,
+            cache_dir: Some(cache_dir.to_path_buf()),
+        }
+    }
+}
+
+/// The text of a path for a value: forward slashes on Windows, as `scripts/check-all.sh` writes
+/// `PERRY_CACHE_DIR`.
+pub fn cache_dir_text(path: &Path) -> String {
+    let text = path.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        forward_slashes(&text)
+    } else {
+        text
+    }
+}
+
+/// Replace each backslash with a forward slash.
+pub fn forward_slashes(text: &str) -> String {
+    text.replace('\\', "/")
+}
+
 /// The PATH of this process. On Windows the name has any case.
 fn inherited_path() -> Option<String> {
     std::env::vars_os()
@@ -229,13 +300,14 @@ fn kill_tree(pid: Option<u32>) {
     }
 }
 
-/// Run `command` in `checkout`. `cache_dir` becomes `PERRY_CACHE_DIR` for the command. Output goes to `output` (and to `.perry-exec/last.log`). It
-/// returns after the shell ended and the output is drained.
+/// Run `command` in `checkout`. `env` has the settings of the server and `PERRY_CACHE_DIR` (see
+/// [`ChildEnv`]). Output goes to `output` (and to `.perry-exec/last.log`). It returns after the
+/// shell ended and the output is drained.
 pub async fn run_command(
     shell: &ShellSpec,
     checkout: &Path,
     command: &str,
-    cache_dir: Option<&Path>,
+    env: &ChildEnv,
     timeout: Duration,
     mut cancel: watch::Receiver<bool>,
     output: mpsc::Sender<OutputChunk>,
@@ -264,8 +336,9 @@ pub async fn run_command(
     }
     #[cfg(not(windows))]
     cmd.arg(command);
+    cmd.envs(env.settings.iter().map(|(k, v)| (k, v)));
     cmd.envs(shell.child_env());
-    if let Some(cache) = cache_dir {
+    if let Some(cache) = &env.cache_dir {
         cmd.env(crate::config::CACHE_ENV, cache);
     }
     cmd.current_dir(checkout)
@@ -414,7 +487,7 @@ mod env_run_tests {
             &shell,
             dir.path(),
             "printf '%s|%s' \"$PERRY_T_ONE\" \"$PERRY_T_PATH\"",
-            None,
+            &ChildEnv::default(),
             Duration::from_secs(20),
             cancel,
             tx,
@@ -428,5 +501,105 @@ mod env_run_tests {
         let text = String::from_utf8(text).unwrap();
         let path = std::env::var("PATH").unwrap_or_default();
         assert_eq!(text, format!("one two|/zig:{path}"));
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    fn lookup(name: &str) -> Option<String> {
+        match name {
+            "HOME_DIR" => Some("/home/x".to_owned()),
+            _ => None,
+        }
+    }
+
+    fn settings(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn the_settings_are_expanded_with_the_environment_and_the_cache_dir() {
+        let env = ChildEnv::with_lookup(
+            &settings(&[
+                ("A", "${PERRY_CACHE_DIR}/xdg"),
+                ("B", "${HOME_DIR}/b"),
+                ("C", "${NOPE}|$${HOME_DIR}"),
+                ("D", "${A}"),
+                ("PATH", "/evil"),
+                ("PERRY_X", "/evil"),
+            ]),
+            Path::new("/r/cache/w1"),
+            lookup,
+        );
+        let got: BTreeMap<_, _> = env.settings.into_iter().collect();
+        assert_eq!(got["A"], "/r/cache/w1/xdg");
+        assert_eq!(got["B"], "/home/x/b");
+        assert_eq!(got["C"], "|${HOME_DIR}");
+        assert_eq!(got["D"], "");
+        assert_eq!(got.len(), 4, "the names that Perry owns are dropped");
+        assert_eq!(env.cache_dir.as_deref(), Some(Path::new("/r/cache/w1")));
+    }
+
+    #[test]
+    fn a_windows_path_has_forward_slashes() {
+        assert_eq!(
+            forward_slashes(r"C:\Data\x\perry\cache\w1"),
+            "C:/Data/x/perry/cache/w1"
+        );
+        assert_eq!(forward_slashes("/already/fine"), "/already/fine");
+        #[cfg(windows)]
+        {
+            let env = ChildEnv::with_lookup(
+                &settings(&[("A", "${PERRY_CACHE_DIR}/xdg")]),
+                Path::new(r"C:\r\cache\w1"),
+                lookup,
+            );
+            assert_eq!(env.settings[0].1, "C:/r/cache/w1/xdg");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_env_table_wins_over_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = ShellSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into()],
+            env: settings(&[("MY_T_BOTH", "from-table"), ("MY_T_CACHE", "table")]),
+        };
+        let env = ChildEnv::with_lookup(
+            &settings(&[
+                ("MY_T_BOTH", "from-settings"),
+                ("MY_T_ONLY", "${PERRY_CACHE_DIR}/only"),
+            ]),
+            Path::new("/r/cache/w1"),
+            lookup,
+        );
+        let (_cancel_tx, cancel) = watch::channel(false);
+        let (tx, mut rx) = mpsc::channel(16);
+        let outcome = run_command(
+            &shell,
+            dir.path(),
+            "printf '%s|%s|%s' \"$MY_T_BOTH\" \"$MY_T_ONLY\" \"$PERRY_CACHE_DIR\"",
+            &env,
+            Duration::from_secs(20),
+            cancel,
+            tx,
+        )
+        .await;
+        assert_eq!(outcome, Outcome::Exited(Some(0)));
+        let mut text = Vec::new();
+        while let Some((_, chunk)) = rx.recv().await {
+            text.extend(chunk);
+        }
+        assert_eq!(
+            String::from_utf8(text).unwrap(),
+            "from-table|/r/cache/w1/only|/r/cache/w1"
+        );
     }
 }

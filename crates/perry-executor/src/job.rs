@@ -47,6 +47,8 @@ pub struct StartReq {
     pub command: Option<String>,
     pub timeout_s: u32,
     pub sync_back: bool,
+    /// The settings of the server (`${NAME}` is not expanded yet).
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 /// A chunk of the bundle: its index and its decoded bytes.
@@ -249,7 +251,7 @@ async fn job(
         &ctx.shell,
         &path,
         command,
-        Some(&cache_dir),
+        &crate::exec::ChildEnv::new(&req.env, &cache_dir),
         Duration::from_secs(u64::from(timeout_s)),
         cancel.clone(),
         otx,

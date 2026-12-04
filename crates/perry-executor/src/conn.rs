@@ -243,6 +243,7 @@ impl Connection {
                 command,
                 timeout_s,
                 sync_back,
+                env,
             } => self.exec_start(StartReq {
                 id,
                 workspace_id,
@@ -253,6 +254,7 @@ impl Connection {
                 command,
                 timeout_s,
                 sync_back,
+                env,
             }),
             ServerToExecutor::BundleChunk { id, index, data } => {
                 let Ok(bytes) = STANDARD.decode(data) else {
@@ -283,6 +285,7 @@ impl Connection {
                 session_id,
                 cols,
                 rows,
+                env,
                 ..
             } => {
                 let checkouts = &self.rt.checkouts;
@@ -302,6 +305,15 @@ impl Connection {
                     session_id,
                     cols,
                     rows,
+                    &crate::exec::ChildEnv::new(
+                        &env,
+                        &self
+                            .rt
+                            .config
+                            .root
+                            .join("cache")
+                            .join(workspace_id.to_string()),
+                    ),
                 ) {
                     Ok(()) => self.tx.send(ExecutorToServer::Ack { id }),
                     Err(e) => self.tx.error(Some(id), e.code, e.message),

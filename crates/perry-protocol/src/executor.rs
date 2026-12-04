@@ -396,6 +396,12 @@ pub enum ServerToExecutor {
         timeout_s: u32,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sync_back: bool,
+        /// The effective environment settings of the workspace (design-v9 section 11.3):
+        /// `{WORKSPACE}` is replaced, `${NAME}` is not. The executor expands `${NAME}` with its
+        /// own environment and `PERRY_CACHE_DIR`, then applies its `[env]` table, which wins.
+        /// An old executor ignores the field. An old server does not send it.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
     },
     /// One chunk of the bundle of an exec. `data` is base64 of at most [`CHUNK_SIZE`] bytes.
     /// `index` counts from 0, with no gap.
@@ -430,6 +436,9 @@ pub enum ServerToExecutor {
         created_by: Option<UserId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         created_at: Option<Timestamp>,
+        /// The effective environment settings, as for `exec_start`.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
     },
     /// List the terminals of the executor. Response: `terminal_list_result`.
     TerminalList { id: RequestId },

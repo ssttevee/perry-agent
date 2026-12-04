@@ -78,6 +78,8 @@ pub struct ExecParams {
     pub command: Option<String>,
     pub timeout_s: u32,
     pub sync_back: bool,
+    /// The effective environment settings of the workspace (design-v9 section 11).
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 struct LiveConn {
@@ -518,6 +520,7 @@ impl ExecutorHub {
             command: params.command,
             timeout_s: params.timeout_s,
             sync_back: params.sync_back,
+            env: params.env,
         });
         if sent.is_err() {
             return Err(AcceptError::Offline);

@@ -86,6 +86,56 @@ pub fn check_name(name: &str) -> Result<(), NameError> {
     Ok(())
 }
 
+/// Expand `${NAME}` and `$${` in `value`. `lookup` gives the value of a name. `unknown` is
+/// called with each name that `lookup` does not know. The result is not scanned again.
+///
+/// A `${` that has no valid name and no closing `}` stays as it is.
+///
+/// The runner and the executor both use this function (design-v9 section 11.3).
+pub fn expand(
+    value: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+    mut unknown: impl FnMut(&str),
+) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some(after) = rest.strip_prefix("$${") {
+            out.push_str("${");
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("${") {
+            match after.split_once('}') {
+                Some((name, tail)) if is_valid_name(name) => {
+                    match lookup(name) {
+                        Some(v) => out.push_str(&v),
+                        None => unknown(name),
+                    }
+                    rest = tail;
+                }
+                _ => {
+                    out.push_str("${");
+                    rest = after;
+                }
+            }
+        } else {
+            out.push('$');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn is_valid_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// One variable with a value. The instance level and the lists of the result use it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvVar {
@@ -183,6 +233,54 @@ mod tests {
         }
         assert_eq!(check_name("PERRY"), Ok(()));
         assert_eq!(check_name("PIE"), Ok(()));
+    }
+
+    fn lookup(name: &str) -> Option<String> {
+        match name {
+            "HOME_DIR" => Some("/home/x".to_owned()),
+            "TRICK" => Some("${HOME_DIR}".to_owned()),
+            _ => None,
+        }
+    }
+
+    fn run(value: &str) -> (String, Vec<String>) {
+        let mut unknown = Vec::new();
+        let out = expand(value, lookup, |n| unknown.push(n.to_owned()));
+        (out, unknown)
+    }
+
+    #[test]
+    fn a_known_name_is_replaced() {
+        assert_eq!(run("${HOME_DIR}/cache").0, "/home/x/cache");
+        assert_eq!(run("a${HOME_DIR}b${HOME_DIR}").0, "a/home/xb/home/x");
+    }
+
+    #[test]
+    fn an_unknown_name_becomes_empty_and_is_reported() {
+        let (out, unknown) = run("a${NOPE}b");
+        assert_eq!(out, "ab");
+        assert_eq!(unknown, ["NOPE"]);
+    }
+
+    #[test]
+    fn a_double_dollar_gives_a_literal() {
+        assert_eq!(run("$${HOME_DIR}").0, "${HOME_DIR}");
+        assert_eq!(run("$$").0, "$$");
+        assert_eq!(run("cost $5 and $").0, "cost $5 and $");
+    }
+
+    #[test]
+    fn a_value_is_not_expanded_again() {
+        assert_eq!(run("${TRICK}").0, "${HOME_DIR}");
+    }
+
+    #[test]
+    fn a_broken_reference_stays() {
+        assert_eq!(run("${").0, "${");
+        assert_eq!(run("${1A}").0, "${1A}");
+        assert_eq!(run("${A-B}").0, "${A-B}");
+        assert_eq!(run("${HOME_DIR").0, "${HOME_DIR");
+        assert_eq!(run("é${HOME_DIR}é").0, "é/home/xé");
     }
 
     #[test]

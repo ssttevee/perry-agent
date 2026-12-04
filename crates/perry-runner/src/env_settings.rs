@@ -17,60 +17,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use perry_protocol::env_settings::is_reserved;
+use perry_protocol::env_settings::{expand, is_reserved};
 
 use crate::backend::EnvHook;
 
 /// The name of the variable that holds the cache folder.
 pub const CACHE_ENV: &str = "PERRY_CACHE_DIR";
-
-/// Expand `${NAME}` and `$${` in `value`. `lookup` gives the value of a name. `unknown` is
-/// called with each name that `lookup` does not know. The result is not scanned again.
-///
-/// A `${` that has no valid name and no closing `}` stays as it is.
-pub fn expand(
-    value: &str,
-    lookup: impl Fn(&str) -> Option<String>,
-    mut unknown: impl FnMut(&str),
-) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(at) = rest.find('$') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        if let Some(after) = rest.strip_prefix("$${") {
-            out.push_str("${");
-            rest = after;
-        } else if let Some(after) = rest.strip_prefix("${") {
-            match after.split_once('}') {
-                Some((name, tail)) if is_valid_name(name) => {
-                    match lookup(name) {
-                        Some(v) => out.push_str(&v),
-                        None => unknown(name),
-                    }
-                    rest = tail;
-                }
-                _ => {
-                    out.push_str("${");
-                    rest = after;
-                }
-            }
-        } else {
-            out.push('$');
-            rest = &rest[1..];
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn is_valid_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    bytes
-        .next()
-        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
 
 /// Expand a map of settings. The names that Perry owns are dropped. `process_env` gives the
 /// environment of the runner process. `cache_dir` is the value of `PERRY_CACHE_DIR`. The result
@@ -179,46 +131,6 @@ mod tests {
             "TRICK" => Some("${HOME_DIR}".to_owned()),
             _ => None,
         }
-    }
-
-    fn run(value: &str) -> (String, Vec<String>) {
-        let mut unknown = Vec::new();
-        let out = expand(value, lookup, |n| unknown.push(n.to_owned()));
-        (out, unknown)
-    }
-
-    #[test]
-    fn a_known_name_is_replaced() {
-        assert_eq!(run("${HOME_DIR}/cache").0, "/home/x/cache");
-        assert_eq!(run("a${HOME_DIR}b${HOME_DIR}").0, "a/home/xb/home/x");
-    }
-
-    #[test]
-    fn an_unknown_name_becomes_empty_and_is_reported() {
-        let (out, unknown) = run("a${NOPE}b");
-        assert_eq!(out, "ab");
-        assert_eq!(unknown, ["NOPE"]);
-    }
-
-    #[test]
-    fn a_double_dollar_gives_a_literal() {
-        assert_eq!(run("$${HOME_DIR}").0, "${HOME_DIR}");
-        assert_eq!(run("$$").0, "$$");
-        assert_eq!(run("cost $5 and $").0, "cost $5 and $");
-    }
-
-    #[test]
-    fn a_value_is_not_expanded_again() {
-        assert_eq!(run("${TRICK}").0, "${HOME_DIR}");
-    }
-
-    #[test]
-    fn a_broken_reference_stays() {
-        assert_eq!(run("${").0, "${");
-        assert_eq!(run("${1A}").0, "${1A}");
-        assert_eq!(run("${A-B}").0, "${A-B}");
-        assert_eq!(run("${HOME_DIR").0, "${HOME_DIR");
-        assert_eq!(run("é${HOME_DIR}é").0, "é/home/xé");
     }
 
     #[test]
