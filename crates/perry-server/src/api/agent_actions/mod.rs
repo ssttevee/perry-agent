@@ -245,7 +245,7 @@ async fn record_end(
     result: &str,
     confirmed_by: Option<&str>,
 ) {
-    let new = gate_info.new(result, confirmed_by);
+    let new = gate_info.row(result, confirmed_by);
     if let Err(err) = st.db.insert_agent_action(new).await {
         tracing::error!(%err, "cannot write the record of an agent action");
     }
@@ -262,7 +262,7 @@ struct RecordInfo<'a> {
 }
 
 impl<'a> RecordInfo<'a> {
-    fn new(&self, result: &'a str, confirmed_by: Option<&'a str>) -> NewAgentAction<'a> {
+    fn row(&self, result: &'a str, confirmed_by: Option<&'a str>) -> NewAgentAction<'a> {
         NewAgentAction {
             workspace_id: self.workspace_id,
             session_id: self.session_id,
@@ -404,7 +404,7 @@ async fn run(
     }
     // 7. The record before the change. If it fails, nothing changes.
     let record_id = if row.writes {
-        let new = info(gate.level).new("started", confirmed_by.as_deref());
+        let new = info(gate.level).row("started", confirmed_by.as_deref());
         match st.db.insert_agent_action(new).await {
             Ok(id) => Some(id),
             Err(err) => {
