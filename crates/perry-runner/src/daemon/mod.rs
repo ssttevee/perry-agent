@@ -11,6 +11,7 @@ mod chat_dir;
 mod config;
 mod conn;
 pub mod dotfiles;
+mod dotfiles_fs;
 mod export_ops;
 mod fork_ops;
 mod forward;

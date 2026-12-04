@@ -92,16 +92,21 @@ impl Db {
             (Precondition::Revision(_), None) => return Err(DbError::RevisionMismatch),
             _ => {}
         }
-        // The set of the level after the write.
+        // The files of the level after the write. An unset entry is not a file: it can have the
+        // path of a folder of another file.
         let others: Vec<String> = sqlx::query_scalar(
-            "SELECT path FROM dotfiles WHERE workspace_id IS ? AND lower(path) <> lower(?)",
+            "SELECT path FROM dotfiles
+             WHERE workspace_id IS ? AND unset = 0 AND lower(path) <> lower(?)",
         )
         .bind(workspace_id)
         .bind(path)
         .fetch_all(&mut *tx)
         .await?;
-        rules::check_set(others.iter().map(String::as_str).chain([path]))
-            .map_err(DbError::Conflict)?;
+        let paths = others
+            .iter()
+            .map(String::as_str)
+            .chain(content.map(|_| path));
+        rules::check_set(paths).map_err(DbError::Conflict)?;
         let next: i64 = sqlx::query_scalar(
             "UPDATE revision_counter SET value = value + 1 WHERE id = 1 RETURNING value",
         )

@@ -178,6 +178,13 @@ async fn delete(
     check_path(path)?;
     let ws_id = ws.map(|w| w.to_string());
     let guard = dotfiles::lock().await;
+    // A removed unset entry shows the instance file again. The set must stay valid.
+    if let Some(id) = ws_id.as_deref() {
+        let instance = st.db.list_dotfiles(None).await?;
+        let mut own = st.db.list_dotfiles(Some(id)).await?;
+        own.retain(|r| r.path != path);
+        check_set(&instance, &own, "the files of the workspace")?;
+    }
     st.db
         .delete_dotfile(ws_id.as_deref(), path)
         .await

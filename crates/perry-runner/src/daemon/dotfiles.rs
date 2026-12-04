@@ -7,16 +7,18 @@
 //!   the files that Perry wrote, with the SHA-256 of the content. A file that the manifest does
 //!   not list is never replaced and never removed. A file that exists, is not in the manifest
 //!   and has other content is reported as an error and left as it is. A file with the same
-//!   content is adopted.
+//!   content is adopted. An entry that has only a `pending` hash (a first write that may not
+//!   have run) counts as no entry unless the file has that content.
 //! - **Removal.** A file in the manifest that the set does not have is removed, but only when
 //!   its content is still the content that Perry wrote. A file that someone changed stays. The
 //!   folders stay.
 //! - **No change when nothing changed.** A file whose last written content is the wanted content
 //!   is not written again, so a change of the agent in a file stays until the entry changes.
-//! - **Paths.** Each parent folder is checked one part at a time: a symbolic link or a file in
-//!   the way is an error, and a missing folder is made (`.ssh` gets mode 0700). The target is
-//!   never a symbolic link or a folder. The file is written to a temporary file next to the
-//!   target (`create_new`, so no link is followed) and renamed over it.
+//! - **Paths.** Each parent folder is opened one part at a time without following links: a
+//!   symbolic link or a file in the way is an error, and a missing folder is made. `.ssh` gets
+//!   mode 0700 (also when it exists). The target is never a symbolic link or a folder. The
+//!   file is written to a temporary file with a unique name next to the target (`create_new`)
+//!   and renamed over it. Perry never removes a file because of its name.
 //! - **Modes** (Unix): 0600 for the files under `.ssh/`, 0644 for the others.
 //! - **Crash safety.** The runner saves the manifest with the new hash as `pending` before it
 //!   writes a file, and saves it again after all writes. A crash between the write and the
@@ -25,11 +27,10 @@
 //!   result is the default, then the dotfile. Without the default, the result is the dotfile.
 //!   Without the dotfile, Perry does not write the file (the default is for the image).
 //!
-//! The race between the check of a parent folder and the write is not closed: a process in the
-//! container that races with the runner has the rights of the user of the runner anyway.
+//! The file operations are in `dotfiles_fs`. On Unix they use directory handles and
+//! `O_NOFOLLOW`, so a link that replaces a folder during the run cannot lead out of `$HOME`.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use perry_protocol::dotfiles::{self as rules, DotfileEntry};
@@ -37,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::OpError;
+use super::dotfiles_fs as fs;
 
 /// The manifest, relative to the workspace root.
 pub const MANIFEST: &str = ".perry/dotfiles.json";
@@ -100,101 +102,10 @@ fn load_manifest(ws_root: &Path) -> Manifest {
 }
 
 fn save_manifest(ws_root: &Path, manifest: &Manifest) -> Result<(), OpError> {
-    let path = ws_root.join(MANIFEST);
     let mut bytes = serde_json::to_vec_pretty(manifest).expect("a manifest always serializes");
     bytes.push(b'\n');
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| failed(format!("cannot make the manifest folder: {e}")))?;
-    }
-    write_atomic(&path, &bytes, 0o600)
+    fs::write(ws_root, MANIFEST, &bytes, 0o600)
         .map_err(|e| failed(format!("cannot save the dotfile manifest: {e}")))
-}
-
-/// Write a file with a temporary file next to it and a rename. The temporary file name ends with
-/// `.perry-tmp`, which no dotfile path can have. `mode` is for Unix.
-fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.perry-tmp"));
-    // An old temporary file of a crash. It is a file of Perry (the name ends with .perry-tmp).
-    let _ = std::fs::remove_file(&tmp);
-    let result = (|| {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(mode);
-        }
-        let mut f = opts.open(&tmp)?;
-        #[cfg(unix)]
-        {
-            // The umask can remove bits at the open. Set the mode itself.
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(std::fs::Permissions::from_mode(mode))?;
-        }
-        #[cfg(not(unix))]
-        let _ = mode;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
-}
-
-/// Make the folders of `rel` below `home`, one part at a time. A part that is a symbolic link
-/// or not a folder is an error. Returns the path of the file.
-fn prepare_path(home: &Path, rel: &str) -> Result<PathBuf, String> {
-    let parts: Vec<&str> = rel.split('/').collect();
-    let (name, folders) = parts.split_last().ok_or("the path is empty")?;
-    let mut cur = home.to_path_buf();
-    for (i, part) in folders.iter().enumerate() {
-        cur.push(part);
-        match std::fs::symlink_metadata(&cur) {
-            Ok(m) if m.is_dir() => {}
-            Ok(m) if m.file_type().is_symlink() => {
-                return Err(format!("`{part}` is a symbolic link"));
-            }
-            Ok(_) => return Err(format!("`{part}` is not a folder")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::create_dir(&cur).map_err(|e| format!("cannot make `{part}`: {e}"))?;
-                #[cfg(unix)]
-                if i == 0 && part.eq_ignore_ascii_case(".ssh") {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&cur, std::fs::Permissions::from_mode(0o700))
-                        .map_err(|e| format!("cannot set the mode of `{part}`: {e}"))?;
-                }
-                #[cfg(not(unix))]
-                let _ = i;
-            }
-            Err(e) => return Err(format!("cannot check `{part}`: {e}")),
-        }
-    }
-    cur.push(name);
-    Ok(cur)
-}
-
-/// The path of a file below `home`, only when every part exists as a real folder. For removal:
-/// it makes nothing.
-fn existing_path(home: &Path, rel: &str) -> Option<PathBuf> {
-    let mut cur = home.to_path_buf();
-    let parts: Vec<&str> = rel.split('/').collect();
-    let (name, folders) = parts.split_last()?;
-    for part in folders {
-        cur.push(part);
-        if !std::fs::symlink_metadata(&cur).ok()?.is_dir() {
-            return None;
-        }
-    }
-    cur.push(name);
-    Some(cur)
 }
 
 fn mode_of(rel: &str) -> u32 {
@@ -234,31 +145,28 @@ enum Plan {
 
 /// Decide what to do with one wanted file. `hash` is the hash of the wanted bytes.
 fn plan_one(home: &Path, rel: &str, hash: &str, entry: Option<&Entry>) -> Plan {
-    let Some(target) = existing_path(home, rel) else {
-        // A parent is missing (made at the write) or in the way (found at the write).
-        return Plan::Write;
-    };
-    match std::fs::symlink_metadata(&target) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Plan::Write,
-        Err(e) => Plan::Refuse(format!("cannot check the file: {e}")),
-        Ok(m) if m.file_type().is_symlink() => {
-            Plan::Refuse("the file is a symbolic link".to_owned())
-        }
-        Ok(m) if !m.is_file() => Plan::Refuse("the file is not a regular file".to_owned()),
-        Ok(_) => {
+    match fs::stat(home, rel) {
+        Ok(fs::Kind::Missing) => Plan::Write,
+        Err(e) => Plan::Refuse(e.to_string()),
+        Ok(fs::Kind::Symlink) => Plan::Refuse("the file is a symbolic link".to_owned()),
+        Ok(fs::Kind::File) => {
             if entry.is_some_and(|e| e.written.as_deref() == Some(hash) && e.pending.is_none()) {
                 return Plan::Skip;
             }
-            // A file of Perry is replaced. Another file is replaced only when it is the same.
-            if entry.is_some() {
+            // A file that Perry wrote and finished is replaced by a new value, also when
+            // someone changed it. In all other cases the file must already have the wanted
+            // content (an entry with only `pending` is a write that may never have run, and
+            // another process can have made the file since).
+            if entry.is_some_and(|e| e.written.is_some()) {
                 return Plan::Write;
             }
-            match std::fs::read(&target) {
+            match fs::read(home, rel) {
                 Ok(bytes) if sha256(&bytes) == hash => Plan::Write,
                 Ok(_) => Plan::Refuse("the file exists and Perry did not write it".to_owned()),
                 Err(e) => Plan::Refuse(format!("cannot read the file: {e}")),
             }
         }
+        Ok(_) => Plan::Refuse("the file is not a regular file".to_owned()),
     }
 }
 
@@ -323,16 +231,12 @@ pub fn sync(
             manifest.files.remove(&rel);
             continue;
         }
-        let Some(target) = existing_path(home, &rel) else {
-            manifest.files.remove(&rel);
-            continue;
-        };
-        match std::fs::symlink_metadata(&target) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        match fs::stat(home, &rel) {
+            Ok(fs::Kind::Missing) => {
                 manifest.files.remove(&rel);
             }
-            Ok(m) if m.is_file() && !m.file_type().is_symlink() => match std::fs::read(&target) {
-                Ok(bytes) if entry.owns(&sha256(&bytes)) => match std::fs::remove_file(&target) {
+            Ok(fs::Kind::File) => match fs::read(home, &rel) {
+                Ok(bytes) if entry.owns(&sha256(&bytes)) => match fs::remove(home, &rel) {
                     Ok(()) => {
                         manifest.files.remove(&rel);
                     }
@@ -344,7 +248,7 @@ pub fn sync(
                 }
                 Err(e) => problems.push(format!("`{rel}`: cannot read the file: {e}")),
             },
-            // A link, a folder or an error: not a file of Perry.
+            // A link, a folder, a parent in the way or an error: not a file of Perry.
             _ => {
                 tracing::warn!(path = %rel, "a dotfile path is not a regular file any more; leaving it");
                 manifest.files.remove(&rel);
@@ -358,16 +262,8 @@ pub fn sync(
             Plan::Skip => {}
             Plan::Refuse(reason) => problems.push(format!("`{}`: {reason}", f.path)),
             Plan::Write => {
-                let result = prepare_path(home, &f.path).and_then(|target| {
-                    // The target can have changed since the plan.
-                    match std::fs::symlink_metadata(&target) {
-                        Ok(m) if m.file_type().is_symlink() || !m.is_file() => {
-                            Err("the file is not a regular file".to_owned())
-                        }
-                        _ => write_atomic(&target, bytes, mode_of(&f.path))
-                            .map_err(|e| format!("cannot write the file: {e}")),
-                    }
-                });
+                let result = fs::write(home, &f.path, bytes, mode_of(&f.path))
+                    .map_err(|e| format!("cannot write the file: {e}"));
                 match result {
                     Ok(()) => {
                         let entry = manifest.files.entry(f.path.clone()).or_default();
@@ -686,5 +582,75 @@ mod tests {
         let text = std::fs::read_to_string(e.root.join(MANIFEST)).unwrap();
         assert!(!text.contains("secret-token"));
         assert!(text.contains(&sha256(b"//registry:_authToken=secret-token")));
+    }
+
+    #[test]
+    fn a_pending_entry_does_not_claim_a_file_that_another_process_made() {
+        let e = env();
+        // The state after a crash in phase 1 of a first write: a pending hash, no file.
+        let mut manifest = Manifest {
+            version: MANIFEST_VERSION,
+            ..Default::default()
+        };
+        manifest.files.insert(
+            ".a".to_owned(),
+            Entry {
+                written: None,
+                pending: Some(sha256(b"1")),
+            },
+        );
+        save_manifest(&e.root, &manifest).unwrap();
+        std::fs::write(e.home.join(".a"), "other").unwrap();
+        let err = e.sync(vec![f(".a", "1")]).unwrap_err();
+        assert!(err.message.contains("did not write"));
+        assert_eq!(e.read(".a"), "other");
+        // The file with the pending content is accepted, and the removal keeps another file.
+        std::fs::write(e.home.join(".a"), "1").unwrap();
+        e.sync(vec![f(".a", "1")]).unwrap();
+        std::fs::write(e.home.join(".b"), "mine").unwrap();
+        let mut manifest = load_manifest(&e.root);
+        manifest.files.insert(
+            ".b".to_owned(),
+            Entry {
+                written: None,
+                pending: Some(sha256(b"x")),
+            },
+        );
+        save_manifest(&e.root, &manifest).unwrap();
+        e.sync(vec![f(".a", "1")]).unwrap();
+        assert_eq!(e.read(".b"), "mine");
+    }
+
+    #[test]
+    fn a_file_with_a_temporary_name_is_never_removed() {
+        let e = env();
+        std::fs::write(e.home.join("..gitconfig.perry-tmp"), "mine").unwrap();
+        std::fs::write(e.home.join(".gitconfig.perry-tmp"), "mine2").unwrap();
+        e.sync(vec![f(".gitconfig", "x")]).unwrap();
+        assert_eq!(e.read("..gitconfig.perry-tmp"), "mine");
+        assert_eq!(e.read(".gitconfig.perry-tmp"), "mine2");
+        // No temporary file stays after a write.
+        let names: Vec<_> = std::fs::read_dir(&e.home)
+            .unwrap()
+            .map(|d| d.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".perry-tmp"))
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_existing_ssh_folder_gets_the_mode_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let e = env();
+        std::fs::create_dir(e.home.join(".ssh")).unwrap();
+        std::fs::set_permissions(e.home.join(".ssh"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        e.sync(vec![f(".ssh/config", "x")]).unwrap();
+        let mode = std::fs::metadata(e.home.join(".ssh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 }

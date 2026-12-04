@@ -572,3 +572,31 @@ async fn the_database_stores_secrets_free_text_and_the_user_of_the_change() {
             .await;
     assert_eq!(r.body["updated_by"], t.owner.id.as_str());
 }
+
+#[tokio::test]
+async fn deleting_an_unset_entry_cannot_make_the_set_invalid() {
+    let t = team().await;
+    let h = &t.h;
+    h.put(&t.admin, &gpath(".ssh"), json!({"content": "x"}))
+        .await;
+    let w = |p: &str| wpath(&t.ws, p);
+    assert_eq!(
+        h.put(&t.owner, &w(".ssh"), json!({"unset": true}))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        h.put(&t.owner, &w(".ssh/config"), json!({"content": "y"}))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let r = h
+        .call(Some(&t.owner), Method::DELETE, &w(".ssh"), None)
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert_eq!(r.body["code"], "path_conflict");
+    // The entry is still there.
+    assert_eq!(h.get(&t.owner, &w(".ssh")).await.status, StatusCode::OK);
+}
