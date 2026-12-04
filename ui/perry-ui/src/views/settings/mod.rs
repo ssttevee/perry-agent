@@ -17,6 +17,7 @@
 
 pub mod common;
 pub mod config;
+pub mod env;
 pub mod extensions;
 pub mod members;
 pub mod pi_settings;
@@ -40,6 +41,7 @@ use crate::widgets::input::{Submitted, focus_input};
 use crate::widgets::{Kind, TextInput, button};
 use common::{Ctx, Flash, SectionEvent, choice, muted, spawn_op};
 use config::ConfigView;
+use env::{EnvLevel, EnvView};
 use extensions::ExtensionsView;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement, Render,
@@ -111,6 +113,8 @@ pub enum Section {
     /// Workspace > Extensions: packages and extension options of the workspace layer (WI-059).
     Extensions,
     Config,
+    /// Workspace > Environment: the environment variables of the workspace (WI-150).
+    Environment,
     Secrets,
     /// Instance > Pi settings: the form of the global layer (instance admins).
     GlobalPiSettings,
@@ -120,6 +124,8 @@ pub enum Section {
     GlobalExtensions,
     /// Instance > Config files, the global layer (instance admins).
     GlobalConfig,
+    /// Instance > Environment: the environment variables of the instance (WI-150).
+    GlobalEnvironment,
     /// Instance > Runners: the executors of the instance (instance admins, WI-091).
     GlobalRunners,
     /// Instance > Updates: the self-update of the stack (instance admins, WI-114).
@@ -139,6 +145,7 @@ impl Section {
             Section::ModelProviders | Section::GlobalModelProviders => "Model providers",
             Section::Extensions | Section::GlobalExtensions => "Extensions",
             Section::Config => "Config files",
+            Section::Environment | Section::GlobalEnvironment => "Environment",
             Section::Secrets => "Secrets",
             Section::GlobalConfig => "Config files",
             Section::GlobalRunners => "Executors",
@@ -154,6 +161,7 @@ impl Section {
                 | Section::GlobalPiSettings
                 | Section::GlobalModelProviders
                 | Section::GlobalExtensions
+                | Section::GlobalEnvironment
                 | Section::GlobalRunners
                 | Section::GlobalUpdates
         )
@@ -208,6 +216,9 @@ pub struct SettingsPane {
     /// The Updates page of the Instance group (WI-114).
     updates: Option<Entity<UpdatesView>>,
     secrets: Option<Entity<SecretsView>>,
+    /// The Environment page of the workspace and of the instance (WI-150).
+    env: Option<Entity<EnvView>>,
+    global_env: Option<Entity<EnvView>>,
     flash: Option<Flash>,
     /// The workspace switcher popover in the navigation.
     switcher_open: bool,
@@ -268,6 +279,8 @@ impl SettingsPane {
             runners: None,
             updates: None,
             secrets: None,
+            env: None,
+            global_env: None,
             flash: None,
             switcher_open: false,
             switcher_filter,
@@ -407,6 +420,10 @@ impl SettingsPane {
                 .into_iter()
                 .flatten()
                 .any(|c| c.read(cx).is_dirty(cx))
+            || [&self.env, &self.global_env]
+                .into_iter()
+                .flatten()
+                .any(|c| c.read(cx).is_dirty(cx))
     }
 
     /// The navigation, in this order: the workspace of the target, the instance group for an
@@ -429,6 +446,7 @@ impl SettingsPane {
             }
             items.push(Section::Extensions);
             items.push(Section::Config);
+            items.push(Section::Environment);
             if self.caps(cx).manage_secrets {
                 items.push(Section::Secrets);
             }
@@ -458,6 +476,7 @@ impl SettingsPane {
                     Section::GlobalModelProviders,
                     Section::GlobalExtensions,
                     Section::GlobalConfig,
+                    Section::GlobalEnvironment,
                     Section::GlobalRunners,
                     Section::GlobalUpdates,
                 ],
@@ -529,6 +548,8 @@ impl SettingsPane {
         self.runners = None;
         self.updates = None;
         self.secrets = None;
+        self.env = None;
+        self.global_env = None;
         self.child_subs.clear();
         self.renaming = None;
         self.editing_override = None;
@@ -602,6 +623,15 @@ impl SettingsPane {
         }
         if let Some(v) = &self.secrets {
             v.update(cx, |v, cx| v.set_caps(caps, window, cx));
+        }
+        if let Some(v) = &self.env {
+            // An owner or an admin changes the variables. Other members read them.
+            let can = caps.manage_members;
+            v.update(cx, |v, cx| v.set_can_write(can, cx));
+        }
+        if let Some(v) = &self.global_env {
+            let admin = self.is_admin == Some(true);
+            v.update(cx, |v, cx| v.set_can_write(admin, cx));
         }
         // The secrets page goes away when the role loses the right.
         if self.section == Section::Secrets && !caps.manage_secrets {
@@ -751,6 +781,14 @@ impl SettingsPane {
                 .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
             Section::GlobalConfig => self
                 .global
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::Environment => self
+                .env
+                .clone()
+                .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
+            Section::GlobalEnvironment => self
+                .global_env
                 .clone()
                 .is_some_and(|v| v.update(cx, |v, cx| v.dismiss(cx))),
             Section::GlobalRunners => self
@@ -1190,6 +1228,21 @@ impl SettingsPane {
                     .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
                 self.secrets = Some(view);
             }
+            (Section::Environment, Some(ctx), Some(ws)) if self.env.is_none() => {
+                let can = caps.manage_members;
+                let view = cx.new(|cx| EnvView::new(ctx, EnvLevel::Workspace(ws), can, window, cx));
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.env = Some(view);
+            }
+            (Section::GlobalEnvironment, Some(ctx), _)
+                if self.global_env.is_none() && self.is_admin == Some(true) =>
+            {
+                let view = cx.new(|cx| EnvView::new(ctx, EnvLevel::Global, true, window, cx));
+                self.child_subs
+                    .push(cx.subscribe(&view, |this, _, e: &SectionEvent, cx| this.forward(e, cx)));
+                self.global_env = Some(view);
+            }
             // The global layer needs an admin. Do not ask the server for a non-admin.
             (Section::GlobalConfig, Some(ctx), _)
                 if self.global.is_none() && self.is_admin == Some(true) =>
@@ -1227,9 +1280,22 @@ impl SettingsPane {
                 v.update(cx, |v, cx| v.clear_value(window, cx));
             }
         }
+        let changed = section != self.section;
         self.section = section;
         self.show_list = false;
         self.ensure_section(window, cx);
+        // The instance variables or the own variables can change in the meantime. Load again
+        // when the page opens, if the user has no edits.
+        if changed {
+            let env = match section {
+                Section::Environment => self.env.clone(),
+                Section::GlobalEnvironment => self.global_env.clone(),
+                _ => None,
+            };
+            if let Some(v) = env {
+                v.update(cx, |v, cx| v.refresh_if_clean(window, cx));
+            }
+        }
         self.push_caps(window, cx);
         cx.notify();
     }
@@ -1813,6 +1879,15 @@ impl SettingsPane {
                 }
                 (None, _) => loading(cx),
             },
+            Section::GlobalEnvironment => match (self.is_admin, &self.global_env) {
+                (Some(true), Some(view)) => view.clone().into_any_element(),
+                (Some(_), _) => muted(
+                    "Only instance admins can change the Instance environment variables.",
+                    cx,
+                )
+                .into_any_element(),
+                (None, _) => loading(cx),
+            },
             Section::GlobalConfig => match (self.is_admin, &self.global) {
                 (Some(true), Some(view)) => view.clone().into_any_element(),
                 (Some(_), _) => muted(
@@ -1842,6 +1917,7 @@ impl SettingsPane {
                     }
                     Section::Extensions => self.ext.clone().map(IntoElement::into_any_element),
                     Section::Config => self.config.clone().map(IntoElement::into_any_element),
+                    Section::Environment => self.env.clone().map(IntoElement::into_any_element),
                     Section::Secrets => self.secrets.clone().map(IntoElement::into_any_element),
                     _ => None,
                 }
@@ -1934,6 +2010,8 @@ impl Render for SettingsPane {
 }
 
 #[cfg(test)]
+mod env_tests;
+#[cfg(test)]
 mod ext_tests;
 #[cfg(test)]
 mod pi_tests;
@@ -1955,6 +2033,12 @@ impl SettingsPane {
     }
     pub(crate) fn test_members(&self) -> Option<Entity<MembersView>> {
         self.members.clone()
+    }
+    pub(crate) fn test_env(&self) -> Option<Entity<EnvView>> {
+        self.env.clone()
+    }
+    pub(crate) fn test_global_env(&self) -> Option<Entity<EnvView>> {
+        self.global_env.clone()
     }
     pub(crate) fn test_links(&self) -> Option<Entity<WorkspaceLinksView>> {
         self.links.clone()

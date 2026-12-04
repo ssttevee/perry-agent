@@ -591,3 +591,95 @@ async fn schedule_update_sends_the_revision_and_user_lookup_sends_the_query() {
         "{uri}"
     );
 }
+
+#[tokio::test]
+async fn environment_settings_send_the_revision_and_keep_the_error_codes() {
+    let global = "/api/v1/config/global/env";
+    let ws_path = format!("/api/v1/workspaces/{}/env", id(1));
+    let s = setup(vec![
+        (
+            &format!("GET {global}"),
+            200,
+            None,
+            json!({"items": [{"name": "A", "value": "1"}], "revision": 4}),
+        ),
+        (
+            &format!("PUT {global}"),
+            409,
+            None,
+            json!({"code": "conflict", "message": "old revision"}),
+        ),
+        (
+            &format!("GET {ws_path}"),
+            200,
+            None,
+            json!({"items": [{"name": "B", "unset": true}],
+                   "inherited": [{"name": "A", "value": "1"}],
+                   "effective": [{"name": "A", "value": "1", "source": "instance"}],
+                   "revision": 2}),
+        ),
+        (
+            &format!("PUT {ws_path}"),
+            400,
+            None,
+            json!({"code": "reserved_name", "message": "reserved"}),
+        ),
+    ])
+    .await;
+    let got = s.store.global_env(s.server).await.unwrap();
+    assert_eq!((got.items.len(), got.revision), (1, 4));
+    let put = perry_protocol::env_settings::PutGlobalEnv {
+        items: got.items,
+        revision: got.revision,
+    };
+    let err = s.store.put_global_env(s.server, &put).await.unwrap_err();
+    assert!(
+        matches!(&err, perry_client_core::Error::Api { status: 409, code, .. } if code == "conflict")
+    );
+    let (method, _, body) = last(&s);
+    assert_eq!(method, "PUT");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"items": [{"name": "A", "value": "1"}], "revision": 4})
+    );
+
+    let w = s.store.workspace_env(s.server, ws()).await.unwrap();
+    assert!(w.items[0].unset && w.items[0].value.is_none());
+    assert_eq!(w.inherited.len(), 1);
+    assert_eq!(
+        w.effective[0].source,
+        perry_protocol::env_settings::EnvSource::Instance
+    );
+    let put = perry_protocol::env_settings::PutWorkspaceEnv {
+        items: w.items,
+        revision: w.revision,
+    };
+    let err = s
+        .store
+        .put_workspace_env(s.server, ws(), &put)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, perry_client_core::Error::Api { status: 400, code, .. } if code == "reserved_name")
+    );
+    let (_, _, body) = last(&s);
+    // An unset row sends no value.
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"items": [{"name": "B", "unset": true}], "revision": 2})
+    );
+}
+
+#[tokio::test]
+async fn environment_routes_of_an_older_server_answer_404() {
+    let s = setup(vec![]).await;
+    for err in [
+        s.store.global_env(s.server).await.unwrap_err(),
+        s.store.workspace_env(s.server, ws()).await.unwrap_err(),
+    ] {
+        assert!(
+            matches!(err, perry_client_core::Error::Api { status: 404, .. }),
+            "{err}"
+        );
+    }
+}
