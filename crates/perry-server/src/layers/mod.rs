@@ -217,6 +217,9 @@ pub async fn push_workspace(
     runner
         .sync_config(workspace, layers, secrets, Some(env))
         .await?;
+    // The SSH keys of the workspace agent (WI-164). They have their own message, so an old
+    // runner still gets the layers and the secrets.
+    crate::ssh_keys::push_workspace_keys(db, runner, workspace).await?;
     Ok(())
 }
 

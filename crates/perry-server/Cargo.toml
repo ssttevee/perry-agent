@@ -44,6 +44,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2.5"
 uuid = { version = "1.18", features = ["v7"] }
+ssh-key = { version = "0.6", features = ["ed25519", "encryption", "rand_core", "std"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }

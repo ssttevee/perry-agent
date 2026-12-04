@@ -51,6 +51,8 @@ pub mod runner;
 mod schedules;
 mod secrets;
 pub(crate) mod sessions;
+mod ssh_keys;
+mod ssh_unlock;
 pub(crate) mod side_chats;
 mod state;
 pub mod terminals;
@@ -261,6 +263,42 @@ pub fn router(state: AppState) -> Router {
             get(config::get_workspace)
                 .put(config::put_workspace)
                 .delete(config::delete_workspace),
+        )
+        .route("/config/global/ssh-keys", get(ssh_keys::list_global))
+        .route(
+            "/config/global/ssh-keys/generate",
+            post(ssh_keys::generate_global),
+        )
+        .route(
+            "/config/global/ssh-keys/import",
+            post(ssh_keys::import_global),
+        )
+        .route(
+            "/config/global/ssh-keys/{name}",
+            axum::routing::delete(ssh_keys::delete_global),
+        )
+        .route("/workspaces/{ws}/ssh-keys", get(ssh_keys::list_workspace))
+        .route(
+            "/workspaces/{ws}/ssh-keys/generate",
+            post(ssh_keys::generate_workspace),
+        )
+        .route(
+            "/workspaces/{ws}/ssh-keys/import",
+            post(ssh_keys::import_workspace),
+        )
+        .route(
+            "/workspaces/{ws}/ssh-keys/{name}",
+            axum::routing::delete(ssh_keys::delete_workspace),
+        )
+        .route("/users/me/ssh-keys", get(ssh_keys::list_user))
+        .route(
+            "/users/me/ssh-keys/generate",
+            post(ssh_keys::generate_user),
+        )
+        .route("/users/me/ssh-keys/import", post(ssh_keys::import_user))
+        .route(
+            "/users/me/ssh-keys/{name}",
+            axum::routing::delete(ssh_keys::delete_user),
         )
         .route("/workspaces/{ws}/secrets", get(secrets::list))
         .route(

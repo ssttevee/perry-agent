@@ -135,6 +135,7 @@ async fn start_delegate(
     task: &str,
 ) -> ApiResult<()> {
     let sid: SessionId = mapping::id(&row.id)?;
+    crate::ssh_keys::prepare_session(st, workspace, sid).await;
     let started = st
         .runner
         .start_session(
@@ -342,6 +343,11 @@ impl RunnerRequestHandler for AppState {
             } => {
                 super::agent_actions::handle(self, workspace, session_id, tool, action, args).await
             }
+            RunnerRequest::SshUnlock {
+                session_id,
+                key_id,
+                retry,
+            } => super::ssh_unlock::handle(self, workspace, session_id, key_id, retry).await,
             RunnerRequest::StartUpdate { session_id, tag } => {
                 super::updates::runner_start(self, workspace, session_id, tag).await
             }

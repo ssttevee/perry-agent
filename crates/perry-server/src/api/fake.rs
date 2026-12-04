@@ -131,6 +131,15 @@ pub enum Call {
         secrets: RunnerSecrets,
         env: Option<std::collections::BTreeMap<String, String>>,
     },
+    SetSshKeys {
+        workspace: WorkspaceId,
+        keys: Vec<perry_protocol::runner::RunnerSshKey>,
+    },
+    SetSessionSshKeys {
+        workspace: WorkspaceId,
+        session: SessionId,
+        keys: Vec<perry_protocol::runner::RunnerSshKey>,
+    },
     TerminalOpen {
         workspace: WorkspaceId,
         request: TerminalOpen,
@@ -1227,6 +1236,27 @@ impl RunnerClient for FakeRunner {
             Some(err) => Err(err),
             None => Ok(()),
         }
+    }
+
+    async fn set_ssh_keys(
+        &self,
+        workspace: WorkspaceId,
+        keys: Vec<perry_protocol::runner::RunnerSshKey>,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::SetSshKeys { workspace, keys })
+    }
+
+    async fn set_session_ssh_keys(
+        &self,
+        workspace: WorkspaceId,
+        session: SessionId,
+        keys: Vec<perry_protocol::runner::RunnerSshKey>,
+    ) -> Result<(), RunnerError> {
+        self.record(Call::SetSessionSshKeys {
+            workspace,
+            session,
+            keys,
+        })
     }
 
     fn exec_send(

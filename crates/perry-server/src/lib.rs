@@ -26,6 +26,7 @@ pub mod layers;
 pub mod proxy;
 pub mod scheduler;
 pub mod secrets_key;
+pub mod ssh_keys;
 pub mod update;
 pub mod web;
 

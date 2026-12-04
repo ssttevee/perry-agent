@@ -179,6 +179,7 @@ pub async fn create_side_chat(
 /// parent has no file when it never started: the side chat then starts empty.
 async fn start(st: &AppState, parent: &db::Session, row: &db::Session) -> ApiResult<db::Session> {
     let ws: WorkspaceId = mapping::id(&row.workspace_id)?;
+    crate::ssh_keys::prepare_session(st, ws, mapping::id(&row.id)?).await;
     let started = st
         .runner
         .start_session(

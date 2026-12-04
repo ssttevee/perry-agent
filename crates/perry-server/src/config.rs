@@ -75,6 +75,9 @@ pub const APPS_DOMAIN_ENV: &str = "PERRY_APPS_DOMAIN";
 /// The environment variable that sets `api.max_import_bytes`.
 pub const MAX_IMPORT_BYTES_ENV: &str = "PERRY_API_MAX_IMPORT_BYTES";
 
+/// The environment variable that sets `api.ssh_unlock_ttl_secs`.
+pub const SSH_UNLOCK_TTL_ENV: &str = "PERRY_API_SSH_UNLOCK_TTL_SECS";
+
 /// The name of the environment variable that sets `executor.listen`.
 pub const EXECUTOR_LISTEN_ENV: &str = "PERRY_EXECUTOR_LISTEN";
 
@@ -232,6 +235,20 @@ pub fn load_config(
                     ConfigError::Env(format!("{MAX_IMPORT_BYTES_ENV} is too large"))
                 })?,
             ),
+        );
+    }
+
+    if let Some(v) = get(SSH_UNLOCK_TTL_ENV) {
+        let secs: u64 = v.parse().map_err(|_| {
+            ConfigError::Env(format!(
+                "{SSH_UNLOCK_TTL_ENV} must be a whole number of seconds"
+            ))
+        })?;
+        section(&mut root, "api")?.insert(
+            "ssh_unlock_ttl_secs".into(),
+            Value::Integer(i64::try_from(secs).map_err(|_| {
+                ConfigError::Env(format!("{SSH_UNLOCK_TTL_ENV} is too large"))
+            })?),
         );
     }
 

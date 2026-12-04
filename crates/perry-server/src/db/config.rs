@@ -164,7 +164,7 @@ impl Db {
     }
 
     /// Check that the owner matches the scope and exists.
-    async fn check_secret_owner(
+    pub(super) async fn check_secret_owner(
         tx: &mut sqlx::SqliteConnection,
         scope: SecretScope,
         owner_id: Option<&str>,

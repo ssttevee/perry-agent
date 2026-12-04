@@ -1151,6 +1151,7 @@ impl Delegates {
                 | RunnerResponse::LinkedSessions { .. }
                 | RunnerResponse::MessageDelivered { .. }
                 | RunnerResponse::AgentActionResult { .. }
+                | RunnerResponse::SshUnlockAnswer { .. }
                 | RunnerResponse::Executors { .. }
                 | RunnerResponse::Executor { .. }
                 | RunnerResponse::ExecAccepted { .. }
