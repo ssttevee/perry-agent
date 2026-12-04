@@ -1,10 +1,10 @@
 # WI-164: SSH keys: server, runner, agents and the passphrase dialog
 
-- Status: todo
+- Status: in-progress
 - Wave: 55
 - Depends on: 158
 - Path: `crates/perry-server` (keys, routes, the config push, the password dialog), `crates/perry-protocol`, `crates/perry-runner` (ssh-agents, `SSH_AUTH_SOCK`, the askpass helper), `docker/runner/Dockerfile` (ssh client, known hosts), `docs/design.md`
-- Branch: –
+- Branch: `ssttevee/ssh-keys-server`
 
 ## Goal
 
