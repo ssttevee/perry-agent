@@ -1170,16 +1170,27 @@ impl PerryApp {
                     let snap = &self.model.read(cx).snapshot;
                     let session = snap.any_session(key);
                     let title = session.map_or_else(|| "Session".to_owned(), session_title);
-                    left = left.child(
-                        div()
-                            .flex_none()
-                            .max_w(px(360.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title),
-                    );
+                    let private = session.is_some_and(|s| s.private);
+                    left = left
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(px(360.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(title),
+                        )
+                        .when(private, |d| {
+                            d.child(
+                                div()
+                                    .id("header-private")
+                                    .debug_selector(|| "header-private".to_owned())
+                                    .flex_none()
+                                    .child(icon("lock", t.secondary).size(px(14.))),
+                            )
+                        });
                 }
                 Some(MainView::Draft(_)) => {
                     left = left.child(div().font_weight(FontWeight::MEDIUM).child("New session"));

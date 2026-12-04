@@ -222,6 +222,8 @@ mod parity_tests;
 #[cfg(test)]
 mod phone_tests;
 #[cfg(test)]
+mod private_tests;
+#[cfg(test)]
 mod prompt_popover_tests;
 #[cfg(test)]
 mod restart_tests;

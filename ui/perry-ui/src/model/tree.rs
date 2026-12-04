@@ -55,6 +55,8 @@ pub struct TreeThread {
     pub title: String,
     pub dot: DotState,
     pub settled: bool,
+    /// The session is private: only its owner sees it. The row shows a lock.
+    pub private: bool,
     /// The number of children that the server counts. It can be larger than `children.len()`
     /// while the client has not loaded all of them.
     pub child_count: u64,
@@ -144,6 +146,7 @@ fn make_thread(
         title: session_title(s),
         dot: dot_state(s.status, state.group, state.done_unread),
         settled: state.group == MailboxGroup::Settled,
+        private: s.private,
         child_count: s.child_count,
         children,
         project_id: s.project_id,

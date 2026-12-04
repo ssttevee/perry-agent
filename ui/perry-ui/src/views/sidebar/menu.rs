@@ -19,6 +19,8 @@ use perry_client_core::{MailboxGroup, SessionKey, mailbox_state};
 pub(crate) enum ThreadAction {
     Archive(SessionKey),
     Delete(SessionKey),
+    /// Make a private session shared (design v10 section 2.3).
+    MakeShared(SessionKey),
 }
 
 impl PerryApp {
@@ -94,6 +96,17 @@ impl PerryApp {
             |this, key, window, cx| this.open_rename(key, window, cx),
         ))];
         entries.extend(parent.map(MenuEntry::Item));
+        // Only the owner sees a private session, so only the owner can make it shared. A child
+        // follows its parent.
+        if session.private && session.parent_session_id.is_none() {
+            entries.push(MenuEntry::Item(item(
+                "Make shared",
+                "lock",
+                |this, key, window, cx| {
+                    this.ask_thread_action(ThreadAction::MakeShared(key), window, cx)
+                },
+            )));
+        }
         if !self.sidebar.tree_view {
             entries.push(MenuEntry::Item(filter));
         }
@@ -122,7 +135,7 @@ impl PerryApp {
         cx: &mut Context<Self>,
     ) {
         let key = match action {
-            ThreadAction::Archive(k) | ThreadAction::Delete(k) => k,
+            ThreadAction::Archive(k) | ThreadAction::Delete(k) | ThreadAction::MakeShared(k) => k,
         };
         let Some(session) = self.model.read(cx).snapshot.any_session(key).cloned() else {
             return;
@@ -136,6 +149,14 @@ impl PerryApp {
                      later."
                 ),
                 "Archive",
+            ),
+            ThreadAction::MakeShared(_) => ConfirmDialog::new(
+                "Make the thread shared",
+                &format!(
+                    "Make \"{title}\" shared? All members of the workspace will see it and \
+                     can prompt it. You cannot undo this."
+                ),
+                "Make shared",
             ),
             ThreadAction::Delete(_) => ConfirmDialog::new(
                 "Delete the thread",
@@ -178,9 +199,16 @@ impl PerryApp {
                     "archive",
                 ),
                 ThreadAction::Delete(key) => (key, store.delete_session(key).await, "delete"),
+                ThreadAction::MakeShared(key) => (
+                    key,
+                    store.make_session_shared(key).await.map(|_| ()),
+                    "make shared",
+                ),
             };
             let _ = this.update(cx, |this, cx| {
                 match result {
+                    // Making shared keeps the view open.
+                    Ok(()) if matches!(action, ThreadAction::MakeShared(_)) => {}
                     Ok(()) => {
                         if this.selected == Some(key) {
                             this.close_session_view(cx);

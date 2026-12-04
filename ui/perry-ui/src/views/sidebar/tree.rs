@@ -18,6 +18,15 @@ const INDENT: f32 = 14.;
 const DOT_SIZE: f32 = 8.;
 
 /// The dot of a thread. `pulse` is the phase of the clock (the running dot changes with it).
+/// The lock of a private session: a small icon after the title (design v10 section 2.3).
+pub(crate) fn private_lock(t: &Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id("private-lock")
+        .debug_selector(|| "private-lock".to_owned())
+        .flex_none()
+        .child(crate::widgets::icon("lock", t.muted).size(px(12.)))
+}
+
 pub(crate) fn dot(state: DotState, pulse: bool, t: &Theme) -> gpui::Div {
     let base = div()
         .size(px(DOT_SIZE))
@@ -310,6 +319,7 @@ impl PerryApp {
                     .text_ellipsis()
                     .child(thread.title.clone()),
             )
+            .when(thread.private, |d| d.child(private_lock(&t)))
             .child(action_slot(
                 group,
                 touch,
