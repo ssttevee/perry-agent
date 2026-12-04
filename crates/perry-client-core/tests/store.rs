@@ -981,6 +981,38 @@ async fn changes_are_sent_to_subscribers() {
 }
 
 #[tokio::test]
+async fn a_link_change_event_and_a_workspace_update_tell_the_subscribers() {
+    let fake = fake_with_sessions(vec![]).await;
+    let (store, _, _) = new_store();
+    let server = store.add_server("A", &fake.url(), Some("t")).await.unwrap();
+    wait_connected(&store, server).await;
+    wait_until("ws", || store.workspaces(server).len() == 1).await;
+    let mut rx = store.subscribe();
+    let other: perry_protocol::WorkspaceId = format!("018f6b2e-7c3a-7b1e-8a4d-{:012x}", 77)
+        .parse()
+        .unwrap();
+    fake.send(ServerMsg::WorkspaceLinksChanged {
+        workspace_id: other,
+    });
+    loop {
+        if rx.next().await.unwrap() == Change::WorkspaceLinks(server, other) {
+            break;
+        }
+    }
+    // An update of a known workspace also tells the subscribers (an older server sends this).
+    let known = store.workspaces(server)[0].clone();
+    fake.send(ServerMsg::WorkspaceUpdated {
+        workspace: known.clone(),
+    });
+    loop {
+        if rx.next().await.unwrap() == Change::WorkspaceLinks(server, known.id) {
+            break;
+        }
+    }
+    store.shutdown();
+}
+
+#[tokio::test]
 async fn a_failed_reload_is_tried_again_and_never_shows_live() {
     let fake =
         fake_with_sessions(vec![session_json(10, 1, 2, "idle", "2026-03-01T00:00:00Z")]).await;

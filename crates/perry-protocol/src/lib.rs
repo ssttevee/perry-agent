@@ -25,6 +25,7 @@ pub mod patch;
 pub mod rest;
 pub mod runner;
 pub mod terminal;
+pub mod workspace_links;
 
 pub use extensions::*;
 pub use ids::*;

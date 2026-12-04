@@ -801,6 +801,12 @@ impl Conn<'_> {
                     self.tx.send(&ClientMsg::Subscribe { topics }).await?;
                     self.load_workspace(id).await?;
                 }
+                // A server can send `workspace_updated` for a link change (design v9
+                // section 3), so an open links page loads its list again.
+                self.inner.notify_workspace_links(self.server, id);
+            }
+            ServerMsg::WorkspaceLinksChanged { workspace_id } => {
+                self.inner.notify_workspace_links(self.server, workspace_id);
             }
             ServerMsg::UiRequest {
                 session_id,

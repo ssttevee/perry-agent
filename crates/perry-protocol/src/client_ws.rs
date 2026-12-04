@@ -82,6 +82,12 @@ pub enum ServerMsg {
     WorkspaceUpdated {
         workspace: Workspace,
     },
+    /// The links of a workspace changed (design v9 section 3). The server sends it to the
+    /// members of both workspaces of the link. A client reloads
+    /// `GET /workspaces/{workspace_id}/links`. An older client skips the message.
+    WorkspaceLinksChanged {
+        workspace_id: WorkspaceId,
+    },
     /// An extension UI request. `request` is the raw pi `extension_ui_request` JSON.
     UiRequest {
         session_id: SessionId,
