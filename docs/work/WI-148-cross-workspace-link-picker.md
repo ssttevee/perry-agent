@@ -1,6 +1,6 @@
 # WI-148: Thread links across workspaces: link picker and chips
 
-- Status: in-progress
+- Status: done
 - Wave: 48
 - Depends on: – (the contract is `docs/design-v9.md` section 10)
 - Path: `crates/perry-client-core` (the session lists of linked workspaces, the pending links), `crates/perry-protocol` (the optional fields of a link entry, shared with WI-147), the link picker of the prompt box and the link chips in `ui/perry-ui` (`views/draft.rs`, `views/prompt_popover*`, the session header or transcript where `Session.links` shows)
@@ -52,3 +52,4 @@ Decisions:
 
 - WI-147: fill `workspace_id` and `workspace_name` in `Session.links` and in `perry_thread_links` for a target in another workspace, and answer 400 `not_linked`.
 - Open decision: add a view of `Session.links` (for example in the session header), and let a chip in the draft open a thread. Both were out of scope here.
+- The HTTP client has no request timeout, so a stalled request blocks a linked-group refresh (the session lists have the same risk). Fix it in the shared client.
