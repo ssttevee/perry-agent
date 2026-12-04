@@ -24,6 +24,9 @@
 //!
 //! - `FAKE_PI_MODELS_FAIL=1`: `get_available_models` fails.
 //! - `FAKE_PI_MODELS_EXIT=1`: the process exits on `get_available_models`.
+//! - `FAKE_PI_NEW_MODEL_FLAG=<file>`: the model `deep/new` is known only to a process that
+//!   starts when the file exists. Each start makes the file. So the first process refuses
+//!   `set_model` for `deep/new` with "Model not found", and a later process accepts it.
 //!
 //! Session flags: `--session <file>` resumes a file. `--session-id <id>` uses the file
 //! `<session-dir>/*_<id>.jsonl`, or makes it. `--fork <file>` with `--session-id` copies the
@@ -108,6 +111,14 @@ fn main() {
     if !no_session && !std::path::Path::new(&session_file).exists() {
         std::fs::write(&session_file, "").unwrap();
     }
+    let knows_new_model = match std::env::var("FAKE_PI_NEW_MODEL_FLAG") {
+        Ok(flag) => {
+            let known = std::path::Path::new(&flag).exists();
+            std::fs::write(&flag, "").unwrap();
+            known
+        }
+        Err(_) => false,
+    };
     let cwd = std::env::current_dir().unwrap().display().to_string();
     if let Ok(log) = std::env::var("FAKE_PI_LOG") {
         let line = json!({
@@ -295,7 +306,14 @@ fn main() {
                             cmd["provider"].as_str().unwrap_or_default(),
                             cmd["modelId"].as_str().unwrap_or_default()
                         );
-                        if key == "deep/broken" {
+                        if key == "deep/new" && !knows_new_model {
+                            let mut r = json!({"type":"response","command":"set_model",
+                                "success":false,"error":format!("Model not found: {key}")});
+                            if let Some(id) = &id {
+                                r["id"] = id.clone();
+                            }
+                            emit(r);
+                        } else if key == "deep/broken" {
                             let mut r = json!({"type":"response","command":"set_model",
                                 "success":false,"error":"No API key"});
                             if let Some(id) = &id {

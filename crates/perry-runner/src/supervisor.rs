@@ -641,6 +641,19 @@ impl<B: AgentBackend> SessionSupervisor<B> {
         }
     }
 
+    /// Mark the process of one session as stale, like [`config_changed`](Self::config_changed)
+    /// does for all sessions. The next command restarts the process when it is idle. False when
+    /// the session is not known.
+    pub fn mark_config_stale(&self, id: &str) -> bool {
+        let Ok(entry) = self.entry(id) else {
+            return false;
+        };
+        let mut shared = entry.shared.lock().expect("shared lock");
+        shared.config_stale = true;
+        shared.config_gen += 1;
+        true
+    }
+
     /// Stop the process when its config is stale and it is idle. The caller holds the lock of
     /// the process, so no command can start between the check and the stop. `ensure_running`
     /// then starts a new process.

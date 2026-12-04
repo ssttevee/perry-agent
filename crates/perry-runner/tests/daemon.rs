@@ -1281,6 +1281,64 @@ async fn the_short_model_process_loads_the_perry_extension() {
 }
 
 #[tokio::test]
+async fn set_model_restarts_an_idle_process_that_does_not_know_the_model() {
+    // A provider that discovers its models can list a model that the running pi did not
+    // register. The runner restarts the idle process one time and sends `set_model` again.
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().unwrap();
+    let script = tmp.path().join("new-model-pi.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexport FAKE_PI_LOG='{log}'\nexport FAKE_PI_NEW_MODEL_FLAG='{flag}'\nexec '{pi}' \"$@\"\n",
+            log = tmp.path().join("models.log").display(),
+            flag = tmp.path().join("new-model-flag").display(),
+            pi = fake_pi().display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fx = Fixture::with(move |c| c.pi_bin = script).await;
+    let (client, _rx) = fx.client().await;
+    let sid = SessionId::new();
+    client
+        .start_session(
+            sid,
+            StartSession {
+                cwd: fx.ws().display().to_string(),
+                ..StartSession::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(model_starts(tmp.path()).len(), 1);
+    let resp = client
+        .rpc(
+            sid,
+            json!({"type": "set_model", "provider": "deep", "modelId": "new"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp["success"], true, "{resp}");
+    let starts = model_starts(tmp.path());
+    assert_eq!(starts.len(), 2, "one restart");
+    // The new process resumes the same session file.
+    assert_eq!(starts[1]["sessionFile"], starts[0]["sessionFile"]);
+    // A model that pi knows needs no restart.
+    let resp = client
+        .rpc(
+            sid,
+            json!({"type": "set_model", "provider": "deep", "modelId": "d1"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp["success"], true, "{resp}");
+    assert_eq!(model_starts(tmp.path()).len(), 2);
+    client.shutdown().await;
+    fx.finish().await;
+}
+
+#[tokio::test]
 async fn models_cache_for_each_cwd_and_drop_on_sync_config() {
     let tmp = TempDir::new().unwrap();
     let pi = model_pi(tmp.path());

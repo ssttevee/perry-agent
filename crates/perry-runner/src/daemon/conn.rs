@@ -1236,8 +1236,20 @@ impl Core {
     async fn rpc(&self, session_id: SessionId, mut command: Value) -> Result<Value, OpError> {
         let key = session_id.to_string();
         let sup = &self.state.supervisor;
-        let is_plain_prompt = command.get("type").and_then(Value::as_str) == Some("prompt")
-            && command.get("streamingBehavior").is_none_or(Value::is_null);
+        let kind = command.get("type").and_then(Value::as_str);
+        if kind == Some("set_model") {
+            // A provider that discovers its models (WI-141) can list a model that the running
+            // pi did not register: pi asked the endpoint when it started. A new process asks
+            // again, so restart an idle process one time and try again.
+            let response = sup.send(&key, command.clone()).await?;
+            if model_not_found(&response) && sup.mark_config_stale(&key) {
+                tracing::info!(session = %key, "set_model: the model is not known; restarting the idle agent process");
+                return Ok(sup.send(&key, command).await?);
+            }
+            return Ok(response);
+        }
+        let is_plain_prompt =
+            kind == Some("prompt") && command.get("streamingBehavior").is_none_or(Value::is_null);
         if !is_plain_prompt {
             return Ok(sup.send(&key, command).await?);
         }
@@ -1365,6 +1377,15 @@ fn build_session_env(
             .map(|(k, v)| (k.to_owned(), v)),
     );
     session_env
+}
+
+/// True when pi refused a command because it does not know the model ("Model not found").
+fn model_not_found(response: &Value) -> bool {
+    response.get("success").and_then(Value::as_bool) == Some(false)
+        && response
+            .get("error")
+            .and_then(Value::as_str)
+            .is_some_and(|e| e.contains("Model not found"))
 }
 
 #[cfg(test)]
