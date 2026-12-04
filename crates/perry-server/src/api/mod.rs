@@ -18,6 +18,7 @@
 //! - `mapping`: `db` rows to `perry-protocol` types.
 //! - `error`, `extract`: the error body and the request extractors.
 
+mod agent_actions;
 mod attachments;
 mod children;
 mod config;

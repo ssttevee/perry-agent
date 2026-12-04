@@ -1002,6 +1002,24 @@ pub enum RunnerRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
+    /// An action of an agent tool: `perry_session`, `perry_config` or `perry_schedule` (WI-158,
+    /// design-v10 section 6). The runner adds `session_id` from the token. The server decides
+    /// the user, the level, the confirmation and the record. `action` is the name of a row of
+    /// the level table of the server. `args` is the JSON of the tool call, without the fields
+    /// that `tool` and `action` hold.
+    ///
+    /// The answer can take 10 minutes, because a confirmation waits for the user. Response:
+    /// `agent_action_result`, or `error` with the code `forbidden` (a level or a right
+    /// refuses), `denied`, `timeout` or `cancelled` (the confirmation), `invalid_input`,
+    /// `not_found`, `conflict`, `unsupported` or `internal`. An older server cannot decode it
+    /// and does not answer.
+    AgentAction {
+        session_id: SessionId,
+        tool: String,
+        action: String,
+        #[serde(default)]
+        args: Value,
+    },
     /// Start a self-update of the Perry stack for `session_id` (WI-114, design v8 section 7).
     /// The session must belong to an instance admin. Response: `update_started`, or `error`
     /// with the code `forbidden`, `conflict`, `invalid_request` or `unavailable`.
@@ -1086,6 +1104,10 @@ pub enum RunnerResponse {
         status: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<SessionId>,
+    },
+    /// The answer to `agent_action` (WI-158): the result of the tool action.
+    AgentActionResult {
+        result: Value,
     },
     /// The answer to `start_update`: the id of the update.
     UpdateStarted {

@@ -1333,6 +1333,47 @@ pub async fn ui_response(
             "send exactly one of value, confirmed or cancelled",
         ));
     }
+    // A confirmation of an agent action (WI-158) is a request of the server. The server
+    // handles the answer itself and never gives it to the runner. Only the user of the
+    // action can answer (design-v10 section 5).
+    let answer = if r.confirmed == Some(true) {
+        Some(true)
+    } else if r.confirmed == Some(false) || r.cancelled == Some(true) {
+        Some(false)
+    } else {
+        None
+    };
+    if req
+        .request_id
+        .starts_with(super::agent_actions::confirm::ID_PREFIX)
+        && answer.is_none()
+    {
+        return Err(ApiErr::bad_request(
+            "answer this request with confirmed or cancelled",
+        ));
+    }
+    if let Some(allow) = answer {
+        use super::agent_actions::confirm::AnswerOutcome;
+        match st
+            .agent_confirms
+            .answer(sid, &req.request_id, &user.user_id, allow)
+        {
+            AnswerOutcome::NotServer => {}
+            AnswerOutcome::Accepted => return Ok(Json(Empty {})),
+            AnswerOutcome::WrongUser => {
+                return Err(ApiErr::forbidden(
+                    "only the user of this session can answer this request",
+                ));
+            }
+            AnswerOutcome::NotPending => {
+                return Err(ApiErr::new(
+                    StatusCode::CONFLICT,
+                    "ui_not_pending",
+                    "the request is not open (it is already answered or it does not exist)",
+                ));
+            }
+        }
+    }
     // The first answer wins. Only one caller gets the claim.
     let Some(claim) = st.hub.claim_pending_ui(sid, &req.request_id) else {
         return Err(ApiErr::new(

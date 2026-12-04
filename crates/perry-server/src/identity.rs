@@ -24,4 +24,7 @@ pub enum AuthMethod {
     Cookie,
     /// A bearer token (desktop or CLI).
     Bearer,
+    /// An action of an agent tool (WI-158). The user is the user of the session, not a
+    /// person who sent a request.
+    Agent,
 }
