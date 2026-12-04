@@ -17,6 +17,7 @@
 //! - Pushes of one workspace run one at a time. Each push reads the state inside the lock, so
 //!   an older change cannot overwrite a newer one.
 
+pub mod env;
 pub mod rules;
 
 use std::collections::{BTreeMap, HashMap};

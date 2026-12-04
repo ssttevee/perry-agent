@@ -26,6 +26,7 @@ mod attachments;
 mod config;
 mod crypto;
 mod enums;
+mod env_settings;
 mod error;
 mod executors;
 mod links;
@@ -50,6 +51,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 pub use access::{Action, role_allows};
 pub use crypto::SecretsKey;
 pub use enums::*;
+pub use env_settings::{EnvList, EnvRow};
 pub use error::{DbError, Result};
 pub use executors::{Executor, ExecutorCheckout, UpdateExecutor};
 pub use links::SessionLinkRow;

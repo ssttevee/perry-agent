@@ -2,17 +2,17 @@
 
 use super::*;
 
-fn key() -> SecretsKey {
+pub(super) fn key() -> SecretsKey {
     SecretsKey::from_slice(&[7u8; 32]).unwrap()
 }
 
-async fn db() -> Db {
+pub(super) async fn db() -> Db {
     let db = Db::open_memory(key()).await.unwrap();
     db.migrate().await.unwrap();
     db
 }
 
-async fn user(db: &Db, sub: &str, is_admin: bool) -> User {
+pub(super) async fn user(db: &Db, sub: &str, is_admin: bool) -> User {
     db.upsert_user_from_oidc(OidcLogin {
         issuer: "https://auth.example".into(),
         sub: sub.into(),
@@ -24,7 +24,7 @@ async fn user(db: &Db, sub: &str, is_admin: bool) -> User {
     .unwrap()
 }
 
-async fn workspace(db: &Db, slug: &str, owner: &User) -> Workspace {
+pub(super) async fn workspace(db: &Db, slug: &str, owner: &User) -> Workspace {
     db.create_workspace(NewWorkspace {
         slug: slug.into(),
         name: slug.to_uppercase(),
