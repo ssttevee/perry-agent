@@ -252,6 +252,9 @@ pub fn queued_cards(
     Some(col.into_any_element())
 }
 
+/// What a click on a chip does: open the thread `key` (of kind `SessionTrigger`).
+pub(crate) type OpenLink<T> = fn(&mut T, SessionKey, SessionTrigger, &mut Context<T>);
+
 /// One chip of a linked thread. `open` is set when a click can open the thread.
 pub(crate) struct LinkChip {
     pub id: SessionId,
@@ -289,7 +292,7 @@ pub(crate) fn link_chips<T: 'static>(
     items: Vec<LinkChip>,
     cx: &mut Context<T>,
     remove: fn(&mut T, SessionId, &mut Context<T>),
-    open: Option<fn(&mut T, SessionKey, SessionTrigger, &mut Context<T>)>,
+    open: Option<OpenLink<T>>,
 ) -> Option<AnyElement> {
     if items.is_empty() {
         return None;
