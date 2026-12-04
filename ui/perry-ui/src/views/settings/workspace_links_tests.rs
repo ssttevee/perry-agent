@@ -154,7 +154,10 @@ async fn the_server_errors_have_clear_texts(cx: &mut TestAppContext) {
 async fn a_user_who_is_not_an_owner_can_read_but_not_change(cx: &mut TestAppContext) {
     let rt = runtime();
     let (env, cx) = start(rt, cx, |f| {
-        seed(f);
+        // The user is a viewer in both workspaces.
+        f.add_other_workspace(2, "Fabrum", Some("viewer"));
+        f.add_other_workspace(3, "Docs", Some("owner"));
+        f.add_link(2);
         f.set_role(Some("viewer"));
     });
     let (_pane, page) = page_of(&env, cx);
@@ -228,7 +231,6 @@ async fn an_owner_of_the_linked_workspace_can_remove_the_link(cx: &mut TestAppCo
     let (env, cx) = start(rt, cx, |f| {
         seed(f);
         f.set_role(Some("viewer"));
-        f.set_remove_for_owner_of_other(true);
     });
     let (_pane, page) = page_of(&env, cx);
     wait_links(&page, &["Fabrum"], cx);

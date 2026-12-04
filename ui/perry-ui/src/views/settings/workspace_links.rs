@@ -180,21 +180,15 @@ impl WorkspaceLinksView {
     }
 
     /// The user can remove a link: an owner here or an admin (`caps`), or an owner of the
-    /// linked workspace (design v9 section 3). An archived workspace has no write rights.
+    /// linked workspace (design v9 section 3).
     fn can_remove(&self, link: &WorkspaceLink) -> bool {
-        if self.caps.manage_members {
-            return true;
-        }
-        let workspaces = self.ctx.store.workspaces(self.ctx.server);
-        let here_open = workspaces
-            .iter()
-            .any(|w| w.id == self.workspace && w.archived_at.is_none());
-        here_open
-            && workspaces.iter().any(|w| {
-                w.id == link.workspace.id
-                    && w.archived_at.is_none()
-                    && w.my_role == Some(Role::Owner)
-            })
+        self.caps.manage_members
+            || self
+                .ctx
+                .store
+                .workspaces(self.ctx.server)
+                .iter()
+                .any(|w| w.id == link.workspace.id && w.my_role == Some(Role::Owner))
     }
 
     fn create(&mut self, other: WorkspaceId, window: &mut Window, cx: &mut Context<Self>) {
