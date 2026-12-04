@@ -259,7 +259,7 @@ pub async fn run_now(st: &AppState, schedule: &db::Schedule) -> ApiResult<db::Sc
             other => other.into(),
         })?
         .ok_or_else(|| ApiErr::conflict("the schedule has a run that is not finished"))?;
-    publish_run(st, &schedule.workspace_id, &run);
+    publish_run(st, &schedule.workspace_id, &run).await;
     match launcher::launch_run(st, schedule, &run, &perry_scheduler::SystemClock).await {
         Ok(()) => st
             .db
@@ -281,7 +281,8 @@ pub fn process_token() -> &'static str {
 }
 
 /// Send `schedule_run` to the subscribers of the workspace and of the session of the run.
-pub(crate) fn publish_run(st: &AppState, workspace_id: &str, row: &db::ScheduleRun) {
+/// A run of a private schedule goes only to the owner of the schedule (design v10 section 2.2).
+pub(crate) async fn publish_run(st: &AppState, workspace_id: &str, row: &db::ScheduleRun) {
     let Ok(view) = mapping::schedule_run(row) else {
         tracing::error!(run = %row.id, "cannot map a schedule run");
         return;
@@ -293,6 +294,14 @@ pub(crate) fn publish_run(st: &AppState, workspace_id: &str, row: &db::ScheduleR
     if let Some(session) = view.session_id {
         topics.push(Topic::Session(session));
     }
-    st.hub
-        .publish(workspace, &topics, &ServerMsg::ScheduleRun { run: view });
+    let msg = ServerMsg::ScheduleRun { run: view };
+    match st.db.get_schedule(&row.schedule_id).await {
+        Ok(Some(schedule)) if schedule.private => {
+            st.hub
+                .publish_to_user(&schedule.created_by, workspace, &topics, &msg)
+        }
+        Ok(_) => st.hub.publish(workspace, &topics, &msg),
+        // Do not tell anybody when the owner is not known.
+        Err(error) => tracing::error!(%error, "cannot read the schedule of a run"),
+    }
 }

@@ -177,7 +177,7 @@ pub(crate) async fn launch_run(
             },
         )
         .await?;
-    publish_run(st, &schedule.workspace_id, &started);
+    publish_run(st, &schedule.workspace_id, &started).await;
     if let Some(row) = st.db.get_session(&session.id).await? {
         st.publish_session_updated(&row).await;
     }

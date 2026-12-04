@@ -453,6 +453,11 @@ impl Db {
                     .push_bind(parent.clone());
             }
         }
+        if let Some(viewer) = &filter.viewer {
+            q.push(" AND (private = 0 OR created_by = ")
+                .push_bind(viewer.clone());
+            q.push(")");
+        }
         if filter.archived == Some(true) {
             q.push(" AND archived_at IS NOT NULL");
         } else {
@@ -463,6 +468,45 @@ impl Db {
         q.push(" LIMIT ").push_bind(filter.limit.unwrap_or(-1));
         q.push(" OFFSET ").push_bind(filter.offset.unwrap_or(0));
         Ok(q.build_query_as().fetch_all(&self.pool).await?)
+    }
+
+    /// The number of private sessions of other users in a workspace, for the list of an admin.
+    /// The filter has the same meaning as for [`Db::list_sessions`] (`viewer` names the user
+    /// whose own sessions do not count; `limit` and `offset` are ignored).
+    pub async fn count_hidden_private(&self, filter: &SessionFilter, viewer: &str) -> Result<u64> {
+        let mut q = QueryBuilder::new(
+            "SELECT COUNT(*) FROM sessions WHERE private = 1 AND created_by <> ",
+        );
+        q.push_bind(viewer.to_owned());
+        if let Some(v) = &filter.workspace_id {
+            q.push(" AND workspace_id = ").push_bind(v.clone());
+        }
+        if let Some(v) = &filter.project_id {
+            q.push(" AND project_id = ").push_bind(v.clone());
+        }
+        if let Some(v) = filter.status {
+            q.push(" AND status = ").push_bind(v);
+        }
+        if let Some(v) = filter.trigger {
+            q.push(" AND trigger = ").push_bind(v);
+        }
+        match &filter.delegates {
+            DelegateFilter::Include => {}
+            DelegateFilter::Exclude => {
+                q.push(" AND parent_session_id IS NULL");
+            }
+            DelegateFilter::Of(parent) => {
+                q.push(" AND parent_session_id = ")
+                    .push_bind(parent.clone());
+            }
+        }
+        if filter.archived == Some(true) {
+            q.push(" AND archived_at IS NOT NULL");
+        } else {
+            q.push(" AND archived_at IS NULL");
+        }
+        let n: i64 = q.build_query_scalar().fetch_one(&self.pool).await?;
+        Ok(u64::try_from(n).unwrap_or(0))
     }
 
     /// Update a session. A `None` field keeps its value.

@@ -10,7 +10,7 @@ use crate::db::{self, SessionStatus, UpdateScheduleRun};
 /// Finish an open run with `outcome` and tell the clients. The first call wins.
 pub(crate) async fn finish(st: &AppState, workspace_id: &str, run_id: &str, outcome: &str) {
     match st.db.finish_schedule_run(run_id, outcome).await {
-        Ok(Some(run)) => publish_run(st, workspace_id, &run),
+        Ok(Some(run)) => publish_run(st, workspace_id, &run).await,
         Ok(None) => {}
         Err(error) => tracing::error!(%error, run = run_id, "cannot finish a schedule run"),
     }

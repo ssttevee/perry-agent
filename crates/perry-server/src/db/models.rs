@@ -255,6 +255,21 @@ impl Session {
     pub fn is_child(&self) -> bool {
         self.parent_session_id.is_some()
     }
+
+    /// The one visibility rule of a session (design v10 section 2.2). A shared session is
+    /// visible to everybody who can see its workspace. A private session is visible only to its
+    /// owner. An instance admin is not the owner, so the admin does not see it.
+    pub fn visible_to(&self, user_id: &str) -> bool {
+        !self.private || self.created_by == user_id
+    }
+
+    /// The rule for an agent that acts from `source` on this session (read, search, message,
+    /// link). A shared session is open to every source. A private session is open only to a
+    /// private source with the same owner. A shared source must never get the content of a
+    /// private session, because other users prompt it.
+    pub fn open_to_session(&self, source: &Session) -> bool {
+        !self.private || (source.private && source.created_by == self.created_by)
+    }
 }
 
 /// The settle and seen state of one session for one user.
@@ -377,6 +392,10 @@ pub struct SessionFilter {
     pub archived: Option<bool>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    /// Only the sessions that this user can see: the shared sessions and the private sessions
+    /// of the user (design v10 section 2.2). `None` lists all sessions. Only code that acts for
+    /// the server itself (recovery, cleanup) leaves it empty. A list for a user sets it.
+    pub viewer: Option<String>,
 }
 
 /// Which delegate sessions a session list has.

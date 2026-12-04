@@ -47,6 +47,7 @@ pub async fn list(
             // Side chats are children too, but this list has the delegates only.
             trigger: Some(SessionTrigger::Delegate),
             workspace_id: Some(row.workspace_id.clone()),
+            viewer: Some(user.user_id.clone()),
             // Oldest first: the order in which the parent made them.
             ..Default::default()
         })

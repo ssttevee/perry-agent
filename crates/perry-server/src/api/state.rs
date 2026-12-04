@@ -303,8 +303,28 @@ impl AppState {
         Ok((project, workspace))
     }
 
-    /// Load a session and check the access to its workspace.
+    /// Load a session and check the access to its workspace and its visibility. A private
+    /// session of another user is "not found", also for an instance admin (design v10 section
+    /// 2.2). Every route of a session goes through this function.
     pub async fn session_access(
+        &self,
+        user: &AuthenticatedUser,
+        session_id: &str,
+        action: Action,
+        write: bool,
+    ) -> ApiResult<(db::Session, db::Workspace)> {
+        let (session, workspace) = self
+            .session_access_any(user, session_id, action, write)
+            .await?;
+        if !session.visible_to(&user.user_id) {
+            return Err(ApiErr::not_found("session"));
+        }
+        Ok((session, workspace))
+    }
+
+    /// Like [`AppState::session_access`], but without the visibility rule. Only the forced
+    /// delete of an admin uses it, and it checks the rule itself.
+    pub(super) async fn session_access_any(
         &self,
         user: &AuthenticatedUser,
         session_id: &str,
@@ -385,11 +405,30 @@ impl AppState {
         };
         let topics = [Topic::Session(view.id), Topic::Workspace(view.workspace_id)];
         let workspace = view.workspace_id;
-        self.hub.publish(
+        self.publish_for_session(
+            row,
             workspace,
             &topics,
             &ServerMsg::SessionUpdated { session: view },
         );
+    }
+
+    /// Send a message about a session. A shared session goes to all subscribers of `topics`. A
+    /// private session goes only to the connections of its owner, so the workspace topic never
+    /// shows it to another user (design v10 section 2.2).
+    pub fn publish_for_session(
+        &self,
+        row: &db::Session,
+        workspace: WorkspaceId,
+        topics: &[Topic],
+        msg: &ServerMsg,
+    ) {
+        if row.private {
+            self.hub
+                .publish_to_user(&row.created_by, workspace, topics, msg);
+        } else {
+            self.hub.publish(workspace, topics, msg);
+        }
     }
 
     /// Send `session_updated` for the parent of a child session. The count of the children of

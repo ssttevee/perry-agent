@@ -125,7 +125,7 @@ impl ScheduleStore for SqliteStore {
         match self.state.db.get_schedule(schedule_id).await {
             Ok(Some(schedule)) => {
                 for run in done.skipped.iter().chain(&done.started) {
-                    publish_run(&self.state, &schedule.workspace_id, run);
+                    publish_run(&self.state, &schedule.workspace_id, run).await;
                 }
             }
             Ok(None) => {}

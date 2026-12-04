@@ -62,8 +62,19 @@ fn dedup(tabs: Vec<p::PanelTab>) -> Vec<p::PanelTab> {
         .collect()
 }
 
-fn publish(st: &AppState, workspace: WorkspaceId, session: SessionId, list: &p::PanelTabs) {
-    st.hub.publish(
+/// Send the tab list. The event of a private session goes only to its owner.
+async fn publish(st: &AppState, workspace: WorkspaceId, session: SessionId, list: &p::PanelTabs) {
+    let row = match st.db.get_session(&session.to_string()).await {
+        Ok(Some(row)) => row,
+        // The session is gone: nobody needs the list.
+        Ok(None) => return,
+        Err(err) => {
+            tracing::error!(%err, "cannot read a session to publish its panel tabs");
+            return;
+        }
+    };
+    st.publish_for_session(
+        &row,
         workspace,
         &[Topic::Workspace(workspace), Topic::Session(session)],
         &ServerMsg::PanelTabs {
@@ -137,7 +148,7 @@ pub async fn put(
             return Ok((StatusCode::CONFLICT, Json(decode(&stored)?)).into_response());
         }
     };
-    publish(&st, workspace, sid, &list);
+    publish(&st, workspace, sid, &list).await;
     // The terminal can have ended after the check and before the write. The exit sink did not
     // find the tab then, so this check removes it.
     let dead: Vec<TerminalId> = list
@@ -195,7 +206,7 @@ pub(crate) async fn remove_tabs(
                     tabs,
                     rev: rev as u64,
                 };
-                publish(st, workspace, session, &list);
+                publish(st, workspace, session, &list).await;
                 return Ok(Some(list));
             }
             PanelTabsWrite::Conflict(_) => continue,
