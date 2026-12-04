@@ -182,6 +182,7 @@ Items in the same wave can run in parallel. An item starts when all its dependen
 | [WI-142](WI-142-discovered-model-metadata.md) | Metadata of discovered models from the pi catalog | 46 | 141 | done |
 | [WI-143](WI-143-workspace-links-server.md) | Workspace links: server, runner and tools | 47 | – | done |
 | [WI-144](WI-144-workspace-links-ui.md) | Workspace links: settings page and message label | 47 | – | done |
+| [WI-145](WI-145-sqlite-lock-contention.md) | "database is locked" during a large import | 47 | – | todo |
 
 ## Backlog (not yet in a wave)
 
